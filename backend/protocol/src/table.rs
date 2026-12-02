@@ -325,6 +325,9 @@ commands! {
     /// stream reports the outcome.
     "crypto.recover" => CryptoRecover(RecoverParams) -> (), Account;
     /// Sets recovery up for an account that has none, and returns the key.
+    /// After a `crypto.resetIdentity` that failed once the new identity was
+    /// in place, it sets recovery up for the new identity, as that command
+    /// would.
     "crypto.enableRecovery" => CryptoEnableRecovery(EnableRecoveryParams) -> RecoveryKey, Account;
     /// Gives the account a new identity, for someone who lost the recovery
     /// key or passphrase and has no other device to verify with: the old
@@ -338,10 +341,13 @@ commands! {
     /// wants the reset approved in the account's settings (OAuth 2.0) gets
     /// `unsupported`, and nothing changes either. Recovery gets a new key
     /// backup, unless the user turned the backup off (`m.key_backup`, or
-    /// the unstable `m.org.matrix.custom.backup_disabled`). If recovery cannot
-    /// be set up once the new identity is in place, the command fails, and
-    /// the next one only tries recovery again. A command that waited for
-    /// another one to reset the identity fails `cancelled`.
+    /// the unstable `m.org.matrix.custom.backup_disabled`); the old backup
+    /// stays until the new one is in use. If recovery cannot be set up once
+    /// the new identity is in place, the command fails, and the next one only
+    /// tries recovery again, also after the backend restarted; until then the
+    /// `session` stream reads `recovery` as `disabled`, and
+    /// `crypto.enableRecovery` finishes the reset too. A command that waited
+    /// for another one to reset the identity fails `cancelled`.
     "crypto.resetIdentity" => CryptoResetIdentity(ResetIdentityParams) -> RecoveryKey, Account;
     /// Makes a new recovery key, or passphrase, and stores every secret
     /// recovery keeps under it beside the key in use, which keeps working;

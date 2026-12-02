@@ -6282,18 +6282,20 @@ impl Kept {
 }
 
 /// A backend whose reset fails after the homeserver took the new identity
-/// goes on with that identity; two resets asked for at once make one; and
-/// a reset keeps the key backup off when the user turned it off.
+/// goes on with that identity, also after a restart, and keeps the old key
+/// backup until the new one is in use; two resets asked for at once make
+/// one; and a reset keeps the key backup off when the user turned it off.
 ///
 /// The backend talks to the homeserver through a proxy that can refuse one
-/// upload of signatures, the step after the homeserver took the new keys.
+/// upload of signatures, the step after the homeserver took the new keys,
+/// and one creation of a key backup.
 async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
     let proxy = KeyQueryHold::start(homeserver).await;
     let dir = data_dir("export-third");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     let heidi = login(&mut ui, &proxy.url, account).await;
-    let session = ui
+    let mut session = ui
         .subscribe::<p::SessionStream>(Some(&heidi), Empty {})
         .await;
     ui.wait(session, "the third device to be unverified", |r| {
@@ -6324,6 +6326,76 @@ async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
     assert_ne!(taken, before, "the identity is a new one");
     ui.wait(session, "the new identity with recovery", settled)
         .await;
+
+    // The homeserver takes another new identity, and the new key backup
+    // cannot be made. The old one stays, and recovery reads as not set up,
+    // also after a restart, until setting it up finishes the reset.
+    let (old_backup, old_recovery) = backup_and_recovery(&mut ui, &heidi).await;
+    let old_backup = old_backup.as_str().expect("a key backup").to_owned();
+    proxy.refuse_next_backup();
+    let failed = ui
+        .try_request::<p::CryptoResetIdentity>(Some(&heidi), reset())
+        .await
+        .expect_err("the key backup cannot be made");
+    assert!(
+        failed.message.contains("the new identity is in place"),
+        "{failed:?}"
+    );
+    let unfinished = master_key(&mut ui, &heidi).await;
+    assert_ne!(unfinished, taken, "the identity is a new one");
+    let (backup, _) = backup_and_recovery(&mut ui, &heidi).await;
+    assert_eq!(backup, json!(old_backup), "the old key backup stays");
+    let unfinished_recovery = |r: &support::Replica| {
+        (r.value["recovery"] == "disabled" && r.value["verified"] == true).then_some(())
+    };
+    ui.wait(
+        session,
+        "recovery to read as not set up",
+        unfinished_recovery,
+    )
+    .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let restored = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(restored, "the account restored", |r| {
+        r.keyed
+            .values()
+            .any(|s| s["phase"] == "ready")
+            .then_some(())
+    })
+    .await;
+    session = ui
+        .subscribe::<p::SessionStream>(Some(&heidi), Empty {})
+        .await;
+    ui.wait(
+        session,
+        "recovery to read as not set up after a restart",
+        unfinished_recovery,
+    )
+    .await;
+    ui.request::<p::CryptoEnableRecovery>(Some(&heidi), EnableRecoveryParams { passphrase: None })
+        .await;
+    ui.wait(session, "the reset finished with recovery", settled)
+        .await;
+    assert_eq!(master_key(&mut ui, &heidi).await, unfinished);
+    let (backup, recovery) = backup_and_recovery(&mut ui, &heidi).await;
+    assert!(backup.is_string(), "a new key backup: {backup}");
+    assert_ne!(backup, json!(old_backup), "the key backup is a new one");
+    assert_ne!(recovery, old_recovery, "recovery has a new key");
+    let gone = raw_get(
+        &mut ui,
+        &heidi,
+        format!("/_matrix/client/v3/room_keys/version/{old_backup}"),
+    )
+    .await;
+    assert!(
+        gone["error"].is_string(),
+        "the old key backup is gone: {gone}"
+    );
+    let taken = unfinished;
 
     // The user turns the key backup off in another client, which deletes
     // the backup.
@@ -6478,6 +6550,7 @@ struct KeyQueryHold {
     held: std::sync::Arc<tokio::sync::Notify>,
     released: std::sync::Arc<tokio::sync::Notify>,
     refuse_signatures: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    refuse_backup: std::sync::Arc<std::sync::atomic::AtomicBool>,
     record: std::sync::Arc<std::sync::atomic::AtomicBool>,
     replay: std::sync::Arc<std::sync::atomic::AtomicBool>,
     recorded: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
@@ -6491,6 +6564,7 @@ struct ProxyState {
     held: std::sync::Arc<tokio::sync::Notify>,
     released: std::sync::Arc<tokio::sync::Notify>,
     refuse_signatures: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    refuse_backup: std::sync::Arc<std::sync::atomic::AtomicBool>,
     record: std::sync::Arc<std::sync::atomic::AtomicBool>,
     replay: std::sync::Arc<std::sync::atomic::AtomicBool>,
     recorded: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
@@ -6518,6 +6592,7 @@ impl KeyQueryHold {
             held: Default::default(),
             released: Default::default(),
             refuse_signatures: Default::default(),
+            refuse_backup: Default::default(),
             record: Default::default(),
             replay: Default::default(),
             recorded: Default::default(),
@@ -6528,6 +6603,7 @@ impl KeyQueryHold {
             held: proxy.held.clone(),
             released: proxy.released.clone(),
             refuse_signatures: proxy.refuse_signatures.clone(),
+            refuse_backup: proxy.refuse_backup.clone(),
             record: proxy.record.clone(),
             replay: proxy.replay.clone(),
             recorded: proxy.recorded.clone(),
@@ -6551,6 +6627,12 @@ impl KeyQueryHold {
         !self
             .refuse_signatures
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Refuses the next creation of a key backup with an error.
+    fn refuse_next_backup(&self) {
+        self.refuse_backup
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Records the homeserver's answer to the next key query.
@@ -6619,6 +6701,13 @@ impl KeyQueryHold {
         if line.starts_with(b"POST ")
             && has(b"/keys/signatures/upload")
             && state.refuse_signatures.swap(false, SeqCst)
+        {
+            let refusal = r#"{"errcode":"M_UNKNOWN","error":"refused by the test proxy"}"#;
+            return answer(&mut client, "400 Bad Request", refusal).await;
+        }
+        if line.starts_with(b"POST ")
+            && has(b"/room_keys/version ")
+            && state.refuse_backup.swap(false, SeqCst)
         {
             let refusal = r#"{"errcode":"M_UNKNOWN","error":"refused by the test proxy"}"#;
             return answer(&mut client, "400 Bad Request", refusal).await;

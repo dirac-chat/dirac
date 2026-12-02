@@ -15,7 +15,10 @@ use matrix_sdk::{
         backups::{BackupState, UploadState},
         recovery::{RecoveryError, RecoveryState},
     },
-    ruma::api::{client::backup::get_latest_backup_info, error::ErrorKind},
+    ruma::api::{
+        client::backup::{delete_backup_version, get_latest_backup_info},
+        error::ErrorKind,
+    },
 };
 
 use super::{Active, crypto::recovery_error};
@@ -98,6 +101,32 @@ impl Active {
                 Some(Change::Other) => {}
                 None => return Ok(()),
             }
+        }
+    }
+
+    /// The version of the homeserver's current key backup, if it has one.
+    pub(super) async fn latest_backup_version(&self) -> Result<Option<String>> {
+        match self
+            .client
+            .send(get_latest_backup_info::v3::Request::new())
+            .await
+        {
+            Ok(info) => Ok(Some(info.version)),
+            Err(error) if error.client_api_error_kind() == Some(&ErrorKind::NotFound) => Ok(None),
+            Err(error) => Err(error.into_backend_error()).context("asking for the key backup"),
+        }
+    }
+
+    /// Deletes a version of the key backup; one already gone is fine.
+    pub(super) async fn delete_backup_version(&self, version: String) -> Result<()> {
+        match self
+            .client
+            .send(delete_backup_version::v3::Request::new(version))
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.client_api_error_kind() == Some(&ErrorKind::NotFound) => Ok(()),
+            Err(error) => Err(error.into_backend_error()).context("deleting the old key backup"),
         }
     }
 

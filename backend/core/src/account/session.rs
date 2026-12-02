@@ -85,6 +85,8 @@ impl Active {
             } => (true, maximum_number_of_rooms),
         };
         let recovery = match self.client.encryption().recovery().state() {
+            // The recovery the SDK sees is the old identity's.
+            _ if self.reset_unfinished.get() => RecoveryState::Disabled,
             SdkRecoveryState::Unknown => RecoveryState::Unknown,
             SdkRecoveryState::Enabled => RecoveryState::Enabled,
             SdkRecoveryState::Disabled => RecoveryState::Disabled,
@@ -121,6 +123,7 @@ impl Active {
             ),
             boxed(self.client.encryption().verification_state().map(|_| ())),
             boxed(self.ended.subscribe().map(|_| ())),
+            boxed(self.reset_unfinished.subscribe().map(|_| ())),
         ]);
         let mut last = None;
         loop {

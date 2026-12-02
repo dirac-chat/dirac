@@ -163,9 +163,12 @@ pub(crate) struct Active {
     pub unread_rules: watch::Sender<Arc<unread::Rules>>,
     /// Read receipts whose history is being fetched for the counts.
     pub chases: unread::Chases,
-    /// Held while the account's identity is reset. True while a reset's new
-    /// identity is in place but its recovery is not set up yet.
-    pub resetting: tokio::sync::Mutex<bool>,
+    /// Held while the account's identity is reset, or recovery set up or
+    /// changed.
+    pub resetting: tokio::sync::Mutex<()>,
+    /// True while a reset's new identity is in place and its recovery is not
+    /// set up yet: recovery reads as not set up then.
+    pub reset_unfinished: SharedObservable<bool>,
     /// How many resets of the account's identity this backend finished.
     pub resets_done: std::sync::atomic::AtomicU64,
     /// True once the homeserver said this session is over for good (signed

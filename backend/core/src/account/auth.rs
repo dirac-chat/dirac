@@ -1189,6 +1189,7 @@ impl Inner {
             .0,
             chases: Default::default(),
             resetting: Default::default(),
+            reset_unfinished: eyeball::SharedObservable::new(false),
             resets_done: Default::default(),
             ended: eyeball::SharedObservable::new(false),
             queue_gate: Default::default(),
@@ -1294,6 +1295,9 @@ impl Inner {
         active.keep(spawn(
             async move { settling.settle_recovery_key_change().await },
         ));
+        // An identity reset that the last run stopped before its recovery.
+        let settling = active.clone();
+        active.keep(spawn(async move { settling.settle_identity_reset().await }));
         active.verifications.attach(&active);
 
         // Published under the lock shutdown takes to say it is closing, so
