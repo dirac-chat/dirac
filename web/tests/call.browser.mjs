@@ -127,6 +127,19 @@ const run = async (sessions) => {
     );
   };
 
+  // A direct chat, for the ringing below. Both are in it before they sign
+  // in: Continuwuity does not tell a running client about a join made
+  // elsewhere, so the app would keep it as an invite.
+  const dmId = await caller.createRoom({
+    preset: 'trusted_private_chat',
+    is_direct: true,
+    invite: [callee.userId],
+  });
+  await callee.join(dmId);
+  await caller.setAccountData('m.direct', { [callee.userId]: [dmId] });
+  await callee.setAccountData('m.direct', { [caller.userId]: [dmId] });
+  await caller.send(dmId, 'calling you');
+
   const [one, two] = await Promise.all([
     signIn(accounts[0], caller.userId),
     signIn(accounts[1], callee.userId),
@@ -216,15 +229,6 @@ const run = async (sessions) => {
 
   // A call in a direct chat rings the other account: once it declines, and
   // once it answers.
-  const dmId = await caller.createRoom({
-    preset: 'trusted_private_chat',
-    is_direct: true,
-    invite: [callee.userId],
-  });
-  await callee.join(dmId);
-  await caller.setAccountData('m.direct', { [callee.userId]: [dmId] });
-  await callee.setAccountData('m.direct', { [caller.userId]: [dmId] });
-  await caller.send(dmId, 'calling you');
   const dmMembership = async (who) => {
     const state = await caller.get(`/rooms/${encodeURIComponent(dmId)}/state`);
     return state.filter(
@@ -249,6 +253,19 @@ const run = async (sessions) => {
     } catch (error) {
       const events = await caller.latest(dmId, 20);
       const seen = events.map((event) => `${event.type} ${event.sender}`);
+      // Whether the callee knows of the call once it opens the chat, and
+      // whether the ring shows then.
+      await two.page.evaluate((id) => {
+        window.location.hash = `#/direct/${encodeURIComponent(id)}/`;
+      }, dmId);
+      const button = await callButton(two.page)
+        .getAttribute('aria-label', { timeout: 20_000 })
+        .catch(() => 'none');
+      const later = await ring
+        .waitFor({ timeout: 15_000 })
+        .then(() => 'shown')
+        .catch(() => 'not shown');
+      console.error(`after opening the chat: button ${button}, ring ${later}`);
       throw new Error(`no ring shown; the room's latest events: ${JSON.stringify(seen)}`, {
         cause: error,
       });
