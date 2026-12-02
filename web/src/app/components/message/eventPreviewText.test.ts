@@ -45,3 +45,14 @@ test('the latest edit the homeserver bundled is shown', () => {
   );
   assert.equal(preview.body, 'Meeting at one');
 });
+
+test('a message this device cannot decrypt says so', () => {
+  assert.deepEqual(
+    previewOfRawEvent({
+      type: 'm.room.encrypted',
+      sender: '@ada:example.org',
+      content: { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'AwgA' },
+    }),
+    { sender: '@ada:example.org', body: 'Unable to decrypt message', muted: true }
+  );
+});

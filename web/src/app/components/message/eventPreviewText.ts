@@ -26,6 +26,9 @@ export const previewOfRawEvent = (
   const content =
     asObject(asObject(replacement?.content)?.['m.new_content']) ?? asObject(raw.content) ?? {};
   const type = typeof raw.type === 'string' ? raw.type : '';
+  // Still encrypted: this device has no key for it.
+  if (type === 'm.room.encrypted')
+    return { sender, body: 'Unable to decrypt message', muted: true };
   const body = getEventDisplayBody(type, content);
   if (!body) return { sender, body: 'Message', muted: true };
 

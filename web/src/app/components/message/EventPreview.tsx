@@ -1,29 +1,22 @@
-import React, { MouseEventHandler, useEffect, useState } from 'react';
+import React, { MouseEventHandler } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Box, Chip, Icon, IconSrc, Icons, Text, toRem } from 'folds';
 import { scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
-import { useCommand } from '../../../backend/hooks';
+import { useAccount, useCommand } from '../../../backend/hooks';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { previewOfRawEvent } from './eventPreviewText';
+import { rawEventQuery } from './rawEventQuery';
 
-/** An event of a room as the homeserver has it, loaded once. */
+/** An event of a room as the homeserver has it: `undefined` while it loads, `null` on a miss. */
 const useRawEvent = (roomId: string, eventId: string): unknown => {
+  const account = useAccount();
   const command = useCommand();
-  const [event, setEvent] = useState<unknown>(undefined);
-  useEffect(() => {
-    let current = true;
-    setEvent(undefined);
-    command('event.raw', { roomId, eventId })
-      .then((raw) => {
-        if (current) setEvent(raw ?? null);
-      })
-      .catch(() => {
-        if (current) setEvent(null);
-      });
-    return () => {
-      current = false;
-    };
-  }, [command, roomId, eventId]);
-  return event;
+  const { data } = useQuery(
+    rawEventQuery(account, roomId, eventId, (room, event) =>
+      command('event.raw', { roomId: room, eventId: event })
+    )
+  );
+  return data;
 };
 
 type EventPreviewProps = {
