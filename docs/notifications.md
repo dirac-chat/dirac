@@ -1,6 +1,6 @@
 # Notifications
 
-This document describes what Dirac notifies a user about and why. It covers the notification levels, per-room settings, mentions and keywords, muting, how per-room settings sync between a user's devices, and how badges and unread counts are derived. The policy lives in `web/src/app/notifications` (`classifier.ts` is the entry point). The sync wire format lives in `web/src/app/state/roomNotificationSync.ts`.
+This document describes what Dirac notifies a user about and why. It covers the notification levels, per-room settings, mentions and keywords, muting, how per-room settings sync between a user's devices, and how badges and unread counts are derived. The settings and the policy tables live in `web/src/app/notifications`. The page hands this device's settings to the backend (`unreadRules.ts`, the command `notifications.setRules`), which applies them in one place for every tab: `backend/core/src/account/matching.rs` decides what an event does, `unread.rs` turns that into counts, and `notifications.rs` picks what to announce. The sync wire format lives in `web/src/app/state/roomNotificationSync.ts`.
 
 UI strings are quoted with ASCII punctuation. The app renders typographic apostrophes.
 
@@ -122,16 +122,16 @@ Ignore and Mute differ. An ignored room keeps its own unread marker and mentions
 
 A system notification or sound is delivered only when all of these hold:
 
-- The event arrives live while the client is syncing. History and the initial sync never notify.
+- The event arrives live, after the first sync of the run. History and the first sync never notify.
 - The user is not already looking at it. Nothing is delivered while the window is focused and either that room or the inbox notifications page is open.
 - The outcome asks for it (see the level tables).
 - The device switch is on: "Desktop Notifications" (`showNotifications`, default on, needs the system permission) or "Notification Sound" (`isNotificationSounds`, default on).
-- It has not been delivered for that event already. Notification and sound are each delivered at most once per event ID.
+- It has not been delivered for that event already. Notification and sound are each delivered at most once per event ID. With the app open in several tabs, one tab delivers each event: the one in front, if there is one.
 
 Details:
 
 - Encrypted events are evaluated after decryption.
-- The system notification shows the room name as title and "New inbox notification from {sender}" as body. It carries no message content.
+- The system notification shows the room name as title and "New message from {sender}" as body. It carries no message content.
 - A new notification replaces the previous one. Clicking it opens the inbox notifications page.
 - The system notification itself is silent. Dirac plays its own sound.
 - Invites are separate. A new invite shows an "Invitation" notification and plays the invite sound, subject only to the two device switches.
@@ -149,13 +149,13 @@ Details:
 
 Each room has a `total` (badge count) and a `highlight` (ping count).
 
-- Both are computed on the device from the unread events it holds. Each event is classified with this device's settings.
-- `total` counts unread events whose outcome shows a badge. `highlight` counts those that ping.
-- An event is unread when no read receipt of the user covers it and it lies after the room's `m.fully_read` marker. Thread events follow thread receipts.
-- Homeserver counts are a fallback only. They are used for unread history the device has not loaded and for events it cannot decrypt yet.
-- Fallback counts pass through the room's policy. Unknown messages add to `total` only if the regular level shows a badge, and to `highlight` only if it pings. Unknown highlights count only if special messages are not all at Disable.
-- A room is listed as unread when `total` is above zero, when any unread event marks the room unread, or when its latest message is unread.
-- Muted rooms and rooms the user has not joined have no unread state.
+- The backend computes both from the unread events it holds, each counted with this device's settings: an ordinary message by its room's level, a message that names the user by the level of what names them.
+- `total` counts unread events whose outcome shows a badge. `highlight` counts those that ping. In a 1-to-1 chat every message that notifies is a ping.
+- The unread replies of a room's threads count toward the room.
+- A message counts as its latest edit reads. An edit of a message that was already read counts only for what it adds.
+- An event this device cannot decrypt counts as the homeserver's push rules say.
+- After a gap in the sync, the backend fetches the history back to the read receipt so that the count stays right. Where the homeserver gives counts of its own, they serve as a floor until the events they count have arrived.
+- Muted rooms and rooms the user has not joined have no unread state. A room set to Ignore is unread in its own row only.
 
 Where the counts show:
 
