@@ -78,26 +78,63 @@ async function answer(port: MessagePort, ask: Ask) {
   }
 }
 
+/**
+ * Lets go of the index's files once the account's worker is gone, which
+ * its Web Lock tells: the lock is asked for now, behind that worker, so
+ * this worker has it, and has closed the files, before anyone else who
+ * asks for it later, such as a removal of the account. Then this worker
+ * ends, and the tab lets another start when it is wanted.
+ */
+const endWithTheAccount = () => {
+  const locks = (globalThis as unknown as { navigator?: { locks?: LockManager } }).navigator
+    ?.locks;
+  if (!locks) return;
+  locks.request(`dirac-worker:dirac-account-${slot}`, () => {
+    db?.free();
+    db = undefined;
+    (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
+      t: 'ended',
+    });
+    (globalThis as unknown as { close: () => void }).close();
+  });
+};
+
 const start = async (port: MessagePort) => {
-  // One request at a time, in the order they came, after the index is open.
-  let queue: Promise<unknown> = init()
-    .then(open)
-    .then(
-      (opened) => {
-        db = opened;
-      },
-      (error) => {
-        port.postMessage({
-          t: 'unavailable',
-          why: noStorage(error) ? 'noStorage' : 'failed',
-          error: String(error),
-        });
-      }
-    );
+  // One request at a time, in the order they came. The index opens with
+  // the first, which comes from the account's worker once it runs: a worker
+  // that is never asked anything holds no files.
+  let queue: Promise<unknown> = init();
+  let asked = false;
+  const opened = async () => {
+    if (db) return;
+    try {
+      db = await open();
+    } catch (error) {
+      port.postMessage({
+        t: 'unavailable',
+        why: noStorage(error) ? 'noStorage' : 'failed',
+        error: String(error),
+      });
+      throw error;
+    }
+  };
   // eslint-disable-next-line no-param-reassign
   port.onmessage = (event: MessageEvent<Ask>) => {
     const ask = event.data;
-    queue = queue.then(() => answer(port, ask));
+    if (!asked) {
+      asked = true;
+      endWithTheAccount();
+    }
+    queue = queue.then(async () => {
+      if (ask.t === 'op') {
+        try {
+          await opened();
+        } catch {
+          return;
+        }
+      }
+      await answer(port, ask);
+    });
   };
 };
 

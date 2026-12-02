@@ -513,7 +513,7 @@ impl Inner {
             .restore_session(session)
             .await
             .context("restoring the session")?;
-        self.activate(client).await?;
+        self.activate(client, false).await?;
         Ok(())
     }
 
@@ -1043,7 +1043,7 @@ impl Inner {
                 .await
                 .context("starting the session")?;
             self.save_session(&client).await?;
-            self.activate(client).await
+            self.activate(client, true).await
         }
         .await;
         if let Err(error) = started {
@@ -1145,8 +1145,9 @@ impl Inner {
             .context("storing the session")
     }
 
-    /// Starts syncing and everything else a logged-in account does.
-    async fn activate(self: &Arc<Self>, client: Client) -> Result<Arc<Active>> {
+    /// Starts syncing and everything else a logged-in account does;
+    /// `fresh` for a login, as opposed to a session restored.
+    async fn activate(self: &Arc<Self>, client: Client, fresh: bool) -> Result<Arc<Active>> {
         // Before anything here sends a request: the homeserver can end the
         // session in answer to the very first.
         let mut changes = client.subscribe_to_session_changes();
@@ -1199,7 +1200,7 @@ impl Inner {
             queue_gate: Default::default(),
             restore: eyeball::SharedObservable::new(None),
             restoring: Default::default(),
-            search: super::search::SearchIndex::open(&self.host, &self.slot),
+            search: super::search::SearchIndex::open(&self.host, &self.slot, fresh),
             tasks: Default::default(),
         });
 

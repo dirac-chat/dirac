@@ -79,7 +79,7 @@ extern "C" {
     #[wasm_bindgen(js_name = indexRequest, catch)]
     async fn index_request(op: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = indexDestroy, catch)]
-    async fn index_destroy() -> Result<(), JsValue>;
+    async fn index_destroy(dir: &str) -> Result<(), JsValue>;
 }
 
 /// Takes the port to this account's search index, in the dedicated worker a
@@ -150,6 +150,12 @@ impl Drop for WorkerLock {
 fn bus_name(build: &str) -> String {
     format!("dirac-backend:{build}")
 }
+/// The directory of the search index of the account in `slot`, in the
+/// origin's private file system: the one `dirac-index-web` keeps it in.
+fn index_directory(slot: &str) -> String {
+    format!(".dirac-search/{slot}")
+}
+
 /// The name of the hub worker. Account workers are named by `ACCOUNT_PREFIX`
 /// and their slot.
 const HUB: &str = "dirac-hub";
@@ -283,11 +289,19 @@ impl Host for WebHost {
         self.write(delete_databases(&format!("{}::", Self::store_prefix(slot))))
             .await?;
         // The search index, in the origin's private file system. Where the
-        // browser cannot keep one there is none to delete.
-        match self.write(index_destroy()).await {
+        // browser cannot reach one there is none to delete now; a login on
+        // the slot deletes what may be left before it opens one
+        // (`clear_search_index`).
+        match self.write(index_destroy(&index_directory(slot))).await {
             Err(error) if error.starts_with("unavailable:noStorage") => Ok(()),
             other => other,
         }
+    }
+
+    async fn clear_search_index(&self, slot: &str) -> Result<(), IndexFailure> {
+        self.write(index_destroy(&index_directory(slot)))
+            .await
+            .map_err(index_failure)
     }
 
     async fn load(&self, key: &str) -> Result<Option<String>, String> {

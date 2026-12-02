@@ -172,6 +172,35 @@ const indexGone = async (page, slot) => {
   }
 };
 
+/**
+ * Leaves a file in the search index directory of a slot, as an index that
+ * could not be deleted would have left one.
+ */
+const plantIndex = (page, slot) =>
+  page.evaluate(async (s) => {
+    const root = await navigator.storage.getDirectory();
+    const all = await root.getDirectoryHandle('.dirac-search', { create: true });
+    const dir = await all.getDirectoryHandle(s, { create: true });
+    const file = await dir.getFileHandle('planted-by-the-suite', { create: true });
+    const writable = await file.createWritable();
+    await writable.write('zqxplantedmark');
+    await writable.close();
+  }, slot);
+
+/** Whether the file `plantIndex` left is still there. */
+const plantedKept = (page, slot) =>
+  page.evaluate(async (s) => {
+    try {
+      const root = await navigator.storage.getDirectory();
+      const all = await root.getDirectoryHandle('.dirac-search');
+      const dir = await all.getDirectoryHandle(s);
+      await dir.getFileHandle('planted-by-the-suite');
+      return true;
+    } catch {
+      return false;
+    }
+  }, slot);
+
 const send = (page, roomId, body, account) =>
   request(
     page,
@@ -595,6 +624,9 @@ try {
     (s) => s.items.length === 1 && s.items[0].phase === 'pending'
   );
   assert.equal(loggedOut.items[0].account, blank);
+  // What an index the slot's last account could not delete left behind is
+  // not the next login's: it is deleted before that login's index opens.
+  await plantIndex(second, aliceSlot);
   await request(second, 'auth.discover', { server: upstream }, blank);
   const startedAgain = Date.now();
   const signedInAgain = await request(
@@ -614,6 +646,10 @@ try {
     (s) => s.items.length === 1 && s.items[0].phase === 'ready' && s.items[0].sync === 'running'
   );
   assert.equal(syncing.items[0].account, alice);
+  await searchUntil(second, alice, [sealedId], 'zqxplantedmark', 'the new index', (found) =>
+    found.every((body) => !String(body).startsWith('error'))
+  );
+  assert.equal(await plantedKept(second, aliceSlot), false, 'a left index was opened');
 
   // Just after a login the SDK still has work under way on the account,
   // which keeps its stores open for up to half a minute. Signing out and in
@@ -898,6 +934,9 @@ try {
   await releaseLocks();
   await holdLock('dirac-worker:dirac-hub');
   await releaseLocks();
+  // The hub deletes the slot's search index itself: no account's worker
+  // runs there to do it.
+  await plantIndex(holder, unfinishedSlot);
   const fifth = await openTab(context, errors);
   await until(
     fifth,
@@ -911,6 +950,7 @@ try {
     await fifth.waitForTimeout(100);
   }
   await storesGone(fifth, unfinishedSlot);
+  await indexGone(fifth, unfinishedSlot);
   await holder.close();
   await fifth.close();
 
@@ -934,6 +974,8 @@ try {
       removalRecordedFirst: true,
       twoRemovalsAtOnce: true,
       unfinishedLoginKeptWhileRun: true,
+      leftIndexCleared: true,
+      hubDeletesIndex: true,
       localMedia: true,
       uploadProgress: progress,
       cancelAborts: true,

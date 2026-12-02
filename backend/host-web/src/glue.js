@@ -285,15 +285,16 @@ export function indexAttach(port) {
   [...indexPending.keys()].forEach(indexSend);
 }
 
-function indexAsk(message) {
+// `deadline`: how long the answer may take at most, port or not.
+function indexAsk(message, deadline) {
   if (indexUnavailable) return Promise.reject(new Error(`unavailable:${indexUnavailable}`));
   return new Promise((resolve, reject) => {
     const id = indexNext;
     indexNext += 1;
     const timer = setTimeout(() => {
-      if (indexPort) return;
+      if (indexPort && deadline === undefined) return;
       indexSettle(id, (entry) => entry.reject(new Error('unavailable:opening')));
-    }, INDEX_PATIENCE_MS);
+    }, deadline ?? INDEX_PATIENCE_MS);
     indexPending.set(id, { message, resolve, reject, timer });
     indexSend(id);
   });
@@ -304,7 +305,57 @@ export function indexRequest(op) {
   return indexAsk({ t: 'op', op });
 }
 
-// Deletes the index of this account, closed or not.
-export async function indexDestroy() {
-  await indexAsk({ t: 'destroy' });
+// How long the index worker gets to close and delete the index itself.
+const INDEX_DESTROY_PATIENCE_MS = 10_000;
+// How long a directory whose files are still held is tried again.
+const INDEX_REMOVE_TRIES = 40;
+const INDEX_REMOVE_PAUSE_MS = 500;
+
+const pause = (ms) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+// Removes an index directory of the origin's private file system (`dir`,
+// such as `.dirac-search/<slot>`) from this worker, without the index
+// worker: one that closed, failed to open or never ran leaves it to this.
+// The index workers close their files once the account's worker is gone,
+// so a directory still held is tried again for a while.
+async function removeIndexDirectory(dir) {
+  const getDirectory = globalThis.navigator?.storage?.getDirectory;
+  if (typeof getDirectory !== 'function') throw new Error('unavailable:noStorage');
+  let root;
+  try {
+    root = await navigator.storage.getDirectory();
+  } catch {
+    throw new Error('unavailable:noStorage');
+  }
+  const [parentName, name] = dir.split('/');
+  let last;
+  for (let attempt = 0; attempt < INDEX_REMOVE_TRIES; attempt += 1) {
+    try {
+      const parent = await root.getDirectoryHandle(parentName);
+      await parent.removeEntry(name, { recursive: true });
+      return;
+    } catch (error) {
+      if (error?.name === 'NotFoundError') return;
+      last = error;
+      await pause(INDEX_REMOVE_PAUSE_MS);
+    }
+  }
+  throw new Error(`the search index is still in use: ${last}`);
+}
+
+// Deletes the index of this account, closed or not, open or failed: the
+// index worker is asked to close and delete it where there is one, and the
+// directory `dir` is then removed from here in any case.
+export async function indexDestroy(dir) {
+  if (indexPort && !indexUnavailable) {
+    try {
+      await indexAsk({ t: 'destroy' }, INDEX_DESTROY_PATIENCE_MS);
+    } catch {
+      // Removed from here instead.
+    }
+  }
+  await removeIndexDirectory(dir);
 }

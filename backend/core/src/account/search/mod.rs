@@ -124,10 +124,30 @@ enum Transport {
         failed: Arc<Mutex<Option<String>>>,
     },
     /// The host keeps the index.
-    Host { host: Arc<dyn Host>, slot: String },
+    Host {
+        host: Arc<dyn Host>,
+        slot: String,
+        /// Whether what a former account of the slot may have left is
+        /// known to be gone; nothing is asked of the index before.
+        cleared: tokio::sync::Mutex<bool>,
+    },
     /// This host cannot keep one.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     None,
+}
+
+/// Deletes the index file at `path` and its journals, where they are.
+#[cfg(not(target_family = "wasm"))]
+fn remove_index_files(path: &std::path::Path) -> std::io::Result<()> {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match std::fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The index of one account.
@@ -145,15 +165,18 @@ pub(crate) struct SearchIndex {
 
 impl SearchIndex {
     /// Opens the index of the account in `slot`: on its own thread on a
-    /// native host, through the host where it keeps the index.
-    pub(crate) fn open(host: &Arc<dyn Host>, slot: &str) -> Arc<Self> {
+    /// native host, through the host where it keeps the index. For a
+    /// `fresh` login, whatever index the slot's former account may have
+    /// left is deleted first: it is not this account's.
+    pub(crate) fn open(host: &Arc<dyn Host>, slot: &str, fresh: bool) -> Arc<Self> {
         let transport = if host.keeps_search_index() {
             Transport::Host {
                 host: host.clone(),
                 slot: slot.to_owned(),
+                cleared: tokio::sync::Mutex::new(!fresh),
             }
         } else {
-            Self::own_transport(host.as_ref(), slot)
+            Self::own_transport(host.as_ref(), slot, fresh)
         };
         Arc::new(Self {
             transport,
@@ -165,7 +188,7 @@ impl SearchIndex {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn own_transport(host: &dyn Host, slot: &str) -> Transport {
+    fn own_transport(host: &dyn Host, slot: &str, fresh: bool) -> Transport {
         let path = std::path::PathBuf::from(host.store_location(slot)).join(FILE);
         let (requests, received) = std::sync::mpsc::channel::<Pending>();
         let (closed_tx, closed) = oneshot::channel();
@@ -177,6 +200,13 @@ impl SearchIndex {
                 let opened = path
                     .parent()
                     .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| {
+                        if fresh {
+                            remove_index_files(&path)
+                        } else {
+                            Ok(())
+                        }
+                    })
                     .map_err(|e| e.to_string())
                     .and_then(|()| {
                         dirac_index::Index::open(&path, dirac_index::Journal::Wal)
@@ -213,7 +243,7 @@ impl SearchIndex {
     }
 
     #[cfg(target_family = "wasm")]
-    fn own_transport(_host: &dyn Host, _slot: &str) -> Transport {
+    fn own_transport(_host: &dyn Host, _slot: &str, _fresh: bool) -> Transport {
         Transport::None
     }
 
@@ -241,11 +271,23 @@ impl SearchIndex {
                     Err(_) => Err(IndexError::Failed("the index is closed".to_owned())),
                 }
             }
-            Transport::Host { host, slot } => {
-                host.search_index(slot, op).await.map_err(|e| match e {
+            Transport::Host {
+                host,
+                slot,
+                cleared,
+            } => {
+                let failure = |e| match e {
                     crate::host::IndexFailure::Unavailable(why) => IndexError::Unavailable(why),
                     crate::host::IndexFailure::Failed(message) => IndexError::Failed(message),
-                })
+                };
+                {
+                    let mut cleared = cleared.lock().await;
+                    if !*cleared {
+                        host.clear_search_index(slot).await.map_err(failure)?;
+                        *cleared = true;
+                    }
+                }
+                host.search_index(slot, op).await.map_err(failure)
             }
             Transport::None => Err(IndexError::Unavailable(IndexUnavailable::NoStorage)),
         }
@@ -346,7 +388,7 @@ impl SearchIndex {
                     tracing::warn!("the search index did not close in time");
                 }
             }
-            Transport::Host { host, slot } => {
+            Transport::Host { host, slot, .. } => {
                 let _ = host.search_index(slot, Op::Close).await;
             }
             Transport::None => {}

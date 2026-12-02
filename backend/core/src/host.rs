@@ -104,6 +104,14 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         Err(IndexFailure::Unavailable(IndexUnavailable::NoStorage))
     }
 
+    /// Deletes whatever search index the account in `slot` may have left,
+    /// on a host that `keeps_search_index`: a login runs this before its
+    /// index opens, in case the slot's last account could not delete its
+    /// own. Fails while the host cannot tell whether one is left.
+    async fn clear_search_index(&self, _slot: &str) -> Result<(), IndexFailure> {
+        Ok(())
+    }
+
     /// The proxy every request to a homeserver goes through, as a URL
     /// (`http://`, `socks5://` or `socks5h://`). Only native hosts have one;
     /// in a browser the browser decides.

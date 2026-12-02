@@ -261,11 +261,15 @@ export class WebTransport implements Transport {
       const channel = new MessageChannel();
       index.postMessage({ t: 'open', slot }, [channel.port1]);
       port.postMessage({ t: 'index' }, [channel.port2]);
-      // Held while this tab runs the backend; let go when it stops.
+      // Held while this tab runs the backend, and while the account's
+      // worker runs; let go when either stops.
       return new Promise<void>((resolve) => {
         release = () => {
           index.terminate();
           resolve();
+        };
+        index.onmessage = (event: MessageEvent<{ t?: string }>) => {
+          if (event.data?.t === 'ended') release?.();
         };
       });
     });
