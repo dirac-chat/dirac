@@ -454,6 +454,11 @@ pub struct AttachmentThumbnail {
 pub struct Sent {
     /// The transaction ID of the local echo.
     pub txn_id: String,
+    /// The room's queue had this message under the transaction ID the caller
+    /// chose already (one handed over again after a restart): nothing was
+    /// uploaded or queued again.
+    #[serde(default)]
+    pub already: bool,
 }
 
 /// What `timeline.cancel` did.

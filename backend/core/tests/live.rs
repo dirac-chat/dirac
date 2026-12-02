@@ -5921,6 +5921,9 @@ struct UploadGate {
     passed: Arc<std::sync::atomic::AtomicU32>,
     /// Whether sync requests wait before they are passed.
     syncs_held: tokio::sync::watch::Sender<bool>,
+    /// Whether requests that send an event to a room wait before they are
+    /// passed.
+    sends_held: tokio::sync::watch::Sender<bool>,
 }
 
 impl UploadGate {
@@ -5944,6 +5947,7 @@ impl UploadGate {
             abandoned: tokio::sync::watch::channel(0).0,
             passed: Default::default(),
             syncs_held: tokio::sync::watch::channel(false).0,
+            sends_held: tokio::sync::watch::channel(false).0,
         };
         let relay = gate.clone();
         tokio::spawn(async move {
@@ -5989,6 +5993,12 @@ impl UploadGate {
     /// Holds sync requests back, or lets them and the held ones through.
     fn hold_syncs(&self, held: bool) {
         self.syncs_held.send_replace(held);
+    }
+
+    /// Holds requests that send an event to a room back, or lets them and
+    /// the held ones through.
+    fn hold_sends(&self, held: bool) {
+        self.sends_held.send_replace(held);
     }
 
     fn passed(&self) -> u32 {
@@ -6062,6 +6072,12 @@ impl UploadGate {
         }
         if has(b"/sync") {
             let mut held = self.syncs_held.subscribe();
+            if held.wait_for(|held| !*held).await.is_err() {
+                return Ok(());
+            }
+        }
+        if line.starts_with(b"PUT ") && has(b"/send/") {
+            let mut held = self.sends_held.subscribe();
             if held.wait_for(|held| !*held).await.is_err() {
                 return Ok(());
             }
@@ -6569,6 +6585,80 @@ async fn attachments_go_through_the_send_queue() {
     let timeline = ui
         .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
         .await;
+
+    // A file handed over twice at once under the transaction ID the caller
+    // chose (as when a restart and another tab take the same submission up)
+    // goes up and is queued once: the other call hears that the room's
+    // queue has it already. Another message under that ID is refused, and
+    // the ID is its room's own: calling it back from another room calls
+    // nothing back here. Its event is held on its way meanwhile.
+    gate.hold_sends(true);
+    let txn_id = format!(
+        "dirac-twice-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let chosen = |file: &str| SendAttachmentParams {
+        txn_id: Some(txn_id.clone()),
+        ..direct(file, "twice.png")
+    };
+    host.put_file("twice-a", some_bytes(256 * 1024, 9));
+    host.put_file("twice-b", some_bytes(256 * 1024, 9));
+    let passed = gate.passed();
+    let first = ui.start::<p::TimelineSendAttachment>(Some(&bob), chosen("twice-a"));
+    let second = ui.start::<p::TimelineSendAttachment>(Some(&bob), chosen("twice-b"));
+    let first = ui
+        .answer::<p::TimelineSendAttachment>(first)
+        .await
+        .expect("the first call");
+    let second = ui
+        .answer::<p::TimelineSendAttachment>(second)
+        .await
+        .expect("the second call");
+    assert_eq!(
+        (first.txn_id.as_str(), second.txn_id.as_str()),
+        (txn_id.as_str(), txn_id.as_str())
+    );
+    assert!(
+        first.already != second.already,
+        "one call queued the file: {first:?}, {second:?}"
+    );
+    assert_eq!(gate.passed(), passed + 1, "the file went up once");
+    let other = ui.start::<p::TimelineSend>(
+        Some(&bob),
+        SendParams {
+            txn_id: Some(txn_id.clone()),
+            ..text("not the file")
+        },
+    );
+    let error = ui
+        .answer::<p::TimelineSend>(other)
+        .await
+        .expect_err("another message under the ID is refused");
+    assert_eq!(error.code, ErrorCode::BadRequest, "{error:?}");
+    let elsewhere = ui.start::<p::TimelineCancel>(
+        Some(&bob),
+        ItemParams {
+            room_id: plain_room.clone(),
+            focus: Focus::Live,
+            item_id: txn_id.clone(),
+        },
+    );
+    ui.answer::<p::TimelineCancel>(elsewhere)
+        .await
+        .expect_err("the other room has nothing under the ID");
+    gate.hold_sends(false);
+    let echoes = ui
+        .wait(timeline, "the file sent under the chosen ID", |r| {
+            let all = attachments(&r.list, "twice.png");
+            all.iter()
+                .any(|item| item["eventId"].is_string())
+                .then_some(all.len())
+        })
+        .await;
+    assert_eq!(echoes, 1, "one message in the timeline");
 
     // A session that ends while the account stays takes what it queued
     // with it: signing in again on the same stores sends none of it, and

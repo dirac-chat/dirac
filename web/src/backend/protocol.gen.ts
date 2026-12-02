@@ -1003,7 +1003,13 @@ export type Sent = {
 /**
  * The transaction ID of the local echo.
  */
-txnId: string, };
+txnId: string, 
+/**
+ * The room's queue had this message under the transaction ID the caller
+ * chose already (one handed over again after a restart): nothing was
+ * uploaded or queued again.
+ */
+already: boolean, };
 
 /**
  * What a homeserver offers, gathered before login.

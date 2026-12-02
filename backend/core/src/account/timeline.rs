@@ -6,7 +6,7 @@
 //! the JSON the SDK kept.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
 };
 
@@ -28,11 +28,13 @@ use matrix_sdk::{
     TransmissionProgress,
     room::Receipts,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId,
+        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId,
         api::client::receipt::create_receipt::v3::ReceiptType,
         events::room::message::RoomMessageEventContent, serde::Raw,
     },
+    store::{DependentQueuedRequestKind, QueuedRequestKind},
 };
+
 use matrix_sdk_ui::timeline::{
     EventSendState, EventTimelineItem, MsgLikeContent, MsgLikeKind, Profile, SendTarget,
     TimelineBuilder, TimelineDetails, TimelineEventFocusThreadMode, TimelineEventItemId,
@@ -71,8 +73,63 @@ pub(crate) struct Timelines {
     /// their local echoes exactly as sent.
     sent: Mutex<VecDeque<(String, Value)>>,
     /// The send queue's handles of the events this device queued lately,
-    /// for calling one back before its local echo is in a timeline.
-    handles: Mutex<VecDeque<matrix_sdk::send_queue::SendHandle>>,
+    /// with their rooms, for calling one back before its local echo is in a
+    /// timeline.
+    handles: Mutex<VecDeque<(OwnedRoomId, matrix_sdk::send_queue::SendHandle)>>,
+    /// The transaction IDs callers chose, by room, while a call checks
+    /// whether the room's queue has its message and queues it: one call at a
+    /// time for each.
+    admitting: Admitting,
+}
+
+type Admitting =
+    Arc<Mutex<HashMap<(OwnedRoomId, OwnedTransactionId), Arc<tokio::sync::Mutex<()>>>>>;
+
+/// A call's turn with the transaction ID it chose, in its room, until it has
+/// queued its message or given up.
+pub(super) struct Turn {
+    key: (OwnedRoomId, OwnedTransactionId),
+    lock: Arc<tokio::sync::Mutex<()>>,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    admitting: Admitting,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.guard.take();
+        let mut admitting = self.admitting.lock().unwrap();
+        // Only the map and this turn have the lock: no call waits for it.
+        if Arc::strong_count(&self.lock) == 2 {
+            admitting.remove(&self.key);
+        }
+    }
+}
+
+/// What a call that may have chosen its transaction ID does.
+enum Admitted {
+    /// It queues its message: under the ID it chose, if it chose one, in its
+    /// turn with that ID.
+    Queue(Option<(OwnedTransactionId, Turn)>),
+    /// The room's queue has this message under the ID already.
+    Already(OwnedTransactionId),
+}
+
+/// The answer to a call whose message the room's queue has already.
+fn already(txn_id: OwnedTransactionId) -> Sent {
+    Sent {
+        txn_id: txn_id.to_string(),
+        already: true,
+    }
+}
+
+/// The `msgtype` the SDK gives a file of this media type.
+fn attachment_msgtype(mime_type: &mime::Mime) -> &'static str {
+    match mime_type.type_() {
+        mime::IMAGE => "m.image",
+        mime::AUDIO => "m.audio",
+        mime::VIDEO => "m.video",
+        _ => "m.file",
+    }
 }
 
 impl Timelines {
@@ -114,22 +171,43 @@ impl Timelines {
         sent.push_back((txn_id.to_owned(), content));
     }
 
-    fn keep_handle(&self, handle: &matrix_sdk::send_queue::SendHandle) {
+    fn keep_handle(&self, room_id: &RoomId, handle: &matrix_sdk::send_queue::SendHandle) {
         let mut handles = self.handles.lock().unwrap();
         if handles.len() >= REMEMBERED {
             handles.pop_front();
         }
-        handles.push_back(handle.clone());
+        handles.push_back((room_id.to_owned(), handle.clone()));
     }
 
-    fn handle(&self, txn_id: &str) -> Option<matrix_sdk::send_queue::SendHandle> {
+    fn handle(&self, room_id: &str, txn_id: &str) -> Option<matrix_sdk::send_queue::SendHandle> {
         self.handles
             .lock()
             .unwrap()
             .iter()
             .rev()
-            .find(|handle| handle.transaction_id().as_str() == txn_id)
-            .cloned()
+            .find(|(room, handle)| {
+                room.as_str() == room_id && handle.transaction_id().as_str() == txn_id
+            })
+            .map(|(_, handle)| handle.clone())
+    }
+
+    /// Waits for the turn with a transaction ID in a room.
+    async fn turn(&self, room_id: &RoomId, txn_id: &OwnedTransactionId) -> Turn {
+        let key = (room_id.to_owned(), txn_id.clone());
+        let lock = self
+            .admitting
+            .lock()
+            .unwrap()
+            .entry(key.clone())
+            .or_default()
+            .clone();
+        let guard = lock.clone().lock_owned().await;
+        Turn {
+            key,
+            lock,
+            guard: Some(guard),
+            admitting: self.admitting.clone(),
+        }
     }
 
     /// The media type a local echo gives a file or thumbnail at this
@@ -788,70 +866,114 @@ impl Active {
         }
     }
 
-    /// The transaction ID the caller chose, and whether the room's queue
-    /// holds something under it already: a message handed over again after a
-    /// restart.
-    async fn chosen_txn_id(
+    /// Takes the turn with the transaction ID the caller chose, if it chose
+    /// one, and tells whether the room's queue has the message under it
+    /// already: one handed over again after a restart, or by a call still
+    /// under way. A different message there under the ID is refused.
+    async fn admit(
         &self,
         room: &matrix_sdk::Room,
         txn_id: Option<&str>,
-    ) -> Result<Option<(OwnedTransactionId, bool)>> {
+        event_type: &str,
+        msgtype: Option<&str>,
+    ) -> Result<Admitted> {
         let Some(txn_id) = txn_id else {
-            return Ok(None);
+            return Ok(Admitted::Queue(None));
         };
         let txn_id = OwnedTransactionId::from(txn_id);
+        let turn = self.timelines.turn(room.room_id(), &txn_id).await;
         let store = self.client.state_store();
         let internal = |e: matrix_sdk::StoreError| {
             BackendError::internal(format!("reading the send queue: {e}"))
         };
-        let queued = store
+        // The event type and `msgtype` of what is queued under the ID; none
+        // for a request of another kind.
+        let mut queued: Option<Option<(String, Option<String>)>> = store
             .load_send_queue_requests(room.room_id())
             .await
             .map_err(internal)?
-            .iter()
-            .any(|request| request.transaction_id == txn_id)
-            || store
+            .into_iter()
+            .find(|request| request.transaction_id == txn_id)
+            .map(|request| match request.kind {
+                QueuedRequestKind::Event { content, .. } => {
+                    let (raw, event_type) = content.raw();
+                    let msgtype = raw.get_field::<String>("msgtype").ok().flatten();
+                    Some((event_type.to_owned(), msgtype))
+                }
+                _ => None,
+            });
+        if queued.is_none() {
+            queued = store
                 .load_dependent_queued_requests(room.room_id())
                 .await
                 .map_err(internal)?
-                .iter()
-                .any(|request| *request.own_transaction_id == *txn_id);
-        Ok(Some((txn_id, queued)))
+                .into_iter()
+                .find(|request| *request.own_transaction_id == *txn_id)
+                .map(|request| match request.kind {
+                    DependentQueuedRequestKind::FinishUpload { local_echo, .. } => Some((
+                        "m.room.message".to_owned(),
+                        Some(local_echo.msgtype().to_owned()),
+                    )),
+                    _ => None,
+                });
+        }
+        match queued {
+            None => Ok(Admitted::Queue(Some((txn_id, turn)))),
+            // A text edited while it waits has other words: only its kind
+            // tells it apart.
+            Some(Some((queued_type, queued_msgtype)))
+                if queued_type == event_type && queued_msgtype.as_deref() == msgtype =>
+            {
+                Ok(Admitted::Already(txn_id))
+            }
+            Some(_) => Err(BackendError::bad_request(
+                "another message is queued under this transaction ID",
+            )),
+        }
     }
 
     pub(super) async fn send(&self, params: SendParams) -> Result<Sent> {
-        let _queueing = self.queue_gate.queueing().await?;
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
-        let chosen = self
-            .chosen_txn_id(timeline.room(), params.txn_id.as_deref())
-            .await?;
-        if let Some((txn_id, true)) = &chosen {
-            return Ok(Sent {
-                txn_id: txn_id.to_string(),
-            });
-        }
+        let event_type = params
+            .event_type
+            .unwrap_or_else(|| "m.room.message".to_owned());
+        // The turn with the ID first, then the queue: always in this order.
+        let chosen = match self
+            .admit(
+                timeline.room(),
+                params.txn_id.as_deref(),
+                &event_type,
+                params.content.get("msgtype").and_then(Value::as_str),
+            )
+            .await?
+        {
+            Admitted::Queue(chosen) => chosen,
+            Admitted::Already(txn_id) => return Ok(already(txn_id)),
+        };
+        let _queueing = self.queue_gate.queueing().await?;
         let mut content = params.content;
         let object = content
             .as_object_mut()
             .ok_or_else(|| BackendError::bad_request("the content must be an object"))?;
         Self::relate(&timeline, &params.focus, params.reply_to.as_deref(), object).await;
 
-        let event_type = params
-            .event_type
-            .unwrap_or_else(|| "m.room.message".to_owned());
         let raw = Raw::from_json(serde_json::value::to_raw_value(&content).context("the content")?);
         let queue = timeline.room().send_queue();
         let mut sending = queue.send_raw(raw, event_type);
-        if let Some((txn_id, _)) = chosen {
-            sending = sending.with_transaction_id(txn_id);
+        if let Some((txn_id, _)) = &chosen {
+            sending = sending.with_transaction_id(txn_id.clone());
         }
         let handle = sending
             .await
             .map_err(|e| BackendError::internal(format!("queueing the event: {e}")))?;
         let txn_id = handle.transaction_id().to_string();
-        self.timelines.keep_handle(&handle);
+        self.timelines
+            .keep_handle(timeline.room().room_id(), &handle);
         self.timelines.remember(&txn_id, content);
-        Ok(Sent { txn_id })
+        Ok(Sent {
+            txn_id,
+            already: false,
+        })
     }
 
     pub(super) async fn send_attachment(
@@ -860,20 +982,24 @@ impl Active {
         data: Vec<u8>,
         thumbnail: Option<Vec<u8>>,
     ) -> Result<Sent> {
-        let _queueing = self.queue_gate.queueing().await?;
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
-        let chosen = self
-            .chosen_txn_id(timeline.room(), params.txn_id.as_deref())
-            .await?;
-        if let Some((txn_id, true)) = &chosen {
-            return Ok(Sent {
-                txn_id: txn_id.to_string(),
-            });
-        }
         let mime_type: mime::Mime = params
             .mime_type
             .parse()
             .unwrap_or(mime::APPLICATION_OCTET_STREAM);
+        let chosen = match self
+            .admit(
+                timeline.room(),
+                params.txn_id.as_deref(),
+                "m.room.message",
+                Some(attachment_msgtype(&mime_type)),
+            )
+            .await?
+        {
+            Admitted::Queue(chosen) => chosen,
+            Admitted::Already(txn_id) => return Ok(already(txn_id)),
+        };
+        let _queueing = self.queue_gate.queueing().await?;
         let mut content = params.content;
         let object = content
             .as_object_mut()
@@ -881,8 +1007,8 @@ impl Active {
         Self::relate(&timeline, &params.focus, params.reply_to.as_deref(), object).await;
         let mut config =
             attachment_config(object, &params.filename, thumbnail.zip(params.thumbnail))?;
-        if let Some((txn_id, _)) = chosen {
-            config = config.txn_id(txn_id);
+        if let Some((txn_id, _)) = &chosen {
+            config = config.txn_id(txn_id.clone());
         }
 
         // The local echo's content, as the queue announces it, is kept before
@@ -905,7 +1031,8 @@ impl Active {
                 e => BackendError::internal(format!("queueing the attachment: {e}")),
             })?;
         let txn_id = handle.transaction_id().to_string();
-        self.timelines.keep_handle(&handle);
+        self.timelines
+            .keep_handle(timeline.room().room_id(), &handle);
         while let Ok(update) = updates.try_recv() {
             if let matrix_sdk::send_queue::RoomSendQueueUpdate::NewLocalEvent(echo) = update
                 && echo.transaction_id == handle.transaction_id()
@@ -914,7 +1041,10 @@ impl Active {
                 self.timelines.remember(&txn_id, content);
             }
         }
-        Ok(Sent { txn_id })
+        Ok(Sent {
+            txn_id,
+            already: false,
+        })
     }
 
     /// `timeline.sendAttachment` with `direct`: the file is uploaded now (once
@@ -938,18 +1068,24 @@ impl Active {
         // purge must not wait for.
         self.queue_gate.released().await?;
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
-        let chosen = self
-            .chosen_txn_id(timeline.room(), params.txn_id.as_deref())
-            .await?;
-        if let Some((txn_id, true)) = &chosen {
-            return Ok(Sent {
-                txn_id: txn_id.to_string(),
-            });
-        }
         let mime_type: mime::Mime = params
             .mime_type
             .parse()
             .unwrap_or(mime::APPLICATION_OCTET_STREAM);
+        // Held through the upload: a call with the same ID waits, and then
+        // finds the message queued, without uploading the file again.
+        let chosen = match self
+            .admit(
+                timeline.room(),
+                params.txn_id.as_deref(),
+                "m.room.message",
+                Some(attachment_msgtype(&mime_type)),
+            )
+            .await?
+        {
+            Admitted::Queue(chosen) => chosen,
+            Admitted::Already(txn_id) => return Ok(already(txn_id)),
+        };
         let mut content = params.content;
         let object = content
             .as_object_mut()
@@ -975,14 +1111,15 @@ impl Active {
             .await
             .map_err(|e| BackendError::internal(format!("opening the send queue: {e}")))?;
         let mut send = queue.send_raw(raw, "m.room.message".to_owned());
-        if let Some((txn_id, _)) = chosen {
-            send = send.with_transaction_id(txn_id);
+        if let Some((txn_id, _)) = &chosen {
+            send = send.with_transaction_id(txn_id.clone());
         }
         let handle = send
             .await
             .map_err(|e| BackendError::internal(format!("queueing the attachment: {e}")))?;
         let txn_id = handle.transaction_id().to_string();
-        self.timelines.keep_handle(&handle);
+        self.timelines
+            .keep_handle(timeline.room().room_id(), &handle);
         while let Ok(update) = updates.try_recv() {
             if let matrix_sdk::send_queue::RoomSendQueueUpdate::NewLocalEvent(echo) = update
                 && echo.transaction_id == handle.transaction_id()
@@ -991,7 +1128,10 @@ impl Active {
                 self.timelines.remember(&txn_id, content);
             }
         }
-        Ok(Sent { txn_id })
+        Ok(Sent {
+            txn_id,
+            already: false,
+        })
     }
 
     pub(super) async fn edit(&self, params: EditParams) -> Result<()> {
@@ -1102,7 +1242,7 @@ impl Active {
             Ok(item) => item,
             // A message queued a moment ago, by the transaction ID it was
             // queued under: its local echo may not be in the timeline yet.
-            Err(error) => match self.timelines.handle(&params.item_id) {
+            Err(error) => match self.timelines.handle(&params.room_id, &params.item_id) {
                 Some(handle) => {
                     let cancelled = handle
                         .abort_unless_being_sent()
