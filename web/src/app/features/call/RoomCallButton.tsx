@@ -31,12 +31,16 @@ export function RoomCallButton({ roomId, direct, canCall }: RoomCallButtonProps)
 
   const ongoing = call !== undefined;
   const inOtherCall = callEmbed !== undefined && callEmbed.roomId !== roomId;
+  // This device is in the call from another window: a second one here
+  // would be refused.
+  const inOtherWindow = callEmbed === undefined && call?.mine === true;
 
   let reason: string | undefined;
   if (callsDisabled) reason = 'Calls are disabled in Desktop settings';
   else if (webrtcMissing()) reason = "This system's web engine cannot make calls";
   else if (!canCall) reason = "You don't have permission to call here";
   else if (inOtherCall) reason = 'End the current call to call here';
+  else if (inOtherWindow) reason = 'You are in this call in another window';
   else if (!ongoing && !livekitSupported) reason = 'Your homeserver does not support calling';
   const label = ongoing ? 'Join Call' : 'Start Call';
 

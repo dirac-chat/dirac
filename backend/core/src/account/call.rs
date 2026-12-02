@@ -99,6 +99,8 @@ const AVATAR_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// How long a `.well-known` lookup may take.
 const WELL_KNOWN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a call's start waits for the room's member list.
+const MEMBERS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The widget actions answered here.
 const GET_RTC_TRANSPORTS: &str = "org.matrix.msc4515.get_rtc_transports";
@@ -181,10 +183,16 @@ impl Active {
                 None,
             )
             .await?;
-        if !room.are_members_synced()
-            && let Err(error) = room.sync_members().await
-        {
-            tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list for a call");
+        if !room.are_members_synced() {
+            let fetching = room.clone();
+            let fetch = spawn(async move {
+                if let Err(error) = fetching.sync_members().await {
+                    tracing::warn!(room = %fetching.room_id(), %error, "could not fetch the member list for a call");
+                }
+            });
+            // A large room on a slow homeserver: the call starts without
+            // waiting longer, and the list comes in meanwhile.
+            let _ = matrix_sdk::timeout::timeout(fetch, MEMBERS_PATIENCE).await;
         }
         ready.notify_one();
         emitter.snap(&CallUpdate::Started {
@@ -222,10 +230,9 @@ impl Active {
         };
         let request = serde_json::from_str::<Value>(&params.message)
             .ok()
-            .filter(|message| {
-                message.get("api").and_then(Value::as_str) == Some("fromWidget")
-                    && message.get("response").is_none()
-            });
+            // Every `fromWidget` message is a request to the driver, as it
+            // reads them: the checks below see all it would serve.
+            .filter(|message| message.get("api").and_then(Value::as_str) == Some("fromWidget"));
         let action = request
             .as_ref()
             .and_then(|r| r.get("action"))
@@ -338,10 +345,12 @@ impl Active {
     /// host first, then on the homeserver's.
     async fn well_known_foci(&self) -> Vec<Value> {
         let homeserver = self.client.homeserver();
+        // The client's `.well-known` is on the server name's host, without
+        // the port a server name may carry.
         let mut bases = vec![format!(
             "{}://{}",
             homeserver.scheme(),
-            self.user_id.server_name()
+            self.user_id.server_name().host()
         )];
         bases.push(homeserver.as_str().trim_end_matches('/').to_owned());
         for base in bases {
@@ -539,7 +548,7 @@ impl Provider {
             ));
         }
         // To-device messages: the call's encryption keys, and the legacy
-        // call signalling Element Call still asks for.
+        // call signaling Element Call still asks for.
         for kind in [
             "io.element.call.encryption_keys",
             "m.rtc.encryption_key",
