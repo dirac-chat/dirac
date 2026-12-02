@@ -181,6 +181,41 @@ export type FetchSpaceHierarchyLevelData = {
   rooms: Map<string, HierarchyRoom>;
 };
 
+type RawRequest = (
+  method: 'raw.request',
+  params: { method: string; path: string; query: [string, string][] }
+) => Promise<unknown>;
+
+/**
+ * One page of one level of a space's hierarchy. A homeserver that does not
+ * know the stable endpoint yet is asked at the one MSC2946 gave it first.
+ */
+export const requestHierarchyPage = async (
+  command: RawRequest,
+  roomId: string,
+  from: string | undefined
+): Promise<HierarchyPage> => {
+  const query: [string, string][] = [
+    ['limit', String(PER_PAGE_COUNT)],
+    ['max_depth', '1'],
+    ['suggested_only', 'false'],
+  ];
+  if (from) query.push(['from', from]);
+  const at = (prefix: string) =>
+    command('raw.request', {
+      method: 'GET',
+      path: `${prefix}/rooms/${encodeURIComponent(roomId)}/hierarchy`,
+      query,
+    }) as Promise<HierarchyPage | null>;
+  const answer = await at('/_matrix/client/v1').catch((error) => {
+    if (error instanceof BackendError && error.errcode === ErrorCode.M_UNRECOGNIZED) {
+      return at('/_matrix/client/unstable/org.matrix.msc2946');
+    }
+    throw error;
+  });
+  return answer ?? {};
+};
+
 /** One level of a space's hierarchy, as its homeserver describes it. */
 export const useFetchSpaceHierarchyLevel = (
   roomId: string,
@@ -191,20 +226,8 @@ export const useFetchSpaceHierarchyLevel = (
   const pageNoRef = useRef(0);
 
   const fetchLevel = useCallback(
-    async ({ pageParam }: { pageParam: string | undefined }): Promise<HierarchyPage> => {
-      const query: [string, string][] = [
-        ['limit', String(PER_PAGE_COUNT)],
-        ['max_depth', '1'],
-        ['suggested_only', 'false'],
-      ];
-      if (pageParam) query.push(['from', pageParam]);
-      const answer = (await command('raw.request', {
-        method: 'GET',
-        path: `/_matrix/client/v1/rooms/${encodeURIComponent(roomId)}/hierarchy`,
-        query,
-      })) as HierarchyPage | null;
-      return answer ?? {};
-    },
+    ({ pageParam }: { pageParam: string | undefined }): Promise<HierarchyPage> =>
+      requestHierarchyPage(command, roomId, pageParam),
     [roomId, command]
   );
 

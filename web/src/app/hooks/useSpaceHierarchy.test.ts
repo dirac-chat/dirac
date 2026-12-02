@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { RoomSummary, SpaceChild, SpaceNode } from '../../backend/protocol.gen';
-import { getSpaceHierarchy } from './useSpaceHierarchy';
+import { BackendError } from '../../backend/client';
+import { getSpaceHierarchy, requestHierarchyPage } from './useSpaceHierarchy';
 
 const child = (roomId: string, ts: number, extra: Partial<SpaceChild> = {}): SpaceChild => ({
   roomId,
@@ -82,4 +83,41 @@ test('spaces that list each other do not go round in circles', () => {
     ['!guild', []],
     ['!wing', []],
   ]);
+});
+
+const refusal = (errcode: string, status: number) =>
+  new BackendError({ code: 'matrix', message: errcode, matrix: { errcode, status } });
+
+test('a homeserver without the stable hierarchy endpoint is asked at the MSC2946 one', async () => {
+  const paths: string[] = [];
+  const page = await requestHierarchyPage(
+    async (_method, { path }) => {
+      paths.push(path);
+      if (path.startsWith('/_matrix/client/v1/')) throw refusal('M_UNRECOGNIZED', 404);
+      return { rooms: [{ room_id: '!hall' }] };
+    },
+    '!guild',
+    'next'
+  );
+  assert.deepEqual(page, { rooms: [{ room_id: '!hall' }] });
+  assert.deepEqual(paths, [
+    '/_matrix/client/v1/rooms/!guild/hierarchy',
+    '/_matrix/client/unstable/org.matrix.msc2946/rooms/!guild/hierarchy',
+  ]);
+});
+
+test('any other refusal of the hierarchy is not retried elsewhere', async () => {
+  const paths: string[] = [];
+  await assert.rejects(
+    requestHierarchyPage(
+      async (_method, { path }) => {
+        paths.push(path);
+        throw refusal('M_FORBIDDEN', 403);
+      },
+      '!guild',
+      undefined
+    ),
+    /M_FORBIDDEN/
+  );
+  assert.equal(paths.length, 1);
 });
