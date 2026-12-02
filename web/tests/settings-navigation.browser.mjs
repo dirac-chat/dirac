@@ -161,7 +161,30 @@ try {
   await state('page');
   await depth(2);
   await position(0);
-  await swipe(70, 500, 150, 500, 20);
+  // A short, fast fling. Dispatched inside the page: the gesture reads its
+  // speed from the clock between touch events, and each event sent from here
+  // costs a round trip that, on a busy machine, makes the fling slow.
+  await page.evaluate(async () => {
+    const el = document.elementFromPoint(70, 500);
+    if (!el) throw new Error('Nothing under the fling');
+    const send = (type, x) => {
+      const touch = new Touch({ identifier: 0, target: el, clientX: x, clientY: 500 });
+      el.dispatchEvent(
+        new TouchEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          touches: type === 'touchend' ? [] : [touch],
+          changedTouches: [touch],
+        })
+      );
+    };
+    send('touchstart', 70);
+    for (let i = 1; i <= 5; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 4));
+      send('touchmove', 70 + 16 * i);
+    }
+    send('touchend', 150);
+  });
   await state('menu');
   await position(334);
   await page.setViewportSize({ width: 430, height: 844 });
