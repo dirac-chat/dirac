@@ -288,14 +288,15 @@ try {
   uploads.mode = 'hold';
   const avatarFile = await stage(picture);
   const seenBeforeAvatar = uploads.seen;
-  const avatar = request(
-    first,
-    'media.upload',
-    { file: avatarFile, mimeType: 'image/png', progress: 'avatar' },
-    carol
-  ).then(
-    () => 'uploaded',
-    (error) => error.code
+  // The error's code is read in the page: Playwright passes on only the
+  // message of an error thrown there.
+  const avatar = first.evaluate(
+    ([p, a]) =>
+      window.backendHarness.request('media.upload', p, a).then(
+        () => 'uploaded',
+        (error) => error.code
+      ),
+    [{ file: avatarFile, mimeType: 'image/png', progress: 'avatar' }, carol]
   );
   while (uploads.seen === seenBeforeAvatar && Date.now() < deadline) {
     // eslint-disable-next-line no-await-in-loop

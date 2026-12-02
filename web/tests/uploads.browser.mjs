@@ -311,9 +311,14 @@ const run = async (first) => {
       assert.ok(abandoned.abandoned && abandoned.received < abandoned.length, JSON.stringify(abandoned));
       // The text came back to the composer.
       await composer.getByText('kept away').waitFor(PATIENCE);
+      // Cleared key by key: WebKit's editor selects nothing on Control+A.
       await composer.click();
-      await page.keyboard.press('Control+A');
-      await page.keyboard.press('Delete');
+      await page.keyboard.press('End');
+      for (let i = 0; i < 'kept away'.length; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await page.keyboard.press('Backspace');
+      }
+      await eventually(async () => !(await composer.innerText()).includes('kept away'));
 
       // A text sent while such an upload is under way waits for it, and
       // follows it once it is up.
@@ -330,7 +335,11 @@ const run = async (first) => {
         timeout: 120_000,
       });
       assert.equal(gate.standIns, standInsBefore + 1);
-      assert.ok(isBefore(await order(), 'kept away again', 'after the big file'), await order());
+      const sentOrder = await order();
+      assert.ok(
+        isBefore(sentOrder, 'kept away again', 'after the big file'),
+        JSON.stringify(sentOrder)
+      );
       assert.deepEqual(await withBody('kept away'), []);
     } finally {
       gate.mode = 'pass';
