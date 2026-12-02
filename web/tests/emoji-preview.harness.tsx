@@ -97,7 +97,7 @@ function sendTouch(target: Element, type: string, x = 4, count = 1) {
 }
 
 // A click as a finger or a mouse makes it. `element.click()` stands for the
-// keyboard (detail 0), which activates even after a cancelled touch.
+// keyboard (detail 0), which activates even after a canceled touch.
 const pointerClick = (pointerType: 'touch' | 'mouse') =>
   new PointerEvent('click', { bubbles: true, cancelable: true, detail: 1, pointerType });
 
