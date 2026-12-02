@@ -87,7 +87,11 @@ export const nativeDestinationFor = (mode: DownloadSaveMode): NativeDestination 
  */
 export type SaveFileOptions = {
   mode?: DownloadSaveMode;
-  /** A secret (a recovery key, exported keys): saved readable by the user alone. */
+  /**
+   * A secret (a recovery key, exported keys): saved readable by the user
+   * alone on Linux and macOS. On Windows, and through Android's document
+   * picker, it takes the access of the place it is saved in.
+   */
   secret?: boolean;
 };
 

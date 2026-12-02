@@ -484,7 +484,9 @@ async fn download<R: Runtime>(
 /// file this page staged under that ID, as `name`: where the user picks in
 /// the Save dialog, or with `destination: "downloads"` in the download
 /// folder where the platform allows. Staged bytes the page calls `secret`
-/// (a recovery key, exported keys) are saved readable by the user alone.
+/// (a recovery key, exported keys) are saved readable by the user alone on
+/// Linux and macOS; on Windows, and through Android's document picker, the
+/// file takes the access of the place it is saved in.
 /// Answers `"saved"`, or `"dismissed"` when the user closed the dialog.
 #[tauri::command]
 async fn save<R: Runtime>(

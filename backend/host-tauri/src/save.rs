@@ -427,7 +427,8 @@ fn end(op: Op) {
     drop(op.step);
 }
 
-/// Makes `dir`, readable by the user alone.
+/// Makes `dir`, readable by the user alone on Unix. On Windows it takes
+/// the access its parent passes on (for the app's own data, the user's).
 pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -442,7 +443,8 @@ pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
-/// Makes a new file at `path`, readable and writable by the user alone.
+/// Makes a new file at `path`, readable and writable by the user alone on
+/// Unix. On Windows it takes the access its folder passes on.
 pub(crate) fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -457,7 +459,8 @@ pub(crate) fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
 /// Makes a new file at `path` for the user, with the access a new file of
 /// theirs gets (the usual mode less their umask), or, for a secret, readable
 /// and writable by them alone. The mode is given when the file is made, so
-/// that the umask applies and nothing is changed afterwards.
+/// that the umask applies and nothing is changed afterwards. On Windows
+/// `secret` changes nothing: the file takes the access its folder passes on.
 fn new_file(path: &Path, secret: bool) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -640,7 +643,8 @@ pub(crate) enum Content {
     /// Bytes the page staged.
     Bytes(Vec<u8>),
     /// Bytes the page staged as a secret (a recovery key, exported keys):
-    /// saved readable by the user alone.
+    /// saved readable by the user alone on Linux and macOS (see
+    /// [`new_file`]; through Android's document picker the provider decides).
     Secret(Vec<u8>),
 }
 
