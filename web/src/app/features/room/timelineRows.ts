@@ -10,6 +10,8 @@ export type TimelineRow = {
   dayDivider: boolean;
   /** The "New Messages" line goes above the row. */
   newDivider: boolean;
+  /** For the end of a poll: the poll, whose final results the row shows. */
+  poll?: EventItem;
 };
 
 export type RowOptions = {
@@ -40,6 +42,9 @@ export const isShown = (item: EventItem, options: RowOptions): boolean => {
     case 'poll':
     case 'utd':
       return true;
+    // Shown with its poll, when it is the end that counts: see `buildRows`.
+    case 'pollEnd':
+      return true;
     case 'redacted':
       return options.showHidden;
     case 'membership':
@@ -57,7 +62,14 @@ export const isShown = (item: EventItem, options: RowOptions): boolean => {
 /** Rows that look like messages: sender, avatar, body. Only these collapse. */
 export const isMessageRow = (item: EventItem): boolean => {
   const { t } = item.body;
-  return t === 'message' || t === 'sticker' || t === 'poll' || t === 'utd' || t === 'redacted';
+  return (
+    t === 'message' ||
+    t === 'sticker' ||
+    t === 'poll' ||
+    t === 'pollEnd' ||
+    t === 'utd' ||
+    t === 'redacted'
+  );
 };
 
 /** What two consecutive rows must share to be shown as one block. */
@@ -77,6 +89,26 @@ export const buildRows = (
   let previous: EventItem | undefined;
   let markerPassed = false;
 
+  // The end of a poll shows the poll's final results, once: only the first
+  // end from whoever ended it in a way that counts, and only while the poll
+  // is loaded. Other ends (a second one, one by someone who may not end the
+  // poll) show nothing.
+  const polls = new Map<string, EventItem>();
+  items.forEach((entry) => {
+    if (entry.kind === 'event' && entry.body.t === 'poll' && entry.eventId) {
+      polls.set(entry.eventId, entry);
+    }
+  });
+  const endShown = new Set<string>();
+  const pollOfEnd = (item: EventItem): EventItem | undefined => {
+    if (item.body.t !== 'pollEnd') return undefined;
+    const poll = polls.get(item.body.pollEventId);
+    if (!poll || poll.body.t !== 'poll' || poll.body.poll.endedBy !== item.sender) return undefined;
+    if (endShown.has(item.body.pollEventId)) return undefined;
+    endShown.add(item.body.pollEventId);
+    return poll;
+  };
+
   items.forEach((entry) => {
     if (entry.kind === 'virtual') {
       // The read marker counts only when something was shown before it:
@@ -86,6 +118,8 @@ export const buildRows = (
     }
     const item = entry;
     if (!isShown(item, options)) return;
+    const poll = pollOfEnd(item);
+    if (item.body.t === 'pollEnd' && !poll) return;
 
     const dayDivider = previous !== undefined && !inSameDay(previous.ts, item.ts);
     // The user's own messages are not new to them.
@@ -102,7 +136,11 @@ export const buildRows = (
       blockKind(previous) === blockKind(item) &&
       minuteDifference(previous.ts, item.ts) < 2;
 
-    rows.push({ item, collapse, dayDivider, newDivider });
+    rows.push(
+      poll
+        ? { item, collapse, dayDivider, newDivider, poll }
+        : { item, collapse, dayDivider, newDivider }
+    );
     previous = item;
   });
 

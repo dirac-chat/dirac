@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 14;
+export const PROTOCOL_VERSION = 15;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -385,7 +385,11 @@ rows?: RowRule, };
  * their latest edit, because the SDK's typed content drops fields it does
  * not know.
  */
-export type EventBody = { "t": "message", eventType: string, content: JsonValue, } | { "t": "sticker", eventType: string, content: JsonValue, } | { "t": "poll", eventType: string, content: JsonValue, poll: PollState, } | { "t": "redacted",
+export type EventBody = { "t": "message", eventType: string, content: JsonValue, } | { "t": "sticker", eventType: string, content: JsonValue, } | { "t": "poll", eventType: string, content: JsonValue, poll: PollState, } | { "t": "pollEnd", eventType: string, content: JsonValue,
+/**
+ * The event the poll started with.
+ */
+pollEventId: string, } | { "t": "redacted",
 /**
  * The reason given by whoever removed the event.
  */
@@ -1117,7 +1121,16 @@ kind: string, maxSelections: number, answers: Array<PollAnswer>,
 /**
  * Answer ID to the users who chose it.
  */
-votes: Array<PollVotes>, endTs?: number, hasBeenEdited: boolean, };
+votes: Array<PollVotes>,
+/**
+ * When the poll ended: the earliest end sent by its creator or by
+ * someone who may remove it. Ends by anyone else are left out.
+ */
+endTs?: number,
+/**
+ * Who sent the end that counts.
+ */
+endedBy?: string, hasBeenEdited: boolean, };
 
 export type PollVotes = { answerId: string, voters: Array<string>, };
 

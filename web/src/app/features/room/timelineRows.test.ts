@@ -176,3 +176,58 @@ test('an event that is not shown opens on the first row after it', () => {
     exact: false,
   });
 });
+
+test('the end of a poll shows once, with the poll, when it is the end that counts', () => {
+  const pollBody = (endedBy?: string): EventBody => ({
+    t: 'poll',
+    eventType: 'org.matrix.msc3381.poll.start',
+    content: {},
+    poll: {
+      question: 'Where to?',
+      kind: 'disclosed',
+      maxSelections: 1,
+      answers: [],
+      votes: [],
+      ...(endedBy ? { endTs: NOON + 3 * MINUTE, endedBy } : {}),
+      hasBeenEdited: false,
+    },
+  });
+  const endOf = (pollEventId: string): EventBody => ({
+    t: 'pollEnd',
+    eventType: 'org.matrix.msc3381.poll.end',
+    content: {},
+    pollEventId,
+  });
+  const poll = event('@me:test', NOON, pollBody('@me:test'));
+  const pollId = (poll as EventItem).eventId as string;
+  const rows = buildRows(
+    [
+      poll,
+      // Someone who may not end it, before the end that counts.
+      event('@b:test', NOON + MINUTE, endOf(pollId)),
+      event('@me:test', NOON + 3 * MINUTE, endOf(pollId)),
+      // A second end by the same sender.
+      event('@me:test', NOON + 4 * MINUTE, endOf(pollId)),
+      // The end of a poll that is not loaded.
+      event('@me:test', NOON + 5 * MINUTE, endOf('$elsewhere')),
+    ],
+    SHOW_ALL
+  );
+  assert.deepEqual(
+    rows.map((row) => [row.item.body.t, row.item.sender, row.poll?.eventId]),
+    [
+      ['poll', '@me:test', undefined],
+      ['pollEnd', '@me:test', pollId],
+    ]
+  );
+
+  // An open poll shows no end at all.
+  const open = event('@me:test', NOON, pollBody());
+  const openId = (open as EventItem).eventId as string;
+  assert.deepEqual(
+    buildRows([open, event('@b:test', NOON + MINUTE, endOf(openId))], SHOW_ALL).map(
+      (row) => row.item.body.t
+    ),
+    ['poll']
+  );
+});

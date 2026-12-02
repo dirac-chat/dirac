@@ -29,7 +29,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     room::Receipts,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId,
+        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, UserId,
         api::client::receipt::create_receipt::v3::ReceiptType,
         events::{relation::RelationType, room::message::RoomMessageEventContent},
         serde::Raw,
@@ -340,10 +340,40 @@ impl PartialEq for Marks {
             // By what they say about notifying the room: power levels looked
             // up again after a sync that carried them are mostly the same.
             && super::matching::same_room_notifiers(self.power.as_deref(), other.power.as_deref())
+            && same_poll_enders(self.power.as_deref(), other.power.as_deref())
+    }
+}
+
+/// Whether two sets of power levels let the same users end polls of others.
+fn same_poll_enders(
+    a: Option<&matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels>,
+    b: Option<&matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels>,
+) -> bool {
+    use matrix_sdk::ruma::events::TimelineEventType;
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            a.users == b.users
+                && a.users_default == b.users_default
+                && a.redact == b.redact
+                && a.events_default == b.events_default
+                && a.events.get(&TimelineEventType::RoomRedaction)
+                    == b.events.get(&TimelineEventType::RoomRedaction)
+                && a.rules.privileged_creators == b.rules.privileged_creators
+        }
+        (None, None) => true,
+        _ => false,
     }
 }
 
 impl Marks {
+    /// Whether a user may end a poll someone else made: MSC3381 lets
+    /// whoever may remove the poll end it.
+    fn may_end_polls_of_others(&self, user_id: &UserId) -> bool {
+        self.power
+            .as_ref()
+            .is_some_and(|power| power.user_can_redact_event_of_other(user_id))
+    }
+
     /// What names the user in an event that shows `content`, the content of
     /// its latest edit if it has one: read as a message of its own, it names
     /// the user in what it says now.
@@ -375,8 +405,13 @@ fn shown_content(item: &EventTimelineItem) -> Option<Value> {
         .cloned()
 }
 
-fn poll(state: &matrix_sdk_ui::timeline::PollState) -> PollState {
-    let results = state.results();
+/// A poll as it shows: ended by the earliest end that `may_end` accepts.
+fn poll(
+    state: &matrix_sdk_ui::timeline::PollState,
+    may_end: &dyn Fn(&UserId) -> bool,
+) -> PollState {
+    let ending = state.ending_by(may_end);
+    let results = state.results_until(ending.as_ref().map(|ending| ending.timestamp));
     PollState {
         question: results.question,
         kind: results.kind.as_str().to_owned(),
@@ -398,6 +433,7 @@ fn poll(state: &matrix_sdk_ui::timeline::PollState) -> PollState {
             })
             .collect(),
         end_ts: results.end_time.map(|ts| ts.0.into()),
+        ended_by: ending.map(|ending| ending.sender.to_string()),
         has_been_edited: results.has_been_edited,
     }
 }
@@ -422,9 +458,27 @@ fn unsigned(item: &EventTimelineItem) -> Unsigned {
     }
 }
 
+/// The event a poll's end ends, from its content.
+fn poll_end_target(event_type: &str, content: Option<&Value>) -> Option<String> {
+    if !matches!(event_type, "org.matrix.msc3381.poll.end" | "m.poll.end") {
+        return None;
+    }
+    let relation = content?.get("m.relates_to")?;
+    if relation.get("rel_type")?.as_str()? != "m.reference" {
+        return None;
+    }
+    Some(relation.get("event_id")?.as_str()?.to_owned())
+}
+
 /// What an event shows. `raw` is its content as JSON when the SDK kept it;
 /// without it the typed content is serialized, which loses unknown fields.
-fn body(content: &TimelineItemContent, raw: Option<Value>, unsigned: Unsigned) -> EventBody {
+/// `may_end` tells whose ends close the event's poll, if it is one.
+fn body(
+    content: &TimelineItemContent,
+    raw: Option<Value>,
+    unsigned: Unsigned,
+    may_end: &dyn Fn(&UserId) -> bool,
+) -> EventBody {
     let event_type = content.event_type_str().unwrap_or_default();
     let raw_or = |typed: Option<Value>| raw.clone().or(typed).unwrap_or(Value::Null);
     match content {
@@ -443,7 +497,7 @@ fn body(content: &TimelineItemContent, raw: Option<Value>, unsigned: Unsigned) -
             MsgLikeKind::Poll(state) => EventBody::Poll {
                 event_type,
                 content: raw_or(None),
-                poll: poll(state),
+                poll: poll(state, may_end),
             },
             MsgLikeKind::Redacted => EventBody::Redacted {
                 reason: unsigned.redaction_reason,
@@ -455,10 +509,20 @@ fn body(content: &TimelineItemContent, raw: Option<Value>, unsigned: Unsigned) -
                     .map(|cause| lower_first(&format!("{cause:?}")))
                     .unwrap_or_else(|| "unknown".to_owned()),
             },
-            MsgLikeKind::Other(other) => EventBody::Other {
-                event_type: other.event_type().to_string(),
-                content: raw_or(None),
-            },
+            MsgLikeKind::Other(other) => {
+                let event_type = other.event_type().to_string();
+                match poll_end_target(&event_type, raw.as_ref()) {
+                    Some(poll_event_id) => EventBody::PollEnd {
+                        event_type,
+                        content: raw_or(None),
+                        poll_event_id,
+                    },
+                    None => EventBody::Other {
+                        event_type,
+                        content: raw_or(None),
+                    },
+                }
+            }
             MsgLikeKind::LiveLocation(_) => EventBody::Other {
                 event_type,
                 content: raw_or(None),
@@ -513,7 +577,10 @@ fn embedded(details: &TimelineDetails<Box<matrix_sdk_ui::timeline::EmbeddedEvent
                 sender: event.sender.to_string(),
                 sender_profile: user_ref(event.sender.as_str(), &event.sender_profile),
                 ts: event.timestamp.0.into(),
-                body: body(&event.content, None, Unsigned::default()),
+                // Whether someone else may end the poll is not known here.
+                body: body(&event.content, None, Unsigned::default(), &|user_id| {
+                    user_id == &*event.sender
+                }),
                 local: matches!(event.identifier, TimelineEventItemId::TransactionId(_)),
                 failed: false,
             }),
@@ -521,6 +588,18 @@ fn embedded(details: &TimelineDetails<Box<matrix_sdk_ui::timeline::EmbeddedEvent
         TimelineDetails::Pending => Embedded::Loading,
         TimelineDetails::Unavailable | TimelineDetails::Error(_) => Embedded::Unavailable,
     }
+}
+
+/// Who ended a poll, by these marks; `None` for an item that is no poll.
+fn poll_ended_by(item: &SdkItem, marks: &Marks) -> Option<Option<OwnedUserId>> {
+    let event = item.as_event()?;
+    let state = event.content().as_poll()?;
+    let creator = event.sender();
+    Some(
+        state
+            .ending_by(|user_id| user_id == creator || marks.may_end_polls_of_others(user_id))
+            .map(|ending| ending.sender),
+    )
 }
 
 fn shield(item: &EventTimelineItem) -> Option<Shield> {
@@ -588,7 +667,9 @@ impl Active {
                     .and_then(|content| marks.matched(item, content))
             },
             send_state,
-            body: body(content, raw, unsigned(item)),
+            body: body(content, raw, unsigned(item), &|user_id| {
+                user_id == item.sender() || marks.may_end_polls_of_others(user_id)
+            }),
             reactions: shown_order(
                 item.reactions()
                     .iter()
@@ -881,7 +962,10 @@ impl Active {
                 let changed: Vec<ListOp<TimelineItem>> = items
                     .iter()
                     .enumerate()
-                    .filter(|(_, item)| self.mark(item, &marks) != self.mark(item, &now))
+                    .filter(|(_, item)| {
+                        self.mark(item, &marks) != self.mark(item, &now)
+                            || poll_ended_by(item, &marks) != poll_ended_by(item, &now)
+                    })
                     .map(|(index, item)| ListOp::Set {
                         index: index as u32,
                         value: self.item(item, &now),
@@ -1583,7 +1667,11 @@ impl Active {
             highlighted: false,
             matched: None,
             send_state: None,
-            body: body(&content, content_json, unsigned),
+            // Outside a timeline nobody's power is known: only the poll's
+            // maker ends it, as a reply shows it.
+            body: body(&content, content_json, unsigned, &|ending| {
+                ending.sender == sender
+            }),
             reactions: Vec::new(),
             receipts: Vec::new(),
             in_reply_to,
@@ -1618,7 +1706,9 @@ impl Active {
                 sender: sender.to_string(),
                 sender_profile,
                 ts,
-                body: body(&content, raw, Unsigned::default()),
+                body: body(&content, raw, Unsigned::default(), &|ending| {
+                    ending.sender == sender
+                }),
                 local: false,
                 failed: false,
             }),

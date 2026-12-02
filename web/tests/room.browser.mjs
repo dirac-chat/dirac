@@ -633,11 +633,22 @@ const run = async (page) => {
   );
   const [north, south] = pollStart.content[`${POLL}.start`].answers.map((answer) => answer.id);
   const reference = { rel_type: 'm.reference', event_id: pollStart.event_id };
+  const pollEnd = {
+    'm.relates_to': reference,
+    [`${POLL}.end`]: {},
+    'org.matrix.msc1767.text': 'Where to? (poll ended)',
+    body: 'Where to? (poll ended)',
+  };
+  // Only whoever made the poll, or may remove it, can end it: an end from
+  // anyone else closes nothing and shows nothing.
+  await friend.sendEvent(talk, `${POLL}.end`, pollEnd);
   await friend.sendEvent(talk, `${POLL}.response`, {
     'm.relates_to': reference,
     [`${POLL}.response`]: { answers: [south] },
   });
   await poll.getByText('1 vote', { exact: true }).waitFor(PATIENCE);
+  assert.equal(await timeline.getByTestId('poll-results').count(), 0);
+  assert.equal(await poll.getByText('Poll ended').count(), 0);
   // The account's own vote is marked, counted, and sent.
   await poll.getByRole('radio', { name: 'North' }).click();
   await poll.getByRole('radio', { name: /North/, checked: true }).waitFor(PATIENCE);
@@ -656,6 +667,13 @@ const run = async (page) => {
   await poll.getByText('End poll', { exact: true }).click();
   await page.getByRole('button', { name: 'End poll', exact: true }).last().click();
   await poll.getByText('Poll ended').waitFor(PATIENCE);
+  // Where it was ended, its final results show, once.
+  const results = timeline.getByTestId('poll-results');
+  await results.getByText('Final results').waitFor(PATIENCE);
+  await results.getByText('Where to?').waitFor(PATIENCE);
+  await results.getByText('2 votes', { exact: true }).waitFor(PATIENCE);
+  assert.equal(await results.count(), 1);
+  assert.equal(await results.getByRole('radio').count(), 0);
 
   // A link to a message from long ago opens the room on that message. How
   // much of what lies between it and today gets loaded is the homeserver's

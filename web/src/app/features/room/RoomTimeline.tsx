@@ -204,6 +204,8 @@ type TimelineRowContext = {
 
 type TimelineRowProps = {
   item: EventItem;
+  /** For the end of a poll: the poll it ended. */
+  poll?: EventItem;
   collapse: boolean;
   highlight: boolean;
   edit: boolean;
@@ -216,7 +218,12 @@ const asObject = (value: unknown): Record<string, unknown> =>
     : {};
 
 /** The body of a message-like row. */
-const renderMessageBody = (item: EventItem, senderName: string, ctx: TimelineRowContext) => {
+const renderMessageBody = (
+  item: EventItem,
+  senderName: string,
+  ctx: TimelineRowContext,
+  poll?: EventItem
+) => {
   const { body } = item;
   if (body.t === 'redacted') {
     return <RedactedContent reason={body.reason} />;
@@ -276,6 +283,20 @@ const renderMessageBody = (item: EventItem, senderName: string, ctx: TimelineRow
         // Whoever made the poll closes it, and so may whoever could remove it.
         canEnd={item.isOwn || ctx.canRedact}
         nameOf={ctx.nameOf}
+      />
+    );
+  }
+  if (body.t === 'pollEnd' && poll?.body.t === 'poll') {
+    // Where the poll was ended, its final results.
+    return (
+      <PollView
+        roomId={ctx.roomId}
+        focus={ctx.focus}
+        eventId={poll.eventId}
+        poll={poll.body.poll}
+        canEnd={false}
+        nameOf={ctx.nameOf}
+        closedCard
       />
     );
   }
@@ -363,14 +384,14 @@ const describeEvent = (
   };
 };
 
-const MESSAGE_KINDS = new Set(['message', 'sticker', 'poll', 'utd', 'redacted']);
+const MESSAGE_KINDS = new Set(['message', 'sticker', 'poll', 'pollEnd', 'utd', 'redacted']);
 
 /**
  * One row of the timeline. Memoized: an item keeps its identity until the
  * backend changes it, so a row renders again only when its own event did,
  * or when what surrounds it (collapse, highlight, edit) changed.
  */
-function TimelineRowInner({ item, collapse, highlight, edit, ctx }: TimelineRowProps) {
+function TimelineRowInner({ item, poll, collapse, highlight, edit, ctx }: TimelineRowProps) {
   const senderName = item.senderProfile?.displayName || ctx.nameOf(item.sender);
   const canDelete = ctx.canRedact || (ctx.canDeleteOwn && item.isOwn);
 
@@ -439,7 +460,7 @@ function TimelineRowInner({ item, collapse, highlight, edit, ctx }: TimelineRowP
         hour24Clock={ctx.hour24Clock}
         dateFormatString={ctx.dateFormatString}
       >
-        {renderMessageBody(item, senderName, ctx)}
+        {renderMessageBody(item, senderName, ctx, poll)}
       </Message>
     );
   }
@@ -1394,6 +1415,7 @@ export function RoomTimeline({
         <TimelineEventErrorBoundary eventType={type} inset={eventErrorInset}>
           <TimelineRowView
             item={item}
+            poll={row.poll}
             collapse={row.collapse}
             highlight={highlightId === item.id}
             edit={editId === item.id}

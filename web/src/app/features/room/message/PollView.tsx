@@ -39,13 +39,26 @@ type PollViewProps = {
   /** Whether the account may close the poll. */
   canEnd: boolean;
   nameOf: (userId: string) => string;
+  /**
+   * Shows the poll as its final results, where it was ended: nothing to
+   * vote for, the result always shown.
+   */
+  closedCard?: boolean;
 };
 
 /**
  * A poll: its question, the answers to vote for, and the result as far as
  * the poll shows it. The backend counts the votes; this sends them.
  */
-export function PollView({ roomId, focus, eventId, poll, canEnd, nameOf }: PollViewProps) {
+export function PollView({
+  roomId,
+  focus,
+  eventId,
+  poll,
+  canEnd,
+  nameOf,
+  closedCard = false,
+}: PollViewProps) {
   const command = useCommand();
   const myUserId = useAccount();
   const [busy, setBusy] = useState(false);
@@ -53,12 +66,19 @@ export function PollView({ roomId, focus, eventId, poll, canEnd, nameOf }: PollV
   const [votersOf, setVotersOf] = useState<string>();
 
   const tally = useMemo(() => pollTally(poll, myUserId), [poll, myUserId]);
-  const ended = poll.endTs !== undefined;
+  const ended = closedCard || poll.endTs !== undefined;
   const undisclosed = poll.kind === 'undisclosed';
   // An open poll that keeps its result to itself shows nothing until it ends.
   const showResults = ended || !undisclosed;
   const multiSelect = poll.maxSelections > 1;
   const interactive = !ended && !!eventId && !busy;
+  // Once the poll has ended, its answers are a result rather than a choice.
+  let groupRole: 'group' | 'radiogroup' | undefined;
+  let optionRole: 'checkbox' | 'radio' | undefined;
+  if (!ended) {
+    groupRole = multiSelect ? 'group' : 'radiogroup';
+    optionRole = multiSelect ? 'checkbox' : 'radio';
+  }
 
   const send = async (event: { eventType: string; content: Record<string, unknown> }) => {
     setBusy(true);
@@ -96,7 +116,7 @@ export function PollView({ roomId, focus, eventId, poll, canEnd, nameOf }: PollV
     <Box
       direction="Column"
       gap="200"
-      data-testid="poll"
+      data-testid={closedCard ? 'poll-results' : 'poll'}
       style={{
         // A message is as wide as what it holds; a poll takes room for its
         // answers and their bars, as far as the room is wide.
@@ -113,7 +133,8 @@ export function PollView({ roomId, focus, eventId, poll, canEnd, nameOf }: PollV
 
       {ended && (
         <Text size="T200" priority="300">
-          <i>Poll ended</i> &middot; {tally.voters} {tally.voters === 1 ? 'vote' : 'votes'}
+          <i>{closedCard ? 'Final results' : 'Poll ended'}</i> &middot; {tally.voters}{' '}
+          {tally.voters === 1 ? 'vote' : 'votes'}
         </Text>
       )}
       {!ended && multiSelect && (
@@ -122,7 +143,7 @@ export function PollView({ roomId, focus, eventId, poll, canEnd, nameOf }: PollV
         </Text>
       )}
 
-      <Box direction="Column" gap="100" role={multiSelect ? 'group' : 'radiogroup'}>
+      <Box direction="Column" gap="100" role={groupRole}>
         {poll.answers.map((answer) => {
           const count = tally.counts.get(answer.id) ?? 0;
           const percentage = tally.voters > 0 ? Math.round((count / tally.voters) * 100) : 0;
@@ -171,8 +192,8 @@ export function PollView({ roomId, focus, eventId, poll, canEnd, nameOf }: PollV
                   type="button"
                   onClick={() => handleVote(answer.id)}
                   disabled={!interactive}
-                  role={multiSelect ? 'checkbox' : 'radio'}
-                  aria-checked={mine}
+                  role={optionRole}
+                  aria-checked={ended ? undefined : mine}
                   style={{
                     ...linkButtonStyle,
                     display: 'flex',

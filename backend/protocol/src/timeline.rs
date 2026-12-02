@@ -175,6 +175,16 @@ pub enum EventBody {
         content: Json,
         poll: PollState,
     },
+    /// The end of a poll, where it was sent: the poll it ends shows its
+    /// final results there, when this end is the one that counts (see
+    /// `PollState::ended_by`).
+    #[serde(rename_all = "camelCase")]
+    PollEnd {
+        event_type: String,
+        content: Json,
+        /// The event the poll started with.
+        poll_event_id: String,
+    },
     Redacted {
         /// The reason given by whoever removed the event.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -256,9 +266,15 @@ pub struct PollState {
     pub answers: Vec<PollAnswer>,
     /// Answer ID to the users who chose it.
     pub votes: Vec<PollVotes>,
+    /// When the poll ended: the earliest end sent by its creator or by
+    /// someone who may remove it. Ends by anyone else are left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub end_ts: Option<u64>,
+    /// Who sent the end that counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ended_by: Option<String>,
     pub has_been_edited: bool,
 }
 
