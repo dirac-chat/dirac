@@ -25,6 +25,7 @@ use dirac_protocol::{
 use eyeball::SharedObservable;
 use matrix_sdk::{
     RoomState,
+    executor::spawn,
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
         UserId,
@@ -93,36 +94,43 @@ struct Reference {
 }
 
 impl Rings {
-    /// Takes in one event of a room from a live sync, readable.
-    pub(crate) fn observe(&self, own: &UserId, room_id: &RoomId, raw: &Raw<AnySyncTimelineEvent>) {
+    /// Takes in one event of a room from a live sync, readable. Says
+    /// whether it is a ring not seen before.
+    pub(crate) fn observe(
+        &self,
+        own: &UserId,
+        room_id: &RoomId,
+        raw: &Raw<AnySyncTimelineEvent>,
+    ) -> bool {
         let Ok(head) = raw.deserialize_as_unchecked::<Head>() else {
-            return;
+            return false;
         };
         if DECLINE_TYPES.contains(&head.event_type.as_str()) {
             // Declined on another device of the account's.
             if head.sender != own {
-                return;
+                return false;
             }
             if let Ok(content) = raw.get_field::<DeclineContent>("content")
                 && let Some(content) = content
             {
                 self.decline(content.relates_to.event_id);
             }
-            return;
+            return false;
         }
         if !RING_TYPES.contains(&head.event_type.as_str()) || head.sender == own {
-            return;
+            return false;
         }
         let Some(candidate) = candidate(room_id, raw) else {
-            return;
+            return false;
         };
         let mut candidates = self.candidates.lock().unwrap();
         if candidates.iter().any(|c| c.event_id == candidate.event_id) {
-            return;
+            return false;
         }
         candidates.push(candidate);
         drop(candidates);
         self.changed.notify_one();
+        true
     }
 
     /// The account declined a ring.
@@ -249,9 +257,20 @@ impl Active {
     }
 }
 
-/// Tells the rings of an event of a live sync.
-pub(crate) fn observe(active: &Active, room_id: &RoomId, raw: &Raw<AnySyncTimelineEvent>) {
-    active.rings.observe(&active.user_id, room_id, raw);
+/// Tells the rings of an event of a live sync. A room that starts ringing
+/// is readied, as one about to be opened: building its timeline subscribes
+/// to it, and only a subscribed room is sure to have the call memberships
+/// that came with the ring (a room list entry carries the latest event
+/// alone, and Continuwuity sends no state for what that left out).
+pub(crate) fn observe(active: &Arc<Active>, room_id: &RoomId, raw: &Raw<AnySyncTimelineEvent>) {
+    if active.rings.observe(&active.user_id, room_id, raw) {
+        let active = active.clone();
+        let room_id = room_id.to_string();
+        spawn(async move {
+            active.warm_quietly(&room_id, false).await;
+            active.rings.changed.notify_one();
+        });
+    }
 }
 
 #[cfg(test)]
