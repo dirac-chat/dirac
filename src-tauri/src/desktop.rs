@@ -2,7 +2,7 @@ use notify_rust::Notification;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -585,7 +585,54 @@ fn emit_desktop_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::
 
 fn load_settings(app: &AppHandle) -> tauri::Result<DesktopSettings> {
     let path = settings_path(app)?;
+    keep_private(&path);
     load_settings_from_path(&path).map_err(Into::into)
+}
+
+/// Makes a settings file an earlier version wrote readable by the user
+/// alone: it may hold a proxy's credentials. A file that is not a plain file
+/// (a link the user made, say) is left as it is, and a failure only warns.
+fn keep_private(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return;
+        };
+        if meta.file_type().is_file() && meta.permissions().mode() & 0o077 != 0 {
+            if let Err(err) = fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
+                eprintln!("could not make the desktop settings private: {err}");
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Writes a file readable by the user alone, whole or not at all: the
+/// contents go to a new file beside it, which is the user's alone from the
+/// moment it exists, and that file then takes the old one's place.
+fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".part");
+    let partial = path.with_file_name(name);
+    let _ = fs::remove_file(&partial);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = options.open(&partial).and_then(|mut file| {
+        file.write_all(contents)?;
+        file.sync_all()?;
+        fs::rename(&partial, path)
+    });
+    if written.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    written
 }
 
 fn load_settings_from_path(path: &Path) -> io::Result<DesktopSettings> {
@@ -883,7 +930,7 @@ fn save_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::Result<(
     let path = settings_path(app)?;
     let contents = serde_json::to_vec_pretty(settings)
         .map_err(|err| io::Error::new(io::ErrorKind::Other, err))?;
-    fs::write(path, contents)?;
+    write_private(&path, &contents)?;
     Ok(())
 }
 
@@ -1088,6 +1135,43 @@ fn build_tray(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_settings_are_the_user_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = std::env::temp_dir().join(format!("dirac-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(DESKTOP_SETTINGS_FILE);
+
+        // A new file is the user's alone, and so is one that replaces a file
+        // an earlier version left readable by others.
+        write_private(&path, b"{}").unwrap();
+        assert_eq!(mode(&path), 0o600);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, b"{\"a\":1}").unwrap();
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(fs::read(&path).unwrap(), b"{\"a\":1}");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        // One left readable by others is made private at start.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        keep_private(&path);
+        assert_eq!(mode(&path), 0o600);
+
+        // A link is not followed: what it points to is left as it is.
+        let target = dir.join("elsewhere");
+        fs::write(&target, b"").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        let link = dir.join("linked.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        keep_private(&link);
+        assert_eq!(mode(&target), 0o644);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_sign_on_window_stops_where_the_homeserver_sends_it_back() {
