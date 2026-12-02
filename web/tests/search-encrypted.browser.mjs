@@ -153,7 +153,9 @@ const run = async () => {
   assert.match(await results(first).nth(0).innerText(), /lantern/);
 
   // A second device opens the account's recovery. Its index starts empty:
-  // the messages were sent before it existed.
+  // the messages were sent before it existed. Its first sync brings them
+  // too, and once it is verified their keys come from the backup, but they
+  // are the room's history all the same.
   const second = await newDevice();
   await second.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
   await second.getByTestId('recovery-tab').click();
@@ -166,7 +168,10 @@ const run = async () => {
   await second
     .getByText('only includes messages this device has already indexed')
     .waitFor(PATIENCE);
+  // Asked again a while later, so that what was indexed meanwhile shows.
   await second.waitForTimeout(2000);
+  await second.locator('input[name="searchInput"]').press('Enter');
+  await second.waitForTimeout(1000);
   assert.equal(await results(second).count(), 0);
 
   // The room is picked for indexing in the settings, and its history is
