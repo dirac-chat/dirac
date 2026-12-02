@@ -556,8 +556,52 @@ async fn stage_share(state: State<'_, HostState>, share: String) -> Result<FileR
 /// Makes the directory the backend keeps its data in, which holds every
 /// account's session and keys, readable by the user alone; also one an
 /// earlier version made readable by everyone.
+/// Makes the backend's folder, readable by the user alone on a desktop's
+/// Unix: it holds the accounts' sessions and keys. Only a folder that cannot
+/// be made stops the app; one that cannot be made private is logged and used.
 fn prepare_root(root: &std::path::Path) -> std::io::Result<()> {
-    save::private_dir(root)
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(root)?;
+        if let Err(err) = keep_private(root) {
+            tracing::warn!(root = %root.display(), %err, "could not make the backend's folder private");
+        }
+        Ok(())
+    }
+    // Android and iOS keep each app's data from the others already.
+    #[cfg(not(all(unix, not(any(target_os = "android", target_os = "ios")))))]
+    std::fs::create_dir_all(root)
+}
+
+/// Closes a folder an earlier version left open to other users. The folder
+/// is opened without following a link and changed through what was opened,
+/// so nothing put in its place meanwhile is changed instead. A folder that is
+/// a link the user made is followed, and what it leads to is made private
+/// only when it is the user's own.
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+fn keep_private(root: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let open = |flags| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC | flags)
+            .open(root)
+    };
+    let linked = std::fs::symlink_metadata(root)?.file_type().is_symlink();
+    let folder = open(if linked { 0 } else { libc::O_NOFOLLOW })?;
+    let meta = folder.metadata()?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if meta.uid() != unsafe { libc::geteuid() } {
+        return Err(std::io::Error::other("the folder belongs to another user"));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        folder.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 fn default_device_name() -> String {
@@ -763,22 +807,47 @@ mod tests {
         )
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
     #[test]
     fn the_backend_s_data_is_the_user_s_alone() {
         use std::os::unix::fs::PermissionsExt;
         let (_, dir) = state();
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let open = |p: &std::path::Path| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap()
+        };
         let fresh = dir.join("fresh").join("backend");
         prepare_root(&fresh).unwrap();
         assert_eq!(mode(&fresh), 0o700);
         // A directory made before, readable by everyone, is closed too.
         let old = dir.join("old");
         std::fs::create_dir_all(&old).unwrap();
-        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        open(&old);
         prepare_root(&old).unwrap();
         assert_eq!(mode(&old), 0o700);
+        // A folder that is a link the user made: what it leads to is the
+        // user's, so it is closed through the link.
+        let target = dir.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        open(&target);
+        let linked = dir.join("linked");
+        std::os::unix::fs::symlink(&target, &linked).unwrap();
+        prepare_root(&linked).unwrap();
+        assert_eq!(mode(&target), 0o700);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    #[test]
+    fn a_folder_that_cannot_be_made_private_does_not_stop_the_app() {
+        use std::os::unix::fs::PermissionsExt;
+        // `/` belongs to another user: it is used as it is, and left alone.
+        let before = std::fs::metadata("/").unwrap().permissions().mode();
+        if unsafe { libc::geteuid() } != 0 {
+            prepare_root(std::path::Path::new("/")).unwrap();
+            assert!(keep_private(std::path::Path::new("/")).is_err());
+        }
+        assert_eq!(std::fs::metadata("/").unwrap().permissions().mode(), before);
     }
 
     #[tokio::test]

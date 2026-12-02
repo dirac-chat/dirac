@@ -420,7 +420,7 @@ fn end(op: Op) {
 }
 
 /// Makes `dir`, readable by the user alone.
-pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
+fn private_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
