@@ -23,6 +23,8 @@ const noStorage = (error: unknown) => String(error).startsWith('noStorage');
 
 let slot = '';
 let db: IndexDb | undefined;
+/** Set by a browser suite: requests are carried out and their answers lost. */
+let holding = false;
 
 /**
  * Opens the index. The worker of a tab that just closed may still hold its
@@ -63,7 +65,7 @@ async function answer(port: MessagePort, ask: Ask) {
       db?.free();
       db = undefined;
       await removeDirectory();
-      port.postMessage({ t: 'reply', id: ask.id, ok: true, reply: '"done"' });
+      if (!holding) port.postMessage({ t: 'reply', id: ask.id, ok: true, reply: '"done"' });
       return;
     }
     if (!db) db = await open();
@@ -72,7 +74,7 @@ async function answer(port: MessagePort, ask: Ask) {
       db.free();
       db = undefined;
     }
-    port.postMessage({ t: 'reply', id: ask.id, ok: true, reply });
+    if (!holding) port.postMessage({ t: 'reply', id: ask.id, ok: true, reply });
   } catch (error) {
     port.postMessage({ t: 'reply', id: ask.id, ok: false, error: String(error) });
   }
@@ -86,8 +88,7 @@ async function answer(port: MessagePort, ask: Ask) {
  * ends, and the tab lets another start when it is wanted.
  */
 const endWithTheAccount = () => {
-  const locks = (globalThis as unknown as { navigator?: { locks?: LockManager } }).navigator
-    ?.locks;
+  const locks = (globalThis as unknown as { navigator?: { locks?: LockManager } }).navigator?.locks;
   if (!locks) return;
   locks.request(`dirac-worker:dirac-account-${slot}`, () => {
     db?.free();
@@ -143,6 +144,22 @@ const scope = globalThis as unknown as {
 };
 
 scope.onmessage = (event) => {
+  // The tab asks now and then whether this worker still answers.
+  if (event.data?.t === 'ping') {
+    (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
+      t: 'pong',
+    });
+    return;
+  }
+  // The browser suites break this worker on purpose; never in a production
+  // build.
+  if (import.meta.env.DEV && event.data?.t === 'hold') {
+    holding = true;
+    return;
+  }
+  if (import.meta.env.DEV && event.data?.t === 'crash') {
+    throw new Error('broken on purpose by a test');
+  }
   const [port] = event.ports;
   if (event.data?.t !== 'open' || typeof event.data.slot !== 'string' || !port) return;
   slot = event.data.slot;

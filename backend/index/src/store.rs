@@ -340,22 +340,24 @@ impl Index {
             } => {
                 self.conn.execute(
                     "UPDATE rooms SET failures = failures + 1, error = ?2, retry_at = ?3 \
-                     WHERE room_id = ?1",
+                     WHERE room_id = ?1 AND retry_at <> ?3",
                     params![room_id, error, retry_at as i64],
                 )?;
                 Reply::Done
             }
             Op::SealedOf { session_ids } => Reply::Sealed(self.sealed_of(&session_ids)?),
             Op::SealedToRetry { limit } => Reply::Sealed(self.sealed_to_retry(limit)?),
-            Op::SealedTried { event_ids } => {
+            Op::SealedTried { event_ids, at } => {
+                let at = (at != 0).then_some(at as i64);
                 let tx = self.conn.transaction()?;
                 {
+                    let now = now_ms();
                     let mut stmt = tx.prepare_cached(&format!(
-                        "UPDATE sealed SET tried = {}, tries = tries + 1 WHERE event_id = ?1",
-                        now_ms()
+                        "UPDATE sealed SET tried = COALESCE(?2, {now}), tries = tries + 1 \
+                         WHERE event_id = ?1 AND tried < COALESCE(?2, {now})"
                     ))?;
                     for id in &event_ids {
-                        stmt.execute([id])?;
+                        stmt.execute(params![id, at])?;
                     }
                 }
                 tx.commit()?;
@@ -1302,17 +1304,16 @@ fn insert_gap(tx: &Transaction<'_>, room_id: &str, token: Option<&str>) -> Resul
     let Some((Some(head_event), Some(head_ts))) = head else {
         return Ok(());
     };
-    // One stretch from the newest event back to a head covers every other.
-    if token.is_none() {
-        let pending: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM gaps WHERE room_id = ?1 AND token IS NULL \
-             AND stop_event = ?2)",
-            [room_id, &head_event],
-            |r| r.get(0),
-        )?;
-        if pending {
-            return Ok(());
-        }
+    // One stretch from the newest event back to a head covers every other,
+    // and the same stretch asked for twice is one.
+    let pending: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM gaps WHERE room_id = ?1 AND token IS ?2 \
+         AND stop_event = ?3)",
+        params![room_id, token, head_event],
+        |r| r.get(0),
+    )?;
+    if pending {
+        return Ok(());
     }
     tx.execute(
         "INSERT INTO gaps (room_id, token, stop_event, stop_ts) VALUES (?1, ?2, ?3, ?4)",

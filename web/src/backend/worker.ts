@@ -58,6 +58,9 @@ const breakDown = (error: unknown) => {
   setTimeout(() => scope.close(), 0);
 };
 
+/** How long a shutdown for a newer build may take at most. */
+const SHUTDOWN_PATIENCE_MS = 60_000;
+
 /** Gives the lock up, once the backend has let go of its stores. */
 let releaseLock: (() => void) | undefined;
 /** Stops waiting for the lock. */
@@ -74,9 +77,15 @@ function supersede() {
   giveUpLock.abort();
   const stopping = backend;
   backend = undefined;
+  // The backend bounds each step of its shutdown. Should it still not end,
+  // this worker does, and its lock goes with it: nothing of it writes on.
+  const stuck = setTimeout(() => scope.close(), SHUTDOWN_PATIENCE_MS);
   (stopping ? stopping.shutdown() : Promise.resolve())
     .catch(() => undefined)
-    .finally(() => releaseLock?.());
+    .finally(() => {
+      clearTimeout(stuck);
+      releaseLock?.();
+    });
   early.splice(0).forEach((start) => start());
 }
 

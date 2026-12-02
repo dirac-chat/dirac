@@ -13,6 +13,14 @@ const ACCOUNT_PREFIX = 'dirac-account-';
 const PENDING_PREFIX = 'pending:';
 /** The subscription the transport itself keeps on the `accounts` stream. */
 const ACCOUNTS_SUB = 0;
+/** How often the tab asks its index worker whether it still answers. */
+const INDEX_BEAT_MS = 5_000;
+/**
+ * How long an index worker may go without a word before it counts as
+ * stuck. Longer than any one request takes: the worker answers between
+ * them.
+ */
+const INDEX_STUCK_MS = 60_000;
 
 type Port = {
   postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -250,7 +258,7 @@ export class WebTransport implements Transport {
     ) {
       return;
     }
-    let release: (() => void) | undefined;
+    let release: ((again?: boolean) => void) | undefined;
     this.closers.push(() => release?.());
     navigator.locks.request(`dirac-index-${slot}`, () => {
       if (this.closed) return undefined;
@@ -258,19 +266,39 @@ export class WebTransport implements Transport {
         new URL('./indexWorker.ts', import.meta.url),
         /* @vite-ignore */ { type: 'module', name: `dirac-index-${slot}` }
       );
+      // The browser suites reach the index workers to break them; never in
+      // a production build.
+      if (import.meta.env.DEV) {
+        const reach = globalThis as { diracIndexWorkers?: Map<string, Worker> };
+        reach.diracIndexWorkers ??= new Map();
+        reach.diracIndexWorkers.set(slot, index);
+      }
       const channel = new MessageChannel();
       index.postMessage({ t: 'open', slot }, [channel.port1]);
       port.postMessage({ t: 'index' }, [channel.port2]);
       // Held while this tab runs the backend, and while the account's
-      // worker runs; let go when either stops.
+      // worker runs; let go when either stops. A worker that broke, or
+      // stopped answering, is ended and the lock asked for again: this tab
+      // or another starts a new one, and the account's worker asks it
+      // what the old one left unanswered.
       return new Promise<void>((resolve) => {
-        release = () => {
+        let heard = Date.now();
+        const beat = setInterval(() => {
+          if (Date.now() - heard > INDEX_STUCK_MS) release?.(true);
+          else index.postMessage({ t: 'ping' });
+        }, INDEX_BEAT_MS);
+        release = (again = false) => {
+          release = undefined;
+          clearInterval(beat);
           index.terminate();
           resolve();
+          if (again && !this.closed) this.startIndex(slot, port);
         };
         index.onmessage = (event: MessageEvent<{ t?: string }>) => {
+          heard = Date.now();
           if (event.data?.t === 'ended') release?.();
         };
+        index.onerror = () => release?.(true);
       });
     });
   }

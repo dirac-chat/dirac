@@ -231,6 +231,8 @@ pub enum Op {
         now: u64,
     },
     /// A job failed; its room is tried again at `retry_at`.
+    /// A job failed and is tried again at `retry_at`. The same report twice
+    /// counts once.
     JobFailed {
         room_id: String,
         error: String,
@@ -244,10 +246,12 @@ pub enum Op {
     SealedToRetry {
         limit: u32,
     },
-    /// Says the sealed events were tried once more and still cannot be
-    /// read.
+    /// Says the sealed events were tried once more, at `at`, and still
+    /// cannot be read. The same report twice counts once.
     SealedTried {
         event_ids: Vec<String>,
+        #[serde(default)]
+        at: u64,
     },
     Search(SearchParams),
     Count(SearchFilter),

@@ -428,8 +428,18 @@ impl SearchIndex {
                     tracing::warn!("the search index did not close in time");
                 }
             }
+            // The index's worker may be gone, or stuck: the account does
+            // not wait on it for long.
             Transport::Host { host, slot, .. } => {
-                let _ = host.search_index(slot, Op::Close).await;
+                if matrix_sdk::timeout::timeout(
+                    host.search_index(slot, Op::Close),
+                    Duration::from_secs(5),
+                )
+                .await
+                .is_err()
+                {
+                    tracing::warn!("the search index did not close in time");
+                }
             }
             Transport::None => {}
         }
@@ -1023,7 +1033,10 @@ async fn unseal(active: &Active, sealed: Vec<Sealed>) {
     if !still.is_empty() {
         let _ = active
             .search
-            .change(Op::SealedTried { event_ids: still })
+            .change(Op::SealedTried {
+                event_ids: still,
+                at: now_ms(),
+            })
             .await;
     }
 }

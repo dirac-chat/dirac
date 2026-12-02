@@ -888,6 +888,7 @@ fn sealed_events_wait_for_their_keys() {
     index
         .handle(Op::SealedTried {
             event_ids: vec!["$2".to_owned()],
+            at: 0,
         })
         .unwrap();
     apply(
@@ -897,6 +898,72 @@ fn sealed_events_wait_for_their_keys() {
         }],
     );
     assert!(index.sealed_to_retry(10).unwrap().is_empty());
+}
+
+/// Requests a worker that went away may have written are asked again of
+/// the next one: each changes nothing the second time.
+#[test]
+fn a_request_asked_twice_counts_once() {
+    let mut index = Index::in_memory().unwrap();
+    index.pick(ROOM, true).unwrap();
+    let changes = vec![
+        Change::Message(message("$1", ROOM, ALICE, 1, "once")),
+        Change::Edit(edit("$2", "$1", ALICE, 2, "once edited")),
+        Change::Reaction(reaction("$3", "$1", BOB, 3, "👍")),
+        Change::Sealed(Sealed {
+            event_id: "$4".to_owned(),
+            room_id: ROOM.to_owned(),
+            session_id: "s".to_owned(),
+            ts: 4,
+            raw: "{}".to_owned(),
+        }),
+    ];
+    let heads = vec![Head {
+        room_id: ROOM.to_owned(),
+        event_id: "$1".to_owned(),
+        ts: 1,
+    }];
+    for _ in 0..2 {
+        index
+            .handle(Op::Apply {
+                changes: changes.clone(),
+                heads: heads.clone(),
+                progress: None,
+                joined: Vec::new(),
+            })
+            .unwrap();
+    }
+    assert_eq!(find(&index, filter("once")), ids(&["$1"]));
+    let count =
+        |index: &Index, sql: &str| -> i64 { index.conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(count(&index, "SELECT COUNT(*) FROM reactions"), 1);
+    assert_eq!(count(&index, "SELECT COUNT(*) FROM edits"), 1);
+    assert_eq!(count(&index, "SELECT COUNT(*) FROM sealed"), 1);
+
+    for op in [
+        Op::AddGap {
+            room_id: ROOM.to_owned(),
+            token: Some("t1".to_owned()),
+        },
+        Op::SealedTried {
+            event_ids: vec!["$4".to_owned()],
+            at: 1000,
+        },
+        Op::JobFailed {
+            room_id: ROOM.to_owned(),
+            error: "no".to_owned(),
+            retry_at: 2000,
+        },
+    ] {
+        index.handle(op.clone()).unwrap();
+        index.handle(op).unwrap();
+    }
+    assert_eq!(
+        count(&index, "SELECT COUNT(*) FROM gaps WHERE token = 't1'"),
+        1
+    );
+    assert_eq!(count(&index, "SELECT tries FROM sealed"), 1);
+    assert_eq!(count(&index, "SELECT failures FROM rooms"), 1);
 }
 
 #[test]

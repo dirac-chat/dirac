@@ -243,12 +243,17 @@ export async function pbkdf2Sha512(passphrase, salt, rounds) {
 
 // How long a request waits for a tab to hand a port over.
 const INDEX_PATIENCE_MS = 20_000;
+// How long an answer may take at most. An index worker that died or hangs
+// is replaced by its tab (`webTransport.ts`), and what it left unanswered
+// is asked of the next one; meanwhile nothing waits longer than this.
+const INDEX_ANSWER_MS = 60_000;
 
 let indexPort = null;
 // Why there is no index ('noStorage', 'failed'), once the worker said so.
 let indexUnavailable = null;
 let indexNext = 1;
-// Requests sent and not answered yet, by ID: { message, resolve, reject }.
+// Requests sent and not answered yet, by ID: { message, resolve, reject,
+// timers }.
 const indexPending = new Map();
 
 function indexSend(id) {
@@ -260,7 +265,7 @@ function indexSettle(id, settle) {
   const entry = indexPending.get(id);
   if (!entry) return;
   indexPending.delete(id);
-  clearTimeout(entry.timer);
+  entry.timers.forEach(clearTimeout);
   settle(entry);
 }
 
@@ -285,17 +290,24 @@ export function indexAttach(port) {
   [...indexPending.keys()].forEach(indexSend);
 }
 
-// `deadline`: how long the answer may take at most, port or not.
-function indexAsk(message, deadline) {
+// `deadline`: how long the answer may take at most (`INDEX_ANSWER_MS`
+// unless given). Without a port by `INDEX_PATIENCE_MS`, there is no index
+// for now.
+function indexAsk(message, deadline = INDEX_ANSWER_MS) {
   if (indexUnavailable) return Promise.reject(new Error(`unavailable:${indexUnavailable}`));
   return new Promise((resolve, reject) => {
     const id = indexNext;
     indexNext += 1;
-    const timer = setTimeout(() => {
-      if (indexPort && deadline === undefined) return;
+    const noPort = setTimeout(() => {
+      if (indexPort) return;
       indexSettle(id, (entry) => entry.reject(new Error('unavailable:opening')));
-    }, deadline ?? INDEX_PATIENCE_MS);
-    indexPending.set(id, { message, resolve, reject, timer });
+    }, Math.min(deadline, INDEX_PATIENCE_MS));
+    const late = setTimeout(() => {
+      indexSettle(id, (entry) =>
+        entry.reject(new Error('the search index did not answer in time'))
+      );
+    }, deadline);
+    indexPending.set(id, { message, resolve, reject, timers: [noPort, late] });
     indexSend(id);
   });
 }

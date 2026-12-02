@@ -102,6 +102,8 @@ const login = async (page, account, homeserver = upstream) => {
     { server: homeserver, user: account.user, password: account.password },
     pending
   );
+  // The app's stored choice to index, which the app hands every account.
+  await request(page, 'search.setIndexing', { enabled: true, onlyIfUnset: true }, loggedIn.account);
   return loggedIn.account;
 };
 
@@ -220,6 +222,7 @@ try {
   const hello = await request(first, 'app.hello', { protocolVersion: PROTOCOL_VERSION });
   assert.equal(hello.host, 'web');
   const accountsSub = await open(first, 'accounts', {});
+  const slotOf = (state, account) => state.items.find((a) => a.account === account).slot;
   await until(first, accountsSub, 'the account list', (s) => s.status === 'ready');
   const helloMs = Date.now() - started;
 
@@ -480,6 +483,35 @@ try {
     s.items.some((i) => i.kind === 'event' && i.body.content?.body === 'from the second tab')
   );
 
+  // The index worker of Alice runs in the first tab. It goes on writing but
+  // its answers are lost: a search gets an answer all the same, in bounded
+  // time. A message that comes meanwhile is written, its answer lost, and
+  // asked again of the next index worker when the first tab closes: it is
+  // in the index once.
+  const holdSlot = slotOf(await until(first, accountsSub, 'the slots', () => true), alice);
+  await first.evaluate(
+    (slot) => globalThis.diracIndexWorkers.get(slot).postMessage({ t: 'hold' }),
+    holdSlot
+  );
+  const heldAsked = Date.now();
+  const heldSearch = await request(
+    second,
+    'search.messages',
+    { rooms: [sealedId], terms: 'lanterns', order: 'newest', limit: 20 },
+    alice
+  ).then(
+    () => 'answered',
+    (error) => error.message
+  );
+  const heldMs = Date.now() - heldAsked;
+  assert.match(heldSearch, /did not answer in time/);
+  assert.ok(heldMs < 75_000, `a search of a stuck index took ${heldMs} ms`);
+  await send(second, sealedId, 'gulls along the pier', bob);
+  await until(first, aliceSealed, 'the message while answers are lost', (s) =>
+    s.items.some((i) => i.kind === 'event' && i.body.content?.body === 'gulls along the pier')
+  );
+  await first.waitForTimeout(2_000);
+
   // The first tab closes; the workers and the second tab carry on.
   await first.close();
   await send(second, roomId, 'after the first tab closed', bob);
@@ -508,6 +540,30 @@ try {
     '',
     'both encrypted messages after the first tab closed',
     (found) => found.includes('kites above the dunes') && found.includes('lanterns over the harbor')
+  );
+  const gulls = await searchUntil(
+    second,
+    alice,
+    [sealedId],
+    'gulls',
+    'the message whose answer was lost',
+    (found) => found.includes('gulls along the pier')
+  );
+  assert.deepEqual(gulls, ['gulls along the pier']);
+  assert.equal(
+    await request(second, 'search.count', { rooms: [sealedId], terms: 'gulls' }, alice),
+    1
+  );
+
+  // An index worker that breaks is replaced, and the next search finds what
+  // it had.
+  await second.evaluate(
+    (slot) => globalThis.diracIndexWorkers.get(slot).postMessage({ t: 'crash' }),
+    holdSlot
+  );
+  await second.waitForTimeout(1_000);
+  await searchUntil(second, alice, [sealedId], 'gulls', 'the index after a crash', (found) =>
+    found.includes('gulls along the pier')
   );
 
   // A reload restores both sessions from storage.
@@ -596,7 +652,6 @@ try {
 
   // Removing an account takes it out of every tab's list, and its stores
   // with it.
-  const slotOf = (state, account) => state.items.find((a) => a.account === account).slot;
   const bobSlot = slotOf(await until(second, reloaded, 'the slots', () => true), bob);
   await request(second, 'accounts.remove', { account: bob });
   await until(second, reloaded, 'one account left', (s) => s.items.length === 1);
