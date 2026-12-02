@@ -100,9 +100,9 @@ const SHOWN_SETTLE = 300;
 
 /**
  * The presence of a room's members while its member list is on screen:
- * every member is asked about, the ones in `shown` (the rows in view) first.
- * Members not heard from yet are left out. Nothing is asked while the page
- * is hidden.
+ * every joined member is asked about, the ones in `shown` (the rows in view)
+ * first, and the rows in view also when they are not joined. Members not
+ * heard from yet are left out. Nothing is asked while the page is hidden.
  */
 export const useRoomPresence = (
   roomId: string,
@@ -120,12 +120,18 @@ export const useRoomPresence = (
     return () => clearTimeout(timer);
   }, [shownKey]);
   const users = useMemo(() => settled.split('\n').filter(Boolean), [settled]);
-  usePresenceStore(visible && users.length > 0 ? { users } : undefined);
+  const rows = usePresenceStore(visible && users.length > 0 ? { users } : undefined);
 
-  const items = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.all ?? noItems);
+  // The room's stream carries its joined members; the rows' stream also
+  // those in view who are not, such as invited members.
+  const joined = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.all ?? noItems);
+  const inView = useSyncExternalStore(rows?.subscribe ?? noSubscribe, rows?.all ?? noItems);
   return useMemo(
-    () => new Map(items.map((item) => [item.userId, presenceOf(item.presence)])),
-    [items]
+    () =>
+      new Map(
+        [...inView, ...joined].map((item) => [item.userId, presenceOf(item.presence)] as const)
+      ),
+    [joined, inView]
   );
 };
 
