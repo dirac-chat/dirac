@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { prepareAndroid } from './prepare-android.mjs';
+import { lockedVersion, prepareAndroid, revocationHosts } from './prepare-android.mjs';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
 
 function fixture(t, identity = 'chat.dirac.dev') {
@@ -69,6 +69,16 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     assert.match(security, />localhost<\/domain>/);
     assert.match(security, />127\.0\.0\.1<\/domain>/);
     assert.ok(!security.includes('base-config'));
+    // The certificate verifier's revocation hosts, whose own config this one replaces.
+    const hosts = revocationHosts();
+    assert.ok(hosts.length > 100);
+    for (const host of hosts) assert.ok(security.includes(`<domain includeSubdomains="true">${host}</domain>`), host);
+    const rules = readFileSync(join(f.root, 'app/proguard-rustls.pro'), 'utf8');
+    assert.match(rules, /^-keep, includedescriptorclasses class org\.rustls\.platformverifier\.\*\* \{ \*; \}$/m);
+    const gradle = readFileSync(join(f.root, 'app/build.gradle.kts'), 'utf8');
+    assert.equal(gradle.match(/implementation\("org\.rustls:rustls-platform-verifier:/g).length, 1);
+    assert.match(gradle, /includeGroup\("org\.rustls"\)/);
+    assert.match(gradle, /fileContents\(layout\.projectDirectory\.file\("\.\.\/\.\.\/\.\.\/Cargo\.lock"\)\)/);
     for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
       const icon = readFileSync(join(f.main, `res/mipmap-${density}/ic_launcher.png`));
       assert.deepEqual(icon.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
@@ -77,6 +87,7 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     prepareAndroid(f.root);
     assert.equal(readFileSync(f.manifest, 'utf8'), manifest);
     assert.equal(readFileSync(f.activity, 'utf8'), activity);
+    assert.equal(readFileSync(join(f.root, 'app/build.gradle.kts'), 'utf8'), gradle);
   });
 }
 
@@ -206,4 +217,17 @@ test('fails instead of silently skipping an unexpected activity layout', (t) => 
   const f = fixture(t);
   writeFileSync(f.manifest, readFileSync(f.manifest, 'utf8').replace('.MainActivity', '.RenamedActivity'));
   assert.throws(() => prepareAndroid(f.root), /MainActivity missing/);
+});
+
+test('the revocation hosts are those of the verifier component both lock files pin', () => {
+  const here = dirname(new URL(import.meta.url).pathname);
+  const name = 'rustls-platform-verifier-android';
+  for (const lock of ['../src-tauri/Cargo.lock', '../backend/Cargo.lock']) {
+    const text = readFileSync(join(here, lock), 'utf8');
+    assert.deepEqual(revocationHosts(text), revocationHosts());
+    assert.equal(lockedVersion(text, name), lockedVersion(readFileSync(join(here, '../src-tauri/Cargo.lock'), 'utf8'), name));
+  }
+  const moved = `[[package]]\nname = "${name}"\nversion = "9.9.9"\n`;
+  assert.throws(() => revocationHosts(moved), /take the list from that version/);
+  assert.throws(() => revocationHosts('[[package]]\nname = "other"\n'), /missing from Cargo\.lock/);
 });

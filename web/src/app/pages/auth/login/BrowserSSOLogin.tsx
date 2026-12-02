@@ -11,6 +11,7 @@ import { LoginTokenError } from './TokenLogin';
 import type { LoggedIn, SsoAction } from '../../../../backend/protocol.gen';
 import {
   alreadySignedInMessage,
+  certificateRefused,
   LoginError,
   LoginFailure,
   loginWithSso,
@@ -33,6 +34,7 @@ const FAILURES: Record<LoginError, string | undefined> = {
   [LoginError.InAppUnavailable]: undefined,
   [LoginError.ServerNotAllowed]: undefined,
   [LoginError.InvalidServer]: undefined,
+  [LoginError.UntrustedCertificate]: certificateRefused,
   [LoginError.Unknown]: 'Failed to login. Unknown reason.',
 };
 

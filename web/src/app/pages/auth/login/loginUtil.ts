@@ -18,6 +18,8 @@ import { tellAlreadySignedIn } from '../../../utils/alreadySignedIn';
 export enum LoginError {
   ServerNotAllowed = 'ServerNotAllowed',
   InvalidServer = 'InvalidServer',
+  /** The homeserver's certificate was refused (`certificateRefused`). */
+  UntrustedCertificate = 'UntrustedCertificate',
   UnsupportedServer = 'UnsupportedServer',
   Forbidden = 'Forbidden',
   UserDeactivated = 'UserDeactivated',
@@ -31,6 +33,13 @@ export enum LoginError {
   InAppUnavailable = 'InAppUnavailable',
   Unknown = 'Unknown',
 }
+
+/**
+ * What the login screens say when the backend refused the homeserver's
+ * certificate (`certificate` errors).
+ */
+export const certificateRefused =
+  "The homeserver's certificate was refused: this device does not trust it, or it is out of date or for another address. If the homeserver uses a certificate authority of its own, install that authority on this device, then try again.";
 
 /** A login that did not go through, with the reason the forms show. */
 export class LoginFailure extends Error {
@@ -68,6 +77,7 @@ const toLoginFailure = (error: unknown): LoginFailure => {
   if (!(error instanceof BackendError)) return new LoginFailure(LoginError.Unknown);
   if (error.code === 'unsupported') return new LoginFailure(LoginError.UnsupportedServer);
   if (error.code === 'cancelled') return new LoginFailure(LoginError.Cancelled);
+  if (error.code === 'certificate') return new LoginFailure(LoginError.UntrustedCertificate);
   if (error.code === 'conflict') {
     return new LoginFailure(LoginError.AlreadySignedIn, undefined, error.message);
   }
@@ -167,6 +177,9 @@ export const loginWithPassword = async (
       } catch (error) {
         if (error instanceof BackendError && error.matrix?.status === 429) {
           throw new LoginFailure(LoginError.RateLimited, error.matrix.retryAfterMs);
+        }
+        if (error instanceof BackendError && error.code === 'certificate') {
+          throw new LoginFailure(LoginError.UntrustedCertificate);
         }
         throw new LoginFailure(LoginError.InvalidServer);
       }

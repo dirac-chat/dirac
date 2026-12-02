@@ -5,6 +5,58 @@ import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.m
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
+const verifierCrate = 'rustls-platform-verifier-android';
+
+/** The version of `name` that a Cargo.lock pins. */
+export function lockedVersion(lock, name) {
+  const found = lock.match(new RegExp(`^name = "${name}"\\r?\\nversion = "([^"]+)"`, 'm'));
+  if (!found) throw new Error(`${name} missing from Cargo.lock`);
+  return found[1];
+}
+
+/**
+ * The hosts in android-revocation-hosts.txt, which must be the list of the
+ * verifier component that src-tauri/Cargo.lock pins.
+ */
+export function revocationHosts(lock = readFileSync(join(repoRoot, 'src-tauri/Cargo.lock'), 'utf8')) {
+  const text = readFileSync(join(repoRoot, 'scripts/android-revocation-hosts.txt'), 'utf8');
+  const listed = text.match(new RegExp(`^# ${verifierCrate} (\\S+)$`, 'm'))?.[1];
+  const locked = lockedVersion(lock, verifierCrate);
+  if (listed !== locked) {
+    throw new Error(`scripts/android-revocation-hosts.txt is for ${verifierCrate} ${listed}; Cargo.lock has ${locked}: take the list from that version`);
+  }
+  return text.split(/\r?\n/).filter((line) => line && !line.startsWith('#'));
+}
+
+// The backend checks HTTPS certificates with rustls-platform-verifier, which
+// on Android hands them to the system's verifier through a Kotlin component
+// published in the crate's own Maven archive (its README, "Android"). Gradle
+// takes the version from Cargo.lock, so the two cannot drift apart.
+const verifierGradle = `
+// rustls-platform-verifier's Kotlin component (scripts/prepare-android.mjs):
+// the backend's HTTPS certificate checks run through it.
+repositories {
+    maven {
+        url = uri("https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/android-release-support/maven/")
+        content { includeGroup("org.rustls") }
+    }
+}
+val rustlsPlatformVerifierVersion = providers.fileContents(layout.projectDirectory.file("../../../Cargo.lock")).asText.map { lock ->
+    Regex("""(?m)^name = "${verifierCrate}"\\r?\\nversion = "([^"]+)"""").find(lock)?.groupValues?.get(1)
+        ?: throw GradleException("${verifierCrate} missing from src-tauri/Cargo.lock")
+}
+dependencies {
+    implementation("org.rustls:rustls-platform-verifier:\${rustlsPlatformVerifierVersion.get()}")
+}
+`;
+
+// R8 cannot see that Rust calls the component over JNI (the crate's README,
+// "Proguard"); the release build reads every .pro file in app/.
+const verifierRules = `# rustls-platform-verifier's Kotlin component, called from Rust over JNI only
+# (scripts/prepare-android.mjs).
+-keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
+`;
+
 // Shared by Windows local development and the Bash/CI entry points.
 export function prepareAndroid(genDir = join(repoRoot, 'src-tauri/gen/android'), mode = 'all') {
   const manifestPath = mode === 'share' ? genDir : join(genDir, 'app/src/main/AndroidManifest.xml');
@@ -17,14 +69,30 @@ export function prepareAndroid(genDir = join(repoRoot, 'src-tauri/gen/android'),
     if (mode === 'all' || mode === 'manifest') {
       const xmlDir = join(genDir, 'app/src/main/res/xml');
       mkdirSync(xmlDir, { recursive: true });
+      // This file takes the place of the one in the certificate verifier's
+      // component, whose list of revocation hosts it therefore carries.
+      const revocation = revocationHosts()
+        .map((host) => `    <domain includeSubdomains="true">${host}</domain>`)
+        .join('\n');
       writeFileSync(join(xmlDir, 'network_security_config.xml'), `<?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
   <domain-config cleartextTrafficPermitted="true">
     <domain includeSubdomains="false">localhost</domain>
     <domain includeSubdomains="false">127.0.0.1</domain>
   </domain-config>
+  <!-- Certificate revocation lists published over http, which the backend's
+       certificate verifier fetches (scripts/android-revocation-hosts.txt). -->
+  <domain-config cleartextTrafficPermitted="true">
+${revocation}
+  </domain-config>
 </network-security-config>
 `);
+      const appGradle = join(genDir, 'app/build.gradle.kts');
+      const gradle = readFileSync(appGradle, 'utf8');
+      if (!gradle.includes('org.rustls:rustls-platform-verifier')) {
+        writeFileSync(appGradle, `${gradle.trimEnd()}\n${verifierGradle}`);
+      }
+      writeFileSync(join(genDir, 'app/proguard-rustls.pro'), verifierRules);
       if (!manifest.includes('android:networkSecurityConfig=')) {
         if (!manifest.includes('<application')) throw new Error('Android application element missing');
         manifest = manifest.replace('<application', '<application android:networkSecurityConfig="@xml/network_security_config"');

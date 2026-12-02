@@ -32,6 +32,8 @@
 mod documents;
 mod media;
 mod save;
+#[cfg(target_os = "android")]
+mod tls;
 
 use std::{
     collections::HashMap,
@@ -591,6 +593,11 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             });
         })
         .setup(move |app, _api| {
+            // Before any client exists: every https connection needs it.
+            #[cfg(target_os = "android")]
+            if let Err(error) = tls::init() {
+                tracing::error!(%error, "certificate checks could not be set up; https will fail");
+            }
             let root = match options.data_dir.clone() {
                 Some(dir) => dir,
                 None => app.path().app_data_dir()?.join("backend"),

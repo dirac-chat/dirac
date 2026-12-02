@@ -31,6 +31,7 @@ import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import {
   alreadySignedInMessage,
+  certificateRefused,
   LoginError,
   LoginFailure,
   PasswordLogin,
@@ -194,6 +195,9 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
             )}
             {loginState.error.errcode === LoginError.InvalidServer && (
               <FieldError message="Failed to find your Matrix ID server." />
+            )}
+            {loginState.error.errcode === LoginError.UntrustedCertificate && (
+              <FieldError message={certificateRefused} />
             )}
           </>
         )}

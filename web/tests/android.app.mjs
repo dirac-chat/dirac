@@ -94,6 +94,84 @@ await friend.send(talk, 'morning from the other side');
 // With two emulators running, the first one adb lists is not always the
 // one meant.
 const serial = process.env.ANDROID_SERIAL;
+
+/** Runs adb for the device under test. */
+const adb = (...args) =>
+  execFileSync('adb', [...(serial ? ['-s', serial] : []), ...args], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).toString();
+
+// The https step (README): the backend reaches a homeserver over TLS at two
+// addresses, one whose certificate a test certificate authority signed and
+// one self-signed. The authority goes into the device's user store, as a
+// person would add their own in Settings, which needs adb as root (an
+// emulator with Google APIs). adb goes back to an ordinary shell straight
+// after, because a share sent from a root shell does not pass its read grant
+// on. The app keeps the trust it read for as long as it runs, so it is
+// started again once the authority is there.
+const [trustedTls, untrustedTls] = (process.env.ANDROID_TEST_TLS ?? '')
+  .split(/\s+/)
+  .filter(Boolean);
+const tlsAuthority = process.env.ANDROID_TEST_TLS_CA;
+const tlsStep = Boolean(trustedTls && untrustedTls && tlsAuthority);
+const userAuthorities = '/data/misc/user/0/cacerts-added';
+const userAuthority =
+  tlsStep &&
+  `${userAuthorities}/${execFileSync('openssl', [
+    'x509',
+    '-subject_hash_old',
+    '-noout',
+    '-in',
+    tlsAuthority,
+  ])
+    .toString()
+    .trim()}.0`;
+// Runs `commands` in a root shell, then returns adb to an ordinary one. adbd
+// restarts both times and forgets reversed ports, so they are put back.
+const asRoot = async (commands) => {
+  const reversed = adb('reverse', '--list')
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/).slice(-2))
+    .filter((pair) => pair.length === 2 && pair.every((end) => end.startsWith('tcp:')));
+  const restartAdbd = async (command, root) => {
+    adb(command);
+    await eventually(
+      async () => {
+        try {
+          return (adb('shell', 'id', '-u').trim() === '0') === root;
+        } catch {
+          return false;
+        }
+      },
+      { timeout: 30_000 }
+    );
+  };
+  await restartAdbd('root', true);
+  try {
+    adb('shell', commands);
+  } finally {
+    // Always an ordinary shell after, even if a run before left it root: the
+    // emulators are shared.
+    await restartAdbd('unroot', false);
+    reversed.forEach(([onDevice, host]) => adb('reverse', onDevice, host));
+  }
+};
+if (tlsStep) {
+  [homeserver, trustedTls, untrustedTls].forEach((address) => {
+    const { port } = new URL(address);
+    if (port) adb('reverse', `tcp:${port}`, `tcp:${port}`);
+  });
+  adb('push', tlsAuthority, '/data/local/tmp/dirac-test-ca.pem');
+  await asRoot(
+    `mkdir -p ${userAuthorities} && chown system:system ${userAuthorities} && chmod 755 ${userAuthorities} && cp /data/local/tmp/dirac-test-ca.pem ${userAuthority} && chown system:system ${userAuthority} && chmod 644 ${userAuthority} && restorecon -R ${userAuthorities}`
+  );
+  adb('shell', 'am', 'force-stop', pkg);
+  adb('shell', 'am', 'start', '-n', `${pkg}/.MainActivity`);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 6000);
+  });
+}
+
 const phones = await android.devices();
 const phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
 if (!phone) throw new Error(serial ? `no Android device ${serial}` : 'no Android device');
@@ -209,11 +287,113 @@ const savedOnDevice = async (prefix, size, before, { timeout }) => {
 /** What a file in shared storage holds, as text. */
 const readOnDevice = async (path) => (await phone.shell(`cat '${path}'`)).toString();
 
+/**
+ * Has the app's backend discover the homeserver at `address` over a
+ * connection of the suite's own, as the login screen does. That connection
+ * takes the place of the page's: reload the page after it.
+ */
+const discoverInApp = (address) =>
+  page.evaluate(async (server) => {
+    const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
+    return new Promise((resolve) => {
+      let connection;
+      const send = (message) =>
+        invoke('plugin:dirac-host-tauri|send', { connection, messages: [message] });
+      const id = transformCallback((batch) => {
+        const list = Array.isArray(batch) ? batch : batch?.message ?? [];
+        [].concat(list).forEach((down) => {
+          if (down?.t !== 'res') return;
+          if (down.id === 1 && !down.ok) resolve({ ok: false, error: down.error });
+          if (down.id === 1 && down.ok) {
+            send({
+              t: 'req',
+              id: 2,
+              account: down.result.account,
+              method: 'auth.discover',
+              params: { server },
+            });
+          }
+          if (down.id === 2)
+            resolve(
+              down.ok
+                ? { ok: true, baseUrl: down.result.baseUrl }
+                : { ok: false, error: down.error }
+            );
+        });
+      });
+      setTimeout(() => resolve({ ok: false, error: 'no answer in 60 s' }), 60_000);
+      invoke('plugin:dirac-host-tauri|connect', { channel: `__CHANNEL__:${id}` })
+        .then((number) => {
+          connection = number;
+          return send({ t: 'req', id: 1, method: 'accounts.beginLogin', params: {} });
+        })
+        .catch((error) => resolve({ ok: false, error: String(error) }));
+    });
+  }, address);
+
+/** The login screen of the homeserver at `address`. */
+const openLogin = (address) =>
+  page.evaluate((hash) => {
+    window.location.hash = hash;
+  }, `#/login/${encodeURIComponent(address)}/`);
+
 const run = async () => {
   // The UI comes from Tauri's own origin, with no service worker.
   const href = await page.evaluate(() => window.location.href);
   assert.ok(href.startsWith(origin), `loaded from ${href}`);
   assert.ok(!(await page.evaluate(() => !!navigator.serviceWorker?.controller)));
+
+  if (tlsStep) {
+    // Android's own verifier decides, with what the device trusts: the
+    // authority in the user store makes one certificate good, and nothing
+    // makes the self-signed one good. The login screen opens only for
+    // homeservers the app's config.json allows.
+    const shown = await page.evaluate(
+      async (addresses) => {
+        const config = await fetch('config.json').then((answer) => answer.json());
+        return addresses.every(
+          (address) =>
+            config.allowCustomHomeservers || (config.homeserverList ?? []).includes(address)
+        );
+      },
+      [trustedTls, untrustedTls]
+    );
+    if (shown) {
+      // The screen says why it does not go on, and the app keeps running.
+      await openLogin(untrustedTls);
+      await page.getByText("The homeserver's certificate was refused").waitFor(PATIENCE);
+      await shot('0-certificate-refused');
+      assert.ok(adb('shell', 'pidof', pkg).trim(), 'the app stopped');
+      // The form shows once the homeserver was found, over TLS throughout:
+      // the address's well-known names itself.
+      await openLogin(trustedTls);
+      await page.waitForFunction(
+        () =>
+          document.querySelector('input[name="usernameInput"]') &&
+          !document.body.innerText.includes('Looking for homeserver') &&
+          !document.body.innerText.includes('certificate was refused'),
+        null,
+        PATIENCE
+      );
+      console.log(`https: ${trustedTls} trusted, ${untrustedTls} refused on the login screen`);
+    } else {
+      const trusted = await discoverInApp(trustedTls);
+      assert.deepEqual(trusted, { ok: true, baseUrl: `${trustedTls}/` }, JSON.stringify(trusted));
+      const refused = await discoverInApp(untrustedTls);
+      assert.equal(refused.error?.code, 'certificate', JSON.stringify(refused));
+      assert.ok(adb('shell', 'pidof', pkg).trim(), 'the app stopped');
+      // The suite's own connection took the page's place: the page connects
+      // again.
+      await page.reload();
+      console.log(
+        `https: ${trustedTls} trusted, ${untrustedTls} refused; note: the login screen part needs both addresses in config.json's homeserverList`
+      );
+    }
+  } else {
+    console.log(
+      'note: ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set; the https step was skipped'
+    );
+  }
 
   // The form must be the one of the homeserver under test before anything
   // is typed: the app opens on the default homeserver's page.
@@ -994,4 +1174,9 @@ try {
   throw error;
 } finally {
   await phone.close().catch(() => undefined);
+  if (tlsStep) {
+    await asRoot(`rm -f ${userAuthority}`).catch(() => {
+      // Left for the next run, which replaces it.
+    });
+  }
 }

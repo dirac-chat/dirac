@@ -534,6 +534,10 @@ impl Inner {
             None => probe,
         };
         let probe = probe.build().await.map_err(|e| {
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(why) = crate::error::certificate_problem(&e) {
+                return BackendError::new(ErrorCode::Certificate, why);
+            }
             BackendError::new(
                 ErrorCode::NotFound,
                 format!("no homeserver at {server}: {e}"),

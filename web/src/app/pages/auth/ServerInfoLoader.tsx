@@ -5,7 +5,7 @@ import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useAuthServer } from '../../hooks/useAuthServer';
 import { DiscoveredServer, ServerInfoProvider } from '../../hooks/useServerInfo';
 import { AuthLayoutError, AuthLayoutLoading } from './AuthLayout';
-import { pendingAccount } from './login/loginUtil';
+import { certificateRefused, pendingAccount } from './login/loginUtil';
 import { tryAgainIn } from './tryAgainIn';
 
 /**
@@ -40,6 +40,16 @@ export function ServerInfoLoader({ children }: { children: ReactNode }) {
           message={`The homeserver is limiting requests right now. ${tryAgainIn(
             error.matrix.retryAfterMs
           )}`}
+          onRetry={() => {
+            discover().catch(() => undefined);
+          }}
+        />
+      );
+    }
+    if (error instanceof BackendError && error.code === 'certificate') {
+      return (
+        <AuthLayoutError
+          message={certificateRefused}
           onRetry={() => {
             discover().catch(() => undefined);
           }}
