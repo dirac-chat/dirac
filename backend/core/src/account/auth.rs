@@ -1195,7 +1195,6 @@ impl Inner {
             queue_gate: Default::default(),
             restore: eyeball::SharedObservable::new(None),
             restoring: Default::default(),
-            new_recovery_key: Default::default(),
             tasks: Default::default(),
         });
 

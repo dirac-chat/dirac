@@ -181,9 +181,6 @@ pub(crate) struct Active {
     pub restore: SharedObservable<Option<dirac_protocol::crypto::RestoreProgress>>,
     /// Held while the keys of the backup are being restored.
     pub restoring: tokio::sync::Mutex<()>,
-    /// The ID of the recovery key `crypto.changeRecoveryKey` made, until it
-    /// is kept or dropped.
-    pub new_recovery_key: Mutex<Option<String>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -762,11 +759,11 @@ impl Inner {
             Request::CryptoChangeRecoveryKey(p) => {
                 reply::<CryptoChangeRecoveryKey>(self.active().await?.change_recovery_key(p).await?)
             }
-            Request::CryptoKeepRecoveryKey(_) => {
-                reply::<CryptoKeepRecoveryKey>(self.active().await?.keep_recovery_key().await?)
+            Request::CryptoKeepRecoveryKey(p) => {
+                reply::<CryptoKeepRecoveryKey>(self.active().await?.keep_recovery_key(p).await?)
             }
-            Request::CryptoDropRecoveryKey(_) => {
-                reply::<CryptoDropRecoveryKey>(self.active().await?.drop_recovery_key().await?)
+            Request::CryptoDropRecoveryKey(p) => {
+                reply::<CryptoDropRecoveryKey>(self.active().await?.drop_recovery_key(p).await?)
             }
             Request::CryptoDisableRecovery(_) => {
                 reply::<CryptoDisableRecovery>(self.active().await?.disable_recovery().await?)

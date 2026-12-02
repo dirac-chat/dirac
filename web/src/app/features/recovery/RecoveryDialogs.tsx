@@ -33,8 +33,10 @@ import { saveFile } from '../../utils/desktop';
 import { stopPropagation } from '../../utils/keyboard';
 import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
+import type { RecoveryKey } from '../../../backend/protocol.gen';
 import { hasCamera } from '../verification/qr';
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT, backupTurnedOff } from './backupChoice';
+import { keyChangeReplaced } from './keyChange';
 
 /**
  * Whether the user turned the key backup off, here or in another client.
@@ -388,19 +390,18 @@ type ChangeRecoveryKeyProps = {
 /** Gives recovery a new key in place of the old one, and shows it once. */
 export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
   const command = useCommand();
-  const [state, change] = useAsyncCallback<string, unknown, [string | undefined]>(
-    useCallback(
-      async (passphrase) => (await command('crypto.changeRecoveryKey', { passphrase })).recoveryKey,
-      [command]
-    )
+  const [state, change] = useAsyncCallback<RecoveryKey, unknown, [string | undefined]>(
+    useCallback((passphrase) => command('crypto.changeRecoveryKey', { passphrase }), [command])
   );
   const loading = state.status === AsyncStatus.Loading;
   // The old key works until the new one is kept, after the user saved it.
+  // Both buttons name the change this dialog showed, and act on no other.
+  const shown = state.status === AsyncStatus.Success ? state.data.change : undefined;
   const [keepState, keep] = useAsyncCallback(
-    useCallback(() => command('crypto.keepRecoveryKey', {}), [command])
+    useCallback(() => command('crypto.keepRecoveryKey', { change: shown ?? '' }), [command, shown])
   );
   const [dropState, drop] = useAsyncCallback(
-    useCallback(() => command('crypto.dropRecoveryKey', {}), [command])
+    useCallback(() => command('crypto.dropRecoveryKey', { change: shown ?? '' }), [command, shown])
   );
   const finishing =
     keepState.status === AsyncStatus.Loading || dropState.status === AsyncStatus.Loading;
@@ -422,11 +423,27 @@ export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
     const failed =
       (keepState.status === AsyncStatus.Error && keepState.error) ||
       (dropState.status === AsyncStatus.Error && dropState.error);
+    if (failed && keyChangeReplaced(failed)) {
+      return (
+        <RecoveryDialog title="Change Recovery Key" onClose={onClose} testId="change-recovery-key">
+          <Box direction="Column" gap="400">
+            <Text size="T300" data-testid="recovery-key-replaced">
+              <b>This Recovery Key does not work: do not rely on it.</b> A change of key made in
+              another window replaced it. Discard any copy you saved, and finish that change, or
+              change the key again.
+            </Text>
+            <Button onClick={onClose} variant="Secondary" fill="Soft">
+              <Text size="B400">Close</Text>
+            </Button>
+          </Box>
+        </RecoveryDialog>
+      );
+    }
     // Only the buttons close this: one keeps the new key, the other the old.
     return (
       <RecoveryDialog title="Change Recovery Key" testId="change-recovery-key">
         <RecoveryKeyDisplay
-          recoveryKey={state.data}
+          recoveryKey={state.data.recoveryKey}
           onDone={() => keep().catch(() => undefined)}
           onCancel={() => drop().catch(() => undefined)}
           saving={finishing}

@@ -471,6 +471,12 @@ restore?: RestoreProgress, };
  */
 export type KeyBackupState = "unknown" | "creating" | "enabling" | "resuming" | "enabled" | "downloading" | "disabling";
 
+export type KeyChangeParams = { 
+/**
+ * The `change` of the `RecoveryKey` the user was shown.
+ */
+change: string, };
+
 /**
  * One change to a keyed stream. A value carries its own key, so `upsert`
  * replaces the whole object stored under it.
@@ -781,7 +787,13 @@ export type RecoveryKey = {
 /**
  * Shown to the user once, to keep somewhere safe.
  */
-recoveryKey: string, };
+recoveryKey: string, 
+/**
+ * The change of key that brings this key, when it waits to be kept or
+ * dropped: `crypto.keepRecoveryKey` and `crypto.dropRecoveryKey` take
+ * it, and act on no other change.
+ */
+change?: string, };
 
 export type RecoveryState = "unknown" | "enabled" | "disabled" | "incomplete";
 
@@ -1614,8 +1626,8 @@ export interface Commands {
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.resetIdentity': { params: ResetIdentityParams; result: RecoveryKey };
   'crypto.changeRecoveryKey': { params: EnableRecoveryParams; result: RecoveryKey };
-  'crypto.keepRecoveryKey': { params: Empty; result: null };
-  'crypto.dropRecoveryKey': { params: Empty; result: null };
+  'crypto.keepRecoveryKey': { params: KeyChangeParams; result: null };
+  'crypto.dropRecoveryKey': { params: KeyChangeParams; result: null };
   'crypto.disableRecovery': { params: Empty; result: null };
   'crypto.backupInfo': { params: Empty; result: BackupInfo };
   'crypto.restoreBackup': { params: Empty; result: RestoredBackup };

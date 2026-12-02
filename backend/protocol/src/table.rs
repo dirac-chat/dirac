@@ -351,21 +351,24 @@ commands! {
     "crypto.resetIdentity" => CryptoResetIdentity(ResetIdentityParams) -> RecoveryKey, Account;
     /// Makes a new recovery key, or passphrase, and stores every secret
     /// recovery keeps under it beside the key in use, which keeps working;
-    /// returns the new key. Only on a device that holds every secret
+    /// returns the new key and its `change`. Only on a device that holds every secret
     /// (`recovery` is `enabled`). `crypto.keepRecoveryKey` then puts the new
     /// key in place of the old one, which stops working, and
     /// `crypto.dropRecoveryKey` drops it. A new key neither kept nor dropped
     /// when the backend stops is dropped at its next start, unless it was
     /// being put in place: that is finished.
     "crypto.changeRecoveryKey" => CryptoChangeRecoveryKey(EnableRecoveryParams) -> RecoveryKey, Account;
-    /// Puts the key the last `crypto.changeRecoveryKey` made in place of the
-    /// old one, which stops opening recovery. Fails `bad_request` when no new
-    /// key is waiting. A failure leaves the new key waiting; the command can
-    /// be sent again.
-    "crypto.keepRecoveryKey" => CryptoKeepRecoveryKey(Empty) -> (), Account;
-    /// Drops the key the last `crypto.changeRecoveryKey` made; the key in
-    /// use stays. Does nothing when no new key is waiting.
-    "crypto.dropRecoveryKey" => CryptoDropRecoveryKey(Empty) -> (), Account;
+    /// Puts the key of the change `crypto.changeRecoveryKey` returned in
+    /// place of the old one, which stops opening recovery. Fails `not_found`
+    /// when that change no longer waits: another change of key, made in
+    /// another window or after a restart, replaced it, and the key it brought
+    /// opens nothing. Any other failure leaves the change waiting; the
+    /// command can be sent again.
+    "crypto.keepRecoveryKey" => CryptoKeepRecoveryKey(KeyChangeParams) -> (), Account;
+    /// Drops the key of the change `crypto.changeRecoveryKey` returned; the
+    /// key in use stays. Fails `not_found` as `crypto.keepRecoveryKey` does:
+    /// the key in use may then be the one another change brought.
+    "crypto.dropRecoveryKey" => CryptoDropRecoveryKey(KeyChangeParams) -> (), Account;
     /// Turns recovery off: deletes the key backup on the homeserver and the
     /// secrets recovery keeps there, and records the backup as turned off,
     /// so that no client of the account makes a new one by itself. The

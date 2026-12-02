@@ -48,6 +48,20 @@ pub(super) fn recovery_error(error: RecoveryError) -> BackendError {
     }
 }
 
+/// A failure to keep or drop a change of recovery key.
+pub(super) fn key_change_error(error: RecoveryError) -> BackendError {
+    match error {
+        // Another change of key, in another window, or a restart, settled
+        // this one first: the key it brought opens nothing.
+        RecoveryError::NoKeyChange => BackendError::new(
+            ErrorCode::NotFound,
+            "this Recovery Key was replaced by a change of key made elsewhere, and does not \
+             work; do not rely on it",
+        ),
+        other => recovery_error(other),
+    }
+}
+
 fn import_error(error: RoomKeyImportError) -> BackendError {
     match error {
         // A file decrypts with its passphrase or not at all: a wrong
@@ -254,7 +268,10 @@ impl Active {
             None => enable.await,
         }
         .map_err(recovery_error)?;
-        Ok(RecoveryKey { recovery_key })
+        Ok(RecoveryKey {
+            recovery_key,
+            change: None,
+        })
     }
 
     /// Replaces the account's identity, then sets recovery up for the new
@@ -512,7 +529,10 @@ impl Active {
             None => reset.await,
         }
         .map_err(recovery_error)?;
-        Ok(RecoveryKey { recovery_key })
+        Ok(RecoveryKey {
+            recovery_key,
+            change: None,
+        })
     }
 
     /// Sets recovery up anew with a new key backup, then deletes the old
@@ -552,7 +572,10 @@ impl Active {
         {
             self.delete_backup_version(old_backup).await?;
         }
-        Ok(RecoveryKey { recovery_key })
+        Ok(RecoveryKey {
+            recovery_key,
+            change: None,
+        })
     }
 
     /// Has the user answer the homeserver's questions before it takes the

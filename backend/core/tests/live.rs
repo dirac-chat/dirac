@@ -19,7 +19,7 @@ use dirac_core::protocol::{
         RegistrationStatus, ResetPasswordParams, SsoAction, SsoUrlParams,
     },
     crypto::{
-        EnableRecoveryParams, ExportKeysParams, ImportKeysParams, RecoverParams,
+        EnableRecoveryParams, ExportKeysParams, ImportKeysParams, KeyChangeParams, RecoverParams,
         ResetIdentityParams,
     },
     devices::{DeleteDevicesParams, RenameDeviceParams},
@@ -1682,23 +1682,45 @@ async fn recovery_and_backup_are_managed(
         )
         .await
     };
+    let change_of = |key: &p::crypto::RecoveryKey| KeyChangeParams {
+        change: key.change.clone().expect("a change to keep or drop"),
+    };
+    let replaced = ui
+        .request::<p::CryptoChangeRecoveryKey>(Some(account), EnableRecoveryParams::default())
+        .await;
+    // A second change, as from another window, replaces the first: keeping
+    // or dropping the first then fails and changes nothing, and the key it
+    // showed never works.
     let dropped = ui
         .request::<p::CryptoChangeRecoveryKey>(Some(account), EnableRecoveryParams::default())
+        .await;
+    for refused in [
+        ui.try_request::<p::CryptoKeepRecoveryKey>(Some(account), change_of(&replaced))
+            .await
+            .expect_err("no keeping a replaced change"),
+        ui.try_request::<p::CryptoDropRecoveryKey>(Some(account), change_of(&replaced))
+            .await
+            .expect_err("no dropping a replaced change"),
+    ] {
+        assert_eq!(refused.code, ErrorCode::NotFound, "{refused:?}");
+        assert!(refused.message.contains("replaced"), "{refused:?}");
+    }
+    recover(ui, &replaced.recovery_key)
         .await
-        .recovery_key;
+        .expect_err("a replaced key opens nothing");
     recover(ui, old_key)
         .await
         .expect("the old key works until the new one is kept");
-    let refused = recover(ui, &dropped)
+    let refused = recover(ui, &dropped.recovery_key)
         .await
         .expect_err("a new key opens nothing yet");
     assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
-    ui.request::<p::CryptoDropRecoveryKey>(Some(account), Empty {})
+    ui.request::<p::CryptoDropRecoveryKey>(Some(account), change_of(&dropped))
         .await;
     recover(ui, old_key)
         .await
         .expect("the old key works after a drop");
-    recover(ui, &dropped)
+    recover(ui, &dropped.recovery_key)
         .await
         .expect_err("a dropped key opens nothing");
 
@@ -1712,10 +1734,11 @@ async fn recovery_and_backup_are_managed(
                 passphrase: Some(passphrase.to_owned()),
             },
         )
-        .await
-        .recovery_key;
-    ui.request::<p::CryptoKeepRecoveryKey>(Some(account), Empty {})
         .await;
+    let kept = change_of(&new_key);
+    ui.request::<p::CryptoKeepRecoveryKey>(Some(account), kept.clone())
+        .await;
+    let new_key = new_key.recovery_key.clone();
     let refused = recover(ui, old_key)
         .await
         .expect_err("the old key is refused");
@@ -1728,10 +1751,10 @@ async fn recovery_and_backup_are_managed(
         .await
         .expect_err("the passphrase is not trimmed");
     let refused = ui
-        .try_request::<p::CryptoKeepRecoveryKey>(Some(account), Empty {})
+        .try_request::<p::CryptoKeepRecoveryKey>(Some(account), kept)
         .await
         .expect_err("no new key is waiting");
-    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    assert_eq!(refused.code, ErrorCode::NotFound, "{refused:?}");
     assert_eq!(
         backup_and_recovery(ui, account).await.0,
         json!(version),

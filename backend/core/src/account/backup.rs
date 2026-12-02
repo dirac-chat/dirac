@@ -5,15 +5,15 @@
 use dirac_protocol::{
     BackendError,
     crypto::{
-        BackupInfo, EnableRecoveryParams, KeyBackup, KeyBackupState, RecoveryKey, RestoreProgress,
-        RestoredBackup,
+        BackupInfo, EnableRecoveryParams, KeyBackup, KeyBackupState, KeyChangeParams, RecoveryKey,
+        RestoreProgress, RestoredBackup,
     },
 };
 use futures_util::{StreamExt, stream::select_all};
 use matrix_sdk::{
     encryption::{
         backups::{BackupState, RestoreError, UploadState},
-        recovery::{RecoveryError, RecoveryState},
+        recovery::RecoveryState,
     },
     ruma::api::{
         client::backup::{delete_backup_version, get_latest_backup_info},
@@ -21,7 +21,10 @@ use matrix_sdk::{
     },
 };
 
-use super::{Active, crypto::recovery_error};
+use super::{
+    Active,
+    crypto::{key_change_error, recovery_error},
+};
 use crate::{
     conn::Emitter,
     error::{Context, IntoBackendError, Result},
@@ -218,49 +221,32 @@ impl Active {
             .stage_key(params.passphrase.as_deref())
             .await
             .map_err(recovery_error)?;
-        *self.new_recovery_key.lock().unwrap() = Some(staged.key_id.clone());
         Ok(RecoveryKey {
             recovery_key: staged.recovery_key.clone(),
+            change: Some(staged.key_id.clone()),
         })
     }
 
-    /// Puts the key `change_recovery_key` made in place of the old one.
-    pub(super) async fn keep_recovery_key(&self) -> Result<()> {
+    /// Puts the key of the given change in place of the old one.
+    pub(super) async fn keep_recovery_key(&self, params: KeyChangeParams) -> Result<()> {
         let _resetting = self.resetting.lock().await;
-        let Some(key_id) = self.new_recovery_key.lock().unwrap().clone() else {
-            return Err(BackendError::bad_request("no new recovery key is waiting"));
-        };
-        let recovery = self.client.encryption().recovery();
-        match recovery.confirm_key(&key_id).await {
-            Ok(()) => {}
-            Err(RecoveryError::NoKeyChange) => {
-                *self.new_recovery_key.lock().unwrap() = None;
-                return Err(BackendError::bad_request("no new recovery key is waiting"));
-            }
-            Err(error) => return Err(recovery_error(error)),
-        }
-        *self.new_recovery_key.lock().unwrap() = None;
-        Ok(())
-    }
-
-    /// Drops the key `change_recovery_key` made.
-    pub(super) async fn drop_recovery_key(&self) -> Result<()> {
-        let _resetting = self.resetting.lock().await;
-        let Some(key_id) = self.new_recovery_key.lock().unwrap().clone() else {
-            return Ok(());
-        };
-        match self
-            .client
+        self.client
             .encryption()
             .recovery()
-            .abandon_key(&key_id)
+            .confirm_key(&params.change)
             .await
-        {
-            Ok(()) | Err(RecoveryError::NoKeyChange) => {}
-            Err(error) => return Err(recovery_error(error)),
-        }
-        *self.new_recovery_key.lock().unwrap() = None;
-        Ok(())
+            .map_err(key_change_error)
+    }
+
+    /// Drops the key of the given change.
+    pub(super) async fn drop_recovery_key(&self, params: KeyChangeParams) -> Result<()> {
+        let _resetting = self.resetting.lock().await;
+        self.client
+            .encryption()
+            .recovery()
+            .abandon_key(&params.change)
+            .await
+            .map_err(key_change_error)
     }
 
     /// Whether this device holds every key of the account's identity while

@@ -28,6 +28,19 @@ pub struct EnableRecoveryParams {
 pub struct RecoveryKey {
     /// Shown to the user once, to keep somewhere safe.
     pub recovery_key: String,
+    /// The change of key that brings this key, when it waits to be kept or
+    /// dropped: `crypto.keepRecoveryKey` and `crypto.dropRecoveryKey` take
+    /// it, and act on no other change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub change: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyChangeParams {
+    /// The `change` of the `RecoveryKey` the user was shown.
+    pub change: String,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, TS)]
