@@ -19,9 +19,10 @@ use dirac_protocol::{
     rooms::UserParams,
     timeline::Focus,
     verification::{
-        AcceptVerificationParams, CancelVerificationParams, DeviceOnly, QrCode, QrScanned,
-        RequestUserVerificationParams, RequestVerificationParams, ScanVerificationParams,
-        UserVerification, Verification, VerificationEmoji, VerificationParams, VerificationPhase,
+        AcceptVerificationParams, CancelVerificationParams, DeviceOnly, EndedElsewhere, QrCode,
+        QrScanned, RequestUserVerificationParams, RequestVerificationParams,
+        ScanVerificationParams, UserVerification, Verification, VerificationEmoji,
+        VerificationParams, VerificationPhase,
     },
 };
 use futures_util::{StreamExt, future, stream};
@@ -641,7 +642,10 @@ impl Verifications {
                         &event.sender,
                         Some(&event.content.from_device),
                     ) {
-                        this.taken_elsewhere(event.content.relates_to.event_id.as_str());
+                        this.taken_elsewhere(
+                            event.content.relates_to.event_id.as_str(),
+                            EndedElsewhere::Answered,
+                        );
                     }
                 }
             },
@@ -652,7 +656,10 @@ impl Verifications {
                 let this = this.clone();
                 async move {
                     if from_other_own_device(&client, &event.sender, None) {
-                        this.taken_elsewhere(event.content.relates_to.event_id.as_str());
+                        this.taken_elsewhere(
+                            event.content.relates_to.event_id.as_str(),
+                            EndedElsewhere::Canceled,
+                        );
                     }
                 }
             },
@@ -663,7 +670,10 @@ impl Verifications {
                 let this = this.clone();
                 async move {
                     if from_other_own_device(&client, &event.sender, None) {
-                        this.taken_elsewhere(event.content.relates_to.event_id.as_str());
+                        this.taken_elsewhere(
+                            event.content.relates_to.event_id.as_str(),
+                            EndedElsewhere::Verified,
+                        );
                     }
                 }
             },
@@ -931,6 +941,7 @@ impl Verifications {
             keys_mismatched: false,
             device_only: None,
             device_verified: false,
+            ended_elsewhere: None,
         }));
 
         let this = self.clone();
@@ -985,8 +996,12 @@ impl Verifications {
                         return;
                     }
                     VerificationRequestState::Cancelled(info) => {
-                        // One another device took up ended here already.
-                        this.update(&request, |v| unless_ended(v, |v| cancelled(v, &info)));
+                        this.request_cancelled(
+                            request.flow_id(),
+                            info.reason(),
+                            info.cancel_code(),
+                            info.cancelled_by_us(),
+                        );
                         this.release_room(&request);
                         return;
                     }
@@ -1309,11 +1324,11 @@ impl Verifications {
         }));
     }
 
-    /// Ends, without a word to anyone, the request with the given flow ID
-    /// while this device shows it unanswered: another device of the account
-    /// took it up or ended it. A request this device answered is left to the
-    /// SDK. Says whether it ended one.
-    fn taken_elsewhere(&self, flow_id: &str) -> bool {
+    /// Ends the request with the given flow ID while this device shows it
+    /// unanswered, saying what another device of the account did with it:
+    /// nothing is sent. A request this device answered is left to the SDK.
+    /// Says whether it ended one.
+    fn taken_elsewhere(&self, flow_id: &str, how: EndedElsewhere) -> bool {
         let ended = self.state.send_if_modified(|state| match state {
             Some(verification)
                 if verification.flow_id == flow_id
@@ -1321,7 +1336,7 @@ impl Verifications {
                     && verification.phase == VerificationPhase::Requested =>
             {
                 verification.phase = VerificationPhase::Cancelled;
-                verification.cancelled_here = true;
+                verification.ended_elsewhere = Some(how);
                 true
             }
             _ => false,
@@ -1333,6 +1348,21 @@ impl Verifications {
             flow.room = None;
         }
         ended
+    }
+
+    /// Says that the SDK cancelled the request, unless it ended here already:
+    /// another device of the account took it up, and the SDK, which does not
+    /// know that, gives up on it later or hears the other user cancel it.
+    fn request_cancelled(
+        &self,
+        flow_id: &str,
+        reason: &str,
+        code: &CancelCode,
+        by_us: bool,
+    ) -> bool {
+        self.update_flow(flow_id, |v| {
+            unless_ended(v, |v| cancelled_with(v, reason, code, by_us))
+        })
     }
 
     /// Lets the room a verification went through go, once it is over.
@@ -1351,8 +1381,13 @@ impl Verifications {
         request: &VerificationRequest,
         change: impl FnOnce(&mut Verification),
     ) -> bool {
+        self.update_flow(request.flow_id(), change)
+    }
+
+    /// The same as `update`, by flow ID.
+    fn update_flow(&self, flow_id: &str, change: impl FnOnce(&mut Verification)) -> bool {
         self.state.send_if_modified(|state| match state {
-            Some(verification) if verification.flow_id == request.flow_id() => {
+            Some(verification) if verification.flow_id == flow_id => {
                 let before = verification.clone();
                 change(verification);
                 *verification != before
@@ -1393,10 +1428,23 @@ struct Handles {
 }
 
 fn cancelled(verification: &mut Verification, info: &CancelInfo) {
+    cancelled_with(
+        verification,
+        info.reason(),
+        info.cancel_code(),
+        info.cancelled_by_us(),
+    );
+}
+
+fn cancelled_with(verification: &mut Verification, reason: &str, code: &CancelCode, by_us: bool) {
     verification.phase = VerificationPhase::Cancelled;
-    verification.cancel_reason = Some(info.reason().to_owned());
-    verification.cancelled_here = info.cancelled_by_us();
-    verification.keys_mismatched = *info.cancel_code() == CancelCode::KeyMismatch;
+    verification.cancel_reason = Some(reason.to_owned());
+    verification.cancelled_here = by_us;
+    verification.keys_mismatched = *code == CancelCode::KeyMismatch;
+    // The device that asked tells the others that one of them took it up.
+    if *code == CancelCode::Accepted && !by_us {
+        verification.ended_elsewhere = Some(EndedElsewhere::Answered);
+    }
 }
 
 impl Active {
@@ -1773,6 +1821,7 @@ mod tests {
             keys_mismatched: false,
             device_only: None,
             device_verified: false,
+            ended_elsewhere: None,
         };
         let ready = |v: &mut Verification| {
             v.phase = VerificationPhase::Ready;
@@ -1975,9 +2024,10 @@ mod tests {
         assert!(settles(&bob_cancel, request, alice));
     }
 
-    /// A request shown here unanswered ends without a word once another
-    /// device of the account takes it up; one this device answered, or
-    /// asked, is left alone.
+    /// A request shown here unanswered ends, saying so, once another device
+    /// of the account takes it up or ends it, and a later cancel from the SDK
+    /// does not change that end; one this device answered, or asked, is left
+    /// alone.
     #[test]
     fn a_request_taken_up_on_another_device_ends_here() {
         let shown = |flow_id: &str, incoming: bool, phase: VerificationPhase| Verification {
@@ -1998,6 +2048,7 @@ mod tests {
             keys_mismatched: false,
             device_only: None,
             device_verified: false,
+            ended_elsewhere: None,
         };
         let verifications = Verifications::new(tokio::sync::broadcast::channel(1).0);
 
@@ -2006,12 +2057,61 @@ mod tests {
             true,
             VerificationPhase::Requested,
         )));
-        assert!(!verifications.taken_elsewhere("$other"));
-        assert!(verifications.taken_elsewhere("$request"));
-        let now = verifications.state.borrow().clone().unwrap();
-        assert_eq!(now.phase, VerificationPhase::Cancelled);
-        assert!(now.cancelled_here, "the dialog closes without a word");
-        assert!(!verifications.taken_elsewhere("$request"));
+        assert!(!verifications.taken_elsewhere("$other", EndedElsewhere::Answered));
+        assert!(verifications.taken_elsewhere("$request", EndedElsewhere::Answered));
+        let ended = verifications.state.borrow().clone().unwrap();
+        assert_eq!(ended.phase, VerificationPhase::Cancelled);
+        assert_eq!(ended.ended_elsewhere, Some(EndedElsewhere::Answered));
+        assert!(!ended.cancelled_here, "the dialog says what happened");
+        assert!(!verifications.taken_elsewhere("$request", EndedElsewhere::Canceled));
+        assert_eq!(verifications.state.borrow().clone(), Some(ended.clone()));
+
+        // The SDK does not know that another device took the request up: it
+        // gives up on it later, or hears the other user cancel it. The end
+        // said here stays.
+        assert!(!verifications.request_cancelled(
+            "$request",
+            "timed out",
+            &CancelCode::Timeout,
+            true
+        ));
+        assert!(!verifications.request_cancelled("$request", "no", &CancelCode::User, false));
+        assert_eq!(verifications.state.borrow().clone(), Some(ended));
+
+        // Without it, a cancel the SDK reports is said.
+        verifications.state.send_replace(Some(shown(
+            "$request",
+            true,
+            VerificationPhase::Requested,
+        )));
+        assert!(verifications.request_cancelled("$request", "no", &CancelCode::User, false));
+        let cancelled = verifications.state.borrow().clone().unwrap();
+        assert_eq!(cancelled.phase, VerificationPhase::Cancelled);
+        assert_eq!(cancelled.cancel_reason.as_deref(), Some("no"));
+        assert_eq!(cancelled.ended_elsewhere, None);
+
+        // A request another device of the account took up, told from device
+        // to device by the device that asked.
+        verifications.state.send_replace(Some(shown(
+            "$request",
+            true,
+            VerificationPhase::Requested,
+        )));
+        assert!(verifications.request_cancelled(
+            "$request",
+            "accepted elsewhere",
+            &CancelCode::Accepted,
+            false
+        ));
+        assert_eq!(
+            verifications
+                .state
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .ended_elsewhere,
+            Some(EndedElsewhere::Answered)
+        );
 
         for (incoming, phase) in [
             (true, VerificationPhase::Ready),
@@ -2019,7 +2119,7 @@ mod tests {
         ] {
             let before = shown("$request", incoming, phase);
             verifications.state.send_replace(Some(before.clone()));
-            assert!(!verifications.taken_elsewhere("$request"));
+            assert!(!verifications.taken_elsewhere("$request", EndedElsewhere::Answered));
             assert_eq!(verifications.state.borrow().clone(), Some(before));
         }
     }

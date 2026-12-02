@@ -246,6 +246,12 @@ export type EnableRecoveryParams = {
  */
 passphrase?: string, };
 
+/**
+ * What another device of the account did with a request this device
+ * showed, which ended it here.
+ */
+export type EndedElsewhere = "answered" | "canceled" | "verified";
+
 export type ErrorCode = "matrix" | "network" | "certificate" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "storage" | "internal";
 
 /**
@@ -1553,7 +1559,12 @@ deviceOnly?: DeviceOnly,
  * In the `deviceOnly` phase: whether the other user's device was
  * verified.
  */
-deviceVerified: boolean, };
+deviceVerified: boolean, 
+/**
+ * In the `cancelled` phase: another device of the account took up or
+ * ended the request, which this device had not answered.
+ */
+endedElsewhere?: EndedElsewhere, };
 
 /**
  * One of the seven emoji both devices show.
