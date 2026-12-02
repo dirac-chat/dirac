@@ -90,8 +90,13 @@ const talk = await me.createRoom({ name: 'Talk', preset: 'public_chat' });
 await friend.join(talk);
 await friend.send(talk, 'morning from the other side');
 
-const [phone] = await android.devices();
-if (!phone) throw new Error('no Android device');
+// The device ANDROID_SERIAL names, as adb does; otherwise the first one.
+// With two emulators running, the first one adb lists is not always the
+// one meant.
+const serial = process.env.ANDROID_SERIAL;
+const phones = await android.devices();
+const phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
+if (!phone) throw new Error(serial ? `no Android device ${serial}` : 'no Android device');
 const webview = await phone.webView({ pkg });
 const page = await webview.page();
 // What the page says about shares, for when one does not arrive.

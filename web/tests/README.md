@@ -39,7 +39,7 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 
 | Suite | Command | Port | Address variable | Other variables |
 | --- | --- | --- | --- | --- |
-| android | `node tests/android.app.mjs` | (adb) | | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ANDROID_TEST_PACKAGE`, `ANDROID_TEST_ORIGIN`, `ANDROID_TEST_SCREENSHOTS`, `ANDROID_TEST_LARGE`, `ANDROID_TEST_LARGE_ENCRYPTED` |
+| android | `node tests/android.app.mjs` | (adb) | | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ANDROID_SERIAL`, `ANDROID_TEST_PACKAGE`, `ANDROID_TEST_ORIGIN`, `ANDROID_TEST_SCREENSHOTS`, `ANDROID_TEST_LARGE`, `ANDROID_TEST_LARGE_ENCRYPTED` |
 | animation-review | `npm run test:animation-review:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
 | app | `node tests/app.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | avatar-media | `npm run test:avatar-media:browser` | 8087 | `AVATAR_TEST_URL` | `AVATAR_TEST_BROWSER` |
