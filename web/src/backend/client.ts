@@ -24,6 +24,11 @@ export interface Transport {
    * resolves to the reference a command names it by. A file is used once.
    */
   stage(account: string | undefined, file: Blob): Promise<FileRef>;
+  /**
+   * Lets go of the backend for good, once it was lost: a new start makes a
+   * new transport.
+   */
+  close?(): void;
 }
 
 /** A command the backend refused, or a stream it ended. */

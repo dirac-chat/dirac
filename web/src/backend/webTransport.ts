@@ -82,6 +82,11 @@ export class WebTransport implements Transport {
 
   private readonly options: WebTransportOptions;
 
+  /** Closes the connection to each worker. */
+  private readonly closers: Array<() => void> = [];
+
+  private closed = false;
+
   constructor(options: WebTransportOptions = {}) {
     this.options = options;
     this.onMessage = () => undefined;
@@ -104,6 +109,10 @@ export class WebTransport implements Transport {
   }
 
   send(up: Up): void {
+    if (this.closed) {
+      this.fail(up, 'the backend stopped', 'internal');
+      return;
+    }
     if (up.t === 'unsub') {
       const worker = this.subWorkers.get(up.id);
       if (!worker) return;
@@ -205,6 +214,7 @@ export class WebTransport implements Transport {
       shared.port.onmessage = onMessage;
       shared.onerror = onError;
       port = shared.port;
+      this.closers.push(() => shared.port.close());
     } else {
       // Without shared workers this tab runs the backend alone; the caller
       // makes sure no second tab does (see `claimBackend`).
@@ -215,6 +225,7 @@ export class WebTransport implements Transport {
       dedicated.onmessage = onMessage;
       dedicated.onerror = onError;
       port = dedicated;
+      this.closers.push(() => dedicated.terminate());
     }
     // Only once the tab holds its lock: a worker that asked for it earlier
     // would get it at once and take the tab for gone.
@@ -223,7 +234,19 @@ export class WebTransport implements Transport {
     return port;
   }
 
+  /**
+   * Lets go of every worker: what this tab waits for is settled, and
+   * nothing more is sent or heard.
+   */
+  close(): void {
+    if (this.closed) return;
+    [HUB, ...this.ports.keys()].forEach((each) => this.lose(each, 'the backend stopped'));
+    this.closed = true;
+    this.closers.splice(0).forEach((closePort) => closePort());
+  }
+
   private receive(worker: string, message: Down | WorkerControl) {
+    if (this.closed) return;
     if (isWorkerControl(message)) {
       this.control(worker, message);
       return;

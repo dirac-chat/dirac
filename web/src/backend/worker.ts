@@ -129,26 +129,31 @@ if ('onconnect' in scope) {
   attach(scope);
 }
 
-// The builds of every worker that runs this name meet here.
+// The builds of every worker that runs this name meet here. A worker
+// announces itself only once its WebAssembly has loaded: one that cannot
+// load it must not make a working older one stop.
 const versions =
   typeof BroadcastChannel === 'undefined'
     ? undefined
     : new BroadcastChannel(`dirac-worker-version:${scope.name}`);
+let announced = false;
 if (versions) {
   versions.onmessage = (event) => {
     const { build } = event.data ?? {};
     if (typeof build !== 'number') return;
     if (isNewer(build)) supersede();
     // An older one that started after this: it learns of this one.
-    else if (build < BUILD) versions.postMessage(versionMessage());
+    else if (build < BUILD && announced) versions.postMessage(versionMessage());
   };
-  versions.postMessage(versionMessage());
 }
+const announce = () => {
+  announced = true;
+  versions?.postMessage(versionMessage());
+};
 // The stores this worker had open were upgraded by a newer build.
 scope.addEventListener('dirac-store-upgraded', () => supersede());
 
 const run = async () => {
-  await init();
   if (failure !== undefined) return;
   const ready = await Backend.start(scope.name, String(BUILD));
   if (failure !== undefined) {
@@ -168,10 +173,14 @@ const failed = (error: unknown) => {
 };
 
 const { locks } = scope.navigator;
-if (!locks) {
-  // Without Web Locks nothing tells two builds apart; the old way.
-  run().then(started, failed).finally(started);
-} else {
+
+/** Takes the worker's lock, and runs the backend while it holds it. */
+const takeOver = () => {
+  if (!locks) {
+    // Without Web Locks nothing tells two builds apart; the old way.
+    run().then(started, failed).finally(started);
+    return;
+  }
   const blocked = setTimeout(() => {
     // Another worker of this name still runs, of a build that does not
     // yield: an older version of the app, open in another tab.
@@ -195,4 +204,19 @@ if (!locks) {
       clearTimeout(blocked);
       started();
     });
-}
+};
+
+init().then(
+  () => {
+    if (failure !== undefined) {
+      started();
+      return;
+    }
+    announce();
+    takeOver();
+  },
+  (error) => {
+    failed(error);
+    started();
+  }
+);

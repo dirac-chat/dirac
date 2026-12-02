@@ -6,11 +6,16 @@
 //
 // A newer build is played by posting its version where workers announce
 // theirs, and an older one that does not yield by holding a worker's lock
-// from the page.
+// from the page. The handovers after that run two real builds of this
+// checkout side by side on one origin, under /a/ (the older) and /b/ (the
+// newer): two Vite servers in this process behind one front server. The
+// handover during a logout needs a homeserver, which it reaches through a
+// proxy here that can hold a request back.
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { readFileSync } from 'node:fs';
+import http from 'node:http';
 
 const PROTOCOL_VERSION = Number(
   /export const PROTOCOL_VERSION = (\d+);/.exec(
@@ -19,6 +24,12 @@ const PROTOCOL_VERSION = Number(
 );
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const port = Number(new URL(base).port);
+/** Where the two builds are served, and the homeserver proxy listens. */
+const frontPort = Number(process.env.BUNDLES_PORT ?? port + 1);
+const proxyPort = Number(process.env.BUNDLES_PROXY_PORT ?? port + 2);
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
 const engines = { chromium, firefox, webkit };
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
 const browser = engines[browserName]
@@ -55,6 +66,172 @@ const untilLocks = async (page, what, check, timeout = 15_000) => {
   }
 };
 
+const listen = (server, at) =>
+  new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(at, '127.0.0.1', resolve);
+  });
+
+/**
+ * Two builds of this checkout on one origin: /a/ made first, so older, and
+ * /b/. `failWasm.b` makes the newer one's WebAssembly fail to load.
+ */
+const twoBuilds = async () => {
+  const { createServer } = await import('vite');
+  const make = async (name) => {
+    const server = await createServer({
+      base: `/${name}/`,
+      appType: 'mpa',
+      cacheDir: `/tmp/dirac-bundles-vite-${name}`,
+      logLevel: 'error',
+      server: { middlewareMode: true, hmr: false, ws: false },
+    });
+    // The build's time is read when its configuration loads.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    return server;
+  };
+  const builds = { a: await make('a'), b: await make('b') };
+  const failWasm = { a: false, b: false };
+  const front = http.createServer((req, res) => {
+    const name = /^\/(a|b)\//.exec(req.url ?? '')?.[1];
+    if (!name) {
+      res.writeHead(404).end();
+      return;
+    }
+    if (failWasm[name] && /\.wasm(\?|$)/.test(req.url)) {
+      res.writeHead(503).end('unavailable');
+      return;
+    }
+    builds[name].middlewares(req, res, () => res.writeHead(404).end());
+  });
+  await listen(front, frontPort);
+  return {
+    url: (name) => `http://127.0.0.1:${frontPort}/${name}/tests/backend.html`,
+    failWasm,
+    close: async () => {
+      front.close();
+      await Promise.all([builds.a.close(), builds.b.close()]);
+    },
+  };
+};
+
+/**
+ * The homeserver behind a proxy that can hold the next logout back. It
+ * keeps discovery on itself: no well-known answers, and none in a login's
+ * answer.
+ */
+const holdingProxy = async () => {
+  const target = new URL(homeserver);
+  const state = { holdNextLogout: false, held: false, answered: false, release: () => {} };
+  const server = http.createServer((req, res) => {
+    if (req.url.startsWith('/.well-known/')) {
+      res.writeHead(404, { 'access-control-allow-origin': '*' }).end();
+      return;
+    }
+    const forward = (body, held = false) => {
+      const upstream = http.request(
+        {
+          host: target.hostname,
+          port: target.port,
+          path: req.url,
+          method: req.method,
+          headers: { ...req.headers, host: target.host },
+        },
+        (answer) => {
+          const chunks = [];
+          answer.on('data', (c) => chunks.push(c));
+          answer.on('end', () => {
+            let data = Buffer.concat(chunks);
+            if (req.method === 'POST' && /\/login$/.test(req.url) && answer.statusCode === 200) {
+              const json = JSON.parse(data.toString());
+              delete json.well_known;
+              data = Buffer.from(JSON.stringify(json));
+            }
+            const headers = { ...answer.headers, 'content-length': data.length };
+            delete headers['transfer-encoding'];
+            res.writeHead(answer.statusCode, headers).end(data);
+            if (held) state.answered = true;
+          });
+        }
+      );
+      upstream.on('error', () => res.writeHead(502).end());
+      upstream.end(body);
+    };
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      if (req.method === 'POST' && /\/logout$/.test(req.url) && state.holdNextLogout) {
+        // Held until the test lets it go, or for two minutes at most.
+        state.holdNextLogout = false;
+        state.held = true;
+        let released = false;
+        state.release = () => {
+          if (released) return;
+          released = true;
+          forward(body, true);
+        };
+        setTimeout(state.release, 120_000);
+        return;
+      }
+      forward(body);
+    });
+  });
+  await listen(server, proxyPort);
+  return { url: `http://127.0.0.1:${proxyPort}`, state, close: () => server.close() };
+};
+
+/** Polls `check` from here until it holds. */
+const until = async (what, check, timeout = 60_000) => {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 200);
+    });
+  }
+};
+
+/** The accounts a tab's backend lists. */
+const listed = (page) =>
+  page.evaluate(async () => {
+    if (window.accountsHandle === undefined) {
+      window.accountsHandle = window.backendHarness.open('accounts', {});
+    }
+    return window.backendHarness.read(window.accountsHandle)?.items ?? [];
+  });
+
+/** A value the backend keeps in the browser, by key. */
+const storedValue = (page, key) =>
+  page.evaluate(
+    (k) =>
+      new Promise((resolve, reject) => {
+        const opening = indexedDB.open('dirac-app');
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const database = opening.result;
+          const getting = database.transaction('values').objectStore('values').get(k);
+          getting.onsuccess = () => {
+            database.close();
+            resolve(getting.result ?? null);
+          };
+          getting.onerror = () => reject(getting.error);
+        };
+      }),
+    key
+  );
+
+/** How many of an account's stores exist. */
+const storesOf = (page, slot) =>
+  page.evaluate(
+    async (prefix) => (await indexedDB.databases()).filter((d) => d.name.startsWith(prefix)).length,
+    `dirac-${slot}::`
+  );
+
 /** What a build far in the future announces. */
 const announceNewer = (page, worker) =>
   page.evaluate((name) => {
@@ -75,11 +252,12 @@ try {
     const { account: pending } = await request(tab, 'accounts.beginLogin', {});
     const slot = pending.slice('pending:'.length);
     const worker = `dirac-account-${slot}`;
-    // A lookup that would take a long time: nothing answers at this address.
+    // A lookup that would take a long time: nothing answers at this address,
+    // on a port the browser does not refuse at once (it refuses 9).
     const lookup = tab.evaluate(
       (account) =>
         window.backendHarness
-          .request('auth.discover', { server: 'http://10.255.255.1:9' }, account)
+          .request('auth.discover', { server: 'http://10.255.255.1:8448' }, account)
           .then(
             () => 'answered',
             (error) => error.message
@@ -149,8 +327,122 @@ try {
     await context.close();
   }
 
+  // The two builds' pages run without Vite's live reload, whose client
+  // complains that it has no connection.
+  const buildError = (error) => {
+    if (!/^WebSocket closed without opened/.test(error.message)) errors.push(error.message);
+  };
+  const builds = await twoBuilds();
+  const outcome = { browser: browserName, updated: true, blocked: true };
+  try {
+    // A newer build that cannot load its WebAssembly says nothing: the
+    // older one keeps running, and its tabs are not told to reload.
+    {
+      const context = await browser.newContext();
+      const older = await context.newPage();
+      older.on('pageerror', buildError);
+      await older.goto(builds.url('a'));
+      await older.waitForFunction(() => window.backendHarness !== undefined);
+      await request(older, 'app.hello', { protocolVersion: PROTOCOL_VERSION });
+      builds.failWasm.b = true;
+      const broken = await context.newPage();
+      broken.on('pageerror', buildError);
+      await broken.goto(builds.url('b'));
+      await broken.waitForFunction(() => window.backendHarness !== undefined);
+      const refused = await request(broken, 'app.hello', {
+        protocolVersion: PROTOCOL_VERSION,
+      }).then(
+        () => 'answered',
+        (error) => error.message
+      );
+      assert.notEqual(refused, 'answered');
+      await older.waitForTimeout(2_000);
+      assert.equal(await older.evaluate(() => window.backendHarness.versions.updated), false);
+      const state = await request(older, 'app.state', {});
+      assert.ok(state, 'the older build still answers');
+      assert.ok((await heldLocks(older)).includes('dirac-worker:dirac-hub'));
+      builds.failWasm.b = false;
+      await context.close();
+      outcome.brokenReplacement = true;
+    }
+
+    // A newer build takes over while the older one is logging out on a
+    // homeserver that takes long to answer: the older one lets go after a
+    // while, and the logout it had under way, once it is answered, changes
+    // nothing the newer one stores, even after the account has signed in
+    // again there.
+    if (homeserver && accounts.length > 0) {
+      const proxy = await holdingProxy();
+      const context = await browser.newContext();
+      try {
+        const older = await context.newPage();
+        older.on('pageerror', buildError);
+        await older.goto(builds.url('a'));
+        await older.waitForFunction(() => window.backendHarness !== undefined);
+        await request(older, 'app.hello', { protocolVersion: PROTOCOL_VERSION });
+        const { account: pending } = await request(older, 'accounts.beginLogin', {});
+        const slot = pending.slice('pending:'.length);
+        await request(older, 'auth.discover', { server: proxy.url }, pending);
+        const signIn = {
+          server: proxy.url,
+          user: accounts[0].user,
+          password: accounts[0].password,
+        };
+        const { account } = await request(older, 'auth.loginPassword', signIn, pending);
+        await until('the account syncing', async () =>
+          (await listed(older)).some((a) => a.account === account && a.phase === 'ready')
+        );
+
+        proxy.state.holdNextLogout = true;
+        await older.evaluate((a) => {
+          window.logout = window.backendHarness.request('auth.logout', {}, a).then(
+            () => 'done',
+            (error) => error.message
+          );
+        }, account);
+        await until('the logout to reach the homeserver', () => proxy.state.held, 10_000);
+
+        const newer = await context.newPage();
+        newer.on('pageerror', buildError);
+        await newer.goto(builds.url('b'));
+        await newer.waitForFunction(() => window.backendHarness !== undefined);
+        await request(newer, 'app.hello', { protocolVersion: PROTOCOL_VERSION });
+        assert.match(await older.evaluate(() => window.logout), /updated in another tab/);
+        // The newer build finishes the logout the older one started.
+        await until('the logout finished by the newer build', async () =>
+          (await listed(newer)).some((a) => a.slot === slot && a.phase === 'pending')
+        );
+        await request(newer, 'auth.discover', { server: proxy.url }, pending);
+        const again = await request(newer, 'auth.loginPassword', signIn, pending);
+        assert.equal(again.account, account);
+        await until('the account syncing again', async () =>
+          (await listed(newer)).some((a) => a.account === account && a.phase === 'ready')
+        );
+        assert.equal(proxy.state.answered, false, 'the held logout is still held');
+
+        proxy.state.release();
+        await until('the held logout to be answered', () => proxy.state.answered, 30_000);
+        await newer.waitForTimeout(5_000);
+        assert.ok(await storedValue(newer, `session/${slot}`), 'the new session is still stored');
+        assert.ok((await storesOf(newer, slot)) > 0, "the account's stores are still there");
+        const after = await listed(newer);
+        assert.ok(
+          after.some((a) => a.account === account && a.phase === 'ready'),
+          JSON.stringify(after)
+        );
+        await request(newer, 'accounts.remove', { account });
+        outcome.handoverDuringLogout = true;
+      } finally {
+        await context.close();
+        proxy.close();
+      }
+    }
+  } finally {
+    await builds.close();
+  }
+
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ browser: browserName, updated: true, blocked: true }));
+  console.log(JSON.stringify(outcome));
 } finally {
   await browser.close();
 }

@@ -152,11 +152,58 @@ fn to_js<T: Serialize>(value: &T) -> JsValue {
 struct WebHost {
     /// Files a tab handed over, until a command takes them.
     files: RefCell<HashMap<String, Vec<u8>>>,
+    /// Set once the worker stops for a newer version of the app: from then
+    /// on nothing this worker still has under way writes or deletes
+    /// anything, since the newer one may already use it.
+    fenced: std::cell::Cell<bool>,
+    /// Writes and deletions under way, which the worker lets finish before
+    /// it lets go of its lock.
+    writing: std::cell::Cell<u32>,
+    idle: tokio::sync::Notify,
+}
+
+/// Counts one write under way for as long as it lives, even one whose
+/// future is dropped part way.
+struct Writing<'a>(&'a WebHost);
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        let left = self.0.writing.get() - 1;
+        self.0.writing.set(left);
+        if left == 0 {
+            self.0.idle.notify_waiters();
+        }
+    }
 }
 
 impl WebHost {
     fn store_prefix(slot: &str) -> String {
         format!("dirac-{slot}")
+    }
+
+    /// Runs a write, unless the worker has stopped.
+    async fn write<T>(
+        &self,
+        write: impl std::future::Future<Output = Result<T, JsValue>>,
+    ) -> Result<T, String> {
+        if self.fenced.get() {
+            return Err("this version of Dirac stopped for a newer one".to_owned());
+        }
+        self.writing.set(self.writing.get() + 1);
+        let _writing = Writing(self);
+        write.await.map_err(js_error)
+    }
+
+    /// Lets no write start from here on, and waits for those under way.
+    async fn fence(&self) {
+        self.fenced.set(true);
+        loop {
+            let idle = self.idle.notified();
+            if self.writing.get() == 0 {
+                return;
+            }
+            idle.await;
+        }
     }
 }
 
@@ -180,9 +227,8 @@ impl Host for WebHost {
 
     async fn delete_stores(&self, slot: &str) -> Result<(), String> {
         // The SDK names its databases `<location>::<store>`.
-        delete_databases(&format!("{}::", Self::store_prefix(slot)))
+        self.write(delete_databases(&format!("{}::", Self::store_prefix(slot))))
             .await
-            .map_err(js_error)
     }
 
     async fn load(&self, key: &str) -> Result<Option<String>, String> {
@@ -193,11 +239,11 @@ impl Host for WebHost {
     }
 
     async fn save(&self, key: &str, value: &str) -> Result<(), String> {
-        kv_set(key, value).await.map_err(js_error)
+        self.write(kv_set(key, value)).await
     }
 
     async fn remove(&self, key: &str) -> Result<(), String> {
-        kv_remove(key).await.map_err(js_error)
+        self.write(kv_remove(key)).await
     }
 
     async fn set_media_session(
@@ -207,13 +253,15 @@ impl Host for WebHost {
     ) -> Result<(), String> {
         // The service worker reads these and adds the token to media
         // requests, so pages load media by plain address.
-        match session {
-            Some(session) => {
-                media_session_set(slot, &session.homeserver, &session.access_token).await
+        self.write(async {
+            match session {
+                Some(session) => {
+                    media_session_set(slot, &session.homeserver, &session.access_token).await
+                }
+                None => media_session_remove(slot).await,
             }
-            None => media_session_remove(slot).await,
-        }
-        .map_err(js_error)
+        })
+        .await
     }
 
     async fn take_file(&self, id: &str) -> Option<Vec<u8>> {
@@ -462,7 +510,10 @@ impl Worker {
 
     /// Stops the backend, for a newer version of the app to take over: an
     /// account stops syncing and lets go of its stores, the hub stops
-    /// answering. Every tab's streams end.
+    /// answering. Every tab's streams end. Once this returns, which the
+    /// worker waits for before it lets go of its lock, nothing this worker
+    /// still has under way (a logout on a slow homeserver, a registry
+    /// change) writes or deletes anything.
     pub async fn shutdown(&self) {
         for (_, connection) in self.connections.borrow_mut().drain() {
             connection.close();
@@ -476,6 +527,7 @@ impl Worker {
                 account.shutdown().await;
             }
         }
+        self.host.fence().await;
     }
 
     /// Takes in a file from a tab, for a command that follows to name.

@@ -52,6 +52,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When your homeserver cannot be told that a removed account's session ended, Dirac says the session may still be listed among your devices and tries again each time it starts.
 - On the web, after a login that switched to an account already signed in, everything you do in that account reaches it, instead of sometimes going to the login that was left behind.
 - On the web, removing an account while Dirac is still starting it in another tab waits until it has started, instead of deleting the account's data under it, and removing it twice at once gives both the same result.
+- On the web, a tab of an older version of Dirac that was logging out when a newer version took over no longer deletes what the newer version stored once the homeserver finally answers.
+- On the web, a newer version of Dirac that cannot load no longer stops the older version that is still working in other tabs.
+- After Dirac stops with an error, Retry starts it again, instead of showing the app as if it were still running.
 - A logout or account removal that Dirac was closed in the middle of is finished the next time it starts, and the device is signed out on your homeserver, instead of the account coming back or the device staying signed in.
 - With Dirac open in several tabs, a tab still running an older version stops when a newer version is opened in another tab, and says that Dirac was updated and offers to reload, instead of both versions using your data at once. A tab that cannot start because an older version keeps running elsewhere says to close or reload the other tabs.
 

@@ -73,7 +73,12 @@ const waitForStore = (replica: Replica, store: KeyedStore<AccountSummary>): Prom
 
 let starting: Promise<AppBackend> | undefined;
 
-const start = async (): Promise<AppBackend> => {
+/**
+ * Starts the backend. `forget` is called once a backend that started is
+ * lost, so that the next start makes a new one instead of handing out the
+ * lost one.
+ */
+const start = async (forget: () => void): Promise<AppBackend> => {
   // The desktop and mobile apps run the backend natively, in their own
   // process; the web app runs it in workers that every tab shares.
   const native = nativeHostAvailable();
@@ -88,14 +93,24 @@ const start = async (): Promise<AppBackend> => {
   // it goes to whoever listens.
   const lostListeners = new Set<(error: BackendStartError) => void>();
   let lost: BackendStartError | undefined;
+  let transport: Transport | undefined;
+  let replica: Replica | undefined;
   const stop = (error: BackendStartError) => {
     if (lost && lost.reason !== 'blocked') return;
     lost = error;
     fatal?.(error);
     lostListeners.forEach((listener) => listener(error));
+    if (error.reason !== 'blocked') {
+      forget();
+      // Closed once whatever reported the loss has finished with it.
+      queueMicrotask(() => {
+        replica?.close();
+        transport?.close?.();
+      });
+    }
   };
   const updated = () => stop(new BackendStartError('updated', 'Dirac was updated in another tab.'));
-  const transport: Transport = native
+  transport = native
     ? new TauriTransport({
         onFatal: (error) => stop(new BackendStartError('failed', error)),
       })
@@ -111,7 +126,7 @@ const start = async (): Promise<AppBackend> => {
           ),
       });
   const client = new BackendClient(transport);
-  const replica = new Replica(client);
+  replica = new Replica(client);
 
   const hello = await Promise.race([
     client.request('app.hello', { protocolVersion: PROTOCOL_VERSION }).catch((error) => {
@@ -139,6 +154,11 @@ const start = async (): Promise<AppBackend> => {
     lastActive: state.lastActive,
     capabilities: hello.capabilities,
     onLost: (listener) => {
+      // Lost before anyone listened: told at once.
+      if (lost && lost.reason !== 'blocked') {
+        const error = lost;
+        queueMicrotask(() => listener(error));
+      }
       lostListeners.add(listener);
       return () => {
         lostListeners.delete(listener);
@@ -150,10 +170,13 @@ const start = async (): Promise<AppBackend> => {
 /** Starts the backend once; every caller gets the same one. */
 export const startBackend = (): Promise<AppBackend> => {
   if (!starting) {
-    starting = start().catch((error) => {
-      starting = undefined;
+    const attempt: Promise<AppBackend> = start(() => {
+      if (starting === attempt) starting = undefined;
+    }).catch((error) => {
+      if (starting === attempt) starting = undefined;
       throw error;
     });
+    starting = attempt;
   }
   return starting;
 };

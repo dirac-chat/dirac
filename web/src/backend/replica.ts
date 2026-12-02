@@ -355,6 +355,9 @@ export class Replica {
 
   private flushScheduled = false;
 
+  /** Set once the backend is gone for good: no stream opens again. */
+  private closed = false;
+
   private readonly schedule: Schedule;
 
   private readonly linger: number;
@@ -408,6 +411,15 @@ export class Replica {
     else close();
   }
 
+  /**
+   * Stops every stream for good, once the backend is gone: nothing is
+   * opened or retried any more.
+   */
+  close(): void {
+    this.closed = true;
+    this.stores.forEach((store) => store.dispose());
+  }
+
   /** Applies every queued change now. For tests. */
   flush = (): void => {
     this.flushScheduled = false;
@@ -426,6 +438,7 @@ export class Replica {
   }
 
   private open(store: StreamStore) {
+    if (this.closed) return;
     const close = this.client.subscribe(store.stream, store.params as never, store.account, {
       snapshot: (data) =>
         this.queue(store, () => {
