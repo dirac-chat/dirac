@@ -198,6 +198,10 @@ pub struct RoomDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub predecessor: Option<String>,
+    /// The last event of the predecessor, where its creation event names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub predecessor_event_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub history_visibility: Option<String>,

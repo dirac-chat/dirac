@@ -3153,6 +3153,108 @@ async fn state_the_sync_leaves_out_is_fetched() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An upgraded room names the room it replaces, and the event it was
+/// replaced at where the homeserver says which, so that the old room can be
+/// opened there.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgraded_room_points_at_where_the_old_one_ended() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 6, "this test needs six accounts");
+    let dir = data_dir("upgrade");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let frank = login(&mut ui, &homeserver, &accounts[5]).await;
+
+    let old = ui
+        .request::<p::RoomCreate>(
+            Some(&frank),
+            CreateRoomParams {
+                request: json!({ "name": "Workbench" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&frank), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&old).map(|_| ()))
+        .await;
+
+    // Upgraded to the homeserver's default version.
+    let capabilities = raw_get(
+        &mut ui,
+        &frank,
+        "/_matrix/client/v3/capabilities".to_owned(),
+    )
+    .await;
+    let version = capabilities["capabilities"]["m.room_versions"]["default"]
+        .as_str()
+        .unwrap_or("10")
+        .to_owned();
+    let upgraded = ui
+        .request::<p::RawRequest>(
+            Some(&frank),
+            RawRequestParams {
+                method: "POST".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{old}/upgrade"),
+                query: None,
+                body: Some(json!({ "new_version": version })),
+            },
+        )
+        .await;
+    let new = upgraded["replacement_room"]
+        .as_str()
+        .expect("the new room")
+        .to_owned();
+    ui.wait(rooms, "the new room", |r| {
+        (r.keyed.get(&new)?["membership"] == "joined").then_some(())
+    })
+    .await;
+
+    // What the new room's creation event says, from the homeserver itself.
+    let create = raw_get(
+        &mut ui,
+        &frank,
+        format!("/_matrix/client/v3/rooms/{new}/state/m.room.create/"),
+    )
+    .await;
+    assert_eq!(create["predecessor"]["room_id"], old.as_str(), "{create}");
+    let written = create["predecessor"]["event_id"]
+        .as_str()
+        .map(str::to_owned);
+    eprintln!("the homeserver names the old room's last event: {written:?}");
+    if let Some(event_id) = &written {
+        let event = raw_get(
+            &mut ui,
+            &frank,
+            format!("/_matrix/client/v3/rooms/{old}/event/{event_id}"),
+        )
+        .await;
+        assert_eq!(event["room_id"], old.as_str(), "{event}");
+    }
+
+    // The details of the new room say the same.
+    let details = ui
+        .subscribe::<p::RoomStream>(
+            Some(&frank),
+            RoomParams {
+                room_id: new.clone(),
+            },
+        )
+        .await;
+    ui.wait(details, "the old room and its last event", |r| {
+        (r.value["predecessor"] == old.as_str()
+            && r.value["predecessorEventId"].as_str().map(str::to_owned) == written)
+            .then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn power_level_tags_come_with_the_sync() {
     const TAGS: &str = "in.cinny.room.power_level_tags";

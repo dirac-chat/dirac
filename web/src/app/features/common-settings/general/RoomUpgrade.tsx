@@ -187,7 +187,7 @@ export function RoomUpgrade({ permissions, requestClose }: RoomUpgradeProps) {
       if (summary.isSpace) {
         navigateSpace(predecessorRoomId);
       } else {
-        navigateRoom(predecessorRoomId);
+        navigateRoom(predecessorRoomId, details.predecessorEventId);
       }
     }
   };

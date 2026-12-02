@@ -1,7 +1,8 @@
 // Drives the settings of a room and of a space in the real app against a
 // real homeserver: name and topic, who may join, who sees the history,
-// encryption, a local address, a permission, and the name of a space. It
-// needs what the `app` suite needs.
+// encryption, a local address, a permission, the way back from an upgraded
+// room to the old one, and the name of a space. It needs what the `app`
+// suite needs.
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
@@ -117,8 +118,37 @@ const run = async (page) => {
     PATIENCE
   );
 
-  // A space has settings of its own, opened from its menu.
+  // An upgraded room links back to the room it replaces, which opens at the
+  // event the homeserver says it ended with, both from the start of the new
+  // room and from its settings.
   await page.keyboard.press('Escape');
+  const forge = await me.createRoom({ name: 'Forge', preset: 'private_chat' });
+  await me.send(forge, 'last call before the move');
+  const versions = (await me.get('/capabilities')).capabilities['m.room_versions'];
+  const { replacement_room: newForge } = await me.post(
+    `/rooms/${encodeURIComponent(forge)}/upgrade`,
+    { new_version: versions?.default ?? '10' }
+  );
+  const lastEvent = (await state(newForge, 'm.room.create')).predecessor?.event_id;
+  const openedOld = async () => {
+    await page.getByTestId('room-title').getByText('Forge').waitFor(PATIENCE);
+    await eventually(async () => page.url().includes(encodeURIComponent(forge)), PATIENCE);
+    if (lastEvent) {
+      await eventually(async () => page.url().includes(encodeURIComponent(lastEvent)), PATIENCE);
+      await page.locator(`[data-message-id="${lastEvent}"]`).waitFor(PATIENCE);
+    }
+  };
+  await page.goto(`${base}/#/home/${encodeURIComponent(newForge)}/`);
+  await button('Open Old Room').click(PATIENCE);
+  await openedOld();
+  await page.goto(`${base}/#/home/${encodeURIComponent(newForge)}/`);
+  await page.getByTestId('room-title').getByText('Forge').waitFor(PATIENCE);
+  await button('More options').click();
+  await button('Room Settings').click();
+  await button('Old Room').click(PATIENCE);
+  await openedOld();
+
+  // A space has settings of its own, opened from its menu.
   await page.goto(`${base}/#/${encodeURIComponent(guild)}/`);
   await page.getByText('Guild', { exact: true }).first().waitFor(PATIENCE);
   await button('Space options').click();
@@ -164,7 +194,15 @@ try {
     }
     throw error;
   }
-  console.log(JSON.stringify({ browser: browserName, room: true, permissions: true, space: true }));
+  console.log(
+    JSON.stringify({
+      browser: browserName,
+      room: true,
+      permissions: true,
+      upgrade: true,
+      space: true,
+    })
+  );
   await context.close();
 } finally {
   await browser.close();

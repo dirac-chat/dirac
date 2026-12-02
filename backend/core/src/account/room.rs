@@ -397,6 +397,13 @@ async fn details(room: &Room, rules: &Arc<Rules>, book: &Book) -> RoomDetails {
             .map(|u| u.to_string())
             .collect(),
         predecessor: room.predecessor_room().map(|p| p.room_id.to_string()),
+        // The spec keeps the field for older clients and says not to rely on
+        // it; where the homeserver wrote it, the old room opens there.
+        #[allow(deprecated)]
+        predecessor_event_id: room
+            .create_content()
+            .and_then(|content| content.predecessor?.event_id)
+            .map(|event_id| event_id.to_string()),
         history_visibility: room.history_visibility().map(|h| h.to_string()),
         guest_access: Some(room.guest_access().to_string()),
         power_levels: power_levels.unwrap_or_else(|| Value::Object(Default::default())),
