@@ -421,6 +421,28 @@ const run = async () => {
   assert.ok(!existsSync(join(downloads, 'probe')), 'a probe file was written');
   assert.ok(!existsSync(join(appConfig, 'probe')), 'a probe file was written');
 
+  // The window stays on the app. A page that sets its address to another
+  // site is kept where it is, and the address is offered to the browser with
+  // the usual confirmation.
+  const offered = async (what) => {
+    await eventually(() => js("return document.body.innerText.includes('Open Link in Browser?')"), {
+      what: `the offer to open ${what} in the browser`,
+    });
+    assert.ok(
+      await js("return document.body.innerText.includes('example.org')"),
+      `${what}: the offer names another address`
+    );
+    await clickText('button', 'Cancel');
+    await eventually(
+      () => js("return !document.body.innerText.includes('Open Link in Browser?')"),
+      { what: 'the offer to close' }
+    );
+  };
+  const onTheApp = await js('return location.href');
+  await js("location.href = 'https://example.org/dirac-navigation'");
+  await offered('a page that left the app');
+  assert.equal(await js('return location.href'), onTheApp);
+
   // Opening a room shows its history.
   await clickText(`[data-room-id="${talk}"] *`, 'Talk');
   await waitFor('[data-testid="room-title"]');

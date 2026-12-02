@@ -88,6 +88,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Another website can no longer show the Dirac web client inside its own page, where it could trick you into clicking in Dirac without knowing it.
 - On Android, a file shared to Dirac that is larger than 256 MB, or that takes longer than 30 seconds to arrive, is left out of the share instead of filling the phone's storage. Dirac also leaves at least 1 GB free when it takes a shared file.
 - On Android, Dirac can no longer be inspected or controlled from a computer over USB debugging. Only test builds can.
+- In the desktop and Android apps, a link or page that would take Dirac's window to another site no longer shows that site inside Dirac, where nothing tells you which site it is: Dirac asks to open it in your browser instead.
 
 ## [v1.9.3] - 2026-10-02
 
