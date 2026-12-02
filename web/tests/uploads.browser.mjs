@@ -148,7 +148,10 @@ const run = async (first) => {
   await harness.goto(`${base}/tests/backend.html`);
   await harness.waitForFunction(() => window.backendHarness !== undefined);
   const call = (method, params, account) =>
-    harness.evaluate(([m, p, a]) => window.backendHarness.request(m, p, a), [method, params, account]);
+    harness.evaluate(
+      ([m, p, a]) => window.backendHarness.request(m, p, a),
+      [method, params, account]
+    );
   const read = async (handle) => harness.evaluate((h) => window.backendHarness.read(h), handle);
   const { account: pending } = await call('accounts.beginLogin', {});
   await call('auth.discover', { server: homeserver }, pending);
@@ -190,7 +193,9 @@ const run = async (first) => {
   };
   const accountsHandle = await harness.evaluate(() => window.backendHarness.open('accounts', {}));
   const slotOf = async (account) =>
-    eventually(async () => (await read(accountsHandle))?.items?.find((a) => a.account === account)?.slot);
+    eventually(
+      async () => (await read(accountsHandle))?.items?.find((a) => a.account === account)?.slot
+    );
   const previewOf = async (account, url) =>
     `${homeserver}/_matrix/client/v1/media/download/send-queue.localhost/${url
       .split('/')
@@ -200,7 +205,9 @@ const run = async (first) => {
   const fetched = (url) =>
     page.evaluate(async (u) => {
       const response = await fetch(u);
-      return response.ok ? Array.from(new Uint8Array(await response.arrayBuffer())) : response.status;
+      return response.ok
+        ? Array.from(new Uint8Array(await response.arrayBuffer()))
+        : response.status;
     }, url);
   const carolPreview = await previewOf(carol, await queuedUrl(carol, 'carol.png'));
   assert.deepEqual(await fetched(carolPreview), carolPicture, "the second account's own file");
@@ -265,7 +272,10 @@ const run = async (first) => {
       ['three.png', 'three files'],
       ['three files', 'right after the files'],
     ].forEach(([earlier, later]) => {
-      assert.ok(isBefore(sentInOrder, earlier, later), `${earlier} before ${later}: ${sentInOrder}`);
+      assert.ok(
+        isBefore(sentInOrder, earlier, later),
+        `${earlier} before ${later}: ${sentInOrder}`
+      );
     });
   }
 
@@ -293,12 +303,26 @@ const run = async (first) => {
       await page.keyboard.press('Enter');
     };
     const card = (text) => page.locator('[data-outbox-entry]').filter({ hasText: text });
+    /** Waits for a cancelled message's text in the composer, and clears it. */
+    const clearComposer = async (text) => {
+      await composer.getByText(text).waitFor(PATIENCE);
+      // Key by key: WebKit's editor selects nothing on Control+A.
+      await composer.click();
+      await page.keyboard.press('End');
+      for (let i = 0; i < text.length; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await page.keyboard.press('Backspace');
+      }
+      await eventually(async () => !(await composer.innerText()).includes(text));
+    };
     try {
       gate.mode = 'hold';
       const abortedBefore = gate.aborted;
       await sendBig('away.bin', 'kept away');
       await card('kept away').locator('[data-outbox-state="uploading"]').waitFor(PATIENCE);
-      await card('kept away').getByText('Too large to keep on this device', { exact: false }).waitFor(PATIENCE);
+      await card('kept away')
+        .getByText('Too large to keep on this device', { exact: false })
+        .waitFor(PATIENCE);
       await eventually(() => gate.holding === 1);
       await card('kept away').getByRole('button', { name: 'Cancel message' }).click();
       await card('kept away').waitFor({ state: 'detached', ...PATIENCE });
@@ -308,17 +332,12 @@ const run = async (first) => {
       gate.drain();
       await eventually(() => gate.aborted === abortedBefore + 1);
       const abandoned = gate.uploads.at(-1);
-      assert.ok(abandoned.abandoned && abandoned.received < abandoned.length, JSON.stringify(abandoned));
+      assert.ok(
+        abandoned.abandoned && abandoned.received < abandoned.length,
+        JSON.stringify(abandoned)
+      );
       // The text came back to the composer.
-      await composer.getByText('kept away').waitFor(PATIENCE);
-      // Cleared key by key: WebKit's editor selects nothing on Control+A.
-      await composer.click();
-      await page.keyboard.press('End');
-      for (let i = 0; i < 'kept away'.length; i += 1) {
-        // eslint-disable-next-line no-await-in-loop
-        await page.keyboard.press('Backspace');
-      }
-      await eventually(async () => !(await composer.innerText()).includes('kept away'));
+      await clearComposer('kept away');
 
       // A text sent while such an upload is under way waits for it, and
       // follows it once it is up.
@@ -341,6 +360,74 @@ const run = async (first) => {
         JSON.stringify(sentOrder)
       );
       assert.deepEqual(await withBody('kept away'), []);
+
+      // A takeover of the journal (on coming back to the tab) never brings a
+      // cancelled submission back. The app once read the records, asked which
+      // tabs are open, and wrote what it read: here the question is held, the
+      // file cancelled meanwhile, and then the question answered.
+      const journalHas = (text) =>
+        page.evaluate(
+          (t) =>
+            new Promise((resolve, reject) => {
+              const open = indexedDB.open('dirac-submissions');
+              open.onerror = () => reject(open.error);
+              open.onsuccess = () => {
+                const db = open.result;
+                const all = db
+                  .transaction('submissions', 'readonly')
+                  .objectStore('submissions')
+                  .getAll();
+                all.onerror = () => reject(all.error);
+                all.onsuccess = () => {
+                  db.close();
+                  resolve(all.result.some((record) => JSON.stringify(record).includes(t)));
+                };
+              };
+            }),
+          text
+        );
+      gate.mode = 'hold';
+      await sendBig('revived.bin', 'not to come back');
+      await card('not to come back').locator('[data-outbox-state="uploading"]').waitFor(PATIENCE);
+      await eventually(() => journalHas('revived.bin'));
+      await eventually(() => gate.holding === 1);
+      await page.evaluate(() => {
+        const { locks } = navigator;
+        const query = locks.query.bind(locks);
+        window.takeoverAsked = new Promise((asked) => {
+          locks.query = () =>
+            new Promise((answer) => {
+              asked();
+              window.answerTakeover = () => {
+                locks.query = query;
+                answer(query());
+              };
+            });
+        });
+      });
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await page.evaluate(() => window.takeoverAsked);
+      await card('not to come back').getByRole('button', { name: 'Cancel message' }).click();
+      await card('not to come back').waitFor({ state: 'detached', ...PATIENCE });
+      gate.drain();
+      await clearComposer('not to come back');
+      await eventually(async () => !(await journalHas('revived.bin')));
+      await page.evaluate(() => window.answerTakeover());
+      await new Promise((resolve) => {
+        setTimeout(resolve, 2000);
+      });
+      assert.equal(await journalHas('revived.bin'), false, 'the cancelled file came back');
+      // Nor does the next start send anything of it.
+      await context.close();
+      gate.mode = 'stand-in';
+      ({ context, page } = await start());
+      await page.goto(base);
+      await openRoom();
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10_000);
+      });
+      assert.equal(await journalHas('revived.bin'), false, 'the cancelled file is kept');
+      assert.deepEqual(await withBody('not to come back'), []);
     } finally {
       gate.mode = 'pass';
       rmSync(bigFiles, { recursive: true, force: true });

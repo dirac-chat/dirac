@@ -129,8 +129,19 @@ const tabLockName = (tabId: string) => `dirac-outbox-tab ${tabId}`;
 const locks = (): LockManager | undefined =>
   typeof navigator !== 'undefined' && 'locks' in navigator ? navigator.locks : undefined;
 
-export const putJournalRecord = (record: JournalRecord): Promise<void> =>
-  transact('readwrite', (store) => store.put(record)).then(() => undefined);
+/**
+ * When this tab last deleted each account's records: a submission made
+ * before that (one still being written down as the account was removed) is
+ * not written again.
+ */
+const purgedAt = new Map<string, number>();
+
+/** Writes a submission down when the user sends it. */
+export const putJournalRecord = (record: JournalRecord): Promise<void> => {
+  const purged = purgedAt.get(record.account);
+  if (purged !== undefined && record.createdAt <= purged) return Promise.resolve();
+  return transact('readwrite', (store) => store.put(record)).then(() => undefined);
+};
 
 export const newJournalRecord = (
   account: string,
@@ -174,9 +185,7 @@ export const markJournalIssued = async (
 };
 
 export const deleteJournalRecord = (account: string, entryId: string): Promise<void> =>
-  transact('readwrite', (store) => store.delete(recordKey(account, entryId))).then(
-    () => undefined
-  );
+  transact('readwrite', (store) => store.delete(recordKey(account, entryId))).then(() => undefined);
 
 let holdingTabLock = false;
 const holdTabLock = () => {
@@ -211,8 +220,12 @@ const openTabs = async (manager: LockManager): Promise<Set<string>> => {
 
 /**
  * The account's records written by this session that no open tab works on,
- * oldest first, now this tab's. Those of an earlier session are deleted:
- * what it queued is not sent by a later one.
+ * oldest first, now this tab's, with those this tab already had. Those of an
+ * earlier session are deleted: what it queued is not sent by a later one.
+ *
+ * The records are read and taken in one transaction, and only a record whose
+ * tab changes is written: nothing written meanwhile (a cancel, an event
+ * handed over, a logout) is undone by an older copy.
  */
 export const takeJournalRecords = async (
   account: string,
@@ -221,20 +234,29 @@ export const takeJournalRecords = async (
   holdTabLock();
   const manager = locks();
   const take = async (): Promise<JournalRecord[]> => {
-    const all =
-      (await transact<JournalRecord[]>('readonly', (store) =>
-        store.index(ACCOUNT_INDEX).getAll(IDBKeyRange.only(account))
-      )) ?? [];
-    const stale = all.filter((record) => record.deviceId !== deviceId);
-    await Promise.all(stale.map((record) => deleteJournalRecord(account, record.entryId)));
-    // Without locks (an older webview) there is no telling tabs apart: the
-    // apps have one window, and a browser this old is rare.
+    // Asked before the transaction, which would end while waiting. Without
+    // locks (an older webview) there is no telling tabs apart: the apps have
+    // one window, and a browser this old is rare.
     const open = manager ? await openTabs(manager) : new Set<string>();
-    const taken = all
-      .filter((record) => record.deviceId === deviceId)
-      .filter((record) => record.tabId === TAB_ID || !open.has(record.tabId))
-      .map((record) => ({ ...record, tabId: TAB_ID }));
-    await Promise.all(taken.map(putJournalRecord));
+    const taken: JournalRecord[] = [];
+    await transact('readwrite', (store) => {
+      const request = store.index(ACCOUNT_INDEX).openCursor(IDBKeyRange.only(account));
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const record = cursor.value as JournalRecord;
+        if (record.deviceId !== deviceId) {
+          cursor.delete();
+        } else if (record.tabId === TAB_ID) {
+          taken.push(record);
+        } else if (!open.has(record.tabId)) {
+          const mine = { ...record, tabId: TAB_ID };
+          cursor.update(mine);
+          taken.push(mine);
+        }
+        cursor.continue();
+      };
+    });
     return taken.sort((a, b) => a.createdAt - b.createdAt);
   };
   // One tab at a time looks, so two tabs never take the same record.
@@ -244,6 +266,7 @@ export const takeJournalRecords = async (
 
 /** Deletes every record of the account. */
 export const purgeJournal = async (account: string): Promise<void> => {
+  purgedAt.set(account, Date.now());
   await transact('readwrite', (store) => {
     const request = store.index(ACCOUNT_INDEX).openKeyCursor(IDBKeyRange.only(account));
     request.onsuccess = () => {
