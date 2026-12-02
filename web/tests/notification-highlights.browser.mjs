@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
+import { unhandled } from './support/mockBackendPage.mjs';
 
 const browser = await chromium.launch({
   channel: process.env.NOTIFICATION_TEST_BROWSER ?? 'msedge',
@@ -77,7 +78,7 @@ try {
     'see https://example.org/release'
   );
   assert.deepEqual(errors, []);
-  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
+  assert.deepEqual(await unhandled(page), []);
   if (process.env.NOTIFICATION_TEST_SCREENSHOT)
     await page.screenshot({ path: process.env.NOTIFICATION_TEST_SCREENSHOT, fullPage: true });
   console.log(
