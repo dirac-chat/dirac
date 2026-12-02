@@ -22,6 +22,10 @@ import { EmojiPreview } from '../../../components/EmojiPreview';
 import { EventItem } from '../../../../backend/protocol.gen';
 import { memberName, useMembersOf } from '../../../hooks/useMembers';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
+import { useOpenUserRoomProfile } from '../../../state/hooks/userRoomProfile';
+import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
+import { getMouseEventCords } from '../../../utils/dom';
+import { byCount } from '../message/reactionOrder';
 
 export type ReactionViewerProps = {
   roomId: string;
@@ -33,7 +37,9 @@ export type ReactionViewerProps = {
 export const ReactionViewer = as<'div', ReactionViewerProps>(
   ({ className, roomId, initialKey, item, requestClose, ...props }, ref) => {
     const mediaUrl = useMediaUrl();
-    const { reactions } = item;
+    const reactions = byCount(item.reactions);
+    const openProfile = useOpenUserRoomProfile();
+    const spaceId = useSpaceIdOptionally();
 
     const [selectedKey, setSelectedKey] = useState<string>(
       () => initialKey ?? reactions[0]?.key ?? ''
@@ -102,6 +108,15 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
                       key={senderId}
                       style={{ padding: `0 ${config.space.S200}` }}
                       radii="400"
+                      onClick={(event) => {
+                        openProfile(
+                          roomId,
+                          spaceId ?? undefined,
+                          senderId,
+                          getMouseEventCords(event.nativeEvent),
+                          'Bottom'
+                        );
+                      }}
                       before={
                         <Avatar size="200">
                           <UserAvatar

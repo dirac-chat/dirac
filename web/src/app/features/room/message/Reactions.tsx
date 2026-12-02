@@ -10,6 +10,7 @@ import { messageViewerAtom } from './messageViewer';
 import { EventItem } from '../../../../backend/protocol.gen';
 import { useAccount } from '../../../../backend/hooks';
 import { useMemberNames } from '../../../hooks/useMembers';
+import { byCount } from './reactionOrder';
 
 export type ReactionsProps = {
   roomId: string;
@@ -57,8 +58,7 @@ export const Reactions = as<'div', ReactionsProps>(
         }}
         ref={ref}
       >
-        {item.reactions.map(({ key, senders }) => {
-          if (senders.length === 0) return null;
+        {byCount(item.reactions).map(({ key, senders }) => {
           const isPressed = senders.some((sender) => sender.userId === myUserId);
           const toggle = canSendReaction ? () => onReactionToggle(item.id, key) : undefined;
           const inspect = () =>
