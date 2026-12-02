@@ -767,7 +767,7 @@ const run = async (page) => {
   const results = timeline.getByTestId('poll-results');
   await results.getByText('Final results').waitFor(PATIENCE);
   await results.getByText('Where to?').waitFor(PATIENCE);
-  await results.getByText('2 votes', { exact: true }).waitFor(PATIENCE);
+  await results.getByText(/· 2 votes$/).waitFor(PATIENCE);
   assert.equal(await results.count(), 1);
   assert.equal(await results.getByRole('radio').count(), 0);
 
