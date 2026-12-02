@@ -540,3 +540,15 @@ pub struct EventParams {
     pub room_id: String,
     pub event_id: String,
 }
+
+/// One event of a room, in the timeline it is shown in.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadersParams {
+    pub room_id: String,
+    pub event_id: String,
+    /// A thread's events are read in the thread; every other focus reads
+    /// the room's own timeline.
+    #[serde(default)]
+    pub focus: Focus,
+}

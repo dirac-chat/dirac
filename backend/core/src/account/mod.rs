@@ -19,6 +19,7 @@ mod media;
 mod notifications;
 mod profile;
 mod raw;
+mod readers;
 mod reconcile;
 mod room;
 mod rooms;
@@ -40,16 +41,16 @@ use dirac_protocol::{
     CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDropRecoveryKey,
     CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
     CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
-    HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
-    NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomInvite, RoomJoin,
-    RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm,
-    SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom,
-    SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit,
-    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
-    TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
-    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
-    VerificationRequestUser, VerificationScan, VerificationStartSas,
+    EventReaders, HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList,
+    NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar,
+    ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState,
+    RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping,
+    RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage,
+    SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe,
+    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
+    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
+    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -720,6 +721,9 @@ impl Inner {
                 reply::<TimelineMarkRead>(self.active().await?.mark_read(p).await?)
             }
             Request::EventRaw(p) => reply::<EventRaw>(self.active().await?.event_raw(p).await?),
+            Request::EventReaders(p) => {
+                reply::<EventReaders>(self.active().await?.event_readers(p).await?)
+            }
 
             Request::RoomCreate(p) => reply::<RoomCreate>(self.active().await?.create(p).await?),
             Request::RoomJoin(p) => reply::<RoomJoin>(self.active().await?.join(p).await?),

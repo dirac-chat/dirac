@@ -1,20 +1,48 @@
-import { EventItem, TimelineItem } from '../../../backend/protocol.gen';
+import { useEffect, useMemo, useState } from 'react';
+import { Focus } from '../../../backend/protocol.gen';
+import { useAccount, useCommand, useStreamList } from '../../../backend/hooks';
+import { useSetting } from '../../state/hooks/settings';
+import { settingsAtom } from '../../state/settings';
+import { readersFocus, receiptKey } from './readerKeys';
 
 /**
- * Who has seen an event: everyone whose read receipt is on it or on a later
- * event of the timeline, the latest readers first. The timeline places each
- * user's receipt only on the newest event they have read, so the event's own
- * receipts alone would leave out everyone who has read further.
+ * Everyone who has read an event or anything after it, the account
+ * included, as the backend has their receipts. Asked again whenever the
+ * live timeline's receipts change, whatever part of the room is on screen.
  */
-export const readersOf = (items: ReadonlyArray<TimelineItem>, item: EventItem): string[] => {
-  const index = items.findIndex((entry) => entry.kind === 'event' && entry.id === item.id);
-  // An event the timeline no longer holds: what it carried when it was shown.
-  const from: ReadonlyArray<TimelineItem> =
-    index < 0 ? [{ kind: 'event', ...item }] : items.slice(index);
-  const readers = new Set<string>();
-  for (let cursor = from.length - 1; cursor >= 0; cursor -= 1) {
-    const entry = from[cursor];
-    if (entry.kind === 'event') entry.receipts.forEach((receipt) => readers.add(receipt.userId));
-  }
-  return Array.from(readers);
+export const useEventReaders = (
+  roomId: string,
+  eventId: string | undefined,
+  focus: Focus
+): string[] => {
+  const account = useAccount();
+  const command = useCommand();
+  const [showHiddenEvents] = useSetting(settingsAtom, 'showHiddenEvents');
+  const live = useMemo(() => readersFocus(focus), [focus]);
+  // The room's live stream is the one the timeline mostly shows already.
+  const items = useStreamList(
+    'timeline',
+    { roomId, focus: live, showHidden: showHiddenEvents },
+    account
+  );
+  const changed = useMemo(() => receiptKey(items), [items]);
+  const [readers, setReaders] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!eventId) {
+      setReaders([]);
+      return undefined;
+    }
+    let current = true;
+    command('event.readers', { roomId, eventId, focus: live })
+      .then((userIds) => {
+        if (current) setReaders(userIds);
+      })
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [command, roomId, eventId, live, changed]);
+
+  return readers;
 };

@@ -274,6 +274,12 @@ commands! {
     "timeline.markRead" => TimelineMarkRead(MarkReadParams) -> (), Account;
     /// The full JSON of one event, for view-source.
     "event.raw" => EventRaw(EventParams) -> Json, Account;
+    /// Everyone who has read the event or anything after it, the account
+    /// included: a read receipt, public or private, on it or on a later
+    /// event, or a later event they sent. The walk covers the events the
+    /// backend holds, from the newest back to this one; an event it does not
+    /// hold leaves all of them counted.
+    "event.readers" => EventReaders(ReadersParams) -> Vec<String>, Account;
 
     "room.create" => RoomCreate(CreateRoomParams) -> RoomIdResult, Account;
     "room.join" => RoomJoin(JoinParams) -> RoomIdResult, Account;

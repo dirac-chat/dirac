@@ -1,7 +1,7 @@
 // What the timeline shows around messages, in the real app against a real
 // homeserver: the room's beginning, the order of reactions, who has read a
 // message, the people in those lists, and the messages a pin names. Needs
-// three accounts; see the README.
+// four accounts; see the README.
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
@@ -10,8 +10,8 @@ import { device, eventually } from './support/homeserver.mjs';
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
-if (!homeserver || accounts.length < 3) {
-  console.log('skipped: DIRAC_TEST_HOMESERVER and three DIRAC_TEST_ACCOUNTS are not set');
+if (!homeserver || accounts.length < 4) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and four DIRAC_TEST_ACCOUNTS are not set');
   process.exit(0);
 }
 
@@ -31,17 +31,26 @@ const run = async (page) => {
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
   const other = await device(homeserver, accounts[2]);
+  const reader = await device(homeserver, accounts[3]);
   const nameOf = (account) => account.userId.slice(1).split(':')[0];
-  await friend.put(`/profile/${encodeURIComponent(friend.userId)}/displayname`, {
-    displayname: `Friend ${nameOf(friend)}`,
-  });
-  await other.put(`/profile/${encodeURIComponent(other.userId)}/displayname`, {
-    displayname: `Other ${nameOf(other)}`,
-  });
+  const shown = new Map([
+    [me, nameOf(me)],
+    [friend, `Friend ${nameOf(friend)}`],
+    [other, `Other ${nameOf(other)}`],
+    [reader, `Reader ${nameOf(reader)}`],
+  ]);
+  await Promise.all(
+    [friend, other, reader].map((account) =>
+      account.put(`/profile/${encodeURIComponent(account.userId)}/displayname`, {
+        displayname: shown.get(account),
+      })
+    )
+  );
 
   const room = await me.createRoom({ name: 'Details', preset: 'public_chat' });
   await friend.join(room);
   await other.join(room);
+  await reader.join(room);
   const first = await friend.send(room, 'first of three');
   const second = await friend.send(room, 'second of three');
   const third = await friend.send(room, 'third of three');
@@ -54,10 +63,17 @@ const run = async (page) => {
   await react(friend, '👍');
   await react(friend, '🎉');
   await react(me, '🎉');
-  // The others have read up to different messages. Other sends nothing after
-  // that, since a reaction of theirs would count as reading that far.
-  await friend.readUpTo(room, third);
-  await other.readUpTo(room, second);
+  // More than a view around the first message holds.
+  let latest;
+  for (let index = 1; index <= 80; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    latest = await friend.send(room, `filler ${index}`);
+  }
+  // Reader and this account read up to the newest message, and Other, below,
+  // to the second. Neither Other nor Reader sends anything, as sending counts
+  // as reading.
+  await reader.readUpTo(room, latest);
+  await me.readUpTo(room, latest);
 
   await page.goto(loginUrl);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
@@ -75,29 +91,48 @@ const run = async (page) => {
       return open === 0;
     }, PATIENCE);
   // People in the list that is open over the room.
+  // A status may follow a name.
   const inList = (account) =>
-    page.locator('#portalContainer').getByRole('button', {
-      name: `${account === friend ? 'Friend' : 'Other'} ${nameOf(account)}`,
-      exact: true,
-    });
+    page.locator('#portalContainer').getByRole('button', { name: shown.get(account) });
   const openMenu = async (row, item) => {
     await row.hover();
     await row.getByRole('button', { name: 'Message options' }).click();
     await page.getByRole('button', { name: item, exact: true }).click();
   };
+  const linkTo = (eventId) =>
+    `${base}/#/home/${encodeURIComponent(room)}/${
+      eventId ? `${encodeURIComponent(eventId)}/` : ''
+    }`;
 
   await page.locator(`[data-room-id="${room}"]`).getByText('Details', { exact: true }).click();
-  const reacted = message('first of three');
-  await reacted.waitFor(PATIENCE);
+  await message('filler 80').waitFor(PATIENCE);
+  // Synapse's sliding sync starts with the receipts on the events it sends
+  // along only; this one arrives while the app runs.
+  await other.readUpTo(room, second);
+  // Back to the room's beginning, so that the app holds all of it.
+  const intro = timeline.getByRole('button', { name: 'Invite Member', exact: true });
+  await eventually(
+    async () => {
+      await timeline.evaluate((scroll) => {
+        // eslint-disable-next-line no-param-reassign
+        scroll.scrollTop = 0;
+      });
+      return (await intro.count()) > 0;
+    },
+    { timeout: 90_000, every: 400 }
+  );
 
   // The room's beginning says who created it and when, and invites from there.
   await timeline.getByText(/^Created by @.+ on \d{1,2} \w+ \d{4} /).waitFor(PATIENCE);
-  await timeline.getByRole('button', { name: 'Invite Member', exact: true }).click();
+  await intro.click();
   const inviteInput = page.getByPlaceholder('@username:server');
   await inviteInput.waitFor(PATIENCE);
   // A click outside the dialog closes it.
   await page.mouse.click(4, 4);
   await inviteInput.waitFor({ state: 'detached', ...PATIENCE });
+
+  const reacted = message('first of three');
+  await reacted.waitFor(PATIENCE);
 
   // The reaction more people gave comes first.
   await reacted.locator('[data-reaction-key="🎉"]').getByText('2').waitFor(PATIENCE);
@@ -115,24 +150,33 @@ const run = async (page) => {
   await profile.waitFor(PATIENCE);
   await dismiss(reactor);
 
-  // A message was seen by everyone who read it or anything after it.
-  await openMenu(reacted, 'Read Receipts');
+  // Opened from a link, the first message was seen by everyone who read it
+  // or anything after it, far below what the view around it holds, this
+  // account included.
+  await page.goto(linkTo(first));
+  await message('first of three').waitFor(PATIENCE);
+  await openMenu(message('first of three'), 'Read Receipts');
   const seenBy = page.getByText('Seen by', { exact: true });
   await seenBy.waitFor(PATIENCE);
-  const friendInList = inList(friend);
-  await friendInList.waitFor(PATIENCE);
-  await inList(other).waitFor(PATIENCE);
-  await friendInList.click();
+  await Promise.all(
+    [me, friend, other, reader].map((account) => inList(account).waitFor(PATIENCE))
+  );
+  await inList(reader).click();
   await profile.waitFor(PATIENCE);
   await dismiss(seenBy);
 
-  // The newest message only by who read that far.
+  // The third message only by who read that far: Other's receipt, seen
+  // above, is before it.
+  await page.goto(linkTo(third));
+  await message('third of three').waitFor(PATIENCE);
   await openMenu(message('third of three'), 'Read Receipts');
-  await inList(friend).waitFor(PATIENCE);
+  await Promise.all([me, friend, reader].map((account) => inList(account).waitFor(PATIENCE)));
   assert.equal(await inList(other).count(), 0);
   await dismiss(seenBy);
 
   // A pin says which message it was about, and the preview shows it.
+  await page.goto(linkTo());
+  await message('filler 80').waitFor(PATIENCE);
   await me.setState(room, 'm.room.pinned_events', '', { pinned: [second] });
   const pinPreview = timeline.locator(`button[data-event-id="${second}"]`);
   await pinPreview.getByText('second of three').waitFor(PATIENCE);

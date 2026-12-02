@@ -16,15 +16,12 @@ import {
 import * as css from './EventReaders.css';
 import { UserAvatar } from '../user-avatar';
 import { EventItem, Focus } from '../../../backend/protocol.gen';
-import { useAccount, useStreamList } from '../../../backend/hooks';
 import { memberName, useMembersOf } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
 import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { getMouseEventCords } from '../../utils/dom';
-import { readersOf } from './readers';
+import { useEventReaders } from './readers';
 
 export type EventReadersProps = {
   roomId: string;
@@ -37,18 +34,9 @@ export type EventReadersProps = {
 export const EventReaders = as<'div', EventReadersProps>(
   ({ className, roomId, item, focus, requestClose, ...props }, ref) => {
     const mediaUrl = useMediaUrl();
-    const account = useAccount();
     const openProfile = useOpenUserRoomProfile();
     const spaceId = useSpaceIdOptionally();
-    const [showHiddenEvents] = useSetting(settingsAtom, 'showHiddenEvents');
-    // The same stream the timeline shows: whoever has read past the event
-    // has seen it too.
-    const items = useStreamList(
-      'timeline',
-      { roomId, focus, showHidden: showHiddenEvents },
-      account
-    );
-    const readerIds = readersOf(items, item);
+    const readerIds = useEventReaders(roomId, item.eventId, focus);
     const memberOf = useMembersOf(roomId, readerIds);
 
     return (

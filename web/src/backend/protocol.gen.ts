@@ -880,6 +880,16 @@ export type ReactionSender = { userId: string, ts: number,
  */
 pending: boolean, };
 
+/**
+ * One event of a room, in the timeline it is shown in.
+ */
+export type ReadersParams = { roomId: string, eventId: string, 
+/**
+ * A thread's events are read in the thread; every other focus reads
+ * the room's own timeline.
+ */
+focus: Focus, };
+
 export type Receipt = { userId: string, ts?: number, };
 
 export type RecoverParams = {
@@ -1901,6 +1911,7 @@ export interface Commands {
   'timeline.cancel': { params: ItemParams; result: Cancelled };
   'timeline.markRead': { params: MarkReadParams; result: null };
   'event.raw': { params: EventParams; result: JsonValue };
+  'event.readers': { params: ReadersParams; result: Array<string> };
   'room.create': { params: CreateRoomParams; result: RoomIdResult };
   'room.join': { params: JoinParams; result: RoomIdResult };
   'room.leave': { params: RoomParams; result: null };
@@ -2016,6 +2027,7 @@ export const COMMANDS = {
   'timeline.cancel': { scope: 'account' },
   'timeline.markRead': { scope: 'account' },
   'event.raw': { scope: 'account' },
+  'event.readers': { scope: 'account' },
   'room.create': { scope: 'account' },
   'room.join': { scope: 'account' },
   'room.leave': { scope: 'account' },
