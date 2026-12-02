@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device } from './support/homeserver.mjs';
+import { device, eventually } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -147,6 +147,31 @@ const run = async () => {
   assert.deepEqual(await marks('lighthouses are tall'), []);
   assert.deepEqual(await marks('the lighthouse is mine to keep'), []);
   done.marks = true;
+
+  // A room picked by its ID from the composer's suggestions links to it
+  // with the servers that can find it.
+  const composer = page.locator('[data-editable-name="RoomInput"]');
+  await composer.click();
+  await page.keyboard.type('notes go in #Details');
+  const suggestions = page.locator('div[tabindex="-1"]', {
+    has: page.getByText('Rooms', { exact: true }),
+  });
+  await suggestions.getByRole('button', { name: 'Details' }).click(PATIENCE);
+  await eventually(async () => (await composer.innerText()).includes('#Details'));
+  await page.keyboard.type('from now on');
+  await page.keyboard.press('Enter');
+  const linked = await eventually(async () =>
+    (
+      await friend.latest(details)
+    ).find((event) => event.content?.formatted_body?.includes('from now on'))
+  );
+  assert.ok(
+    linked.content.formatted_body.includes(
+      `href="https://matrix.to/#/${details}?via=${me.server}"`
+    ),
+    linked.content.formatted_body
+  );
+  done.via = true;
 
   assert.deepEqual(errors, []);
 };

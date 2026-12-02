@@ -1,12 +1,13 @@
 import React, { KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useMemo } from 'react';
-import { Editor } from 'slate';
+import { Editor, Element, Transforms } from 'slate';
 import { Avatar, Icon, Icons, MenuItem, Text } from 'folds';
 import { useAtomValue } from 'jotai';
 
 import { createMentionElement, moveCursor, replaceWithElement } from '../utils';
+import { BlockType } from '../types';
 import { useRooms } from '../../../hooks/useRooms';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
-import { useAccount } from '../../../../backend/hooks';
+import { useAccount, useCommand } from '../../../../backend/hooks';
 import { byActivity, roomAvatarMxc } from '../../../state/rooms';
 import { AutocompleteQuery } from './autocompleteQuery';
 import { AutocompleteMenu } from './AutocompleteMenu';
@@ -76,6 +77,7 @@ export function RoomMentionAutocomplete({
   requestClose,
 }: RoomMentionAutocompleteProps) {
   const ownUserId = useAccount();
+  const command = useCommand();
   const rooms = useRooms();
   const mediaUrl = useMediaUrl();
   const mDirects = useAtomValue(mDirectAtom);
@@ -113,6 +115,28 @@ export function RoomMentionAutocomplete({
     replaceWithElement(editor, query.range, mentionEl);
     moveCursor(editor, true);
     requestClose();
+    // A room known only by its ID is linked with the servers that can find
+    // it. The mention is in the composer at once; the servers join it as soon
+    // as the backend names them.
+    if (!rooms.get(roomAliasOrId)) return;
+    command('room.via', { roomId: roomAliasOrId })
+      .then((via) => {
+        if (via.length === 0) return;
+        Transforms.setNodes(
+          editor,
+          { viaServers: via },
+          {
+            at: [],
+            mode: 'all',
+            match: (node) =>
+              Element.isElement(node) &&
+              node.type === BlockType.Mention &&
+              node.id === roomAliasOrId &&
+              !node.viaServers,
+          }
+        );
+      })
+      .catch(() => undefined);
   };
 
   useKeyDown(window, (evt: KeyboardEvent) => {
