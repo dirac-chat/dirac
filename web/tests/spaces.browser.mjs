@@ -201,9 +201,8 @@ const run = async (page) => {
     async () => (await stateOf(bridge, 'm.room.member', stranger.userId))?.membership === 'invite',
     PATIENCE
   );
-  await page.keyboard.press('Escape');
-  await page.locator('input[name="userIdInput"]').waitFor({ state: 'detached', ...PATIENCE });
-  // The row's menu stays open behind the invite prompt.
+  await closeInvite();
+  await button('More options', card(bridge)).click();
   await menuItem('Settings').click();
   await page.getByText('Room Access', { exact: true }).waitFor(PATIENCE);
   await page.keyboard.press('Escape');
@@ -267,6 +266,32 @@ const run = async (page) => {
   await friend.setState(cargo, 'm.room.power_levels', '', { ...levels, invite: 0 });
   await eventually(async () => menuItem('Invite').isEnabled(), PATIENCE);
   await page.keyboard.press('Escape');
+
+  // A room whose settings are opened in a space may be opened to the members
+  // of the spaces it names as its parents: here the space below, not the
+  // one the settings were opened in.
+  const hold = await me.createRoom({ name: 'Hold', preset: 'private_chat' });
+  await me.setState(fleet, 'm.space.child', hold, { via: [me.server] });
+  await me.setState(enginesSpace, 'm.space.child', hold, { via: [me.server] });
+  await me.setState(hold, 'm.space.parent', enginesSpace, { via: [me.server], canonical: true });
+  await navRow(hold).first().waitFor(PATIENCE);
+  await navRow(hold).first().hover();
+  await button('Room options', navRow(hold).first()).click();
+  await menuItem('Room Settings').click();
+  await page.getByText('Room Access', { exact: true }).waitFor(PATIENCE);
+  await button('Invite Only').click();
+  await menuItem('Space Members').click();
+  const rules = await eventually(async () => {
+    const found = await stateOf(hold, 'm.room.join_rules');
+    return found?.join_rule === 'restricted' && found;
+  }, PATIENCE);
+  assert.deepEqual(
+    rules.allow,
+    [{ type: 'm.room_membership', room_id: enginesSpace }],
+    `only the space the room names may join: ${JSON.stringify(rules)} (${enginesSpace}, ${fleet})`
+  );
+  await page.keyboard.press('Escape');
+  await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
 
   // With the developer tools turned on, the space's menu opens its timeline.
   await page.evaluate(() => {
@@ -351,7 +376,7 @@ const run = async (page) => {
   await lobby.getByText('Berths for visitors').waitFor(PATIENCE);
 
   assert.deepEqual(errors, []);
-  return { lobby: true, unjoined: true, bestParent: true };
+  return { lobby: true, unjoined: true, bestParent: true, restricted: true };
 };
 
 try {

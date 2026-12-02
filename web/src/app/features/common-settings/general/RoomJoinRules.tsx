@@ -12,11 +12,14 @@ import {
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
 import { SettingTile } from '../../../components/setting-tile';
-import { useAccount } from '../../../../backend/hooks';
+import { useAccount, useStreamItems } from '../../../../backend/hooks';
 import { useRoomStateContent, useSendRoomState, useSettingsRoom } from '../settingsRoom';
 import { StateEvent } from '../../../../types/matrix/room';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { roomToParentsAtom } from '../../../state/room/roomToParents';
+import { allRoomsAtom } from '../../../state/room-list/roomList';
+import { useRecursiveChildSpaceScope, useSpaceChildren } from '../../../state/hooks/roomSelectors';
+import { useRooms } from '../../../hooks/useRooms';
 import {
   knockRestrictedSupported,
   knockSupported,
@@ -39,17 +42,28 @@ type RoomJoinRulesProps = {
 };
 export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
   const userId = useAccount();
-  const { roomId, summary, details } = useSettingsRoom();
+  const { roomId, summary, details, spaceId } = useSettingsRoom();
   const sendState = useSendRoomState();
   const version = details.version ?? '1';
   const allowKnockRestricted = knockRestrictedSupported(version);
   const allowRestricted = restrictedSupported(version);
   const allowKnock = knockSupported(version);
 
+  const rooms = useRooms();
   const roomIdToParents = useAtomValue(roomToParentsAtom);
+  const subspaces = useSpaceChildren(
+    allRoomsAtom,
+    spaceId ?? '',
+    useRecursiveChildSpaceScope(rooms, roomIdToParents)
+  );
+  const parentEvents = useStreamItems(
+    'roomState',
+    { roomId, type: StateEvent.SpaceParent },
+    userId
+  );
   // The restricted rules name the spaces whose members may join, so they are
-  // only on offer for a room that is in one.
-  const inSpace = (roomIdToParents.get(roomId)?.size ?? 0) > 0;
+  // on offer when the settings were opened in a space.
+  const inSpace = !!spaceId;
 
   const canEdit = permissions.stateEvent(StateEvent.RoomHistoryVisibility, userId);
 
@@ -81,9 +95,21 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
       async (joinRule: ExtendedJoinRules) => {
         const allow: RestrictedRoomAllowContent[] = [];
         if (joinRule === JoinRule.Restricted || joinRule === 'knock_restricted') {
-          // The members of every space the room is in, as far as this
-          // account is in those spaces too, may join.
-          roomIdToParents.get(roomId)?.forEach((parentRoomId) => {
+          // The members of the spaces the room names as its parents may
+          // join, as far as they list the room too. A room that names none
+          // takes the space the settings were opened in, and the spaces
+          // below it, that list the room.
+          const roomParents = roomIdToParents.get(roomId);
+          const parents = parentEvents
+            .map((event) => event.stateKey)
+            .filter((parentId) => roomParents?.has(parentId));
+          if (parents.length === 0 && spaceId && roomParents) {
+            subspaces
+              .filter((subspaceId) => roomParents.has(subspaceId))
+              .forEach((subspaceId) => parents.push(subspaceId));
+            if (roomParents.has(spaceId)) parents.push(spaceId);
+          }
+          parents.forEach((parentRoomId) => {
             allow.push({
               type: 'm.room_membership',
               room_id: parentRoomId,
@@ -97,7 +123,7 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
         if (allow.length > 0) c.allow = allow;
         await sendState(StateEvent.RoomJoinRules, c);
       },
-      [sendState, roomId, roomIdToParents]
+      [sendState, roomId, roomIdToParents, parentEvents, spaceId, subspaces]
     )
   );
 

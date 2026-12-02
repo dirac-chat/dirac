@@ -50,6 +50,7 @@ import {
 import { RoomMediaAutoLoadItem } from '../../components/RoomMediaAutoLoadItem';
 import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
+import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { PopOut } from '../../components/popout';
@@ -100,8 +101,9 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
     };
 
     const openSettings = useOpenRoomSettings();
+    const spaceId = useSpaceIdOptionally();
     const handleOpenSettings = () => {
-      openSettings(room.roomId);
+      openSettings(room.roomId, spaceId ?? undefined);
       requestClose();
     };
 
