@@ -5472,6 +5472,47 @@ async fn a_thread_keeps_its_replies_together() {
         "a thread reply does not show in the room's timeline"
     );
 
+    // A notice of one's own can be edited like any other message.
+    ui.request::<p::TimelineSend>(
+        Some(&heidi),
+        SendParams {
+            content: json!({ "msgtype": "m.notice", "body": "the yard opens at nine" }),
+            ..send(Focus::Live, "")
+        },
+    )
+    .await;
+    let notice_id = ui
+        .wait(room_timeline, "the notice, sent and editable", |r| {
+            let (notice, _) = messages(&r.list)
+                .into_iter()
+                .find(|(_, body)| *body == "the yard opens at nine")?;
+            (notice["eventId"].is_string() && notice["editable"] == true)
+                .then(|| notice["id"].as_str().unwrap().to_owned())
+        })
+        .await;
+    ui.request::<p::TimelineEdit>(
+        Some(&heidi),
+        EditParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: notice_id,
+            content: json!({ "msgtype": "m.notice", "body": "the yard opens at ten" }),
+            mentions: None,
+        },
+    )
+    .await;
+    ui.wait(room_timeline, "the edited notice", |r| {
+        r.list
+            .iter()
+            .any(|item| {
+                item["body"]["content"]["body"] == "the yard opens at ten"
+                    && item["body"]["content"]["msgtype"] == "m.notice"
+                    && item["edited"] == true
+            })
+            .then_some(())
+    })
+    .await;
+
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

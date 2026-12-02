@@ -31,7 +31,10 @@ use matrix_sdk::{
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId,
         api::client::receipt::create_receipt::v3::ReceiptType,
-        events::{relation::RelationType, room::message::RoomMessageEventContent},
+        events::{
+            relation::RelationType,
+            room::message::{MessageType, RoomMessageEventContent},
+        },
         serde::Raw,
     },
     store::{DependentQueuedRequestKind, QueuedRequestKind},
@@ -409,6 +412,18 @@ struct Unsigned {
     redaction_reason: Option<String>,
 }
 
+/// Whether the user may edit the event. The SDK leaves notices out, but the
+/// spec lets a sender replace any of their messages, and a notice sent with
+/// `/notice` is the user's own text like any other.
+fn editable(item: &EventTimelineItem) -> bool {
+    item.is_editable()
+        || (item.is_own()
+            && item
+                .content()
+                .as_message()
+                .is_some_and(|m| matches!(m.msgtype(), MessageType::Notice(_))))
+}
+
 fn unsigned(item: &EventTimelineItem) -> Unsigned {
     let Some(event) = item.original_json().and_then(raw_value) else {
         return Unsigned::default();
@@ -578,7 +593,7 @@ impl Active {
             sender_profile: user_ref(item.sender().as_str(), item.sender_profile()),
             ts: item.timestamp().0.into(),
             is_own: item.is_own(),
-            editable: item.is_editable(),
+            editable: editable(item),
             edited: content.as_message().is_some_and(|m| m.is_edited()),
             can_reply: item.can_be_replied_to(),
             highlighted: item.is_highlighted(),
