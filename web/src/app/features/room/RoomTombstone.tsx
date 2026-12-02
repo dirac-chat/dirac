@@ -1,7 +1,9 @@
 import React, { useCallback } from 'react';
+import classNames from 'classnames';
 import { Box, Button, Spinner, Text, color } from 'folds';
 
 import * as css from './RoomTombstone.css';
+import { BreakWord, LineClamp3 } from '../../styles/Text.css';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
@@ -39,9 +41,17 @@ export function RoomTombstone({ roomId, body, replacementRoomId }: RoomTombstone
   };
 
   return (
-    <RoomInputPlaceholder alignItems="Center" gap="600" className={css.RoomTombstone}>
-      <Box direction="Column" grow="Yes">
-        <Text size="T400">{text || 'This room has been replaced and is no longer active.'}</Text>
+    <RoomInputPlaceholder
+      alignItems="Center"
+      gap="600"
+      className={css.RoomTombstone}
+      data-testid="room-tombstone"
+    >
+      <Box direction="Column" grow="Yes" style={{ minWidth: 0 }}>
+        {/* Another client's text can be long or one unbroken word. */}
+        <Text size="T400" className={classNames(BreakWord, LineClamp3)} title={text}>
+          {text || 'This room has been replaced and is no longer active.'}
+        </Text>
         {joinState.status === AsyncStatus.Error && (
           <Text style={{ color: color.Critical.Main }} size="T200">
             {(joinState.error as Error | undefined)?.message ?? 'Failed to join replacement room!'}
