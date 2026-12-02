@@ -13,6 +13,7 @@ import {
   Line,
   Spinner,
   toRem,
+  color,
 } from 'folds';
 import {
   drawerAwareAllowOutsideClick,
@@ -48,7 +49,7 @@ function SuggestMenuItem({
 
   const [toggleState, handleToggleSuggested] = useAsyncCallback(
     useCallback(
-      () => updateChild(parentId, roomId, content, { suggested: !content.suggested }),
+      () => updateChild(parentId, roomId, { suggested: !content.suggested }),
       [updateChild, parentId, roomId, content]
     )
   );
@@ -60,17 +61,33 @@ function SuggestMenuItem({
   }, [requestClose, toggleState]);
 
   return (
-    <MenuItem
-      onClick={handleToggleSuggested}
-      size="300"
-      radii="300"
-      before={toggleState.status === AsyncStatus.Loading && <Spinner size="100" />}
-      disabled={toggleState.status === AsyncStatus.Loading}
-    >
-      <Text as="span" size="T300" truncate>
-        {content.suggested ? 'Unset Suggested' : 'Set Suggested'}
-      </Text>
-    </MenuItem>
+    <>
+      <MenuItem
+        onClick={() => handleToggleSuggested().catch(() => undefined)}
+        size="300"
+        radii="300"
+        before={toggleState.status === AsyncStatus.Loading && <Spinner size="100" />}
+        disabled={toggleState.status === AsyncStatus.Loading}
+      >
+        <Text as="span" size="T300" truncate>
+          {content.suggested ? 'Unset Suggested' : 'Set Suggested'}
+        </Text>
+      </MenuItem>
+      {toggleState.status === AsyncStatus.Error && (
+        <Text
+          size="T200"
+          style={{
+            color: color.Critical.Main,
+            padding: `0 ${config.space.S200}`,
+            maxWidth: toRem(200),
+          }}
+        >
+          {toggleState.error instanceof Error
+            ? toggleState.error.message
+            : 'It could not be changed.'}
+        </Text>
+      )}
+    </>
   );
 }
 

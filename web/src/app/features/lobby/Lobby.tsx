@@ -1,5 +1,17 @@
 import React, { MouseEventHandler, useCallback, useMemo, useRef, useState } from 'react';
-import { Box, Chip, Icon, IconButton, Icons, Line, Scroll, Spinner, Text, config } from 'folds';
+import {
+  Box,
+  Chip,
+  Icon,
+  IconButton,
+  Icons,
+  Line,
+  Scroll,
+  Spinner,
+  Text,
+  color,
+  config,
+} from 'folds';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useAtom, useAtomValue } from 'jotai';
 import { useNavigate } from 'react-router-dom';
@@ -55,6 +67,14 @@ type JoinRulesContent = {
   join_rule?: string;
   allow?: Array<{ type?: string; room_id?: string }>;
 };
+
+/** What the lobby says when a new order could not be saved. */
+const orderFailure = (error: unknown): Error =>
+  new Error(
+    `The new order could not be saved in full. (${
+      error instanceof Error ? error.message : String(error)
+    })`
+  );
 
 const useCanDropLobbyItem = (
   spaceId: string,
@@ -278,16 +298,20 @@ export function Lobby() {
 
         if (reorders) {
           const contents = new Map<string, Awaited<ReturnType<typeof childContents>>>();
-          await rateLimitedActions(reorders, async (reorder) => {
-            const { parentId } = reorder.item;
-            if (!parentId) return;
-            if (!contents.has(parentId)) contents.set(parentId, await childContents(parentId));
-            const stored = contents.get(parentId)?.get(reorder.item.roomId);
-            await setChild(parentId, reorder.item.roomId, {
-              ...(stored ?? reorder.item.content),
-              order: reorder.orderKey,
-            });
-          });
+          const failures = await rateLimitedActions(
+            reorders,
+            async (reorder) => {
+              const { parentId } = reorder.item;
+              if (!parentId) return;
+              if (!contents.has(parentId)) contents.set(parentId, await childContents(parentId));
+              const stored = contents.get(parentId)?.get(reorder.item.roomId);
+              // Only the stored event is the whole of it.
+              if (!stored) return;
+              await setChild(parentId, reorder.item.roomId, { ...stored, order: reorder.orderKey });
+            },
+            { stopOnFailure: true }
+          );
+          if (failures.length > 0) throw orderFailure(failures[0].error);
         }
       },
       [userId, hierarchy, lex, roomsPermissions, childContents, setChild]
@@ -307,9 +331,13 @@ export function Lobby() {
         if (!containerParentId) return;
         const fromParentId = item.parentId;
 
-        // What the event says beyond via, order and suggested is kept.
+        // What the event says beyond via, order and suggested is kept. A
+        // failed read stops the move before anything is written.
         const fromContents = await childContents(fromParentId);
-        const itemContent = { ...item.content, ...(fromContents.get(item.roomId) ?? {}) };
+        const itemContent = fromContents.get(item.roomId);
+        if (!itemContent) {
+          throw new Error('The room is no longer listed where it was dragged from.');
+        }
 
         // remove from current space
         if (fromParentId !== containerParentId) {
@@ -356,7 +384,7 @@ export function Lobby() {
         itemSpaces.splice(insertIndex, 0, {
           ...item,
           parentId: containerParentId,
-          content: { ...itemContent, order: undefined },
+          content: { ...item.content, order: undefined },
         });
 
         const currentOrders = itemSpaces.map((i) => {
@@ -380,14 +408,23 @@ export function Lobby() {
             containerParentId === fromParentId
               ? fromContents
               : await childContents(containerParentId);
-          await rateLimitedActions(reorders, async (reorder) => {
-            const stored =
-              reorder.item.roomId === item.roomId ? undefined : contents.get(reorder.item.roomId);
-            await setChild(containerParentId, reorder.item.roomId, {
-              ...(stored ?? reorder.item.content),
-              order: reorder.orderKey,
-            });
-          });
+          const failures = await rateLimitedActions(
+            reorders,
+            async (reorder) => {
+              const stored =
+                reorder.item.roomId === item.roomId
+                  ? itemContent
+                  : contents.get(reorder.item.roomId);
+              // Only the stored event is the whole of it.
+              if (!stored) return;
+              await setChild(containerParentId, reorder.item.roomId, {
+                ...stored,
+                order: reorder.orderKey,
+              });
+            },
+            { stopOnFailure: true }
+          );
+          if (failures.length > 0) throw orderFailure(failures[0].error);
         }
       },
       [hierarchy, lex, getRoom, command, childContents, setChild]
@@ -395,6 +432,13 @@ export function Lobby() {
   );
   const reorderingRoom = reorderRoomState.status === AsyncStatus.Loading;
   const reordering = reorderingRoom || reorderingSpace;
+  const failedOrder = [reorderRoomState, reorderSpaceState].find(
+    (state) => state.status === AsyncStatus.Error
+  );
+  const orderError =
+    failedOrder?.status === AsyncStatus.Error && failedOrder.error instanceof Error
+      ? failedOrder.error.message
+      : undefined;
 
   useDnDMonitor(
     scrollRef,
@@ -405,9 +449,10 @@ export function Lobby() {
           return;
         }
         if ('space' in item) {
-          reorderSpace(item, container.item);
+          // A failure shows in the lobby.
+          reorderSpace(item, container.item).catch(() => undefined);
         } else {
-          reorderRoom(item, container.item);
+          reorderRoom(item, container.item).catch(() => undefined);
         }
       },
       [reorderRoom, reorderSpace, canDrop]
@@ -493,6 +538,16 @@ export function Lobby() {
                 >
                   <PageHeroSection ref={heroSectionRef} style={{ paddingTop: 0 }}>
                     <LobbyHero />
+                    {orderError && (
+                      <Text
+                        data-testid="lobby-error"
+                        size="T300"
+                        align="Center"
+                        style={{ color: color.Critical.Main, paddingTop: config.space.S300 }}
+                      >
+                        {orderError}
+                      </Text>
+                    )}
                   </PageHeroSection>
                   {vItems.map((vItem) => {
                     const item = hierarchy[vItem.index];

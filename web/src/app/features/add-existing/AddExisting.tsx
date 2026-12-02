@@ -126,7 +126,7 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
   const [applyState, applyChanges] = useAsyncCallback<undefined, Error, [RoomSummary[]]>(
     useCallback(
       async (selectedRooms) => {
-        await rateLimitedActions(selectedRooms, async (room) => {
+        const failures = await rateLimitedActions(selectedRooms, async (room) => {
           const via = await command('room.via', { roomId: room.roomId });
 
           await command('room.setState', {
@@ -140,6 +140,14 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
             },
           });
         });
+        if (failures.length > 0) {
+          // What was added is done; what failed stays selected to try again.
+          setSelected(failures.map((failure) => failure.item.roomId));
+          const names = failures.map((failure) => failure.item.name).join(', ');
+          throw new Error(
+            `${failures.length} of ${selectedRooms.length} could not be added: ${names}.`
+          );
+        }
       },
       [command, parentId]
     )
@@ -160,12 +168,16 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
 
   const handleApplyChanges = () => {
     const selectedRooms = selected.map((rId) => getRoom(rId)).filter((room) => room !== undefined);
-    applyChanges(selectedRooms).then(() => {
-      if (alive()) {
-        setSelected([]);
-        requestClose();
-      }
-    });
+    applyChanges(selectedRooms).then(
+      () => {
+        if (alive()) {
+          setSelected([]);
+          requestClose();
+        }
+      },
+      // The failure shows from the state.
+      () => undefined
+    );
   };
 
   const resetChanges = () => {
@@ -322,7 +334,7 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
                     <Box grow="Yes" direction="Column">
                       {applyState.status === AsyncStatus.Error ? (
                         <Text size="T200">
-                          <b>Failed to apply changes! Please try again.</b>
+                          <b>{applyState.error.message} Please try again.</b>
                         </Text>
                       ) : (
                         <Text size="T200">

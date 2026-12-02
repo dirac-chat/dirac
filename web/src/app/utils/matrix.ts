@@ -11,7 +11,6 @@ import {
   Room,
   RoomMember,
 } from 'matrix-js-sdk';
-import to from 'await-to-js';
 import {
   MEDIA_TOO_LARGE,
   MediaClient,
@@ -399,13 +398,21 @@ export const downloadMediaWithProgress = async (
   return new Blob(chunks as BlobPart[], contentType ? { type: contentType } : undefined);
 };
 
+/** An item a batch of actions could not do, and why. */
+export type ActionFailure<T> = { item: T; index: number; error: unknown };
+
+/**
+ * Runs an action for each item in turn, waiting out the homeserver's rate
+ * limit and trying again a few times. Resolves with the items that failed,
+ * in order; with `stopOnFailure` the items after the first failure are not
+ * tried.
+ */
 export const rateLimitedActions = async <T, R = void>(
   data: T[],
   callback: (item: T, index: number) => Promise<R>,
-  maxRetryCount?: number
-) => {
-  let retryCount = 0;
-
+  { maxRetryCount = 5, stopOnFailure = false } = {}
+): Promise<ActionFailure<T>[]> => {
+  const failures: ActionFailure<T>[] = [];
   let actionInterval = 0;
 
   const sleepForMs = (ms: number) =>
@@ -413,8 +420,14 @@ export const rateLimitedActions = async <T, R = void>(
       setTimeout(resolve, ms);
     });
 
-  const performAction = async (dataItem: T, index: number) => {
-    const [err] = await to<R, MatrixError | BackendError>(callback(dataItem, index));
+  const performAction = async (dataItem: T, index: number, retryCount: number) => {
+    let err: unknown;
+    try {
+      await callback(dataItem, index);
+      return true;
+    } catch (error) {
+      err = error;
+    }
 
     // A homeserver's 429 comes as a `MatrixError` from matrix-js-sdk, and as
     // a `BackendError` that carries the homeserver's answer from the backend.
@@ -423,33 +436,30 @@ export const rateLimitedActions = async <T, R = void>(
       backendLimit !== undefined
         ? backendLimit.status === 429
         : (err as MatrixError | undefined)?.httpStatus === 429;
-    if (err && limited) {
-      if (retryCount === maxRetryCount) {
-        return;
-      }
-
-      const waitMS =
-        (backendLimit !== undefined
-          ? backendLimit.retryAfterMs
-          : (err as MatrixError).getRetryAfterMs()) ?? 3000;
-      actionInterval = waitMS * 1.5;
-      await sleepForMs(waitMS);
-      retryCount += 1;
-
-      await performAction(dataItem, index);
+    if (!limited || retryCount >= maxRetryCount) {
+      failures.push({ item: dataItem, index, error: err });
+      return false;
     }
+
+    const waitMS =
+      (backendLimit !== undefined
+        ? backendLimit.retryAfterMs
+        : (err as MatrixError).getRetryAfterMs()) ?? 3000;
+    actionInterval = waitMS * 1.5;
+    await sleepForMs(waitMS);
+    return performAction(dataItem, index, retryCount + 1);
   };
 
   for (let i = 0; i < data.length; i += 1) {
-    const dataItem = data[i];
-    retryCount = 0;
     // eslint-disable-next-line no-await-in-loop
-    await performAction(dataItem, i);
+    const done = await performAction(data[i], i, 0);
+    if (!done && stopOnFailure) break;
     if (actionInterval > 0) {
       // eslint-disable-next-line no-await-in-loop
       await sleepForMs(actionInterval);
     }
   }
+  return failures;
 };
 
 export const knockSupported = (version: string): boolean => {
