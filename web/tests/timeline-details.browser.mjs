@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually } from './support/homeserver.mjs';
+import { device, eventually, png } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -55,14 +55,18 @@ const run = async (page) => {
   const second = await friend.send(room, 'second of three');
   const third = await friend.send(room, 'third of three');
 
-  // Two reactions: the one given first has fewer people behind it.
-  const react = (account, key) =>
+  // Three reactions: the one given first has fewer people behind it, and a
+  // custom emoji comes with its shortcode.
+  const react = (account, key, extra = {}) =>
     account.sendEvent(room, 'm.reaction', {
       'm.relates_to': { rel_type: 'm.annotation', event_id: first, key },
+      ...extra,
     });
+  const party = await me.upload(png(32, [200, 40, 160]));
   await react(friend, '👍');
   await react(friend, '🎉');
   await react(me, '🎉');
+  await react(me, party, { shortcode: 'party' });
   // More than a view around the first message holds.
   let latest;
   for (let index = 1; index <= 80; index += 1) {
@@ -139,13 +143,27 @@ const run = async (page) => {
   const keys = await reacted
     .locator('[data-reaction-key]')
     .evaluateAll((chips) => chips.map((chip) => chip.getAttribute('data-reaction-key')));
-  assert.deepEqual(keys, ['🎉', '👍']);
+  // Equal counts keep the order they were first shown in (unit tests).
+  assert.equal(keys[0], '🎉');
+  assert.deepEqual(keys.slice(1).sort(), ['👍', party].sort());
 
-  // The list of reactions opens on that one too, and a person in it opens
-  // their profile.
+  // The list of reactions opens on that one too, with who gave it; another
+  // tab has only who gave that one, the custom emoji is named by its
+  // shortcode, and a person in the list opens their profile.
   await openMenu(reacted, 'View Reactions');
+  await inList(me).waitFor(PATIENCE);
+  await inList(friend).waitFor(PATIENCE);
+  const tabs = page.locator('#portalContainer button[aria-selected]');
+  await tabs.filter({ hasText: '👍' }).click();
+  await page.getByText('Reacted with :thumbsup:', { exact: true }).waitFor(PATIENCE);
+  await inList(friend).waitFor(PATIENCE);
+  assert.equal(await inList(me).count(), 0);
+  await tabs.filter({ hasNotText: /🎉|👍/ }).click();
+  await page.getByText('Reacted with :party:', { exact: true }).waitFor(PATIENCE);
+  await inList(me).waitFor(PATIENCE);
+  assert.equal(await inList(friend).count(), 0);
+  await tabs.filter({ hasText: '👍' }).click();
   const reactor = inList(friend);
-  await reactor.waitFor(PATIENCE);
   await reactor.click();
   await profile.waitFor(PATIENCE);
   await dismiss(reactor);

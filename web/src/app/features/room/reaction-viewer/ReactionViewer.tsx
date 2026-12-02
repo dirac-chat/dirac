@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import classNames from 'classnames';
 import {
   Avatar,
@@ -25,7 +26,52 @@ import { useMediaUrl } from '../../../hooks/useMediaClient';
 import { useOpenUserRoomProfile } from '../../../state/hooks/userRoomProfile';
 import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
 import { getMouseEventCords } from '../../../utils/dom';
-import { byCount } from '../message/reactionOrder';
+import { useReactionOrder } from '../message/reactionOrder';
+import { useAccount, useCommand } from '../../../../backend/hooks';
+import { annotationsWithKey, shortcodeOf } from './reactionShortcode';
+
+/**
+ * The shortcode a custom emoji reaction was sent with. The reactions of an
+ * event carry only their keys, so one reaction with the key is read: from
+ * the homeserver's list of the event's relations, or, encrypted, through the
+ * backend.
+ */
+const useReactionShortcode = (
+  roomId: string,
+  eventId: string | undefined,
+  key: string
+): string | undefined => {
+  const account = useAccount();
+  const command = useCommand();
+  const { data } = useQuery({
+    queryKey: [account, roomId, eventId, key, 'reactionShortcode'],
+    enabled: !!eventId && key.startsWith('mxc://'),
+    staleTime: Infinity,
+    queryFn: async () => {
+      const relations = (await command('raw.request', {
+        method: 'GET',
+        path: `/_matrix/client/v1/rooms/${encodeURIComponent(
+          roomId
+        )}/relations/${encodeURIComponent(eventId ?? '')}/m.annotation`,
+        query: [['limit', '100']],
+      })) as { chunk?: unknown };
+      const shortcodes = await Promise.all(
+        annotationsWithKey(relations.chunk, key)
+          .slice(0, 3)
+          .map(async (event) => {
+            if (event.type === 'm.reaction') return shortcodeOf(event);
+            if (!event.event_id) return undefined;
+            const decrypted = await command('event.raw', { roomId, eventId: event.event_id }).catch(
+              () => undefined
+            );
+            return shortcodeOf(decrypted);
+          })
+      );
+      return shortcodes.find((shortcode) => shortcode !== undefined) ?? null;
+    },
+  });
+  return data ?? undefined;
+};
 
 export type ReactionViewerProps = {
   roomId: string;
@@ -37,7 +83,7 @@ export type ReactionViewerProps = {
 export const ReactionViewer = as<'div', ReactionViewerProps>(
   ({ className, roomId, initialKey, item, requestClose, ...props }, ref) => {
     const mediaUrl = useMediaUrl();
-    const reactions = byCount(item.reactions);
+    const reactions = useReactionOrder(item.reactions);
     const openProfile = useOpenUserRoomProfile();
     const spaceId = useSpaceIdOptionally();
 
@@ -51,7 +97,9 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
       roomId,
       selectedSenders.map((sender) => sender.userId)
     );
-    const selectedShortcode = getShortcodeFor(getHexcodeForEmoji(selectedKey)) ?? selectedKey;
+    const sentShortcode = useReactionShortcode(roomId, item.eventId, selectedKey);
+    const selectedShortcode =
+      sentShortcode ?? getShortcodeFor(getHexcodeForEmoji(selectedKey)) ?? selectedKey;
 
     return (
       <Box

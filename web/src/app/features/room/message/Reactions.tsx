@@ -10,7 +10,7 @@ import { messageViewerAtom } from './messageViewer';
 import { EventItem } from '../../../../backend/protocol.gen';
 import { useAccount } from '../../../../backend/hooks';
 import { useMemberNames } from '../../../hooks/useMembers';
-import { byCount } from './reactionOrder';
+import { useReactionOrder } from './reactionOrder';
 
 export type ReactionsProps = {
   roomId: string;
@@ -23,6 +23,7 @@ export const Reactions = as<'div', ReactionsProps>(
     const myUserId = useAccount();
     const nameOf = useMemberNames(roomId);
     const setViewer = useSetAtom(messageViewerAtom);
+    const reactions = useReactionOrder(item.reactions);
     const showTooltips = useMediaQuery('(hover: hover) and (pointer: fine)');
     const [touch, setTouch] = useState(false);
     const touched = useRef(false);
@@ -58,7 +59,7 @@ export const Reactions = as<'div', ReactionsProps>(
         }}
         ref={ref}
       >
-        {byCount(item.reactions).map(({ key, senders }) => {
+        {reactions.map(({ key, senders }) => {
           const isPressed = senders.some((sender) => sender.userId === myUserId);
           const toggle = canSendReaction ? () => onReactionToggle(item.id, key) : undefined;
           const inspect = () =>
