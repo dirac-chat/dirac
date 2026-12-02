@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, color, config, toRem } from 'folds';
 import { QrCode } from '../../../backend/protocol.gen';
+import { CameraHold } from './camera';
 
 /** The light modules around a QR code that a camera needs to find it. */
 const MARGIN = 4;
@@ -85,30 +86,30 @@ export function QrScanner({ onScan }: QrScannerProps) {
   const [failure, setFailure] = useState<string>();
 
   useEffect(() => {
-    let stopped = false;
-    let stream: MediaStream | undefined;
+    const hold = new CameraHold();
     let timer: number | undefined;
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d', { willReadFrequently: true });
+    const decoder = import('jsqr');
+    // A decoder that fails to load is reported below, once the camera is open.
+    decoder.catch(() => undefined);
 
     (async () => {
       try {
-        const [{ default: jsQR }, media] = await Promise.all([
-          import('jsqr'),
-          navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'environment' },
-            audio: false,
-          }),
-        ]);
-        stream = media;
-        if (stopped) return;
+        const media = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment' },
+          audio: false,
+        });
+        if (!hold.take(media)) return;
+        const { default: jsQR } = await decoder;
+        if (hold.ended) return;
         const video = videoRef.current;
-        if (!video || !context) return;
-        video.srcObject = stream;
+        if (!video || !context) throw new Error('The scanner has nowhere to show the camera.');
+        video.srcObject = media;
         await video.play();
 
         const read = () => {
-          if (stopped) return;
+          if (hold.ended) return;
           const { videoWidth: width, videoHeight: height } = video;
           if (width > 0 && height > 0) {
             canvas.width = width;
@@ -122,7 +123,8 @@ export function QrScanner({ onScan }: QrScannerProps) {
         };
         read();
       } catch (error) {
-        if (stopped) return;
+        hold.release();
+        if (hold.ended) return;
         setFailure(
           error instanceof DOMException && error.name === 'NotAllowedError'
             ? 'Dirac may not use the camera. Allow it, or compare emoji instead.'
@@ -132,9 +134,8 @@ export function QrScanner({ onScan }: QrScannerProps) {
     })();
 
     return () => {
-      stopped = true;
+      hold.end();
       window.clearTimeout(timer);
-      stream?.getTracks().forEach((track) => track.stop());
     };
   }, []);
 
