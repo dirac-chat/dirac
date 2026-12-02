@@ -1,0 +1,164 @@
+// Drives the composer of the real app against a real homeserver: what it
+// tells the room while the user types, and what it sends. Like the `room`
+// suite it needs a homeserver and accounts; see the README.
+
+import assert from 'node:assert/strict';
+import { chromium, firefox, webkit } from 'playwright-core';
+import { device, eventually } from './support/homeserver.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 2) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+
+const engines = { chromium, firefox, webkit };
+const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
+const browser = engines[browserName]
+  ? await engines[browserName].launch({ headless: true })
+  : await chromium.launch({ channel: browserName, headless: true });
+
+const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
+const PATIENCE = { timeout: 60_000 };
+
+const errors = [];
+const consoleLines = [];
+const done = {};
+
+/**
+ * Who the homeserver says is typing in a room, as another member's device
+ * sees it: every change, with the time it arrived, until `stop` resolves.
+ */
+const watchTyping = async (watcher, roomId, stop) => {
+  const filter = encodeURIComponent(
+    JSON.stringify({
+      presence: { types: [] },
+      account_data: { types: [] },
+      room: {
+        rooms: [roomId],
+        timeline: { limit: 0 },
+        state: { types: [] },
+        account_data: { types: [] },
+        ephemeral: { types: ['m.typing'] },
+      },
+    })
+  );
+  let since = (await watcher.get(`/sync?filter=${filter}&timeout=0`)).next_batch;
+  const changes = [];
+  let stopped = false;
+  stop.then(() => {
+    stopped = true;
+  });
+  while (!stopped) {
+    // eslint-disable-next-line no-await-in-loop
+    const response = await watcher.get(`/sync?filter=${filter}&since=${since}&timeout=1000`);
+    since = response.next_batch;
+    const typing = response.rooms?.join?.[roomId]?.ephemeral?.events?.find(
+      (event) => event.type === 'm.typing'
+    );
+    if (typing) changes.push({ at: Date.now(), userIds: typing.content.user_ids ?? [] });
+  }
+  return changes;
+};
+
+const run = async (page) => {
+  const me = await device(homeserver, accounts[0]);
+  const friend = await device(homeserver, accounts[1]);
+
+  const workshop = await me.createRoom({ name: 'Workshop', preset: 'public_chat' });
+  await friend.join(workshop);
+  await friend.send(workshop, 'what are you making?');
+
+  await page.goto(loginUrl);
+  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+
+  const timeline = page.getByTestId('timeline');
+  const message = (text) => timeline.locator('[data-item-id]').filter({ hasText: text });
+  const composer = page.locator('[data-editable-name="RoomInput"]');
+
+  await page
+    .locator(`[data-room-id="${workshop}"]`)
+    .getByText('Workshop', { exact: true })
+    .click(PATIENCE);
+  await message('what are you making?').waitFor(PATIENCE);
+
+  // While the user types, the others see it the whole time, not with a gap
+  // every few seconds; once they stop, the others see that too.
+  await composer.click();
+  let typed;
+  const finished = new Promise((resolve) => {
+    typed = resolve;
+  });
+  const watching = watchTyping(friend, workshop, finished);
+  const typingFrom = Date.now();
+  while (Date.now() - typingFrom < 12_000) {
+    // eslint-disable-next-line no-await-in-loop
+    await page.keyboard.type('a', { delay: 0 });
+    // eslint-disable-next-line no-await-in-loop
+    await page.waitForTimeout(200);
+  }
+  const typingUntil = Date.now();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Backspace');
+  // Only the placeholder is left.
+  await eventually(async () => !(await composer.innerText()).includes('aaa'));
+  await page.waitForTimeout(3000);
+  typed();
+  const changes = await watching;
+  const shown = changes.map(({ at, userIds }) => ({
+    at: at - typingFrom,
+    typing: userIds.includes(me.userId),
+  }));
+  const started = shown.findIndex((change) => change.typing);
+  assert.ok(started >= 0, `the typing was never announced: ${JSON.stringify(shown)}`);
+  const lapse = shown
+    .slice(started)
+    .find((change) => !change.typing && change.at < typingUntil - typingFrom);
+  assert.equal(lapse, undefined, `the typing indicator went away: ${JSON.stringify(shown)}`);
+  assert.ok(!shown[shown.length - 1].typing, `the typing did not end: ${JSON.stringify(shown)}`);
+  done.typing = true;
+
+  assert.deepEqual(errors, []);
+};
+
+try {
+  const context = await browser.newContext();
+  // The test homeserver is the app's only and default one, so that no step
+  // of the suite looks up a public homeserver.
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [homeserver],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  const page = await context.newPage();
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
+  try {
+    await run(page);
+  } catch (error) {
+    // What the page showed when a step failed says more than the failure.
+    const text = await page.evaluate(() => document.body.innerText).catch(() => '');
+    const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
+    console.error(['URL', page.url()].join(': '));
+    console.error(['PAGE', text.slice(-1500)].join(': '));
+    console.error(['ERRORS', JSON.stringify(errors)].join(': '));
+    console.error(['CONSOLE', ...lines].join(' | '));
+    if (process.env.ROOM_TEST_SCREENSHOT) {
+      await page.screenshot({ path: process.env.ROOM_TEST_SCREENSHOT }).catch(() => undefined);
+    }
+    throw error;
+  }
+  console.log(JSON.stringify({ browser: browserName, ...done }));
+  await context.close();
+} finally {
+  await browser.close();
+}
