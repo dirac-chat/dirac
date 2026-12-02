@@ -52,10 +52,11 @@
 //! The homeserver's counts are in its own units (its push rules, not this
 //! device's; Tuwunel and Continuwuity count redacted messages and messages
 //! they deliver only with the next sync), so they never raise a count the
-//! events can give. They are used only where the events cannot be had: a
-//! room whose history could not be fetched back to its receipt (more than a
-//! fetch brings, or the receipt is not in the room's history at all), and not
-//! in an encrypted room, where the homeserver counts what it cannot read.
+//! events can give. They are used only while the events cannot be had: a
+//! room whose history fetch failed or did not reach its receipt yet (the
+//! fetch goes on, a run at a time, and after a failure tries again later),
+//! and not in an encrypted room, where the homeserver counts what it cannot
+//! read.
 //!
 //! # One writer per room
 //!
@@ -494,40 +495,40 @@ const CHASE_PAGE: u16 = 100;
 /// empty once the events in it came again with a later page; so the limit
 /// that matters is the one on events.
 const CHASE_PAGES: usize = 200;
-/// How many times paging a room back may fail (the network, say) for the
-/// same receipt in a run. Reaching the target uses up nothing: a busy room
-/// can need its history every few syncs.
-const FAILURES_PER_RECEIPT: u32 = 30;
 /// How many rooms are paged back at once.
 const CHASES_AT_ONCE: usize = 4;
-/// How long a room waits after paging back failed before it is tried again.
+/// How long a room waits after paging back failed (or fetched nothing)
+/// before it is tried again; it doubles with each failure in a row, up to
+/// sixty times as long (ten minutes).
 const RETRY_AFTER: Duration = Duration::from_secs(10);
 
-/// How paging a room back for one receipt went.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Chase {
-    Running {
-        failures: u32,
-    },
-    Ended {
-        failures: u32,
-    },
-    /// The receipt is further back than a fetch reaches, or not in the
-    /// room's history at all: the homeserver's counts are all there is.
-    GaveUp,
+/// How paging a room back for one receipt goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Chase {
+    running: bool,
+    /// Runs in a row that failed or fetched nothing.
+    failures: u32,
+    /// The last run did not reach the target: the homeserver's counts stand
+    /// in where they can until one does.
+    stuck: bool,
 }
 
-/// Fetches the history of rooms that are behind.
+/// Fetches the history of rooms that are behind. A room is paged back
+/// whenever it is behind and not being paged back already, for as long as
+/// it is behind: a failure only makes it wait longer before the next try.
 ///
 /// The SDK can do this by itself (automatic back-pagination), but it then
 /// pages back every room without a receipt as well, and with it turned on
 /// thread summaries were seen to go missing; so the backend fetches only
 /// what the counts need.
-/// Per room: the receipt it was last paged back for, and how that went.
+/// Per room: the receipt it was last paged back for, and how that goes.
 type Chased = Arc<Mutex<HashMap<OwnedRoomId, (Option<OwnedEventId>, Chase)>>>;
 
 struct Chases {
     chased: Chased,
+    /// How long a room first waits after paging back failed; tests shorten
+    /// it.
+    retry: Duration,
     running: Arc<Semaphore>,
     /// A room whose paging back ended, to be counted again.
     ended: broadcast::Sender<OwnedRoomId>,
@@ -537,6 +538,7 @@ impl Default for Chases {
     fn default() -> Self {
         Self {
             chased: Arc::default(),
+            retry: RETRY_AFTER,
             running: Arc::new(Semaphore::new(CHASES_AT_ONCE)),
             ended: broadcast::channel(64).0,
         }
@@ -544,47 +546,48 @@ impl Default for Chases {
 }
 
 impl Chases {
-    fn gave_up(&self, room_id: &RoomId, receipt: &Option<OwnedEventId>) -> bool {
+    /// Whether paging the room back for this receipt has not reached it
+    /// yet, after a run that failed or ended short.
+    fn stuck(&self, room_id: &RoomId, receipt: &Option<OwnedEventId>) -> bool {
         matches!(
             self.chased.lock().unwrap().get(room_id),
-            Some((at, Chase::GaveUp)) if at == receipt
+            Some((at, chase)) if at == receipt && chase.stuck
         )
     }
 
-    /// Whether the room may be paged back now; marks it as running.
-    fn begin(&self, room_id: &RoomId, receipt: &Option<OwnedEventId>) -> bool {
+    /// Whether the room may be paged back now (it is not already); marks it
+    /// as running and gives the failures in a row so far.
+    fn begin(&self, room_id: &RoomId, receipt: &Option<OwnedEventId>) -> Option<u32> {
         let mut chased = self.chased.lock().unwrap();
-        let failures = match chased.get(room_id) {
-            Some((at, chase)) if at == receipt => match *chase {
-                Chase::Running { .. } | Chase::GaveUp => return false,
-                Chase::Ended { failures } if failures >= FAILURES_PER_RECEIPT => return false,
-                Chase::Ended { failures } => failures,
-            },
-            _ => 0,
-        };
-        chased.insert(
-            room_id.to_owned(),
-            (receipt.clone(), Chase::Running { failures }),
-        );
-        true
+        let entry = chased
+            .entry(room_id.to_owned())
+            .or_insert_with(|| (receipt.clone(), Chase::default()));
+        if entry.0 != *receipt {
+            *entry = (receipt.clone(), Chase::default());
+        }
+        if entry.1.running {
+            return None;
+        }
+        entry.1.running = true;
+        Some(entry.1.failures)
     }
 
-    /// Pages the room back until its target is held. It runs again
-    /// whenever the room is behind and not being paged back: a later gap in
-    /// the sync unloads the history again.
+    /// Pages the room back until its target is held, a run's worth at a
+    /// time.
     fn start(&self, room_id: &RoomId, target: Target, cache: RoomEventCache) {
-        if !self.begin(room_id, &target.receipt) {
+        let Some(failures) = self.begin(room_id, &target.receipt) else {
             return;
-        }
+        };
         let room_id = room_id.to_owned();
         let running = self.running.clone();
         let chased = self.chased.clone();
         let ended = self.ended.clone();
+        let retry = self.retry;
         drop(spawn(async move {
             let mut how = How::Failed;
             if let Ok(_permit) = running.acquire_owned().await {
-                how = How::GaveUp;
                 let mut fetched = 0;
+                how = How::Short { fetched: 0 };
                 for _ in 0..CHASE_PAGES {
                     if target.reached(&cache).await {
                         how = How::Reached;
@@ -609,38 +612,49 @@ impl Chases {
                         }
                     }
                 }
-                if how == How::GaveUp && target.reached(&cache).await {
-                    how = How::Reached;
+                if let How::Short { .. } = how {
+                    how = if target.reached(&cache).await {
+                        How::Reached
+                    } else {
+                        How::Short { fetched }
+                    };
                 }
             }
-            if how == How::Failed {
+            if how.failed() {
                 // Not again at once: the next sync would start it straight
-                // away, and the tries would be used up before the network
-                // is back.
-                sleep(RETRY_AFTER).await;
+                // away, over and over while the network is gone.
+                sleep(backoff(retry, failures + 1)).await;
             }
             Self::finish(&chased, &room_id, &target.receipt, how);
             let _ = ended.send(room_id);
         }));
     }
 
-    /// Records how paging back for the receipt went, unless the room has
-    /// moved on to another receipt meanwhile.
+    /// Records how a run of paging back for the receipt went, unless the
+    /// room has moved on to another receipt meanwhile.
     fn finish(chased: &Chased, room_id: &RoomId, receipt: &Option<OwnedEventId>, how: How) {
         let mut chased = chased.lock().unwrap();
         if let Some((at, chase)) = chased.get_mut(room_id)
             && at == receipt
-            && let Chase::Running { failures } = *chase
         {
-            *chase = match how {
-                How::Reached => Chase::Ended { failures },
-                How::Failed => Chase::Ended {
-                    failures: failures + 1,
-                },
-                How::GaveUp => Chase::GaveUp,
-            };
+            chase.running = false;
+            match how {
+                How::Reached => *chase = Chase::default(),
+                How::Short { .. } | How::Failed => {
+                    chase.stuck = true;
+                    if how.failed() {
+                        chase.failures += 1;
+                    }
+                }
+            }
         }
     }
+}
+
+/// How long to wait before the next try after this many failures in a row.
+fn backoff(first: Duration, failures: u32) -> Duration {
+    let doubled = first.saturating_mul(1 << failures.saturating_sub(1).min(16));
+    doubled.min(first.saturating_mul(60))
 }
 
 /// How one run of paging a room back ended.
@@ -648,10 +662,18 @@ impl Chases {
 enum How {
     /// The target is held.
     Reached,
-    /// A request failed (the network, say): it may be tried again.
+    /// A request failed (the network, say).
     Failed,
-    /// More history than a run fetches, or the room's start, and no target.
-    GaveUp,
+    /// A run's worth of history fetched (`fetched` events) without reaching
+    /// the target. With history fetched the next run goes on at once.
+    Short { fetched: usize },
+}
+
+impl How {
+    /// Whether the run counts as a failure: it failed, or fetched nothing.
+    fn failed(self) -> bool {
+        matches!(self, How::Failed | How::Short { fetched: 0 })
+    }
 }
 
 /// Each room's unread state, for every consumer; see the module's
@@ -1002,7 +1024,7 @@ impl Book {
         let behind = !exact;
         if behind {
             let receipt = ledger.position.as_ref().and_then(|p| p.receipt.clone());
-            if !kind.encrypted && self.chases.gave_up(room_id, &receipt) {
+            if !kind.encrypted && self.chases.stuck(room_id, &receipt) {
                 // The history cannot be had: the homeserver's counts are all
                 // there is.
                 ledger.server = ledger.server.at_least(look.server);

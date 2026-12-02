@@ -72,7 +72,12 @@ impl Lab {
             server,
             client,
             room_id: owned_room_id!("!room:example.org"),
-            book: Arc::default(),
+            book: Arc::new({
+                let mut book = Book::default();
+                // Failed fetches are tried again at once.
+                book.chases.retry = Duration::from_millis(1);
+                book
+            }),
             rules: Arc::new(Rules::new(UnreadRules::default())),
             pos: 0,
             ts: 1_000,
@@ -622,6 +627,46 @@ async fn a_count_uses_the_same_whole_room_receipt_for_threads_and_main() {
     );
 }
 
+/// Fetching the history fails thirty times (the network is gone), then
+/// works: the fetch is tried again for the same receipt, without a read or
+/// a restart, and the count becomes exact.
+#[tokio::test]
+async fn backfill_resumes_after_transient_failures() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one.clone()], (1, 0)).await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    let two = lab.message("$two");
+    let three = lab.message("$three");
+    lab.server
+        .mock_room_messages()
+        .error500()
+        .up_to_n_times(30)
+        .mount()
+        .await;
+    lab.history("gap", vec![two, one], Some("older")).await;
+    lab.sync_with(vec![three], (2, 0), Some("gap"), None).await;
+    let mut caught_up = lab.book.caught_up();
+    for _ in 0..200 {
+        let counting = lab.count().await;
+        if !counting.behind {
+            assert_eq!(counting.counts, counts(2, 0));
+            return lab.assert_never_back();
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(200), caught_up.recv()).await;
+    }
+    panic!("the room stays behind: {:?}", lab.published.last());
+}
+
 /// A receipt the history does not reach: the homeserver's count is all
 /// there is, and a count it sends without events shows.
 #[tokio::test]
@@ -677,34 +722,49 @@ async fn a_thread_reply_far_back_stays_counted() {
     lab.assert_never_back();
 }
 
-/// A busy room needs its history after every gap: reaching the receipt uses
-/// up nothing, failures do, and giving up holds until the receipt moves.
+/// Paging a room back is never refused for good: never twice at once, but
+/// again after any number of failures; a room is stuck from its first
+/// failure until a run reaches the target.
 #[test]
-fn only_failures_use_up_the_fetches_for_a_receipt() {
-    use super::{Chases, FAILURES_PER_RECEIPT, How};
+fn a_fetch_is_never_refused_for_good() {
+    use super::{Chases, How};
     let chases = Chases::default();
     let room_id = owned_room_id!("!busy:example.org");
     let receipt = Some(matrix_sdk::ruma::owned_event_id!("$read"));
     let other = Some(matrix_sdk::ruma::owned_event_id!("$later"));
-    // Reached a hundred times over: still allowed.
-    for _ in 0..100 {
-        assert!(chases.begin(&room_id, &receipt));
-        // Never twice at once.
-        assert!(!chases.begin(&room_id, &receipt));
-        Chases::finish(&chases.chased, &room_id, &receipt, How::Reached);
-    }
-    // Failures are limited.
-    for _ in 0..FAILURES_PER_RECEIPT {
-        assert!(chases.begin(&room_id, &receipt));
+    for failures in 0..100 {
+        assert_eq!(chases.begin(&room_id, &receipt), Some(failures));
+        assert_eq!(chases.begin(&room_id, &receipt), None, "twice at once");
         Chases::finish(&chases.chased, &room_id, &receipt, How::Failed);
+        assert!(chases.stuck(&room_id, &receipt));
     }
-    assert!(!chases.begin(&room_id, &receipt));
-    // A new receipt starts afresh; giving up holds for it.
-    assert!(chases.begin(&room_id, &other));
-    Chases::finish(&chases.chased, &room_id, &other, How::GaveUp);
-    assert!(chases.gave_up(&room_id, &other));
-    assert!(!chases.begin(&room_id, &other));
-    // A run for a receipt the room has moved on from records nothing.
+    // A run that fetched history without reaching the target is no failure,
+    // but the room stays stuck; reaching it ends both.
+    assert_eq!(chases.begin(&room_id, &receipt), Some(100));
+    Chases::finish(
+        &chases.chased,
+        &room_id,
+        &receipt,
+        How::Short { fetched: 2000 },
+    );
+    assert!(chases.stuck(&room_id, &receipt));
+    assert_eq!(chases.begin(&room_id, &receipt), Some(100));
     Chases::finish(&chases.chased, &room_id, &receipt, How::Reached);
-    assert!(chases.gave_up(&room_id, &other));
+    assert!(!chases.stuck(&room_id, &receipt));
+    // A new receipt starts afresh, and a run for the old one records
+    // nothing.
+    assert_eq!(chases.begin(&room_id, &other), Some(0));
+    Chases::finish(&chases.chased, &room_id, &receipt, How::Failed);
+    assert!(!chases.stuck(&room_id, &other));
+    assert_eq!(chases.begin(&room_id, &other), None);
+}
+
+#[test]
+fn the_wait_after_failures_doubles_up_to_a_limit() {
+    use super::backoff;
+    let first = Duration::from_secs(10);
+    assert_eq!(backoff(first, 1), Duration::from_secs(10));
+    assert_eq!(backoff(first, 2), Duration::from_secs(20));
+    assert_eq!(backoff(first, 4), Duration::from_secs(80));
+    assert_eq!(backoff(first, 30), Duration::from_secs(600));
 }
