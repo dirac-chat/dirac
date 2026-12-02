@@ -431,7 +431,8 @@ const run = async (first) => {
 
       // What the app had not handed over when it closed goes first at the
       // next start: a message sent before the app has taken that up waits
-      // for it. Here the takeover is held at its question.
+      // for it. Here another page of the app's origin holds the lock the
+      // takeover waits for.
       gate.mode = 'hold';
       await sendBig('recovered.bin', 'from before the restart');
       await card('from before the restart')
@@ -443,23 +444,33 @@ const run = async (first) => {
       gate.drain();
       gate.mode = 'stand-in';
       ({ context, page } = await start());
-      await context.addInitScript(() => {
-        const { locks } = navigator;
-        const query = locks.query.bind(locks);
-        window.takeoverAsked = new Promise((asked) => {
-          locks.query = () =>
-            new Promise((answer) => {
-              asked();
-              window.answerTakeover = () => {
-                locks.query = query;
-                answer(query());
-              };
-            });
-        });
-      });
+      const takeLock = `dirac-outbox-take ${me.userId}`;
+      const holder = await context.newPage();
+      await holder.goto(`${base}/tests/backend.html`);
+      await holder.evaluate(
+        (name) =>
+          new Promise((held) => {
+            navigator.locks.request(
+              name,
+              () =>
+                new Promise((release) => {
+                  window.releaseTake = release;
+                  held();
+                })
+            );
+          }),
+        takeLock
+      );
       await page.goto(base);
       await openRoom();
-      await page.evaluate(() => window.takeoverAsked);
+      // The app waits for the lock.
+      await eventually(() =>
+        holder.evaluate(
+          async (name) =>
+            ((await navigator.locks.query()).pending ?? []).some((lock) => lock.name === name),
+          takeLock
+        )
+      );
       await composer.click();
       await page.keyboard.type('typed before the recovery');
       await page.keyboard.press('Enter');
@@ -471,7 +482,8 @@ const run = async (first) => {
         [],
         'a message overtook what the app took up at the start'
       );
-      await page.evaluate(() => window.answerTakeover());
+      await holder.evaluate(() => window.releaseTake());
+      await holder.close();
       await eventually(async () => (await withBody('typed before the recovery')).length === 1, {
         timeout: 120_000,
       });
