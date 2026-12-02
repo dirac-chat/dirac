@@ -27,8 +27,12 @@ import {
   MessagePinItem,
   MessageReadReceiptItem,
   MessageReportItem,
+  MessageFailedToSend,
   MessageSourceCodeItem,
+  MessageUploading,
+  isFailedToSend,
   isLocalEcho,
+  isUploading,
 } from './Message';
 import { Reactions } from './Reactions';
 import * as css from './CompactedImageGroup.css';
@@ -165,6 +169,8 @@ function CompactedImageTile({
           />
         )}
       />
+      {isFailedToSend(item) && <MessageFailedToSend roomId={roomId} focus={focus} item={item} />}
+      {isUploading(item) && <MessageUploading roomId={roomId} focus={focus} item={item} />}
       {item.reactions.length > 0 && (
         <Reactions
           className={css.TileReactions}

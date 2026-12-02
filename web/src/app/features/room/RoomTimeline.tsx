@@ -467,6 +467,7 @@ function TimelineRowInner({
         senderLook={ctx.senderLook(item.sender)}
         hour24Clock={ctx.hour24Clock}
         dateFormatString={ctx.dateFormatString}
+        hideSendState
       >
         <CompactedImageGroup
           items={images}

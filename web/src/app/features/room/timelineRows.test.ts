@@ -365,21 +365,36 @@ test('a picture shown on its own or at the head of a group joins no older group'
   assert.deepEqual(groupsOf(second.rows), [older.id, [head.id, member.id]]);
 });
 
-test('a picture being sent or edited stays on its own, and joins once it is sent', () => {
+test('a picture joins its group while it is sent, and stays on its own while edited', () => {
   const sent = event('@a:test', NOON, picture());
   const sending = event('@a:test', NOON + MINUTE, picture());
-  if (sending.kind === 'event') sending.sendState = { t: 'pending' } as EventItem['sendState'];
-  const first = groupImages(buildRows([sent, sending], SHOW_ALL), {
+  const failed = event('@a:test', NOON + 2 * MINUTE, picture());
+  if (sending.kind === 'event') {
+    sending.sendState = {
+      t: 'pending',
+      progress: { current: 1, total: 4 },
+    } as EventItem['sendState'];
+  }
+  if (failed.kind === 'event') {
+    failed.sendState = {
+      t: 'failed',
+      recoverable: true,
+      error: 'offline',
+      tooLarge: false,
+    } as EventItem['sendState'];
+  }
+  const first = groupImages(buildRows([sent, sending, failed], SHOW_ALL), {
     inThread: false,
     previousRoles: NO_ROLES,
   });
-  assert.deepEqual(groupsOf(first.rows), [sent.id, sending.id]);
+  assert.deepEqual(groupsOf(first.rows), [[sent.id, sending.id, failed.id]]);
+  // Once sent, the item keeps its id and its place.
   const arrived = { ...sending, sendState: undefined };
-  const second = groupImages(buildRows([sent, arrived], SHOW_ALL), {
+  const second = groupImages(buildRows([sent, arrived, failed], SHOW_ALL), {
     inThread: false,
     previousRoles: first.roles,
   });
-  assert.deepEqual(groupsOf(second.rows), [[sent.id, sending.id]]);
+  assert.deepEqual(groupsOf(second.rows), [[sent.id, sending.id, failed.id]]);
   const editing = groupImages(buildRows([sent, arrived], SHOW_ALL), {
     inThread: false,
     editId: sending.id,

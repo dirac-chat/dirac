@@ -207,8 +207,8 @@ const IMAGE_GROUP_MINUTES = 5;
 
 /**
  * A picture that may be shown in a group: an image message alone, without a
- * caption, a reply, an edit or a thread. A picture still being sent, or that
- * could not be sent, stays on its own until it is sent.
+ * caption, a reply, an edit or a thread. A picture still being sent joins
+ * its group at once, showing how far it is; the item keeps its id once sent.
  */
 const groupable = (item: EventItem, options: ImageGroupOptions): 'yes' | 'no' | 'notYet' => {
   const { body } = item;
@@ -218,7 +218,6 @@ const groupable = (item: EventItem, options: ImageGroupOptions): 'yes' | 'no' | 
   if (typeof content.filename === 'string' && content.filename !== content.body) return 'no';
   if (item.edited) return 'no';
   if (!options.inThread && (item.inReplyTo || item.threadSummary)) return 'no';
-  if (item.sendState) return 'notYet';
   if (item.id === options.editId) return 'notYet';
   return 'yes';
 };
