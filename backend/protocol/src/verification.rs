@@ -14,10 +14,29 @@ pub enum VerificationPhase {
     Ready,
     /// There is something to compare.
     Compare,
-    /// This device said that it matches; the other has not yet.
+    /// This device said that it matches; the other has not yet. With
+    /// another user, also while the backend reads back that the account
+    /// signed their identity.
     Confirmed,
+    /// Went through: with another user, the account vouches for them.
     Done,
+    /// With another user: their device was verified, but the account does
+    /// not vouch for them. `deviceOnly` says why.
+    DeviceOnly,
     Cancelled,
+}
+
+/// Why a verification with another user verified only their device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceOnly {
+    /// This device does not hold the account's key for vouching for other
+    /// users: it has to be verified itself first, with another device of the
+    /// account or the Recovery Key.
+    NoUserSigningKey,
+    /// The account's signature on their identity could not be found
+    /// afterwards: their identity may have changed during the verification.
+    NotSigned,
 }
 
 /// One of the seven emoji both devices show.
@@ -110,6 +129,11 @@ pub struct Verification {
     /// the devices know: someone may stand between the two sides.
     #[serde(default)]
     pub keys_mismatched: bool,
+    /// In the `deviceOnly` phase: why the account does not vouch for the
+    /// other user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub device_only: Option<DeviceOnly>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

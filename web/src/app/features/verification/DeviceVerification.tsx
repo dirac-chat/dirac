@@ -5,7 +5,7 @@ import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
 import { Verification } from '../../../backend/protocol.gen';
 import { RecoveryDialog } from '../recovery/RecoveryDialogs';
 import { ContainerColor } from '../../styles/ContainerColor.css';
-import { isLive, otherDeviceLabel } from './verification';
+import { deviceOnlyAdvice, isLive, otherDeviceLabel } from './verification';
 import { QrCodeView, QrScanner, useCanScan } from './qr';
 import { BackendError } from '../../../backend/client';
 
@@ -383,6 +383,18 @@ export function DeviceVerification() {
           </Text>
           <Button variant="Primary" onClick={dismiss}>
             <Text size="B400">Done</Text>
+          </Button>
+        </>
+      )}
+      {phase === 'deviceOnly' && (
+        <>
+          <Text size="T300" data-testid="verification-device-only">
+            The device of <b>{other}</b> is verified, but your account does not vouch for{' '}
+            <b>{other}</b>.
+          </Text>
+          <Text size="T300">{deviceOnlyAdvice(verification.deviceOnly)}</Text>
+          <Button variant="Primary" onClick={dismiss}>
+            <Text size="B400">Close</Text>
           </Button>
         </>
       )}

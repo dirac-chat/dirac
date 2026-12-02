@@ -544,6 +544,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
     hold_the_identity(&mut ui, &alice, &accounts[0].password).await;
     hold_the_identity(&mut ui, &bob, &accounts[1].password).await;
     users_verify_each_other(&mut ui, &alice, &bob).await;
+    an_unverified_device_verifies_a_user(&mut ui, &homeserver, &accounts[0], &alice, &bob).await;
 
     // Removing an account logs it out and deletes what it stored.
     let bob_slot = ui.replica(accounts_sub).keyed[&bob]["slot"]
@@ -754,6 +755,108 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
     }
     ui.unsubscribe(alice_vouches);
     ui.unsubscribe(bob_vouches);
+}
+
+/// A new device of Alice's, not verified itself, verifies Bob. Bob's device
+/// is verified, but the device does not hold the account's key for vouching
+/// for other users: the dialog says so, and not that Bob is verified.
+async fn an_unverified_device_verifies_a_user(
+    ui: &mut Ui,
+    homeserver: &str,
+    account: &TestAccount,
+    alice: &str,
+    bob: &str,
+) {
+    let dir = data_dir("talk-unverified");
+    let backend = start(&dir).await;
+    let mut other = Ui::connect(&backend);
+    assert_eq!(login(&mut other, homeserver, account).await, alice);
+    let session = other
+        .subscribe::<p::SessionStream>(Some(alice), Empty {})
+        .await;
+    other
+        .wait(session, "the new device, unverified", |r| {
+            (r.value["verified"] == false && r.value["roomListLoaded"] == true).then_some(())
+        })
+        .await;
+
+    let alice_flow = other
+        .subscribe::<p::VerificationStream>(Some(alice), Empty {})
+        .await;
+    let bob_flow = ui
+        .subscribe::<p::VerificationStream>(Some(bob), Empty {})
+        .await;
+    other
+        .request::<p::VerificationRequestUser>(
+            Some(alice),
+            RequestUserVerificationParams {
+                user_id: bob.to_owned(),
+                can_scan: false,
+            },
+        )
+        .await;
+    let (flow_id, room_id) = other
+        .wait(alice_flow, "the request to be out", |r| {
+            (r.value["phase"] == "requested" && r.value["otherUserId"] == bob)
+                .then(|| {
+                    Some((
+                        r.value["flowId"].as_str()?.to_owned(),
+                        r.value["roomId"].as_str()?.to_owned(),
+                    ))
+                })
+                .flatten()
+        })
+        .await;
+    ui.request::<p::RoomJoin>(
+        Some(bob),
+        JoinParams {
+            id_or_alias: room_id,
+            via: vec![],
+        },
+    )
+    .await;
+    ui.wait(bob_flow, "the request to reach Bob", |r| {
+        (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "requested").then_some(())
+    })
+    .await;
+    ui.request::<p::VerificationAccept>(
+        Some(bob),
+        AcceptVerificationParams {
+            flow_id: flow_id.clone(),
+            can_scan: false,
+        },
+    )
+    .await;
+    let emojis =
+        |r: &support::Replica| (r.value["phase"] == "compare").then(|| r.value["emojis"].clone());
+    let on_alice = other.wait(alice_flow, "emoji for Alice", emojis).await;
+    let on_bob = ui.wait(bob_flow, "emoji for Bob", emojis).await;
+    assert_eq!(on_alice, on_bob);
+    let flow = || VerificationParams {
+        flow_id: flow_id.clone(),
+    };
+    other
+        .request::<p::VerificationConfirm>(Some(alice), flow())
+        .await;
+    ui.request::<p::VerificationConfirm>(Some(bob), flow())
+        .await;
+
+    let ended = other
+        .wait(alice_flow, "the verification to end", |r| {
+            matches!(r.value["phase"].as_str(), Some("done" | "deviceOnly"))
+                .then(|| r.value.clone())
+        })
+        .await;
+    assert_eq!(ended["phase"], "deviceOnly", "{ended}");
+    assert_eq!(ended["deviceOnly"], "noUserSigningKey", "{ended}");
+    // Bob's account vouched for Alice already.
+    ui.wait(bob_flow, "Bob to be done", |r| {
+        (r.value["phase"] == "done").then_some(())
+    })
+    .await;
+    ui.unsubscribe(bob_flow);
+    drop(other);
+    backend.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

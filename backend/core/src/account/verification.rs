@@ -19,7 +19,7 @@ use dirac_protocol::{
     rooms::UserParams,
     timeline::Focus,
     verification::{
-        AcceptVerificationParams, CancelVerificationParams, QrCode, QrScanned,
+        AcceptVerificationParams, CancelVerificationParams, DeviceOnly, QrCode, QrScanned,
         RequestUserVerificationParams, RequestVerificationParams, ScanVerificationParams,
         UserVerification, Verification, VerificationEmoji, VerificationParams, VerificationPhase,
     },
@@ -35,6 +35,7 @@ use matrix_sdk::{
     room::MessagesOptions,
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
+        UserId,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
             key::verification::{
@@ -195,6 +196,34 @@ fn qr_code(qr: &QrVerification) -> Option<QrCode> {
     })
 }
 
+/// Whether the account vouches for a user it just verified, read back from
+/// the homeserver: the SDK uploads its signature on their identity but keeps
+/// its copy of the identity as it was until the next key query, which nothing
+/// may prompt. Once the copy changes, whatever follows the identity, as
+/// `userVerification` does, sees it verified. `None` when it vouches, or why
+/// it does not.
+async fn vouches_for(active: Weak<Active>, user_id: &UserId) -> Option<DeviceOnly> {
+    let client = active.upgrade()?.client.clone();
+    let encryption = client.encryption();
+    // Without its private key for other users, the account signed nothing.
+    if !encryption
+        .cross_signing_status()
+        .await
+        .is_some_and(|status| status.has_user_signing)
+    {
+        return Some(DeviceOnly::NoUserSigningKey);
+    }
+    for wait in READ_BACK {
+        sleep(wait).await;
+        match encryption.request_user_identity(user_id).await {
+            Ok(Some(identity)) if identity.is_verified() => return None,
+            Ok(_) => {}
+            Err(error) => tracing::debug!(%error, "could not read the identity back"),
+        }
+    }
+    Some(DeviceOnly::NotSigned)
+}
+
 /// The SDK's handles on the verification under way.
 struct Flow {
     request: VerificationRequest,
@@ -205,6 +234,8 @@ struct Flow {
     qr: Option<(Vec<u8>, QrVerification)>,
     /// Whether the UI can scan the other side's code.
     can_scan: bool,
+    /// Whether it went through, and what follows was taken up.
+    vouching: bool,
     /// The live timeline of the room a verification goes through, held while
     /// it runs: a built timeline is a subscribed room, whose events all come
     /// down with the sync instead of the newest one only.
@@ -561,6 +592,7 @@ impl Verifications {
                 sas: None,
                 qr: None,
                 can_scan,
+                vouching: false,
                 room: None,
             });
         }
@@ -583,6 +615,7 @@ impl Verifications {
             cancel_reason: None,
             cancelled_here: false,
             keys_mismatched: false,
+            device_only: None,
         }));
 
         let this = self.clone();
@@ -886,56 +919,64 @@ impl Verifications {
     /// when they end, but only a method knows that what it verified is
     /// stored, so a method's word alone decides.
     fn finish(&self, request: &VerificationRequest) {
-        let verified = self
-            .flow
-            .lock()
-            .unwrap()
-            .as_ref()
-            .filter(|flow| flow.request.flow_id() == request.flow_id())
-            .is_some_and(|flow| {
-                flow.sas.as_ref().is_some_and(|sas| sas.is_done())
-                    || flow.qr.as_ref().is_some_and(|(_, qr)| qr.is_done())
-            });
+        let verified = {
+            let mut flow = self.flow.lock().unwrap();
+            match flow
+                .as_mut()
+                .filter(|flow| flow.request.flow_id() == request.flow_id())
+            {
+                Some(flow)
+                    if !flow.vouching
+                        && (flow.sas.as_ref().is_some_and(|sas| sas.is_done())
+                            || flow.qr.as_ref().is_some_and(|(_, qr)| qr.is_done())) =>
+                {
+                    flow.vouching = true;
+                    true
+                }
+                _ => false,
+            }
+        };
         if !verified {
             return;
         }
-        let finished = self.update(request, |v| {
-            v.phase = VerificationPhase::Done;
-            v.qr_code = None;
-            v.can_scan = false;
-        });
-        self.release_room(request);
-        if finished {
-            let _ = self.done.send(());
-            self.read_back_signature(request);
-        }
-    }
-
-    /// After a verification with another user, reads their identity back
-    /// from the homeserver until it carries the signature this account put
-    /// on it. The SDK uploads the signature but keeps its copy of the
-    /// identity as it was until the next key query, which nothing may
-    /// prompt; once the copy changes, whatever follows the identity, as
-    /// `userVerification` does, sees it verified.
-    fn read_back_signature(&self, request: &VerificationRequest) {
         let Some(active) = self.active.get().and_then(Weak::upgrade) else {
             return;
         };
-        let user_id = request.other_user_id().to_owned();
-        if active.client.user_id() == Some(&*user_id) {
+        self.release_room(request);
+        // The device on the other side is verified either way.
+        let _ = self.done.send(());
+        if active.client.user_id() == Some(request.other_user_id()) {
+            self.update(request, |v| {
+                v.phase = VerificationPhase::Done;
+                v.qr_code = None;
+                v.can_scan = false;
+            });
             return;
         }
-        let client = active.client.clone();
+        // The SDK counts a verification with another user as done once their
+        // device is verified, also when the account could not sign their
+        // identity: this device lacks the key for it, or their identity is
+        // not the one compared. Done is said only once the signature is read
+        // back.
+        self.update(request, |v| {
+            v.phase = VerificationPhase::Confirmed;
+            v.qr_code = None;
+            v.can_scan = false;
+        });
+        let request = request.clone();
+        let weak = Arc::downgrade(&active);
         active.keep(spawn(async move {
-            let encryption = client.encryption();
-            for wait in READ_BACK {
-                sleep(wait).await;
-                match encryption.request_user_identity(&user_id).await {
-                    Ok(Some(identity)) if identity.is_verified() => return,
-                    Ok(_) => {}
-                    Err(error) => tracing::debug!(%error, "could not read the identity back"),
+            let outcome = vouches_for(weak.clone(), request.other_user_id()).await;
+            let Some(active) = weak.upgrade() else {
+                return;
+            };
+            active.verifications.update(&request, |v| match outcome {
+                None => v.phase = VerificationPhase::Done,
+                Some(reason) => {
+                    v.phase = VerificationPhase::DeviceOnly;
+                    v.device_only = Some(reason);
                 }
-            }
+            });
         }));
     }
 

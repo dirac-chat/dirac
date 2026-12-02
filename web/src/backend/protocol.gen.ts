@@ -200,6 +200,11 @@ hasKeys: boolean,
  */
 verified: boolean, };
 
+/**
+ * Why a verification with another user verified only their device.
+ */
+export type DeviceOnly = "noUserSigningKey" | "notSigned";
+
 export type Direction = "back" | "forward";
 
 export type DiscoverParams = { 
@@ -1548,7 +1553,12 @@ cancelledHere: boolean,
  * Whether it was cancelled because the keys compared did not match what
  * the devices know: someone may stand between the two sides.
  */
-keysMismatched: boolean, };
+keysMismatched: boolean, 
+/**
+ * In the `deviceOnly` phase: why the account does not vouch for the
+ * other user.
+ */
+deviceOnly?: DeviceOnly, };
 
 /**
  * One of the seven emoji both devices show.
@@ -1564,7 +1574,7 @@ export type VerificationParams = { flowId: string, };
 /**
  * How far a verification has come.
  */
-export type VerificationPhase = "requested" | "ready" | "compare" | "confirmed" | "done" | "cancelled";
+export type VerificationPhase = "requested" | "ready" | "compare" | "confirmed" | "done" | "deviceOnly" | "cancelled";
 
 export type VirtualItem = { "t": "dateDivider", ts: number, } | { "t": "readMarker" } | { "t": "timelineStart" };
 
