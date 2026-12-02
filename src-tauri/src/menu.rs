@@ -1,5 +1,5 @@
 use tauri::{
-    menu::{AboutMetadata, Menu, PredefinedMenuItem, Submenu},
+    menu::{AboutMetadata, Menu, MenuItemBuilder, PredefinedMenuItem, Submenu},
     AppHandle, Runtime,
 };
 
@@ -18,7 +18,11 @@ pub(crate) fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                     &PredefinedMenuItem::hide_others(app, None)?,
                     &PredefinedMenuItem::show_all(app, None)?,
                     &PredefinedMenuItem::separator(app)?,
-                    &PredefinedMenuItem::quit(app, None)?,
+                    // Not the predefined Quit, which ends the app at once:
+                    // ours asks first while a message is being prepared.
+                    &MenuItemBuilder::with_id(crate::desktop::APP_QUIT_ID, "Quit Dirac")
+                        .accelerator("Cmd+Q")
+                        .build(app)?,
                 ],
             )?,
             &Submenu::with_items(

@@ -131,6 +131,18 @@ fn main() {
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    // An exit the app did not ask for (`app.exit` gives a code) waits for the
+    // question when it would lose a message being prepared.
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::ExitRequested {
+        code: None, api, ..
+    } = &event
+    {
+        if desktop::hold_exit_request(app) {
+            api.prevent_exit();
+        }
+        return;
+    }
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Reopen {
         has_visible_windows: false,

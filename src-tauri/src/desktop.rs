@@ -26,6 +26,10 @@ const TRAY_TOGGLE_VISIBILITY_ID: &str = "tray-toggle-visibility";
 const TRAY_CLOSE_TO_TRAY_ID: &str = "tray-close-to-tray";
 const TRAY_DISABLE_PROXY_ID: &str = "tray-disable-proxy";
 const TRAY_QUIT_ID: &str = "tray-quit";
+/// The Quit of the app menu on macOS: ours, so that it asks as the tray's
+/// Quit does.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const APP_QUIT_ID: &str = "app-quit";
 const TRAY_SHOW_LABEL: &str = "Show";
 const TRAY_HIDE_LABEL: &str = "Hide to Tray";
 const PROMPT_HIDE_LABEL: &str = "Hide to Tray";
@@ -269,7 +273,7 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         return;
     }
 
-    if event.id() == TRAY_QUIT_ID {
+    if event.id() == TRAY_QUIT_ID || event.id() == APP_QUIT_ID {
         request_app_leave(app, &state, Leave::Quit);
     }
 }
@@ -445,6 +449,21 @@ fn request_app_leave(app: &AppHandle, state: &DesktopState, leave: Leave) {
             leave_app(&app, &state, leave);
         }
     });
+}
+
+/// For an exit the app did not ask for itself (on macOS, Quit from the Dock
+/// or the app switcher): when it would lose a message the web client is
+/// still preparing, asks as a Quit does, and says to hold the exit.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn hold_exit_request(app: &AppHandle) -> bool {
+    let Some(state) = app.try_state::<DesktopState>() else {
+        return false;
+    };
+    if state.is_quitting.load(Ordering::SeqCst) || !state.sends_in_hand.load(Ordering::SeqCst) {
+        return false;
+    }
+    request_app_leave(app, &state, Leave::Quit);
+    true
 }
 
 /// Whether quitting or restarting now would lose a message the web client is
