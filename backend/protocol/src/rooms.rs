@@ -341,6 +341,15 @@ pub struct EventIdResult {
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub struct EventAtParams {
+    pub room_id: String,
+    /// Milliseconds since the Unix epoch.
+    #[ts(type = "number")]
+    pub ts: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct GetStateParams {
     pub room_id: String,
     #[serde(rename = "type")]

@@ -288,6 +288,9 @@ commands! {
     /// The servers a link to the room should name, so that someone who is
     /// not in the room yet can reach it.
     "room.via" => RoomVia(RoomParams) -> Vec<String>, Account;
+    /// The first event of a room sent at or after a time, as the homeserver
+    /// finds it. Fails `matrix` with `M_NOT_FOUND` when there is none.
+    "room.eventAt" => RoomEventAt(EventAtParams) -> EventIdResult, Account;
     /// Marks a room as read up to its latest event, without opening it.
     "room.markRead" => RoomMarkRead(MarkRoomReadParams) -> (), Account;
     /// A page of the events the homeserver notified about, newest first, in

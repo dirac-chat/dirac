@@ -43,10 +43,10 @@ use dirac_protocol::{
     CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
     HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
     NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite,
-    RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMentions, RoomSetState, RoomSetTyping,
-    RoomUnban, RoomVia, RoomWarm, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
-    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    RawRequest, Request, RoomBan, RoomCreate, RoomEventAt, RoomForget, RoomGetState, RoomHistory,
+    RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMentions, RoomSetState,
+    RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe, TimelineCancel, TimelineEdit,
+    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
     TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
     VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
     VerificationRequestUser, VerificationScan, VerificationStartSas,
@@ -728,6 +728,9 @@ impl Inner {
                 reply::<RoomSetTyping>(self.active().await?.set_typing(p).await?)
             }
             Request::RoomVia(p) => reply::<RoomVia>(self.active().await?.via(p).await?),
+            Request::RoomEventAt(p) => {
+                reply::<RoomEventAt>(self.active().await?.event_at(p).await?)
+            }
             Request::RoomMarkRead(p) => {
                 reply::<RoomMarkRead>(self.active().await?.mark_room_read(p).await?)
             }

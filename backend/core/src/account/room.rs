@@ -4,9 +4,10 @@
 use dirac_protocol::{
     BackendError, Json, RawRequestParams,
     rooms::{
-        AccountDataParams, CreateRoomParams, EventIdResult, GetStateParams, JoinParams, Member,
-        MemberActionParams, RoomDetails, RoomIdResult, RoomParams, RoomStateEvent, RoomStateParams,
-        SetAccountDataParams, SetStateParams, TypingParams, UserParams, UserRooms, UsersParams,
+        AccountDataParams, CreateRoomParams, EventAtParams, EventIdResult, GetStateParams,
+        JoinParams, Member, MemberActionParams, RoomDetails, RoomIdResult, RoomParams,
+        RoomStateEvent, RoomStateParams, SetAccountDataParams, SetStateParams, TypingParams,
+        UserParams, UserRooms, UsersParams,
     },
 };
 use futures_util::StreamExt;
@@ -16,9 +17,12 @@ use matrix_sdk::{
     event_handler::RawEvent,
     room::RoomMember,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedRoomOrAliasId, OwnedServerName, OwnedUserId, RoomId,
+        MilliSecondsSinceUnixEpoch, OwnedRoomOrAliasId, OwnedServerName, OwnedUserId, RoomId, UInt,
         UserId,
-        api::client::membership::invite_user::{self, v3::InviteUserId},
+        api::client::{
+            membership::invite_user::{self, v3::InviteUserId},
+            room::get_event_by_timestamp,
+        },
         events::{
             AnyGlobalAccountDataEvent, AnyRoomAccountDataEvent, GlobalAccountDataEventType,
             RoomAccountDataEventType, StateEventType,
@@ -39,7 +43,7 @@ use super::{
 };
 use crate::{
     conn::Emitter,
-    error::{Context, Result},
+    error::{Context, IntoBackendError, Result},
     util::{KeyedDiffer, raw_value},
 };
 
@@ -879,6 +883,25 @@ impl Active {
         };
         let fetched: Vec<Value> = fetched.into_iter().filter(wanted).collect();
         Ok(merge_state(stored, &fetched))
+    }
+
+    pub(super) async fn event_at(&self, params: EventAtParams) -> Result<EventIdResult> {
+        let room = self.room(&params.room_id)?;
+        let ts = UInt::try_from(params.ts)
+            .map_err(|_| BackendError::bad_request("the time is out of range"))?;
+        let request = get_event_by_timestamp::v1::Request::since(
+            room.room_id().to_owned(),
+            MilliSecondsSinceUnixEpoch(ts),
+        );
+        // The homeserver's own words say why nothing was found.
+        let response = self
+            .client
+            .send(request)
+            .await
+            .map_err(IntoBackendError::into_backend_error)?;
+        Ok(EventIdResult {
+            event_id: response.event_id.to_string(),
+        })
     }
 
     pub(super) async fn via(&self, params: RoomParams) -> Result<Vec<String>> {

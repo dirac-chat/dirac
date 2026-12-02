@@ -248,6 +248,12 @@ passphrase?: string, };
 
 export type ErrorCode = "matrix" | "network" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "storage" | "internal";
 
+export type EventAtParams = { roomId: string, 
+/**
+ * Milliseconds since the Unix epoch.
+ */
+ts: number, };
+
 /**
  * What an event shows. Message-like events carry the raw JSON `content` of
  * their latest edit, because the SDK's typed content drops fields it does
@@ -1681,6 +1687,7 @@ export interface Commands {
   'room.getState': { params: GetStateParams; result: Array<JsonValue> };
   'room.setTyping': { params: TypingParams; result: null };
   'room.via': { params: RoomParams; result: Array<string> };
+  'room.eventAt': { params: EventAtParams; result: EventIdResult };
   'room.markRead': { params: MarkRoomReadParams; result: null };
   'notifications.list': { params: ListNotificationsParams; result: NotificationsPage };
   'notifications.local': { params: Empty; result: Array<ListedNotification> };
@@ -1788,6 +1795,7 @@ export const COMMANDS = {
   'room.getState': { scope: 'account' },
   'room.setTyping': { scope: 'account' },
   'room.via': { scope: 'account' },
+  'room.eventAt': { scope: 'account' },
   'room.markRead': { scope: 'account' },
   'notifications.list': { scope: 'account' },
   'notifications.local': { scope: 'account' },

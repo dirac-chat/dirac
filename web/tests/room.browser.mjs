@@ -408,6 +408,19 @@ const run = async (page) => {
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
 
+  // Jumping to the time the room began opens it at its first messages.
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('button', { name: 'Jump to Time', exact: true }).click();
+  await page.getByRole('button', { name: 'Beginning', exact: true }).click();
+  await page.getByRole('button', { name: 'Open Timeline', exact: true }).click();
+  await eventually(
+    () =>
+      /#\/home\/[^/]+\/[^/]+\/?$/.test(page.url()) &&
+      !page.url().includes(encodeURIComponent(entryIds[19])),
+    PATIENCE
+  );
+  await onScreen('entry 1');
+
   // A long room opens at its newest message and pages back to its first.
   await page.goto(`${base}/#/home/`);
   await page.locator(`[data-room-id="${archive}"]`).getByText('Archive', { exact: true }).click();
@@ -565,6 +578,7 @@ try {
       pins: true,
       paging: true,
       mentions: true,
+      jumpToTime: true,
     })
   );
   await context.close();

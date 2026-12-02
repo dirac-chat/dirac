@@ -40,6 +40,7 @@ import {
 } from '../../hooks/useRoomsNotificationPreferences';
 import { RoomPinMenu } from './room-pin-menu';
 import { RoomMentionsMenu } from './room-mentions-menu/RoomMentionsMenu';
+import { JumpToTime } from './jump-to-time';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -66,6 +67,7 @@ type RoomMenuProps = {
 const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
   ({ room, canInvite, requestClose }, ref) => {
     const command = useCommand();
+    const { navigateRoom } = useRoomNavigate();
     const [invitePrompt, setInvitePrompt] = useState(false);
     const openSettings = useOpenRoomSettings();
     const handleOpenSettings = () => {
@@ -171,6 +173,34 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
               Room Settings
             </Text>
           </MenuItem>
+          <UseStateProvider initial={false}>
+            {(promptJump, setPromptJump) => (
+              <>
+                <MenuItem
+                  onClick={() => setPromptJump(true)}
+                  size="300"
+                  after={<Icon size="100" src={Icons.RecentClock} />}
+                  radii="300"
+                  aria-pressed={promptJump}
+                >
+                  <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+                    Jump to Time
+                  </Text>
+                </MenuItem>
+                {promptJump && (
+                  <JumpToTime
+                    roomId={room.roomId}
+                    onSubmit={(eventId) => {
+                      setPromptJump(false);
+                      navigateRoom(room.roomId, eventId);
+                      requestClose();
+                    }}
+                    onCancel={() => setPromptJump(false)}
+                  />
+                )}
+              </>
+            )}
+          </UseStateProvider>
         </Box>
         <Line variant="Surface" size="300" />
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>

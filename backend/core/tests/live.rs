@@ -28,9 +28,9 @@ use dirac_core::protocol::{
     notifications::ListNotificationsParams,
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
-        AccountDataParams, CreateRoomParams, GetStateParams, JoinParams, MarkRoomReadParams,
-        MemberActionParams, RoomParams, RoomStateParams, SetAccountDataParams, SetStateParams,
-        UserParams, WarmParams,
+        AccountDataParams, CreateRoomParams, EventAtParams, GetStateParams, JoinParams,
+        MarkRoomReadParams, MemberActionParams, RoomParams, RoomStateParams, SetAccountDataParams,
+        SetStateParams, UserParams, WarmParams,
     },
     timeline::{
         Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams, ReactParams,
@@ -3751,6 +3751,94 @@ async fn recent_mentions_are_found_in_the_history() {
         mention_bodies(&since),
         [format!("{judy_local}: one more thing")]
     );
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_time_finds_the_first_event_sent_from_then() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // An account whose other tests count no devices.
+    assert!(accounts.len() >= 7, "this test needs seven accounts");
+    let dir = data_dir("event-at");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let ivan = login(&mut ui, &homeserver, &accounts[6]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&ivan),
+            CreateRoomParams {
+                request: json!({ "name": "Timetable" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&ivan), Empty {}).await;
+    ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&ivan), live_timeline(&room_id))
+        .await;
+    let text = |body: &str| json!({ "msgtype": "m.text", "body": body });
+    send_text(&mut ui, &ivan, timeline, &room_id, text("early"), None).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let first = send_text(&mut ui, &ivan, timeline, &room_id, text("first"), None).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    send_text(&mut ui, &ivan, timeline, &room_id, text("second"), None).await;
+    // When the homeserver says it was sent: a local echo has this device's
+    // clock.
+    let sent = raw_get(
+        &mut ui,
+        &ivan,
+        format!("/_matrix/client/v3/rooms/{room_id}/event/{first}"),
+    )
+    .await["origin_server_ts"]
+        .as_u64()
+        .expect("the first message");
+    let at = |ts: u64| EventAtParams {
+        room_id: room_id.clone(),
+        ts,
+    };
+
+    // The time a message was sent finds that message.
+    let found = ui.request::<p::RoomEventAt>(Some(&ivan), at(sent)).await;
+    assert_eq!(found.event_id, first);
+
+    // The time the room was created finds its first event.
+    let create = ui
+        .request::<p::RoomGetState>(
+            Some(&ivan),
+            GetStateParams {
+                room_id: room_id.clone(),
+                event_type: "m.room.create".to_owned(),
+                state_key: Some(String::new()),
+            },
+        )
+        .await;
+    let created = create[0]["origin_server_ts"].as_u64().unwrap();
+    let beginning = ui.request::<p::RoomEventAt>(Some(&ivan), at(created)).await;
+    assert_eq!(
+        beginning.event_id,
+        create[0]["event_id"].as_str().unwrap(),
+        "the room's beginning"
+    );
+
+    // After the last message there is nothing, and the homeserver says so.
+    let error = ui
+        .try_request::<p::RoomEventAt>(Some(&ivan), at(sent + 3_600_000))
+        .await
+        .expect_err("an event after the last");
+    assert_eq!(
+        error.matrix.as_ref().map(|m| m.errcode.as_str()),
+        Some("M_NOT_FOUND"),
+        "{error}"
+    );
+    assert!(!error.message.is_empty());
 
     drop(ui);
     backend.shutdown().await;

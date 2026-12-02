@@ -84,7 +84,7 @@ import { OwnPermissions } from '../../hooks/useRoomDetails';
 import { memberName, useMemberLookup } from '../../hooks/useMembers';
 import { useRooms } from '../../hooks/useRooms';
 import { useMessageParsing } from './useMessageParsing';
-import { TimelineRow, buildRows, reachedStart } from './timelineRows';
+import { TimelineRow, buildRows, reachedStart, rowForEvent } from './timelineRows';
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
 
@@ -776,16 +776,18 @@ export function RoomTimeline({
       if (status !== 'ready' || rows.length === 0) return;
       positionedRef.current = true;
       if (focusedEventId) {
-        // Open on the event the timeline was asked for.
-        const target = rows.find((row) => row.item.eventId === focusedEventId)?.item;
+        // Open on the event the timeline was asked for, or where it would
+        // be when it is not shown.
+        const found = rowForEvent(items, rows, focusedEventId);
+        const target = found?.row.item;
         const element =
           target &&
           contentRef.current?.querySelector<HTMLElement>(
             `[data-item-id="${CSS.escape(target.id)}"]`
           );
         if (element) {
-          element.scrollIntoView({ block: 'center' });
-          setHighlightId(target.id);
+          element.scrollIntoView({ block: found.exact ? 'center' : 'start' });
+          if (found.exact) setHighlightId(target.id);
         } else {
           scrollToBottom(scroll, 'instant');
         }
@@ -807,7 +809,7 @@ export function RoomTimeline({
     }
     restorePosition();
     recordAnchor();
-  }, [rows, status, focusedEventId, restorePosition, recordAnchor, setFollowingState]);
+  }, [items, rows, status, focusedEventId, restorePosition, recordAnchor, setFollowingState]);
 
   // Images, previews and the composer change heights without a render here.
   useEffect(() => {
@@ -1148,16 +1150,20 @@ export function RoomTimeline({
       onJump(eventId);
       return;
     }
-    const fromEnd = itemsRef.current.length - itemsRef.current.indexOf(target as TimelineItem);
+    // An event without a row of its own, such as the one that created the
+    // room, is shown by the row after it.
+    const found = rowForEvent(items, allRows, eventId);
+    const shown = found?.row.item ?? target;
+    const fromEnd = items.length - items.findIndex((entry) => entry.id === shown.id);
     setLimit((current) => Math.max(current, fromEnd + 20));
     setFollowingState(false);
-    setHighlightId(target.id);
+    if (found?.exact !== false) setHighlightId(target.id);
     window.setTimeout(() => {
       contentRef.current
-        ?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(target.id)}"]`)
-        ?.scrollIntoView({ block: 'center' });
+        ?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(shown.id)}"]`)
+        ?.scrollIntoView({ block: found?.exact === false ? 'start' : 'center' });
     }, 50);
-  }, [eventId, status, items, live, loadingBack, findItem, setFollowingState, onJump]);
+  }, [eventId, status, items, allRows, live, loadingBack, findItem, setFollowingState, onJump]);
 
   // A timeline around an event that cannot be had (the event is gone, or
   // out of reach) gives way to the live one.
