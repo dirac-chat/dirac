@@ -50,7 +50,7 @@ Every record has `t` (ms since navigation start, restarting at each reload), `ki
 | `sync` | sync state |
 | `indexer` | search indexer state: `idle` or `backfill` |
 | `outbox` | number of entries in the outbox |
-| `window` | number of items in the rendered timeline window |
+| `window` | number of items in the rendered timeline window; not set at present (see below) |
 | `focus` | `composer`, `timeline` or `other` |
 | `visible` | whether the tab is visible |
 
@@ -62,6 +62,8 @@ Named measures:
 | `room-switch:grown` | the first commit with timeline items | the paint after the first 30-item window has grown to 80 items |
 | `send:echo-paint` | a message is submitted in the composer | its local echo is painted |
 | `send:sent` | the local echo appears | the server confirms the message |
+
+None of these measures is recorded at present, and `window` is not set. The marks of the room switch went with the timeline when the room view moved onto the backend, and the send measures wait for local echoes of the matrix-js-sdk client, which no longer sends messages. The definitions stay for when they are wired up again.
 
 A measure that ends in a hidden tab, where no frame is painted within 500 ms, gets the suffix `:nopaint`. A start mark is used once. A mark older than 60 s is dropped without recording anything, so a suspended tab cannot produce a false duration. `send:sent` allows 15 minutes, because a message can wait in the outbox while offline.
 
