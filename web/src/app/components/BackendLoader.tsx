@@ -7,7 +7,13 @@ import React, {
   useState,
 } from 'react';
 import { BackendProvider } from '../../backend/hooks';
-import { AppBackend, BackendStartError, startBackend } from '../state/backend';
+import {
+  AppBackend,
+  BackendStartError,
+  StartWait,
+  onStartWait,
+  startBackend,
+} from '../state/backend';
 import { SessionLeftNotice } from './SessionLeftNotice';
 import { AlreadySignedInNotice } from './AlreadySignedInNotice';
 
@@ -24,7 +30,8 @@ export const useAppBackend = (): AppBackend => {
 };
 
 type BackendLoaderProps = {
-  fallback: () => ReactNode;
+  /** Shown while the backend starts, with why it waits if it does. */
+  fallback: (wait: StartWait | undefined) => ReactNode;
   error: (error: BackendStartError | Error, retry: () => void) => ReactNode;
   children: (backend: AppBackend) => ReactNode;
 };
@@ -48,6 +55,9 @@ export function BackendLoader({ fallback, error, children }: BackendLoaderProps)
 
   useEffect(load, [load]);
 
+  const [wait, setWait] = useState<StartWait | undefined>();
+  useEffect(() => onStartWait(setWait), []);
+
   // A backend that stops after it started (it broke, or a newer version of
   // the app took over in another tab) takes the app down with it.
   const running = state.status === 'ready' ? state.backend : undefined;
@@ -56,7 +66,7 @@ export function BackendLoader({ fallback, error, children }: BackendLoaderProps)
     [running]
   );
 
-  if (state.status === 'loading') return fallback();
+  if (state.status === 'loading') return fallback(wait);
   if (state.status === 'error') return error(state.error, load);
   return (
     <AppBackendContext.Provider value={state.backend}>

@@ -1,14 +1,30 @@
 import { Box, Button, Dialog, Spinner, Text, color, config } from 'folds';
 import React from 'react';
 import { SplashScreen } from '../components/splash-screen';
-import { BackendStartError } from '../state/backend';
+import { BackendStartError, StartWait } from '../state/backend';
 
-export function ConfigConfigLoading() {
+const WAITING: Record<StartWait, string> = {
+  callElsewhere:
+    'Dirac was updated. A call is going on in another Dirac tab; this tab opens when the call ends.',
+  olderVersion:
+    'An older version of Dirac is open in another tab. This tab opens once that tab is closed or reloaded.',
+};
+
+type ConfigConfigLoadingProps = {
+  /** Why the start waits, if it does. */
+  wait?: StartWait;
+};
+export function ConfigConfigLoading({ wait }: ConfigConfigLoadingProps) {
   return (
     <SplashScreen>
       <Box grow="Yes" direction="Column" gap="400" alignItems="Center" justifyContent="Center">
         <Spinner variant="Secondary" size="600" />
         <Text>Heating up</Text>
+        {wait && (
+          <Text size="T300" align="Center" data-testid="backend-start-wait">
+            {WAITING[wait]}
+          </Text>
+        )}
       </Box>
     </SplashScreen>
   );

@@ -24,10 +24,11 @@ export type WebTransportOptions = {
   /** Called when a newer version of the app, in another tab, took over. */
   onUpdated?: () => void;
   /**
-   * Called when a worker cannot start because an older version of the app,
-   * in another tab, still runs it.
+   * Called when a worker cannot start yet because an older version of the
+   * app, in another tab, still runs it; with `call` when that version waits
+   * for a call in its tab to end. The worker starts once it lets go.
    */
-  onBlocked?: () => void;
+  onBlocked?: (call: boolean) => void;
 };
 
 /** Whether this browser can run the backend in workers shared by every tab. */
@@ -315,7 +316,7 @@ export class WebTransport implements Transport {
         this.options.onUpdated?.();
         break;
       case 'blocked':
-        this.options.onBlocked?.();
+        this.options.onBlocked?.(control.call === true);
         break;
       default:
     }

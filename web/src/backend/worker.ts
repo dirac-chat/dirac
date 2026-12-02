@@ -9,7 +9,13 @@
 // and their locks, and tell their tabs, which offer to reload.
 
 import init, { Worker as Backend } from 'dirac-host-web';
-import { BUILD, isNewer, versionMessage, type WorkerControl } from './workerControl';
+import {
+  BUILD,
+  WAITS_FOR_CALL,
+  isNewer,
+  versionMessage,
+  type WorkerControl,
+} from './workerControl';
 
 type TabPort = {
   postMessage(message: unknown): void;
@@ -69,6 +75,24 @@ const holds = new Set<TabPort>();
 /** A newer build waits for the tabs in a call to let go. */
 let supersedeWaits = false;
 
+/** An older worker keeps running until a call in one of its tabs ends. */
+let olderInCall = false;
+/** The tabs were told that this worker waits for an older one. */
+let toldBlocked = false;
+const tellBlocked = () => {
+  if (failure !== undefined || backend) return;
+  toldBlocked = true;
+  tellTabs({ t: 'blocked', call: olderInCall });
+};
+
+// The builds of every worker that runs this name meet here. A worker
+// announces itself only once its WebAssembly has loaded: one that cannot
+// load it must not make a working older one stop.
+const versions =
+  typeof BroadcastChannel === 'undefined'
+    ? undefined
+    : new BroadcastChannel(`dirac-worker-version:${scope.name}`);
+
 /**
  * A newer build of the app runs, or is about to: this worker stops for it,
  * and its tabs are told to reload. Unless `now`, it waits while a tab is in
@@ -78,6 +102,8 @@ function supersede(now = false) {
   if (failure?.t === 'updated') return;
   if (!now && holds.size > 0) {
     supersedeWaits = true;
+    // The newer build's tabs say why they wait.
+    versions?.postMessage({ [WAITS_FOR_CALL]: true });
     return;
   }
   failure = { t: 'updated' };
@@ -104,6 +130,8 @@ const attach = (port: TabPort) => {
   const id = nextId;
   nextId += 1;
   ports.add(port);
+  // A tab that comes while this worker waits hears why.
+  if (toldBlocked) port.postMessage({ t: 'blocked', call: olderInCall });
   let connected = false;
   const connect = () => {
     if (failure !== undefined) {
@@ -181,16 +209,14 @@ if ('onconnect' in scope) {
   attach(scope);
 }
 
-// The builds of every worker that runs this name meet here. A worker
-// announces itself only once its WebAssembly has loaded: one that cannot
-// load it must not make a working older one stop.
-const versions =
-  typeof BroadcastChannel === 'undefined'
-    ? undefined
-    : new BroadcastChannel(`dirac-worker-version:${scope.name}`);
 let announced = false;
 if (versions) {
   versions.onmessage = (event) => {
+    if (event.data?.[WAITS_FOR_CALL] === true) {
+      olderInCall = true;
+      tellBlocked();
+      return;
+    }
     const { build } = event.data ?? {};
     if (typeof build !== 'number') return;
     if (isNewer(build)) supersede();
@@ -240,7 +266,7 @@ const takeOver = () => {
   const blocked = setTimeout(() => {
     // Another worker of this name still runs, of a build that does not
     // yield: an older version of the app, open in another tab.
-    if (failure === undefined && !backend) tellTabs({ t: 'blocked' });
+    if (!toldBlocked) tellBlocked();
   }, LOCK_PATIENCE_MS);
   locks
     .request(`dirac-worker:${scope.name}`, { signal: giveUpLock.signal }, async () => {

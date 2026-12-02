@@ -14,6 +14,30 @@ import type { Transport } from '../../backend/client';
  */
 export type BackendStartReason = 'otherTab' | 'failed' | 'updated' | 'blocked';
 
+/**
+ * Why the start waits: an older version of the app, open in another tab,
+ * keeps the backend (`olderVersion`), or keeps it until a call there ends
+ * (`callElsewhere`). The start goes on once it lets go.
+ */
+export type StartWait = 'olderVersion' | 'callElsewhere';
+
+let startWait: StartWait | undefined;
+const startWaitListeners = new Set<(wait: StartWait | undefined) => void>();
+const setStartWait = (wait: StartWait | undefined) => {
+  if (startWait === wait) return;
+  startWait = wait;
+  startWaitListeners.forEach((listener) => listener(wait));
+};
+
+/** Hears why the start waits, at once and on every change. */
+export const onStartWait = (listener: (wait: StartWait | undefined) => void): (() => void) => {
+  startWaitListeners.add(listener);
+  listener(startWait);
+  return () => {
+    startWaitListeners.delete(listener);
+  };
+};
+
 /** Why the backend could not start, or stopped. */
 export class BackendStartError extends Error {
   readonly reason: BackendStartReason;
@@ -93,6 +117,7 @@ const start = async (forget: () => void): Promise<AppBackend> => {
   // it goes to whoever listens.
   const lostListeners = new Set<(error: BackendStartError) => void>();
   let lost: BackendStartError | undefined;
+  let running = false;
   let transport: Transport | undefined;
   let replica: Replica | undefined;
   const stop = (error: BackendStartError) => {
@@ -117,13 +142,20 @@ const start = async (forget: () => void): Promise<AppBackend> => {
     : new WebTransport({
         onFatal: (worker, error) => stop(new BackendStartError('failed', `${worker}: ${error}`)),
         onUpdated: updated,
-        onBlocked: () =>
+        onBlocked: (call) => {
+          // Before the start ends, it waits: the backend starts once the
+          // other tab lets go, and answers what this tab asked meanwhile.
+          if (!running) {
+            setStartWait(call ? 'callElsewhere' : 'olderVersion');
+            return;
+          }
           stop(
             new BackendStartError(
               'blocked',
               'An older version of Dirac is open in another tab and keeps this one from starting.'
             )
-          ),
+          );
+        },
       });
   const client = new BackendClient(transport);
   replica = new Replica(client);
@@ -147,6 +179,8 @@ const start = async (forget: () => void): Promise<AppBackend> => {
     Promise.all([client.request('app.state', {}), waitForStore(replica, accounts)]),
     failed,
   ]);
+  running = true;
+  setStartWait(undefined);
   return {
     client,
     replica,
@@ -174,6 +208,7 @@ export const startBackend = (): Promise<AppBackend> => {
       if (starting === attempt) starting = undefined;
     }).catch((error) => {
       if (starting === attempt) starting = undefined;
+      setStartWait(undefined);
       throw error;
     });
     starting = attempt;
