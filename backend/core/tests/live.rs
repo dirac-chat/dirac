@@ -2173,10 +2173,14 @@ async fn refuse_a_forged_qr_code(
         .await;
 
     // "MATRIX", the version, the mode, the flow's length and the flow come
-    // before the first key.
+    // before the two keys. Swapped, they are still keys, but not the ones
+    // this verification is about. (Flipping a bit of one could leave bytes
+    // that are no key at all, a code that is refused without stopping.)
     let mut data = scan(&code);
     let flow_length = u16::from_be_bytes([data[8], data[9]]) as usize;
-    data[10 + flow_length] ^= 1;
+    let keys = 10 + flow_length;
+    let (first, second) = data[keys..keys + 64].split_at_mut(32);
+    first.swap_with_slice(second);
     let refused = scanner
         .try_request::<p::VerificationScan>(
             Some(ivan),
