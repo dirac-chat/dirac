@@ -21,6 +21,7 @@ import {
   closeSync,
   existsSync,
   ftruncateSync,
+  mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -38,6 +39,8 @@ import { startRtcProxy } from './support/rtcProxy.mjs';
 import { checkFrame, probeFrame, startOldService } from './support/legacyFrame.mjs';
 import { scrubber } from './support/scrub.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
+import { startNotificationServer } from './support/notificationServer.mjs';
+import { askWindowToClose } from './support/x11.mjs';
 
 const app = process.env.DIRAC_APP;
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -88,6 +91,35 @@ if (process.env.XDG_CONFIG_HOME) {
 // A 64 by 64 blue square, encoded as HEVC in a HEIF container.
 const SKY_HEIC =
   'AAAAGGZ0eXBoZWljAAAAAG1pZjFoZWljAAABKm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAAAAAAAAAAAAAAAAAADnBpdG0AAAAAAAEAAAAeaWxvYwAAAABEAAABAAEAAAABAAABSgAAABYAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAK5pcHJwAAAAkWlwY28AAAB1aHZjQwEBYAAAAJAAAAAAAB7wAPz9+PgAAA8DoAABABhAAQwB//8BYAAAAwCQAAADAAADAB6VmAmhAAEAKEIBAQFgAAADAJAAAAMAAAMAHqAggQWWVmkkyvAWgIAAAAMAgAAADISiAAEAB0QBwXK0IkAAAAAUaXNwZQAAAAAAAABAAAAAQAAAABVpcG1hAAAAAAAAAAEAAQKBAgAAAB5tZGF0AAAAEigBrx2A98+A/8nOjT1H1M2vHw==';
+
+// The suite's own notification server on the app's session bus, unless a
+// desktop's runs there already. Closing the window hides it in the tray
+// without asking first, as after the first time.
+const notificationServer = await startNotificationServer().catch((error) => {
+  if (!String(error.message).startsWith('another program serves')) throw error;
+  console.log(`notifications: not checked, ${error.message}`);
+  return undefined;
+});
+if (process.env.XDG_CONFIG_HOME) {
+  const config = join(
+    process.env.XDG_CONFIG_HOME,
+    process.env.DIRAC_APP_IDENTIFIER ?? 'chat.dirac.dev'
+  );
+  mkdirSync(config, { recursive: true });
+  const settings = join(config, 'desktop-settings.json');
+  if (!existsSync(settings)) {
+    writeFileSync(
+      settings,
+      JSON.stringify({
+        closeToTrayEnabled: true,
+        closeWarningSeen: true,
+        closeToTrayToastSeen: true,
+        proxyUrl: null,
+        callsDisabled: false,
+      })
+    );
+  }
+}
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 /** A PDF of one empty page, with its cross-reference table worked out. */
 const onePagePdf = () => {
@@ -1487,6 +1519,70 @@ const run = async () => {
       { ...PATIENCE, what: 'the call to close' }
     );
   }
+
+  // WebKitGTK shows none of the page's notifications: on Linux the app shows
+  // them itself. A mention while the window is hidden in the tray is one
+  // system notification under the app's name, as the page words it, and a
+  // click on it brings the window back with the inbox's notifications open.
+  if (notificationServer) {
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${talk}"]`);
+    const shownWindows = () => {
+      try {
+        return execFileSync(xdotool, ['search', '--onlyvisible', '--name', '^Dirac'], {
+          encoding: 'utf8',
+        })
+          .split('\n')
+          .filter(Boolean)
+          .map(Number);
+      } catch {
+        return [];
+      }
+    };
+    const [mainWindow] = shownWindows();
+    assert.ok(mainWindow, 'no window of the app is shown');
+    await askWindowToClose(mainWindow);
+    await eventually(() => shownWindows().length === 0 || undefined, {
+      ...PATIENCE,
+      what: 'the window to hide in the tray',
+    });
+    const before = notificationServer.notifications.length;
+    const profile = await friend
+      .get(`/profile/${encodeURIComponent(friend.userId)}`)
+      .catch(() => ({}));
+    const friendName = profile.displayname ?? friend.userId.slice(1).split(':')[0];
+    await friend.sendEvent(talk, 'm.room.message', {
+      msgtype: 'm.text',
+      body: `${me.userId} are you there?`,
+      'm.mentions': { user_ids: [me.userId] },
+    });
+    const shown = await eventually(
+      () => notificationServer.notifications.slice(before).find((n) => n.summary === 'Talk'),
+      { ...PATIENCE, what: 'the notification' }
+    );
+    // Nothing else follows it.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 5000);
+    });
+    const since = notificationServer.notifications.slice(before);
+    assert.equal(since.length, 1, JSON.stringify(since));
+    assert.equal(shown.body, `New message from ${friendName}`);
+    assert.match(shown.appName, /^Dirac/);
+    assert.ok(shown.actions.includes('default'), JSON.stringify(shown.actions));
+    assert.equal(shownWindows().length, 0, 'the notification showed the window');
+
+    notificationServer.click(shown.id);
+    await eventually(() => shownWindows().length > 0 || undefined, {
+      ...PATIENCE,
+      what: 'the window to come back',
+    });
+    await eventually(
+      () => js("return document.hasFocus() && location.hash.includes('/inbox/notifications')"),
+      { ...PATIENCE, what: 'the focused window to show the inbox notifications' }
+    );
+    await shot('7-notification-clicked');
+    console.log(`notification: ${JSON.stringify(shown)}`);
+  }
 };
 
 try {
@@ -1514,4 +1610,5 @@ try {
 } finally {
   await session.end().catch(() => undefined);
   proxy?.close();
+  notificationServer?.close();
 }

@@ -419,3 +419,47 @@ export const getTauriFetch = (): Promise<typeof fetch> => {
   }
   return tauriFetchPromise;
 };
+
+/** What a click on one of the page's notifications opens. */
+export type NotificationOpens = 'notifications' | 'invites';
+
+/**
+ * Whether the page's notifications go through the desktop app itself: in the
+ * Linux app, whose WebKitGTK shows none of the page's own. Elsewhere the page
+ * shows them as in a browser.
+ */
+export const shellNotifications = (): boolean =>
+  isDesktopApp() && /Linux/.test(navigator.userAgent);
+
+/**
+ * Shows a notification through the desktop app. It replaces the app's
+ * previous one of the same kind; a click on it brings the window forward
+ * and is reported to `onShellNotificationClick`.
+ */
+export const showShellNotification = (
+  title: string,
+  body: string,
+  opens: NotificationOpens
+): Promise<void> => invoke('show_notification', { title, body, opens });
+
+/** Calls `handler` when a notification the app showed is clicked. */
+export const onShellNotificationClick = (
+  handler: (opens: NotificationOpens) => void
+): (() => void) => {
+  let stop: (() => void) | undefined;
+  let stopped = false;
+  listen<NotificationOpens>('notification-clicked', (event) => handler(event.payload)).then(
+    (unlisten) => {
+      if (stopped) unlisten();
+      else stop = unlisten;
+    },
+    (error) => {
+      // eslint-disable-next-line no-console
+      console.error('failed to listen for notification clicks:', error);
+    }
+  );
+  return () => {
+    stopped = true;
+    stop?.();
+  };
+};

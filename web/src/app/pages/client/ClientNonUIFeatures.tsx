@@ -9,7 +9,12 @@ import LogoHighlightSVG from '../../../../public/res/svg/cinny-highlight.svg';
 import NotificationSound from '../../../../public/sound/notification.ogg';
 import InviteSound from '../../../../public/sound/invite.ogg';
 import { notificationPermission, setFavicon } from '../../utils/dom';
-import { setUnreadBadge } from '../../utils/desktop';
+import {
+  onShellNotificationClick,
+  setUnreadBadge,
+  shellNotifications,
+  showShellNotification,
+} from '../../utils/desktop';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { allInvitesAtom } from '../../state/room-list/inviteList';
@@ -123,6 +128,32 @@ function FaviconUpdater() {
   return null;
 }
 
+/**
+ * Whether system notifications may be shown: the browser's permission, or
+ * the desktop app showing them itself.
+ */
+const mayNotify = () => shellNotifications() || notificationPermission('granted');
+
+const notificationFailed = (error: unknown) => {
+  // eslint-disable-next-line no-console
+  console.error('showing a notification failed:', error);
+};
+
+/**
+ * A click on a notification the desktop app showed opens what a click on the
+ * page's own notification opens.
+ */
+function ShellNotificationClicks() {
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (!shellNotifications()) return undefined;
+    return onShellNotificationClick((opens) =>
+      navigate(opens === 'invites' ? getInboxInvitesPath() : getInboxNotificationsPath())
+    );
+  }, [navigate]);
+  return null;
+}
+
 function InviteNotifications() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const account = useAccount();
@@ -138,10 +169,15 @@ function InviteNotifications() {
 
   const notify = useCallback(
     (count: number) => {
+      const body = `You have ${count} new invitation request.`;
+      if (shellNotifications()) {
+        showShellNotification('Invitation', body, 'invites').catch(notificationFailed);
+        return;
+      }
       const noti = new window.Notification('Invitation', {
         icon: LogoSVG,
         badge: LogoSVG,
-        body: `You have ${count} new invitation request.`,
+        body,
         silent: true,
         // One tab's notification replaces another tab's for the same news.
         tag: `dirac-invites:${account}`,
@@ -177,7 +213,7 @@ function InviteNotifications() {
     const count = invites.length - known;
     claimNotification(`invites:${account}:${invites.length}`).then((mine) => {
       if (!mine) return;
-      if (showNotifications && notificationPermission('granted')) notify(count);
+      if (showNotifications && mayNotify()) notify(count);
       if (notificationSound) playSound();
     });
   }, [account, live, invites, showNotifications, notificationSound, notify, playSound]);
@@ -237,11 +273,16 @@ function MessageNotifications() {
   const notify = useCallback(
     (notification: BackendNotification, roomName: string, roomAvatar: string | undefined) => {
       const { eventId, sender, senderName } = notification;
+      const body = `New message from ${senderName || userIdName(sender)}`;
+      if (shellNotifications()) {
+        showShellNotification(roomName, body, 'notifications').catch(notificationFailed);
+        return;
+      }
       const icon = avatarNotificationIcon(mediaClient, roomAvatar, true);
       const noti = new window.Notification(roomName, {
         icon: icon?.src,
         badge: icon?.src,
-        body: `New message from ${senderName || userIdName(sender)}`,
+        body,
         silent: true,
         // Two tabs that announce the same event show one notification.
         tag: eventId,
@@ -295,7 +336,7 @@ function MessageNotifications() {
 
       if (
         now.showNotifications &&
-        notificationPermission('granted') &&
+        mayNotify() &&
         deliveryLedgerRef.current.markDesktopDelivered(eventId)
       ) {
         notify(latest, room.name, roomAvatarMxc(room, now.directRooms.has(roomId)));
@@ -333,6 +374,7 @@ export function ClientNonUIFeatures() {
       <FaviconUpdater />
       <InviteNotifications />
       <MessageNotifications />
+      <ShellNotificationClicks />
     </>
   );
 }

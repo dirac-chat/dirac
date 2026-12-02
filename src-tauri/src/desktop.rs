@@ -31,6 +31,7 @@ const UPDATE_INSTALLING_EVENT: &str = "update-installing";
 const UPDATE_BLOCK_WAIT: Duration = Duration::from_secs(3);
 const DESKTOP_SETTINGS_FILE: &str = "desktop-settings.json";
 pub const MAIN_WINDOW_LABEL: &str = "main";
+const NOTIFICATION_CLICKED_EVENT: &str = "notification-clicked";
 const TRAY_ID: &str = "main";
 const TRAY_TOGGLE_VISIBILITY_ID: &str = "tray-toggle-visibility";
 const TRAY_CLOSE_TO_TRAY_ID: &str = "tray-close-to-tray";
@@ -129,6 +130,27 @@ pub struct DesktopState {
     // setting after an edit, until the app restarts.
     launch_proxy_url: Option<String>,
     proxy_supported: bool,
+    // The message notification and the invitation notification shown last,
+    // which the next of the same kind replaces.
+    notifications: Mutex<[ShownNotification; 2]>,
+}
+
+/// What a click on one of the page's notifications opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationOpens {
+    /// The inbox's list of notifications.
+    Notifications,
+    /// The inbox's invitations.
+    Invites,
+}
+
+#[derive(Debug, Default)]
+struct ShownNotification {
+    id: Option<u32>,
+    // Counts the notifications of this kind, so that a click on one that a
+    // newer one replaced does nothing.
+    generation: u64,
 }
 
 struct TrayState {
@@ -277,6 +299,96 @@ pub fn release_submissions(app: &AppHandle) {
     }
 }
 
+/// Shows one of the page's notifications as a system notification of the app.
+/// On Linux the page cannot: WebKitGTK shows none of its notifications. The
+/// notification replaces the previous one of its kind, and a click on it
+/// brings the window forward and has the page open what `opens` names. The
+/// main window alone may call it.
+#[tauri::command]
+pub fn show_notification(
+    app: AppHandle,
+    webview: tauri::Webview,
+    title: String,
+    body: String,
+    opens: NotificationOpens,
+) -> Result<(), String> {
+    if webview.label() != MAIN_WINDOW_LABEL {
+        return Err("only Dirac's own window shows notifications".to_owned());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        show_system_notification(&app, &title, &body, opens)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, title, body, opens);
+        Err("the page shows its own notifications on this system".to_owned())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn show_system_notification(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    opens: NotificationOpens,
+) -> Result<(), String> {
+    let state = app.state::<DesktopState>();
+    let slot = opens as usize;
+    let (replaces, generation) = {
+        let mut shown = state.notifications.lock().unwrap();
+        shown[slot].generation += 1;
+        (shown[slot].id, shown[slot].generation)
+    };
+
+    let mut notification = Notification::new();
+    notification
+        .appname(&app.package_info().name)
+        .summary(title)
+        // Notification servers read the body as markup.
+        .body(&escape_markup(body))
+        .auto_icon()
+        .action("default", "Open");
+    if let Some(id) = replaces {
+        notification.id(id);
+    }
+    let handle = notification.show().map_err(|err| err.to_string())?;
+    {
+        let mut shown = state.notifications.lock().unwrap();
+        if shown[slot].generation == generation {
+            shown[slot].id = Some(handle.id());
+        }
+    }
+
+    // Waits until the notification is clicked or closed.
+    let app = app.clone();
+    std::thread::spawn(move || {
+        handle.wait_for_action(|action| {
+            if action != "default" {
+                return;
+            }
+            let state = app.state::<DesktopState>();
+            if state.notifications.lock().unwrap()[slot].generation != generation {
+                return;
+            }
+            if let Err(err) = surface_main_window(&app) {
+                eprintln!("failed to show the main window for a notification: {err}");
+            }
+            if let Err(err) = app.emit_to(MAIN_WINDOW_LABEL, NOTIFICATION_CLICKED_EVENT, opens) {
+                eprintln!("failed to tell the page about a notification click: {err}");
+            }
+        });
+    });
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 #[tauri::command]
 pub fn set_unread_badge(app: AppHandle, unread: bool, ping: u32) -> Result<(), String> {
     apply_unread_badge(&app, unread, ping).map_err(|err| err.to_string())
@@ -316,6 +428,7 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         tray,
         launch_proxy_url,
         proxy_supported: webview_proxy_supported(),
+        notifications: Mutex::default(),
     });
 
     if let Err(err) = update_tray_toggle_visibility_label(&app_handle, true) {

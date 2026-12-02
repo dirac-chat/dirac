@@ -10,6 +10,7 @@ import { useEmailNotifications } from '../../../hooks/useEmailNotifications';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useCommand } from '../../../../backend/hooks';
 import { clientDisplayName, useClientConfig } from '../../../hooks/useClientConfig';
+import { shellNotifications } from '../../../utils/desktop';
 
 function EmailNotification() {
   const command = useCommand();
@@ -96,7 +97,10 @@ function EmailNotification() {
 }
 
 export function SystemNotification() {
-  const notifPermission = usePermissionState('notifications', getNotificationState());
+  const browserPermission = usePermissionState('notifications', getNotificationState());
+  // The Linux desktop app shows notifications itself, without the page's
+  // permission.
+  const notifPermission = shellNotifications() ? 'granted' : browserPermission;
   const [showNotifications, setShowNotifications] = useSetting(settingsAtom, 'showNotifications');
   const [isNotificationSounds, setIsNotificationSounds] = useSetting(
     settingsAtom,

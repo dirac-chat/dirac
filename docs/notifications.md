@@ -136,6 +136,7 @@ Details:
 - Encrypted events are evaluated after decryption.
 - The system notification shows the room name as title and "New message from {sender}" as body. It carries no message content.
 - A new notification replaces the previous one. Clicking it opens the inbox notifications page.
+- In the Linux desktop app the app shows the system notification itself, under its own name, because WebKitGTK shows none of the page's. Title, body and replacement are the same, and a click brings the window forward, also from the tray, and opens the same page.
 - The system notification itself is silent. Dirac plays its own sound.
 - Invites are separate. A new invite shows an "Invitation" notification and plays the invite sound, subject only to the two device switches.
 - Email notifications are sent by the homeserver through an email pusher (`kind: email`, `app_id: m.email`). They follow the account's push rules, not the levels above.
