@@ -24,7 +24,7 @@ use dirac_core::protocol::{
     },
     devices::{DeleteDevicesParams, RenameDeviceParams},
     events::HistoryParams,
-    media::{FileRef, UploadParams},
+    media::{CancelUploadParams, FileRef, UploadParams},
     notifications::ListNotificationsParams,
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
@@ -210,6 +210,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
                 content: json!({ "msgtype": "m.text", "body": "first", "chat.dirac.test": { "kept": true } }),
                 event_type: None,
                 reply_to: None,
+                txn_id: None,
             },
         )
         .await;
@@ -328,6 +329,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
             content: json!({ "msgtype": "m.text", "body": "a reply" }),
             event_type: None,
             reply_to: Some(first_event_id.clone()),
+            txn_id: None,
         },
     )
     .await;
@@ -1146,6 +1148,7 @@ async fn diary(ui: &mut Ui, account: &str) -> String {
             content: json!({ "msgtype": "m.text", "body": "dear diary" }),
             event_type: None,
             reply_to: None,
+            txn_id: None,
         },
     )
     .await;
@@ -1319,6 +1322,7 @@ async fn a_new_device_recovers_the_encrypted_history() {
                 content: json!({ "msgtype": "m.text", "body": "second entry" }),
                 event_type: None,
                 reply_to: None,
+                txn_id: None,
             },
         )
         .await;
@@ -1680,6 +1684,7 @@ async fn a_recent_room_is_ready_before_it_is_opened() {
                 content: json!({ "msgtype": "m.text", "body": format!("entry {entry}") }),
                 event_type: None,
                 reply_to: None,
+                txn_id: None,
             },
         )
         .await;
@@ -2124,6 +2129,7 @@ async fn the_member_list_follows_moderation() {
             content: json!({ "msgtype": "m.text", "body": "anyone at the gate?" }),
             event_type: None,
             reply_to: None,
+            txn_id: None,
         },
     )
     .await;
@@ -2187,6 +2193,7 @@ async fn the_member_list_follows_moderation() {
             content: json!({ "msgtype": "m.text", "body": "the code is 4-2" }),
             event_type: None,
             reply_to: None,
+            txn_id: None,
         },
     )
     .await;
@@ -2316,6 +2323,7 @@ async fn a_thread_keeps_its_replies_together() {
         content: json!({ "msgtype": "m.text", "body": body }),
         event_type: None,
         reply_to: None,
+        txn_id: None,
     };
     ui.request::<p::TimelineSend>(Some(&heidi), send(Focus::Live, "what shall we build?"))
         .await;
@@ -3678,6 +3686,7 @@ async fn unread_counts_follow_the_rules() {
                     content: json!({ "msgtype": "m.text", "body": body }),
                     event_type: None,
                     reply_to: None,
+                    txn_id: None,
                 },
             )
             .await;
@@ -6069,6 +6078,8 @@ fn attachment(
         content,
         thumbnail: None,
         reply_to: None,
+        txn_id: None,
+        direct: None,
     }
 }
 
@@ -6122,6 +6133,7 @@ async fn attachments_go_through_the_send_queue() {
         content: json!({ "msgtype": "m.text", "body": body }),
         event_type: None,
         reply_to: None,
+        txn_id: None,
     };
     ui.request::<p::TimelineSend>(Some(&bob), text("the negatives"))
         .await;
@@ -6369,8 +6381,76 @@ async fn attachments_go_through_the_send_queue() {
         assert!(!history.contains(gone), "{gone} is not in the room");
     }
 
+    // A file the device cannot keep goes up at once, with its progress, and
+    // only its event is queued. Cancelled while it goes up, nothing of it
+    // reaches the room; let through, it is sent encrypted, once.
+    let direct = |file: &str, filename: &str| SendAttachmentParams {
+        direct: Some(format!("direct-{file}")),
+        ..attachment(&room_id, Focus::Live, file, filename, extra.clone())
+    };
+    gate.set(Uploads::Hold);
+    host.put_file("dropped", some_bytes(1024 * 1024, 7));
+    let held = ui.start::<p::TimelineSendAttachment>(Some(&bob), direct("dropped", "dropped.png"));
+    gate.wait_held(3).await;
+    ui.request::<p::MediaCancelUpload>(
+        Some(&bob),
+        CancelUploadParams {
+            progress: "direct-dropped".to_owned(),
+        },
+    )
+    .await;
+    let error = ui
+        .answer::<p::TimelineSendAttachment>(held)
+        .await
+        .expect_err("the upload was cancelled");
+    assert_eq!(error.code, ErrorCode::Cancelled, "{error:?}");
+    gate.cut_held();
+    gate.set(Uploads::Pass);
+    host.put_file("direct", some_bytes(1024 * 1024, 8));
+    ui.request::<p::TimelineSendAttachment>(Some(&bob), direct("direct", "direct.png"))
+        .await;
+    let sent = ui
+        .wait(timeline, "the direct file to be sent", |r| {
+            let sent = *attachments(&r.list, "direct.png").first()?;
+            sent["eventId"].is_string().then(|| sent.clone())
+        })
+        .await;
+    assert!(
+        sent["body"]["content"]["file"]["url"].is_string(),
+        "an encrypted file: {sent}"
+    );
+    ui.until("the direct upload's progress", |ui| {
+        ui.events
+            .iter()
+            .any(|(account, kind, data)| {
+                account.as_deref() == Some(bob.as_str())
+                    && kind == "uploadProgress"
+                    && data["progress"] == "direct-direct"
+                    && data["total"].as_u64() > Some(0)
+                    && data["current"] == data["total"]
+            })
+            .then_some(())
+    })
+    .await;
+    let history = ui
+        .request::<p::RoomHistory>(
+            Some(&bob),
+            HistoryParams {
+                room_id: room_id.clone(),
+                from: None,
+                limit: 50,
+            },
+        )
+        .await;
+    let history = serde_json::to_string(&history).unwrap();
+    assert!(
+        !history.contains("dropped.png"),
+        "the cancelled direct file is not in the room"
+    );
+
     // A session that ends while the account stays takes what it queued
-    // with it: signing in again on the same stores sends none of it.
+    // with it: signing in again on the same stores sends none of it, and
+    // its files are gone from the device.
     gate.set(Uploads::Hold);
     host.put_file("fifth", some_bytes(1024 * 1024, 5));
     ui.request::<p::TimelineSendAttachment>(
@@ -6378,7 +6458,15 @@ async fn attachments_go_through_the_send_queue() {
         attachment(&room_id, Focus::Live, "fifth", "fifth.png", extra.clone()),
     )
     .await;
-    gate.wait_held(3).await;
+    gate.wait_held(4).await;
+    let fifth = ui
+        .wait(timeline, "the fifth file's local echo", |r| {
+            let echo = *attachments(&r.list, "fifth.png").first()?;
+            let url = echo["body"]["content"]["url"].as_str()?;
+            url.starts_with("mxc://send-queue.localhost/")
+                .then(|| matrix_sdk::ruma::OwnedMxcUri::from(url.to_owned()))
+        })
+        .await;
     let accounts_stream = ui.subscribe::<p::Accounts>(None, Empty {}).await;
     let slot = ui.replica(accounts_stream).keyed[&bob]["slot"]
         .as_str()
@@ -6397,6 +6485,18 @@ async fn attachments_go_through_the_send_queue() {
         .await
         .expect("the send queue is readable");
     assert!(unsent.is_empty(), "nothing is left queued: {unsent:?}");
+    let kept = stores
+        .media_store()
+        .lock()
+        .await
+        .expect("the media store opens")
+        .get_media_content(&MediaRequestParameters {
+            source: MediaSource::Plain(fifth),
+            format: MediaFormat::File,
+        })
+        .await
+        .expect("the media store is readable");
+    assert!(kept.is_none(), "the queued file is gone from the device");
     drop(stores);
 
     drop(ui);

@@ -11,22 +11,24 @@ use std::{
 };
 
 use dirac_protocol::{
-    BackendError, Json, ListOp, UserRef,
+    BackendError, ErrorCode, Json, ListOp, UserRef,
     notifications::Matched,
     timeline::{
-        Change, Direction, EditParams, Embedded, EventBody, EventItem, EventParams, EventSummary,
-        Focus, InReplyTo, ItemParams, MarkReadParams, PaginateParams, Paginated, PollAnswer,
-        PollState, PollVotes, Progress, ReactParams, ReactionGroup, ReactionSender, Receipt,
-        RedactParams, SendAttachmentParams, SendParams, SendState, Sent, Shield, ThreadSummary,
-        TimelineItem, TimelineParams, VirtualItem,
+        Cancelled, Change, Direction, EditParams, Embedded, EventBody, EventItem, EventParams,
+        EventSummary, Focus, InReplyTo, ItemParams, MarkReadParams, PaginateParams, Paginated,
+        PollAnswer, PollState, PollVotes, Progress, ReactParams, ReactionGroup, ReactionSender,
+        Receipt, RedactParams, SendAttachmentParams, SendParams, SendState, Sent, Shield,
+        ThreadSummary, TimelineItem, TimelineParams, VirtualItem,
     },
 };
+use eyeball::SharedObservable;
 use eyeball_im::VectorDiff;
 use futures_util::StreamExt;
 use matrix_sdk::{
+    TransmissionProgress,
     room::Receipts,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, OwnedUserId,
+        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId,
         api::client::receipt::create_receipt::v3::ReceiptType,
         events::room::message::RoomMessageEventContent, serde::Raw,
     },
@@ -68,6 +70,9 @@ pub(crate) struct Timelines {
     /// The JSON of events this device sent, by transaction ID, for showing
     /// their local echoes exactly as sent.
     sent: Mutex<VecDeque<(String, Value)>>,
+    /// The send queue's handles of the events this device queued lately,
+    /// for calling one back before its local echo is in a timeline.
+    handles: Mutex<VecDeque<matrix_sdk::send_queue::SendHandle>>,
 }
 
 impl Timelines {
@@ -107,6 +112,24 @@ impl Timelines {
             sent.pop_front();
         }
         sent.push_back((txn_id.to_owned(), content));
+    }
+
+    fn keep_handle(&self, handle: &matrix_sdk::send_queue::SendHandle) {
+        let mut handles = self.handles.lock().unwrap();
+        if handles.len() >= REMEMBERED {
+            handles.pop_front();
+        }
+        handles.push_back(handle.clone());
+    }
+
+    fn handle(&self, txn_id: &str) -> Option<matrix_sdk::send_queue::SendHandle> {
+        self.handles
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|handle| handle.transaction_id().as_str() == txn_id)
+            .cloned()
     }
 
     /// The media type a local echo gives a file or thumbnail at this
@@ -408,6 +431,7 @@ impl Active {
             } => SendState::Failed {
                 recoverable: *is_recoverable,
                 error: error.to_string(),
+                too_large: too_large(error),
             },
             EventSendState::Sent { .. } => SendState::Sent,
         });
@@ -764,8 +788,48 @@ impl Active {
         }
     }
 
+    /// The transaction ID the caller chose, and whether the room's queue
+    /// holds something under it already: a message handed over again after a
+    /// restart.
+    async fn chosen_txn_id(
+        &self,
+        room: &matrix_sdk::Room,
+        txn_id: Option<&str>,
+    ) -> Result<Option<(OwnedTransactionId, bool)>> {
+        let Some(txn_id) = txn_id else {
+            return Ok(None);
+        };
+        let txn_id = OwnedTransactionId::from(txn_id);
+        let store = self.client.state_store();
+        let internal = |e: matrix_sdk::StoreError| {
+            BackendError::internal(format!("reading the send queue: {e}"))
+        };
+        let queued = store
+            .load_send_queue_requests(room.room_id())
+            .await
+            .map_err(internal)?
+            .iter()
+            .any(|request| request.transaction_id == txn_id)
+            || store
+                .load_dependent_queued_requests(room.room_id())
+                .await
+                .map_err(internal)?
+                .iter()
+                .any(|request| *request.own_transaction_id == *txn_id);
+        Ok(Some((txn_id, queued)))
+    }
+
     pub(super) async fn send(&self, params: SendParams) -> Result<Sent> {
+        let _queueing = self.queue_gate.queueing().await?;
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let chosen = self
+            .chosen_txn_id(timeline.room(), params.txn_id.as_deref())
+            .await?;
+        if let Some((txn_id, true)) = &chosen {
+            return Ok(Sent {
+                txn_id: txn_id.to_string(),
+            });
+        }
         let mut content = params.content;
         let object = content
             .as_object_mut()
@@ -776,13 +840,16 @@ impl Active {
             .event_type
             .unwrap_or_else(|| "m.room.message".to_owned());
         let raw = Raw::from_json(serde_json::value::to_raw_value(&content).context("the content")?);
-        let handle = timeline
-            .room()
-            .send_queue()
-            .send_raw(raw, event_type)
+        let queue = timeline.room().send_queue();
+        let mut sending = queue.send_raw(raw, event_type);
+        if let Some((txn_id, _)) = chosen {
+            sending = sending.with_transaction_id(txn_id);
+        }
+        let handle = sending
             .await
             .map_err(|e| BackendError::internal(format!("queueing the event: {e}")))?;
         let txn_id = handle.transaction_id().to_string();
+        self.timelines.keep_handle(&handle);
         self.timelines.remember(&txn_id, content);
         Ok(Sent { txn_id })
     }
@@ -793,7 +860,16 @@ impl Active {
         data: Vec<u8>,
         thumbnail: Option<Vec<u8>>,
     ) -> Result<Sent> {
+        let _queueing = self.queue_gate.queueing().await?;
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let chosen = self
+            .chosen_txn_id(timeline.room(), params.txn_id.as_deref())
+            .await?;
+        if let Some((txn_id, true)) = &chosen {
+            return Ok(Sent {
+                txn_id: txn_id.to_string(),
+            });
+        }
         let mime_type: mime::Mime = params
             .mime_type
             .parse()
@@ -803,7 +879,11 @@ impl Active {
             .as_object_mut()
             .ok_or_else(|| BackendError::bad_request("the content must be an object"))?;
         Self::relate(&timeline, &params.focus, params.reply_to.as_deref(), object).await;
-        let config = attachment_config(object, &params.filename, thumbnail.zip(params.thumbnail))?;
+        let mut config =
+            attachment_config(object, &params.filename, thumbnail.zip(params.thumbnail))?;
+        if let Some((txn_id, _)) = chosen {
+            config = config.txn_id(txn_id);
+        }
 
         // The local echo's content, as the queue announces it, is kept before
         // the stream can show the echo.
@@ -815,8 +895,91 @@ impl Active {
         let handle = queue
             .send_attachment(params.filename, mime_type, data, config)
             .await
+            .map_err(|e| match e {
+                // The file is kept on this device until it is uploaded; the
+                // UI then sends it without keeping it.
+                matrix_sdk::send_queue::RoomSendQueueError::StorageError(e) => BackendError::new(
+                    ErrorCode::Storage,
+                    format!("this device could not keep the file: {e}"),
+                ),
+                e => BackendError::internal(format!("queueing the attachment: {e}")),
+            })?;
+        let txn_id = handle.transaction_id().to_string();
+        self.timelines.keep_handle(&handle);
+        while let Ok(update) = updates.try_recv() {
+            if let matrix_sdk::send_queue::RoomSendQueueUpdate::NewLocalEvent(echo) = update
+                && echo.transaction_id == handle.transaction_id()
+                && let Some(content) = super::send_queue::echo_content(&echo)
+            {
+                self.timelines.remember(&txn_id, content);
+            }
+        }
+        Ok(Sent { txn_id })
+    }
+
+    /// `timeline.sendAttachment` with `direct`: the file is uploaded now,
+    /// encrypted in an encrypted room, and only the event goes through the
+    /// send queue, under the transaction ID the caller chose. Once the file
+    /// is uploaded, `claim` takes the upload away from `media.cancelUpload`:
+    /// when a cancel came first it answers false and nothing is queued, so
+    /// the answer is either "cancelled" or the queued event, never both.
+    pub(super) async fn send_attachment_direct(
+        &self,
+        params: SendAttachmentParams,
+        data: Vec<u8>,
+        thumbnail: Option<Vec<u8>>,
+        progress: SharedObservable<TransmissionProgress>,
+        claim: impl FnOnce() -> bool,
+    ) -> Result<Sent> {
+        // Fails at once when the session is ending; not held during the
+        // upload, which the purge must not wait for.
+        drop(self.queue_gate.queueing().await?);
+        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let chosen = self
+            .chosen_txn_id(timeline.room(), params.txn_id.as_deref())
+            .await?;
+        if let Some((txn_id, true)) = &chosen {
+            return Ok(Sent {
+                txn_id: txn_id.to_string(),
+            });
+        }
+        let mime_type: mime::Mime = params
+            .mime_type
+            .parse()
+            .unwrap_or(mime::APPLICATION_OCTET_STREAM);
+        let mut content = params.content;
+        let object = content
+            .as_object_mut()
+            .ok_or_else(|| BackendError::bad_request("the content must be an object"))?;
+        Self::relate(&timeline, &params.focus, params.reply_to.as_deref(), object).await;
+        let config = attachment_config(object, &params.filename, thumbnail.zip(params.thumbnail))?;
+        let raw = timeline
+            .room()
+            .upload_attachment(&params.filename, &mime_type, data, config, progress)
+            .await
+            .context("uploading the attachment")?;
+        if !claim() {
+            return Err(BackendError::new(
+                ErrorCode::Cancelled,
+                "the upload was cancelled",
+            ));
+        }
+
+        let _queueing = self.queue_gate.queueing().await?;
+        let queue = timeline.room().send_queue();
+        let (_, mut updates) = queue
+            .subscribe()
+            .await
+            .map_err(|e| BackendError::internal(format!("opening the send queue: {e}")))?;
+        let mut send = queue.send_raw(raw, "m.room.message".to_owned());
+        if let Some((txn_id, _)) = chosen {
+            send = send.with_transaction_id(txn_id);
+        }
+        let handle = send
+            .await
             .map_err(|e| BackendError::internal(format!("queueing the attachment: {e}")))?;
         let txn_id = handle.transaction_id().to_string();
+        self.timelines.keep_handle(&handle);
         while let Ok(update) = updates.try_recv() {
             if let matrix_sdk::send_queue::RoomSendQueueUpdate::NewLocalEvent(echo) = update
                 && echo.transaction_id == handle.transaction_id()
@@ -829,6 +992,7 @@ impl Active {
     }
 
     pub(super) async fn edit(&self, params: EditParams) -> Result<()> {
+        let _queueing = self.queue_gate.queueing().await?;
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let item = self.find(&timeline, &params.item_id).await?;
         let event_type = item
@@ -888,6 +1052,7 @@ impl Active {
     }
 
     pub(super) async fn redact(&self, params: RedactParams) -> Result<()> {
+        let _queueing = self.queue_gate.queueing().await?;
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let item = self.find(&timeline, &params.item_id).await?;
         timeline
@@ -897,6 +1062,7 @@ impl Active {
     }
 
     pub(super) async fn react(&self, params: ReactParams) -> Result<()> {
+        let _queueing = self.queue_gate.queueing().await?;
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let item = self.find(&timeline, &params.item_id).await?;
         let extra = params.shortcode.map(|shortcode| {
@@ -920,18 +1086,35 @@ impl Active {
             .context("retrying")?;
         // A recoverable failure stopped the room's queue rather than the
         // request; retrying starts the queue at once.
-        super::send_queue::resume(timeline.room());
+        super::send_queue::resume(&self.queue_gate, timeline.room());
         Ok(())
     }
 
-    pub(super) async fn cancel(&self, params: ItemParams) -> Result<()> {
+    /// Takes back what has not gone out. A message whose request is on its
+    /// way goes out, and the answer says so: the timeline then shows it as
+    /// sent, with the usual means to delete it.
+    pub(super) async fn cancel(&self, params: ItemParams) -> Result<Cancelled> {
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
-        let item = self.find(&timeline, &params.item_id).await?;
-        timeline
+        let item = match self.find(&timeline, &params.item_id).await {
+            Ok(item) => item,
+            // A message queued a moment ago, by the transaction ID it was
+            // queued under: its local echo may not be in the timeline yet.
+            Err(error) => match self.timelines.handle(&params.item_id) {
+                Some(handle) => {
+                    let cancelled = handle
+                        .abort_unless_being_sent()
+                        .await
+                        .map_err(|e| BackendError::internal(format!("canceling: {e}")))?;
+                    return Ok(Cancelled { cancelled });
+                }
+                None => return Err(error),
+            },
+        };
+        let cancelled = timeline
             .abort_send(&item.identifier(), SendTarget::Event)
             .await
             .context("canceling")?;
-        Ok(())
+        Ok(Cancelled { cancelled })
     }
 
     pub(super) async fn mark_read(&self, params: MarkReadParams) -> Result<()> {
@@ -989,6 +1172,22 @@ impl Active {
 /// (a `body` other than the file's name) is handed over as one; everything
 /// else rides along as extra content, which the SDK merges into the event
 /// without overwriting what it sets itself.
+/// Whether a send failed because the homeserver takes no file that large:
+/// refused by the homeserver (413, `M_TOO_LARGE`), or larger than the limit
+/// it advertises, which the SDK checks before uploading.
+fn too_large(error: &matrix_sdk::Error) -> bool {
+    use matrix_sdk::ruma::api::error::ErrorKind;
+    if matches!(
+        error,
+        matrix_sdk::Error::Media(matrix_sdk::media::MediaError::MediaTooLargeToUpload { .. })
+    ) {
+        return true;
+    }
+    error.as_client_api_error().is_some_and(|error| {
+        error.status_code.as_u16() == 413 || error.error_kind() == Some(&ErrorKind::TooLarge)
+    })
+}
+
 fn attachment_config(
     object: &mut serde_json::Map<String, Value>,
     filename: &str,

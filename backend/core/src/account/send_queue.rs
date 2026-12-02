@@ -2,15 +2,24 @@
 //! until the homeserver has it, across restarts.
 //!
 //! The SDK keeps the queue; this keeps it moving. At the start of a run the
-//! queue is held while requests older than [`STALE_AFTER`] are dropped, then
-//! released, which also starts the rooms nobody opens. A failure the SDK
-//! calls recoverable (no connection, a homeserver that is down) stops a
-//! room's queue, and nothing in the SDK starts it again: [`keep_going`] does,
-//! after a pause that grows while the room keeps failing. When a session ends
-//! and the account stays, what was queued is deleted, so that it never goes
-//! out in a later session.
+//! queue is held while requests older than [`STALE_AFTER`] are dropped, and
+//! until the run's first sync has been applied, so that what was queued in an
+//! earlier run is sent with the rooms' current state (whether a room is
+//! encrypted above all); then it is released, which also starts the rooms
+//! nobody opens. A failure the SDK calls recoverable (no connection, a
+//! homeserver that is down) stops a room's queue, and nothing in the SDK
+//! starts it again: [`keep_going`] does, after a pause that grows while the
+//! room keeps failing. When a session ends and the account stays, what was
+//! queued is deleted, so that it never goes out in a later session.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use matrix_sdk::{
@@ -18,14 +27,46 @@ use matrix_sdk::{
     ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId},
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
     sleep::sleep,
-    store::{DependentQueuedRequestKind, QueuedRequestKind},
 };
 use matrix_sdk_ui::sync_service::{State, SyncService};
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
+use dirac_protocol::{BackendError, ErrorCode};
+
 use super::Active;
-use crate::util::raw_value;
+use crate::{error::Result, util::raw_value};
+
+/// What may start the queue, and what may add to it.
+#[derive(Default)]
+pub(crate) struct Gate {
+    /// Set once the run's first sync has been applied.
+    released: AtomicBool,
+    /// Set when the session ends: nothing is queued or started anymore.
+    closed: AtomicBool,
+    /// Held for reading while something is being queued, so that a purge
+    /// waits for it and then finds it.
+    queueing: tokio::sync::RwLock<()>,
+}
+
+impl Gate {
+    /// Whether a room's queue may be started.
+    fn open(&self) -> bool {
+        self.released.load(Ordering::SeqCst) && !self.closed.load(Ordering::SeqCst)
+    }
+
+    /// To hold while queueing something. Fails once the session is ending.
+    pub(crate) async fn queueing(&self) -> Result<tokio::sync::RwLockReadGuard<'_, ()>> {
+        let guard = self.queueing.read().await;
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(BackendError::new(
+                ErrorCode::Cancelled,
+                "the session is ending",
+            ));
+        }
+        Ok(guard)
+    }
+}
 
 /// Queued requests older than this are dropped at the next start instead of
 /// being sent, as v1.9.x dropped its journal's.
@@ -100,9 +141,20 @@ pub(super) async fn prepare(client: &Client) -> Vec<(String, Value)> {
     kept
 }
 
-/// Lets the queue send.
-pub(super) async fn release(client: &Client) {
-    client.send_queue().set_enabled(true).await;
+/// Lets the queue send once the run's first sync has been applied. Until
+/// then the SDK only knows the rooms' state as the last run left it, and
+/// would, for instance, send a file in plaintext to a room that turned
+/// encryption on meanwhile. Offline, the queue stays held, as it would be
+/// anyway.
+pub(super) async fn release(active: Arc<Active>) {
+    active.first_sync().await;
+    // The session may have ended meanwhile.
+    let _queueing = active.queue_gate.queueing.read().await;
+    if active.queue_gate.closed.load(Ordering::SeqCst) {
+        return;
+    }
+    active.queue_gate.released.store(true, Ordering::SeqCst);
+    active.client.send_queue().set_enabled(true).await;
 }
 
 /// Waits while the sync has no connection to the homeserver.
@@ -168,7 +220,9 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                 Err(RecvError::Closed) => return,
             },
             Some(room_id) = waiting.next() => {
-                if let Some(room) = active.client.get_room(&room_id) {
+                if active.queue_gate.open()
+                    && let Some(room) = active.client.get_room(&room_id)
+                {
                     room.send_queue().set_enabled(true);
                 }
             }
@@ -176,69 +230,29 @@ pub(super) async fn keep_going(active: Arc<Active>) {
     }
 }
 
-/// Starts a room's queue again, for a retry the user asked for.
-pub(super) fn resume(room: &Room) {
-    room.send_queue().set_enabled(true);
+/// Starts a room's queue again, for a retry the user asked for. Before the
+/// queue is released, the release starts it.
+pub(super) fn resume(gate: &Gate, room: &Room) {
+    if gate.open() {
+        room.send_queue().set_enabled(true);
+    }
 }
 
 /// Deletes everything the account queued, the bytes of queued files
-/// included, and stops the queue. For a session that ended while the account
-/// stays: a later session on the same stores must not send any of it.
-pub(super) async fn purge(client: &Client) {
-    let queue = client.send_queue();
-    queue.set_enabled(false).await;
-    let store = client.state_store();
-    let rooms = match store.load_rooms_with_unsent_requests().await {
-        Ok(rooms) => rooms,
-        Err(error) => {
-            tracing::warn!(%error, "could not read the send queue to empty it");
-            return;
-        }
-    };
-    let media = client.media_store().lock().await;
-    let mut purged = 0;
-    for room_id in rooms {
-        for request in store
-            .load_send_queue_requests(&room_id)
-            .await
-            .unwrap_or_default()
-        {
-            if let (QueuedRequestKind::MediaUpload { cache_key, .. }, Ok(media)) =
-                (&request.kind, &media)
-                && let Err(error) = media.remove_media_content(cache_key).await
-            {
-                tracing::warn!(%error, "could not delete a queued file");
-            }
-            match store
-                .remove_send_queue_request(&room_id, &request.transaction_id)
-                .await
-            {
-                Ok(_) => purged += 1,
-                Err(error) => tracing::warn!(%error, "could not delete a queued request"),
-            }
-        }
-        for request in store
-            .load_dependent_queued_requests(&room_id)
-            .await
-            .unwrap_or_default()
-        {
-            if let (DependentQueuedRequestKind::UploadFileOrThumbnail { cache_key, .. }, Ok(media)) =
-                (&request.kind, &media)
-                && let Err(error) = media.remove_media_content(cache_key).await
-            {
-                tracing::warn!(%error, "could not delete a queued file");
-            }
-            match store
-                .remove_dependent_queued_request(&room_id, &request.own_transaction_id)
-                .await
-            {
-                Ok(_) => purged += 1,
-                Err(error) => tracing::warn!(%error, "could not delete a queued request"),
-            }
-        }
-    }
-    if purged > 0 {
-        tracing::info!(purged, "emptied the send queue of an ended session");
+/// included, and stops the queue for good. For a session that ended while
+/// the account stays: a later session on the same stores must not send any
+/// of it.
+///
+/// Nothing is queued or started from here on, what is being queued is waited
+/// for, and an upload in flight is stopped. An event in flight cannot be
+/// called back: it goes out, and nothing queued after it does.
+pub(super) async fn purge(client: &Client, gate: &Gate) {
+    gate.closed.store(true, Ordering::SeqCst);
+    let _queueing = gate.queueing.write().await;
+    match client.send_queue().clear().await {
+        Ok(0) => {}
+        Ok(purged) => tracing::info!(purged, "emptied the send queue of an ended session"),
+        Err(error) => tracing::warn!(%error, "could not empty the send queue"),
     }
 }
 

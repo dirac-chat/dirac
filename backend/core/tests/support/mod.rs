@@ -333,6 +333,28 @@ impl Ui {
             .await
     }
 
+    /// Sends a command without waiting for its answer, which `answer` waits
+    /// for, so that other commands can go meanwhile.
+    pub fn start<C: Command>(&mut self, account: Option<&str>, params: C::Params) -> u32 {
+        let id = self.id();
+        self.backend.handle(
+            &self.conn,
+            Up::Req {
+                id,
+                account: account.map(str::to_owned),
+                method: C::NAME.to_owned(),
+                params: serde_json::to_value(params).unwrap(),
+            },
+        );
+        id
+    }
+
+    /// The answer to a command `start` sent.
+    pub async fn answer<C: Command>(&mut self, id: u32) -> Result<C::Result, BackendError> {
+        let result = self.until(C::NAME, |ui| ui.results.remove(&id)).await;
+        result.map(|value| serde_json::from_value(value).expect("the result has the declared type"))
+    }
+
     /// Sends a command and waits for its result, answering each question
     /// it asks with what `answer` makes of it.
     pub async fn try_request_answering<C: Command>(

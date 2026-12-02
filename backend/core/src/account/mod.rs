@@ -37,17 +37,17 @@ use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
     AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, Command,
     CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoRecover, CryptoResetIdentity,
-    DevicesDelete, DevicesRename, ErrorCode, EventRaw, HomeserverFeaturesOf, MediaUpload,
-    NotificationsList, NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules,
-    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomForget,
-    RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
-    RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe, TimelineCancel,
-    TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
-    TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore,
-    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    DevicesDelete, DevicesRename, ErrorCode, EventRaw, HomeserverFeaturesOf, MediaCancelUpload,
+    MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
+    NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan,
+    RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave,
+    RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe,
+    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
+    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
+    UserUnignore, VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
-    media::{UploadParams, UploadProgress},
+    media::UploadProgress,
     session::SyncState,
 };
 use eyeball::{SharedObservable, Subscriber};
@@ -168,6 +168,8 @@ pub(crate) struct Active {
     /// out elsewhere). The sync is stopped then, whatever state the SDK left
     /// it in.
     pub ended: SharedObservable<bool>,
+    /// What may start the send queue, and what may add to it.
+    pub queue_gate: Arc<send_queue::Gate>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -256,6 +258,9 @@ pub(crate) struct Inner {
     /// Gives up the single sign-on that is waiting for the browser.
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     sso_waiting: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    /// Stops each `media.upload` in flight that has a progress name, by
+    /// name.
+    uploads: Mutex<std::collections::HashMap<String, futures_util::future::AbortHandle>>,
 }
 
 #[derive(Clone)]
@@ -298,6 +303,7 @@ impl AccountBackend {
             discovered: Mutex::new(Vec::new()),
             summary: SharedObservable::new(summary),
             sso_waiting: Mutex::new(None),
+            uploads: Default::default(),
         });
         let starting = inner.clone();
         spawn(async move {
@@ -326,12 +332,44 @@ impl AccountBackend {
     pub fn request(&self, conn: &Arc<Connection>, id: u32, request: Request, key: Option<String>) {
         let inner = self.inner.clone();
         let conn = conn.clone();
-        if let Request::MediaUpload(params) = request {
+        let direct = match &request {
+            Request::MediaUpload(params) => Some(params.progress.clone()),
+            Request::TimelineSendAttachment(params) if params.direct.is_some() => {
+                Some(params.direct.clone())
+            }
+            _ => None,
+        };
+        if let Some(name) = direct {
+            let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+            if let Some(name) = &name {
+                inner.uploads.lock().unwrap().insert(name.clone(), abort);
+            }
             spawn(async move {
                 let key = key.unwrap_or_else(|| inner.slot.clone());
-                let result = inner.upload(&conn, &key, params).await;
+                // Stopping drops the upload, and with it its request.
+                let result = futures_util::future::Abortable::new(
+                    inner.upload(&conn, &key, request),
+                    registration,
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    Err(BackendError::new(
+                        ErrorCode::Cancelled,
+                        "the upload was cancelled",
+                    ))
+                });
+                if let Some(name) = name {
+                    inner.uploads.lock().unwrap().remove(&name);
+                }
                 conn.respond(id, result);
             });
+            return;
+        }
+        if let Request::MediaCancelUpload(params) = request {
+            if let Some(abort) = inner.uploads.lock().unwrap().remove(&params.progress) {
+                abort.abort();
+            }
+            conn.respond(id, reply::<MediaCancelUpload>(()));
             return;
         }
         spawn(async move {
@@ -449,22 +487,23 @@ fn reply<C: Command>(result: C::Result) -> Result<Value> {
 }
 
 impl Inner {
-    /// `media.upload`. With a progress name, the connection that asked
-    /// hears how far the upload got through `uploadProgress` events.
-    async fn upload(
-        &self,
-        conn: &Arc<Connection>,
-        key: &str,
-        params: UploadParams,
-    ) -> Result<Value> {
-        let data = self
-            .host
-            .take_file(&params.file.id)
-            .await
-            .ok_or_else(|| BackendError::not_found("the host does not have this file"))?;
-        let active = self.active().await?;
+    /// `media.upload`, or `timeline.sendAttachment` with `direct`. With a
+    /// progress name, the connection that asked hears how far the upload got
+    /// through `uploadProgress` events.
+    async fn upload(&self, conn: &Arc<Connection>, key: &str, request: Request) -> Result<Value> {
+        let take = |id: String| async move {
+            self.host
+                .take_file(&id)
+                .await
+                .ok_or_else(|| BackendError::not_found("the host does not have this file"))
+        };
         let progress = SharedObservable::new(TransmissionProgress::default());
-        if let Some(name) = params.progress.clone() {
+        let name = match &request {
+            Request::MediaUpload(params) => params.progress.clone(),
+            Request::TimelineSendAttachment(params) => params.direct.clone(),
+            _ => None,
+        };
+        if let Some(name) = name {
             let mut updates = progress.subscribe();
             let conn = conn.clone();
             // Under the name the connection gave the account.
@@ -487,7 +526,32 @@ impl Inner {
                 }
             });
         }
-        reply::<MediaUpload>(active.upload(params, data, progress).await?)
+        match request {
+            Request::MediaUpload(params) => {
+                let data = take(params.file.id.clone()).await?;
+                let active = self.active().await?;
+                reply::<MediaUpload>(active.upload(params, data, progress).await?)
+            }
+            Request::TimelineSendAttachment(params) => {
+                let data = take(params.file.id.clone()).await?;
+                let thumbnail = match &params.thumbnail {
+                    Some(thumbnail) => Some(take(thumbnail.file.id.clone()).await?),
+                    None => None,
+                };
+                let active = self.active().await?;
+                let name = params.direct.clone();
+                let claim = || match name {
+                    Some(name) => self.uploads.lock().unwrap().remove(&name).is_some(),
+                    None => true,
+                };
+                reply::<TimelineSendAttachment>(
+                    active
+                        .send_attachment_direct(params, data, thumbnail, progress, claim)
+                        .await?,
+                )
+            }
+            _ => Err(BackendError::internal("not an upload")),
+        }
     }
 
     /// The logged-in account, once a restore in progress has finished.
@@ -697,7 +761,9 @@ impl Inner {
                 reply::<DevicesDelete>(self.active().await?.delete_devices(p, asker).await?)
             }
             // Goes through `Account::request`, which knows who asked.
-            Request::MediaUpload(_) => Err(BackendError::internal("an upload went astray")),
+            Request::MediaUpload(_) | Request::MediaCancelUpload(_) => {
+                Err(BackendError::internal("an upload went astray"))
+            }
             Request::ProfileSetDisplayName(p) => {
                 let name = self.active().await?.set_display_name(p).await?;
                 self.update_summary(|s| s.display_name = name);

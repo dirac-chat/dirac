@@ -120,6 +120,9 @@ pub enum SendState {
     Failed {
         recoverable: bool,
         error: String,
+        /// The homeserver refused a file as larger than it takes.
+        #[serde(default, rename = "tooLarge")]
+        too_large: bool,
     },
     Sent,
 }
@@ -383,6 +386,12 @@ pub struct SendParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reply_to: Option<String>,
+    /// The transaction ID to queue it under, chosen by the caller so that it
+    /// can hand the same message over again after a restart: a second call
+    /// with an ID that is still queued queues nothing and answers the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub txn_id: Option<String>,
 }
 
 /// An attachment, queued like a message: it is in the timeline at once, and
@@ -414,6 +423,21 @@ pub struct SendAttachmentParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reply_to: Option<String>,
+    /// The transaction ID to queue it under, chosen by the caller so that it
+    /// can hand the same message over again after a restart: a second call
+    /// with an ID that is still queued queues nothing and answers the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub txn_id: Option<String>,
+    /// Uploads the file now instead of keeping it on this device until it
+    /// is uploaded, for a file the device cannot keep. Names the upload as
+    /// `media.upload`'s `progress` does: the connection hears how far it got
+    /// through `uploadProgress` events, and `media.cancelUpload` stops it.
+    /// The answer comes once the file is uploaded and the event is queued; a
+    /// restart before then loses the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub direct: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -430,6 +454,15 @@ pub struct AttachmentThumbnail {
 pub struct Sent {
     /// The transaction ID of the local echo.
     pub txn_id: String,
+}
+
+/// What `timeline.cancel` did.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Cancelled {
+    /// False when the message could not be called back: it is being sent or
+    /// was sent, and shows as sent once the homeserver has it.
+    pub cancelled: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

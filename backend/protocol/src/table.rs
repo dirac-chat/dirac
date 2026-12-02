@@ -263,7 +263,11 @@ commands! {
     /// Adds the reaction, or removes it if the account already sent it.
     "timeline.react" => TimelineReact(ReactParams) -> (), Account;
     "timeline.retry" => TimelineRetry(ItemParams) -> (), Account;
-    "timeline.cancel" => TimelineCancel(ItemParams) -> (), Account;
+    /// Takes back a message that has not gone out. A message that is being
+    /// sent goes out anyway, and the answer says so. The item may also be
+    /// named by the transaction ID `timeline.send` or
+    /// `timeline.sendAttachment` answered, before its local echo shows.
+    "timeline.cancel" => TimelineCancel(ItemParams) -> Cancelled, Account;
     /// Marks everything in the timeline as read.
     "timeline.markRead" => TimelineMarkRead(MarkReadParams) -> (), Account;
     /// The full JSON of one event, for view-source.
@@ -365,6 +369,8 @@ commands! {
     /// Uploads a file the host took in and returns its address. The file is
     /// stored as it is; encrypting it is up to whoever hands it over.
     "media.upload" => MediaUpload(UploadParams) -> Uploaded, Account;
+    /// Stops the upload named `progress`, which then fails `cancelled`.
+    "media.cancelUpload" => MediaCancelUpload(CancelUploadParams) -> (), Account;
     /// Changes the name the account shows to others. The `accounts` stream
     /// carries the new name.
     "profile.setDisplayName" => ProfileSetDisplayName(SetDisplayNameParams) -> (), Account;

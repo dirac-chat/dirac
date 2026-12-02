@@ -71,6 +71,9 @@ pub enum ErrorCode {
     /// It is in the way of something already there, such as a login of an
     /// account that is signed in on this device already.
     Conflict,
+    /// This device could not store what the command needed: too large for
+    /// its storage, or out of space.
+    Storage,
     Internal,
 }
 

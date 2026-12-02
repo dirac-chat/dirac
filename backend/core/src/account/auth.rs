@@ -1191,6 +1191,7 @@ impl Inner {
             resetting: Default::default(),
             resets_done: Default::default(),
             ended: eyeball::SharedObservable::new(false),
+            queue_gate: Default::default(),
             tasks: Default::default(),
         });
 
@@ -1235,6 +1236,7 @@ impl Inner {
         let session_client = client.clone();
         let sync = active.sync.clone();
         let ended = active.ended.clone();
+        let queue_gate = active.queue_gate.clone();
         active.keep(spawn(async move {
             let store = async || {
                 if let Err(error) = this.save_session(&session_client).await {
@@ -1259,7 +1261,7 @@ impl Inner {
                             super::stop_sync(&sync).await;
                             // What was queued must not go out when the
                             // account signs in again on these stores.
-                            super::send_queue::purge(&session_client).await;
+                            super::send_queue::purge(&session_client, &queue_gate).await;
                             // The SDK may leave its sync in an error state
                             // for this: the session shows it as stopped.
                             ended.set(true);
@@ -1282,7 +1284,7 @@ impl Inner {
         active.keep(spawn(super::reconcile::own_membership_task(active.clone())));
         active.keep(spawn(super::warm::warm_task(active.clone())));
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
-        super::send_queue::release(&client).await;
+        active.keep(spawn(super::send_queue::release(active.clone())));
 
         // Published under the lock shutdown takes to say it is closing, so
         // that either it sees this account active and stops it, or this
@@ -1392,7 +1394,7 @@ impl Inner {
                 .context("starting to sign out")?;
             super::stop_sync(&active.sync).await;
             // Before the stores go: nothing queued goes out after this.
-            super::send_queue::purge(&active.client).await;
+            super::send_queue::purge(&active.client, &active.queue_gate).await;
             let ended = match active.client.logout().await.context("logging out") {
                 Ok(()) => true,
                 // Signed out elsewhere, or by the homeserver.

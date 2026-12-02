@@ -27,6 +27,13 @@ pub struct UploadParams {
     pub progress: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelUploadParams {
+    /// The `progress` name of the upload.
+    pub progress: String,
+}
+
 /// The data of an `uploadProgress` event: how much of the file named
 /// `progress` went to the homeserver.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

@@ -102,11 +102,27 @@ export type BeginLogin = {
  */
 account: string, };
 
+export type CancelUploadParams = { 
+/**
+ * The `progress` name of the upload.
+ */
+progress: string, };
+
 export type CancelVerificationParams = { flowId: string, 
 /**
  * The two devices show different things: somebody may be listening in.
  */
 mismatch: boolean, };
+
+/**
+ * What `timeline.cancel` did.
+ */
+export type Cancelled = { 
+/**
+ * False when the message could not be called back: it is being sent or
+ * was sent, and shows as sent once the homeserver has it.
+ */
+cancelled: boolean, };
 
 /**
  * What this host can do. The UI branches on these, never on the platform.
@@ -194,7 +210,7 @@ export type EnableRecoveryParams = {
  */
 passphrase?: string, };
 
-export type ErrorCode = "matrix" | "network" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "internal";
+export type ErrorCode = "matrix" | "network" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "storage" | "internal";
 
 /**
  * What an event shows. Message-like events carry the raw JSON `content` of
@@ -940,7 +956,22 @@ content: JsonValue, thumbnail?: AttachmentThumbnail,
 /**
  * The event this one replies to. The backend adds the relation.
  */
-replyTo?: string, };
+replyTo?: string, 
+/**
+ * The transaction ID to queue it under, chosen by the caller so that it
+ * can hand the same message over again after a restart: a second call
+ * with an ID that is still queued queues nothing and answers the same.
+ */
+txnId?: string, 
+/**
+ * Uploads the file now instead of keeping it on this device until it
+ * is uploaded, for a file the device cannot keep. Names the upload as
+ * `media.upload`'s `progress` does: the connection hears how far it got
+ * through `uploadProgress` events, and `media.cancelUpload` stops it.
+ * The answer comes once the file is uploaded and the event is queued; a
+ * restart before then loses the file.
+ */
+direct?: string, };
 
 export type SendParams = { roomId: string, focus: Focus, 
 /**
@@ -954,9 +985,19 @@ eventType?: string,
 /**
  * The event this one replies to. The backend adds the relation.
  */
-replyTo?: string, };
+replyTo?: string, 
+/**
+ * The transaction ID to queue it under, chosen by the caller so that it
+ * can hand the same message over again after a restart: a second call
+ * with an ID that is still queued queues nothing and answers the same.
+ */
+txnId?: string, };
 
-export type SendState = { "t": "pending", progress?: Progress, } | { "t": "failed", recoverable: boolean, error: string, } | { "t": "sent" };
+export type SendState = { "t": "pending", progress?: Progress, } | { "t": "failed", recoverable: boolean, error: string, 
+/**
+ * The homeserver refused a file as larger than it takes.
+ */
+tooLarge: boolean, } | { "t": "sent" };
 
 export type Sent = { 
 /**
@@ -1351,7 +1392,7 @@ export interface Commands {
   'timeline.redact': { params: RedactParams; result: null };
   'timeline.react': { params: ReactParams; result: null };
   'timeline.retry': { params: ItemParams; result: null };
-  'timeline.cancel': { params: ItemParams; result: null };
+  'timeline.cancel': { params: ItemParams; result: Cancelled };
   'timeline.markRead': { params: MarkReadParams; result: null };
   'event.raw': { params: EventParams; result: JsonValue };
   'room.create': { params: CreateRoomParams; result: RoomIdResult };
@@ -1386,6 +1427,7 @@ export interface Commands {
   'verification.confirm': { params: VerificationParams; result: null };
   'verification.cancel': { params: CancelVerificationParams; result: null };
   'media.upload': { params: UploadParams; result: Uploaded };
+  'media.cancelUpload': { params: CancelUploadParams; result: null };
   'profile.setDisplayName': { params: SetDisplayNameParams; result: null };
   'profile.setAvatar': { params: SetAvatarParams; result: null };
   'user.rooms': { params: UserParams; result: UserRooms };
@@ -1479,6 +1521,7 @@ export const COMMANDS = {
   'verification.confirm': { scope: 'account' },
   'verification.cancel': { scope: 'account' },
   'media.upload': { scope: 'account' },
+  'media.cancelUpload': { scope: 'account' },
   'profile.setDisplayName': { scope: 'account' },
   'profile.setAvatar': { scope: 'account' },
   'user.rooms': { scope: 'account' },
