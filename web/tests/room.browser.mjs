@@ -431,6 +431,32 @@ const run = async (page) => {
     )
   );
 
+  // A picture opens in one viewer for the whole room: it steps to the room's
+  // other pictures, and its strip shows all of them, the open one marked.
+  await image.click();
+  const closeViewer = page.getByRole('button', { name: 'Close image viewer' }).first();
+  await closeViewer.waitFor(PATIENCE);
+  const inStrip = (alt) => page.locator(`button[aria-label="${alt}"]`);
+  const current = (alt) =>
+    eventually(async () => (await inStrip(alt).getAttribute('aria-current')) === 'true', PATIENCE);
+  await current('sunset.png');
+  await inStrip('the numbers').waitFor();
+  const previousImage = page.getByRole('button', { name: 'Previous image' });
+  const nextImage = page.getByRole('button', { name: 'Next image' });
+  assert.equal(await previousImage.isDisabled(), true);
+  await nextImage.click();
+  await current('the numbers');
+  await eventually(() => previousImage.isEnabled(), PATIENCE);
+  assert.equal(await nextImage.isDisabled(), true);
+  await previousImage.click();
+  await current('sunset.png');
+  // A picture of the strip opens when it is chosen.
+  await eventually(() => nextImage.isEnabled(), PATIENCE);
+  await inStrip('the numbers').click();
+  await current('the numbers');
+  await closeViewer.click();
+  await closeViewer.waitFor({ state: 'detached', ...PATIENCE });
+
   // Someone typing is announced, and the announcement goes away.
   await friend.setTyping(talk, true);
   await page.getByText('is typing...').waitFor(PATIENCE);

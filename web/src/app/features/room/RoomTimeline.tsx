@@ -48,6 +48,7 @@ import {
   EventPreviewList,
   ShownEventsContext,
   UtdContent,
+  ImageThumbnailPreference,
 } from '../../components/message';
 import { getEventDisplayBody } from '../../utils/room';
 import { useSetting } from '../../state/hooks/settings';
@@ -89,6 +90,7 @@ import { useMessageParsing } from './useMessageParsing';
 import { TimelineRow, buildRows, reachedStart, rowForEvent } from './timelineRows';
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
+import { useTimelineImageViewer } from './timelineImageViewer';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
   ({ position, className, ...props }, ref) => (
@@ -200,6 +202,10 @@ type TimelineRowContext = {
   onPinToggle: (eventId: string) => void;
   onOpenThread?: (eventId: string) => void;
   onOpenReply: MouseEventHandler;
+  /** Opens the timeline's image viewer on a picture. */
+  onImageViewerRequest: (eventId: string, alt: string) => void;
+  /** The size of pictures in the timeline, when they show as thumbnails. */
+  thumbnailPreference?: ImageThumbnailPreference;
 };
 
 type TimelineRowProps = {
@@ -244,6 +250,12 @@ const renderMessageBody = (
             {...props}
             autoPlay={ctx.mediaAutoLoad}
             senderId={item.sender}
+            onImageViewerRequest={
+              item.eventId
+                ? (alt) => ctx.onImageViewerRequest(item.eventId as string, alt)
+                : undefined
+            }
+            thumbnailPreference={ctx.thumbnailPreference}
             showDeveloperTools={ctx.showDeveloperTools}
             renderImage={(p) => <Image {...p} />}
             renderViewer={(p) => <ImageViewer {...p} />}
@@ -268,6 +280,10 @@ const renderMessageBody = (
         urlPreview={ctx.showUrlPreview}
         htmlReactParserOptions={ctx.htmlReactParserOptions}
         linkifyOpts={ctx.linkifyOpts}
+        onImageViewerRequest={
+          item.eventId ? (alt) => ctx.onImageViewerRequest(item.eventId as string, alt) : undefined
+        }
+        imageThumbnailPreference={ctx.thumbnailPreference}
         showDeveloperTools={ctx.showDeveloperTools}
         outlineAttachment={ctx.messageLayout === MessageLayout.Bubble}
       />
@@ -653,6 +669,19 @@ export function RoomTimeline({
   );
   const itemsRef = useRef<ReadonlyArray<TimelineItem>>(items);
   itemsRef.current = items;
+
+  // One image viewer for the timeline, stepping through all its pictures.
+  const imageViewer = useTimelineImageViewer(items);
+  const [timelineImageThumbnails] = useSetting(settingsAtom, 'timelineImageThumbnails');
+  const thumbnailPreference = useMemo<ImageThumbnailPreference | undefined>(() => {
+    if (!timelineImageThumbnails) return undefined;
+    const dpr = typeof window === 'undefined' ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    return {
+      width: Math.round(300 * dpr),
+      height: Math.round(400 * dpr),
+      resizeMethod: 'scale',
+    };
+  }, [timelineImageThumbnails]);
   // The events loaded here, for the previews of the messages a pin names.
   const shownEvents = useMemo(() => {
     const events = new Map<string, EventItem>();
@@ -1344,6 +1373,8 @@ export function RoomTimeline({
       // A thread has no threads of its own.
       onOpenThread: inThread ? undefined : onOpenThread,
       onOpenReply: handleOpenReply,
+      onImageViewerRequest: imageViewer.open,
+      thumbnailPreference,
     }),
     [
       roomId,
@@ -1376,6 +1407,8 @@ export function RoomTimeline({
       inThread,
       onOpenThread,
       handleOpenReply,
+      imageViewer.open,
+      thumbnailPreference,
     ]
   );
 
@@ -1544,6 +1577,7 @@ export function RoomTimeline({
             </Chip>
           </TimelineFloat>
         )}
+        {imageViewer.viewer}
         <MessageViewerRenderer />
       </Box>
     </ShownEventsContext.Provider>
