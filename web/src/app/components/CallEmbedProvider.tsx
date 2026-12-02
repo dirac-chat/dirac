@@ -12,10 +12,11 @@ import {
   useCallJoined,
   useCallThemeSync,
 } from '../hooks/useCallEmbed';
-import { callAttemptAtom, callChatAtom, callEmbedAtom } from '../state/callEmbed';
+import { callAttemptAtom, callChatAtom, callEmbedAtom, callRefusedAtom } from '../state/callEmbed';
 import { CallEmbed } from '../plugins/call';
 import { CallRetry } from '../plugins/call/CallRetry';
 import { useAccount, useBackend, useStreamItem } from '../../backend/hooks';
+import { BackendError } from '../../backend/client';
 import { ThemeKind, useTheme } from '../hooks/useTheme';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
@@ -57,6 +58,7 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
 
   // Starts (or, on a retry, replaces) the embed for a call. Kept in a ref so the retry
   // controller, created once, always uses the current account, theme and container.
+  const setCallRefused = useSetAtom(callRefusedAtom);
   const launchRef = useRef<(params: CallStartParams) => void>(undefined);
   launchRef.current = (params) => {
     const container = callEmbedRef.current;
@@ -73,6 +75,7 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
       homeserver: summary.homeserver,
     };
     const themeKind = theme.kind === ThemeKind.Dark ? 'dark' : 'light';
+    setCallRefused(undefined);
     // The previous attempt's driver stops before the next one starts.
     setCallEmbed(undefined);
     setCallEmbed(createCallEmbed(client, identity, params, themeKind, container));
@@ -146,7 +149,12 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
     removeReadyListener = callEmbed.onReady(() => {
       clearStartup();
     });
-    removePreparingErrorListener = callEmbed.onPreparingError(() => {
+    removePreparingErrorListener = callEmbed.onPreparingError((error) => {
+      // One call per account: a call in another window goes on, and this
+      // one is not retried.
+      if (error instanceof BackendError && error.code === 'conflict') {
+        setCallRefused(callEmbed.roomId);
+      }
       failStartup();
     });
     startupTimer = window.setTimeout(() => {
@@ -156,7 +164,7 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
     return () => {
       clearStartup();
     };
-  }, [callEmbed, setCallEmbed]);
+  }, [callEmbed, setCallEmbed, setCallRefused]);
 
   // A failed EC shows its own error page (details, Reconnect, Close), which must be seen,
   // except while it is being retried.

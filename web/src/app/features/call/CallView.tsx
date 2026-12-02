@@ -1,6 +1,6 @@
 import React, { RefObject, useRef } from 'react';
 import { Badge, Box, Button, color, Header, Scroll, Spinner, Text, toRem } from 'folds';
-import { useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
 import {
   useCallAttempt,
   useCallEmbed,
@@ -9,7 +9,7 @@ import {
   useCallErrorMessage,
   useCallRetry,
 } from '../../hooks/useCallEmbed';
-import { callEmbedAtom } from '../../state/callEmbed';
+import { callEmbedAtom, callRefusedAtom } from '../../state/callEmbed';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { PrescreenControls } from './PrescreenControls';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
@@ -91,6 +91,14 @@ function AlreadyInCallMessage() {
   );
 }
 
+function InOtherWindowMessage() {
+  return (
+    <Text style={{ margin: 'auto', color: color.Warning.Main }} size="L400" align="Center">
+      You are in a call in another window — End it there to join here!
+    </Text>
+  );
+}
+
 type CallViewProps = {
   details: RoomDetails;
   direct: boolean;
@@ -109,6 +117,7 @@ function CallPrescreen({ details, direct }: CallViewProps) {
 
   const callEmbed = useCallEmbed();
   const inOtherCall = callEmbed && callEmbed.roomId !== roomId;
+  const refused = useAtomValue(callRefusedAtom) === roomId && !callEmbed;
 
   const desktopSettings = useDesktopSettings();
   // Fail closed while the settings are still loading (areCallsDisabled treats
@@ -147,7 +156,9 @@ function CallPrescreen({ details, direct }: CallViewProps) {
           />
           {desktopSettings?.callsDisabled ? <CallsDisabledMessage /> : <ProxyCallWarning />}
           <Box className={css.PrescreenMessage} alignItems="Center">
+            {refused && <InOtherWindowMessage />}
             {!inOtherCall &&
+              !refused &&
               (hasPermission ? (
                 <JoinMessage hasParticipant={hasParticipant} livekitSupported={livekitSupported} />
               ) : (
