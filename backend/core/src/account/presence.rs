@@ -383,6 +383,18 @@ impl Schedule {
         changed.then(|| shown(user, entry)).flatten()
     }
 
+    /// Records what the account just told its homeserver about itself, so
+    /// that a list showing the account follows at once instead of at its
+    /// next check. A check of the account under way stays under way.
+    fn told(&mut self, user: &UserId, known: Known, now: Instant) -> Option<UserPresence> {
+        let in_flight = self.in_flight.contains(user);
+        let changed = self.answered(user, Outcome::Known(known), now);
+        if in_flight {
+            self.in_flight.insert(user.to_owned());
+        }
+        changed
+    }
+
     /// Drops the answers about users nobody wants once there are too many.
     fn trim(&mut self) {
         if self.entries.len() <= KEPT {
@@ -1061,6 +1073,22 @@ async fn tell(active: &Active, state: PresenceState) {
                 probe
             };
             presence.own_shown.send_modify(|own| own.presence = state);
+            let known = Known {
+                presence: state,
+                status_msg: presence.own.lock().unwrap().status_msg.clone(),
+                currently_active: state == PresenceState::Online,
+                last_active_ts: Some(now_ms()),
+                checked_ts: now_ms(),
+            };
+            let changed =
+                presence
+                    .schedule
+                    .lock()
+                    .unwrap()
+                    .told(&active.user_id, known, Instant::now());
+            if let Some(changed) = changed {
+                let _ = presence.answers.send(changed);
+            }
             tracing::debug!(?state, "own presence told");
             if probe {
                 self::probe(active).await;
@@ -1366,6 +1394,37 @@ mod tests {
             Next::Until(at) => assert!(at >= later + FIRST_BACKOFF.mul_f64(0.79)),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn what_the_account_tells_shows_at_once() {
+        let mut schedule = Schedule::default();
+        let me = user(0);
+        demand(&mut schedule, vec![me.clone()], vec![]);
+        let start = Instant::now();
+        assert_eq!(
+            schedule.next(start, OwnView::default()),
+            Next::Check(me.clone(), Kind::Fill)
+        );
+        schedule.sent(&me, Kind::Fill, start);
+        let Outcome::Known(offline) = state(PresenceState::Offline) else {
+            unreachable!()
+        };
+        let mut online = offline.clone();
+        online.presence = PresenceState::Online;
+        let shown = schedule.told(&me, online, start).expect("a change");
+        assert_eq!(shown.presence, PresenceState::Online);
+        assert!(
+            schedule.in_flight.contains(&me),
+            "the check under way stays"
+        );
+        // The check's answer comes later and counts as usual.
+        assert!(
+            schedule
+                .answered(&me, Outcome::Known(offline), start)
+                .is_some()
+        );
+        assert!(!schedule.in_flight.contains(&me));
     }
 
     #[test]
