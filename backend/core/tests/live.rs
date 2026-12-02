@@ -8395,9 +8395,11 @@ async fn presence_fills_a_big_room_at_the_pace() {
         .await;
     let opened = std::time::Instant::now();
     let total = joined.len();
-    ui.until("the list filled", |ui| {
-        (ui.replica(list).keyed.len() >= total).then_some(())
-    })
+    ui.until_within(
+        std::time::Duration::from_secs(180),
+        "the list filled",
+        |ui| (ui.replica(list).keyed.len() >= total).then_some(()),
+    )
     .await;
     let filled = opened.elapsed();
     let deadline = opened + std::time::Duration::from_secs(60 * minutes);

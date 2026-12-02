@@ -304,12 +304,18 @@ impl Ui {
     }
 
     /// Takes in messages until `done` says so.
-    pub async fn until<T>(
+    pub async fn until<T>(&mut self, what: &str, done: impl FnMut(&mut Self) -> Option<T>) -> T {
+        self.until_within(PATIENCE, what, done).await
+    }
+
+    /// [`Ui::until`], for something that takes longer than `PATIENCE`.
+    pub async fn until_within<T>(
         &mut self,
+        patience: Duration,
         what: &str,
         mut done: impl FnMut(&mut Self) -> Option<T>,
     ) -> T {
-        let deadline = tokio::time::Instant::now() + PATIENCE;
+        let deadline = tokio::time::Instant::now() + patience;
         loop {
             if let Some(value) = done(self) {
                 return value;

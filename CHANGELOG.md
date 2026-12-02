@@ -16,7 +16,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Changed
 
-- Presence in the member list and on profiles is asked of your homeserver only while one of them shows in a window that is not hidden, a few people at a time. Members it has not answered for yet show as offline, as do members of a homeserver that keeps no presence; in a room of 300 everyone is filled in within about a minute.
+- Presence in the member list and on profiles is asked of your homeserver only while one of them shows in a window that is not hidden, a few people at a time. Members it has not answered for yet show as offline, as do members of a homeserver that keeps no presence; in a room of 300 everyone is filled in within about a minute and ten seconds.
 - You show as online while you use Dirac, as busy after three minutes without using it, and as offline as soon as every Dirac window is hidden or closed. Before, Dirac showed you as online for as long as it ran, even in the background.
 - Dirac talks to Matrix through a new engine built on the Matrix Rust SDK. On the web it runs once for all open tabs, so a second tab opens at once and stays in step with the first.
 - Your homeserver must support simplified sliding sync. Current versions of Synapse, Tuwunel and Continuwuity do.

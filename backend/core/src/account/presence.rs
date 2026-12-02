@@ -62,11 +62,15 @@ use crate::{conn::Emitter, error::IntoBackendError};
 pub(crate) const FILL: Pace = Pace {
     max: 5,
     per: Duration::from_secs(1),
+    // Evenly spread, with room for the network to bunch them up a little:
+    // a homeserver never sees more than five in a second.
+    gap: Duration::from_millis(220),
 };
 /// How many users already known may be asked about again in a minute.
 pub(crate) const RECHECK: Pace = Pace {
     max: 6,
     per: Duration::from_secs(60),
+    gap: Duration::ZERO,
 };
 /// Checks under way at once.
 const IN_FLIGHT: usize = 2;
@@ -100,11 +104,12 @@ pub(crate) const HEARTBEAT: Duration = Duration::from_secs(25);
 /// is told, so that a window replacing another tells nothing in between.
 const OWN_SETTLE: Duration = Duration::from_millis(500);
 
-/// At most `max` events in any span of `per`.
+/// At most `max` events in any span of `per`, and at least `gap` apart.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Pace {
     pub max: usize,
     pub per: Duration,
+    pub gap: Duration,
 }
 
 /// When events happened, to keep them to a [`Pace`].
@@ -121,10 +126,14 @@ impl Window {
         {
             self.0.pop_front();
         }
+        let spaced = self
+            .0
+            .back()
+            .map_or(now, |last| (*last + pace.gap).max(now));
         if self.0.len() < pace.max {
-            now
+            spaced
         } else {
-            self.0[self.0.len() - pace.max] + pace.per
+            spaced.max(self.0[self.0.len() - pace.max] + pace.per)
         }
     }
 
@@ -1301,9 +1310,12 @@ mod tests {
         let first: Vec<_> = fills[..10].iter().map(|s| s.1.clone()).collect();
         assert_eq!(first, shown, "the users shown come first");
         assert!(most_in_any(&sent, Kind::Fill, Duration::from_secs(1)) <= FILL.max);
-        // 300 at five a second take a minute.
-        assert!(fills.last().unwrap().0 >= Duration::from_secs(59));
-        assert!(fills.last().unwrap().0 <= Duration::from_secs(61));
+        // 300 at most five a second, 220 ms apart, take a little over a
+        // minute.
+        assert!(fills.last().unwrap().0 >= Duration::from_secs(65));
+        assert!(fills.last().unwrap().0 <= Duration::from_secs(67));
+        let gaps = fills.windows(2).map(|w| w[1].0 - w[0].0);
+        assert!(gaps.min().unwrap() >= FILL.gap);
     }
 
     #[test]
@@ -1535,6 +1547,7 @@ mod tests {
         let pace = Pace {
             max: 2,
             per: Duration::from_secs(10),
+            gap: Duration::ZERO,
         };
         window.record(start);
         window.record(start + Duration::from_secs(4));
