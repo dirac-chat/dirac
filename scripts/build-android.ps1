@@ -79,7 +79,7 @@ try {
   if (-not $env:NDK_HOME -or -not (Test-Path "$env:NDK_HOME/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe")) { $missing += 'Windows Android NDK (NDK_HOME)' }
   $buildTools = Find-VersionDirectory "$env:ANDROID_HOME/build-tools"
   if (-not $buildTools -or -not (Test-Path "$buildTools/apksigner.bat")) { $missing += 'Android SDK build-tools' }
-  if (-not (Test-Path "$env:ANDROID_HOME/platforms/android-*/android.jar")) { $missing += 'Android SDK platform' }
+  if (-not (Test-Path "$env:ANDROID_HOME/platforms/android-37*/android.jar")) { $missing += 'Android SDK platform 37' }
   foreach ($command in @('node.exe', 'npm.cmd', 'rustup.exe')) {
     if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { $missing += $command }
   }

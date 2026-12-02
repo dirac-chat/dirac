@@ -6,9 +6,11 @@ import { fileURLToPath } from 'node:url';
 // Never older than the Tauri template asks for (9.3.1 with Tauri 2.12): AGP 9.2
 // refuses the template's release `optimization` block.
 // Kotlin is built into AGP, including the Android library plugins.
-// The app compiles against and targets Android SDK 36. Tauri 2.12's template
-// asks for 37; targeting it opts the app into that release's behavior changes.
-export const versions = { agp: '9.5.3', gradle: '9.9.3', kotlin: '2.2.10 (AGP built-in)', sdk: 36 };
+// The app compiles against Android SDK 37 (Android 17), as Tauri 2.12's
+// template asks; Android's table of minimum tool versions gives AGP 9.1.1 for
+// API 37.0. It still targets 36: Android 17's rules for apps that target it
+// (local network access first) come with their own change.
+export const versions = { agp: '9.5.3', gradle: '9.9.3', kotlin: '2.2.10 (AGP built-in)', compileSdk: 37, targetSdk: 36 };
 const gradleSha256 = '4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b';
 
 export function prepareAndroidToolchain(genDir) {
@@ -87,8 +89,8 @@ export function prepareAndroidToolchain(genDir) {
     if (!text.includes('apply(from = "tauri-dependencies.gradle")')) {
       throw new Error('Cannot update Android tooling: app Tauri dependency script missing');
     }
-    text = replaceDeclaration(text, 'compileSdk', versions.sdk);
-    text = replaceDeclaration(text, 'targetSdk', versions.sdk);
+    text = replaceDeclaration(text, 'compileSdk', versions.compileSdk);
+    text = replaceDeclaration(text, 'targetSdk', versions.targetSdk);
     if (!text.includes('compileOptions {')) {
       text = replaceRequired(text, /android\s*\{/, `android {\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_1_8\n        targetCompatibility = JavaVersion.VERSION_1_8\n    }`, 'app Android block');
     }

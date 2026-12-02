@@ -112,6 +112,8 @@ test('upgrades both AGP dependencies and the Rust task, retaining local configur
   assert.ok(!updated['app/build.gradle.kts'].includes('org.jetbrains.kotlin.android'));
   assert.ok(updated['app/build.gradle.kts'].includes('namespace = "chat.dirac.dev"'));
   assert.ok(updated['app/build.gradle.kts'].includes('// custom signing configuration'));
+  // A template from before Tauri 2.12 asks for 36.
+  assert.deepEqual(updated['app/build.gradle.kts'].match(/(?:compile|target)Sdk = \d+/g), [`compileSdk = ${versions.compileSdk}`, `targetSdk = ${versions.targetSdk}`]);
   assert.ok(updated['app/build.gradle.kts'].includes('apply(from = "tauri-dependencies.gradle")'));
   assert.ok(!updated['app/build.gradle.kts'].includes('apply(from = "tauri.build.gradle.kts")'));
   assert.equal(readFileSync(f.manifest, 'utf8'), manifest);
@@ -131,39 +133,41 @@ test('takes the Tauri 2.12 template, which applies its dependency script through
   assert.ok(updated.includes('apply(from = "tauri-dependencies.gradle")'));
   assert.ok(!updated.includes('tauri.build.gradle.kts'));
   assert.ok(updated.includes('jvmTarget = JvmTarget.JVM_1_8'));
-  assert.ok(updated.includes(`compileSdk = ${versions.sdk}`) && updated.includes(`targetSdk = ${versions.sdk}`));
+  assert.deepEqual(updated.match(/(?:compile|target)Sdk = \d+/g), [`compileSdk = ${versions.compileSdk}`, `targetSdk = ${versions.targetSdk}`]);
   assert.ok(updated.includes('minSdk = 29'));
-  assert.ok(!updated.includes('= 37'));
   assert.equal(readFileSync(task, 'utf8'), abstractTask);
   prepareAndroidToolchain(f.root);
   assert.equal(readFileSync(app, 'utf8'), updated);
 });
 
+// A level other than the one the app uses, so that a change shows.
+const other = versions.compileSdk + 1;
+
 test('the SDK levels change only in their declarations, never in a comment', (t) => {
   const f = fixture(t);
   const app = join(f.root, 'app/build.gradle.kts');
-  writeFileSync(app, readFileSync(app, 'utf8').replace('compileSdk = 36', 'compileSdk = 37').replace('targetSdk = 36', 'targetSdk = 37').replace(
+  writeFileSync(app, readFileSync(app, 'utf8').replace('compileSdk = 36', `compileSdk = ${other}`).replace('targetSdk = 36', `targetSdk = ${other}`).replace(
     'android {\n',
-    'android {\n    // Tauri asks for compileSdk = 37 and targetSdk = 37 here.\n    /* compileSdk = 37 */\n',
+    `android {\n    // Tauri asks for compileSdk = ${other} and targetSdk = ${other} here.\n    /* compileSdk = ${other} */\n`,
   ));
   prepareAndroidToolchain(f.root);
   const updated = readFileSync(app, 'utf8');
-  assert.ok(updated.includes('// Tauri asks for compileSdk = 37 and targetSdk = 37 here.'));
-  assert.ok(updated.includes('/* compileSdk = 37 */'));
-  assert.match(updated, new RegExp(`^ +compileSdk = ${versions.sdk}\\r?$`, 'm'));
-  assert.match(updated, new RegExp(`^ +targetSdk = ${versions.sdk}\\r?$`, 'm'));
+  assert.ok(updated.includes(`// Tauri asks for compileSdk = ${other} and targetSdk = ${other} here.`));
+  assert.ok(updated.includes(`/* compileSdk = ${other} */`));
+  assert.match(updated, new RegExp(`^ +compileSdk = ${versions.compileSdk}\\r?$`, 'm'));
+  assert.match(updated, new RegExp(`^ +targetSdk = ${versions.targetSdk}\\r?$`, 'm'));
 });
 
 test('a declaration inside a block comment is neither counted nor changed', (t) => {
   const f = fixture(t);
   const app = join(f.root, 'app/build.gradle.kts');
-  const comment = '    /*\n    targetSdk = 37\n    compileSdk = 37\n    */\n';
-  writeFileSync(app, readFileSync(app, 'utf8').replace('compileSdk = 36', 'compileSdk = 37').replace('android {\n', `android {\n${comment}`));
+  const comment = `    /*\n    targetSdk = ${other}\n    compileSdk = ${other}\n    */\n`;
+  writeFileSync(app, readFileSync(app, 'utf8').replace('compileSdk = 36', `compileSdk = ${other}`).replace('android {\n', `android {\n${comment}`));
   prepareAndroidToolchain(f.root);
   const updated = readFileSync(app, 'utf8');
   assert.ok(updated.includes(comment), updated);
-  assert.match(updated, new RegExp(`^ +compileSdk = ${versions.sdk}\\r?$`, 'm'));
-  assert.match(updated, new RegExp(`^ +targetSdk = ${versions.sdk}\\r?$`, 'm'));
+  assert.match(updated, new RegExp(`^ +compileSdk = ${versions.compileSdk}\\r?$`, 'm'));
+  assert.match(updated, new RegExp(`^ +targetSdk = ${versions.targetSdk}\\r?$`, 'm'));
 });
 
 for (const [label, change] of [

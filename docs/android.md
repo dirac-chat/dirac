@@ -62,7 +62,7 @@ Tests: `npm test` runs `scripts/*.test.mjs`, including the preparation and conso
 | Android Gradle Plugin | 9.5.3 |
 | Gradle | 9.9.3, wrapper checksum pinned |
 | Kotlin | 2.2.10, built into the Android Gradle Plugin |
-| Android SDK platform | 36 (compile and target; the Tauri template asks for 37) |
+| Android SDK platform | 37 (compile; Android 17). The app targets 36. |
 | Android build-tools | 36.0.0 |
 | Android NDK | 27.2.12479018 |
 | JDK | 17 (the setup script installs 17.0.20.1+1) |
@@ -76,7 +76,7 @@ Change a version in `scripts/prepare-android-toolchain.mjs`, `scripts/setup-andr
 
 | Command | Effect |
 | --- | --- |
-| `npm run android:setup` | Installs a JDK, the SDK command-line tools, platform 36, build-tools 36.0.0, the NDK and the Rust ARM64 target into `.android-tools/`. Downloads are checksum-verified. Nothing global is changed. |
+| `npm run android:setup` | Installs a JDK, the SDK command-line tools, platform 37, build-tools 36.0.0, the NDK and the Rust ARM64 target into `.android-tools/`. Downloads are checksum-verified. Nothing global is changed. |
 | `npm run android:check` | Verifies the JDK, SDK, NDK, build-tools, Node, npm, rustup and the Rust target, then exits |
 | `npm run android:dev` | Builds a debug app, installs it on the connected device and runs it against a live dev server |
 | `npm run android:build` | Builds a standalone Dirac Dev APK |
