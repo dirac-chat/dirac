@@ -31,9 +31,22 @@ import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { copyToClipboard } from '../../utils/dom';
 import { saveFile } from '../../utils/desktop';
 import { stopPropagation } from '../../utils/keyboard';
-import { useCommand } from '../../../backend/hooks';
+import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
 import { hasCamera } from '../verification/qr';
+import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT, backupTurnedOff } from './backupChoice';
+
+/**
+ * Whether the user turned the key backup off, here or in another client.
+ * Recovery then holds the account's identity only: a Recovery Key verifies
+ * a device, but does not bring back encrypted messages.
+ */
+function useBackupTurnedOff(): boolean {
+  const account = useAccount();
+  const keyBackup = useStreamValue('accountData', { type: KEY_BACKUP_EVENT }, account);
+  const unstable = useStreamValue('accountData', { type: BACKUP_DISABLED_EVENT }, account);
+  return backupTurnedOff(keyBackup, unstable);
+}
 
 type RecoveryDialogProps = {
   title: string;
@@ -145,6 +158,7 @@ type VerifyWithRecoveryProps = {
 /** Asks for the recovery key and opens the account's recovery with it. */
 export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
   const command = useCommand();
+  const backupOff = useBackupTurnedOff();
   const [state, recover] = useAsyncCallback<void, unknown, [string]>(
     useCallback(
       async (key) => {
@@ -171,8 +185,18 @@ export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
     <RecoveryDialog title="Verify This Device" onClose={loading ? undefined : onClose}>
       <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
         <Text size="T300">
-          Enter the <b>Recovery Key</b> or passphrase of your account to verify this device and read
-          your encrypted messages on it.
+          {backupOff ? (
+            <>
+              Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
+              Your key backup is turned off, so this does not bring back encrypted messages from
+              before this login.
+            </>
+          ) : (
+            <>
+              Enter the <b>Recovery Key</b> or passphrase of your account to verify this device and
+              read your encrypted messages on it.
+            </>
+          )}
         </Text>
         <Box direction="Column" gap="100">
           <Text size="L400">Recovery Key or Passphrase</Text>
@@ -218,6 +242,7 @@ function RecoveryKeyDisplay({
   onCancel,
 }: RecoveryKeyDisplayProps) {
   const [show, setShow] = useState(false);
+  const backupOff = useBackupTurnedOff();
 
   const handleDownload = () => {
     const blob = new Blob([recoveryKey], { type: 'text/plain;charset=us-ascii' });
@@ -227,8 +252,11 @@ function RecoveryKeyDisplay({
   return (
     <Box direction="Column" gap="400">
       <Text size="T300">
-        Store the Recovery Key in a safe place. You will need it to verify a new device and to read
-        your encrypted messages there. It is not shown again.
+        Store the Recovery Key in a safe place.{' '}
+        {backupOff
+          ? 'You will need it to verify a new device. Your key backup is turned off, so the key does not bring back encrypted messages there.'
+          : 'You will need it to verify a new device and to read your encrypted messages there.'}{' '}
+        It is not shown again.
       </Text>
       <Box direction="Column" gap="100">
         <Text size="L400">Recovery Key</Text>
@@ -289,6 +317,7 @@ type SetUpRecoveryProps = {
 /** Turns recovery on for the account and shows the key it made, once. */
 export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
   const command = useCommand();
+  const backupOff = useBackupTurnedOff();
   const [state, enable] = useAsyncCallback<string, unknown, [string | undefined]>(
     useCallback(
       async (passphrase) => (await command('crypto.enableRecovery', { passphrase })).recoveryKey,
@@ -317,9 +346,19 @@ export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
     <RecoveryDialog title="Set Up Recovery" onClose={loading ? undefined : onClose}>
       <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
         <Text size="T300">
-          Generate a <b>Recovery Key</b> that keeps your encrypted messages readable when you log in
-          on a new device or lose this one. Additionally, set a passphrase as a memorable
-          alternative.
+          {backupOff ? (
+            <>
+              Generate a <b>Recovery Key</b> to verify a new device when you log in on it or lose
+              this one. Your key backup is turned off, so a new device cannot read encrypted
+              messages from before its login.
+            </>
+          ) : (
+            <>
+              Generate a <b>Recovery Key</b> that keeps your encrypted messages readable when you
+              log in on a new device or lose this one.
+            </>
+          )}{' '}
+          Additionally, set a passphrase as a memorable alternative.
         </Text>
         <Box direction="Column" gap="100">
           <Text size="L400">Passphrase (Optional)</Text>
@@ -443,6 +482,7 @@ type DisableRecoveryProps = {
 /** Turns recovery and the key backup off, after saying what that costs. */
 export function DisableRecovery({ onClose }: DisableRecoveryProps) {
   const command = useCommand();
+  const backupOff = useBackupTurnedOff();
   const [state, disable] = useAsyncCallback(
     useCallback(() => command('crypto.disableRecovery', {}), [command])
   );
@@ -460,11 +500,24 @@ export function DisableRecovery({ onClose }: DisableRecoveryProps) {
     >
       <Box direction="Column" gap="400">
         <Text size="T300">
-          Your encryption backup is deleted from the server, and your <b>Recovery Key</b> and{' '}
-          <b>Recovery Passphrase</b> stop working. A new device can then read your encrypted
-          messages only if you verify it with a device you are logged in on.
+          {backupOff ? (
+            <>
+              Your <b>Recovery Key</b> and <b>Recovery Passphrase</b> stop working. A new device can
+              then be verified only with a device you are logged in on.
+            </>
+          ) : (
+            <>
+              Your encryption backup is deleted from the server, and your <b>Recovery Key</b> and{' '}
+              <b>Recovery Passphrase</b> stop working. A new device can then read your encrypted
+              messages only if you verify it with a device you are logged in on.
+            </>
+          )}
         </Text>
-        <Text size="T300">Recovery and the backup stay off until you set recovery up again.</Text>
+        <Text size="T300">
+          Recovery stays off until you set it up again. The key backup stays off even then: a
+          Recovery Key set up later verifies new devices, but does not bring back encrypted
+          messages.
+        </Text>
         <Button
           variant="Critical"
           disabled={loading}
