@@ -107,7 +107,7 @@ try {
   await page.waitForFunction(() => window.packManagement.writes().length === 1);
   const favoriteWrite = (await run('writes'))[0];
   assert.equal(favoriteWrite.type, 'im.ponies.emote_rooms');
-  assert.deepEqual(favoriteWrite.content.rooms['!room:local'], {});
+  assert.deepEqual(favoriteWrite.content.rooms['!packs:example.org'], {});
 
   await mount('list', true);
   await button('Delete…').nth(0).click();
@@ -147,6 +147,7 @@ try {
   await page.getByTestId('closed').waitFor();
   assert.equal((await run('writes')).length, 1);
   assert.deepEqual(errors, []);
+  assert.deepEqual(await run('unhandled'), []);
   console.log(
     'Pack management: permission, confirmation, failures, stale state, personal reset, favorites, bulk retry, key reuse, and mobile checks passed.'
   );

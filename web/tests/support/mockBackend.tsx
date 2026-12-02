@@ -36,9 +36,11 @@ import {
   applyListOp,
   stableKey,
 } from '../../src/backend/replica';
-import { AccountProvider, BackendProvider } from '../../src/backend/hooks';
+import { AccountProvider, BackendProvider, useStreamStatus } from '../../src/backend/hooks';
 import { AppBackendProvider } from '../../src/app/components/BackendLoader';
 import type { AppBackend } from '../../src/app/state/backend';
+import { MediaClientProvider } from '../../src/app/hooks/useMediaClient';
+import type { MediaClient } from '../../src/app/utils/media/mediaClient';
 
 type Params<M extends CommandName> = Commands[M]['params'];
 type Result<M extends CommandName> = Commands[M]['result'];
@@ -480,18 +482,49 @@ export class MockBackend {
   }
 }
 
-/** Gives everything inside the mock backend, as the app gives its own. */
+/**
+ * Media addresses for a harness page: every `mxc://` URI loads one picture
+ * of the local fixtures, so nothing reaches a homeserver.
+ */
+export const fixtureMediaClient = (
+  userId: string,
+  picture = '/tests/fixtures/pack-media/small.png'
+): MediaClient => ({
+  getHomeserverUrl: () => 'https://matrix.example.org',
+  getUserId: () => userId,
+  getAccessToken: () => null,
+  mxcUrlToHttp: (mxc) => (mxc.startsWith('mxc://') ? `${window.location.origin}${picture}` : null),
+});
+
+/** Keeps the `rooms` stream open, as the client root does in the app. */
+function KeepRoomsOpen({ account, children }: { account: string; children: ReactNode }) {
+  useStreamStatus('rooms', {}, account);
+  return <>{children}</>;
+}
+
+/**
+ * Gives everything inside the mock backend, as the app gives its own: the
+ * backend, the account, the `rooms` stream kept open when there is a fixture
+ * for it, and a media client when one is given.
+ */
 export function MockBackendProvider({
   backend,
+  media,
   children,
 }: {
   backend: MockBackend;
+  media?: MediaClient;
   children: ReactNode;
 }) {
+  let content = children;
+  if (media) content = <MediaClientProvider value={media}>{content}</MediaClientProvider>;
+  if (backend.fixture('rooms', {})) {
+    content = <KeepRoomsOpen account={backend.account}>{content}</KeepRoomsOpen>;
+  }
   return (
     <AppBackendProvider value={backend.app}>
       <BackendProvider replica={backend.replica}>
-        <AccountProvider account={backend.account}>{children}</AccountProvider>
+        <AccountProvider account={backend.account}>{content}</AccountProvider>
       </BackendProvider>
     </AppBackendProvider>
   );
