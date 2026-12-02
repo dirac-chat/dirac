@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
-import { unhandled } from './support/mockBackendPage.mjs';
 import { readFile } from 'node:fs/promises';
 
 const browser = await chromium.launch({
@@ -300,7 +299,7 @@ try {
       assert.equal((await counts())['drawer-action'], 1);
     }
   );
-  assert.deepEqual(await unhandled(page), []);
+  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   console.log(`${passed} timeline touch checks passed.`);
 } finally {
   await browser.close();

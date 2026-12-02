@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
-import { unhandled } from './support/mockBackendPage.mjs';
 
 const browser = await chromium.launch({
   channel: process.env.PACK_TEST_BROWSER ?? 'msedge',
@@ -313,7 +312,7 @@ try {
   await run('mountPack');
   assert.ok(await page.getByRole('switch', { name: 'Optimize emojis & stickers' }).isVisible());
   assert.deepEqual(errors, []);
-  assert.deepEqual(await unhandled(page), []);
+  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   console.log(
     JSON.stringify({ passed: true, coldBytes, warmBytes: 0, largePack: 400, responsiveWidth: 390 })
   );

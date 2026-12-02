@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
-import { unhandled } from './support/mockBackendPage.mjs';
 
 const browser = await chromium.launch({
   channel: process.env.MOBILE_SURFACES_TEST_BROWSER ?? 'msedge',
@@ -137,7 +136,7 @@ try {
   await page.getByRole('button', { name: 'Close nested' }).click();
   await drawer.waitFor({ state: 'detached' });
   await page.getByRole('button', { name: 'Open nested confirmation' }).waitFor();
-  assert.deepEqual(await unhandled(page), []);
+  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   await page.reload();
   await page.getByRole('button', { name: 'pwa', exact: true }).click();
   await drawer.waitFor();

@@ -4,7 +4,6 @@
 
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
-import { unhandled } from './support/mockBackendPage.mjs';
 
 const browser = await chromium.launch({
   channel: process.env.EMOJI_PREVIEW_TEST_BROWSER ?? 'msedge',
@@ -47,7 +46,7 @@ try {
   assert.match(result, /^PASS/, result);
 
   assert.deepEqual(errors, []);
-  assert.deepEqual(await unhandled(page), []);
+  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   console.log(`Reaction viewer as modal and drawer; ${result}`);
 } finally {
   await browser.close();

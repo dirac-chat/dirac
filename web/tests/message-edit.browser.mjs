@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
-import { unhandled } from './support/mockBackendPage.mjs';
 
 const browser = await chromium.launch({
   channel: process.env.EDITOR_TEST_BROWSER ?? 'msedge',
@@ -34,7 +33,7 @@ try {
   assert.equal(await inlineEditor.innerText(), 'Original message');
   assert.equal(await composer.innerText(), 'Composer draft');
   assert.deepEqual(errors, []);
-  assert.deepEqual(await unhandled(page), []);
+  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
 
   // Saving a message whose send is still pending edits it at once: the
   // backend edits the queued send, so the UI does not wait for the echo.
@@ -113,7 +112,7 @@ try {
   await page.evaluate(() => window.messageEditTests.succeed());
   await editor.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
-  assert.deepEqual(await unhandled(page), []);
+  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   console.log(
     'Message edit: beside the room composer, saving a pending echo, failed save, draft retention, retry, cancel, and formatting during a save passed.'
   );

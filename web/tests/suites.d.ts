@@ -42,6 +42,11 @@ declare global {
     mentionHarness: any;
     messageEditTests: any;
     mobileSurfaceTests: any;
+    /** The mock backend's record (`exposeMockBackend` in `support/mockBackend.tsx`). */
+    mockBackend: {
+      calls(): { method: string; params: unknown; account: string | undefined }[];
+      unhandled(): string[];
+    };
     native: any;
     packManagement: any;
     packTests: any;
