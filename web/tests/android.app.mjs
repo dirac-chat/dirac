@@ -2,8 +2,9 @@
 // real homeserver: the UI loaded from Tauri's own origin, login, the room
 // list, a room's history, receiving and sending, a picture and a video served
 // by the backend's `dirac-media` scheme, a range request, sound larger than
-// one range answer played through and seeked, a picture shared from another
-// app, a file that reaches the backend in parts, and an empty file.
+// one range answer played through and seeked, a picture and a text shared
+// from another app, a file that reaches the backend in parts, and an empty
+// file.
 //
 // It needs the app installed and started on a device or emulator that adb
 // sees, with WebView debugging on (a test build, `chat.dirac.dev`, has it; the
@@ -844,6 +845,27 @@ const run = async () => {
     .first()
     .waitFor({ ...PATIENCE, state: 'hidden' });
   await phone.shell(`rm ${bigPath}`);
+
+  // Text shared from another app, such as a link, lands in the composer of
+  // the room picked for it, to be sent from there.
+  const sharedText = `worth a read https://example.org/notes/${Date.now()}`;
+  await phone.shell(
+    `am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT '${sharedText}' -p ${pkg}`
+  );
+  await picker.waitFor(PATIENCE);
+  await page.getByText('Talk', { exact: true }).last().click();
+  const composer = page.locator('[data-editable-name="RoomInput"]');
+  await composer.getByText(sharedText).waitFor(PATIENCE);
+  await composer.click();
+  await page.keyboard.press('Enter');
+  const sharedTextEvent = await eventually(
+    async () =>
+      (
+        await friend.latest(talk)
+      ).find((e) => e.sender === me.userId && e.content?.body === sharedText),
+    { timeout: PATIENCE.timeout, every: 500 }
+  );
+  assert.equal(sharedTextEvent.content.msgtype, 'm.text');
   // Back to the room list.
   await page.getByRole('button', { name: 'Back' }).first().click();
   await row.waitFor(PATIENCE);
