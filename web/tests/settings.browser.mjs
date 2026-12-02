@@ -110,6 +110,25 @@ const run = async (page) => {
   await menu('Account').click();
   await eventually(async () => (await nameInput.inputValue()) === 'Captain Example', PATIENCE);
 
+  // A name and a picture set on another device show here without a reload:
+  // the homeserver tells the account's rooms, and the app asks it again.
+  await me.createRoom({ name: 'Quarterdeck' });
+  await me.put(`/profile/${encodeURIComponent(me.userId)}/displayname`, {
+    displayname: 'Captain Elsewhere',
+  });
+  await eventually(async () => (await nameInput.inputValue()) === 'Captain Elsewhere', PATIENCE);
+  // The picture was removed above, so a picture on the tab is the new one.
+  assert.equal(await accountTab.locator('img').count(), 0);
+  await me.setAvatar(await me.upload(png(64, [40, 160, 80])));
+  await eventually(
+    () =>
+      accountTab
+        .locator('img')
+        .evaluate((img) => img.complete && img.naturalWidth > 0)
+        .catch(() => false),
+    PATIENCE
+  );
+
   // Logging out asks first, and returns to the login page.
   await menu('Logout').click();
   const dialog = page.getByTestId('logout-dialog');

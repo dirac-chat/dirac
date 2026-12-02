@@ -3048,6 +3048,99 @@ async fn a_recent_room_is_ready_before_it_is_opened() {
     let _ = std::fs::remove_dir_all(&away_dir);
 }
 
+/// The account's own name and picture follow a change made on another
+/// device, without a restart.
+///
+/// The account is the one `a_recent_room_is_ready_before_it_is_opened`
+/// uses, which counts only its own messages: a profile change sends a member
+/// event into every room of the account.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_profile_follows_a_change_made_elsewhere() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 10, "this test needs a tenth account");
+    let account = &accounts[9];
+    let here_dir = data_dir("profile-here");
+    let there_dir = data_dir("profile-there");
+    let here_backend = start(&here_dir).await;
+    let (there_backend, there_host) = start_with_host(&there_dir).await;
+    let mut here = Ui::connect(&here_backend);
+    let mut there = Ui::connect(&there_backend);
+    let judy = login(&mut here, &homeserver, account).await;
+    assert_eq!(login(&mut there, &homeserver, account).await, judy);
+
+    // This device starts again on its stores, as after a restart.
+    drop(here);
+    here_backend.shutdown().await;
+    let here_backend = start(&here_dir).await;
+    let mut here = Ui::connect(&here_backend);
+
+    // A room, so that the change has somewhere to show, made just before the
+    // change: this device may first hear of the room with the new name.
+    let summaries = here.subscribe::<p::Accounts>(None, Empty {}).await;
+    there
+        .request::<p::RoomCreate>(
+            Some(&judy),
+            CreateRoomParams {
+                request: json!({ "name": "Masthead" }),
+            },
+        )
+        .await;
+
+    // A new name on the other device.
+    let name = format!("Judy {}", dirac_core::util::random_id());
+    there
+        .request::<p::ProfileSetDisplayName>(
+            Some(&judy),
+            SetDisplayNameParams {
+                display_name: name.clone(),
+            },
+        )
+        .await;
+    here.wait(summaries, "the name set elsewhere", |r| {
+        (r.keyed.get(&judy)?["displayName"] == name.as_str()).then_some(())
+    })
+    .await;
+
+    // And a picture.
+    there_host.put_file("face", b"not really a face".to_vec());
+    let picture = there
+        .request::<p::MediaUpload>(
+            Some(&judy),
+            UploadParams {
+                file: FileRef {
+                    id: "face".to_owned(),
+                },
+                mime_type: "image/png".to_owned(),
+                progress: None,
+            },
+        )
+        .await;
+    there
+        .request::<p::ProfileSetAvatar>(
+            Some(&judy),
+            SetAvatarParams {
+                url: Some(picture.url.clone()),
+            },
+        )
+        .await;
+    here.wait(summaries, "the picture set elsewhere", |r| {
+        let summary = r.keyed.get(&judy)?;
+        (summary["avatarUrl"] == picture.url.as_str() && summary["displayName"] == name.as_str())
+            .then_some(())
+    })
+    .await;
+
+    drop(here);
+    drop(there);
+    here_backend.shutdown().await;
+    there_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&here_dir);
+    let _ = std::fs::remove_dir_all(&there_dir);
+}
+
 /// State of a type the sync does not carry, such as an emoji pack, is asked
 /// of the homeserver when somebody wants it.
 #[tokio::test(flavor = "multi_thread")]

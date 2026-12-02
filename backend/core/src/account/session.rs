@@ -12,15 +12,20 @@ use dirac_protocol::{
 };
 use futures_util::{StreamExt, stream::select_all};
 use matrix_sdk::{
-    RoomState,
+    Room, RoomState,
     encryption::{VerificationState, recovery::RecoveryState as SdkRecoveryState},
-    ruma::{OwnedRoomId, RoomId},
+    ruma::{
+        OwnedMxcUri, OwnedRoomId, RoomId,
+        api::client::profile::{AvatarUrl, DisplayName},
+        events::room::member::{MembershipState, SyncRoomMemberEvent},
+    },
     sleep::sleep,
 };
 use matrix_sdk_ui::{
     room_list_service::{RoomListLoadingState, State as RoomListState},
     sync_service::State,
 };
+use tokio::sync::mpsc;
 
 use super::{
     Active, Inner, ledger,
@@ -159,54 +164,98 @@ impl Active {
 
 /// Keeps the account's summary current for as long as it is logged in.
 pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
-    // The profile comes from the server once per run, and then as the syncs
-    // bring changes; the stored copy from the last run is shown until then.
+    // The profile comes from the server at the start of each run, and again
+    // whenever the syncs say it changed; the stored copy from the last run is
+    // shown until then.
     let profile_inner = inner.clone();
     let profile_client = active.client.clone();
     let profile = async move {
         // Listened to before the fetch, so that no change is missed.
         let changes = profile_client.subscribe_to_own_profile().ok();
+        // A change of the profile, made here or on another device, reaches
+        // every joined room as a new member event of the account. Homeservers
+        // that do not send profiles with the sync (MSC4262) say it that way.
+        let (member_events, mut member_changes) = mpsc::unbounded_channel();
+        let own = profile_client.user_id().map(ToOwned::to_owned);
+        let handle =
+            profile_client.add_event_handler(move |event: SyncRoomMemberEvent, room: Room| {
+                if let Some(event) = event.as_original()
+                    && own.as_ref() == Some(&event.state_key)
+                    && event.content.membership == MembershipState::Join
+                {
+                    let _ = member_events.send((
+                        room.room_id().to_owned(),
+                        (
+                            event.content.displayname.clone(),
+                            event.content.avatar_url.as_ref().map(|url| url.to_string()),
+                        ),
+                    ));
+                }
+                std::future::ready(())
+            });
+        let _guard = profile_client.event_handler_drop_guard(handle);
         if let Ok(Some(url)) = profile_client.account().get_cached_avatar_url().await {
             profile_inner.update_summary(|s| s.avatar_url = Some(url.to_string()));
         }
-        match profile_client.account().fetch_user_profile().await {
-            Ok(profile) => {
-                let display_name = profile
-                    .get_static::<matrix_sdk::ruma::api::client::profile::DisplayName>()
-                    .ok()
-                    .flatten();
-                let avatar_url = profile
-                    .get_static::<matrix_sdk::ruma::api::client::profile::AvatarUrl>()
-                    .ok()
-                    .flatten();
-                profile_inner.update_summary(|s| {
-                    s.display_name = display_name;
-                    s.avatar_url = avatar_url.map(|u| u.to_string());
-                });
-            }
-            Err(error) => tracing::debug!(%error, "could not fetch the account's profile"),
-        }
-        // Then every change the syncs bring, made here or on another device,
-        // where the homeserver sends profiles with the sync (MSC4262). The
-        // first value is the stored one, which the fetch has replaced.
-        let Some(changes) = changes else {
-            return;
-        };
-        futures_util::pin_mut!(changes);
-        let _stored = changes.next().await;
-        while let Some(profile) = changes.next().await {
-            let display_name = profile
-                .get_static::<matrix_sdk::ruma::api::client::profile::DisplayName>()
-                .ok()
-                .flatten();
-            let avatar_url = profile
-                .get_static::<matrix_sdk::ruma::api::client::profile::AvatarUrl>()
-                .ok()
-                .flatten();
+        let show = |display_name: Option<String>, avatar_url: Option<OwnedMxcUri>| {
             profile_inner.update_summary(|s| {
                 s.display_name = display_name;
                 s.avatar_url = avatar_url.map(|u| u.to_string());
             });
+        };
+        let fetch = || async {
+            match profile_client.account().fetch_user_profile().await {
+                Ok(profile) => show(
+                    profile.get_static::<DisplayName>().ok().flatten(),
+                    profile.get_static::<AvatarUrl>().ok().flatten(),
+                ),
+                Err(error) => tracing::debug!(%error, "could not fetch the account's profile"),
+            }
+        };
+        fetch().await;
+        // Then every change the syncs bring. The first value of the profile
+        // stream is the stored one, which the fetch has replaced.
+        let changes = futures_util::stream::iter(changes)
+            .flatten()
+            .skip(1)
+            .map(Some)
+            .chain(futures_util::stream::pending());
+        futures_util::pin_mut!(changes);
+        // What each room last said of the account, so that a room repeating
+        // itself asks for nothing.
+        let mut seen: HashMap<OwnedRoomId, (Option<String>, Option<String>)> = HashMap::new();
+        loop {
+            tokio::select! {
+                Some(Some(profile)) = changes.next() => show(
+                    profile.get_static::<DisplayName>().ok().flatten(),
+                    profile.get_static::<AvatarUrl>().ok().flatten(),
+                ),
+                Some(first) = member_changes.recv() => {
+                    // One change comes as a burst, one event per room: one
+                    // fetch covers it. It asks when a room's member event
+                    // changed, or when a room first seen names the account
+                    // otherwise than the app shows it; a room where the
+                    // account goes by a name of its own asks once.
+                    sleep(Duration::from_millis(500)).await;
+                    let shown = profile_inner.summary.get();
+                    let shown = (shown.display_name.clone(), shown.avatar_url.clone());
+                    // Every event of the burst is taken, so that it asks once.
+                    let mut ask = false;
+                    for (room_id, said) in std::iter::once(first)
+                        .chain(std::iter::from_fn(|| member_changes.try_recv().ok()))
+                    {
+                        let before = seen.insert(room_id, said.clone());
+                        ask |= match before {
+                            Some(before) => before != said,
+                            None => said != shown,
+                        };
+                    }
+                    if ask {
+                        fetch().await;
+                    }
+                }
+                else => return,
+            }
         }
     };
 
