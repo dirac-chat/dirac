@@ -39,7 +39,7 @@ const SUITES = {
  */
 const WAITING = {
   'notification-highlights': 'the backend NotificationTextProvider',
-  'emoji-preview': 'getMessageEmojis to stop testing nodes with instanceof Element',
+  'emoji-preview': 'the fix to getMessageEmojis, which tests nodes with instanceof Element,',
 };
 
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
