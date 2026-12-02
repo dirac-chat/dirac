@@ -17,6 +17,11 @@ export type RowOptions = {
   showHidden: boolean;
   hideMembershipEvents: boolean;
   hideNickAvatarEvents: boolean;
+  /**
+   * Whether this device kept the text of a deleted message: such a message
+   * keeps its row, from which the text can be shown again.
+   */
+  keptDeleted?: (eventId: string) => boolean;
 };
 
 /** State events that are shown without `showHidden`. */
@@ -41,7 +46,10 @@ export const isShown = (item: EventItem, options: RowOptions): boolean => {
     case 'utd':
       return true;
     case 'redacted':
-      return options.showHidden;
+      return (
+        options.showHidden ||
+        (!!item.eventId && !!options.keptDeleted && options.keptDeleted(item.eventId))
+      );
     case 'membership':
       if (EMPTY_MEMBERSHIP.has(body.change)) return options.showHidden;
       return !options.hideMembershipEvents;

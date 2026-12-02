@@ -381,7 +381,9 @@ const run = async (page) => {
   await deleted.getByRole('button', { name: 'React with tada', exact: true }).waitFor(PATIENCE);
   await deleted.getByRole('button', { name: 'Add reaction' }).waitFor(PATIENCE);
   await showHidden(false);
-  await deleted.waitFor({ state: 'detached', ...PATIENCE });
+  // This device kept its text, so the row stays, as a deleted message whose
+  // text the menu shows again.
+  await deleted.filter({ hasText: 'This message has been deleted' }).waitFor(PATIENCE);
   await eventually(async () =>
     (await friend.latest(talk, 20)).every((event) => event.content?.body !== 'ignore this one')
   );

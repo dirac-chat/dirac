@@ -47,6 +47,7 @@ import {
 } from '../../../backend/hooks';
 import { pickActiveAccount } from '../../state/backend';
 import { removeAccount } from '../../utils/accountRemoval';
+import { openMessageCache } from '../../plugins/message-cache';
 import { makeMediaClient } from '../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
 import { getHomePath, getLoginPath } from '../pathUtils';
@@ -256,6 +257,11 @@ function ClientSession({ children }: { children: ReactNode }) {
   const listShown = useListShownNotice();
   // Another account's client remounts this, at the same address or not.
   useEffect(() => cancelPendingNavigation, []);
+  // The text of deleted messages is kept again, also after the last account
+  // signed out on this page.
+  useEffect(() => {
+    openMessageCache();
+  }, []);
   const session = useStreamValue('session', {}, account);
   const homeserver = session?.homeserver;
   // Names the account in the addresses of files that are not uploaded yet,

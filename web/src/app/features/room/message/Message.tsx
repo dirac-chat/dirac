@@ -823,6 +823,10 @@ export type MessageProps = {
   onPinToggle?: (eventId: string) => void;
   /** Opens the thread that starts at an event. Absent inside a thread. */
   onOpenThread?: (eventId: string) => void;
+  /** The message has something it no longer says to show: deleted text. */
+  canToggleHiddenContent?: boolean;
+  hiddenContentVisible?: boolean;
+  onToggleHiddenContent?: (eventId: string) => void;
   reply?: ReactNode;
   reactions?: ReactNode;
   /** What a thread that starts at this message holds. */
@@ -857,6 +861,9 @@ export const Message = as<'div', MessageProps>(
       onEditId,
       onPinToggle,
       onOpenThread,
+      canToggleHiddenContent,
+      hiddenContentVisible,
+      onToggleHiddenContent,
       reply,
       reactions,
       threadSummary,
@@ -1380,6 +1387,33 @@ export const Message = as<'div', MessageProps>(
                                 truncate
                               >
                                 Edit Message
+                              </Text>
+                            </MenuItem>
+                          )}
+                          {canToggleHiddenContent && onToggleHiddenContent && item.eventId && (
+                            <MenuItem
+                              size="300"
+                              after={
+                                <Icon
+                                  size="100"
+                                  src={hiddenContentVisible ? Icons.EyeBlind : Icons.Eye}
+                                />
+                              }
+                              radii="300"
+                              onClick={() => {
+                                if (item.eventId) onToggleHiddenContent(item.eventId);
+                                closeMenu();
+                              }}
+                            >
+                              <Text
+                                className={css.MessageMenuItemText}
+                                as="span"
+                                size="T300"
+                                truncate
+                              >
+                                {hiddenContentVisible
+                                  ? 'Hide Hidden Content'
+                                  : 'Show Hidden Content'}
                               </Text>
                             </MenuItem>
                           )}

@@ -89,6 +89,7 @@ import { useMessageParsing } from './useMessageParsing';
 import { TimelineRow, buildRows, reachedStart, rowForEvent } from './timelineRows';
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
+import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
   ({ position, className, ...props }, ref) => (
@@ -200,6 +201,8 @@ type TimelineRowContext = {
   onPinToggle: (eventId: string) => void;
   onOpenThread?: (eventId: string) => void;
   onOpenReply: MouseEventHandler;
+  /** Shows or hides what a message no longer says: the text it had before it was deleted. */
+  onToggleHiddenContent: (eventId: string) => void;
 };
 
 type TimelineRowProps = {
@@ -207,6 +210,8 @@ type TimelineRowProps = {
   collapse: boolean;
   highlight: boolean;
   edit: boolean;
+  /** What the message no longer says is shown. */
+  hiddenContentVisible: boolean;
   ctx: TimelineRowContext;
 };
 
@@ -215,11 +220,39 @@ const asObject = (value: unknown): Record<string, unknown> =>
     ? (value as Record<string, unknown>)
     : {};
 
+/** The text this device kept of a deleted message, by its event. */
+const keptOf = (item: EventItem) =>
+  item.body.t === 'redacted' && item.eventId ? getCachedMessage(item.eventId) : undefined;
+
+/**
+ * Keeps the text of a message this device showed, so that it can be shown
+ * again after the message is deleted.
+ */
+const keepText = (item: EventItem) => {
+  if (item.body.t !== 'message' || !item.eventId) return;
+  const content = asObject(item.body.content);
+  cacheMessage(
+    item.eventId,
+    typeof content.body === 'string' ? content.body : '',
+    item.sender,
+    item.ts,
+    typeof content.msgtype === 'string' ? content.msgtype : undefined
+  );
+};
+
 /** The body of a message-like row. */
-const renderMessageBody = (item: EventItem, senderName: string, ctx: TimelineRowContext) => {
+const renderMessageBody = (
+  item: EventItem,
+  senderName: string,
+  ctx: TimelineRowContext,
+  hiddenContentVisible: boolean
+) => {
   const { body } = item;
   if (body.t === 'redacted') {
-    return <RedactedContent reason={body.reason} />;
+    const kept = hiddenContentVisible ? keptOf(item) : undefined;
+    return (
+      <RedactedContent reason={body.reason} cachedBody={kept?.body} cachedMsgtype={kept?.msgtype} />
+    );
   }
   if (body.t === 'utd') {
     return (
@@ -370,12 +403,22 @@ const MESSAGE_KINDS = new Set(['message', 'sticker', 'poll', 'utd', 'redacted'])
  * backend changes it, so a row renders again only when its own event did,
  * or when what surrounds it (collapse, highlight, edit) changed.
  */
-function TimelineRowInner({ item, collapse, highlight, edit, ctx }: TimelineRowProps) {
+function TimelineRowInner({
+  item,
+  collapse,
+  highlight,
+  edit,
+  hiddenContentVisible,
+  ctx,
+}: TimelineRowProps) {
   const senderName = item.senderProfile?.displayName || ctx.nameOf(item.sender);
   const canDelete = ctx.canRedact || (ctx.canDeleteOwn && item.isOwn);
 
   if (MESSAGE_KINDS.has(item.body.t)) {
     const showReply = !!item.inReplyTo;
+    keepText(item);
+    const kept = keptOf(item);
+    const canToggleHiddenContent = !!(kept?.body || kept?.msgtype);
     return (
       <Message
         data-item-id={item.id}
@@ -399,6 +442,9 @@ function TimelineRowInner({ item, collapse, highlight, edit, ctx }: TimelineRowP
         onEditId={item.body.t === 'message' ? ctx.onEditId : undefined}
         onPinToggle={ctx.onPinToggle}
         onOpenThread={ctx.onOpenThread}
+        canToggleHiddenContent={canToggleHiddenContent}
+        hiddenContentVisible={hiddenContentVisible}
+        onToggleHiddenContent={ctx.onToggleHiddenContent}
         threadSummary={
           ctx.onOpenThread &&
           item.threadSummary &&
@@ -439,7 +485,7 @@ function TimelineRowInner({ item, collapse, highlight, edit, ctx }: TimelineRowP
         hour24Clock={ctx.hour24Clock}
         dateFormatString={ctx.dateFormatString}
       >
-        {renderMessageBody(item, senderName, ctx)}
+        {renderMessageBody(item, senderName, ctx, hiddenContentVisible)}
       </Message>
     );
   }
@@ -568,6 +614,7 @@ export function RoomTimeline({
   const [encUrlPreview] = useSetting(settingsAtom, 'encUrlPreview');
   const showUrlPreview = room.encrypted ? encUrlPreview : urlPreview;
   const [showHiddenEvents] = useSetting(settingsAtom, 'showHiddenEvents');
+  const [showRedactedContent] = useSetting(settingsAtom, 'showRedactedContent');
   const [showDeveloperTools] = useSetting(settingsAtom, 'developerTools');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
@@ -615,9 +662,29 @@ export function RoomTimeline({
         showHidden: showHiddenEvents,
         hideMembershipEvents,
         hideNickAvatarEvents,
+        keptDeleted: (deletedId) => getCachedMessage(deletedId) !== undefined,
       }),
     [items, showHiddenEvents, hideMembershipEvents, hideNickAvatarEvents]
   );
+
+  // What messages no longer say is hidden, or with "Show Redacted Content"
+  // shown, except on the messages the user turned it around for.
+  const [hiddenContentToggled, setHiddenContentToggled] = useState<ReadonlySet<string>>(
+    () => new Set()
+  );
+  useEffect(() => {
+    setHiddenContentToggled(new Set());
+  }, [showRedactedContent]);
+  const handleHiddenContentToggle = useCallback((toggledId: string) => {
+    setHiddenContentToggled((current) => {
+      const next = new Set(current);
+      if (next.has(toggledId)) next.delete(toggledId);
+      else next.add(toggledId);
+      return next;
+    });
+  }, []);
+  const isHiddenContentVisible = (toggledId: string | undefined) =>
+    !!toggledId && showRedactedContent !== hiddenContentToggled.has(toggledId);
 
   // Only the newest rows are rendered; scrolling up reveals more of what is
   // loaded, and then loads more.
@@ -1321,6 +1388,7 @@ export function RoomTimeline({
       // A thread has no threads of its own.
       onOpenThread: inThread ? undefined : onOpenThread,
       onOpenReply: handleOpenReply,
+      onToggleHiddenContent: handleHiddenContentToggle,
     }),
     [
       roomId,
@@ -1353,6 +1421,7 @@ export function RoomTimeline({
       inThread,
       onOpenThread,
       handleOpenReply,
+      handleHiddenContentToggle,
     ]
   );
 
@@ -1397,6 +1466,7 @@ export function RoomTimeline({
             collapse={row.collapse}
             highlight={highlightId === item.id}
             edit={editId === item.id}
+            hiddenContentVisible={isHiddenContentVisible(item.eventId)}
             ctx={ctx}
           />
         </TimelineEventErrorBoundary>

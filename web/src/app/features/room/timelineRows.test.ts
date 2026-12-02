@@ -176,3 +176,21 @@ test('an event that is not shown opens on the first row after it', () => {
     exact: false,
   });
 });
+
+test('a deleted message keeps its row when its text was kept', () => {
+  const deleted: EventBody = { t: 'redacted' };
+  const kept = event('@a:test', NOON, deleted);
+  const forgotten = event('@a:test', NOON + 1, { t: 'redacted', reason: 'spam' });
+  const keptId = kept.kind === 'event' ? kept.eventId : undefined;
+  const rows = buildRows([kept, forgotten], {
+    ...SHOW_ALL,
+    keptDeleted: (eventId) => eventId === keptId,
+  });
+  assert.deepEqual(
+    rows.map((row) => row.item.eventId),
+    [keptId]
+  );
+  // Without a kept text, a deleted message shows only with hidden events.
+  assert.equal(buildRows([kept, forgotten], SHOW_ALL).length, 0);
+  assert.equal(buildRows([kept, forgotten], { ...SHOW_ALL, showHidden: true }).length, 2);
+});

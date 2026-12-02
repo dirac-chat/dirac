@@ -156,6 +156,16 @@ export function clearMessageCache() {
   }
 }
 
+/**
+ * Opens the cache again after `clearMessageCache`, for the next account that
+ * signs in on this page: signing out of the last account no longer reloads
+ * the page. Called when an account's client is shown, by which time nothing
+ * of the account that was removed is on screen.
+ */
+export function openMessageCache() {
+  closed = false;
+}
+
 function onVisibilityChange() {
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
     flushMessageCache();
