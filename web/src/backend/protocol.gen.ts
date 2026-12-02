@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -130,6 +130,28 @@ export type BeginLogin = {
  * The pending account key that the `auth.*` commands then use.
  */
 account: string, };
+
+export type CallIntent = "audio" | "video";
+
+/**
+ * The parameters of the `call` stream.
+ */
+export type CallParams = { roomId: string, 
+/**
+ * The `widgetId` in the widget's URL: the driver only takes messages
+ * that carry it.
+ */
+widgetId: string, 
+/**
+ * The address the widget was loaded from.
+ */
+url: string, };
+
+/**
+ * What the `call` stream carries. Each snapshot is one delivery, not a
+ * state: none may be skipped.
+ */
+export type CallUpdate = { "t": "started", callId: string, } | { "t": "toWidget", message: string, };
 
 export type CancelUploadParams = { 
 /**
@@ -349,6 +371,19 @@ id: string, };
  * acts on the same way the stream was opened.
  */
 export type Focus = { "t": "live" } | { "t": "event", eventId: string, } | { "t": "thread", rootId: string, } | { "t": "pinned" };
+
+/**
+ * The parameters of `call.fromWidget`.
+ */
+export type FromWidgetParams = { 
+/**
+ * The `callId` the `call` stream started with.
+ */
+callId: string, 
+/**
+ * The widget's message, JSON as the widget posted it.
+ */
+message: string, };
 
 export type GetStateParams = { roomId: string, type: string, 
 /**
@@ -947,6 +982,27 @@ skipped: number,
 failed: number, };
 
 /**
+ * Who is in a room's call, from the members' call membership state.
+ */
+export type RoomCall = { 
+/**
+ * The users in the call, each once, the one who joined first first.
+ */
+participants: Array<string>, 
+/**
+ * How many devices are in the call: a user may be in it twice.
+ */
+devices: number, 
+/**
+ * Whether this device of the account is in the call.
+ */
+mine: boolean, 
+/**
+ * What the members say the call is for, when those who say agree.
+ */
+intent?: CallIntent, };
+
+/**
  * The `room` stream: what an open room needs beyond its summary.
  */
 export type RoomDetails = { summary: RoomSummary, altAliases: Array<string>, version?: string, creators: Array<string>, predecessor?: string, historyVisibility?: string, guestAccess?: string, 
@@ -1048,7 +1104,11 @@ latest?: EventSummary, unread: Unread,
 /**
  * The mode the user set for this room; absent means the default applies.
  */
-notificationMode?: NotificationMode, hasActiveCall: boolean, favorite: boolean, lowPriority: boolean, };
+notificationMode?: NotificationMode, hasActiveCall: boolean, 
+/**
+ * The room's call, while one is running.
+ */
+call?: RoomCall, favorite: boolean, lowPriority: boolean, };
 
 export type RoomUnreadRule = { roomId: string, level?: MessageLevel, 
 /**
@@ -1065,6 +1125,22 @@ suppressAtRoom: boolean,
  * The room shows nothing unread and notifies about nothing.
  */
 muted: boolean, };
+
+/**
+ * The RTC transports a call of the account can use: the homeserver's
+ * (MSC4143), or those its `.well-known` names when the homeserver has none
+ * that works.
+ */
+export type RtcTransports = { 
+/**
+ * The transports, as the homeserver or `.well-known` wrote them, with
+ * malformed LiveKit entries left out.
+ */
+transports: Array<JsonValue>, 
+/**
+ * Whether one of them is a LiveKit transport Element Call can use.
+ */
+livekit: boolean, };
 
 /**
  * The QR code the other side shows, as the camera read it. It holds the
@@ -1656,6 +1732,8 @@ export interface Commands {
   'user.ignore': { params: UsersParams; result: null };
   'user.unignore': { params: UsersParams; result: null };
   'homeserver.features': { params: Empty; result: HomeserverFeatures };
+  'call.fromWidget': { params: FromWidgetParams; result: null };
+  'call.transports': { params: Empty; result: RtcTransports };
   'raw.request': { params: RawRequestParams; result: JsonValue };
 }
 
@@ -1683,6 +1761,7 @@ export interface Streams {
   'roomEvents': { params: Empty; shape: 'value'; item: RoomEvents | null; snapshot: RoomEvents | null; op: never };
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
+  'call': { params: CallParams; shape: 'value'; item: CallUpdate; snapshot: CallUpdate; op: never };
 }
 
 /** What the transport needs to know about each command at run time. */
@@ -1762,6 +1841,8 @@ export const COMMANDS = {
   'user.ignore': { scope: 'account' },
   'user.unignore': { scope: 'account' },
   'homeserver.features': { scope: 'account' },
+  'call.fromWidget': { scope: 'account' },
+  'call.transports': { scope: 'account' },
   'raw.request': { scope: 'account' },
 } as const;
 
@@ -1783,4 +1864,5 @@ export const STREAMS = {
   'roomEvents': { scope: 'account', shape: 'value' },
   'notifications': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
+  'call': { scope: 'account', shape: 'value' },
 } as const;

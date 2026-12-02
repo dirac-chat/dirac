@@ -6,8 +6,9 @@ use serde_json::Value;
 use ts_rs::{TS, TypeVisitor};
 
 use crate::{
-    accounts::*, auth::*, common::*, crypto::*, devices::*, events::*, media::*, notifications::*,
-    profile::*, rooms::*, session::Session, timeline::*, typescript::Collector, verification::*,
+    accounts::*, auth::*, calls::*, common::*, crypto::*, devices::*, events::*, media::*,
+    notifications::*, profile::*, rooms::*, session::Session, timeline::*, typescript::Collector,
+    verification::*,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -455,6 +456,13 @@ commands! {
 
     /// What the homeserver offers, as its `/versions` answer says.
     "homeserver.features" => HomeserverFeaturesOf(Empty) -> HomeserverFeatures, Account;
+    /// Hands the driver of a call one message of its widget. A few the
+    /// backend answers itself: the RTC transports (from `call.transports`),
+    /// avatars (as checked thumbnails), and LiveKit token requests for
+    /// another room (refused). Fails `not_found` when the call is over.
+    "call.fromWidget" => CallFromWidget(FromWidgetParams) -> (), Account;
+    /// The RTC transports a call of the account can use.
+    "call.transports" => CallTransports(Empty) -> RtcTransports, Account;
     "raw.request" => RawRequest(RawRequestParams) -> Json, Account;
 }
 
@@ -494,4 +502,9 @@ streams! {
     "notifications" => Notifications(Empty) -> Shape::Value, Option<Notification>, Account;
     /// The content of one account data event; `null` while it does not exist.
     "accountData" => AccountData(AccountDataParams) -> Shape::Value, Option<Json>, Account;
+    /// Runs the widget driver of Element Call in a room for as long as the
+    /// stream is open; closing it, or the connection, ends the call's Matrix
+    /// side. One call per account: fails `conflict` while another connection
+    /// has one open.
+    "call" => Call(CallParams) -> Shape::Value, CallUpdate, Account;
 }

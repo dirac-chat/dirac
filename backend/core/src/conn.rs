@@ -194,6 +194,11 @@ impl Emitter {
         }
     }
 
+    /// The connection the stream goes to.
+    pub fn connection(&self) -> Arc<Connection> {
+        self.conn.clone()
+    }
+
     fn next_seq(&self) -> u32 {
         self.seq.fetch_add(1, Ordering::Relaxed)
     }

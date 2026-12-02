@@ -17,14 +17,16 @@ use crate::{
 };
 use dirac_protocol::{
     KeyedOp, UserRef,
-    rooms::{Membership, NotificationMode, RoomSummary},
+    rooms::{CallIntent, Membership, NotificationMode, RoomCall, RoomSummary},
     timeline::{EventBody, EventSummary},
 };
 use eyeball_im::VectorDiff;
 use futures_util::{FutureExt, StreamExt, pin_mut, stream};
 use matrix_sdk::{
-    Room, RoomState, latest_events::LatestEventValue, notification_settings::RoomNotificationMode,
-    ruma::OwnedRoomId,
+    CallIntentConsensus, Room, RoomState,
+    latest_events::LatestEventValue,
+    notification_settings::RoomNotificationMode,
+    ruma::{OwnedRoomId, events::rtc::notification::CallIntent as RtcCallIntent},
 };
 use serde_json::Value;
 
@@ -257,9 +259,46 @@ pub(crate) async fn summarize(room: &Room, rules: &Rules, chases: &Chases) -> Ro
         .await,
         notification_mode,
         has_active_call: room.has_active_room_call(),
+        call: room_call(room),
         favorite: room.is_favourite(),
         low_priority: room.is_low_priority(),
     }
+}
+
+/// Who is in the room's call, if it has one running.
+pub(crate) fn room_call(room: &Room) -> Option<RoomCall> {
+    // One entry per device membership, the oldest first.
+    let devices = room.active_room_call_participants();
+    if devices.is_empty() {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    let participants = devices
+        .iter()
+        .filter(|user| seen.insert(user.as_str()))
+        .map(|user| user.to_string())
+        .collect();
+    let client = room.client();
+    let mine = client
+        .user_id()
+        .zip(client.device_id())
+        .is_some_and(|(user, device)| room.is_device_in_active_room_call(user, device));
+    let intent = match room.active_room_call_consensus_intent() {
+        CallIntentConsensus::Full(intent) | CallIntentConsensus::Partial { intent, .. } => {
+            match intent {
+                RtcCallIntent::Audio => Some(CallIntent::Audio),
+                RtcCallIntent::Video => Some(CallIntent::Video),
+                _ => None,
+            }
+        }
+        CallIntentConsensus::None => None,
+    };
+    Some(RoomCall {
+        participants,
+        devices: clamp_u32(devices.len()),
+        mine,
+        intent,
+    })
 }
 
 /// Something that may have changed rooms.

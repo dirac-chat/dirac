@@ -4,6 +4,7 @@
 
 mod auth;
 mod backup;
+mod call;
 mod crypto;
 mod devices;
 #[cfg(not(target_family = "wasm"))]
@@ -36,19 +37,19 @@ use std::sync::{Arc, Mutex};
 
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
-    AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, Command,
-    CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDropRecoveryKey,
-    CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
-    CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
-    HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
-    NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite,
-    RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia,
-    RoomWarm, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate,
-    TimelineReact, TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore,
-    UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel,
-    VerificationConfirm, VerificationRequest, VerificationRequestUser, VerificationScan,
-    VerificationStartSas,
+    AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, CallFromWidget,
+    CallTransports, Command, CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery,
+    CryptoDropRecoveryKey, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
+    CryptoKeepRecoveryKey, CryptoRecover, CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete,
+    DevicesRename, ErrorCode, EventRaw, HomeserverFeaturesOf, MediaCancelUpload, MediaUpload,
+    NotificationsList, NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules,
+    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomForget,
+    RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
+    RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe, TimelineCancel,
+    TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
+    TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore,
+    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -181,6 +182,8 @@ pub(crate) struct Active {
     pub restore: SharedObservable<Option<dirac_protocol::crypto::RestoreProgress>>,
     /// Held while the keys of the backup are being restored.
     pub restoring: tokio::sync::Mutex<()>,
+    /// The call the account is in, from this device.
+    pub calls: call::Calls,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -848,6 +851,12 @@ impl Inner {
             Request::RawRequest(p) => {
                 reply::<RawRequest>(self.active().await?.raw_request(p).await?)
             }
+            Request::CallFromWidget(p) => {
+                reply::<CallFromWidget>(self.active().await?.call_from_widget(p).await?)
+            }
+            Request::CallTransports(_) => {
+                reply::<CallTransports>(self.active().await?.rtc_transports().await?)
+            }
 
             other => Err(BackendError::bad_request(format!(
                 "{} is not an account command",
@@ -877,6 +886,7 @@ impl Inner {
                     active.user_verification_stream(p, emitter).await
                 }
                 Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
+                Subscribe::Call(p) => active.call_stream(p, emitter).await,
                 other => Err(BackendError::bad_request(format!(
                     "{} is not an account stream",
                     other.name()

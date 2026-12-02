@@ -71,8 +71,35 @@ pub struct RoomSummary {
     #[ts(optional)]
     pub notification_mode: Option<NotificationMode>,
     pub has_active_call: bool,
+    /// The room's call, while one is running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub call: Option<RoomCall>,
     pub favorite: bool,
     pub low_priority: bool,
+}
+
+/// Who is in a room's call, from the members' call membership state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomCall {
+    /// The users in the call, each once, the one who joined first first.
+    pub participants: Vec<String>,
+    /// How many devices are in the call: a user may be in it twice.
+    pub devices: u32,
+    /// Whether this device of the account is in the call.
+    pub mine: bool,
+    /// What the members say the call is for, when those who say agree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub intent: Option<CallIntent>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum CallIntent {
+    Audio,
+    Video,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
