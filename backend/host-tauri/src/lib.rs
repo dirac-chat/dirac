@@ -553,6 +553,13 @@ async fn stage_share(state: State<'_, HostState>, share: String) -> Result<FileR
     state.stage_share(&share)
 }
 
+/// Makes the directory the backend keeps its data in, which holds every
+/// account's session and keys, readable by the user alone; also one an
+/// earlier version made readable by everyone.
+fn prepare_root(root: &std::path::Path) -> std::io::Result<()> {
+    save::private_dir(root)
+}
+
 fn default_device_name() -> String {
     let os = match std::env::consts::OS {
         "windows" => "Windows",
@@ -621,7 +628,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 Some(dir) => dir,
                 None => app.path().app_data_dir()?.join("backend"),
             };
-            std::fs::create_dir_all(&root)?;
+            prepare_root(&root)?;
             tracing::info!(root = %root.display(), "the backend keeps its data here");
             let device_name = options
                 .device_name
@@ -754,6 +761,24 @@ mod tests {
             ),
             dir,
         )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_backend_s_data_is_the_user_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_, dir) = state();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let fresh = dir.join("fresh").join("backend");
+        prepare_root(&fresh).unwrap();
+        assert_eq!(mode(&fresh), 0o700);
+        // A directory made before, readable by everyone, is closed too.
+        let old = dir.join("old");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        prepare_root(&old).unwrap();
+        assert_eq!(mode(&old), 0o700);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
