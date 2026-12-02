@@ -311,6 +311,26 @@ pub struct ThreadSummary {
     pub latest: Embedded,
 }
 
+/// One thread of a room. The `threads` stream is keyed by `rootId` and
+/// carries the threads the homeserver lists for the room (its latest page)
+/// and every thread the room's events show, each with a reply that is not
+/// removed. The UI sorts them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomThread {
+    pub root_id: String,
+    /// The message the thread starts at, as its latest edit reads; absent
+    /// while it cannot be loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub root: Option<EventSummary>,
+    /// The latest reply that is not removed, as its latest edit reads.
+    pub latest: EventSummary,
+    /// When the thread last had a reply.
+    #[ts(type = "number")]
+    pub ts: u64,
+}
+
 /// An event reduced to what a preview needs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

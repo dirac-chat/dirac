@@ -1,0 +1,518 @@
+//! The `threads` stream: the threads of one room, keyed by the event each
+//! starts at.
+//!
+//! The homeserver lists a room's threads, newest activity first, each root
+//! with its latest reply bundled (`/threads`); the stream takes the latest
+//! page of that list. On top come the threads the room's events show: what
+//! the event cache holds when the stream starts, and what arrives after. For
+//! a thread the event cache knows, its root and its latest reply are read
+//! from there, with their edits and removals; the homeserver's list stands
+//! in for what the cache does not hold.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use dirac_protocol::{
+    BackendError,
+    rooms::RoomParams,
+    timeline::{EventSummary, RoomThread},
+};
+use eyeball_im::VectorDiff;
+use futures_util::StreamExt;
+use matrix_sdk::{
+    Room,
+    deserialized_responses::TimelineEvent,
+    event_cache::{RoomEventCache, RoomEventCacheUpdate},
+    room::ListThreadsOptions,
+    ruma::{EventId, OwnedEventId, events::relation::RelationType},
+};
+use serde_json::Value;
+use tokio::sync::broadcast::error::RecvError;
+
+use super::{Active, rooms::body_from_raw, unread::Touch};
+use crate::{
+    conn::Emitter,
+    error::Result,
+    util::{KeyedDiffer, raw_value, room_event_cache},
+};
+
+/// How many threads the stream asks the homeserver for: one page of its
+/// list, the newest.
+const LISTED: u32 = 30;
+
+/// What the stream knows of one thread besides what the event cache holds.
+#[derive(Default)]
+struct Known {
+    /// The root, as the homeserver's list or a fetch gave it.
+    root: Option<TimelineEvent>,
+    /// The latest reply, as the homeserver's list bundled it with the root.
+    latest: Option<TimelineEvent>,
+    /// The root was asked for once, whatever came of it.
+    fetched: bool,
+    /// What the stream shows for the thread; `None` while it has no reply
+    /// to show.
+    shown: Option<RoomThread>,
+}
+
+/// The `m.relates_to` of an event's content, as far as threads care.
+struct Relation {
+    rel_type: String,
+    event_id: OwnedEventId,
+}
+
+fn relation(event: &Value) -> Option<Relation> {
+    let relates_to = event.pointer("/content/m.relates_to")?;
+    Some(Relation {
+        rel_type: relates_to.get("rel_type")?.as_str()?.to_owned(),
+        event_id: EventId::parse(relates_to.get("event_id")?.as_str()?).ok()?,
+    })
+}
+
+/// The thread an event is a reply in.
+fn thread_of(event: &Value) -> Option<OwnedEventId> {
+    relation(event)
+        .filter(|relation| relation.rel_type == "m.thread")
+        .map(|relation| relation.event_id)
+}
+
+/// The event a redaction removes.
+fn redacts(event: &Value) -> Option<OwnedEventId> {
+    if event.get("type")?.as_str()? != "m.room.redaction" {
+        return None;
+    }
+    let id = event
+        .get("redacts")
+        .or_else(|| event.pointer("/content/redacts"))?
+        .as_str()?;
+    EventId::parse(id).ok()
+}
+
+fn removed(event: &Value) -> bool {
+    event.pointer("/unsigned/redacted_because").is_some()
+}
+
+fn event_ts(event: &TimelineEvent) -> u64 {
+    event.timestamp().map(|ts| ts.0.into()).unwrap_or_default()
+}
+
+/// The content an edit gives the event it replaces, if it may: an edit
+/// counts only from the sender of the original.
+fn edited_content(original: &Value, edit: &Value) -> Option<Value> {
+    if edit.get("sender") != original.get("sender") {
+        return None;
+    }
+    let relation = relation(edit)?;
+    if relation.rel_type != "m.replace" {
+        return None;
+    }
+    edit.pointer("/content/m.new_content").cloned()
+}
+
+/// An event reduced for the list, as its latest edit reads: the newest of
+/// the edits the event cache holds, else the one the homeserver bundled.
+fn summary(event: &Value, edits: &[Value]) -> EventSummary {
+    let mut shown = event.clone();
+    if !removed(event) {
+        let held = edits
+            .iter()
+            .filter_map(|edit| {
+                let ts = edit.get("origin_server_ts").and_then(Value::as_u64)?;
+                Some((ts, edited_content(event, edit)?))
+            })
+            .max_by_key(|(ts, _)| *ts)
+            .map(|(_, content)| content);
+        let bundled = || {
+            event
+                .pointer("/unsigned/m.relations/m.replace")
+                .and_then(|edit| edited_content(event, edit))
+        };
+        if let Some(content) = held.or_else(bundled) {
+            shown["content"] = content;
+        }
+    }
+    EventSummary {
+        event_id: event
+            .get("event_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        sender: event
+            .get("sender")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        sender_profile: None,
+        ts: event
+            .get("origin_server_ts")
+            .and_then(Value::as_u64)
+            .unwrap_or_default(),
+        body: body_from_raw(&shown),
+        local: false,
+        failed: false,
+    }
+}
+
+/// Decrypts again an event this device could not read when it came: its
+/// key may have arrived since.
+async fn readable(room: &Room, event: &mut TimelineEvent) {
+    if !event.kind.is_utd() {
+        return;
+    }
+    if let Ok(decrypted) = room
+        .decrypt_event(event.raw().cast_ref_unchecked(), None)
+        .await
+        && !decrypted.kind.is_utd()
+    {
+        *event = decrypted;
+    }
+}
+
+/// The edits of an event the event cache holds, as JSON.
+async fn edits_of(cache: &RoomEventCache, event_id: &EventId) -> Vec<Value> {
+    cache
+        .find_event_relations(event_id, Some(vec![RelationType::Replacement]))
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|edit| raw_value(edit.raw()))
+        .collect()
+}
+
+/// Works out what the list shows for a thread, from the event cache and
+/// what the homeserver gave.
+async fn refresh(
+    room: &Room,
+    cache: &RoomEventCache,
+    root_id: &EventId,
+    known: &mut Known,
+    gone: &HashSet<OwnedEventId>,
+) {
+    // The root: the event cache's copy, or the homeserver's.
+    let mut root = cache.find_event(root_id).await.ok().flatten();
+    if root.is_none() {
+        if known.root.is_none() && !known.fetched {
+            known.fetched = true;
+            known.root = room.load_or_fetch_event(root_id, None).await.ok();
+        }
+        if let Some(event) = known.root.as_mut() {
+            readable(room, event).await;
+        }
+        root = known.root.clone();
+    }
+
+    // The latest reply that is not removed: among those the event cache
+    // holds, and the one the homeserver bundled, unless the cache knows it
+    // was removed since.
+    let replies = cache
+        .find_event_relations(root_id, Some(vec![RelationType::Thread]))
+        .await
+        .unwrap_or_default();
+    let mut latest: Option<(u64, Value)> = None;
+    let mut consider = |ts: u64, json: Value| {
+        if removed(&json) || thread_of(&json).as_deref() != Some(root_id) {
+            return;
+        }
+        if json
+            .get("event_id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| gone.iter().any(|gone| gone.as_str() == id))
+        {
+            return;
+        }
+        if latest.as_ref().is_none_or(|(newest, _)| ts > *newest) {
+            latest = Some((ts, json));
+        }
+    };
+    for reply in &replies {
+        if let Some(json) = raw_value(reply.raw()) {
+            consider(event_ts(reply), json);
+        }
+    }
+    if let Some(bundled) = known.latest.as_mut() {
+        readable(room, bundled).await;
+        let held = match bundled.event_id() {
+            Some(id) => cache.find_event(id).await.ok().flatten(),
+            None => None,
+        };
+        // The cache's copy says whether it was removed since.
+        let copy = held.as_ref().unwrap_or(&*bundled);
+        if let Some(json) = raw_value(copy.raw()) {
+            consider(event_ts(copy), json);
+        }
+    }
+    let Some((ts, latest)) = latest else {
+        known.shown = None;
+        return;
+    };
+    let latest_edits = match latest.get("event_id").and_then(Value::as_str) {
+        Some(id) => match EventId::parse(id) {
+            Ok(id) => edits_of(cache, &id).await,
+            Err(_) => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    let root = match root.as_ref().and_then(|event| raw_value(event.raw())) {
+        Some(json) => Some(summary(&json, &edits_of(cache, root_id).await)),
+        None => None,
+    };
+    known.shown = Some(RoomThread {
+        root_id: root_id.to_string(),
+        root,
+        latest: summary(&latest, &latest_edits),
+        ts,
+    });
+}
+
+/// The threads among the events the event cache holds in memory: those
+/// replied to, and roots the homeserver sent with a summary.
+async fn held_threads(cache: &RoomEventCache) -> BTreeSet<OwnedEventId> {
+    let mut found = BTreeSet::new();
+    let _ = cache
+        .rfind_map_event_in_memory_by(|event| {
+            if let Some(json) = raw_value(event.raw())
+                && let Some(root) = thread_of(&json)
+            {
+                found.insert(root);
+            }
+            if event.thread_summary().is_some_and(|s| s.num_replies > 0)
+                && let Some(id) = event.event_id()
+            {
+                found.insert(id.to_owned());
+            }
+            None::<()>
+        })
+        .await;
+    found
+}
+
+/// What the stream shows, keyed by root.
+fn shown(threads: &BTreeMap<OwnedEventId, Known>) -> Vec<(String, RoomThread)> {
+    threads
+        .values()
+        .filter_map(|known| known.shown.clone())
+        .map(|thread| (thread.root_id.clone(), thread))
+        .collect()
+}
+
+impl Active {
+    pub(super) async fn threads_stream(&self, params: RoomParams, emitter: &Emitter) -> Result<()> {
+        let room = self.room(&params.room_id)?;
+        let Some((cache, _handles)) = room_event_cache(&room).await else {
+            emitter.snap(&Vec::<RoomThread>::new());
+            return std::future::pending().await;
+        };
+        // Subscribed before anything is read, so that nothing falls between.
+        let (_, mut updates) = cache
+            .subscribe()
+            .await
+            .map_err(|e| BackendError::internal(format!("following the room's events: {e}")))?;
+        let room_id = room.room_id().to_owned();
+        let touches = self.touches().filter_map(move |touch| {
+            let mine = match touch {
+                Touch::Room(id) => id == room_id,
+                Touch::All => true,
+            };
+            async move { mine.then_some(()) }
+        });
+        futures_util::pin_mut!(touches);
+
+        let mut threads: BTreeMap<OwnedEventId, Known> = BTreeMap::new();
+        let options = ListThreadsOptions {
+            limit: Some(LISTED.into()),
+            ..Default::default()
+        };
+        match room.list_threads(options).await {
+            Ok(list) => {
+                for root in list.chunk {
+                    let Some(id) = root.event_id().map(ToOwned::to_owned) else {
+                        continue;
+                    };
+                    let latest = root.bundled_latest_thread_event();
+                    threads.insert(
+                        id,
+                        Known {
+                            root: Some(root),
+                            latest,
+                            ..Known::default()
+                        },
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(room = %room.room_id(), %error, "could not list the room's threads");
+            }
+        }
+        for root in held_threads(&cache).await {
+            threads.entry(root).or_default();
+        }
+        // Replies known to be removed, also where the copy at hand is older.
+        let mut gone: HashSet<OwnedEventId> = HashSet::new();
+        for (root_id, known) in threads.iter_mut() {
+            refresh(&room, &cache, root_id, known, &gone).await;
+        }
+        let mut differ = KeyedDiffer::new();
+        let first = shown(&threads);
+        differ.reset(first.clone());
+        emitter.snap(&first.into_iter().map(|(_, t)| t).collect::<Vec<_>>());
+
+        loop {
+            let mut changes = Changes::default();
+            // What the events change; a touch of the room (a sync, keys)
+            // has the threads whose events this device could not read
+            // looked at again.
+            tokio::select! {
+                update = updates.recv() => {
+                    if !changes.take(update, &threads) {
+                        return Ok(());
+                    }
+                }
+                touch = touches.next() => {
+                    let touch: Option<()> = touch;
+                    if touch.is_none() {
+                        return Ok(());
+                    }
+                    changes.dirty.extend(unreadable(&threads));
+                }
+            }
+            // Changes come in bursts; one look covers a burst.
+            while let Some(update) = futures_util::FutureExt::now_or_never(updates.recv()) {
+                if !changes.take(update, &threads) {
+                    return Ok(());
+                }
+            }
+            let Changes {
+                mut dirty,
+                all,
+                removed,
+            } = changes;
+            gone.extend(removed);
+            if all {
+                dirty.extend(threads.keys().cloned());
+                dirty.extend(held_threads(&cache).await);
+            }
+            if dirty.is_empty() {
+                continue;
+            }
+            for root_id in dirty {
+                let known = threads.entry(root_id.clone()).or_default();
+                refresh(&room, &cache, &root_id, known, &gone).await;
+            }
+            let ops = differ.update(shown(&threads));
+            if !ops.is_empty() {
+                emitter.diff(&ops);
+            }
+        }
+    }
+}
+
+/// What a burst of the event cache's updates changes.
+#[derive(Default)]
+struct Changes {
+    /// The threads to look at again.
+    dirty: BTreeSet<OwnedEventId>,
+    /// Updates were missed: every thread is looked at again.
+    all: bool,
+    /// Events that were removed.
+    removed: Vec<OwnedEventId>,
+}
+
+impl Changes {
+    /// Takes one update in; false when the event cache has closed.
+    fn take(
+        &mut self,
+        update: std::result::Result<RoomEventCacheUpdate, RecvError>,
+        threads: &BTreeMap<OwnedEventId, Known>,
+    ) -> bool {
+        match update {
+            Ok(RoomEventCacheUpdate::UpdateTimelineEvents(diffs)) => {
+                for event in diffs.diffs.into_iter().flat_map(events_of) {
+                    self.event(&event, threads);
+                }
+                true
+            }
+            Ok(RoomEventCacheUpdate::UpdateThreadSummary { thread_root, .. }) => {
+                self.dirty.insert(thread_root);
+                true
+            }
+            Ok(_) => true,
+            Err(RecvError::Lagged(_)) => {
+                self.all = true;
+                true
+            }
+            Err(RecvError::Closed) => false,
+        }
+    }
+
+    fn event(&mut self, event: &TimelineEvent, threads: &BTreeMap<OwnedEventId, Known>) {
+        let Some(json) = raw_value(event.raw()) else {
+            return;
+        };
+        if let Some(root) = thread_of(&json) {
+            self.dirty.insert(root);
+        }
+        if let Some(id) = event.event_id()
+            && event.thread_summary().is_some_and(|s| s.num_replies > 0)
+        {
+            self.dirty.insert(id.to_owned());
+        }
+        let target = redacts(&json);
+        if let Some(target) = &target {
+            self.removed.push(target.clone());
+        }
+        // The event itself (decrypted or removed since), what it edits and
+        // what it removes, when that is a root or a latest reply.
+        let touched = event
+            .event_id()
+            .map(ToOwned::to_owned)
+            .into_iter()
+            .chain(relation(&json).map(|r| r.event_id))
+            .chain(target);
+        for id in touched {
+            self.dirty.extend(owner(threads, &id));
+        }
+    }
+}
+
+/// The events a change to the event cache's list brings or replaces.
+fn events_of(diff: VectorDiff<TimelineEvent>) -> Vec<TimelineEvent> {
+    match diff {
+        VectorDiff::Append { values } | VectorDiff::Reset { values } => {
+            values.into_iter().collect()
+        }
+        VectorDiff::PushBack { value }
+        | VectorDiff::PushFront { value }
+        | VectorDiff::Insert { value, .. }
+        | VectorDiff::Set { value, .. } => vec![value],
+        VectorDiff::Clear
+        | VectorDiff::PopBack
+        | VectorDiff::PopFront
+        | VectorDiff::Remove { .. }
+        | VectorDiff::Truncate { .. } => Vec::new(),
+    }
+}
+
+/// The thread whose root or shown latest reply is this event.
+fn owner(threads: &BTreeMap<OwnedEventId, Known>, id: &EventId) -> Option<OwnedEventId> {
+    threads.iter().find_map(|(root, known)| {
+        let latest = known
+            .shown
+            .as_ref()
+            .and_then(|shown| shown.latest.event_id.as_deref());
+        (root.as_str() == id.as_str() || latest == Some(id.as_str())).then(|| root.clone())
+    })
+}
+
+/// The threads whose root or latest reply this device could not read.
+fn unreadable(threads: &BTreeMap<OwnedEventId, Known>) -> Vec<OwnedEventId> {
+    threads
+        .iter()
+        .filter(|(_, known)| {
+            known.shown.as_ref().is_some_and(|shown| {
+                std::iter::once(&shown.latest)
+                    .chain(shown.root.as_ref())
+                    .any(|event| {
+                        matches!(event.body, dirac_protocol::timeline::EventBody::Utd { .. })
+                    })
+            }) || known.root.as_ref().is_some_and(|root| root.kind.is_utd())
+        })
+        .map(|(root, _)| root.clone())
+        .collect()
+}
