@@ -2,7 +2,6 @@ use dirac_protocol::search::{ReactionPredicate, SearchFilter};
 use serde_json::json;
 
 use super::*;
-use crate::model::{CLOCK_MARGIN, before_stop};
 
 const ROOM: &str = "!a:example.org";
 const OTHER: &str = "!b:example.org";
@@ -777,7 +776,6 @@ fn a_picked_room_walks_back_then_fills_what_syncs_skip() {
         id,
         token,
         stop_event,
-        stop_ts,
         ..
     }) = index.next_job(0).unwrap()
     else {
@@ -785,8 +783,6 @@ fn a_picked_room_walks_back_then_fills_what_syncs_skip() {
     };
     assert_eq!(token.as_deref(), Some("s5"));
     assert_eq!(stop_event, "$9");
-    assert!(!before_stop(stop_ts - 1000, stop_ts));
-    assert!(before_stop(stop_ts - CLOCK_MARGIN - 1, stop_ts));
     index
         .apply(
             &[],

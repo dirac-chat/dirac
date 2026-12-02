@@ -170,20 +170,11 @@ pub enum Job {
         token: Option<String>,
         /// The event to stop at: the newest the index had before.
         stop_event: String,
+        /// When it was sent, for what the state shows.
         stop_ts: u64,
         #[serde(default)]
         epoch: u64,
     },
-}
-
-/// How far before the head of a room a stretch to fill may reach before it
-/// is taken as filled, for a homeserver whose clock is behind: milliseconds.
-pub const CLOCK_MARGIN: u64 = 5 * 60 * 1000;
-
-/// Whether, walking back through a stretch to fill, `ts` lies before its end
-/// at `stop_ts` (with room for a homeserver whose clock is behind).
-pub fn before_stop(ts: u64, stop_ts: u64) -> bool {
-    ts.saturating_add(CLOCK_MARGIN) < stop_ts
 }
 
 /// A request to the index.

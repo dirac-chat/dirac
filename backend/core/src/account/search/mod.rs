@@ -22,11 +22,12 @@ mod extract;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    future::IntoFuture,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use dirac_index::model::{Change, Head, Job, Op, Progress, Reply, Sealed, before_stop};
+use dirac_index::model::{Change, Head, Job, Op, Progress, Reply, Sealed};
 use dirac_protocol::{
     BackendError, ErrorCode,
     search::{
@@ -38,9 +39,12 @@ use dirac_protocol::{
 use futures_util::StreamExt;
 use matrix_sdk::{
     Room, RoomState,
-    deserialized_responses::TimelineEvent,
-    room::MessagesOptions,
-    ruma::{MilliSecondsSinceUnixEpoch, OwnedUserId, events::AnySyncTimelineEvent, serde::Raw},
+    ruma::{
+        MilliSecondsSinceUnixEpoch, OwnedUserId,
+        api::{Direction, client::message::get_message_events},
+        events::{AnySyncTimelineEvent, AnyTimelineEvent},
+        serde::Raw,
+    },
     sleep::sleep,
     sync::RoomUpdates,
 };
@@ -60,6 +64,9 @@ const FILE: &str = "search.sqlite3";
 const PAGE_LIMIT: u32 = 100;
 /// The pause between two pages of history, so that fetching history never
 /// crowds out the sync and the user's own requests.
+/// How long a page of history may take: one try, then the job's own
+/// back-off, so that one room's trouble does not hold up the others.
+const PAGE_DEADLINE: Duration = Duration::from_secs(60);
 const PAGE_PAUSE: Duration = Duration::from_millis(250);
 /// How long the history fetcher sleeps when it has nothing to do, at most.
 const IDLE: Duration = Duration::from_secs(60);
@@ -748,38 +755,40 @@ fn update_room_id(room_id: &str) -> matrix_sdk::ruma::OwnedRoomId {
     matrix_sdk::ruma::OwnedRoomId::try_from(room_id).expect("the SDK gave a valid room ID")
 }
 
-/// What a page of history changes, reading again with what the backup
-/// has the events this device could not read at first.
+/// What a page of history changes. Events this device cannot read are read
+/// at once with the keys it has, and once more a moment later with what the
+/// backup had.
 async fn read_page(
     active: &Active,
     room: &Room,
-    chunk: &[TimelineEvent],
+    chunk: &[Raw<AnyTimelineEvent>],
 ) -> Vec<(Value, Option<Change>)> {
     let room_id = room.room_id().as_str();
-    let mut events: Vec<(Value, &TimelineEvent)> = chunk
+    let mut events: Vec<(Value, &Raw<AnyTimelineEvent>)> = chunk
         .iter()
-        .filter_map(|event| Some((raw_value(event.raw())?, event)))
+        .filter_map(|raw| Some((raw_value(raw)?, raw)))
         .collect();
-    // A key this device lacks may be in the account's backup, and the
-    // failed attempt asked for it. One more try a moment later reads what
-    // the backup had.
-    if events.iter().any(|(event, _)| is_sealed(event))
-        && active.client.encryption().backups().are_enabled().await
-    {
-        sleep(BACKUP_WAIT).await;
-        for (event, source) in &mut events {
+    let decrypt = async |events: &mut Vec<(Value, &Raw<AnyTimelineEvent>)>| {
+        for (event, source) in events.iter_mut() {
             if !is_sealed(event) {
                 continue;
             }
-            if let Ok(read) = room
-                .decrypt_event(source.raw().cast_ref_unchecked(), None)
-                .await
+            if let Ok(read) = room.decrypt_event(source.cast_ref_unchecked(), None).await
                 && let Some(read) = raw_value(read.raw())
                 && !is_sealed(&read)
             {
                 *event = read;
             }
         }
+    };
+    decrypt(&mut events).await;
+    // A key this device lacks may be in the account's backup, and the
+    // failed attempt asked for it.
+    if events.iter().any(|(event, _)| is_sealed(event))
+        && active.client.encryption().backups().are_enabled().await
+    {
+        sleep(BACKUP_WAIT).await;
+        decrypt(&mut events).await;
     }
     events
         .into_iter()
@@ -819,56 +828,44 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), String> {
         return Err(error);
     }
     let room = room.expect("checked above");
-    let mut options = MessagesOptions::backward();
-    options.from = token.clone();
-    options.limit = PAGE_LIMIT.into();
-    let messages = room.messages(options).await.map_err(|e| e.to_string())?;
-    let page = read_page(active, &room, &messages.chunk).await;
+    let mut request =
+        get_message_events::v3::Request::new(room.room_id().to_owned(), Direction::Backward);
+    request.from = token.clone();
+    request.limit = PAGE_LIMIT.into();
+    // One try: a homeserver that limits the rate, or does not answer, gets
+    // the job's back-off rather than holding every room up.
+    let sent = active
+        .client
+        .send(request)
+        .with_request_config(super::auth::at_once().timeout(PAGE_DEADLINE))
+        .into_future();
+    let response = matrix_sdk::timeout::timeout(sent, PAGE_DEADLINE)
+        .await
+        .map_err(|_| "The homeserver did not answer in time.".to_owned())?
+        .map_err(|e| e.to_string())?;
+    let page = read_page(active, &room, &response.chunk).await;
     // The first page from a room's newest event says where its head is.
     let head = if token.is_none() {
         page.first().and_then(|(event, _)| head_of(room_id, event))
     } else {
         None
     };
-    let ended = messages.end.is_none() || messages.end == *token || messages.chunk.is_empty();
-    let mut changes = Vec::new();
+    let walked = walk(job, page, response.end)?;
     let progress = match job {
-        Job::Back { .. } => {
-            changes.extend(page.into_iter().filter_map(|(_, change)| change));
-            Progress::Back {
-                room_id: room_id.clone(),
-                token: if ended { None } else { messages.end.clone() },
-                done: ended,
-                epoch,
-            }
-        }
-        Job::Gap {
-            id,
-            stop_event,
-            stop_ts,
-            ..
-        } => {
-            let mut reached = false;
-            for (event, change) in page {
-                let event_id = event.get("event_id").and_then(Value::as_str);
-                let ts = event.get("origin_server_ts").and_then(Value::as_u64);
-                if event_id == Some(stop_event.as_str())
-                    || ts.is_some_and(|ts| before_stop(ts, *stop_ts))
-                {
-                    reached = true;
-                    break;
-                }
-                changes.extend(change);
-            }
-            let done = reached || ended;
-            Progress::Gap {
-                id: *id,
-                token: if done { None } else { messages.end.clone() },
-                done,
-                epoch,
-            }
-        }
+        Job::Back { .. } => Progress::Back {
+            room_id: room_id.clone(),
+            token: walked.token,
+            done: walked.done,
+            epoch,
+        },
+        Job::Gap { id, .. } => Progress::Gap {
+            id: *id,
+            token: walked.token,
+            done: walked.done,
+            epoch,
+        },
     };
+    let changes = walked.changes;
     active
         .search
         .apply(
@@ -879,6 +876,50 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), String> {
         )
         .await;
     Ok(())
+}
+
+/// What a page of history does for its job.
+#[derive(Debug, PartialEq)]
+struct Walked {
+    changes: Vec<Change>,
+    /// Where the next page starts; `None` when `done`.
+    token: Option<String>,
+    done: bool,
+}
+
+/// Takes a page of a job's history, which goes on at `end`. The history
+/// ends only where the homeserver gives no `end`: a page can be empty with
+/// more behind it. A stretch to fill ends at the event it was to reach,
+/// never by time: the times of a room's events need not follow its order.
+fn walk(
+    job: &Job,
+    page: Vec<(Value, Option<Change>)>,
+    end: Option<String>,
+) -> std::result::Result<Walked, String> {
+    let (token, stop_event) = match job {
+        Job::Back { token, .. } => (token, None),
+        Job::Gap {
+            token, stop_event, ..
+        } => (token, Some(stop_event.as_str())),
+    };
+    if end.is_some() && end == *token {
+        return Err("The homeserver gave the same page of history again.".to_owned());
+    }
+    let mut changes = Vec::new();
+    let mut reached = false;
+    for (event, change) in page {
+        if stop_event.is_some() && event.get("event_id").and_then(Value::as_str) == stop_event {
+            reached = true;
+            break;
+        }
+        changes.extend(change);
+    }
+    let done = reached || end.is_none();
+    Ok(Walked {
+        changes,
+        token: if done { None } else { end },
+        done,
+    })
 }
 
 /// Fetches the history of the picked rooms, a page at a time, taking turns.
@@ -1090,6 +1131,75 @@ mod tests {
             assert!(taken_live(&change, before, true, 1000), "{change:?}");
         }
         assert!(taken_live(&redaction, before, false, 1000));
+    }
+
+    fn page(events: &[(&str, u64)]) -> Vec<(Value, Option<Change>)> {
+        events
+            .iter()
+            .map(|(id, ts)| {
+                let event = serde_json::json!({ "event_id": id, "origin_server_ts": ts });
+                let change = Change::Unsealed {
+                    event_id: (*id).to_owned(),
+                };
+                (event, Some(change))
+            })
+            .collect()
+    }
+
+    fn ids(walked: &Walked) -> Vec<&str> {
+        walked
+            .changes
+            .iter()
+            .map(|change| match change {
+                Change::Unsealed { event_id } => event_id.as_str(),
+                _ => unreachable!(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn history_ends_only_where_the_homeserver_says() {
+        let back = |token: Option<&str>| Job::Back {
+            room_id: "!r:x".to_owned(),
+            token: token.map(str::to_owned),
+            epoch: 1,
+        };
+        // An empty page with more behind it is not the end.
+        let walked = walk(&back(Some("t1")), Vec::new(), Some("t2".to_owned())).unwrap();
+        assert_eq!((walked.done, walked.token.as_deref()), (false, Some("t2")));
+        let walked = walk(&back(Some("t2")), page(&[("$a", 1)]), None).unwrap();
+        assert_eq!((walked.done, walked.token), (true, None));
+        // The same place again is a failure, retried later, not the end.
+        assert!(walk(&back(Some("t2")), Vec::new(), Some("t2".to_owned())).is_err());
+    }
+
+    #[test]
+    fn a_stretch_to_fill_ends_at_its_event_whatever_the_times() {
+        let gap = Job::Gap {
+            id: 1,
+            room_id: "!r:x".to_owned(),
+            token: None,
+            stop_event: "$head".to_owned(),
+            stop_ts: 10_000_000,
+            epoch: 1,
+        };
+        // Times out of order, far before the head's: the walk goes on.
+        let walked = walk(
+            &gap,
+            page(&[("$new", 10_000_100), ("$federated", 5)]),
+            Some("t1".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(ids(&walked), ["$new", "$federated"]);
+        assert_eq!((walked.done, walked.token.as_deref()), (false, Some("t1")));
+        let walked = walk(
+            &gap,
+            page(&[("$late", 7), ("$head", 10_000_000), ("$old", 1)]),
+            Some("t2".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(ids(&walked), ["$late"]);
+        assert_eq!((walked.done, walked.token), (true, None));
     }
 
     #[test]
