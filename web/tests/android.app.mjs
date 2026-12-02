@@ -19,6 +19,10 @@ import { join } from 'node:path';
 import { _android as android } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
 import { HIDE_SECRETS, sameSecret, secretMatches } from './support/secrets.mjs';
+import { within } from './support/bounded.mjs';
+
+/** How long each step of a failure's diagnostics may take. */
+const DIAGNOSTIC_WAIT = 15_000;
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -1251,9 +1255,17 @@ try {
       : 'android app: ok, WITHOUT the https step (ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set)'
   );
 } catch (error) {
-  await page.evaluate(HIDE_SECRETS).catch(() => undefined);
-  await shot('failure').catch(() => undefined);
-  console.error(await page.evaluate(() => document.body.innerText.slice(0, 1500)).catch(() => ''));
+  // The page may have stopped answering: each step has a while, and the
+  // cleanup below runs whatever they do.
+  await within(() => page.evaluate(HIDE_SECRETS), DIAGNOSTIC_WAIT);
+  await within(() => shot('failure'), DIAGNOSTIC_WAIT);
+  console.error(
+    await within(
+      () => page.evaluate(() => document.body.innerText.slice(0, 1500)),
+      DIAGNOSTIC_WAIT,
+      '(the page did not answer)'
+    )
+  );
   throw error;
 } finally {
   // Closing the device connection can hang after a run, which would hold the
