@@ -15,6 +15,7 @@ const openTab = async (): Promise<Journal> => {
   return import(`./journal.ts?tab=${tabs}`);
 };
 
+const DAY = 24 * 60 * 60 * 1000;
 const DEVICE = 'DEVICE';
 let accounts = 0;
 const newAccount = () => {
@@ -54,4 +55,19 @@ test("a tab that lets go of an account's records leaves them to another tab", as
   await first.releaseJournalRecords(account, () => false);
   assert.deepEqual(ids(await second.takeJournalRecords(account, DEVICE)), ['mine']);
   assert.deepEqual(await first.takeJournalRecords(account, DEVICE), []);
+});
+
+test('a submission older than seven days is deleted, in any account', async () => {
+  const account = newAccount();
+  const other = newAccount();
+  const tab = await openTab();
+  const now = Date.now();
+  await write(tab, account, 'recent', now - 6 * DAY);
+  await write(tab, account, 'stale', now - 8 * DAY);
+  await write(tab, other, 'elsewhere', now - 8 * DAY);
+  await write(tab, other, 'kept', now - DAY);
+
+  assert.deepEqual(ids(await tab.takeJournalRecords(account, DEVICE)), ['recent']);
+  // The other account's stale record went too; its recent one is left.
+  assert.deepEqual(ids(await tab.takeJournalRecords(other, DEVICE)), ['kept']);
 });

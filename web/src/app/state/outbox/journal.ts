@@ -27,6 +27,13 @@ const ACCOUNT_INDEX = 'account';
  */
 export const MAX_JOURNAL_BYTES = 256 * 1024 * 1024;
 
+/**
+ * A submission older than this is not sent any more, and its record, with the
+ * plaintext of its files, is deleted: the backend's send queue gives up on
+ * what it could not send after as long.
+ */
+export const MAX_JOURNAL_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
 export type JournalFile = {
   id: string;
   /** Dropped once the file is handed over. */
@@ -223,7 +230,8 @@ const openTabs = async (manager: LockManager): Promise<Set<string>> => {
 /**
  * The account's records written by this session that no open tab works on,
  * oldest first, now this tab's, with those this tab already had. Those of an
- * earlier session are deleted: what it queued is not sent by a later one.
+ * earlier session are deleted: what it queued is not sent by a later one. So
+ * is every record older than `MAX_JOURNAL_AGE_MS`, of any account.
  *
  * The records are read and taken in one transaction, and only a record whose
  * tab changes is written: nothing written meanwhile (a cancel, an event
@@ -240,14 +248,19 @@ export const takeJournalRecords = async (
     // locks (an older webview) there is no telling tabs apart: the apps have
     // one window, and a browser this old is rare.
     const open = manager ? await openTabs(manager) : new Set<string>();
+    const oldest = Date.now() - MAX_JOURNAL_AGE_MS;
     const taken: JournalRecord[] = [];
     await transact('readwrite', (store) => {
-      const request = store.index(ACCOUNT_INDEX).openCursor(IDBKeyRange.only(account));
+      const request = store.openCursor();
       request.onsuccess = () => {
         const cursor = request.result;
         if (!cursor) return;
         const record = cursor.value as JournalRecord;
-        if (record.deviceId !== deviceId) {
+        if (record.createdAt < oldest) {
+          cursor.delete();
+        } else if (record.account !== account) {
+          // Another account's, left as it is.
+        } else if (record.deviceId !== deviceId) {
           cursor.delete();
         } else if (record.tabId === TAB_ID) {
           taken.push(record);
