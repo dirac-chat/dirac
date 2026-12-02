@@ -1869,8 +1869,11 @@ async fn recovery_and_backup_are_managed(
     recover(ui, passphrase.trim())
         .await
         .expect_err("the passphrase is not trimmed");
+    // Keeping it again, as after an answer that was lost, finds it kept.
+    ui.request::<p::CryptoKeepRecoveryKey>(Some(account), kept.clone())
+        .await;
     let refused = ui
-        .try_request::<p::CryptoKeepRecoveryKey>(Some(account), kept)
+        .try_request::<p::CryptoDropRecoveryKey>(Some(account), kept)
         .await
         .expect_err("no new key is waiting");
     assert_eq!(refused.code, ErrorCode::NotFound, "{refused:?}");
@@ -6586,8 +6589,9 @@ async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
     let (old_backup, old_recovery) = backup_and_recovery(&mut ui, &heidi).await;
     let old_backup = old_backup.as_str().expect("a key backup").to_owned();
     let key = ui
-        .request::<p::CryptoResetIdentity>(Some(&heidi), reset())
-        .await;
+        .try_request_answering::<p::CryptoResetIdentity>(Some(&heidi), reset(), with_password)
+        .await
+        .expect("the second reset");
     let change = KeyChangeParams {
         change: key
             .change
