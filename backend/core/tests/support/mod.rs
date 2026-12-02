@@ -58,13 +58,13 @@ pub fn data_dir(name: &str) -> PathBuf {
 /// Linux lists what a process holds open; elsewhere this checks nothing.
 pub async fn assert_closed(dir: &std::path::Path, what: &str) {
     if !cfg!(target_os = "linux") {
+        eprintln!("{what}: open files not checked (only on Linux)");
         return;
     }
     let open = || -> Vec<PathBuf> {
         std::fs::read_dir("/proc/self/fd")
-            .into_iter()
-            .flatten()
-            .flatten()
+            .expect("the process's open files are readable in /proc/self/fd")
+            .map(|fd| fd.expect("an open file of the process"))
             .filter_map(|fd| std::fs::read_link(fd.path()).ok())
             .filter(|target| target.starts_with(dir))
             .collect()

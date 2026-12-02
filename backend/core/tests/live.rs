@@ -2239,6 +2239,20 @@ async fn a_new_device_is_verified_by_another() {
         })
         .await;
 
+    // A request still waiting for its answer when its device logs out goes
+    // with the account: what follows it holds the client.
+    second
+        .request::<p::VerificationRequest>(Some(&ivan), RequestVerificationParams::default())
+        .await;
+    first
+        .wait(first_flow, "the last request to arrive", |r| {
+            (r.value["phase"] == "requested"
+                && r.value["incoming"] == true
+                && r.value["flowId"] != again.as_str())
+            .then_some(())
+        })
+        .await;
+
     // A device that verified another lets go of its stores when it logs
     // out, and so do both once their backends are gone: the client the
     // verification held stayed alive, its stores open, until the process

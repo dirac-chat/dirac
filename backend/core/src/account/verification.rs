@@ -31,7 +31,7 @@ use matrix_sdk::{
         CancelInfo, QrVerification, QrVerificationData, QrVerificationState, SasState,
         SasVerification, VerificationRequest, VerificationRequestState,
     },
-    executor::spawn,
+    executor::{JoinHandle, spawn},
     room::MessagesOptions,
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
@@ -864,7 +864,7 @@ impl Verifications {
         }));
 
         let this = self.clone();
-        spawn(async move {
+        self.keep(spawn(async move {
             // Subscribed before the state is read, so that no change between
             // the two is lost.
             let mut changes = request.changes();
@@ -925,7 +925,17 @@ impl Verifications {
                     None => return,
                 }
             }
-        });
+        }));
+    }
+
+    /// Has the account's end stop `task`, which holds what a verification
+    /// holds (and with it the client): a request, a code or the account. A
+    /// task started once the account is gone stops at once.
+    fn keep(&self, task: JoinHandle<()>) {
+        match self.active.get().and_then(Weak::upgrade) {
+            Some(active) => active.keep(task),
+            None => task.abort(),
+        }
     }
 
     /// Builds the live timeline of the room a verification goes through and
@@ -936,7 +946,7 @@ impl Verifications {
         };
         let this = self.clone();
         let flow_id = request.flow_id().to_owned();
-        spawn(async move {
+        self.keep(spawn(async move {
             match active.timeline(&room_id, &Focus::Live, None).await {
                 Ok(timeline) => {
                     if let Some(flow) = this.flow.lock().unwrap().as_mut()
@@ -950,7 +960,7 @@ impl Verifications {
                     tracing::debug!(%error.message, "could not subscribe to the verification's room");
                 }
             }
-        });
+        }));
     }
 
     /// Shows this device's QR code when the other side can scan it, and
@@ -999,7 +1009,7 @@ impl Verifications {
 
         let this = self.clone();
         let request = request.clone();
-        spawn(async move {
+        self.keep(spawn(async move {
             // Woken by the request too, which drops the code when the
             // verification turns to emoji, ends, or scans another code.
             let mut changes =
@@ -1068,7 +1078,7 @@ impl Verifications {
                     return;
                 }
             }
-        });
+        }));
     }
 
     /// Whether a QR code is still the one the verification goes by.

@@ -205,7 +205,10 @@ impl Active {
     /// Registers a background task that runs for as long as the account is
     /// logged in.
     fn keep(&self, task: JoinHandle<()>) {
-        self.tasks.lock().unwrap().push(task);
+        let mut tasks = self.tasks.lock().unwrap();
+        // Those that ended are let go (where the platform tells).
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task);
     }
 
     fn stop_tasks(&self) {
