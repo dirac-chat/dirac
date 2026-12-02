@@ -1,43 +1,50 @@
+// The inline message editor on the mock backend. The message comes through
+// a `timeline` stream as in the room view, and saving runs `timeline.edit`,
+// which the suite (`message-edit.browser.mjs`) answers.
+
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { EventStatus, MatrixClient, MatrixEvent, Room } from 'matrix-js-sdk';
-import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { MessageEditor } from '../src/app/features/room/message/MessageEditor';
-import { getMessageEditKey } from '../src/app/features/room/message/sendMessageEdit';
 import { CustomEditor, useEditor } from '../src/app/components/editor/Editor';
+import { useAccount, useStreamList } from '../src/backend/hooks';
+import type { Focus, TimelineItem } from '../src/backend/protocol.gen';
+import {
+  Deferred,
+  MockBackend,
+  MockBackendProvider,
+  backendError,
+  deferred,
+  exposeMockBackend,
+} from './support/mockBackend';
+import { eventItem, textBody } from './support/fixtures';
 
-const roomId = '!room:test';
-const initial = new MatrixEvent({
-  event_id: `~${roomId}:original`,
-  room_id: roomId,
-  sender: '@me:test',
-  type: 'm.room.message',
-  content: { msgtype: 'm.text', body: 'Original message' },
+const roomId = '!edits:example.org';
+const focus: Focus = { t: 'live' };
+const backend = new MockBackend();
+
+// The message being edited, still a local echo: its send is pending.
+const echo = eventItem({
+  id: 'item-1',
+  txnId: 'txn-1',
+  sender: backend.account,
+  isOwn: true,
+  editable: true,
+  sendState: { t: 'pending' },
+  body: textBody('Original message'),
 });
-initial.setTxnId('original');
-initial.setStatus(EventStatus.SENDING);
-const sends: unknown[] = [];
-let rejectSend: (error: Error) => void;
-let resolveSend: (value: { event_id: string }) => void;
-const room = {
-  roomId,
-  getTimelineForEvent: () => undefined,
-  findEventById: () => undefined,
-} as unknown as Room;
-const mx = {
-  getUserId: () => '@me:test',
-  getHomeserverUrl: () => 'https://test',
-  store: { accountData: new Map() },
-  makeTxnId: () => 'edit',
-  sendMessage: (_roomId: string, content: unknown) => {
-    sends.push(content);
-    return new Promise((resolve, reject) => {
-      resolveSend = resolve;
-      rejectSend = reject;
-    });
-  },
-} as unknown as MatrixClient;
+const timelineParams = { roomId, focus, showHidden: false };
+const timeline = backend.list('timeline', timelineParams, [echo]);
+
+const saves: Deferred<null>[] = [];
+backend.handle('timeline.edit', () => {
+  const save = deferred<null>();
+  saves.push(save);
+  return save.promise;
+});
+
+type EventTimelineItem = Extract<TimelineItem, { kind: 'event' }>;
+const isEvent = (item: TimelineItem): item is EventTimelineItem => item.kind === 'event';
 
 // `?composer` mounts an empty room composer after the inline editor, as the
 // timeline and RoomInput sit in RoomView. Opening an edit re-renders both.
@@ -56,47 +63,48 @@ function RoomComposer({ editing }: { editing: boolean }) {
 }
 
 function Harness() {
-  const [event, setEvent] = useState(initial);
+  const account = useAccount();
+  const items = useStreamList('timeline', timelineParams, account);
+  const item = items.find(isEvent);
   const [open, setOpen] = useState(!withComposer);
   useEffect(() => {
     Object.assign(window, {
       messageEditTests: {
+        /** The echo reaches the server: the item gets its event ID. */
         acknowledge() {
-          initial.setStatus(EventStatus.SENT);
-          initial.replaceLocalEventId('$original');
-          setEvent(
-            new MatrixEvent({
-              ...initial.event,
-              unsigned: { transaction_id: 'original' },
-            })
-          );
+          const current = timeline.items().find(isEvent);
+          if (!current) return;
+          const { sendState, ...sent } = current;
+          timeline.replace(current.id, { ...sent, eventId: '$original' });
         },
+        /** The same item again, as a new object. */
         rerender() {
-          setEvent(new MatrixEvent({ ...event.event }));
+          const current = timeline.items().find(isEvent);
+          if (current) timeline.replace(current.id, { ...current });
         },
-        fail: () => rejectSend(new Error('Synthetic send failure')),
-        succeed: () => resolveSend({ event_id: '$edit' }),
+        fail: () =>
+          saves.shift()?.reject(backendError('matrix', 'Synthetic send failure')),
+        succeed: () => saves.shift()?.resolve(null),
         open: () => setOpen(true),
-        snapshot: () => ({ sends, open }),
+        snapshot: () => ({ sends: backend.callsOf('timeline.edit'), open }),
       },
     });
-  }, [event, open]);
+  }, [open]);
   return (
-    <MatrixClientProvider value={mx}>
-      <ScreenSizeProvider value={ScreenSize.Desktop}>
-        {open && (
-          <MessageEditor
-            key={getMessageEditKey(event)}
-            roomId={roomId}
-            room={room}
-            mEvent={event}
-            onCancel={() => setOpen(false)}
-          />
-        )}
-        {withComposer && <RoomComposer editing={open} />}
-      </ScreenSizeProvider>
-    </MatrixClientProvider>
+    <>
+      {open && item && (
+        <MessageEditor roomId={roomId} focus={focus} item={item} onCancel={() => setOpen(false)} />
+      )}
+      {withComposer && <RoomComposer editing={open} />}
+    </>
   );
 }
 
-createRoot(document.getElementById('root')!).render(<Harness />);
+exposeMockBackend(backend);
+createRoot(document.getElementById('root')!).render(
+  <MockBackendProvider backend={backend}>
+    <ScreenSizeProvider value={ScreenSize.Desktop}>
+      <Harness />
+    </ScreenSizeProvider>
+  </MockBackendProvider>
+);

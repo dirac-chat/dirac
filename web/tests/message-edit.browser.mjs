@@ -33,40 +33,58 @@ try {
   assert.equal(await inlineEditor.innerText(), 'Original message');
   assert.equal(await composer.innerText(), 'Composer draft');
   assert.deepEqual(errors, []);
+  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
 
+  // Saving a message whose send is still pending edits it at once: the
+  // backend edits the queued send, so the UI does not wait for the echo.
   await page.goto(`${base}/tests/message-edit.html`);
   const editor = page.locator('[data-slate-editor]');
   await editor.fill('Revised message');
   await page.getByText('Save', { exact: true }).click();
-  assert.equal(await editor.getAttribute('contenteditable'), 'false');
-  assert.equal(await page.evaluate(() => window.messageEditTests.snapshot().sends.length), 0);
-  await page.evaluate(() => window.messageEditTests.acknowledge());
   await page.waitForFunction(() => window.messageEditTests.snapshot().sends.length === 1);
+  assert.equal(await editor.getAttribute('contenteditable'), 'false');
+  // The echo becoming the remote event while the save runs does not reseed
+  // the editor or stop the save.
+  await page.evaluate(() => window.messageEditTests.acknowledge());
+  assert.equal(await editor.getAttribute('contenteditable'), 'false');
+  assert.equal(await editor.innerText(), 'Revised message');
   await page.evaluate(() => window.messageEditTests.fail());
   await page.getByText('Failed to save edit', { exact: true }).waitFor();
   assert.equal(await editor.getAttribute('contenteditable'), 'true');
   assert.equal(await editor.innerText(), 'Revised message');
 
-  // A replacement MatrixEvent object for the same message must not reseed Slate.
+  // A replacement item object for the same message must not reseed Slate.
   await page.evaluate(() => window.messageEditTests.rerender());
+  await page.waitForTimeout(100);
   assert.equal(await editor.innerText(), 'Revised message');
   await page.getByText('Save', { exact: true }).click();
   await page.waitForFunction(() => window.messageEditTests.snapshot().sends.length === 2);
   const sends = await page.evaluate(() => window.messageEditTests.snapshot().sends);
-  for (const content of sends) {
-    assert.equal(content['m.relates_to'].event_id, '$original');
-    assert.equal(content['m.new_content'].body, 'Revised message');
+  for (const edit of sends) {
+    assert.equal(edit.roomId, '!edits:example.org');
+    assert.deepEqual(edit.focus, { t: 'live' });
+    assert.equal(edit.itemId, 'item-1');
+    assert.equal(edit.content.body, 'Revised message');
+    assert.equal(edit.content.msgtype, 'm.text');
+    // The backend adds the relation; the content is the new content only.
+    assert.equal(edit.content['m.relates_to'], undefined);
+    assert.equal(edit.content['m.new_content'], undefined);
   }
   await page.evaluate(() => window.messageEditTests.succeed());
   await editor.waitFor({ state: 'detached' });
 
+  // Cancel while a save runs closes the editor; the answer that arrives
+  // afterwards changes nothing.
   await page.reload();
   await editor.fill('Cancelled edit');
   await page.getByText('Save', { exact: true }).click();
+  await page.waitForFunction(() => window.messageEditTests.snapshot().sends.length === 1);
   await page.getByText('Cancel', { exact: true }).click();
   await editor.waitFor({ state: 'detached' });
-  await page.evaluate(() => window.messageEditTests.acknowledge());
-  assert.equal(await page.evaluate(() => window.messageEditTests.snapshot().sends.length), 0);
+  await page.evaluate(() => window.messageEditTests.succeed());
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => window.messageEditTests.snapshot().open), false);
+  assert.equal(await page.evaluate(() => window.messageEditTests.snapshot().sends.length), 1);
 
   // Toolbar actions mutate Slate directly, even when Editable is read-only.
   await page.reload();
@@ -77,7 +95,6 @@ try {
   const quoteButton = page.locator('button').nth(10);
   await quoteButton.hover();
   await page.getByText('Block Quote', { exact: true }).waitFor();
-  await page.evaluate(() => window.messageEditTests.acknowledge());
   await page.getByText('Save', { exact: true }).click();
   await page.waitForFunction(() => window.messageEditTests.snapshot().sends.length === 1);
   await quoteButton.click();
@@ -90,12 +107,14 @@ try {
   await page.getByText('Save', { exact: true }).click();
   await page.waitForFunction(() => window.messageEditTests.snapshot().sends.length === 2);
   const laterSends = await page.evaluate(() => window.messageEditTests.snapshot().sends);
-  assert.notDeepEqual(laterSends[0]['m.new_content'], laterSends[1]['m.new_content']);
+  assert.notDeepEqual(laterSends[0].content, laterSends[1].content);
+  assert.match(laterSends[1].content.formatted_body, /<blockquote>/);
   await page.evaluate(() => window.messageEditTests.succeed());
   await editor.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
+  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   console.log(
-    'Message edit: beside the room composer, pending ID swap, failed save, draft retention, retry, and success passed.'
+    'Message edit: beside the room composer, saving a pending echo, failed save, draft retention, retry, cancel, and formatting during a save passed.'
   );
 } finally {
   await browser.close();
