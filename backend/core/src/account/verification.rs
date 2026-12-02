@@ -235,14 +235,22 @@ fn after_refresh(known: UserVerification, fetched: Result<UserVerification>) -> 
 /// may prompt. Once the copy changes, whatever follows the identity, as
 /// `userVerification` does, sees it verified. `None` when it vouches, or why
 /// it does not.
-async fn vouches_for(active: Weak<Active>, user_id: &UserId) -> Option<DeviceOnly> {
+async fn vouches_for(
+    active: Weak<Active>,
+    user_id: &UserId,
+    verified: Option<&str>,
+) -> Option<DeviceOnly> {
     let Some(client) = active.upgrade().map(|active| active.client.clone()) else {
         return Some(DeviceOnly::NotSigned);
     };
     let encryption = client.encryption();
+    // The identity the verification compared, and no other the user has
+    // since.
     let read_back = || async {
         match encryption.request_user_identity(user_id).await {
-            Ok(identity) => identity.is_some_and(|identity| identity.is_verified()),
+            Ok(identity) => identity.is_some_and(|identity| {
+                identity.is_verified() && master_key(&identity).as_deref() == verified
+            }),
             Err(error) => {
                 tracing::debug!(%error, "could not read the identity back");
                 false
@@ -279,6 +287,39 @@ async fn vouches_for(active: Weak<Active>, user_id: &UserId) -> Option<DeviceOnl
     Some(DeviceOnly::NotSigned)
 }
 
+/// The master key of a user's identity, unpadded base64.
+fn master_key(identity: &matrix_sdk::encryption::identities::UserIdentity) -> Option<String> {
+    identity
+        .master_key()
+        .get_first_key()
+        .map(|key| key.to_base64())
+}
+
+/// What a method that went through verified of the other user: their device,
+/// and the master key of their identity.
+#[derive(Debug, PartialEq, Eq)]
+struct Verified {
+    device: bool,
+    identity: Option<String>,
+}
+
+impl Verified {
+    /// From the users of the devices a method verified, and the users and
+    /// master keys of the identities.
+    fn of<'a>(
+        user_id: &UserId,
+        mut devices: impl Iterator<Item = &'a UserId>,
+        mut identities: impl Iterator<Item = (&'a UserId, Option<String>)>,
+    ) -> Self {
+        Self {
+            device: devices.any(|of| of == user_id),
+            identity: identities
+                .find(|(of, _)| *of == user_id)
+                .and_then(|(_, key)| key),
+        }
+    }
+}
+
 /// The SDK's handles on the verification under way.
 struct Flow {
     request: VerificationRequest,
@@ -298,6 +339,36 @@ struct Flow {
 }
 
 impl Flow {
+    /// What the method that went through verified of `user_id`, once one
+    /// did.
+    fn verified(&self, user_id: &UserId) -> Option<Verified> {
+        let (devices, identities) = if let Some(sas) = self.sas.as_ref().filter(|sas| sas.is_done())
+            && let SasState::Done {
+                verified_devices,
+                verified_identities,
+            } = sas.state()
+        {
+            (verified_devices, verified_identities)
+        } else if let Some((_, qr)) = self.qr.as_ref().filter(|(_, qr)| qr.is_done())
+            && let QrVerificationState::Done {
+                verified_devices,
+                verified_identities,
+            } = qr.state()
+        {
+            (verified_devices, verified_identities)
+        } else {
+            return None;
+        };
+        Some(Verified::of(
+            user_id,
+            devices.iter().map(|device| device.user_id()),
+            identities.iter().map(|identity| {
+                let key = identity.master_key().get_first_key();
+                (identity.user_id(), key.map(|key| key.to_base64()))
+            }),
+        ))
+    }
+
     /// Past the asking, and not over: the user is in the middle of it.
     fn engaged(&self) -> bool {
         !self.request.is_done()
@@ -696,6 +767,7 @@ impl Verifications {
             cancelled_here: false,
             keys_mismatched: false,
             device_only: None,
+            device_verified: false,
         }));
 
         let this = self.clone();
@@ -1013,25 +1085,22 @@ impl Verifications {
                 .as_mut()
                 .filter(|flow| flow.request.flow_id() == request.flow_id())
             {
-                Some(flow)
-                    if !flow.vouching
-                        && (flow.sas.as_ref().is_some_and(|sas| sas.is_done())
-                            || flow.qr.as_ref().is_some_and(|(_, qr)| qr.is_done())) =>
-                {
-                    flow.vouching = true;
-                    true
+                Some(flow) if !flow.vouching => {
+                    let verified = flow.verified(request.other_user_id());
+                    flow.vouching = verified.is_some();
+                    verified
                 }
-                _ => false,
+                _ => None,
             }
         };
-        if !verified {
+        let Some(verified) = verified else {
             return;
-        }
+        };
         let Some(active) = self.active.get().and_then(Weak::upgrade) else {
             return;
         };
         self.release_room(request);
-        // The device on the other side is verified either way.
+        // The flow is over: what it verified is in `verified`.
         let _ = self.done.send(());
         if active.client.user_id() == Some(request.other_user_id()) {
             self.update(request, |v| {
@@ -1041,11 +1110,12 @@ impl Verifications {
             });
             return;
         }
-        // The SDK counts a verification with another user as done once their
-        // device is verified, also when the account could not sign their
-        // identity: this device lacks the key for it, or their identity is
-        // not the one compared. Done is said only once the signature is read
-        // back.
+        // The SDK counts a verification with another user as done once it
+        // verified what its method verifies (their device and identity by
+        // emoji, their identity alone by QR code), also when the account
+        // could not sign their identity: this device lacks the key for it, or
+        // their identity is not the one compared. Done is said only once the
+        // signature on the identity compared is read back.
         self.update(request, |v| {
             v.phase = VerificationPhase::Confirmed;
             v.qr_code = None;
@@ -1054,7 +1124,13 @@ impl Verifications {
         let request = request.clone();
         let weak = Arc::downgrade(&active);
         active.keep(spawn(async move {
-            let outcome = vouches_for(weak.clone(), request.other_user_id()).await;
+            let outcome = match &verified.identity {
+                Some(identity) => {
+                    vouches_for(weak.clone(), request.other_user_id(), Some(identity)).await
+                }
+                // Their identity was not compared: nothing to vouch for.
+                None => Some(DeviceOnly::NotSigned),
+            };
             let Some(active) = weak.upgrade() else {
                 return;
             };
@@ -1063,6 +1139,7 @@ impl Verifications {
                 Some(reason) => {
                     v.phase = VerificationPhase::DeviceOnly;
                     v.device_only = Some(reason);
+                    v.device_verified = verified.device;
                 }
             });
         }));
@@ -1505,6 +1582,7 @@ mod tests {
             cancelled_here: false,
             keys_mismatched: false,
             device_only: None,
+            device_verified: false,
         };
         let ready = |v: &mut Verification| {
             v.phase = VerificationPhase::Ready;
@@ -1522,6 +1600,48 @@ mod tests {
         let mut v = ended(VerificationPhase::Requested);
         unless_ended(&mut v, ready);
         assert_eq!(v.phase, VerificationPhase::Ready);
+    }
+
+    #[test]
+    fn what_a_verification_verified_is_said_of_the_other_user_alone() {
+        let bob = matrix_sdk::ruma::user_id!("@bob:example.org");
+        let alice = matrix_sdk::ruma::user_id!("@alice:example.org");
+        // A comparison of emoji: the device and the identity.
+        assert_eq!(
+            Verified::of(
+                bob,
+                [bob].into_iter(),
+                [(bob, Some("bob-key".to_owned()))].into_iter()
+            ),
+            Verified {
+                device: true,
+                identity: Some("bob-key".to_owned())
+            }
+        );
+        // A QR code between users: the identity alone.
+        assert_eq!(
+            Verified::of(
+                bob,
+                std::iter::empty(),
+                [(bob, Some("bob-key".to_owned()))].into_iter()
+            ),
+            Verified {
+                device: false,
+                identity: Some("bob-key".to_owned())
+            }
+        );
+        // What was verified of someone else is not theirs.
+        assert_eq!(
+            Verified::of(
+                bob,
+                [alice].into_iter(),
+                [(alice, Some("alice-key".to_owned()))].into_iter()
+            ),
+            Verified {
+                device: false,
+                identity: None
+            }
+        );
     }
 
     #[test]

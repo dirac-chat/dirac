@@ -860,6 +860,8 @@ async fn an_unverified_device_verifies_a_user(
         .await;
     assert_eq!(ended["phase"], "deviceOnly", "{ended}");
     assert_eq!(ended["deviceOnly"], "noUserSigningKey", "{ended}");
+    // Emoji verify Bob's device along with his identity.
+    assert_eq!(ended["deviceVerified"], true, "{ended}");
     // Bob's side ends too, vouching for Alice's identity if the new device
     // named it.
     ui.wait(bob_flow, "Bob's side to end", |r| {

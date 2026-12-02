@@ -20,8 +20,10 @@ pub enum VerificationPhase {
     Confirmed,
     /// Went through: with another user, the account vouches for them.
     Done,
-    /// With another user: their device was verified, but the account does
-    /// not vouch for them. `deviceOnly` says why.
+    /// With another user: the account does not vouch for them. `deviceOnly`
+    /// says why, and `deviceVerified` whether their device was verified all
+    /// the same: a QR code verifies their identity alone, so then nothing
+    /// was.
     DeviceOnly,
     Cancelled,
 }
@@ -135,6 +137,10 @@ pub struct Verification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub device_only: Option<DeviceOnly>,
+    /// In the `deviceOnly` phase: whether the other user's device was
+    /// verified.
+    #[serde(default)]
+    pub device_verified: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

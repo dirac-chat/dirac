@@ -1548,7 +1548,12 @@ keysMismatched: boolean,
  * In the `deviceOnly` phase: why the account does not vouch for the
  * other user.
  */
-deviceOnly?: DeviceOnly, };
+deviceOnly?: DeviceOnly, 
+/**
+ * In the `deviceOnly` phase: whether the other user's device was
+ * verified.
+ */
+deviceVerified: boolean, };
 
 /**
  * One of the seven emoji both devices show.

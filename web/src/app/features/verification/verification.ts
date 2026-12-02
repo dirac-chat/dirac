@@ -15,6 +15,16 @@ export const deviceOnlyAdvice = (reason: DeviceOnly | undefined): string =>
     ? 'This device has to be verified first, with another of your devices or your Recovery Key, before it can vouch for other users. Then verify them again.'
     : "Your account's signature on their identity could not be found afterwards. Their identity may have changed during the verification: verify them again.";
 
+/**
+ * What a verification with another user verified when the account does not
+ * vouch for them: their device, or nothing, as a QR code verifies their
+ * identity alone.
+ */
+export const notVouchedSummary = (other: string, deviceVerified: boolean | undefined): string =>
+  deviceVerified
+    ? `The device of ${other} is verified, but your account does not vouch for ${other}.`
+    : `${other} is not verified: your account does not vouch for ${other}.`;
+
 /** What to call the device on the other side. */
 export const otherDeviceLabel = (
   verification: Pick<Verification, 'otherDeviceId' | 'otherDeviceName'>
