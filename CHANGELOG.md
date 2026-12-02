@@ -39,6 +39,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message you send while files of the same room are still being prepared waits behind them, so it never arrives before them. A message that is still being prepared when Dirac closes is prepared and sent at the next start; if it could not be saved on this device, Dirac asks before the page or the desktop app closes.
 - A file too large to keep on this device until it is uploaded (in a browser, over 100 MB) is uploaded straight away, with its progress and a Cancel button above the composer; if Dirac closes before it is up, the upload starts over at the next start, or is lost if the file could not be saved either.
 - A file larger than your homeserver accepts says "Too large for your homeserver" instead of a generic failure.
+- Recent Mentions lists a message that was edited to mention you once, as it reads now, instead of listing the edit on its own. In encrypted rooms it looks through the history as it goes, as it did in v1.9 where search indexing was not available.
 
 ### Fixed
 
