@@ -459,13 +459,30 @@ const run = async (page) => {
 
   // Pictures someone sends one after another show side by side in one
   // message, each with its own menu, and open in the same viewer.
-  const sendPicture = async (body, color) =>
-    friend.sendEvent(talk, 'm.room.message', {
+  // The timeline shows a picture's thumbnail, the viewer its original.
+  const mediaRequests = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/media/')) mediaRequests.push(request.url());
+  });
+  const mediaOf = {};
+  const requested = (kind, body, query = '') =>
+    eventually(
+      () =>
+        mediaRequests.some(
+          (url) => url.includes(`/${kind}/${mediaOf[body]}`) && url.includes(query)
+        ),
+      PATIENCE
+    );
+  const sendPicture = async (body, color) => {
+    const url = await friend.upload(png(64, color));
+    mediaOf[body] = url.slice('mxc://'.length);
+    return friend.sendEvent(talk, 'm.room.message', {
       msgtype: 'm.image',
       body,
-      url: await friend.upload(png(64, color)),
+      url,
       info: { w: 64, h: 64, mimetype: 'image/png', size: 200 },
     });
+  };
   const firstPicture = await sendPicture('dock.png', [40, 40, 200]);
   const secondPicture = await sendPicture('pier.png', [200, 200, 40]);
   const group = timeline.getByTestId('image-group');
@@ -489,12 +506,56 @@ const run = async (page) => {
   await secondTile.getByRole('button', { name: 'Image options' }).click();
   await page.getByRole('button', { name: 'Copy Link', exact: true }).waitFor(PATIENCE);
   await page.keyboard.press('Escape');
+  await requested('thumbnail', 'pier.png', 'width=300&height=400');
   await secondTile.locator('img[alt="pier.png"]').click();
   await closeViewer.waitFor(PATIENCE);
   await current('pier.png');
   await inStrip('dock.png').waitFor();
+  await requested('download', 'pier.png');
   await closeViewer.click();
   await closeViewer.waitFor({ state: 'detached', ...PATIENCE });
+
+  // The settings for pictures: wrapped rows, no grouping, and originals in
+  // the timeline instead of thumbnails.
+  const imageSetting = (title) =>
+    page.getByText(title, { exact: true }).locator('xpath=../..').getByRole('switch');
+  const changeImageSettings = async (titles) => {
+    await page.getByTestId('account-tab').click();
+    await page.getByRole('button', { name: 'Messages', exact: true }).click();
+    await titles.reduce(
+      (done, title) => done.then(() => imageSetting(title).click(PATIENCE)),
+      Promise.resolve()
+    );
+    await page.keyboard.press('Escape');
+    await timeline.waitFor(PATIENCE);
+  };
+  const wrapped = group.locator('[style*="flex-wrap: wrap"]');
+  assert.equal(await wrapped.count(), 0);
+  await changeImageSettings(['Wrap Compacted Image Attachments']);
+  await wrapped.first().waitFor(PATIENCE);
+  await changeImageSettings([
+    'Wrap Compacted Image Attachments',
+    'Compact Consecutive Image Attachments',
+    'Use Thumbnails for Timeline Images',
+  ]);
+  await group.waitFor({ state: 'detached', ...PATIENCE });
+  await timeline
+    .locator(`[data-message-id="${secondPicture}"]`)
+    .locator('img[alt="pier.png"]')
+    .waitFor(PATIENCE);
+  await sendPicture('buoy.png', [200, 40, 40]);
+  await timeline.locator('img[alt="buoy.png"]').waitFor(PATIENCE);
+  await requested('download', 'buoy.png');
+  assert.equal(
+    mediaRequests.some((url) => url.includes(`/thumbnail/${mediaOf['buoy.png']}`)),
+    false
+  );
+  assert.equal(await timeline.getByTestId('image-group').count(), 0);
+  await changeImageSettings([
+    'Compact Consecutive Image Attachments',
+    'Use Thumbnails for Timeline Images',
+  ]);
+  await group.waitFor(PATIENCE);
 
   // Someone typing is announced, and the announcement goes away.
   await friend.setTyping(talk, true);
@@ -770,6 +831,22 @@ const run = async (page) => {
   await results.getByText(/· 2 votes$/).waitFor(PATIENCE);
   assert.equal(await results.count(), 1);
   assert.equal(await results.getByRole('radio').count(), 0);
+  // Only whoever made a poll may change it, also while nobody has voted.
+  await friend.sendEvent(talk, `${POLL}.start`, {
+    [`${POLL}.start`]: {
+      question: { 'org.matrix.msc1767.text': 'Lunch?' },
+      kind: `${POLL}.disclosed`,
+      max_selections: 1,
+      answers: [
+        { id: 'soup', 'org.matrix.msc1767.text': 'Soup' },
+        { id: 'salad', 'org.matrix.msc1767.text': 'Salad' },
+      ],
+    },
+    'org.matrix.msc1767.text': 'Lunch?',
+  });
+  const theirPoll = timeline.getByTestId('poll').filter({ hasText: 'Lunch?' });
+  await theirPoll.getByText('0 votes', { exact: true }).waitFor(PATIENCE);
+  assert.equal(await theirPoll.getByText('Edit', { exact: true }).count(), 0);
 
   // A link to a message from long ago opens the room on that message. How
   // much of what lies between it and today gets loaded is the homeserver's
