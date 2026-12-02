@@ -5,7 +5,6 @@
 import type {
   EventBody,
   EventItem,
-  JsonValue,
   Member,
   RoomDetails,
   RoomSummary,
@@ -13,11 +12,48 @@ import type {
   Unread,
 } from '../../src/backend/protocol.gen';
 
+// The protocol carries event contents as untyped JSON. These are the shapes
+// the harness pages write, so that a fixture with a misspelled field fails
+// the type check instead of rendering as nothing.
+
+/** A message's content. */
+export type MessageContent = {
+  msgtype: string;
+  body: string;
+  format?: 'org.matrix.custom.html';
+  formatted_body?: string;
+};
+
+/** An event as the homeserver serves it (`event.raw`). */
+export type RawEvent = {
+  event_id: string;
+  room_id: string;
+  sender: string;
+  type: string;
+  origin_server_ts: number;
+  content: MessageContent;
+};
+
+/** An image pack, as room state or as the personal pack's account data. */
+export type PackContent = {
+  pack?: { display_name?: string; usage?: ('emoticon' | 'sticker')[] };
+  images: Record<string, { url: string; body?: string }>;
+};
+
+/** The packs enabled everywhere (`im.ponies.emote_rooms`). */
+export type EmoteRoomsContent = { rooms: Record<string, Record<string, Record<string, never>>> };
+
+/** A room's power levels, as far as the pages set them. */
+export type PowerLevelsContent = { users?: Record<string, number>; users_default?: number };
+
 /** A text message's body. */
-export const textBody = (body: string, extra: Record<string, JsonValue> = {}): EventBody => ({
+export const textBody = (
+  body: string,
+  extra: Partial<Omit<MessageContent, 'msgtype' | 'body'>> = {}
+): EventBody => ({
   t: 'message',
   eventType: 'm.room.message',
-  content: { msgtype: 'm.text', body, ...extra },
+  content: { msgtype: 'm.text', body, ...extra } satisfies MessageContent,
 });
 
 /** One event of a timeline. */

@@ -232,6 +232,21 @@ export class ListFixture<S extends ListStream> extends Fixture {
 
 type AnyFixture = Fixture;
 
+/** The fixture of a stream, by the stream's shape. */
+export type FixtureOf<S extends StreamName> = S extends ValueStream
+  ? ValueFixture<S>
+  : S extends KeyedStream
+    ? KeyedFixture<S>
+    : S extends ListStream
+      ? ListFixture<S>
+      : never;
+
+const shapeOf = (fixture: AnyFixture): 'value' | 'keyed' | 'list' => {
+  if (fixture instanceof ValueFixture) return 'value';
+  if (fixture instanceof KeyedFixture) return 'keyed';
+  return 'list';
+};
+
 type StreamFactory = (params: unknown, account: string | undefined) => AnyFixture | undefined;
 
 export type MockBackendOptions = {
@@ -347,7 +362,16 @@ export class MockBackend {
     account: string | null | undefined,
     fixture: F
   ): F {
-    this.fixtures.set(this.key(stream, params, this.accountOf(account)), fixture);
+    this.fixtures.set(this.key(stream, params, this.accountOf(account)), this.checked(stream, fixture));
+    return fixture;
+  }
+
+  /** The fixture, when its shape is the stream's; a mismatch is the harness's bug. */
+  private checked<F extends AnyFixture>(stream: StreamName, fixture: F): F {
+    const { shape } = STREAMS[stream] as { shape: string };
+    if (shapeOf(fixture) !== shape) {
+      throw new Error(`The ${stream} stream is ${shape}, not ${shapeOf(fixture)}`);
+    }
     return fixture;
   }
 
@@ -389,7 +413,7 @@ export class MockBackend {
       params: Streams[S]['params'],
       account: string | undefined,
       backend: MockBackend
-    ) => AnyFixture | undefined
+    ) => FixtureOf<S> | undefined
   ): this {
     this.factories.set(stream, (params, account) =>
       factory(params as Streams[S]['params'], account, this)
@@ -398,15 +422,36 @@ export class MockBackend {
   }
 
   /** The fixture of a stream, made by its factory if there is one. */
-  fixture(stream: StreamName, params: unknown, account?: string | null): AnyFixture | undefined {
+  fixture<S extends StreamName>(
+    stream: S,
+    params: Streams[S]['params'],
+    account?: string | null
+  ): FixtureOf<S> | undefined {
+    return this.lookup(stream, params, account) as FixtureOf<S> | undefined;
+  }
+
+  private lookup(
+    stream: StreamName,
+    params: unknown,
+    account: string | null | undefined
+  ): AnyFixture | undefined {
     const resolved = this.accountOf(account);
     const key = this.key(stream, params, resolved);
     let fixture = this.fixtures.get(key);
     if (!fixture) {
       fixture = this.factories.get(stream)?.(params, resolved);
-      if (fixture) this.fixtures.set(key, fixture);
+      if (fixture) this.fixtures.set(key, this.checked(stream, fixture));
     }
     return fixture;
+  }
+
+  /**
+   * The error for a case a handler does not play, such as a request it was
+   * not written for. It is listed in `unhandled` like a missing fixture.
+   */
+  unsupported(what: string): BackendError {
+    this.note(what);
+    return backendError('bad_request', `Not played here: ${what}`);
   }
 
   /** Sends a message to the page, as a real transport would: later, not now. */
@@ -424,7 +469,7 @@ export class MockBackend {
   private note(what: string) {
     if (!this.unhandled.includes(what)) this.unhandled.push(what);
     // eslint-disable-next-line no-console
-    console.warn(`[mock backend] no fixture for ${what}`);
+    console.warn(`[mock backend] unhandled: ${what}`);
   }
 
   private receive(up: Up) {
@@ -433,7 +478,7 @@ export class MockBackend {
         this.request(up.id, up.method, up.params, up.account);
         break;
       case 'sub': {
-        const fixture = this.fixture(up.stream as StreamName, up.params, up.account ?? null);
+        const fixture = this.lookup(up.stream as StreamName, up.params, up.account ?? null);
         if (!fixture) {
           this.note(`stream ${up.stream} ${stableKey(up.params)}`);
           this.deliver({
