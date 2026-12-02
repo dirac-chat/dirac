@@ -862,3 +862,61 @@ fn the_wait_after_failures_doubles_up_to_a_limit() {
     assert_eq!(backoff(first, 4), Duration::from_secs(80));
     assert_eq!(backoff(first, 30), Duration::from_secs(600));
 }
+
+/// A read room on a homeserver that counts nothing; a new message reaches
+/// the cache while the book's count of it is held. Marking the room read
+/// sends a receipt on the new message before it reports success.
+#[tokio::test(flavor = "multi_thread")]
+async fn mark_room_read_uses_events_ahead_of_the_book() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (0, 0)).await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    let driver = lab.drive();
+    lab.book.publications.lock().unwrap().clear();
+    lab.server
+        .mock_send_read_markers()
+        .ok()
+        .named("read markers")
+        .mount()
+        .await;
+    // The driver's count for the next sync waits here.
+    let hold = Arc::new(Hold::default());
+    *lab.book.hold.lock().unwrap() = Some(hold.clone());
+    let two = lab.message("$two");
+    lab.sync(vec![two], (0, 0)).await;
+    hold.reached.notified().await;
+    let book = lab.book.clone();
+    let room = lab.room();
+    let rules = lab.rules.clone();
+    let command = tokio::spawn(async move {
+        crate::account::spaces::mark_read(&book, &room, &rules, false).await
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    hold.go.notify_one();
+    command.await.unwrap().unwrap();
+    let requests = lab.server.server().received_requests().await.unwrap();
+    let marked: Vec<Value> = requests
+        .iter()
+        .filter(|request| request.url.path().ends_with("/read_markers"))
+        .map(|request| serde_json::from_slice(&request.body).unwrap())
+        .collect();
+    assert_eq!(
+        marked
+            .iter()
+            .map(|body| body["m.read"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!("$two")],
+        "no receipt on the new message: {marked:?}"
+    );
+    driver.abort();
+    let publications = lab.book.publications.lock().unwrap().clone();
+    assert!(
+        publications
+            .iter()
+            .all(|published| *published == counts(1, 0)),
+        "{publications:?}"
+    );
+}
