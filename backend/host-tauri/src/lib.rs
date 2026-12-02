@@ -479,7 +479,9 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             let page = app
                 .get_webview_window(label)
                 .and_then(|window| window.url().ok());
-            let origin = match media::allowed(label, page.as_ref()) {
+            let origins = app.try_state::<media::AppOrigins>();
+            let origins = origins.as_ref().map_or(&[][..], |origins| &origins.0[..]);
+            let origin = match media::allowed(label, page.as_ref(), origins) {
                 Ok(origin) => origin,
                 Err((status, why)) => {
                     tracing::warn!(%label, status, "refused media");
@@ -527,6 +529,32 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             let state = HostState::new(host, downloads);
             state.saves.clean();
             app.manage(state);
+            let config = app.config();
+            let origins = config
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == media::MAIN_WEBVIEW)
+                .map(|window| {
+                    let frontend_url = match &config.build.frontend_dist {
+                        Some(tauri::utils::config::FrontendDist::Url(url)) => Some(url),
+                        _ => None,
+                    };
+                    media::app_origins(
+                        &window.url,
+                        config.build.dev_url.as_ref(),
+                        frontend_url,
+                        media::Build {
+                            dev: tauri::is_dev(),
+                            proxied_dev_server: tauri::is_dev()
+                                && cfg!(any(target_os = "android", target_os = "ios")),
+                            https: window.use_https_scheme,
+                        },
+                    )
+                })
+                .unwrap_or_default();
+            tracing::debug!(?origins, "media goes to the app's page at");
+            app.manage(media::AppOrigins(origins));
             // Accounts start syncing with the app, before any window asks.
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {

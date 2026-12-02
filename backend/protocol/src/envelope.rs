@@ -39,8 +39,9 @@ pub enum Up {
     },
 }
 
-/// Backend to UI.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Backend to UI. `Debug` leaves out the results of commands, which can
+/// carry a recovery key or a key export; see `redact`.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum Down {
     /// The outcome of a command.

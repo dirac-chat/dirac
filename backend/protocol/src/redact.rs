@@ -7,10 +7,19 @@ use std::fmt;
 use crate::{
     ask::UiaAnswer,
     auth::{LoginPasswordParams, LoginTokenParams, RegisterParams, ResetPasswordParams},
-    envelope::Up,
+    crypto::{
+        EnableRecoveryParams, ExportKeysParams, ExportedKeys, ImportKeysParams, RecoverParams,
+        RecoveryKey, ResetIdentityParams,
+    },
+    envelope::{Down, Up},
 };
 
 const HIDDEN: &str = "<redacted>";
+
+/// Whether an optional secret is there, without it.
+fn hidden<T>(value: &Option<T>) -> Option<&'static str> {
+    value.as_ref().map(|_| HIDDEN)
+}
 
 impl fmt::Debug for LoginPasswordParams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -79,6 +88,65 @@ impl fmt::Debug for UiaAnswer {
     }
 }
 
+impl fmt::Debug for RecoverParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecoverParams")
+            .field("key", &HIDDEN)
+            .finish()
+    }
+}
+
+impl fmt::Debug for EnableRecoveryParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EnableRecoveryParams")
+            .field("passphrase", &hidden(&self.passphrase))
+            .finish()
+    }
+}
+
+impl fmt::Debug for RecoveryKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecoveryKey")
+            .field("recovery_key", &HIDDEN)
+            .finish()
+    }
+}
+
+impl fmt::Debug for ResetIdentityParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResetIdentityParams")
+            .field("passphrase", &hidden(&self.passphrase))
+            .finish()
+    }
+}
+
+impl fmt::Debug for ExportKeysParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExportKeysParams")
+            .field("passphrase", &HIDDEN)
+            .field("path", &self.path)
+            .finish()
+    }
+}
+
+impl fmt::Debug for ExportedKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExportedKeys")
+            .field("data", &hidden(&self.data))
+            .finish()
+    }
+}
+
+impl fmt::Debug for ImportKeysParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImportKeysParams")
+            .field("passphrase", &HIDDEN)
+            .field("file", &self.file)
+            .field("path", &self.path)
+            .finish()
+    }
+}
+
 impl fmt::Debug for Up {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -111,6 +179,65 @@ impl fmt::Debug for Up {
                 .debug_struct("Answer")
                 .field("id", id)
                 .field("result", &HIDDEN)
+                .finish(),
+        }
+    }
+}
+
+impl fmt::Debug for Down {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Down::Res {
+                id,
+                ok,
+                result,
+                error,
+            } => f
+                .debug_struct("Res")
+                .field("id", id)
+                .field("ok", ok)
+                .field("result", &hidden(result))
+                .field("error", error)
+                .finish(),
+            Down::Snap { sub, seq, data } => f
+                .debug_struct("Snap")
+                .field("sub", sub)
+                .field("seq", seq)
+                .field("data", data)
+                .finish(),
+            Down::Diff { sub, seq, ops } => f
+                .debug_struct("Diff")
+                .field("sub", sub)
+                .field("seq", seq)
+                .field("ops", ops)
+                .finish(),
+            Down::End { sub, error } => f
+                .debug_struct("End")
+                .field("sub", sub)
+                .field("error", error)
+                .finish(),
+            Down::Ask {
+                id,
+                req,
+                kind,
+                data,
+            } => f
+                .debug_struct("Ask")
+                .field("id", id)
+                .field("req", req)
+                .field("kind", kind)
+                .field("data", data)
+                .finish(),
+            Down::Unask { id } => f.debug_struct("Unask").field("id", id).finish(),
+            Down::Event {
+                account,
+                kind,
+                data,
+            } => f
+                .debug_struct("Event")
+                .field("account", account)
+                .field("kind", kind)
+                .field("data", data)
                 .finish(),
         }
     }
@@ -194,6 +321,47 @@ mod tests {
                     params: json!({ "password": secret }),
                 }
             ),
+            format!("{:?}", RecoverParams { key: secret.into() }),
+            format!(
+                "{:?}",
+                EnableRecoveryParams {
+                    passphrase: Some(secret.into())
+                }
+            ),
+            format!(
+                "{:?}",
+                RecoveryKey {
+                    recovery_key: secret.into()
+                }
+            ),
+            format!(
+                "{:?}",
+                ResetIdentityParams {
+                    passphrase: Some(secret.into())
+                }
+            ),
+            format!(
+                "{:?}",
+                ExportKeysParams {
+                    passphrase: secret.into(),
+                    path: None,
+                }
+            ),
+            format!(
+                "{:?}",
+                ExportedKeys {
+                    data: Some(secret.into())
+                }
+            ),
+            format!(
+                "{:?}",
+                ImportKeysParams {
+                    passphrase: secret.into(),
+                    file: None,
+                    path: None,
+                }
+            ),
+            format!("{:?}", Down::ok(3, json!({ "recoveryKey": secret }))),
         ];
         for shown in shown {
             assert!(!shown.contains(secret), "{shown}");

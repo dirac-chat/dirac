@@ -381,17 +381,99 @@ pub(crate) fn origin_of(url: &tauri::Url) -> Option<String> {
     })
 }
 
+/// Where the app's own page is, as Tauri itself puts its address together
+/// for the main window: the origins its page may have, fixed when the app
+/// starts. A page the window was led to afterwards, anywhere else, is not
+/// the app's and gets nothing.
+pub(crate) struct AppOrigins(pub(crate) Vec<String>);
+
+/// How the app was built, for [`app_origins`].
+#[derive(Clone, Copy)]
+pub(crate) struct Build {
+    /// A development build (`tauri::is_dev`).
+    pub(crate) dev: bool,
+    /// A development build on a phone, where Tauri serves a dev server on
+    /// the local network through its own scheme.
+    pub(crate) proxied_dev_server: bool,
+    /// Whether the app's own scheme is reached over `https` where it is
+    /// reached over HTTP at all (Windows, Android).
+    pub(crate) https: bool,
+}
+
+/// The origin of Tauri's own scheme on this platform.
+fn own_scheme_origin(https: bool) -> String {
+    if cfg!(windows) || cfg!(target_os = "android") {
+        let http = if https { "https" } else { "http" };
+        format!("{http}://tauri.localhost")
+    } else {
+        "tauri://localhost".to_owned()
+    }
+}
+
+fn on_local_network(url: &tauri::Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok()
+    })
+}
+
+/// The origins the main window's page may have: from the window's
+/// configured address, and for a page of the app's own, the dev server in a
+/// development build, the URL the app is served from in a build that names
+/// one, or Tauri's own scheme.
+pub(crate) fn app_origins(
+    window: &tauri::utils::config::WebviewUrl,
+    dev_url: Option<&tauri::Url>,
+    frontend_url: Option<&tauri::Url>,
+    build: Build,
+) -> Vec<String> {
+    use tauri::utils::config::WebviewUrl;
+    let app_url = if build.dev { dev_url } else { frontend_url };
+    let mut origins = Vec::new();
+    let mut served = |url: &tauri::Url| {
+        // A phone's development build may show a dev server's page through
+        // the app's own scheme; which one depends on whether Tauri counts
+        // it as the app's, so both are the app's.
+        if build.proxied_dev_server && on_local_network(url) {
+            origins.push(own_scheme_origin(build.https));
+        }
+        origins.extend(origin_of(url));
+    };
+    match window {
+        WebviewUrl::App(_) => match app_url {
+            Some(url) => served(url),
+            None => origins.push(own_scheme_origin(build.https)),
+        },
+        WebviewUrl::External(url) => served(url),
+        WebviewUrl::CustomProtocol(url) => origins.extend(origin_of(url)),
+        _ => {}
+    }
+    origins.dedup();
+    origins
+}
+
 /// Whether the webview that asked may have an answer: the origin of the
 /// app's page it may have it at, or the refusal to give it instead.
 pub(crate) fn allowed(
     label: &str,
     page: Option<&tauri::Url>,
+    app: &[String],
 ) -> Result<String, (u16, &'static str)> {
     if label != MAIN_WEBVIEW {
         return Err((403, "only the app's own window can load media"));
     }
-    page.and_then(origin_of)
-        .ok_or((503, "the app's window has no page yet"))
+    let origin = page
+        .and_then(origin_of)
+        .ok_or((503, "the app's window has no page yet"))?;
+    if app.contains(&origin) {
+        Ok(origin)
+    } else {
+        Err((403, "the app's window shows a page that is not the app's"))
+    }
 }
 
 /// Lets the app's page, at `origin`, read the answer: its origin differs
@@ -671,25 +753,86 @@ mod tests {
 
     #[test]
     fn only_the_apps_window_is_answered() {
+        let app = vec!["tauri://localhost".to_owned()];
         let page: tauri::Url = "tauri://localhost/index.html".parse().unwrap();
         assert_eq!(
-            allowed(MAIN_WEBVIEW, Some(&page)).unwrap(),
+            allowed(MAIN_WEBVIEW, Some(&page), &app).unwrap(),
             "tauri://localhost"
         );
 
         // The single sign-on window, with a provider's page in it.
-        let refused =
-            allowed("sso", Some(&"https://sso.example.org/".parse().unwrap())).unwrap_err();
+        let refused = allowed(
+            "sso",
+            Some(&"https://sso.example.org/".parse().unwrap()),
+            &app,
+        )
+        .unwrap_err();
         assert_eq!(refused.0, 403);
-        let refused = allowed("page", None).unwrap_err();
+        let refused = allowed("page", None, &app).unwrap_err();
         assert_eq!(refused.0, 403);
+        assert_eq!(allowed(MAIN_WEBVIEW, None, &app).unwrap_err().0, 503);
+    }
 
-        let page: tauri::Url = "http://localhost:43917/".parse().unwrap();
+    #[test]
+    fn the_main_window_led_elsewhere_is_refused() {
+        let app = vec!["tauri://localhost".to_owned()];
+        for elsewhere in [
+            "https://homeserver.example.org/_matrix/static/",
+            "http://localhost:43917/",
+            "http://tauri.localhost/",
+        ] {
+            let page: tauri::Url = elsewhere.parse().unwrap();
+            let refused = allowed(MAIN_WEBVIEW, Some(&page), &app).unwrap_err();
+            assert_eq!(refused.0, 403, "{elsewhere}");
+        }
+    }
+
+    #[test]
+    fn the_apps_origin_is_where_tauri_serves_it() {
+        use tauri::utils::config::WebviewUrl;
+        let release = Build {
+            dev: false,
+            proxied_dev_server: false,
+            https: false,
+        };
+        let index = WebviewUrl::App("index.html".into());
+        let dev: tauri::Url = "http://localhost:8080".parse().unwrap();
+        let own = if cfg!(windows) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        };
+        assert_eq!(app_origins(&index, Some(&dev), None, release), [own]);
+        let dev_build = Build {
+            dev: true,
+            ..release
+        };
         assert_eq!(
-            allowed(MAIN_WEBVIEW, Some(&page)).unwrap(),
-            "http://localhost:43917"
+            app_origins(&index, Some(&dev), None, dev_build),
+            ["http://localhost:8080"]
         );
-        assert_eq!(allowed(MAIN_WEBVIEW, None).unwrap_err().0, 503);
+        // A build served from a URL of its own.
+        let served: tauri::Url = "https://app.example.org/".parse().unwrap();
+        assert_eq!(
+            app_origins(&index, Some(&dev), Some(&served), release),
+            ["https://app.example.org"]
+        );
+        // A phone's development build, pointed at a dev server.
+        let phone = Build {
+            dev: true,
+            proxied_dev_server: true,
+            https: false,
+        };
+        let window = WebviewUrl::External("http://localhost:9080/".parse().unwrap());
+        assert_eq!(
+            app_origins(&window, None, None, phone),
+            [own, "http://localhost:9080"]
+        );
+        let window = WebviewUrl::External("https://elsewhere.example.org/".parse().unwrap());
+        assert_eq!(
+            app_origins(&window, None, None, phone),
+            ["https://elsewhere.example.org"]
+        );
     }
 
     #[test]

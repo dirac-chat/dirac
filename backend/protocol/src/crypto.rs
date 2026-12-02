@@ -1,19 +1,20 @@
 //! End-to-end encryption: recovery of the account's secrets, resetting the
-//! account's identity, and exporting and importing room keys.
+//! account's identity, and exporting and importing room keys. The types that
+//! carry a key or a passphrase have their `Debug` in `redact.rs`.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::media::FileRef;
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoverParams {
     /// The recovery key, or the passphrase it was made from.
     pub key: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EnableRecoveryParams {
     /// A passphrase that recovers the account as well as the key does.
@@ -22,14 +23,14 @@ pub struct EnableRecoveryParams {
     pub passphrase: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryKey {
     /// Shown to the user once, to keep somewhere safe.
     pub recovery_key: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ResetIdentityParams {
     /// A passphrase for the new recovery, as `crypto.enableRecovery` takes it.
@@ -38,7 +39,7 @@ pub struct ResetIdentityParams {
     pub passphrase: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportKeysParams {
     /// Protects the export; importing it asks for it again.
@@ -50,7 +51,7 @@ pub struct ExportKeysParams {
     pub path: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportedKeys {
     /// The export, when no path was given: the text of a key export file,
@@ -60,7 +61,7 @@ pub struct ExportedKeys {
     pub data: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportKeysParams {
     /// The passphrase the export was made with.

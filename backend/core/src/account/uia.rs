@@ -94,6 +94,8 @@ fn stage_of(answer: &UiaAnswer) -> Option<&'static str> {
 
 /// Whether `stage` is one the homeserver is waiting for: a stage, not yet
 /// completed, of a flow that every completed stage belongs to.
+const EMAIL_STAGE: &str = "m.login.email.identity";
+
 fn outstanding(info: &UiaaInfo, stage: &str) -> bool {
     let completed: Vec<&str> = info.completed.iter().map(|s| s.as_str()).collect();
     !completed.contains(&stage)
@@ -238,6 +240,14 @@ impl<'a> Uia<'a> {
                 UiaAnswer::Email {
                     send_to: Some(address),
                 } => {
+                    // No mail for a stage the homeserver is not asking for.
+                    if !outstanding(info, EMAIL_STAGE) {
+                        error = Some(UiaError {
+                            errcode: "M_UNRECOGNIZED".to_owned(),
+                            message: format!("the homeserver is not asking for {EMAIL_STAGE} now"),
+                        });
+                        continue;
+                    }
                     if let Err(failure) = self.send_email(&address).await {
                         error = Some(UiaError {
                             errcode: failure
@@ -709,6 +719,50 @@ mod tests {
         let matrix = error.matrix.expect("the homeserver's error");
         assert_eq!(matrix.errcode, "M_LIMIT_EXCEEDED");
         assert_eq!(matrix.retry_after_ms, Some(60_000));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_mail_goes_for_a_stage_nobody_asked_for() {
+        // Any mail request would come back limited, and say so.
+        let homeserver = limiting_homeserver().await;
+        let client = Client::builder()
+            .homeserver_url(homeserver.as_str())
+            .build()
+            .await
+            .unwrap();
+        let (conn, mut received) = ui();
+        let asker = Asker::new(conn.clone(), 1);
+        let mut sent = Vec::new();
+        let run = Uia::new(&asker, homeserver)
+            .email(client, EmailPurpose::Register)
+            .run_after(
+                questions(&["m.login.registration_token"], &[], Some("s"), false),
+                |auth| {
+                    sent.push(serde_json::to_value(&auth).unwrap());
+                    ready(Ok(()))
+                },
+            );
+        let answering = async {
+            let (id, _) = next_question(&mut received).await;
+            conn.answer(
+                id,
+                json!({ "stage": "m.login.email.identity", "sendTo": "someone@example.org" }),
+            );
+            let (id, data) = next_question(&mut received).await;
+            assert_eq!(data["error"]["errcode"], "M_UNRECOGNIZED", "{data}");
+            assert!(data["emailSentTo"].is_null(), "{data}");
+            conn.answer(
+                id,
+                json!({ "stage": "m.login.registration_token", "token": "abc" }),
+            );
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(run, answering)
+        })
+        .await
+        .expect("the command finished");
+        result.unwrap();
+        assert_eq!(sent.len(), 1);
     }
 
     #[tokio::test]
