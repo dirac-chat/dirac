@@ -1,0 +1,853 @@
+//! Message search on this device: the index of what the homeserver cannot
+//! search for the account, kept by the backend.
+//!
+//! Every encrypted room's messages go in as the sync brings them, read with
+//! this device's keys; what was sent before this device existed is a room's
+//! history and goes in only for a room the user picked. A picked room (an
+//! unencrypted one too) has its history fetched from the homeserver, page by
+//! page from its newest event back to its first, and is kept complete from
+//! then on: what a sync skips is fetched back to the newest event the index
+//! had. An event this device cannot read yet is kept as it came and read
+//! again when its key arrives.
+//!
+//! Nothing here relies on the SDK's event cache: the index keeps where each
+//! room's history got to itself, so an update of the SDK that drops its
+//! caches costs the index nothing.
+//!
+//! On native hosts the index is a SQLite file among the account's stores,
+//! run on a thread of its own. On the web the host keeps it, in a worker that
+//! can hold the browser's file handle, and is sent the same requests.
+
+mod extract;
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use dirac_index::model::{Change, Head, Job, Op, Progress, Reply, Sealed, before_stop};
+use dirac_protocol::{
+    BackendError, ErrorCode,
+    search::{
+        EmojiAlias, EmojiParams, ForgetRoomParams, IndexState, IndexUnavailable, MessageParams,
+        PickRoomParams, ResetIndexParams, SearchFilter, SearchHit, SearchPage, SearchParams,
+        SetIndexingParams, SuggestParams,
+    },
+};
+use futures_util::StreamExt;
+use matrix_sdk::{
+    Room, RoomState,
+    deserialized_responses::TimelineEvent,
+    room::MessagesOptions,
+    ruma::{MilliSecondsSinceUnixEpoch, OwnedUserId, events::AnySyncTimelineEvent, serde::Raw},
+    sleep::sleep,
+    sync::RoomUpdates,
+};
+use serde_json::Value;
+use tokio::sync::{Notify, broadcast, oneshot, watch};
+
+use self::extract::{ENCRYPTED, change_of, sealed_of};
+use super::{
+    Active,
+    feed::{device_creation, is_history},
+};
+use crate::{conn::Emitter, error::Result, host::Host, util::raw_value};
+
+/// The file of the index, among the account's stores.
+#[cfg(not(target_family = "wasm"))]
+const FILE: &str = "search.sqlite3";
+/// The most events a page of history asks the homeserver for.
+const PAGE_LIMIT: u32 = 100;
+/// The pause between two pages of history, so that fetching history never
+/// crowds out the sync and the user's own requests.
+const PAGE_PAUSE: Duration = Duration::from_millis(250);
+/// How long the history fetcher sleeps when it has nothing to do, at most.
+const IDLE: Duration = Duration::from_secs(60);
+/// How long a key that was asked of the backup is given to arrive.
+const BACKUP_WAIT: Duration = Duration::from_secs(2);
+/// How often the events that still wait for their keys are tried again, and
+/// how many at a time: a try asks the backup for keys it may have.
+const RETRY_SEALED_EVERY: Duration = Duration::from_secs(5 * 60);
+const RETRY_SEALED: u32 = 100;
+/// How long the state stream lets changes gather before it reads the state
+/// again.
+const STATE_PAUSE: Duration = Duration::from_millis(500);
+
+fn now_ms() -> u64 {
+    MilliSecondsSinceUnixEpoch::now().get().into()
+}
+
+/// How long a room whose history failed `failures` times in a row waits
+/// before the next try: half a minute, doubling up to an hour.
+fn backoff(failures: u32) -> u64 {
+    let base: u64 = 30_000;
+    base.saturating_mul(1 << failures.saturating_sub(1).min(7))
+        .min(3_600_000)
+}
+
+/// Why a request to the index failed.
+enum IndexError {
+    /// There is no index here.
+    Unavailable(IndexUnavailable),
+    Failed(String),
+}
+
+impl From<IndexError> for BackendError {
+    fn from(error: IndexError) -> Self {
+        match error {
+            IndexError::Unavailable(IndexUnavailable::NoStorage) => BackendError::new(
+                ErrorCode::Unsupported,
+                "this device cannot keep a search index",
+            ),
+            IndexError::Unavailable(_) => {
+                BackendError::new(ErrorCode::Storage, "the search index could not be opened")
+            }
+            IndexError::Failed(message) => {
+                BackendError::new(ErrorCode::Storage, format!("search index: {message}"))
+            }
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+type Pending = (Op, oneshot::Sender<std::result::Result<Reply, String>>);
+
+/// Where requests to the index go.
+enum Transport {
+    /// A thread of the backend's own that holds the database.
+    #[cfg(not(target_family = "wasm"))]
+    Thread {
+        requests: Mutex<Option<std::sync::mpsc::Sender<Pending>>>,
+        /// Told when the thread has closed the database.
+        closed: Mutex<Option<oneshot::Receiver<()>>>,
+        /// Set when the database could not be opened.
+        failed: Arc<Mutex<Option<String>>>,
+    },
+    /// The host keeps the index.
+    Host { host: Arc<dyn Host>, slot: String },
+    /// This host cannot keep one.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    None,
+}
+
+/// The index of one account.
+pub(crate) struct SearchIndex {
+    transport: Transport,
+    /// Bumped whenever the index changed, for the state stream.
+    changed: watch::Sender<u64>,
+    /// Wakes the history fetcher.
+    wake: Notify,
+    /// Whether indexing is on, as the index says.
+    enabled: watch::Sender<bool>,
+    /// The rooms picked for their history.
+    picked: Mutex<HashSet<String>>,
+}
+
+impl SearchIndex {
+    /// Opens the index of the account in `slot`: on its own thread on a
+    /// native host, through the host where it keeps the index.
+    pub(crate) fn open(host: &Arc<dyn Host>, slot: &str) -> Arc<Self> {
+        let transport = if host.keeps_search_index() {
+            Transport::Host {
+                host: host.clone(),
+                slot: slot.to_owned(),
+            }
+        } else {
+            Self::own_transport(host.as_ref(), slot)
+        };
+        Arc::new(Self {
+            transport,
+            changed: watch::channel(0).0,
+            wake: Notify::new(),
+            enabled: watch::channel(true).0,
+            picked: Mutex::new(HashSet::new()),
+        })
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn own_transport(host: &dyn Host, slot: &str) -> Transport {
+        let path = std::path::PathBuf::from(host.store_location(slot)).join(FILE);
+        let (requests, received) = std::sync::mpsc::channel::<Pending>();
+        let (closed_tx, closed) = oneshot::channel();
+        let failed = Arc::new(Mutex::new(None));
+        let failure = failed.clone();
+        let started = std::thread::Builder::new()
+            .name("search-index".to_owned())
+            .spawn(move || {
+                let opened = path
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .map_err(|e| e.to_string())
+                    .and_then(|()| {
+                        dirac_index::Index::open(&path, dirac_index::Journal::Wal)
+                            .map_err(|e| e.to_string())
+                    });
+                match opened {
+                    Ok(mut index) => {
+                        for (op, reply) in received {
+                            let _ = reply.send(index.handle(op).map_err(|e| e.to_string()));
+                        }
+                        if let Err(error) = index.tidy() {
+                            tracing::warn!(%error, "could not tidy the search index");
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "could not open the search index");
+                        *failure.lock().unwrap() = Some(error.clone());
+                        for (_, reply) in received {
+                            let _ = reply.send(Err(error.clone()));
+                        }
+                    }
+                }
+                let _ = closed_tx.send(());
+            });
+        if let Err(error) = started {
+            tracing::error!(%error, "could not start the search index");
+            return Transport::None;
+        }
+        Transport::Thread {
+            requests: Mutex::new(Some(requests)),
+            closed: Mutex::new(Some(closed)),
+            failed,
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn own_transport(_host: &dyn Host, _slot: &str) -> Transport {
+        Transport::None
+    }
+
+    /// Answers one request.
+    async fn run(&self, op: Op) -> std::result::Result<Reply, IndexError> {
+        match &self.transport {
+            #[cfg(not(target_family = "wasm"))]
+            Transport::Thread {
+                requests, failed, ..
+            } => {
+                if failed.lock().unwrap().is_some() {
+                    return Err(IndexError::Unavailable(IndexUnavailable::Failed));
+                }
+                let (tx, rx) = oneshot::channel();
+                let sent = requests
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|requests| requests.send((op, tx)).is_ok());
+                if !sent {
+                    return Err(IndexError::Failed("the index is closed".to_owned()));
+                }
+                match rx.await {
+                    Ok(reply) => reply.map_err(IndexError::Failed),
+                    Err(_) => Err(IndexError::Failed("the index is closed".to_owned())),
+                }
+            }
+            Transport::Host { host, slot } => {
+                host.search_index(slot, op).await.map_err(|e| match e {
+                    crate::host::IndexFailure::Unavailable(why) => IndexError::Unavailable(why),
+                    crate::host::IndexFailure::Failed(message) => IndexError::Failed(message),
+                })
+            }
+            Transport::None => Err(IndexError::Unavailable(IndexUnavailable::NoStorage)),
+        }
+    }
+
+    /// Runs a request that changes the index.
+    async fn change(&self, op: Op) -> std::result::Result<Reply, IndexError> {
+        let reply = self.run(op).await;
+        self.changed.send_modify(|n| *n += 1);
+        reply
+    }
+
+    /// Reads what the rest of the backend keeps of the index: whether it is
+    /// on, and the rooms picked.
+    async fn load(&self) {
+        if let Ok(Reply::State(state)) = self.run(Op::State).await {
+            self.enabled.send_replace(state.enabled);
+        }
+        if let Ok(Reply::Rooms(rooms)) = self.run(Op::Picked).await {
+            *self.picked.lock().unwrap() = rooms.into_iter().collect();
+        }
+    }
+
+    fn is_enabled(&self) -> bool {
+        *self.enabled.borrow()
+    }
+
+    fn is_picked(&self, room_id: &str) -> bool {
+        self.picked.lock().unwrap().contains(room_id)
+    }
+
+    fn picked_rooms(&self) -> Vec<String> {
+        self.picked.lock().unwrap().iter().cloned().collect()
+    }
+
+    async fn apply(&self, changes: Vec<Change>, heads: Vec<Head>, progress: Option<Progress>) {
+        if changes.is_empty() && heads.is_empty() && progress.is_none() {
+            return;
+        }
+        if let Err(IndexError::Failed(error)) = self
+            .change(Op::Apply {
+                changes,
+                heads,
+                progress,
+            })
+            .await
+        {
+            tracing::warn!(%error, "could not add to the search index");
+        }
+    }
+
+    /// Has every picked room brought up to date, for when what the sync
+    /// brought may have been missed.
+    async fn fill_picked(&self) {
+        for room_id in self.picked_rooms() {
+            let _ = self
+                .change(Op::AddGap {
+                    room_id,
+                    token: None,
+                })
+                .await;
+        }
+        self.wake.notify_one();
+    }
+
+    /// The state of the index, as the stream shows it.
+    async fn state(&self) -> IndexState {
+        match self.run(Op::State).await {
+            Ok(Reply::State(state)) => state,
+            Err(IndexError::Unavailable(why)) => IndexState {
+                enabled: self.is_enabled(),
+                unavailable: Some(why),
+                rooms: Vec::new(),
+            },
+            _ => IndexState {
+                enabled: self.is_enabled(),
+                unavailable: Some(IndexUnavailable::Failed),
+                rooms: Vec::new(),
+            },
+        }
+    }
+
+    /// Closes the index, for the end of the account's run: what is queued
+    /// is written first. Its stores can be deleted after this.
+    pub(crate) async fn close(&self) {
+        match &self.transport {
+            #[cfg(not(target_family = "wasm"))]
+            Transport::Thread {
+                requests, closed, ..
+            } => {
+                requests.lock().unwrap().take();
+                let closed = closed.lock().unwrap().take();
+                if let Some(closed) = closed
+                    && matrix_sdk::timeout::timeout(closed, Duration::from_secs(5))
+                        .await
+                        .is_err()
+                {
+                    tracing::warn!("the search index did not close in time");
+                }
+            }
+            Transport::Host { host, slot } => {
+                let _ = host.search_index(slot, Op::Close).await;
+            }
+            Transport::None => {}
+        }
+    }
+}
+
+fn unexpected() -> BackendError {
+    BackendError::internal("the search index answered something else")
+}
+
+// Commands and the stream.
+impl Active {
+    pub(crate) async fn search_messages(&self, params: SearchParams) -> Result<SearchPage> {
+        match self.search.run(Op::Search(params)).await? {
+            Reply::Page(page) => Ok(page),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub(crate) async fn search_count(&self, filter: SearchFilter) -> Result<u64> {
+        match self.search.run(Op::Count(filter)).await? {
+            Reply::Count(n) => Ok(n),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub(crate) async fn search_suggest(&self, params: SuggestParams) -> Result<Vec<String>> {
+        match self.search.run(Op::Suggest(params)).await? {
+            Reply::Strings(list) => Ok(list),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub(crate) async fn search_emoji(&self, params: EmojiParams) -> Result<Vec<EmojiAlias>> {
+        match self.search.run(Op::Emoji(params)).await? {
+            Reply::Emoji(list) => Ok(list),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub(crate) async fn search_message(&self, params: MessageParams) -> Result<Option<SearchHit>> {
+        match self.search.run(Op::Message(params)).await? {
+            Reply::Hit(hit) => Ok(hit),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub(crate) async fn search_pick_room(&self, params: PickRoomParams) -> Result<()> {
+        let room_id = Active::room_id(&params.room_id)?.to_string();
+        self.search
+            .change(Op::Pick {
+                room_id: room_id.clone(),
+                picked: params.picked,
+            })
+            .await?;
+        {
+            let mut picked = self.search.picked.lock().unwrap();
+            if params.picked {
+                picked.insert(room_id);
+            } else {
+                picked.remove(&room_id);
+            }
+        }
+        self.search.wake.notify_one();
+        Ok(())
+    }
+
+    pub(crate) async fn search_forget_room(&self, params: ForgetRoomParams) -> Result<()> {
+        self.search
+            .change(Op::Forget {
+                room_id: params.room_id.clone(),
+            })
+            .await?;
+        self.search.picked.lock().unwrap().remove(&params.room_id);
+        Ok(())
+    }
+
+    pub(crate) async fn search_reset(&self, params: ResetIndexParams) -> Result<()> {
+        self.search
+            .change(Op::Reset {
+                keep_picks: params.keep_picks,
+            })
+            .await?;
+        if !params.keep_picks {
+            self.search.picked.lock().unwrap().clear();
+        }
+        self.search.wake.notify_one();
+        Ok(())
+    }
+
+    pub(crate) async fn search_set_indexing(&self, params: SetIndexingParams) -> Result<()> {
+        let was = self.search.is_enabled();
+        self.search.change(Op::SetEnabled(params.enabled)).await?;
+        self.search.enabled.send_replace(params.enabled);
+        if params.enabled && !was {
+            // What came while it was off is fetched for the picked rooms.
+            self.search.fill_picked().await;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn search_index_stream(&self, emitter: &Emitter) -> Result<()> {
+        let mut changed = self.search.changed.subscribe();
+        let mut enabled = self.search.enabled.subscribe();
+        let mut last: Option<IndexState> = None;
+        loop {
+            let state = self.search.state().await;
+            if last.as_ref() != Some(&state) {
+                emitter.snap(&state);
+                last = Some(state);
+            }
+            tokio::select! {
+                result = changed.changed() => if result.is_err() { return Ok(()) },
+                result = enabled.changed() => if result.is_err() { return Ok(()) },
+            }
+            sleep(STATE_PAUSE).await;
+            changed.borrow_and_update();
+            enabled.borrow_and_update();
+        }
+    }
+}
+
+/// The newest event of a room the index has seen, from the event as given.
+fn head_of(room_id: &str, event: &Value) -> Option<Head> {
+    Some(Head {
+        room_id: room_id.to_owned(),
+        event_id: event.get("event_id")?.as_str()?.to_owned(),
+        ts: event.get("origin_server_ts")?.as_u64()?,
+    })
+}
+
+fn is_sealed(event: &Value) -> bool {
+    event.get("type").and_then(Value::as_str) == Some(ENCRYPTED)
+}
+
+/// What one event changes in the index, as given; `None` for one it does
+/// not take.
+fn read_event(room_id: &str, event: &Value, me: &OwnedUserId) -> Option<Change> {
+    if is_sealed(event) {
+        sealed_of(room_id, event).map(Change::Sealed)
+    } else {
+        change_of(room_id, event, me)
+    }
+}
+
+/// Starts what keeps the index: the live feed, the history fetcher and the
+/// second reading of sealed events. `updates` is subscribed before the sync
+/// starts, so that nothing it brings is missed.
+pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
+    use matrix_sdk::executor::spawn;
+    let setup = active.clone();
+    active.keep(spawn(async move {
+        setup.search.load().await;
+        // The app was closed, or the index off: what came meanwhile is
+        // fetched for the picked rooms.
+        setup.search.fill_picked().await;
+        let live = live(setup.clone(), updates);
+        let history = history(setup.clone());
+        let keys = keys(setup);
+        futures_util::join!(live, history, keys);
+    }));
+}
+
+/// Takes in what each sync brings.
+async fn live(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>) {
+    let search = &active.search;
+    // Unknown until the crypto store has this device: nothing is left out
+    // until then.
+    let mut created = device_creation(&active.client).await;
+    loop {
+        let updates = match updates.recv().await {
+            Ok(updates) => updates,
+            // What was missed is fetched for the picked rooms; for the others
+            // it is lost, as it would be on a device that was off.
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                if search.is_enabled() {
+                    search.fill_picked().await;
+                }
+                continue;
+            }
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        if !search.is_enabled() {
+            continue;
+        }
+        if created.is_none() {
+            created = device_creation(&active.client).await;
+        }
+        let mut changes = Vec::new();
+        let mut heads = Vec::new();
+        let mut gaps = false;
+        for (room_id, update) in updates.joined {
+            let room_id = room_id.as_str();
+            let picked = search.is_picked(room_id);
+            if !picked {
+                let Some(room) = active.client.get_room(&update_room_id(room_id)) else {
+                    continue;
+                };
+                if !room.encryption_state().is_encrypted() {
+                    continue;
+                }
+            }
+            if picked && update.timeline.limited {
+                // Recorded against the head before the events below move it.
+                let _ = search
+                    .change(Op::AddGap {
+                        room_id: room_id.to_owned(),
+                        token: update.timeline.prev_batch.clone(),
+                    })
+                    .await;
+                gaps = true;
+            }
+            for event in &update.timeline.events {
+                let Some(event) = raw_value(event.raw()) else {
+                    continue;
+                };
+                if picked && let Some(head) = head_of(room_id, &event) {
+                    heads.push(head);
+                }
+                let Some(change) = read_event(room_id, &event, &active.user_id) else {
+                    continue;
+                };
+                // What was sent before this device existed is the room's
+                // history, which goes in only for a picked room. Whatever
+                // changes or removes a message always goes in.
+                let new_content = matches!(change, Change::Message(_) | Change::Sealed(_));
+                if new_content
+                    && !picked
+                    && is_history(
+                        event.get("origin_server_ts").and_then(Value::as_u64),
+                        created,
+                    )
+                {
+                    continue;
+                }
+                changes.push(change);
+            }
+        }
+        search.apply(changes, heads, None).await;
+        if gaps {
+            search.wake.notify_one();
+        }
+    }
+}
+
+fn update_room_id(room_id: &str) -> matrix_sdk::ruma::OwnedRoomId {
+    matrix_sdk::ruma::OwnedRoomId::try_from(room_id).expect("the SDK gave a valid room ID")
+}
+
+/// What a page of history changes, reading again with what the backup
+/// has the events this device could not read at first.
+async fn read_page(
+    active: &Active,
+    room: &Room,
+    chunk: &[TimelineEvent],
+) -> Vec<(Value, Option<Change>)> {
+    let room_id = room.room_id().as_str();
+    let mut events: Vec<(Value, &TimelineEvent)> = chunk
+        .iter()
+        .filter_map(|event| Some((raw_value(event.raw())?, event)))
+        .collect();
+    // A key this device lacks may be in the account's backup, and the
+    // failed attempt asked for it. One more try a moment later reads what
+    // the backup had.
+    if events.iter().any(|(event, _)| is_sealed(event))
+        && active.client.encryption().backups().are_enabled().await
+    {
+        sleep(BACKUP_WAIT).await;
+        for (event, source) in &mut events {
+            if !is_sealed(event) {
+                continue;
+            }
+            if let Ok(read) = room
+                .decrypt_event(source.raw().cast_ref_unchecked(), None)
+                .await
+                && let Some(read) = raw_value(read.raw())
+                && !is_sealed(&read)
+            {
+                *event = read;
+            }
+        }
+    }
+    events
+        .into_iter()
+        .map(|(event, _)| {
+            let change = read_event(room_id, &event, &active.user_id);
+            (event, change)
+        })
+        .collect()
+}
+
+/// Why a page of history could not be fetched.
+fn not_there(room: Option<&Room>) -> Option<String> {
+    match room.map(|room| room.state()) {
+        None => Some("This account is not in the room.".to_owned()),
+        Some(RoomState::Joined) => None,
+        Some(_) => Some("This account is not in the room.".to_owned()),
+    }
+}
+
+/// Fetches one page of a job.
+async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), String> {
+    let (room_id, token) = match job {
+        Job::Back { room_id, token } => (room_id, token),
+        Job::Gap { room_id, token, .. } => (room_id, token),
+    };
+    let room = active.client.get_room(&update_room_id(room_id));
+    if let Some(error) = not_there(room.as_ref()) {
+        return Err(error);
+    }
+    let room = room.expect("checked above");
+    let mut options = MessagesOptions::backward();
+    options.from = token.clone();
+    options.limit = PAGE_LIMIT.into();
+    let messages = room.messages(options).await.map_err(|e| e.to_string())?;
+    let page = read_page(active, &room, &messages.chunk).await;
+    // The first page from a room's newest event says where its head is.
+    let head = if token.is_none() {
+        page.first().and_then(|(event, _)| head_of(room_id, event))
+    } else {
+        None
+    };
+    let ended = messages.end.is_none() || messages.end == *token || messages.chunk.is_empty();
+    let mut changes = Vec::new();
+    let progress = match job {
+        Job::Back { .. } => {
+            changes.extend(page.into_iter().filter_map(|(_, change)| change));
+            Progress::Back {
+                room_id: room_id.clone(),
+                token: if ended { None } else { messages.end.clone() },
+                done: ended,
+            }
+        }
+        Job::Gap {
+            id,
+            stop_event,
+            stop_ts,
+            ..
+        } => {
+            let mut reached = false;
+            for (event, change) in page {
+                let event_id = event.get("event_id").and_then(Value::as_str);
+                let ts = event.get("origin_server_ts").and_then(Value::as_u64);
+                if event_id == Some(stop_event.as_str())
+                    || ts.is_some_and(|ts| before_stop(ts, *stop_ts))
+                {
+                    reached = true;
+                    break;
+                }
+                changes.extend(change);
+            }
+            let done = reached || ended;
+            Progress::Gap {
+                id: *id,
+                token: if done { None } else { messages.end.clone() },
+                done,
+            }
+        }
+    };
+    active
+        .search
+        .apply(changes, head.into_iter().collect(), Some(progress))
+        .await;
+    Ok(())
+}
+
+/// Fetches the history of the picked rooms, a page at a time, taking turns.
+async fn history(active: Arc<Active>) {
+    let search = &active.search;
+    let mut enabled = search.enabled.subscribe();
+    let mut failures: HashMap<String, u32> = HashMap::new();
+    loop {
+        if enabled.wait_for(|on| *on).await.is_err() {
+            return;
+        }
+        let now = now_ms();
+        let job = match search.run(Op::NextJob { now }).await {
+            Ok(Reply::Job(job)) => job,
+            // The index cannot be used: nothing to fetch for.
+            _ => None,
+        };
+        let Some(job) = job else {
+            tokio::select! {
+                _ = search.wake.notified() => {}
+                _ = sleep(IDLE) => {}
+            }
+            continue;
+        };
+        let room_id = match &job {
+            Job::Back { room_id, .. } | Job::Gap { room_id, .. } => room_id.clone(),
+        };
+        match fetch(&active, &job).await {
+            Ok(()) => {
+                failures.remove(&room_id);
+            }
+            Err(error) => {
+                let count = failures.entry(room_id.clone()).or_default();
+                *count += 1;
+                tracing::info!(%room_id, %error, "could not fetch a page of history to index");
+                let _ = search
+                    .change(Op::JobFailed {
+                        room_id,
+                        error,
+                        retry_at: now_ms() + backoff(*count),
+                    })
+                    .await;
+            }
+        }
+        sleep(PAGE_PAUSE).await;
+    }
+}
+
+/// Reads again the events that waited for their keys.
+async fn unseal(active: &Active, sealed: Vec<Sealed>) {
+    if sealed.is_empty() {
+        return;
+    }
+    let mut changes = Vec::new();
+    let mut still = Vec::new();
+    for event in sealed {
+        let Some(room) = active.client.get_room(&update_room_id(&event.room_id)) else {
+            changes.push(Change::Unsealed {
+                event_id: event.event_id,
+            });
+            continue;
+        };
+        let Ok(raw) = Raw::<AnySyncTimelineEvent>::from_json_string(event.raw.clone()) else {
+            changes.push(Change::Unsealed {
+                event_id: event.event_id,
+            });
+            continue;
+        };
+        let read = match room.decrypt_event(raw.cast_ref_unchecked(), None).await {
+            Ok(read) => raw_value(read.raw()).filter(|read| !is_sealed(read)),
+            Err(_) => None,
+        };
+        match read {
+            Some(read) => match change_of(&event.room_id, &read, &active.user_id) {
+                Some(change) => changes.push(change),
+                None => changes.push(Change::Unsealed {
+                    event_id: event.event_id,
+                }),
+            },
+            None => still.push(event.event_id),
+        }
+    }
+    active.search.apply(changes, Vec::new(), None).await;
+    if !still.is_empty() {
+        let _ = active
+            .search
+            .change(Op::SealedTried { event_ids: still })
+            .await;
+    }
+}
+
+/// Reads sealed events again when keys arrive, and now and then whatever
+/// still waits, which asks the backup for its keys.
+async fn keys(active: Arc<Active>) {
+    let search = &active.search;
+    let Some(received) = active.client.encryption().room_keys_received_stream().await else {
+        return;
+    };
+    futures_util::pin_mut!(received);
+    loop {
+        let sessions = tokio::select! {
+            batch = received.next() => match batch {
+                Some(Ok(keys)) => Some(keys.into_iter().map(|key| key.session_id).collect::<Vec<_>>()),
+                // Some were missed: everything waiting is tried.
+                Some(Err(_)) => None,
+                None => return,
+            },
+            _ = sleep(RETRY_SEALED_EVERY) => None,
+        };
+        if !search.is_enabled() {
+            continue;
+        }
+        let op = match sessions {
+            Some(sessions) => Op::SealedOf {
+                session_ids: sessions,
+            },
+            None => Op::SealedToRetry {
+                limit: RETRY_SEALED,
+            },
+        };
+        if let Ok(Reply::Sealed(sealed)) = search.run(op).await {
+            unseal(&active, sealed).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retries_back_off_up_to_an_hour() {
+        assert_eq!(backoff(1), 30_000);
+        assert_eq!(backoff(2), 60_000);
+        assert_eq!(backoff(3), 120_000);
+        assert_eq!(backoff(20), 3_600_000);
+    }
+}

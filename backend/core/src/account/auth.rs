@@ -1199,6 +1199,7 @@ impl Inner {
             queue_gate: Default::default(),
             restore: eyeball::SharedObservable::new(None),
             restoring: Default::default(),
+            search: super::search::SearchIndex::open(&self.host, &self.slot),
             tasks: Default::default(),
         });
 
@@ -1235,6 +1236,7 @@ impl Inner {
             live,
             handle,
         )));
+        super::search::start(&active, client.subscribe_to_all_room_updates());
         active.sync.start().await;
 
         // Refreshed tokens must outlive this run; a token the server no
@@ -1318,6 +1320,7 @@ impl Inner {
         if closed {
             super::stop_sync(&active.sync).await;
             active.stop_tasks();
+            active.search.close().await;
             return Err(shut_down());
         }
         Ok(active)
@@ -1434,6 +1437,8 @@ impl Inner {
                 tracing::warn!(%error, "could not record that the session ended");
             }
             active.stop_tasks();
+            // Closed before its file goes with the stores.
+            active.search.close().await;
             // Streams end once they see the phase change; this was the last
             // hold on the client the commands had.
             self.phase.send_replace(Phase::NoSession);

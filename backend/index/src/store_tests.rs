@@ -1,0 +1,721 @@
+use dirac_protocol::search::{ReactionPredicate, SearchFilter};
+use serde_json::json;
+
+use super::*;
+use crate::model::{CLOCK_MARGIN, before_stop};
+
+const ROOM: &str = "!a:example.org";
+const OTHER: &str = "!b:example.org";
+const ALICE: &str = "@alice:example.org";
+const BOB: &str = "@bob:example.org";
+
+fn body(text: &str) -> Body {
+    Body {
+        content: json!({ "msgtype": "m.text", "body": text }),
+        text: text.to_owned(),
+        msgtype: Some("m.text".to_owned()),
+        ..Body::default()
+    }
+}
+
+fn message(id: &str, room: &str, sender: &str, ts: u64, text: &str) -> Message {
+    Message {
+        event_id: id.to_owned(),
+        room_id: room.to_owned(),
+        sender: sender.to_owned(),
+        ts,
+        event_type: "m.room.message".to_owned(),
+        kind: MessageKind::Message,
+        thread_root: None,
+        reply_to: None,
+        body: body(text),
+    }
+}
+
+fn edit(id: &str, target: &str, sender: &str, ts: u64, text: &str) -> Edit {
+    Edit {
+        event_id: id.to_owned(),
+        room_id: ROOM.to_owned(),
+        target: target.to_owned(),
+        sender: sender.to_owned(),
+        ts,
+        body: body(text),
+    }
+}
+
+fn reaction(id: &str, target: &str, sender: &str, ts: u64, key: &str) -> Reaction {
+    Reaction {
+        event_id: id.to_owned(),
+        room_id: ROOM.to_owned(),
+        target: target.to_owned(),
+        sender: sender.to_owned(),
+        ts,
+        key: key.to_owned(),
+        shortcode: None,
+    }
+}
+
+fn apply(index: &mut Index, changes: Vec<Change>) {
+    index.apply(&changes, &[], None).unwrap();
+}
+
+fn filter(terms: &str) -> SearchFilter {
+    SearchFilter {
+        rooms: vec![ROOM.to_owned(), OTHER.to_owned()],
+        terms: terms.to_owned(),
+        ..SearchFilter::default()
+    }
+}
+
+fn find(index: &Index, filter: SearchFilter) -> Vec<String> {
+    index
+        .search(&SearchParams {
+            filter,
+            order: SearchOrder::Newest,
+            limit: 100,
+            cursor: None,
+        })
+        .unwrap()
+        .results
+        .into_iter()
+        .map(|hit| hit.event["event_id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn ids(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn text_of(index: &Index, id: &str) -> Option<String> {
+    index
+        .message(&MessageParams {
+            room_id: ROOM.to_owned(),
+            event_id: id.to_owned(),
+        })
+        .unwrap()
+        .map(|hit| hit.event["content"]["body"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn words_are_found_whole_in_any_case_and_accent() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$1", ROOM, ALICE, 1, "Meet at the Café tonight")),
+            Change::Message(message("$2", ROOM, BOB, 2, "cafeteria is closed")),
+            Change::Message(message("$3", OTHER, BOB, 3, "東京都に行きます")),
+        ],
+    );
+    assert_eq!(find(&index, filter("cafe")), ids(&["$1"]));
+    assert_eq!(find(&index, filter("CAFÉ tonight")), ids(&["$1"]));
+    assert_eq!(find(&index, filter("cafe closed")), Vec::<String>::new());
+    assert_eq!(find(&index, filter("京都")), ids(&["$3"]));
+    assert_eq!(find(&index, filter("都京")), Vec::<String>::new());
+    assert_eq!(find(&index, filter("")), ids(&["$3", "$2", "$1"]));
+    assert_eq!(find(&index, filter("!!!")), Vec::<String>::new());
+    // A room not asked for is not searched.
+    let mut only = filter("");
+    only.rooms = vec![ROOM.to_owned()];
+    assert_eq!(find(&index, only), ids(&["$2", "$1"]));
+    only = filter("");
+    only.rooms.clear();
+    assert_eq!(find(&index, only), Vec::<String>::new());
+}
+
+#[test]
+fn an_edit_counts_in_either_order() {
+    for edit_first in [false, true] {
+        let mut index = Index::in_memory().unwrap();
+        let original = Change::Message(message("$1", ROOM, ALICE, 1, "teh cat"));
+        let fix = Change::Edit(edit("$2", "$1", ALICE, 2, "the cat"));
+        let changes = if edit_first {
+            vec![fix, original]
+        } else {
+            vec![original, fix]
+        };
+        apply(&mut index, changes);
+        assert_eq!(text_of(&index, "$1").as_deref(), Some("the cat"));
+        assert_eq!(find(&index, filter("the")), ids(&["$1"]));
+        assert_eq!(find(&index, filter("teh")), Vec::<String>::new());
+        // The edit is no message of its own.
+        assert_eq!(index.count(&filter("")).unwrap(), 1);
+    }
+}
+
+#[test]
+fn only_the_latest_edit_by_the_sender_counts() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$1", ROOM, ALICE, 1, "one")),
+            Change::Edit(edit("$3", "$1", ALICE, 3, "three")),
+            Change::Edit(edit("$2", "$1", ALICE, 2, "two")),
+            Change::Edit(edit("$4", "$1", BOB, 4, "hijacked")),
+        ],
+    );
+    assert_eq!(text_of(&index, "$1").as_deref(), Some("three"));
+    // Redacting the latest edit brings back the one before it, then the
+    // original.
+    apply(
+        &mut index,
+        vec![Change::Redaction {
+            room_id: ROOM.to_owned(),
+            event_id: "$3".to_owned(),
+        }],
+    );
+    assert_eq!(text_of(&index, "$1").as_deref(), Some("two"));
+    assert_eq!(find(&index, filter("three")), Vec::<String>::new());
+    apply(
+        &mut index,
+        vec![Change::Redaction {
+            room_id: ROOM.to_owned(),
+            event_id: "$2".to_owned(),
+        }],
+    );
+    assert_eq!(text_of(&index, "$1").as_deref(), Some("one"));
+    assert_eq!(find(&index, filter("one")), ids(&["$1"]));
+}
+
+#[test]
+fn an_edited_reply_keeps_its_relation() {
+    let mut index = Index::in_memory().unwrap();
+    let mut reply = message("$2", ROOM, ALICE, 2, "yes");
+    reply.reply_to = Some("$1".to_owned());
+    reply.body.content["m.relates_to"] = json!({ "m.in_reply_to": { "event_id": "$1" } });
+    apply(
+        &mut index,
+        vec![
+            Change::Message(reply),
+            Change::Edit(edit("$3", "$2", ALICE, 3, "yes indeed")),
+        ],
+    );
+    let hit = index
+        .message(&MessageParams {
+            room_id: ROOM.to_owned(),
+            event_id: "$2".to_owned(),
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(hit.edited_by.as_deref(), Some("$3"));
+    assert_eq!(hit.event["content"]["body"], "yes indeed");
+    assert_eq!(
+        hit.event["content"]["m.relates_to"]["m.in_reply_to"]["event_id"],
+        "$1"
+    );
+}
+
+#[test]
+fn a_redacted_message_goes_and_stays_gone() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$1", ROOM, ALICE, 1, "secret plans")),
+            Change::Reaction(reaction("$r", "$1", BOB, 2, "👍")),
+            Change::Redaction {
+                room_id: ROOM.to_owned(),
+                event_id: "$1".to_owned(),
+            },
+        ],
+    );
+    assert_eq!(find(&index, filter("secret")), Vec::<String>::new());
+    // Fetched again from history: still gone.
+    apply(
+        &mut index,
+        vec![Change::Message(message(
+            "$1",
+            ROOM,
+            ALICE,
+            1,
+            "secret plans",
+        ))],
+    );
+    assert_eq!(find(&index, filter("")), Vec::<String>::new());
+    let state = index.state().unwrap();
+    assert_eq!(state.rooms.len(), 0);
+    // A redaction before its event (history comes newest first).
+    apply(
+        &mut index,
+        vec![
+            Change::Redaction {
+                room_id: ROOM.to_owned(),
+                event_id: "$5".to_owned(),
+            },
+            Change::Message(message("$5", ROOM, ALICE, 5, "oops")),
+        ],
+    );
+    assert_eq!(find(&index, filter("oops")), Vec::<String>::new());
+}
+
+#[test]
+fn filters_narrow_the_search() {
+    let mut index = Index::in_memory().unwrap();
+    let mut link = message("$1", ROOM, ALICE, 1, "see https://Example.com/x");
+    link.body.domains = vec!["example.com".to_owned()];
+    link.body.has_url = true;
+    let mut image = message("$2", ROOM, BOB, 2, "cat.png");
+    image.body.msgtype = Some("m.image".to_owned());
+    let mut ping = message("$3", ROOM, BOB, 3, "hey");
+    ping.body.mentioned = vec![ALICE.to_owned()];
+    ping.body.mentions_me = true;
+    let mut everyone = message("$4", ROOM, ALICE, 4, "all hands");
+    everyone.body.mentions_room = true;
+    let mut poll = message("$5", ROOM, ALICE, 5, "lunch?");
+    poll.kind = MessageKind::Poll;
+    apply(
+        &mut index,
+        vec![
+            Change::Message(link),
+            Change::Message(image),
+            Change::Message(ping),
+            Change::Message(everyone),
+            Change::Message(poll),
+            Change::Reaction(reaction("$r1", "$2", ALICE, 6, "👍")),
+            Change::Reaction(reaction("$r2", "$3", BOB, 7, "🎉")),
+        ],
+    );
+    let with = |f: fn(&mut SearchFilter)| {
+        let mut filter = filter("");
+        f(&mut filter);
+        find(&index, filter)
+    };
+    assert_eq!(
+        with(|f| f.senders = vec![BOB.to_owned()]),
+        ids(&["$3", "$2"])
+    );
+    assert_eq!(with(|f| f.mentions_me = true), ids(&["$3"]));
+    assert_eq!(with(|f| f.mentions_room = true), ids(&["$4"]));
+    assert_eq!(with(|f| f.mentioned = vec![ALICE.to_owned()]), ids(&["$3"]));
+    assert_eq!(
+        with(|f| f.domains = vec!["EXAMPLE.com".to_owned()]),
+        ids(&["$1"])
+    );
+    assert_eq!(with(|f| f.has = vec![HasKind::Image]), ids(&["$2"]));
+    assert_eq!(
+        with(|f| f.has = vec![HasKind::Url, HasKind::Poll]),
+        ids(&["$5", "$1"])
+    );
+    assert_eq!(
+        with(|f| f.reactions = vec![ReactionPredicate {
+            keys: vec!["👍".to_owned()],
+            sender: None,
+        }]),
+        ids(&["$2"])
+    );
+    assert_eq!(
+        with(|f| f.reactions = vec![ReactionPredicate {
+            keys: Vec::new(),
+            sender: Some(BOB.to_owned()),
+        }]),
+        ids(&["$3"])
+    );
+    assert_eq!(
+        with(|f| {
+            f.after = Some(2);
+            f.before = Some(4);
+        }),
+        ids(&["$4", "$3", "$2"])
+    );
+    assert_eq!(index.count(&filter("")).unwrap(), 5);
+}
+
+#[test]
+fn pages_follow_on_in_every_order() {
+    let mut index = Index::in_memory().unwrap();
+    let mut changes = Vec::new();
+    for i in 0..25u64 {
+        // Pairs share a time, so the event ID breaks the tie.
+        let text = if i % 2 == 0 {
+            "apple apple apple"
+        } else {
+            "apple pie"
+        };
+        changes.push(Change::Message(message(
+            &format!("$m{i:02}"),
+            ROOM,
+            ALICE,
+            i / 2,
+            text,
+        )));
+    }
+    apply(&mut index, changes);
+    for order in [SearchOrder::Newest, SearchOrder::Oldest, SearchOrder::Rank] {
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = index
+                .search(&SearchParams {
+                    filter: filter("apple"),
+                    order,
+                    limit: 7,
+                    cursor: cursor.take(),
+                })
+                .unwrap();
+            assert!(page.results.len() <= 7);
+            seen.extend(
+                page.results
+                    .iter()
+                    .map(|h| h.event["event_id"].as_str().unwrap().to_owned()),
+            );
+            match page.next {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(seen.len(), 25, "{order:?}");
+        let mut unique = seen.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 25, "{order:?}");
+        match order {
+            SearchOrder::Newest => assert_eq!(seen[0], "$m24"),
+            SearchOrder::Oldest => assert_eq!(seen[0], "$m00"),
+            // The messages that say it most come first.
+            SearchOrder::Rank => assert!(
+                seen[..13]
+                    .iter()
+                    .all(|id| { id[2..].parse::<u32>().unwrap() % 2 == 0 })
+            ),
+        }
+    }
+}
+
+#[test]
+fn results_carry_their_reactions() {
+    let mut index = Index::in_memory().unwrap();
+    let mut changes = vec![Change::Message(message("$1", ROOM, ALICE, 1, "hello"))];
+    for (n, key) in ["a", "b", "b", "c", "c", "c", "d", "d", "d", "d"]
+        .iter()
+        .enumerate()
+    {
+        changes.push(Change::Reaction(reaction(
+            &format!("$r{n}"),
+            "$1",
+            &format!("@u{n}:example.org"),
+            10 + n as u64,
+            key,
+        )));
+    }
+    apply(&mut index, changes);
+    let page = |index: &Index, keys: Vec<String>| {
+        let mut filter = filter("hello");
+        if !keys.is_empty() {
+            filter.reactions = vec![ReactionPredicate { keys, sender: None }];
+        }
+        index
+            .search(&SearchParams {
+                filter,
+                order: SearchOrder::Newest,
+                limit: 10,
+                cursor: None,
+            })
+            .unwrap()
+            .results
+            .remove(0)
+            .reactions
+            .into_iter()
+            .map(|r| (r.key, r.count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        page(&index, Vec::new()),
+        vec![("d".into(), 4), ("c".into(), 3), ("b".into(), 2)]
+    );
+    assert_eq!(
+        page(&index, vec!["a".to_owned()]),
+        vec![
+            ("d".into(), 4),
+            ("c".into(), 3),
+            ("b".into(), 2),
+            ("a".into(), 1)
+        ]
+    );
+    // A redacted reaction no longer counts.
+    apply(
+        &mut index,
+        vec![Change::Redaction {
+            room_id: ROOM.to_owned(),
+            event_id: "$r9".to_owned(),
+        }],
+    );
+    assert_eq!(page(&index, Vec::new())[0], ("d".into(), 3));
+}
+
+#[test]
+fn suggestions_and_custom_emoji() {
+    let mut index = Index::in_memory().unwrap();
+    let mut link = message("$1", ROOM, ALICE, 1, "x");
+    link.body.domains = vec!["matrix.org".to_owned()];
+    let mut custom = reaction("$r1", "$1", BOB, 5, "mxc://example.org/party");
+    custom.shortcode = Some("PartyParrot".to_owned());
+    let mut again = reaction("$r2", "$1", ALICE, 6, "mxc://example.org/party");
+    again.shortcode = Some("partyparrot".to_owned());
+    apply(
+        &mut index,
+        vec![
+            Change::Message(link),
+            Change::Message(message("$2", ROOM, BOB, 2, "y")),
+            Change::Reaction(custom),
+            Change::Reaction(again),
+        ],
+    );
+    let suggest = |kind, query: &str| {
+        index
+            .suggest(&SuggestParams {
+                kind,
+                rooms: vec![ROOM.to_owned()],
+                query: query.to_owned(),
+                limit: 10,
+            })
+            .unwrap()
+    };
+    assert_eq!(suggest(SuggestKind::Senders, ""), ids(&[BOB, ALICE]));
+    assert_eq!(suggest(SuggestKind::Senders, "ALI"), ids(&[ALICE]));
+    assert_eq!(
+        suggest(SuggestKind::Domains, "MATRIX"),
+        ids(&["matrix.org"])
+    );
+    assert_eq!(
+        suggest(SuggestKind::ReactionSenders, ""),
+        ids(&[ALICE, BOB])
+    );
+    assert_eq!(suggest(SuggestKind::Senders, "%"), Vec::<String>::new());
+    let emoji = index
+        .emoji(&EmojiParams {
+            query: "parrot".to_owned(),
+            limit: 10,
+        })
+        .unwrap();
+    assert_eq!(emoji.len(), 1);
+    assert_eq!(emoji[0].uses, 2);
+    assert_eq!(emoji[0].shortcode, "partyparrot");
+    apply(
+        &mut index,
+        vec![Change::Redaction {
+            room_id: ROOM.to_owned(),
+            event_id: "$1".to_owned(),
+        }],
+    );
+    let emoji = index
+        .emoji(&EmojiParams {
+            query: "parrot".to_owned(),
+            limit: 10,
+        })
+        .unwrap();
+    assert!(emoji.is_empty());
+}
+
+#[test]
+fn a_picked_room_walks_back_then_fills_what_syncs_skip() {
+    let mut index = Index::in_memory().unwrap();
+    index.pick(ROOM, true).unwrap();
+    // No head yet: the walk back starts at the newest event.
+    assert_eq!(
+        index.next_job(0).unwrap(),
+        Some(Job::Back {
+            room_id: ROOM.to_owned(),
+            token: None
+        })
+    );
+    index
+        .apply(
+            &[Change::Message(message(
+                "$9", ROOM, ALICE, 9_000_000, "new",
+            ))],
+            &[Head {
+                room_id: ROOM.to_owned(),
+                event_id: "$9".to_owned(),
+                ts: 9_000_000,
+            }],
+            Some(&Progress::Back {
+                room_id: ROOM.to_owned(),
+                token: Some("t1".to_owned()),
+                done: false,
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        index.state().unwrap().rooms[0].history,
+        HistoryState::Fetching
+    );
+    // A sync skipped messages: the stretch from its token back to the head
+    // comes before the walk back.
+    index.add_gap(ROOM, Some("s5")).unwrap();
+    let Some(Job::Gap {
+        id,
+        token,
+        stop_event,
+        stop_ts,
+        ..
+    }) = index.next_job(0).unwrap()
+    else {
+        panic!("a stretch to fill");
+    };
+    assert_eq!(token.as_deref(), Some("s5"));
+    assert_eq!(stop_event, "$9");
+    assert!(!before_stop(stop_ts - 1000, stop_ts));
+    assert!(before_stop(stop_ts - CLOCK_MARGIN - 1, stop_ts));
+    index
+        .apply(
+            &[],
+            &[],
+            Some(&Progress::Gap {
+                id,
+                token: None,
+                done: true,
+            }),
+        )
+        .unwrap();
+    // A failure puts the room off until its retry.
+    index
+        .handle(Op::JobFailed {
+            room_id: ROOM.to_owned(),
+            error: "timeout".to_owned(),
+            retry_at: 100,
+        })
+        .unwrap();
+    assert_eq!(index.next_job(50).unwrap(), None);
+    assert_eq!(index.next_retry().unwrap(), Some(100));
+    assert_eq!(
+        index.state().unwrap().rooms[0].history,
+        HistoryState::Retrying
+    );
+    assert_eq!(
+        index.next_job(100).unwrap(),
+        Some(Job::Back {
+            room_id: ROOM.to_owned(),
+            token: Some("t1".to_owned())
+        })
+    );
+    index
+        .apply(
+            &[],
+            &[],
+            Some(&Progress::Back {
+                room_id: ROOM.to_owned(),
+                token: None,
+                done: true,
+            }),
+        )
+        .unwrap();
+    assert_eq!(index.next_job(1000).unwrap(), None);
+    let room = &index.state().unwrap().rooms[0];
+    assert_eq!(room.history, HistoryState::Complete);
+    assert_eq!(room.messages, 1);
+    // Taken back and picked again: what came meanwhile is fetched.
+    index.pick(ROOM, false).unwrap();
+    assert_eq!(
+        index.state().unwrap().rooms[0].history,
+        HistoryState::NotPicked
+    );
+    index.pick(ROOM, true).unwrap();
+    assert!(matches!(
+        index.next_job(1000).unwrap(),
+        Some(Job::Gap { token: None, .. })
+    ));
+    // Picking again while that is pending adds nothing.
+    index.pick(ROOM, true).unwrap();
+    assert_eq!(
+        index
+            .conn
+            .query_row("SELECT COUNT(*) FROM gaps", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn sealed_events_wait_for_their_keys() {
+    let mut index = Index::in_memory().unwrap();
+    let sealed = |id: &str, session: &str| Sealed {
+        event_id: id.to_owned(),
+        room_id: ROOM.to_owned(),
+        session_id: session.to_owned(),
+        ts: 1,
+        raw: "{}".to_owned(),
+    };
+    apply(
+        &mut index,
+        vec![
+            Change::Sealed(sealed("$1", "s1")),
+            Change::Sealed(sealed("$2", "s2")),
+        ],
+    );
+    assert_eq!(index.state().unwrap().rooms[0].waiting_for_keys, 2);
+    let of = index.sealed_of(&["s1".to_owned()]).unwrap();
+    assert_eq!(of.len(), 1);
+    assert_eq!(of[0].event_id, "$1");
+    // Read at last: it is a message and waits no more.
+    apply(
+        &mut index,
+        vec![Change::Message(message("$1", ROOM, ALICE, 1, "finally"))],
+    );
+    assert_eq!(index.sealed_to_retry(10).unwrap().len(), 1);
+    // Already in: sealed again (seen again in a sync) changes nothing.
+    apply(&mut index, vec![Change::Sealed(sealed("$1", "s1"))]);
+    assert_eq!(index.sealed_to_retry(10).unwrap().len(), 1);
+    index
+        .handle(Op::SealedTried {
+            event_ids: vec!["$2".to_owned()],
+        })
+        .unwrap();
+    apply(
+        &mut index,
+        vec![Change::Unsealed {
+            event_id: "$2".to_owned(),
+        }],
+    );
+    assert!(index.sealed_to_retry(10).unwrap().is_empty());
+}
+
+#[test]
+fn forget_reset_and_the_switch() {
+    let mut index = Index::in_memory().unwrap();
+    index.pick(ROOM, true).unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$1", ROOM, ALICE, 1, "one")),
+            Change::Message(message("$2", OTHER, ALICE, 2, "two")),
+        ],
+    );
+    assert!(index.enabled().unwrap());
+    index.handle(Op::SetEnabled(false)).unwrap();
+    assert!(!index.state().unwrap().enabled);
+    index.forget(OTHER).unwrap();
+    assert_eq!(find(&index, filter("")), ids(&["$1"]));
+    index.reset(true).unwrap();
+    assert_eq!(find(&index, filter("")), Vec::<String>::new());
+    assert_eq!(index.picked().unwrap(), ids(&[ROOM]));
+    // Indexing stays off after a reset.
+    assert!(!index.enabled().unwrap());
+    index.reset(false).unwrap();
+    assert!(index.picked().unwrap().is_empty());
+    // The words of removed messages are gone too.
+    apply(
+        &mut index,
+        vec![Change::Message(message("$3", ROOM, ALICE, 3, "three"))],
+    );
+    assert_eq!(find(&index, filter("one")), Vec::<String>::new());
+    assert_eq!(find(&index, filter("three")), ids(&["$3"]));
+}
+
+#[test]
+fn the_file_opens_again() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    {
+        let mut index = Index::open(&path, Journal::Wal).unwrap();
+        apply(
+            &mut index,
+            vec![Change::Message(message("$1", ROOM, ALICE, 1, "kept"))],
+        );
+    }
+    let index = Index::open(&path, Journal::Wal).unwrap();
+    assert_eq!(find(&index, filter("kept")), ids(&["$1"]));
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

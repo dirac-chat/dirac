@@ -1,8 +1,17 @@
 //! What the backend needs from the process it runs in. Everything else in
 //! this crate is the same on every host.
 
-use dirac_protocol::{Capability, HostKind};
+use dirac_index::model::{Op, Reply};
+use dirac_protocol::{Capability, HostKind, search::IndexUnavailable};
 use matrix_sdk::{SendOutsideWasm, SyncOutsideWasm, async_trait};
+
+/// Why a host could not answer a request to the search index.
+#[derive(Clone, Debug)]
+pub enum IndexFailure {
+    /// It has no index to answer with, and says why.
+    Unavailable(IndexUnavailable),
+    Failed(String),
+}
 
 /// Storage and identity of a host. Small values (the account registry, each
 /// account's session) go through `load` and `save`; the SDK's own stores are
@@ -79,6 +88,20 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         _rounds: u32,
     ) -> Result<Vec<u8>, String> {
         Err("this host does not derive keys".to_owned())
+    }
+
+    /// Whether the host keeps the accounts' search indexes itself
+    /// (`search_index`). Otherwise the backend keeps each in a file at the
+    /// account's `store_location`, where it can.
+    fn keeps_search_index(&self) -> bool {
+        false
+    }
+
+    /// Answers a request to the search index of the account in `slot`, on a
+    /// host that `keeps_search_index`. The index goes with the account's
+    /// stores (`delete_stores`).
+    async fn search_index(&self, _slot: &str, _op: Op) -> Result<Reply, IndexFailure> {
+        Err(IndexFailure::Unavailable(IndexUnavailable::NoStorage))
     }
 
     /// The proxy every request to a homeserver goes through, as a URL

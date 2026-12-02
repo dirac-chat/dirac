@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -236,6 +236,25 @@ mentions?: JsonValue, };
 export type Embedded = { "t": "loading" } | { "t": "unavailable" } | { "t": "ready", event: EventSummary, };
 
 /**
+ * A custom emoji reacted with, by a shortcode it was given.
+ */
+export type EmojiAlias = { 
+/**
+ * Its `mxc://` address, which is also its reaction key.
+ */
+key: string, shortcode: string, uses: number, latest: number, };
+
+export type EmojiParams = { 
+/**
+ * Part of a shortcode, in any case.
+ */
+query: string, 
+/**
+ * 100 at most.
+ */
+limit: number, };
+
+/**
  * The parameters of a command or stream that takes none.
  */
 export type Empty = Record<symbol, never>;
@@ -350,11 +369,18 @@ id: string, };
  */
 export type Focus = { "t": "live" } | { "t": "event", eventId: string, } | { "t": "thread", rootId: string, } | { "t": "pinned" };
 
+export type ForgetRoomParams = { roomId: string, };
+
 export type GetStateParams = { roomId: string, type: string, 
 /**
  * One event when set, every event of the type otherwise.
  */
 stateKey?: string, };
+
+/**
+ * A kind of content a message can have.
+ */
+export type HasKind = "image" | "video" | "audio" | "file" | "location" | "sticker" | "poll" | "url";
 
 /**
  * The result of `app.hello`, the first command a UI sends.
@@ -392,6 +418,11 @@ from?: string,
  * How many events to ask the homeserver for, 100 at most.
  */
 limit: number, };
+
+/**
+ * How far a room's history is indexed.
+ */
+export type HistoryState = "notPicked" | "fetching" | "retrying" | "complete";
 
 /**
  * `homeserver.features`: what the account's homeserver offers, for the
@@ -435,6 +466,52 @@ imported: number,
 total: number, };
 
 export type InReplyTo = { eventId: string, event: Embedded, };
+
+/**
+ * The state of the index, for the `searchIndex` stream.
+ */
+export type IndexState = { 
+/**
+ * Whether messages are being indexed on this device.
+ */
+enabled: boolean, 
+/**
+ * Why the index cannot be used here, when it cannot.
+ */
+unavailable?: IndexUnavailable, 
+/**
+ * The rooms with indexed messages or picked, by room ID.
+ */
+rooms: Array<IndexedRoom>, };
+
+export type IndexUnavailable = "opening" | "noStorage" | "failed";
+
+export type IndexedRoom = { roomId: string, 
+/**
+ * How many messages of the room are indexed.
+ */
+messages: number, 
+/**
+ * Whether its history is wanted (see `search.pickRoom`).
+ */
+picked: boolean, history: HistoryState, 
+/**
+ * When the oldest indexed message was sent.
+ */
+oldest?: number, 
+/**
+ * When the newest indexed message was sent.
+ */
+newest?: number, 
+/**
+ * Messages seen that this device cannot read yet; they go in when
+ * their keys arrive.
+ */
+waitingForKeys: number, 
+/**
+ * What went wrong last while fetching, while it is retried.
+ */
+error?: string, };
 
 export type ItemParams = { roomId: string, focus: Focus, itemId: string, };
 
@@ -643,6 +720,8 @@ export type Membership = "joined" | "invited" | "knocked" | "left" | "banned";
  */
 export type MessageLevel = "notifyLoud" | "notifySilent" | "showUnread" | "ignore";
 
+export type MessageParams = { roomId: string, eventId: string, };
+
 /**
  * Mutes a room for the account, or unmutes it.
  */
@@ -700,6 +779,13 @@ export type Paginated = {
  * No more events exist in that direction.
  */
 reachedEnd: boolean, };
+
+export type PickRoomParams = { roomId: string, 
+/**
+ * Whether the room's history is to be searchable too: fetched, and
+ * kept complete. Taking it back stops fetching and keeps what is in.
+ */
+picked: boolean, };
 
 export type PollAnswer = { id: string, text: string, };
 
@@ -761,7 +847,35 @@ export type ReactParams = { roomId: string, focus: Focus, itemId: string, key: s
  */
 shortcode?: string, };
 
+/**
+ * How often a message was reacted to with one key.
+ */
+export type ReactionCount = { 
+/**
+ * The reaction as sent: an emoji (in Unicode's composed form) or the
+ * `mxc://` address of a custom one.
+ */
+key: string, 
+/**
+ * A custom emoji's shortcode, as its senders most often named it.
+ */
+shortcode?: string, count: number, 
+/**
+ * When it was last given.
+ */
+latest: number, };
+
 export type ReactionGroup = { key: string, senders: Array<ReactionSender>, };
+
+/**
+ * Reactions a message must have: one of `keys` (by anyone, or by
+ * `sender`), or any reaction by `sender`.
+ */
+export type ReactionPredicate = { 
+/**
+ * Reaction keys as `ReactionCount::key` gives them.
+ */
+keys?: Array<string>, sender?: string, };
 
 export type ReactionSender = { userId: string, ts: number, 
 /**
@@ -901,6 +1015,13 @@ export type ResetIdentityParams = {
  * A passphrase for the new recovery, as `crypto.enableRecovery` takes it.
  */
 passphrase?: string, };
+
+export type ResetIndexParams = { 
+/**
+ * Whether the rooms picked keep their pick, so that their history is
+ * fetched again.
+ */
+keepPicks: boolean, };
 
 /**
  * `Debug` leaves the secrets out; see `redact`.
@@ -1077,6 +1198,152 @@ export type ScanVerificationParams = { flowId: string,
 data: Array<number>, };
 
 /**
+ * What a search looks for. Every condition given must hold.
+ */
+export type SearchFilter = { 
+/**
+ * The rooms to search. None means no results.
+ */
+rooms: Array<string>, 
+/**
+ * The words to find, as the user typed them. Every word must be in the
+ * message, as a whole word, in any case and with or without accents;
+ * in a script written without spaces (Chinese, Japanese, Thai...) as a
+ * run of characters anywhere in the text. Empty: any message that
+ * meets the other conditions.
+ */
+terms: string, 
+/**
+ * Sent by one of these users.
+ */
+senders?: Array<string>, 
+/**
+ * Mentions this account.
+ */
+mentionsMe?: boolean, 
+/**
+ * Mentions the whole room (`@room`).
+ */
+mentionsRoom?: boolean, 
+/**
+ * Mentions one of these users, by its `m.mentions`.
+ */
+mentioned?: Array<string>, 
+/**
+ * Links to one of these domains (host names, lowercase).
+ */
+domains?: Array<string>, 
+/**
+ * Is or has one of these.
+ */
+has?: Array<HasKind>, 
+/**
+ * Was reacted to as one of these says; any one of them will do.
+ */
+reactions?: Array<ReactionPredicate>, 
+/**
+ * Sent at or after this time, in milliseconds since the epoch.
+ */
+after?: number, 
+/**
+ * Sent at or before this time.
+ */
+before?: number, };
+
+/**
+ * A message found.
+ */
+export type SearchHit = { 
+/**
+ * The message as an event: `event_id`, `room_id`, `sender`,
+ * `origin_server_ts`, `type` and `content`. The content is the
+ * message's latest edit where it was edited, with the original's
+ * relations (reply, thread).
+ */
+event: JsonValue, 
+/**
+ * The ID of the latest edit, where it was edited.
+ */
+editedBy?: string, 
+/**
+ * The reactions to it most given, three at most, and every one the
+ * search asked for.
+ */
+reactions: Array<ReactionCount>, };
+
+/**
+ * The order of the results.
+ */
+export type SearchOrder = "newest" | "oldest" | "rank";
+
+/**
+ * A page of results.
+ */
+export type SearchPage = { results: Array<SearchHit>, 
+/**
+ * The cursor of the next page; absent on the last.
+ */
+next?: string, };
+
+export type SearchParams = { order: SearchOrder, 
+/**
+ * How many results, 100 at most.
+ */
+limit: number, 
+/**
+ * Where to go on from: the `next` of the page before.
+ */
+cursor?: string, 
+/**
+ * The rooms to search. None means no results.
+ */
+rooms: Array<string>, 
+/**
+ * The words to find, as the user typed them. Every word must be in the
+ * message, as a whole word, in any case and with or without accents;
+ * in a script written without spaces (Chinese, Japanese, Thai...) as a
+ * run of characters anywhere in the text. Empty: any message that
+ * meets the other conditions.
+ */
+terms: string, 
+/**
+ * Sent by one of these users.
+ */
+senders?: Array<string>, 
+/**
+ * Mentions this account.
+ */
+mentionsMe?: boolean, 
+/**
+ * Mentions the whole room (`@room`).
+ */
+mentionsRoom?: boolean, 
+/**
+ * Mentions one of these users, by its `m.mentions`.
+ */
+mentioned?: Array<string>, 
+/**
+ * Links to one of these domains (host names, lowercase).
+ */
+domains?: Array<string>, 
+/**
+ * Is or has one of these.
+ */
+has?: Array<HasKind>, 
+/**
+ * Was reacted to as one of these says; any one of them will do.
+ */
+reactions?: Array<ReactionPredicate>, 
+/**
+ * Sent at or after this time, in milliseconds since the epoch.
+ */
+after?: number, 
+/**
+ * Sent at or before this time.
+ */
+before?: number, };
+
+/**
  * An attachment, queued like a message: it is in the timeline at once, and
  * uploads and sends in the background, also after a restart.
  */
@@ -1219,6 +1486,12 @@ export type SetDisplayNameParams = {
  */
 displayName: string, };
 
+export type SetIndexingParams = { 
+/**
+ * Off stops all indexing on this device and keeps what is indexed.
+ */
+enabled: boolean, };
+
 export type SetLabelParams = { account: string, label?: string, };
 
 export type SetStateParams = { roomId: string, type: string, stateKey: string, content: JsonValue, };
@@ -1282,6 +1555,21 @@ redirectUrl: string, idpId?: string,
  * when absent.
  */
 action?: SsoAction, };
+
+/**
+ * What a suggestion lists.
+ */
+export type SuggestKind = "senders" | "mentioned" | "reactionSenders" | "domains";
+
+export type SuggestParams = { kind: SuggestKind, rooms: Array<string>, 
+/**
+ * Part of what to suggest, in any case.
+ */
+query: string, 
+/**
+ * 200 at most.
+ */
+limit: number, };
 
 export type SyncState = "idle" | "running" | "error" | "offline";
 
@@ -1626,6 +1914,15 @@ export interface Commands {
   'notifications.muteRoom': { params: MuteRoomParams; result: null };
   'room.history': { params: HistoryParams; result: History };
   'room.warm': { params: WarmParams; result: null };
+  'search.messages': { params: SearchParams; result: SearchPage };
+  'search.count': { params: SearchFilter; result: number };
+  'search.suggest': { params: SuggestParams; result: Array<string> };
+  'search.emoji': { params: EmojiParams; result: Array<EmojiAlias> };
+  'search.message': { params: MessageParams; result: SearchHit | null };
+  'search.pickRoom': { params: PickRoomParams; result: null };
+  'search.forgetRoom': { params: ForgetRoomParams; result: null };
+  'search.reset': { params: ResetIndexParams; result: null };
+  'search.setIndexing': { params: SetIndexingParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
@@ -1681,6 +1978,7 @@ export interface Streams {
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'userVerification': { params: UserParams; shape: 'value'; item: UserVerification; snapshot: UserVerification; op: never };
   'roomEvents': { params: Empty; shape: 'value'; item: RoomEvents | null; snapshot: RoomEvents | null; op: never };
+  'searchIndex': { params: Empty; shape: 'value'; item: IndexState; snapshot: IndexState; op: never };
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
 }
@@ -1732,6 +2030,15 @@ export const COMMANDS = {
   'notifications.muteRoom': { scope: 'account' },
   'room.history': { scope: 'account' },
   'room.warm': { scope: 'account' },
+  'search.messages': { scope: 'account' },
+  'search.count': { scope: 'account' },
+  'search.suggest': { scope: 'account' },
+  'search.emoji': { scope: 'account' },
+  'search.message': { scope: 'account' },
+  'search.pickRoom': { scope: 'account' },
+  'search.forgetRoom': { scope: 'account' },
+  'search.reset': { scope: 'account' },
+  'search.setIndexing': { scope: 'account' },
   'account.setData': { scope: 'account' },
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },
@@ -1781,6 +2088,7 @@ export const STREAMS = {
   'verification': { scope: 'account', shape: 'value' },
   'userVerification': { scope: 'account', shape: 'value' },
   'roomEvents': { scope: 'account', shape: 'value' },
+  'searchIndex': { scope: 'account', shape: 'value' },
   'notifications': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
 } as const;

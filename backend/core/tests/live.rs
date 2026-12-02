@@ -8009,3 +8009,324 @@ async fn attachments_go_through_the_send_queue() {
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Files named `name` anywhere under `dir`.
+fn files_named(dir: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_named(&path, name));
+        } else if path.file_name().is_some_and(|n| n == name) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// The bodies a search finds, newest first, once they are what `want`
+/// says: the index takes in what arrives a moment after it arrives.
+async fn search_until(
+    ui: &mut Ui,
+    account: &str,
+    filter: p::search::SearchFilter,
+    want: &[&str],
+    what: &str,
+) -> Vec<Value> {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let page = ui
+            .request::<p::SearchMessages>(
+                Some(account),
+                p::search::SearchParams {
+                    filter: filter.clone(),
+                    order: p::search::SearchOrder::Newest,
+                    limit: 50,
+                    cursor: None,
+                },
+            )
+            .await;
+        let bodies: Vec<&str> = page
+            .results
+            .iter()
+            .map(|hit| hit.event["content"]["body"].as_str().unwrap_or_default())
+            .collect();
+        if bodies == want {
+            return page.results.iter().map(|hit| hit.event.clone()).collect();
+        }
+        if tokio::time::Instant::now() > deadline {
+            panic!("timed out waiting for {what}: found {bodies:?}, want {want:?}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_search_index_keeps_what_the_rooms_say() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 10, "this test needs a tenth account");
+    let dir = data_dir("search");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[9]).await;
+    let index = ui
+        .subscribe::<p::SearchIndexStream>(Some(&me), Empty {})
+        .await;
+    assert_eq!(ui.replica(index).value["enabled"], true);
+    assert!(ui.replica(index).value.get("unavailable").is_none());
+
+    let room_id = diary(&mut ui, &me).await;
+    let in_room = |terms: &str| p::search::SearchFilter {
+        rooms: vec![room_id.clone()],
+        terms: terms.to_owned(),
+        ..Default::default()
+    };
+    // What the sync brings of an encrypted room goes in, read: whole words,
+    // in any case.
+    search_until(&mut ui, &me, in_room("DIARY"), &["dear diary"], "the diary").await;
+
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    ui.request::<p::TimelineSend>(Some(&me), send("teh quick brown fox"))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&me), send("a secret to take back"))
+        .await;
+    let fox = ui
+        .wait(timeline, "the fox to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, b)| *b == "teh quick brown fox" && item["eventId"].is_string())
+                .map(|(item, _)| item["id"].as_str().unwrap().to_owned())
+        })
+        .await;
+    let secret = ui
+        .wait(timeline, "the secret to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, b)| *b == "a secret to take back" && item["eventId"].is_string())
+                .map(|(item, _)| item["id"].as_str().unwrap().to_owned())
+        })
+        .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_room("quick"),
+        &["teh quick brown fox"],
+        "the fox",
+    )
+    .await;
+
+    // An edit replaces what the message says; a reaction is counted on it.
+    ui.request::<p::TimelineEdit>(
+        Some(&me),
+        EditParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: fox.clone(),
+            content: json!({ "msgtype": "m.text", "body": "the quick brown fox" }),
+            mentions: None,
+        },
+    )
+    .await;
+    ui.request::<p::TimelineReact>(
+        Some(&me),
+        ReactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: fox.clone(),
+            key: "🦊".to_owned(),
+            shortcode: None,
+        },
+    )
+    .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_room("teh"),
+        &[],
+        "the edit to replace the typo",
+    )
+    .await;
+    let edited = search_until(
+        &mut ui,
+        &me,
+        p::search::SearchFilter {
+            reactions: vec![p::search::ReactionPredicate {
+                keys: vec!["🦊".to_owned()],
+                sender: None,
+            }],
+            ..in_room("the")
+        },
+        &["the quick brown fox"],
+        "the edited fox with its reaction",
+    )
+    .await;
+    assert!(edited[0]["event_id"].is_string());
+
+    // A message taken back is gone from the index.
+    search_until(
+        &mut ui,
+        &me,
+        in_room("secret"),
+        &["a secret to take back"],
+        "the secret",
+    )
+    .await;
+    ui.request::<p::TimelineRedact>(
+        Some(&me),
+        RedactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: secret,
+            reason: None,
+        },
+    )
+    .await;
+    search_until(&mut ui, &me, in_room("secret"), &[], "the secret to go").await;
+
+    // With indexing off nothing goes in; a room picked has its history
+    // fetched once it is on again.
+    ui.request::<p::SearchSetIndexing>(Some(&me), p::search::SetIndexingParams { enabled: false })
+        .await;
+    ui.wait(index, "indexing to be off", |r| {
+        (r.value["enabled"] == false).then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineSend>(Some(&me), send("written while nobody indexed"))
+        .await;
+    ui.wait(timeline, "the unindexed message to be sent", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, b)| *b == "written while nobody indexed" && item["eventId"].is_string())
+            .map(|_| ())
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    search_until(&mut ui, &me, in_room("nobody"), &[], "nothing while off").await;
+    ui.request::<p::SearchSetIndexing>(Some(&me), p::search::SetIndexingParams { enabled: true })
+        .await;
+    ui.request::<p::SearchPickRoom>(
+        Some(&me),
+        p::search::PickRoomParams {
+            room_id: room_id.clone(),
+            picked: true,
+        },
+    )
+    .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_room("nobody"),
+        &["written while nobody indexed"],
+        "the room's history",
+    )
+    .await;
+    ui.wait(index, "the room's history to be complete", |r| {
+        r.value["rooms"]
+            .as_array()?
+            .iter()
+            .find(|room| room["roomId"] == room_id.as_str())
+            .filter(|room| room["history"] == "complete" && room["picked"] == true)
+            .map(|_| ())
+    })
+    .await;
+    // The history did not bring back what was taken back, nor the edit as
+    // a message of its own.
+    search_until(
+        &mut ui,
+        &me,
+        in_room("secret"),
+        &[],
+        "the secret to stay gone",
+    )
+    .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_room("fox"),
+        &["the quick brown fox"],
+        "one fox",
+    )
+    .await;
+
+    // A room that is not encrypted goes in only when picked.
+    let open_room = ui
+        .request::<p::RoomCreate>(
+            Some(&me),
+            CreateRoomParams {
+                request: json!({ "name": "Open" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the open room", |r| {
+        r.keyed.get(&open_room).map(|_| ())
+    })
+    .await;
+    ui.request::<p::TimelineSend>(
+        Some(&me),
+        SendParams {
+            room_id: open_room.clone(),
+            ..send("an open letter")
+        },
+    )
+    .await;
+    let in_open = p::search::SearchFilter {
+        rooms: vec![open_room.clone()],
+        terms: "letter".to_owned(),
+        ..Default::default()
+    };
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    search_until(
+        &mut ui,
+        &me,
+        in_open.clone(),
+        &[],
+        "nothing of the open room",
+    )
+    .await;
+    ui.request::<p::SearchPickRoom>(
+        Some(&me),
+        p::search::PickRoomParams {
+            room_id: open_room.clone(),
+            picked: true,
+        },
+    )
+    .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_open,
+        &["an open letter"],
+        "the open room's history",
+    )
+    .await;
+
+    // The index lives with the account's stores and goes with them.
+    assert_eq!(files_named(&dir, "search.sqlite3").len(), 1);
+    ui.request::<p::AuthLogout>(Some(&me), Empty {}).await;
+    assert!(
+        files_named(&dir, "search.sqlite3").is_empty(),
+        "the index is deleted with the stores"
+    );
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

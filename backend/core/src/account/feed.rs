@@ -54,14 +54,14 @@ fn readable(event: &TimelineEvent) -> Option<Value> {
 
 /// When this device came to be, as the crypto store recorded it, in
 /// milliseconds since the epoch.
-async fn device_creation(client: &Client) -> Option<u64> {
+pub(super) async fn device_creation(client: &Client) -> Option<u64> {
     let device = client.encryption().get_own_device().await.ok()??;
     Some(device.first_time_seen_ts().get().into())
 }
 
 /// Whether an event sent at `ts` was sent before this device existed. While
 /// either is unknown it is taken as new.
-fn is_history(ts: Option<u64>, created: Option<u64>) -> bool {
+pub(super) fn is_history(ts: Option<u64>, created: Option<u64>) -> bool {
     matches!((ts, created), (Some(ts), Some(created)) if ts < created)
 }
 

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["protocol", "core", "host-web", "host-tauri"]
+members = ["protocol", "index", "core", "host-web", "host-tauri"]
 # matrix-rust-sdk, our fork as a submodule; see README.md.
 exclude = ["sdk"]
 
@@ -26,6 +26,7 @@ futures-util = "0.3"
 tracing = "0.1"
 ts-rs = { version = "12", features = ["serde-json-impl"] }
 dirac-protocol = { path = "protocol" }
+dirac-index = { path = "index", default-features = false }
 
 [profile.release]
 debug = "line-tables-only"
