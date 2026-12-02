@@ -375,10 +375,12 @@ export function OutboxManager() {
             const delay = directRetryDelay(error, retries);
             if (delay === undefined || !wanted()) throw error;
             console.warn(`[Outbox] Uploading a file failed, trying again in ${delay} ms:`, error);
+            patchEntry(entry.id, { retryAt: Date.now() + delay });
             // eslint-disable-next-line no-await-in-loop
             await new Promise((resolve) => {
               setTimeout(resolve, delay);
             });
+            patchEntry(entry.id, { retryAt: undefined });
             if (!wanted()) return false;
             // eslint-disable-next-line no-await-in-loop
             const again = await stage();

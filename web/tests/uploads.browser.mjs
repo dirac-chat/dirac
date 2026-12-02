@@ -601,11 +601,26 @@ const run = async (first) => {
       gate.mode = 502;
       await sendBig('flaky.bin', 'up on the second try');
       await eventually(() => gate.seen > seenBeforeFailure);
+      // Meanwhile the card says that it waits, and until when.
+      await card('up on the second try')
+        .getByText(/^Upload interrupted, trying again at \d/)
+        .waitFor(PATIENCE);
       gate.mode = 'stand-in';
       await eventually(async () => (await withBody('up on the second try')).length === 1, {
         timeout: 120_000,
       });
       assert.equal(gate.standIns, standInsBeforeRetry + 1);
+
+      // A direct upload the homeserver refuses as too large is not tried
+      // again, and its card says why.
+      gate.mode = 413;
+      const seenBeforeRefusal = gate.seen;
+      await sendBig('refused.bin', 'too big straight away');
+      const refusedCard = card('too big straight away');
+      await refusedCard.getByText('Failed — too large for your homeserver').waitFor(PATIENCE);
+      assert.equal(gate.seen, seenBeforeRefusal + 1, 'a refused file was tried again');
+      await refusedCard.getByRole('button', { name: 'Remove' }).click();
+      await refusedCard.waitFor({ state: 'detached', ...PATIENCE });
       gate.mode = 'pass';
 
       // A file larger than the homeserver says it takes is not uploaded, and

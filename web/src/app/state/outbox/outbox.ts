@@ -72,6 +72,11 @@ export type MediaOutboxEntry = {
   journal: OutboxJournalState;
   direct?: OutboxDirectUpload;
   /**
+   * When a direct upload cut off on the way is tried again, while it waits
+   * to (epoch milliseconds).
+   */
+  retryAt?: number;
+  /**
    * Waits behind a message to the same room that another tab of this
    * device is still handing over (see `otherTabsSubmissions`).
    */
