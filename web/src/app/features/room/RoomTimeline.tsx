@@ -67,7 +67,7 @@ import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
-import { MessageContent } from '../../components/RenderMessageContent';
+import { RenderMessageContent } from '../../components/RenderMessageContent';
 import { Image } from '../../components/media';
 import { ImageViewer } from '../../components/image-viewer';
 import { TimelineEventErrorBoundary } from '../../components/error-boundary';
@@ -282,7 +282,7 @@ const renderMessageBody = (
     const content = asObject(body.content);
     const getContent = <T,>() => content as T;
     return (
-      <MessageContent
+      <RenderMessageContent
         roomId={ctx.roomId}
         displayName={senderName}
         senderId={item.sender}
