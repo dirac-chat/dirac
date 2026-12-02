@@ -125,10 +125,9 @@ type TwitterStatItem = {
 };
 
 // Session-lived caches for parsed fxTwitter responses, keyed by the fetch URL /
-// profile handle. The previous Synapse-backed previews were cached by matrix-js-sdk,
-// so revisiting a room rendered instantly; our raw fetches have no such cache, which
-// made cards visibly re-load and shift layout on every channel switch. Caching the
-// parsed result lets a previously-seen tweet render on the first frame.
+// profile handle, as `loadUrlPreview` keeps the homeserver's previews. Without
+// them, cards visibly re-load and shift layout on every channel switch. Caching
+// the parsed result lets a previously-seen tweet render on the first frame.
 const twitterStatusCache = new Map<string, TwitterStatus | null>();
 const twitterProfileCache = new Map<string, TwitterProfile | null>();
 
@@ -1403,11 +1402,11 @@ export const UrlPreviewCard = as<
   // normally and gate only their media slots.
   const autoLoadFetchGated = mediaGated && isImageLink;
 
-  // fxTwitter is the primary source for X/Twitter links. The Synapse preview
-  // (mx.getUrlPreview) is only a fallback — used for non-Twitter URLs, or when the
-  // fxTwitter fetch finishes without usable data. This avoids the redundant Synapse
-  // round-trip for every X link and keeps the embed working even when Synapse's
-  // link-preview backend can't reach the network.
+  // fxTwitter is the primary source for X/Twitter links. The homeserver's preview
+  // (`loadUrlPreview`) is only a fallback — used for non-Twitter URLs, or when the
+  // fxTwitter fetch finishes without usable data. This avoids the redundant
+  // homeserver round-trip for every X link and keeps the embed working even when
+  // the homeserver's link previewer can't reach the network.
   const isTwitter = isTwitterUrl(url);
   const twitterSettled = profileSettled && statusSettled;
   const twitterHasData = Boolean(profile || status);
