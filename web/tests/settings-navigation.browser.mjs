@@ -164,30 +164,47 @@ try {
   await state('page');
   await depth(2);
   await position(0);
-  // A short, fast fling. Dispatched inside the page: the gesture reads its
-  // speed from the clock between touch events, and each event sent from here
-  // costs a round trip that, on a busy machine, makes the fling slow.
-  await page.evaluate(async () => {
-    const el = document.elementFromPoint(70, 500);
-    if (!el) throw new Error('Nothing under the fling');
-    const send = (type, x) => {
-      const touch = new Touch({ identifier: 0, target: el, clientX: x, clientY: 500 });
-      el.dispatchEvent(
-        new TouchEvent(type, {
-          bubbles: true,
-          cancelable: true,
-          touches: type === 'touchend' ? [] : [touch],
-          changedTouches: [touch],
-        })
-      );
-    };
-    send('touchstart', 70);
-    for (let i = 1; i <= 5; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 4));
-      send('touchmove', 70 + 16 * i);
-    }
-    send('touchend', 150);
-  });
+  // The same 80 px fling, too short to toggle by distance, at 0.4 and then
+  // 0.8 px/ms: only the faster one crosses the 0.5 px/ms that snaps the menu
+  // open. The gesture reads its speed from `Date.now`, which the page's clock
+  // stands still on while the test moves it, so the speed is exactly what the
+  // test says however busy the machine is.
+  const fling = (ms) =>
+    page.evaluate(async (duration) => {
+      const el = document.elementFromPoint(70, 500);
+      if (!el) throw new Error('Nothing under the fling');
+      const send = (type, x) => {
+        const touch = new Touch({ identifier: 0, target: el, clientX: x, clientY: 500 });
+        el.dispatchEvent(
+          new TouchEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            touches: type === 'touchend' ? [] : [touch],
+            changedTouches: [touch],
+          })
+        );
+      };
+      const realNow = Date.now;
+      let now = realNow();
+      Date.now = () => now;
+      try {
+        send('touchstart', 70);
+        for (let i = 1; i <= 5; i += 1) {
+          now += duration / 5;
+          send('touchmove', 70 + 16 * i);
+        }
+        send('touchend', 150);
+      } finally {
+        Date.now = realNow;
+      }
+      // Let the snap that the gesture started run to its end.
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await Promise.all(document.getAnimations().map((animation) => animation.finished));
+    }, ms);
+  await fling(200);
+  await state('page');
+  await position(0);
+  await fling(100);
   await state('menu');
   await position(334);
   await page.setViewportSize({ width: 430, height: 844 });
