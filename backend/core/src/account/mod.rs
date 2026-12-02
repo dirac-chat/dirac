@@ -11,6 +11,7 @@ mod crypto;
 mod devices;
 #[cfg(not(target_family = "wasm"))]
 mod download;
+mod emoji;
 #[cfg(not(target_family = "wasm"))]
 pub use download::{Budget, MediaDownload, Session, Within};
 #[cfg(test)]
@@ -231,6 +232,8 @@ pub(crate) struct Active {
     pub rings: Arc<rings::Rings>,
     /// The message search index of this device.
     pub search: Arc<search::SearchIndex>,
+    /// The emoji the user uses most.
+    pub emoji: emoji::Usage,
     tasks: Tasks,
 }
 
@@ -1331,6 +1334,7 @@ impl Inner {
             Subscribe::OwnPresenceStream(_) => work(move || active.own_presence_stream(emitter)),
             Subscribe::Call(p) => work(move || active.call_stream(p, emitter)),
             Subscribe::IncomingCalls(_) => work(move || active.incoming_calls_stream(emitter)),
+            Subscribe::RecentEmojiStream(_) => work(move || active.recent_emoji_stream(emitter)),
             other => {
                 return Err(BackendError::bad_request(format!(
                     "{} is not an account stream",

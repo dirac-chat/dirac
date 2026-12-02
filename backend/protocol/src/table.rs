@@ -641,4 +641,8 @@ streams! {
     "call" => Call(CallParams) -> Shape::Value, CallUpdate, Account;
     /// The calls that ring the account now, the oldest first.
     "incomingCalls" => IncomingCalls(Empty) -> Shape::Value, Vec<IncomingCall>, Account;
+    /// The emoji the user uses most, as reactions and in messages, learned
+    /// from what the account sends and shared by its devices that can open
+    /// the key backup.
+    "recentEmoji" => RecentEmojiStream(Empty) -> Shape::Value, RecentEmoji, Account;
 }

@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 13;
+export const PROTOCOL_VERSION = 14;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -338,6 +338,17 @@ query: string,
  * 100 at most.
  */
 limit: number, };
+
+export type EmojiUse = {
+/**
+ * The emoji without variation selectors, or a custom emoji's `mxc://`
+ * address.
+ */
+key: string,
+/**
+ * What a custom emoji was called when it was used.
+ */
+shortcode?: string, };
 
 /**
  * The parameters of a command or stream that takes none.
@@ -1141,7 +1152,12 @@ export type ReactParams = { roomId: string, focus: Focus, itemId: string, key: s
 /**
  * The shortcode of a custom emoji, sent alongside the key.
  */
-shortcode?: string, };
+shortcode?: string,
+/**
+ * The user joined a reaction others gave, by its button under the
+ * event: it counts for less among the emoji the user uses most.
+ */
+join?: boolean, };
 
 /**
  * How often a message was reacted to with one key.
@@ -1191,6 +1207,20 @@ pending: boolean, };
 export type ReadersParams = { roomId: string, eventId: string, focus: Focus, };
 
 export type Receipt = { userId: string, ts?: number, };
+
+/**
+ * The emoji the user uses most, learned from what the account sends,
+ * most used first.
+ */
+export type RecentEmoji = {
+/**
+ * As reactions.
+ */
+reaction: Array<EmojiUse>,
+/**
+ * In messages.
+ */
+message: Array<EmojiUse>, };
 
 export type RecoverParams = {
 /**
@@ -2561,6 +2591,7 @@ export interface Streams {
   'ownPresence': { params: Empty; shape: 'value'; item: OwnPresence; snapshot: OwnPresence; op: never };
   'call': { params: CallParams; shape: 'value'; item: CallUpdate; snapshot: CallUpdate; op: never };
   'incomingCalls': { params: Empty; shape: 'value'; item: Array<IncomingCall>; snapshot: Array<IncomingCall>; op: never };
+  'recentEmoji': { params: Empty; shape: 'value'; item: RecentEmoji; snapshot: RecentEmoji; op: never };
 }
 
 /** What the transport needs to know about each command at run time. */
@@ -2695,4 +2726,5 @@ export const STREAMS = {
   'ownPresence': { scope: 'account', shape: 'value' },
   'call': { scope: 'account', shape: 'value' },
   'incomingCalls': { scope: 'account', shape: 'value' },
+  'recentEmoji': { scope: 'account', shape: 'value' },
 } as const;

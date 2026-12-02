@@ -1494,6 +1494,7 @@ impl Inner {
                 fresh || super::search::is_fresh(&client).await,
                 Some(client.clone()),
             ),
+            emoji: Default::default(),
             tasks: Default::default(),
         });
 
@@ -1504,6 +1505,7 @@ impl Inner {
         }
 
         for (txn_id, content) in queued {
+            active.emoji.queued(&txn_id, content.clone());
             active.timelines.remember(&txn_id, content);
         }
 
@@ -1594,6 +1596,9 @@ impl Inner {
         active.keep(spawn(super::reconcile::reconcile_task(active.clone())));
         active.keep(spawn(super::reconcile::own_membership_task(active.clone())));
         active.keep(spawn(super::warm::warm_task(active.clone())));
+        // Subscribed to here, before the queue can send anything.
+        let sends = client.send_queue().subscribe();
+        active.keep(spawn(super::emoji::run(active.clone(), sends)));
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
         active.keep(spawn(super::send_queue::follow_sync(active.clone())));
         active.keep(spawn(super::send_queue::release(active.clone())));

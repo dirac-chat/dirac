@@ -570,6 +570,34 @@ pub struct ReactParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub shortcode: Option<String>,
+    /// The user joined a reaction others gave, by its button under the
+    /// event: it counts for less among the emoji the user uses most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub join: Option<bool>,
+}
+
+/// The emoji the user uses most, learned from what the account sends,
+/// most used first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentEmoji {
+    /// As reactions.
+    pub reaction: Vec<EmojiUse>,
+    /// In messages.
+    pub message: Vec<EmojiUse>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmojiUse {
+    /// The emoji without variation selectors, or a custom emoji's `mxc://`
+    /// address.
+    pub key: String,
+    /// What a custom emoji was called when it was used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shortcode: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

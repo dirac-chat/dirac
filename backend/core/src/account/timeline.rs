@@ -1249,6 +1249,13 @@ impl Active {
         let target = item
             .event_id()
             .ok_or_else(|| BackendError::bad_request("the event has not been sent yet"))?;
+        // What the message shows now, for the emoji the edit adds.
+        if let Some(event) = item.latest_json().and_then(raw_value)
+            && let Some(content) = event.get("content")
+        {
+            let shown = content.get("m.new_content").unwrap_or(content);
+            self.emoji.editing(&params.room_id, target.as_str(), shown);
+        }
         // The top level of a replacement is what clients without edit
         // support show.
         let mut replacement = params.content.clone();
@@ -1297,10 +1304,23 @@ impl Active {
             extra.insert("shortcode".to_owned(), Value::String(shortcode));
             extra
         });
-        timeline
+        let target = item.event_id().map(ToString::to_string);
+        if let Some(target) = &target {
+            self.emoji.reacting(
+                &params.room_id,
+                target,
+                &params.key,
+                params.join == Some(true),
+            );
+        }
+        let added = timeline
             .toggle_reaction_with_extra_content(&item.identifier(), &params.key, extra)
             .await
             .context("reacting")?;
+        if !added && let Some(target) = &target {
+            self.emoji
+                .reaction_withdrawn(&params.room_id, target, &params.key);
+        }
         Ok(())
     }
 

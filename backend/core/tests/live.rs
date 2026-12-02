@@ -394,6 +394,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
             item_id: reply_item_id.clone(),
             key: "mxc://example.org/party".to_owned(),
             shortcode: Some("party".to_owned()),
+            join: None,
         },
     )
     .await;
@@ -432,6 +433,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
             item_id: reply_item_id.clone(),
             key: "mxc://example.org/party".to_owned(),
             shortcode: Some("party".to_owned()),
+            join: None,
         },
     )
     .await;
@@ -1957,6 +1959,133 @@ async fn read_diary(ui: &mut Ui, account: &str, room_id: &str) {
     .await;
 }
 
+/// The keys of the emoji a `recentEmoji` replica lists, as reactions or in
+/// messages.
+fn recent_keys(r: &support::Replica, list: &str) -> Vec<String> {
+    r.value[list]
+        .as_array()
+        .map(|uses| {
+            uses.iter()
+                .filter_map(|u| u["key"].as_str().map(ToOwned::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The emoji an account uses most are learned from what one device sends,
+/// and reach another device that holds the backup key, which can take a
+/// reaction back for both.
+async fn emoji_follow_the_account(first: &mut Ui, second: &mut Ui, account: &str) {
+    // A room of its own, so that what is sent here stays out of the diary.
+    let room_id = &diary(first, account).await;
+    let mine = first
+        .subscribe::<p::RecentEmojiStream>(Some(account), Empty {})
+        .await;
+    let theirs = second
+        .subscribe::<p::RecentEmojiStream>(Some(account), Empty {})
+        .await;
+    let timeline = first
+        .subscribe::<p::Timeline>(Some(account), live_timeline(room_id))
+        .await;
+    first
+        .request::<p::TimelineSend>(
+            Some(account),
+            SendParams {
+                room_id: room_id.to_owned(),
+                focus: Focus::Live,
+                content: json!({
+                    "msgtype": "m.text",
+                    "body": "🎉 party 🚫",
+                    "format": "org.matrix.custom.html",
+                    "formatted_body": "🎉 party <code>🚫</code>",
+                }),
+                event_type: None,
+                reply_to: None,
+                txn_id: None,
+            },
+        )
+        .await;
+    let item_id = first
+        .wait(timeline, "the party to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| *body == "🎉 party 🚫" && item["eventId"].is_string())
+                .and_then(|(item, _)| item["id"].as_str().map(ToOwned::to_owned))
+        })
+        .await;
+    first
+        .request::<p::TimelineReact>(
+            Some(account),
+            ReactParams {
+                room_id: room_id.to_owned(),
+                focus: Focus::Live,
+                item_id,
+                key: "👍".to_owned(),
+                shortcode: None,
+                join: None,
+            },
+        )
+        .await;
+    let learned = |r: &support::Replica| {
+        let reaction = recent_keys(r, "reaction");
+        let message = recent_keys(r, "message");
+        (reaction.first().map(String::as_str) == Some("👍")
+            && message.first().map(String::as_str) == Some("🎉")
+            && !message.iter().any(|key| key == "🚫"))
+        .then_some(())
+    };
+    first.wait(mine, "the emoji to be learned", learned).await;
+    second
+        .wait(theirs, "the emoji to reach the other device", learned)
+        .await;
+
+    // The other device takes the reaction back.
+    let timeline = second
+        .subscribe::<p::Timeline>(Some(account), live_timeline(room_id))
+        .await;
+    let item_id = second
+        .wait(timeline, "the party with its reaction", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| {
+                    *body == "🎉 party 🚫"
+                        && item["reactions"]
+                            .as_array()
+                            .is_some_and(|groups| groups.iter().any(|g| g["key"] == "👍"))
+                })
+                .and_then(|(item, _)| item["id"].as_str().map(ToOwned::to_owned))
+        })
+        .await;
+    second
+        .request::<p::TimelineReact>(
+            Some(account),
+            ReactParams {
+                room_id: room_id.to_owned(),
+                focus: Focus::Live,
+                item_id,
+                key: "👍".to_owned(),
+                shortcode: None,
+                join: None,
+            },
+        )
+        .await;
+    let withdrawn = |r: &support::Replica| {
+        (!recent_keys(r, "reaction").iter().any(|key| key == "👍")
+            && recent_keys(r, "message").first().map(String::as_str) == Some("🎉"))
+        .then_some(())
+    };
+    second
+        .wait(theirs, "the reaction to be taken back", withdrawn)
+        .await;
+    first
+        .wait(
+            mine,
+            "the reaction to be taken back on the first device",
+            withdrawn,
+        )
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_device_recovers_the_encrypted_history() {
     let Some((homeserver, accounts)) = live() else {
@@ -2041,6 +2170,7 @@ async fn a_new_device_recovers_the_encrypted_history() {
         .await;
 
     read_diary(&mut second, &erin, &room_id).await;
+    emoji_follow_the_account(&mut first, &mut second, &erin).await;
     recovery_and_backup_are_managed(&mut second, &gate, &erin, session, &room_id, &recovery_key)
         .await;
 
@@ -12193,6 +12323,7 @@ async fn the_search_index_keeps_what_the_rooms_say() {
             item_id: fox.clone(),
             key: "🦊".to_owned(),
             shortcode: None,
+            join: None,
         },
     )
     .await;
