@@ -14,6 +14,8 @@
 //!   [`RECHECK`] times a minute, the ones last seen online or idle first, so
 //!   that the list sees them leave, and the longest unchecked next.
 //!
+//! Checks of every kind together never exceed [`FILL`] a second.
+//!
 //! A homeserver that limits the checks (429) pauses the schedule for as long
 //! as it says; failures back off. A request that fails never turns a known
 //! state into a guess: the last answer stays, marked `stale`.
@@ -55,7 +57,8 @@ use tokio::sync::{Notify, broadcast};
 use super::Active;
 use crate::{conn::Emitter, error::IntoBackendError};
 
-/// How many users never asked about may be asked about in a second.
+/// How many checks may be sent in a second, of every kind: users never
+/// asked about, users asked about again, and the account's own.
 pub(crate) const FILL: Pace = Pace {
     max: 5,
     per: Duration::from_secs(1),
@@ -188,7 +191,9 @@ struct Schedule {
     demands: Vec<(u64, Demand)>,
     next_demand: u64,
     in_flight: HashSet<OwnedUserId>,
+    /// Every check sent, held to [`FILL`].
     fill: Window,
+    /// Checks of users asked about before, also held to [`RECHECK`].
     recheck: Window,
     /// Nothing is asked before this: the homeserver limited us, or failed.
     paused_until: Option<Instant>,
@@ -310,7 +315,10 @@ impl Schedule {
             wait = Some(wait.map_or(free, |w| w.min(free)));
         }
         if let Some((user, ..)) = recheck {
-            let free = self.recheck.free_at(RECHECK, now);
+            let free = self
+                .recheck
+                .free_at(RECHECK, now)
+                .max(self.fill.free_at(FILL, now));
             if free <= now {
                 return Next::Check(user, Kind::Recheck);
             }
@@ -321,9 +329,9 @@ impl Schedule {
 
     fn sent(&mut self, user: &UserId, kind: Kind, now: Instant) {
         self.in_flight.insert(user.to_owned());
-        match kind {
-            Kind::Fill => self.fill.record(now),
-            Kind::Recheck => self.recheck.record(now),
+        self.fill.record(now);
+        if kind == Kind::Recheck {
+            self.recheck.record(now);
         }
     }
 
@@ -1293,6 +1301,12 @@ mod tests {
             n < 20
         }));
         assert!(most_in_any(&sent, Kind::Recheck, Duration::from_secs(60)) <= RECHECK.max);
+        // Rechecks and fills together keep to the pace of a second.
+        let all: Vec<_> = sent
+            .iter()
+            .map(|(at, user, _)| (*at, user.clone(), Kind::Fill))
+            .collect();
+        assert!(most_in_any(&all, Kind::Fill, Duration::from_secs(1)) <= FILL.max);
         // Ten minutes: no more than the pace allows, and some.
         assert!(
             rechecks.len() <= 60 && rechecks.len() >= 50,
