@@ -722,7 +722,10 @@ impl Content {
             if linking && let Content::Downloaded(part) = &self {
                 match std::fs::hard_link(&part.path, &candidate) {
                     // The cache's name goes when `self` is dropped.
-                    Ok(()) => return sync_dir(dir).map(|()| candidate),
+                    Ok(()) => {
+                        published_sync(dir);
+                        return Ok(candidate);
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                     // Another file system, or one without links: copied.
                     Err(_) => linking = false,
@@ -735,7 +738,10 @@ impl Content {
             };
             let written = self.copy_into(&mut file, stopped);
             return match written {
-                Ok(()) => sync_dir(dir).map(|()| candidate),
+                Ok(()) => {
+                    published_sync(dir);
+                    Ok(candidate)
+                }
                 Err(e) => {
                     // The file was made here a moment ago, for this.
                     drop(file);
@@ -751,7 +757,8 @@ impl Content {
     /// there only once the new one is complete: a download is moved into
     /// place, anything else is written to a new file beside `dest` first.
     /// A failure leaves `dest` as it was. Once this answers, the file is on
-    /// disk under its name. A temporary file beside `dest` is noted in
+    /// disk, and except on Windows (see [`sync_dir`]) so is its name. A
+    /// temporary file beside `dest` is noted in
     /// `journal` until it is in place or gone, so that one an end of the
     /// app left behind goes when the app next starts.
     fn replace_at(
@@ -779,7 +786,8 @@ impl Content {
                 return Err(interrupted());
             }
             if std::fs::rename(&part.path, dest).is_ok() {
-                return sync_dir(dest.parent().unwrap_or(Path::new(".")));
+                published_sync(dest.parent().unwrap_or(Path::new(".")));
+                return Ok(());
             }
         }
         // Another file system, or bytes: a complete copy beside it first.
@@ -843,11 +851,12 @@ impl Content {
                 } else {
                     std::fs::rename(&temporary, dest)
                 }
-            })
-            .and_then(|()| sync_dir(dir));
+            });
         if written.is_err() {
             drop(file);
             let _ = std::fs::remove_file(&temporary);
+        } else {
+            published_sync(dir);
         }
         // Renamed or removed: nothing to clean up after.
         forget(note);
@@ -863,12 +872,29 @@ pub(crate) fn temporary_name(handle: &str) -> String {
 
 /// Makes what was put in `dir` (a new name, a rename) last through a crash
 /// of the system: a file's own sync does not cover its name.
+///
+/// On Windows this does nothing: a folder cannot be opened there to be
+/// synced without a handle std does not make, so a name put there in the
+/// moment before a crash of the system may be lost.
 pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if tests::FAIL_SYNC.get() {
+        return Err(std::io::Error::other("the folder could not be synced"));
+    }
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
     #[cfg(not(unix))]
     let _ = dir;
     Ok(())
+}
+
+/// Syncs `dir` after a file was put there under its name. The file is
+/// saved by then whatever this does, so a failure is logged, never
+/// reported as a failed save.
+fn published_sync(dir: &Path) {
+    if let Err(e) = sync_dir(dir) {
+        tracing::warn!(dir = %dir.display(), "the saved file's folder could not be synced: {e}");
+    }
 }
 
 /// The names `put_new` tries, in order.
@@ -1104,6 +1130,41 @@ pub(crate) fn file_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Makes `sync_dir` fail on this test's thread.
+        pub(super) static FAIL_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn a_saved_file_is_saved_even_when_its_folder_cannot_be_synced() {
+        let dir = dir();
+        FAIL_SYNC.set(true);
+        // Bytes, put under a new name.
+        let saved = Content::Bytes(b"one".to_vec())
+            .put_new(&dir, "one.bin", &go())
+            .unwrap();
+        assert_eq!(std::fs::read(&saved).unwrap(), b"one");
+        // A download, linked under a new name.
+        let saved = part_with(&dir, b"two")
+            .put_new(&dir, "two.bin", &go())
+            .unwrap();
+        assert_eq!(std::fs::read(&saved).unwrap(), b"two");
+        // Bytes, put in a picked place.
+        let dest = dir.join("three.bin");
+        Content::Bytes(b"three".to_vec())
+            .replace_at(&dest, &go(), None)
+            .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"three");
+        // A download, moved to a picked place.
+        let dest = dir.join("four.bin");
+        part_with(&dir, b"four")
+            .replace_at(&dest, &go(), None)
+            .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"four");
+        FAIL_SYNC.set(false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn dir() -> PathBuf {
         let dir =
