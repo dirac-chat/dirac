@@ -1064,7 +1064,8 @@ impl Active {
     }
 
     /// `timeline.sendAttachment` with `direct`: the file is uploaded now (once
-    /// the run's first sync is in), encrypted in an encrypted room, and only
+    /// the run's first sync is in, and a response since sync last lost the
+    /// homeserver), encrypted in an encrypted room, and only
     /// the event goes through the send queue, under the transaction ID the
     /// caller chose. Once the file is uploaded, `claim` takes the upload away
     /// from `media.cancelUpload`: when a cancel came first it answers false
@@ -1083,6 +1084,9 @@ impl Active {
         // when the session is ending; not held during the upload, which the
         // purge must not wait for.
         self.queue_gate.released().await?;
+        // Nor while sync has not heard from the homeserver since it lost it:
+        // the room may have turned encryption on meanwhile.
+        self.queue_gate.caught_up().await?;
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let mime_type: mime::Mime = params
             .mime_type

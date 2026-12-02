@@ -44,6 +44,9 @@ pub(crate) struct Gate {
     released: AtomicBool,
     /// Set when the session ends: nothing is queued or started anymore.
     closed: AtomicBool,
+    /// Set while sync has lost the homeserver, until a sync response is in
+    /// again (see [`follow_sync`]).
+    behind: AtomicBool,
     /// Held for reading while something is being queued, so that a purge
     /// waits for it and then finds it.
     queueing: tokio::sync::RwLock<()>,
@@ -89,6 +92,39 @@ impl Gate {
                 return Ok(());
             }
             changed.await;
+        }
+    }
+
+    /// Waits until sync has had a response since it last lost the
+    /// homeserver, for a file uploaded straight away: whether the room
+    /// turned encryption on while this device was offline comes with that
+    /// response. (The SDK also asks the homeserver before an upload that
+    /// would go unencrypted.) Fails once the session is ending.
+    pub(crate) async fn caught_up(&self) -> Result<()> {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(BackendError::new(
+                    ErrorCode::Cancelled,
+                    "the session is ending",
+                ));
+            }
+            if !self.behind.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            changed.await;
+        }
+    }
+
+    fn fall_behind(&self) {
+        self.behind.store(true, Ordering::SeqCst);
+    }
+
+    fn catch_up(&self) {
+        if self.behind.swap(false, Ordering::SeqCst) {
+            self.changed.notify_waiters();
         }
     }
 }
@@ -181,6 +217,31 @@ pub(super) async fn release(active: Arc<Active>) {
     active.queue_gate.released.store(true, Ordering::SeqCst);
     active.queue_gate.changed.notify_waiters();
     active.client.send_queue().set_enabled(true).await;
+}
+
+/// Marks the gate behind whenever sync loses the homeserver, and caught up
+/// again at the next sync response. Runs for as long as the account is
+/// logged in.
+pub(super) async fn follow_sync(active: Arc<Active>) {
+    let gate = &active.queue_gate;
+    let mut states = active.sync.state();
+    if matches!(states.get(), State::Offline | State::Error(_)) {
+        gate.fall_behind();
+    }
+    let mut response = Box::pin(active.client.next_sync_response());
+    loop {
+        tokio::select! {
+            state = states.next() => match state {
+                Some(State::Offline | State::Error(_)) => gate.fall_behind(),
+                Some(_) => {}
+                None => return,
+            },
+            () = &mut response => {
+                gate.catch_up();
+                response = Box::pin(active.client.next_sync_response());
+            }
+        }
+    }
 }
 
 /// Waits while the sync has no connection to the homeserver.
@@ -302,6 +363,45 @@ mod tests {
         assert!(stale(at(93 * day - 1), now));
         // A clock that went back never makes a request stale.
         assert!(!stale(at(101 * day), now));
+    }
+
+    #[tokio::test]
+    async fn a_direct_upload_waits_for_a_response_after_being_offline() {
+        let gate = Arc::new(Gate::default());
+        gate.caught_up().await.expect("never offline");
+        let wait = |gate: &Arc<Gate>| {
+            let gate = gate.clone();
+            tokio::spawn(async move { gate.caught_up().await })
+        };
+
+        gate.fall_behind();
+        let waiter = wait(&gate);
+        sleep(Duration::from_millis(50)).await;
+        assert!(!waiter.is_finished(), "offline since the last response");
+        // Losing the homeserver again before a response changes nothing.
+        gate.fall_behind();
+        sleep(Duration::from_millis(20)).await;
+        assert!(!waiter.is_finished());
+
+        gate.catch_up();
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("a response wakes the upload")
+            .unwrap()
+            .expect("a response came");
+        gate.caught_up().await.expect("caught up");
+
+        // The session ending wakes whoever waits.
+        gate.fall_behind();
+        let waiter = wait(&gate);
+        tokio::task::yield_now().await;
+        gate.closed.store(true, Ordering::SeqCst);
+        gate.changed.notify_waiters();
+        let ended = tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("the end wakes the upload")
+            .unwrap();
+        assert_eq!(ended.unwrap_err().code, ErrorCode::Cancelled);
     }
 
     #[test]
