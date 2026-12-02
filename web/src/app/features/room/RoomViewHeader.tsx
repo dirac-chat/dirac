@@ -258,7 +258,6 @@ export function RoomViewHeader({
 }: RoomViewHeaderProps) {
   const mediaUrl = useMediaUrl();
   const screenSize = useScreenSizeContext();
-  const { navigateRoom } = useRoomNavigate();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [pinMenuAnchor, setPinMenuAnchor] = useState<RectCords>();
   const [mentionsMenuAnchor, setMentionsMenuAnchor] = useState<RectCords>();
@@ -418,10 +417,10 @@ export function RoomViewHeader({
               >
                 <RoomPinMenu
                   roomId={room.roomId}
+                  encrypted={room.encrypted}
                   pinnedEventIds={pinnedEventIds}
                   canPinEvent={canPinEvent}
                   direct={direct}
-                  onOpen={(eventId) => navigateRoom(room.roomId, eventId)}
                   requestClose={() => setPinMenuAnchor(undefined)}
                 />
               </FocusTrap>

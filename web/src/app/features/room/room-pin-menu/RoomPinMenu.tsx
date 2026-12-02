@@ -1,6 +1,5 @@
-import React, { forwardRef, MouseEventHandler, useCallback, useMemo } from 'react';
+import React, { forwardRef, MouseEventHandler, useCallback, useMemo, useRef } from 'react';
 import {
-  Avatar,
   Box,
   config,
   Header,
@@ -13,36 +12,21 @@ import {
   Text,
   toRem,
 } from 'folds';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import * as css from './RoomPinMenu.css';
 import { SequenceCard } from '../../../components/sequence-card';
+import { VirtualTile } from '../../../components/virtualizer';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { ContainerColor } from '../../../styles/ContainerColor.css';
 import { useAccount, useCommand, useStreamList, useStreamStatus } from '../../../../backend/hooks';
 import { EventItem, Focus } from '../../../../backend/protocol.gen';
-import { memberName, useMembersOf } from '../../../hooks/useMembers';
-import { UserAvatar } from '../../../components/user-avatar';
-import { getEventDisplayBody } from '../../../utils/room';
-import { useSetting } from '../../../state/hooks/settings';
-import { settingsAtom } from '../../../state/settings';
-import { timeDayMonYear, timeHourMinute } from '../../../utils/time';
-import { BreakWord, LineClamp3 } from '../../../styles/Text.css';
-import { PowerIcon } from '../../../components/power';
-import { useSenderLook } from '../../../hooks/usePowerTags';
-import { useRoomDetails } from '../../../hooks/useRoomDetails';
+import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
+import {
+  RoomEventSummaryCard,
+  useRoomEventSummaryRenderer,
+} from '../room-event-summary/RoomEventSummary';
 
 const PINNED: Focus = { t: 'pinned' };
-
-/** What a pinned event says, in a line or three. */
-const pinnedText = (item: EventItem): string => {
-  const { body } = item;
-  if (body.t === 'message' || body.t === 'sticker' || body.t === 'poll') {
-    const content = body.content as Record<string, unknown> | null;
-    return (content && getEventDisplayBody(body.eventType, content)) || 'A message';
-  }
-  if (body.t === 'redacted') return 'This message has been deleted';
-  if (body.t === 'utd') return 'This message could not be decrypted';
-  return 'An event';
-};
 
 type PinnedMessageActionProps = {
   onUnpin: () => Promise<unknown>;
@@ -75,25 +59,22 @@ function PinnedMessageAction({ onUnpin }: PinnedMessageActionProps) {
 
 type RoomPinMenuProps = {
   roomId: string;
+  encrypted: boolean;
   /** The pinned events, the one pinned first first. */
   pinnedEventIds: string[];
   canPinEvent: boolean;
   /** Whether the room is a direct chat, where every name has a color of its own. */
   direct: boolean;
-  /** Shows a pinned event where it stands in the room. */
-  onOpen: (eventId: string) => void;
   requestClose: () => void;
 };
 
 export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
-  ({ roomId, pinnedEventIds, canPinEvent, direct, onOpen, requestClose }, ref) => {
+  ({ roomId, encrypted, pinnedEventIds, canPinEvent, direct, requestClose }, ref) => {
     const account = useAccount();
     const command = useCommand();
-    const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
-    const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
-    const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
-    // Names in the color of their power tag, with its icon, as in the timeline.
-    const senderLook = useSenderLook(roomId, useRoomDetails(roomId), legacyUsernameColor || direct);
+    const { navigateRoom } = useRoomNavigate();
+    const renderer = useRoomEventSummaryRenderer(roomId, encrypted, direct);
+    const scrollRef = useRef<HTMLDivElement>(null);
 
     // The backend loads the pinned events themselves, wherever in the room's
     // history they are.
@@ -107,13 +88,15 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
       });
       return events;
     }, [items]);
-    // Re-renders when a sender's member entry arrives or changes.
-    const memberOf = useMembersOf(
-      roomId,
-      Array.from(byEventId.values(), (item) => item.sender)
-    );
     // The latest pin comes first.
     const newestFirst = useMemo(() => Array.from(pinnedEventIds).reverse(), [pinnedEventIds]);
+
+    const virtualizer = useVirtualizer({
+      count: newestFirst.length,
+      getScrollElement: () => scrollRef.current,
+      estimateSize: () => 75,
+      overscan: 4,
+    });
 
     const unpin = useCallback(
       (eventId: string) =>
@@ -126,8 +109,8 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
       [command, roomId, pinnedEventIds]
     );
 
-    const handleOpen = (eventId: string) => {
-      onOpen(eventId);
+    const handleOpen = (eventId: string, threadRootId?: string) => {
+      navigateRoom(roomId, eventId, undefined, threadRootId);
       requestClose();
     };
 
@@ -145,88 +128,52 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
             </Box>
           </Header>
           <Box grow="Yes">
-            <Scroll size="300" hideTrack visibility="Hover">
-              <Box className={css.PinMenuContent} direction="Column" gap="200">
-                {newestFirst.map((eventId) => {
-                  const item = byEventId.get(eventId);
-                  const look = item && senderLook(item.sender);
-                  return (
-                    <SequenceCard
-                      key={eventId}
-                      style={{ padding: config.space.S400, borderRadius: config.radii.R300 }}
-                      variant="SurfaceVariant"
-                      gap="200"
-                      alignItems="Start"
-                      data-event-id={eventId}
-                    >
-                      <Box
-                        as="button"
-                        type="button"
-                        grow="Yes"
-                        direction="Column"
-                        gap="200"
-                        style={{ minWidth: 0, textAlign: 'left' }}
-                        onClick={() => handleOpen(eventId)}
-                      >
-                        {item ? (
-                          <>
-                            <Box gap="200" alignItems="Center">
-                              <Avatar size="200">
-                                <UserAvatar
-                                  userId={item.sender}
-                                  src={
-                                    memberOf(item.sender)?.avatarUrl ??
-                                    item.senderProfile?.avatarUrl
-                                  }
-                                  alt={item.sender}
-                                  renderFallback={() => <Icon size="50" src={Icons.User} filled />}
-                                />
-                              </Avatar>
-                              <Box grow="Yes" gap="100" alignItems="Center" style={{ minWidth: 0 }}>
-                                <Text
-                                  as="span"
-                                  size="T300"
-                                  truncate
-                                  data-user-id={item.sender}
-                                  style={{ color: look?.color }}
-                                >
-                                  <b>
-                                    {memberName(
-                                      memberOf(item.sender) ?? item.senderProfile,
-                                      item.sender
-                                    )}
-                                  </b>
-                                </Text>
-                                {look?.tagIcon && (
-                                  <PowerIcon
-                                    size="100"
-                                    iconSrc={look.tagIcon}
-                                    name={look.tagName}
-                                  />
-                                )}
-                              </Box>
-                              <Text as="span" size="T200" priority="300" style={{ flexShrink: 0 }}>
-                                {`${timeDayMonYear(item.ts, dateFormatString)} ${timeHourMinute(
-                                  item.ts,
-                                  hour24Clock
-                                )}`}
-                              </Text>
-                            </Box>
-                            <Text as="span" size="T300" className={`${BreakWord} ${LineClamp3}`}>
-                              {pinnedText(item)}
-                            </Text>
-                          </>
-                        ) : (
-                          <Text as="span" size="T300" priority="300">
-                            {status === 'ready' ? 'This message is not available' : 'Loading...'}
-                          </Text>
-                        )}
-                      </Box>
-                      {canPinEvent && <PinnedMessageAction onUnpin={() => unpin(eventId)} />}
-                    </SequenceCard>
-                  );
-                })}
-                {newestFirst.length === 0 && (
+            <Scroll ref={scrollRef} size="300" hideTrack visibility="Hover">
+              <Box className={css.PinMenuContent} direction="Column" gap="100">
+                {newestFirst.length > 0 ? (
+                  <div
+                    style={{
+                      position: 'relative',
+                      height: virtualizer.getTotalSize(),
+                    }}
+                  >
+                    {virtualizer.getVirtualItems().map((vItem) => {
+                      const eventId = newestFirst[vItem.index];
+                      if (!eventId) return null;
+                      // Loading until the stream has what it found; then an
+                      // event it could not load stays missing.
+                      const item =
+                        byEventId.get(eventId) ?? (status === 'ready' ? null : undefined);
+
+                      return (
+                        <VirtualTile
+                          virtualItem={vItem}
+                          style={{ paddingBottom: config.space.S200 }}
+                          ref={virtualizer.measureElement}
+                          key={vItem.index}
+                        >
+                          <SequenceCard
+                            style={{ padding: config.space.S400, borderRadius: config.radii.R300 }}
+                            variant="SurfaceVariant"
+                            direction="Column"
+                            data-event-id={eventId}
+                          >
+                            <RoomEventSummaryCard
+                              item={item}
+                              renderer={renderer}
+                              onOpen={(threadRootId) => handleOpen(eventId, threadRootId)}
+                              action={
+                                canPinEvent ? (
+                                  <PinnedMessageAction onUnpin={() => unpin(eventId)} />
+                                ) : undefined
+                              }
+                            />
+                          </SequenceCard>
+                        </VirtualTile>
+                      );
+                    })}
+                  </div>
+                ) : (
                   <Box
                     className={ContainerColor({ variant: 'SurfaceVariant' })}
                     style={{
@@ -256,7 +203,6 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
                     </Box>
                   </Box>
                 )}
-                <div style={{ height: config.space.S100, flexShrink: 0 }} />
               </Box>
             </Scroll>
           </Box>

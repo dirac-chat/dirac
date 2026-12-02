@@ -371,7 +371,7 @@ const run = async (page) => {
   const pinButton = page.getByRole('button', { name: 'Pinned messages' });
   await eventually(async () => (await pinButton.innerText()).includes('1'), PATIENCE);
   // Another device pins one from long ago. The list has both with what they
-  // say, and opens the old one where it stands in the room.
+  // say, and its Open button shows the old one where it stands in the room.
   await me.setState(archive, 'm.room.pinned_events', '', {
     pinned: [entryIds[HISTORY - 1], entryIds[19]],
   });
@@ -379,7 +379,9 @@ const run = async (page) => {
   await pinButton.click();
   const pins = page.getByTestId('pin-menu');
   await pins.getByText(`entry ${HISTORY}`, { exact: true }).waitFor(PATIENCE);
-  await pins.getByText('entry 20', { exact: true }).click();
+  const oldPin = pins.locator(`[data-event-id="${entryIds[19]}"]`);
+  await oldPin.getByText('entry 20', { exact: true }).waitFor(PATIENCE);
+  await oldPin.getByRole('button', { name: 'Open', exact: true }).click();
   await onScreen('entry 20');
   // From the list it is unpinned again.
   await pinButton.click();

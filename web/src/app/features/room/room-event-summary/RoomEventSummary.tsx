@@ -180,7 +180,12 @@ type RoomEventSummaryCardProps = {
  * sender, when it was sent and what it says, as in the timeline, with a
  * way to open it in the room.
  */
-export function RoomEventSummaryCard({ item, renderer, onOpen, action }: RoomEventSummaryCardProps) {
+export function RoomEventSummaryCard({
+  item,
+  renderer,
+  onOpen,
+  action,
+}: RoomEventSummaryCardProps) {
   const mediaUrl = useMediaUrl();
   // The member list can arrive after the event: the card shows the
   // sender's name and picture once it does.
@@ -216,7 +221,8 @@ export function RoomEventSummaryCard({ item, renderer, onOpen, action }: RoomEve
   }
 
   const { sender } = item;
-  const displayName = memberName(member ?? item.senderProfile, sender);
+  // The name and picture the message was sent under, as the timeline shows them.
+  const displayName = memberName(item.senderProfile ?? member, sender);
   const avatarMxc = item.senderProfile?.avatarUrl ?? member?.avatarUrl;
   const look = renderer.senderLook(sender);
 

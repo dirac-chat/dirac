@@ -139,7 +139,11 @@ export function useRoomMentions(
         liveScanCache.set(key, entryRef.current);
       };
 
-      const scanPage = async (from: string | undefined, until: string | undefined, limit: number) => {
+      const scanPage = async (
+        from: string | undefined,
+        until: string | undefined,
+        limit: number
+      ) => {
         const page = await command('room.mentions', {
           roomId,
           names: includeNames,
