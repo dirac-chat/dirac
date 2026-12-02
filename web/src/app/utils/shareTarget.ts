@@ -53,10 +53,10 @@ export const listenShareAvailable = async (callback: () => void): Promise<() => 
 };
 
 // Copying a content:// stream goes through another app's ContentProvider,
-// which can stall indefinitely (dead/slow provider). Bound each read so one
-// bad stream degrades to a dropped attachment instead of a share that never
-// surfaces.
-const READ_TIMEOUT_MS = 30_000;
+// which can stall indefinitely (dead/slow provider). The share target ends a
+// copy after 30 seconds and removes what it wrote; the page waits a little
+// longer, so that it never gives up on a copy that is still being written.
+const READ_TIMEOUT_MS = 35_000;
 
 const withTimeout = <T>(promise: Promise<T>, ms: number, what: string): Promise<T> =>
   Promise.race([

@@ -644,6 +644,47 @@ const run = async () => {
     const after = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
     assert.doesNotMatch(after, /copyShare: copied/, stream);
   }
+  // A share too large for the app is not copied whole into its cache: any
+  // app can start a copy, so nothing it shares may fill the device. The copy
+  // stops at the ceiling (256 MB) and leaves nothing behind.
+  const bigName = `dirac-big-${Date.now()}.png`;
+  const bigPath = `/sdcard/Pictures/${bigName}`;
+  await phone.shell(`dd if=/dev/zero of=${bigPath} bs=1048576 count=257`);
+  await phone.shell(
+    `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${bigPath}`
+  );
+  const bigId = await eventually(async () => {
+    const found = await phone.shell(
+      `content query --uri content://media/external/images/media --projection _id --where "_display_name='${bigName}'"`
+    );
+    return /_id=(\d+)/.exec(found.toString())?.[1];
+  });
+  const bigUri = `content://media/external/images/media/${bigId}`;
+  await phone.shell('logcat -c');
+  await phone.shell(
+    `am start -a android.intent.action.SEND -d ${bigUri} -t image/png --eu android.intent.extra.STREAM ${bigUri} --grant-read-uri-permission -p ${pkg}`
+  );
+  const bigLog = await eventually(
+    async () => {
+      const log = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
+      return /copyShare: (copied|refused)/.test(log) && log;
+    },
+    { timeout: 60_000, every: 500 }
+  );
+  assert.doesNotMatch(bigLog, /copyShare: copied/);
+  const [, bigShare, why] = /copyShare: refused ([\w-]+): (.*)/.exec(bigLog);
+  console.log(`large share: ${why}`);
+  assert.match(why, /larger than 256 MB/);
+  const bigLeft = await page.evaluate(
+    (id) =>
+      window.__TAURI_INTERNALS__.invoke('plugin:dirac-host-tauri|shared_file', { share: id }).then(
+        () => 'still there',
+        (e) => String(e)
+      ),
+    bigShare
+  );
+  assert.match(bigLeft, /gone/);
+  await phone.shell(`rm ${bigPath}`);
   // Back to the room list.
   await page.getByRole('button', { name: 'Back' }).first().click();
   await row.waitFor(PATIENCE);

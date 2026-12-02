@@ -27,6 +27,12 @@ changes that are specific to dirac and that we want under our own build:
   providers would hand over the app's private files (sessions, keys) for the
   user to send. Such streams are refused when the share arrives; a share left
   with nothing is dropped.
+- **Bounded copies.** Any installed app can start a copy, so a copy is
+  bounded (`ShareCopy.kt`): at most 256 MB, never leaving less than 1 GB
+  free, ended 30 seconds after the page asked for it (a read that hangs is
+  ended by closing the stream), one at a time, and removed whole when it
+  fails. Old copies go first: those past 30 minutes, then the oldest beyond
+  256 MB. Unit tests in `android/src/test`.
 - **JS side.** We don't vendor the upstream `tauri-plugin-sharetarget-api` npm
   package; the (small) JS bridge lives in the web client at
   `web/src/app/utils/shareTarget.ts`.

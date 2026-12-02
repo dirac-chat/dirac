@@ -11,7 +11,12 @@ import android.provider.OpenableColumns
 import android.util.Log
 import android.webkit.WebView
 import java.io.File
+import java.io.InputStream
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -70,6 +75,12 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
 
     // The streams handed to the webview and not copied yet, by ID.
     private val streams = mutableMapOf<String, Uri>()
+
+    private val limits = CopyLimits()
+    // Copies run one at a time, so that shares sent in a row never copy at
+    // once; the watchdog ends the ones past their deadline.
+    private val copier = Executors.newSingleThreadExecutor()
+    private val watchdog = Executors.newSingleThreadScheduledExecutor()
 
     private val sharesDir: File
         get() = File(activity.cacheDir, "shares")
@@ -153,9 +164,12 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     /**
-     * Copy a shared stream into `shares/<id>` in the app's cache, off the
-     * main thread, and answer with its size. A stream is copied once; its ID
-     * is forgotten as the copy starts.
+     * Copy a shared stream into `shares/<id>` in the app's cache, one copy at
+     * a time and off the main thread, and answer with its size. A stream is
+     * copied once; its ID is forgotten as the copy starts. The copy is
+     * bounded ([CopyLimits]): too large a stream, too little free space or a
+     * deadline passed ends it, and nothing of it stays. The deadline counts
+     * from this call; a read that hangs is ended by closing the stream.
      */
     @Command
     fun copyShare(invoke: Invoke) {
@@ -167,25 +181,39 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         }
         val resolver = activity.applicationContext.contentResolver
         val dir = sharesDir
-        Thread {
-            val target = File(dir, id)
-            val partial = File(dir, "$id.part")
+        val stopped = AtomicBoolean(false)
+        val input = AtomicReference<InputStream?>(null)
+        val deadline = watchdog.schedule({
+            stopped.set(true)
             try {
+                input.get()?.close()
+            } catch (_: Exception) {
+            }
+        }, limits.deadlineMs, TimeUnit.MILLISECONDS)
+        copier.execute {
+            try {
+                if (stopped.get()) throw CopyRefused("the shared file took too long to read")
                 dir.mkdirs()
-                val input = resolver.openInputStream(uri)
+                ShareCopy.tidy(dir, System.currentTimeMillis(), limits)
+                val opened = resolver.openInputStream(uri)
                     ?: throw java.io.IOException("the provider gave no stream")
-                input.use { from -> partial.outputStream().use { to -> from.copyTo(to) } }
-                if (!partial.renameTo(target)) throw java.io.IOException("could not keep the copy")
+                input.set(opened)
+                val size = opened.use { from ->
+                    ShareCopy.copy(from, File(dir, id), limits, { stopped.get() }, { dir.usableSpace })
+                }
                 val ret = JSObject()
-                ret.put("size", target.length())
-                Log.i(TAG, "copyShare: copied $id (${target.length()} bytes)")
+                ret.put("size", size)
+                Log.i(TAG, "copyShare: copied $id ($size bytes)")
                 invoke.resolve(ret)
             } catch (e: Exception) {
-                partial.delete()
-                Log.w(TAG, "copyShare failed: ${e.message}")
+                File(dir, "$id.part").delete()
+                File(dir, id).delete()
+                Log.w(TAG, "copyShare: refused $id: ${e.message}")
                 invoke.reject("the shared file could not be read: ${e.message}")
+            } finally {
+                deadline.cancel(false)
             }
-        }.start()
+        }
     }
 
     @Command

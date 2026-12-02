@@ -1,0 +1,147 @@
+package app.tauri.sharetarget
+
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.InputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+class ShareCopyTest {
+    private val plenty = { Long.MAX_VALUE }
+    private val never = { false }
+
+    private fun dir(): File = Files.createTempDirectory("shares").toFile()
+
+    /** A stream that never ends, as a hostile provider may serve. */
+    private class Endless : InputStream() {
+        override fun read(): Int = 0
+        override fun read(b: ByteArray, off: Int, len: Int): Int = len
+    }
+
+    private fun refused(block: () -> Unit): String {
+        try {
+            block()
+        } catch (e: CopyRefused) {
+            return e.message ?: ""
+        }
+        fail("the copy was not refused")
+        return ""
+    }
+
+    private fun nothingLeft(dir: File) = assertEquals(emptyList<String>(), dir.list()!!.toList())
+
+    @Test
+    fun a_stream_is_copied_whole() {
+        val dir = dir()
+        val bytes = ByteArray(300_000) { it.toByte() }
+        val size = ShareCopy.copy(ByteArrayInputStream(bytes), File(dir, "a"), CopyLimits(), never, plenty)
+        assertEquals(bytes.size.toLong(), size)
+        assertTrue(File(dir, "a").readBytes().contentEquals(bytes))
+        assertEquals(listOf("a"), dir.list()!!.toList())
+    }
+
+    @Test
+    fun an_endless_stream_stops_at_the_ceiling_and_leaves_nothing() {
+        val dir = dir()
+        val message = refused {
+            ShareCopy.copy(Endless(), File(dir, "a"), CopyLimits(maxBytes = 1_000_000), never, plenty)
+        }
+        assertTrue(message, message.contains("larger than"))
+        nothingLeft(dir)
+    }
+
+    @Test
+    fun a_copy_leaves_the_free_space_it_must() {
+        val dir = dir()
+        val limits = CopyLimits(keepFree = 1000)
+        val message = refused {
+            ShareCopy.copy(ByteArrayInputStream(ByteArray(10_000)), File(dir, "a"), limits, never) { 5000L }
+        }
+        assertTrue(message, message.contains("free space"))
+        nothingLeft(dir)
+    }
+
+    @Test
+    fun a_copy_past_its_deadline_stops_and_leaves_nothing() {
+        val dir = dir()
+        // The deadline passes after a few reads.
+        var asked = 0
+        val message = refused {
+            ShareCopy.copy(Endless(), File(dir, "a"), CopyLimits(maxBytes = Long.MAX_VALUE), {
+                ++asked > 5
+            }, plenty)
+        }
+        assertTrue(message, message.contains("too long"))
+        nothingLeft(dir)
+    }
+
+    /**
+     * A provider's stream that sends a little and then never again, until it
+     * is closed from another thread: then the waiting read fails, as reads
+     * from a provider's pipe do on Android. (Java's own piped streams keep
+     * waiting through a close.)
+     */
+    private class Stalled : InputStream() {
+        private val closed = CountDownLatch(1)
+        private var sent = false
+
+        override fun read(): Int = throw UnsupportedOperationException()
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (!sent) {
+                sent = true
+                return minOf(len, 1000)
+            }
+            closed.await()
+            throw IOException("the stream was closed")
+        }
+
+        override fun close() = closed.countDown()
+    }
+
+    @Test(timeout = 10_000)
+    fun a_read_that_hangs_ends_when_the_stream_is_closed() {
+        val dir = dir()
+        val reader = Stalled()
+        val stopped = AtomicBoolean(false)
+        val watchdog = Executors.newSingleThreadScheduledExecutor()
+        watchdog.schedule({
+            stopped.set(true)
+            reader.close()
+        }, 200, TimeUnit.MILLISECONDS)
+        val message = refused {
+            ShareCopy.copy(reader, File(dir, "a"), CopyLimits(), { stopped.get() }, plenty)
+        }
+        watchdog.shutdown()
+        assertTrue(message, message.contains("too long"))
+        nothingLeft(dir)
+    }
+
+    @Test
+    fun old_and_excess_copies_go_oldest_first() {
+        val dir = dir()
+        val now = 10_000_000L
+        val limits = CopyLimits(keptBytes = 250, maxAgeMs = 1000)
+        fun file(name: String, size: Int, age: Long) = File(dir, name).apply {
+            writeBytes(ByteArray(size))
+            setLastModified(now - age)
+        }
+        file("stale", 10, 5000)
+        file("oldest", 100, 900)
+        file("older", 100, 500)
+        file("newest", 100, 100)
+        ShareCopy.tidy(dir, now, limits)
+        assertFalse(File(dir, "stale").exists())
+        assertFalse(File(dir, "oldest").exists())
+        assertEquals(setOf("older", "newest"), dir.list()!!.toSet())
+    }
+}
