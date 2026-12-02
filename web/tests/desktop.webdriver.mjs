@@ -72,6 +72,25 @@ if (process.env.XDG_CONFIG_HOME) {
 const SKY_HEIC =
   'AAAAGGZ0eXBoZWljAAAAAG1pZjFoZWljAAABKm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAAAAAAAAAAAAAAAAAADnBpdG0AAAAAAAEAAAAeaWxvYwAAAABEAAABAAEAAAABAAABSgAAABYAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAK5pcHJwAAAAkWlwY28AAAB1aHZjQwEBYAAAAJAAAAAAAB7wAPz9+PgAAA8DoAABABhAAQwB//8BYAAAAwCQAAADAAADAB6VmAmhAAEAKEIBAQFgAAADAJAAAAMAAAMAHqAggQWWVmkkyvAWgIAAAAMAgAAADISiAAEAB0QBwXK0IkAAAAAUaXNwZQAAAAAAAABAAAAAQAAAABVpcG1hAAAAAAAAAAEAAQKBAgAAAB5tZGF0AAAAEigBrx2A98+A/8nOjT1H1M2vHw==';
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+/** A PDF of one empty page, with its cross-reference table worked out. */
+const onePagePdf = () => {
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>',
+  ];
+  let body = '%PDF-1.4\n';
+  const offsets = objects.map((object, i) => {
+    const offset = body.length;
+    body += `${i + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  body += offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return body;
+};
 
 const session = await wd.session({
   browserName: 'wry',
@@ -743,6 +762,67 @@ const run = async () => {
     sha256(skyHeic),
     `the HEIC picture saved from the viewer (${skySaved})`
   );
+
+  // The PDF viewer's Download says when the file could not be written, and
+  // a second try saves it.
+  await reload();
+  await waitFor(`[data-room-id="${talk}"]`);
+  await clickText(`[data-room-id="${talk}"] *`, 'Talk');
+  const pdf = Buffer.from(onePagePdf());
+  const pdfUrl = await friend.upload(pdf, 'application/pdf');
+  await friend.sendEvent(talk, 'm.room.message', {
+    msgtype: 'm.file',
+    body: 'minutes.pdf',
+    url: pdfUrl,
+    info: { mimetype: 'application/pdf', size: pdf.length },
+  });
+  await eventually(() => timelineHas('minutes.pdf'), { ...PATIENCE, what: 'the PDF' });
+  const pdfDownload = await eventually(
+    () =>
+      js(
+        `const zoom = document.querySelector('button[aria-label="Zoom In"]');
+         if (zoom) {
+           return Array.from(zoom.parentElement.querySelectorAll('button')).find(
+             (b) => b.innerText.trim() === 'Download'
+           ) ?? null;
+         }
+         const row = Array.from(document.querySelectorAll('[data-testid="timeline"] [data-item-id]'))
+           .filter((r) => r.innerText.includes('minutes.pdf')).pop();
+         const open = row && Array.from(row.querySelectorAll('button'))
+           .find((b) => b.innerText.trim() === 'Open PDF' && !b.disabled);
+         if (open) open.click();
+         return null;`
+      ),
+    { ...PATIENCE, what: "the PDF viewer's Download" }
+  );
+  const beforePdf = downloaded();
+  chmodSync(downloads, 0o555);
+  try {
+    await session.click(elementId(pdfDownload));
+    const pdfNotSaved = await eventually(
+      () =>
+        js(
+          `const shown = document.querySelector('[data-testid="pdf-not-saved"]');
+           return shown ? shown.innerText : null`
+        ),
+      { ...PATIENCE, what: 'the PDF not saved said' }
+    );
+    assert.match(pdfNotSaved, /^The file was not saved\b.*Try Download again\.$/s);
+  } finally {
+    chmodSync(downloads, 0o755);
+  }
+  assert.deepEqual(downloaded(), beforePdf, 'a failed save left a file');
+  await session.click(elementId(pdfDownload));
+  const pdfSaved = await eventually(() => downloaded().find((name) => name.startsWith('minutes')), {
+    ...PATIENCE,
+    what: 'the PDF saved on the second try',
+  });
+  assert.equal(sha256(readFileSync(join(downloads, pdfSaved))), sha256(pdf), 'the PDF saved');
+  assert.equal(
+    await js(`return document.querySelector('[data-testid="pdf-not-saved"]') === null`),
+    true,
+    'the failure is still shown after the save'
+  );
   await reload();
   await waitFor(`[data-room-id="${talk}"]`);
   await clickText(`[data-room-id="${talk}"] *`, 'Talk');
@@ -874,6 +954,15 @@ const run = async () => {
       ),
     { what: 'the recovery key shown' }
   );
+  // The dialog does not go on before the key is saved or copied.
+  assert.equal(
+    await js(
+      `return [...document.querySelectorAll('[data-testid="recovery-dialog"] button')]
+         .find((b) => b.innerText.trim() === 'I Have Saved It').disabled`
+    ),
+    true,
+    'the dialog can go on with no copy of the key'
+  );
   // A save that fails says so, and the dialog does not go on as if the key
   // were kept: the download folder cannot be written for this first try.
   const beforeFailure = downloaded();
@@ -883,7 +972,7 @@ const run = async () => {
     const notSaved = await eventually(
       () =>
         js(
-          `const shown = document.querySelector('[data-testid="recovery-key-not-saved"]');
+          `const shown = document.querySelector('[data-testid="recovery-key-notice"]');
            return shown ? shown.innerText : null`
         ),
       { ...PATIENCE, what: 'the recovery key not saved said' }

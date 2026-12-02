@@ -28,7 +28,7 @@ import { PasswordInput } from '../../components/password-input';
 import { UiaStep, useUia } from '../../components/uia';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { copyToClipboard } from '../../utils/dom';
+import { copyText } from '../../utils/dom';
 import { saveFile } from '../../utils/desktop';
 import { stopPropagation } from '../../utils/keyboard';
 import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
@@ -37,6 +37,7 @@ import type { RecoveryKey } from '../../../backend/protocol.gen';
 import { hasCamera } from '../verification/qr';
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT, backupTurnedOff } from './backupChoice';
 import { keyChangeReplaced } from './keyChange';
+import { KEY_NOT_KEPT, KeyAttempt, KeyKept, keyKeptAfter } from './keyKept';
 import { chosenPassphrase } from './passphrase';
 
 /**
@@ -249,28 +250,30 @@ function RecoveryKeyDisplay({
   const [show, setShow] = useState(false);
   const backupOff = useBackupTurnedOff();
 
-  const [saveState, save] = useAsyncCallback<boolean, Error, []>(
-    useCallback(() => {
-      const blob = new Blob([recoveryKey], { type: 'text/plain;charset=us-ascii' });
-      return saveFile(blob, 'recovery-key.txt', { secret: true });
-    }, [recoveryKey])
-  );
-  const downloading = saveState.status === AsyncStatus.Loading;
-  // A download that failed holds the dialog until the key is saved or
-  // copied after all: it must not go on as if the key were kept. Worked out
-  // as it renders, so that the failure never shows with the dialog free.
-  const [copied, setCopied] = useState(false);
-  const unsaved = saveState.status === AsyncStatus.Error && !copied;
+  // The dialog goes on only once the user holds a copy of the key: a save
+  // that reported the file written, or a copy the clipboard took.
+  const [held, setHeld] = useState<KeyKept>(KEY_NOT_KEPT);
+  const [downloading, setDownloading] = useState(false);
+  const attempt = (result: KeyAttempt) => setHeld((state) => keyKeptAfter(state, result));
 
   const handleDownload = () => {
     if (downloading) return;
-    setCopied(false);
-    save().catch(() => undefined);
+    setDownloading(true);
+    const blob = new Blob([recoveryKey], { type: 'text/plain;charset=us-ascii' });
+    saveFile(blob, 'recovery-key.txt', { secret: true })
+      .then(
+        (saved) => attempt({ kind: saved ? 'saved' : 'saveCancelled' }),
+        (failure: unknown) =>
+          attempt({
+            kind: 'saveFailed',
+            message: failure instanceof Error ? failure.message : 'The file was not saved.',
+          })
+      )
+      .finally(() => setDownloading(false));
   };
 
   const handleCopy = () => {
-    copyToClipboard(recoveryKey);
-    setCopied(true);
+    copyText(recoveryKey).then((copied) => attempt({ kind: copied ? 'copied' : 'copyFailed' }));
   };
 
   return (
@@ -316,20 +319,25 @@ function RecoveryKeyDisplay({
         >
           <Text size="B400">Download</Text>
         </Button>
-        {saveState.status === AsyncStatus.Error && (
+        {held.notice && (
           <Text
             size="T200"
             style={{ color: color.Critical.Main }}
-            data-testid="recovery-key-not-saved"
+            data-testid="recovery-key-notice"
           >
-            <b>{saveState.error.message}</b> Try again, or copy the Recovery Key.
+            <b>{held.notice}</b>
+          </Text>
+        )}
+        {!held.kept && !held.notice && (
+          <Text size="T200" priority="300" data-testid="recovery-key-hint">
+            Copy or download the Recovery Key to go on.
           </Text>
         )}
         <Button
           onClick={onDone}
           variant="Secondary"
           fill="Soft"
-          disabled={saving || downloading || unsaved}
+          disabled={saving || !held.kept}
           before={saving && <Spinner size="200" variant="Secondary" fill="Soft" />}
         >
           <Text size="B400">I Have Saved It</Text>

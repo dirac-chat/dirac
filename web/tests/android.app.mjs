@@ -1048,6 +1048,18 @@ const run = async () => {
   const recoveryKey = (await setup.getByTestId('recovery-key').innerText()).trim();
   assert.match(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/);
   const keyBefore = await onDevice('recovery-key');
+  // The dialog goes on only once the key is kept: not at first, and not
+  // when the picker is closed without saving.
+  const keyDone = setup.getByRole('button', { name: 'I Have Saved It' });
+  assert.equal(await keyDone.isDisabled(), true, 'the dialog can go on with no copy of the key');
+  await setup.getByRole('button', { name: 'Download', exact: true }).click(PATIENCE);
+  await pressSystemButton(/^save$/i, { ...PATIENCE, press: false });
+  await phone.shell('input keyevent 4');
+  assert.match(
+    await setup.getByTestId('recovery-key-notice').innerText(PATIENCE),
+    /not saved: the Save dialog was closed/
+  );
+  assert.equal(await keyDone.isDisabled(), true, 'the dialog can go on after the picker closed');
   await setup.getByRole('button', { name: 'Download', exact: true }).click(PATIENCE);
   await pressSystemButton(/^save$/i, PATIENCE);
   const keySaved = await savedOnDevice('recovery-key', recoveryKey.length, keyBefore, PATIENCE);
