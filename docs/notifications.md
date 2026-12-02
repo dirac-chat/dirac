@@ -57,6 +57,8 @@ A message is special when it matches at least one of these kinds.
 | Contains @room | `at_room` | The text contains `@room` | Notify Silent |
 | Keyword Matches | `keyword` | The text matches a configured keyword | Notify Silent |
 
+Both forms of `@room` count only when the sender may notify the whole room: the room's `notifications.room` power level, as the specification's `.m.rule.roomnotif` push rule asks. Until the room's power levels are known, nobody is.
+
 Each kind has one of four levels.
 
 | Level | Value | Message highlight | Ping badge | Bubbles up | System notification | Sound |
@@ -126,7 +128,8 @@ A system notification or sound is delivered only when all of these hold:
 - The user is not already looking at it. Nothing is delivered while the window is focused and either that room or the inbox notifications page is open.
 - The outcome asks for it (see the level tables).
 - The device switch is on: "Desktop Notifications" (`showNotifications`, default on, needs the system permission) or "Notification Sound" (`isNotificationSounds`, default on).
-- It has not been delivered for that event already. Notification and sound are each delivered at most once per event ID. With the app open in several tabs, one tab delivers each event: the one in front, if there is one.
+- It has not been delivered for that event already. Notification and sound are each delivered at most once per event ID; each tab remembers what it delivered for an hour.
+- With the app open in several tabs, one tab delivers each event: the tabs claim it through Web Locks, and a focused tab gets a 250 ms head start. In a browser without Web Locks every tab delivers it: the notification's tag keeps the banners to one, but the sound can play more than once.
 
 Details:
 
@@ -149,13 +152,16 @@ Details:
 
 Each room has a `total` (badge count) and a `highlight` (ping count).
 
+This section describes `master` as of `306680ab`; the unread counts are being redesigned.
+
 - The backend computes both from the unread events it holds, each counted with this device's settings: an ordinary message by its room's level, a message that names the user by the level of what names them.
 - `total` counts unread events whose outcome shows a badge. `highlight` counts those that ping. In a 1-to-1 chat every message that notifies is a ping.
 - The unread replies of a room's threads count toward the room.
 - A message counts as its latest edit reads. An edit of a message that was already read counts only for what it adds.
 - An event this device cannot decrypt counts as the homeserver's push rules say.
-- After a gap in the sync, the backend fetches the history back to the read receipt so that the count stays right. Where the homeserver gives counts of its own, they serve as a floor until the events they count have arrived.
-- Muted rooms and rooms the user has not joined have no unread state. A room set to Ignore is unread in its own row only.
+- After a gap in the sync, the backend fetches the history back to the read receipt so that the count stays right. In an unencrypted room where the homeserver gives counts of its own, they serve as a floor until the events they count have arrived; in an encrypted room they are not used, since the homeserver cannot see mentions there.
+- A room the user marked as unread by hand counts as one message.
+- Muted rooms and rooms the user has not joined have no unread state. In a room set to Ignore, ordinary unread messages show in its own row only; anything that pings still counts and bubbles up.
 
 Where the counts show:
 
