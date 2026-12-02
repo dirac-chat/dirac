@@ -550,12 +550,6 @@ impl Chases {
         let chased = self.chased.clone();
         let ended = self.ended.clone();
         drop(spawn(async move {
-            #[derive(PartialEq)]
-            enum How {
-                Reached,
-                Failed,
-                GaveUp,
-            }
             let mut how = How::Failed;
             if let Ok(_permit) = running.acquire_owned().await {
                 how = How::GaveUp;
@@ -595,24 +589,39 @@ impl Chases {
                 // is back.
                 sleep(RETRY_AFTER).await;
             }
-            {
-                let mut chased = chased.lock().unwrap();
-                if let Some((at, chase)) = chased.get_mut(&room_id)
-                    && *at == target.receipt
-                    && let Chase::Running { failures } = *chase
-                {
-                    *chase = match how {
-                        How::Reached => Chase::Ended { failures },
-                        How::Failed => Chase::Ended {
-                            failures: failures + 1,
-                        },
-                        How::GaveUp => Chase::GaveUp,
-                    };
-                }
-            }
+            Self::finish(&chased, &room_id, &target.receipt, how);
             let _ = ended.send(room_id);
         }));
     }
+
+    /// Records how paging back for the receipt went, unless the room has
+    /// moved on to another receipt meanwhile.
+    fn finish(chased: &Chased, room_id: &RoomId, receipt: &Option<OwnedEventId>, how: How) {
+        let mut chased = chased.lock().unwrap();
+        if let Some((at, chase)) = chased.get_mut(room_id)
+            && at == receipt
+            && let Chase::Running { failures } = *chase
+        {
+            *chase = match how {
+                How::Reached => Chase::Ended { failures },
+                How::Failed => Chase::Ended {
+                    failures: failures + 1,
+                },
+                How::GaveUp => Chase::GaveUp,
+            };
+        }
+    }
+}
+
+/// How one run of paging a room back ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum How {
+    /// The target is held.
+    Reached,
+    /// A request failed (the network, say): it may be tried again.
+    Failed,
+    /// More history than a run fetches, or the room's start, and no target.
+    GaveUp,
 }
 
 /// Each room's unread state, for every consumer; see the module's
@@ -683,6 +692,7 @@ impl Book {
 
     /// Counts the room and publishes what it found.
     pub async fn count(&self, room: &Room, rules: &Arc<Rules>) -> Counting {
+        tracing::trace!(target: "dirac::cost", "room counted");
         let ledger = self.ledger(room.room_id());
         let mut ledger = ledger.lock().await;
         let counting = self.count_into(room, rules, &mut ledger).await;

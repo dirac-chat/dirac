@@ -29,8 +29,6 @@ mod session;
 mod spaces;
 mod timeline;
 mod uia;
-// The old count, left for the tests to compare with until it is removed.
-#[allow(dead_code)]
 mod unread;
 mod verification;
 mod warm;

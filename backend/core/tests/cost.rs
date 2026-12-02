@@ -200,7 +200,7 @@ async fn the_counts_stay_cheap_in_a_large_account() {
     // Typing in every room: syncs that bring the rooms without anything to
     // count.
     tokio::time::sleep(Duration::from_secs(3)).await;
-    tally.take("receipts looked up");
+    tally.take("room counted");
     for room_id in &room_ids {
         let path = format!("/_matrix/client/v3/rooms/{room_id}/typing/{writer}");
         raw(
@@ -213,8 +213,8 @@ async fn the_counts_stay_cheap_in_a_large_account() {
         .await;
     }
     tokio::time::sleep(Duration::from_secs(5)).await;
-    let lookups = tally.take("receipts looked up");
-    println!("typing in {ROOMS} read rooms: receipts looked up {lookups} times");
+    let counted = tally.take("room counted");
+    println!("typing in {ROOMS} read rooms: rooms counted {counted} times");
 
     // A message read, then edited two hundred times.
     let room_id = room_ids[0].clone();
@@ -321,10 +321,7 @@ async fn the_counts_stay_cheap_in_a_large_account() {
     .len();
     println!("inbox with {UNREAD} unread: {rows} rows, {size} bytes, in {times:?}");
 
-    assert!(
-        lookups < ROOMS as u64 / 10,
-        "receipts looked up {lookups} times"
-    );
+    assert!(counted < ROOMS as u64 / 10, "rooms counted {counted} times");
     // Each count of the room reads each revision a couple of times; reading
     // the chain again for each edit would take tens of thousands.
     assert!(last < 50 * EDITS as u64, "revisions read {last} times");

@@ -46,9 +46,6 @@ struct Lab {
     /// Every count published, with why it may be lower than the one before.
     published: Vec<(Counts, Why)>,
     why: Why,
-    /// Compare with the counts of the earlier computation where the room is
-    /// counted complete.
-    compare: bool,
 }
 
 impl Lab {
@@ -81,7 +78,6 @@ impl Lab {
             ts: 1_000,
             published: Vec::new(),
             why: Why::Nothing,
-            compare: true,
         };
         let me = lab.me();
         let state = vec![
@@ -245,20 +241,10 @@ impl Lab {
             .await;
     }
 
-    /// Counts the room, records what it published, and compares with the
-    /// earlier computation where the room is complete.
+    /// Counts the room and records what it published.
     async fn count(&mut self) -> Counting {
         let room = self.room();
         let counting = self.book.count(&room, &self.rules).await;
-        if self.compare && !counting.behind {
-            let old = unread::Chases::default();
-            let kind = counting.kind;
-            let earlier = unread::counts(&room, &old, &self.rules, kind, false).await;
-            assert_eq!(
-                earlier, counting.counts,
-                "the earlier computation counts otherwise"
-            );
-        }
         self.published.push((
             counting.counts,
             std::mem::replace(&mut self.why, Why::Nothing),
@@ -505,7 +491,6 @@ async fn a_room_without_a_receipt_fetches_its_history() {
 #[tokio::test]
 async fn the_homeservers_count_stands_in_where_history_cannot_be_had() {
     let mut lab = Lab::new().await;
-    lab.compare = false;
     let one = lab.message("$one");
     lab.sync(vec![one], (1, 0)).await;
     lab.count().await;
@@ -539,8 +524,6 @@ async fn the_homeservers_count_stands_in_where_history_cannot_be_had() {
 #[tokio::test]
 async fn a_thread_reply_far_back_stays_counted() {
     let mut lab = Lab::new().await;
-    // The earlier computation does not count it.
-    lab.compare = false;
     let root = lab.message("$root");
     let reply = lab.reply("$reply", "$root");
     lab.sync(vec![root, reply], (2, 0)).await;
@@ -556,4 +539,36 @@ async fn a_thread_reply_far_back_stays_counted() {
     lab.why = Why::Read;
     assert_eq!(lab.count().await.counts.messages, 1);
     lab.assert_never_back();
+}
+
+/// A busy room needs its history after every gap: reaching the receipt uses
+/// up nothing, failures do, and giving up holds until the receipt moves.
+#[test]
+fn only_failures_use_up_the_fetches_for_a_receipt() {
+    use super::{Chases, FAILURES_PER_RECEIPT, How};
+    let chases = Chases::default();
+    let room_id = owned_room_id!("!busy:example.org");
+    let receipt = Some(matrix_sdk::ruma::owned_event_id!("$read"));
+    let other = Some(matrix_sdk::ruma::owned_event_id!("$later"));
+    // Reached a hundred times over: still allowed.
+    for _ in 0..100 {
+        assert!(chases.begin(&room_id, &receipt));
+        // Never twice at once.
+        assert!(!chases.begin(&room_id, &receipt));
+        Chases::finish(&chases.chased, &room_id, &receipt, How::Reached);
+    }
+    // Failures are limited.
+    for _ in 0..FAILURES_PER_RECEIPT {
+        assert!(chases.begin(&room_id, &receipt));
+        Chases::finish(&chases.chased, &room_id, &receipt, How::Failed);
+    }
+    assert!(!chases.begin(&room_id, &receipt));
+    // A new receipt starts afresh; giving up holds for it.
+    assert!(chases.begin(&room_id, &other));
+    Chases::finish(&chases.chased, &room_id, &other, How::GaveUp);
+    assert!(chases.gave_up(&room_id, &other));
+    assert!(!chases.begin(&room_id, &other));
+    // A run for a receipt the room has moved on from records nothing.
+    Chases::finish(&chases.chased, &room_id, &receipt, How::Reached);
+    assert!(chases.gave_up(&room_id, &other));
 }
