@@ -5533,11 +5533,14 @@ async fn a_poll_ends_only_by_who_may_end_it() {
         },
     )
     .await;
-    let rooms = ui.subscribe::<p::Rooms>(Some(&grace), Empty {}).await;
-    ui.wait(rooms, "the room to be joined", |r| {
-        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
-    })
-    .await;
+    // Both have the room from the sync before its timeline opens.
+    for account in [&frank, &grace] {
+        let rooms = ui.subscribe::<p::Rooms>(Some(account), Empty {}).await;
+        ui.wait(rooms, "the room to be joined", |r| {
+            (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+        })
+        .await;
+    }
     let franks = ui
         .subscribe::<p::Timeline>(Some(&frank), live_timeline(&room_id))
         .await;
