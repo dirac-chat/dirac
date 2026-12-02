@@ -179,6 +179,19 @@ try {
       await search.waitFor({ state: 'detached' });
       assert.equal(await page.getByTestId('settings-state').textContent(), 'open');
 
+      // Switched off, what is indexed stays listed, and can be deleted;
+      // nothing more is picked meanwhile.
+      const indexing = page.getByRole('switch').first();
+      await activate(indexing);
+      await indexButton.waitFor({ state: 'detached' });
+      await page.getByText('!a-indexed:test', { exact: true }).waitFor();
+      assert.equal(await rowSwitch(page, '!a-indexed:test').isDisabled(), true);
+      const deleteButtons = page.getByRole('button', { name: 'Delete', exact: true });
+      assert.ok((await deleteButtons.count()) > 0, 'nothing to delete with while off');
+      assert.equal(await deleteButtons.first().isEnabled(), true);
+      await activate(indexing);
+      await indexButton.waitFor();
+
       // Back from the page still behaves as before on mobile: page -> menu -> closed.
       if (mobile) {
         await page.goBack();

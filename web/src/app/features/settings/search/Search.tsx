@@ -323,7 +323,7 @@ function IndexedRoomsSection({
           <IndexedRoomRow
             key={status.roomId}
             status={status}
-            toggling={togglingRoomId === status.roomId}
+            toggling={togglingRoomId === status.roomId || !canIndex}
             deleting={deletingRoomId === status.roomId}
             toggleError={roomToggleErrors[status.roomId]}
             onToggleBackfetch={onToggleBackfetch}
@@ -649,14 +649,16 @@ export function Search({ requestClose }: SearchProps) {
                 </SequenceCard>
               </Box>
 
-              {encryptedSearchIndex && (
+              {/* Shown while indexing is off too, as in v1.9.3 it kept what was
+                  indexed: what is kept can still be deleted. */}
+              {opfsSupported !== false && (
                 <IndexedRoomsSection
                   rooms={indexedRooms}
                   totalRooms={indexedRoomTotal}
                   page={currentPage}
                   pageSize={PAGE_SIZE}
                   loading={indexState === undefined}
-                  canIndex={opfsSupported === true}
+                  canIndex={opfsSupported === true && encryptedSearchIndex}
                   developerTools={developerTools}
                   databaseAction={databaseAction}
                   deletingRoomId={deletingRoomId}
