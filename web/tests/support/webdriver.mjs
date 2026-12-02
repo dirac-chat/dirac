@@ -76,7 +76,12 @@ export const webdriver = (origin) => {
   };
 };
 
-/** Polls until `check` returns something truthy, and returns it. */
+/**
+ * Polls until `check` returns something truthy, and returns it.
+ *
+ * @param {() => any} check
+ * @param {{ timeout?: number, interval?: number, what?: string }} [options]
+ */
 export const eventually = async (check, { timeout = 60_000, interval = 250, what } = {}) => {
   const deadline = Date.now() + timeout;
   let last;

@@ -85,11 +85,11 @@ try {
     await page.waitForFunction(() => window.editorTests.snapshot().text === ' hello');
 
     // App shortcuts and submit callbacks must not act on IME-owned key events.
-    for (const event of [
+    for (const event of /** @type {{ key: string, keyCode: number, ctrlKey?: boolean, isComposing: boolean }[]} */ ([
       { key: 'Enter', keyCode: 13, isComposing: true },
       { key: 'Enter', keyCode: 229, isComposing: false },
       { key: 'b', keyCode: 66, ctrlKey: true, isComposing: true },
-    ]) {
+    ])) {
       await reset('Hello');
       const allowed = await editable.evaluate(
         (element, init) =>
@@ -236,7 +236,7 @@ try {
       // Emulate an autocorrect replacement with the DOM caret left at word start.
       // Slate must place it after the replacement before the next letter arrives.
       await editable.evaluate((element) => {
-        const leaf = element.querySelector('[data-slate-string]').firstChild;
+        const leaf = /** @type {Text} */ (element.querySelector('[data-slate-string]').firstChild);
         const range = new StaticRange({
           startContainer: leaf,
           startOffset: 0,

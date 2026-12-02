@@ -412,6 +412,7 @@ try {
       // Runs the operation, sends a request while it runs, and says when each
       // ended, in milliseconds from when the request went out.
       const during = async (operation) => {
+        /** @type {number} */
         let ended;
         const running = operation().then((reply) => {
           ended = performance.now();

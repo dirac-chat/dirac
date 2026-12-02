@@ -80,8 +80,11 @@ const run = async (first) => {
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
 
+  /** @type {import('playwright-core').Locator} */
   let timeline;
+  /** @type {(text: string) => import('playwright-core').Locator} */
   let message;
+  /** @type {import('playwright-core').Locator} */
   let composer;
   const openRoom = async () => {
     timeline = page.getByTestId('timeline');

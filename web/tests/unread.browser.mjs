@@ -38,6 +38,7 @@ const FILLER = ['and a line', 'and another', 'and one more'];
 
 const errors = [];
 const consoleLines = [];
+/** @type {import('playwright-core').Page | undefined} */
 let page;
 
 const run = async () => {

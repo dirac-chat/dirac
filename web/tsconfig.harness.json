@@ -1,0 +1,19 @@
+{
+  // The harness pages of the browser suites (`tests/*.harness.tsx`), under the
+  // app's own settings. A page that no longer compiles against the app fails
+  // on load, and its suite with it.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022"
+  },
+  "include": ["src/**/*.d.ts", "tests/**/*.ts", "tests/**/*.tsx"],
+  "exclude": [
+    "tests/suites.d.ts",
+    // Written for matrix-js-sdk props and modules that are gone; they are
+    // being rebuilt on a mock backend. Remove each line with its rebuild.
+    "tests/emoji-preview.harness.tsx",
+    "tests/message-edit.harness.tsx",
+    "tests/mobile-surfaces.harness.tsx"
+  ]
+}

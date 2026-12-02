@@ -6,6 +6,8 @@ Several suites without a homeserver fail on `master`: at least `avatar-media`, `
 
 These suites do not run in CI. Run the ones that cover what you changed, and before a release the ones for the areas it touches.
 
+`npm run typecheck` checks the harness pages under the app's own settings (`tsconfig.harness.json`) and the suites as JavaScript (`tsconfig.suites.json`, with `suites.d.ts` for what the pages put on `window`), so a page or suite that no longer fits the app fails in CI. Three harness pages that are being rebuilt are left out until then; `tsconfig.harness.json` lists them.
+
 ## Running a suite
 
 All commands run from `web/`.

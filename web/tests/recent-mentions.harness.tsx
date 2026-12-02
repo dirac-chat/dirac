@@ -186,8 +186,8 @@ function Harness() {
               onDeactivate: () => setAnchor(undefined),
               clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
               allowOutsideClick: drawerAwareAllowOutsideClick,
-              isKeyForward: (event) => event.key === 'ArrowDown',
-              isKeyBackward: (event) => event.key === 'ArrowUp',
+              isKeyForward: (event: KeyboardEvent) => event.key === 'ArrowDown',
+              isKeyBackward: (event: KeyboardEvent) => event.key === 'ArrowUp',
             }}
           >
             <RoomMentionsMenu room={room} requestClose={() => setAnchor(undefined)} />

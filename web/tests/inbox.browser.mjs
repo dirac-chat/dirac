@@ -27,6 +27,7 @@ const PATIENCE = { timeout: 60_000 };
 
 const errors = [];
 const consoleLines = [];
+/** @type {import('playwright-core').Page | undefined} */
 let page;
 let kept = true;
 

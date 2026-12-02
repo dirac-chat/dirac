@@ -24,6 +24,7 @@ try {
       const el = document.querySelector('[data-testid="page"]');
       return el && Math.abs(el.getBoundingClientRect().left - x) < 1;
     }, expected);
+  /** @param {'touchEnd' | 'touchCancel'} [end] */
   async function swipe(x1, y1, x2, y2, duration = 250, end = 'touchEnd') {
     await cdp.send('Input.dispatchTouchEvent', {
       type: 'touchStart',
@@ -133,11 +134,11 @@ try {
   // Dispatch inside the child to check listener isolation without Chromium's
   // native horizontal overscroll invoking browser Back on the child itself.
   await page.getByRole('textbox', { name: 'Nested field' }).evaluate((el) => {
-    for (const [type, x] of [
+    for (const [type, x] of /** @type {[string, number][]} */ ([
       ['touchstart', 70],
       ['touchmove', 285],
       ['touchend', 285],
-    ]) {
+    ])) {
       const touch = new Touch({ identifier: 0, target: el, clientX: x, clientY: 500 });
       el.dispatchEvent(
         new TouchEvent(type, {

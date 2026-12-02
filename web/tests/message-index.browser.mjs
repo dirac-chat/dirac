@@ -21,7 +21,7 @@ try {
       sender: '@other:test',
       originServerTs: Math.floor(i / 5),
       type: 'm.room.message',
-      contentKind: 'message',
+      contentKind: /** @type {const} */ ('message'),
       msgtype: 'm.text',
       body: i % 100 === 0 ? 'rare common' : 'common',
       searchText: i % 100 === 0 ? 'rare common' : 'common',

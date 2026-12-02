@@ -31,7 +31,7 @@
     "check:eslint": "eslint src --ext .js,.jsx,.ts,.tsx",
     "check:prettier": "prettier --check .",
     "fix:prettier": "prettier --write .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.harness.json --noEmit && tsc -p tsconfig.suites.json --noEmit",
     "test:avatar-media": "tsx --test src/app/utils/avatar-media.test.ts",
     "test:avatar-media:browser": "node tests/avatar-media.browser.mjs",
     "test:timeline-touch:browser": "node tests/timeline-touch.browser.mjs",

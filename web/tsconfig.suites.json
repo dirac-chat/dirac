@@ -1,0 +1,23 @@
+{
+  // The browser suites (`tests/*.mjs`), checked as JavaScript. They are not
+  // annotated, so implicit `any` and null checks are off; what remains catches
+  // wrong imports, misspelled APIs and calls that no longer fit.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "checkJs": true,
+    "noImplicitAny": false,
+    "strictNullChecks": false,
+    "useUnknownInCatchVariables": false,
+    "strictBindCallApply": false,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "target": "ES2022",
+    "module": "ES2022",
+    "lib": ["ES2023", "DOM"],
+    "paths": {
+      "dirac-host-web": ["./backend-pkg/dirac_host_web", "./src/backend/hostWebStub"],
+      "/src/*": ["./src/*"]
+    }
+  },
+  "include": ["src/**/*.d.ts", "tests/suites.d.ts", "tests/**/*.mjs"]
+}

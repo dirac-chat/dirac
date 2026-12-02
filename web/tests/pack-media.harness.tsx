@@ -6,7 +6,8 @@ import { createRoot } from 'react-dom/client';
 import { atom, Provider, createStore } from 'jotai';
 import { preparePackMedia } from '../src/app/utils/media/preparePackMedia';
 import { PackUploadSession } from '../src/app/utils/media/uploadPackMedia';
-import { ImageUsage } from '../src/app/plugins/custom-emoji/types';
+import { ImageUsage, type PackImages } from '../src/app/plugins/custom-emoji/types';
+import type { IImageContent } from '../src/types/matrix/common';
 import { ImagePack } from '../src/app/plugins/custom-emoji/ImagePack';
 import { ImagePackContent } from '../src/app/components/image-pack-view/ImagePackContent';
 import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
@@ -209,14 +210,14 @@ const api = {
       {
         pack: { display_name: 'Test pack', usage: [ImageUsage.Emoticon] },
         images: existing
-          ? {
+          ? ({
               smile: {
                 url: 'mxc://fixture/graphic',
                 info: { mimetype: 'image/png', w: 768, h: 512, 'vendor.license': 'CC0' },
                 body: 'Original description',
                 vendor: 'preserved',
               },
-            }
+            } as PackImages)
           : {},
       },
       undefined
@@ -255,7 +256,7 @@ const api = {
     root.render(
       providers(
         <MSticker
-          content={{ body: 'Sticker', url: 'mxc://fixture/graphic', info }}
+          content={{ body: 'Sticker', url: 'mxc://fixture/graphic', info } as IImageContent}
           renderImageContent={(props) => (
             <ImageContent
               {...props}

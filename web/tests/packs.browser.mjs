@@ -27,6 +27,7 @@ const ROOM_PACK = 'im.ponies.room_emotes';
 
 const errors = [];
 const consoleLines = [];
+/** @type {import('playwright-core').Page | undefined} */
 let page;
 
 const run = async () => {
