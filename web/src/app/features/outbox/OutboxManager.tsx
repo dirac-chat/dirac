@@ -2,21 +2,65 @@
 import { useEffect } from 'react';
 import { useStore } from 'jotai';
 
-import { useAccount, useBackend, useCommand } from '../../../backend/hooks';
-import { Focus, JsonValue } from '../../../backend/protocol.gen';
+import { useAccount, useBackend, useCommand, useStreamItem } from '../../../backend/hooks';
+import { BackendError } from '../../../backend/client';
+import {
+  Focus,
+  JsonValue,
+  SendAttachmentParams,
+  UploadProgress,
+} from '../../../backend/protocol.gen';
 import {
   MediaOutboxEntry,
+  OutboxFailure,
   dropOutboxThumbnailClient,
   getOutboxThumbnailClient,
   outboxAtom,
 } from '../../state/outbox';
+import {
+  JournalRecord,
+  MAX_JOURNAL_BYTES,
+  deleteJournalRecord,
+  journalBytes,
+  journalError,
+  markJournalIssued,
+  newJournalRecord,
+  putJournalRecord,
+  takeJournalRecords,
+} from '../../state/outbox/journal';
 import { MsgContent, buildOutboxSendContents } from '../../state/outbox/sends';
+import { TUploadItem } from '../../state/room/roomInputDrafts';
 import { PreparedAttachment, prepareAttachment } from '../room/msgContent';
+import { usePushNotice } from '../../hooks/useNotice';
+import { isTauriApp, setSendsInHand } from '../../utils/desktop';
+
+/**
+ * In a browser the send queue keeps a file in IndexedDB until it is uploaded,
+ * as one value, which Chromium refuses above about 126 MiB. A file larger than
+ * this is uploaded straight away instead (see `direct` below). The apps keep
+ * files in SQLite, which takes them; they only go direct when storing fails.
+ */
+const DIRECT_BYTES = 100 * 1024 * 1024;
+
+/** How often the card hears how far a direct upload got. */
+const PROGRESS_INTERVAL_MS = 250;
 
 const errorMessage = (error: unknown, fallback: string): string => {
   if (error instanceof Error && error.message) return error.message;
   return fallback;
 };
+
+/** The homeserver takes no file this large. */
+const isTooLarge = (error: unknown): boolean =>
+  error instanceof BackendError &&
+  (error.matrix?.status === 413 || error.matrix?.errcode === 'M_TOO_LARGE');
+
+/** This device could not keep the file until it is uploaded. */
+const isStorageRefusal = (error: unknown): boolean =>
+  error instanceof BackendError && error.code === 'storage';
+
+const isCancelled = (error: unknown): boolean =>
+  error instanceof BackendError && error.code === 'cancelled';
 
 /**
  * Takes the reply relation out of a content, for the backend to add: in a
@@ -33,30 +77,105 @@ const splitReply = (content: MsgContent): { content: MsgContent; replyTo?: strin
   return { content: rest, replyTo };
 };
 
+/** A journal record of an entry, without the files the backend has. */
+const recordOf = (
+  account: string,
+  deviceId: string,
+  entry: MediaOutboxEntry
+): JournalRecord =>
+  newJournalRecord(account, deviceId, entry.id, {
+    kind: entry.kind,
+    roomId: entry.roomId,
+    threadId: entry.threadId,
+    createdAt: entry.createdAt,
+    txnIds: entry.txnIds,
+    issued: entry.issued,
+    caption: entry.caption,
+    replyTo: entry.replyTo,
+    files: entry.items.map((item, index) => ({
+      id: item.id,
+      blob: index < entry.issued ? undefined : item.file,
+      name: 'name' in item.file ? item.file.name : 'file',
+      type: item.file.type,
+      metadata: item.metadata,
+    })),
+    text: entry.text,
+  });
+
+/** An entry taken up again from its record. */
+const entryOf = (record: JournalRecord): MediaOutboxEntry => ({
+  id: record.entryId,
+  kind: record.kind,
+  roomId: record.roomId,
+  threadId: record.threadId,
+  createdAt: record.createdAt,
+  status: 'preparing',
+  issued: record.issued,
+  txnIds: record.txnIds,
+  journal: 'written',
+  caption: record.caption,
+  replyTo: record.replyTo,
+  text: record.text,
+  items: record.files.map((file): TUploadItem => {
+    // A file the backend has is not needed again; its place is kept.
+    const content = file.blob ?? new File([], file.name, { type: file.type });
+    const named =
+      content instanceof File ? content : new File([content], file.name, { type: file.type });
+    return {
+      id: file.id,
+      file: named,
+      originalFile: named,
+      metadata: file.metadata,
+      encInfo: undefined,
+      animatedThumbnail: { status: 'idle' },
+    };
+  }),
+});
+
 /**
- * Headless per-client driver for attachment messages. Mounted once (next to
- * `ShareTargetManager`), it prepares each submitted entry (file details,
- * blurhash, thumbnails) and hands its files, then its text, to the backend's
- * send queue, in order. From there the queue uploads, encrypts and sends,
- * across restarts, and the timeline shows each file with its progress.
+ * Headless per-client driver for messages on their way to the send queue.
+ * Mounted once (next to `ShareTargetManager`), it prepares each submitted
+ * entry (file details, blurhash, thumbnails) and hands its files, then its
+ * text, to the backend's send queue, in order. From there the queue uploads,
+ * encrypts and sends, across restarts, and the timeline shows each file with
+ * its progress.
  *
  * Entries of one room go one after the other, so their events keep the order
- * they were submitted in.
+ * they were submitted in; a failed entry holds the ones after it until it is
+ * retried or removed. Each entry is written down when it is submitted and
+ * taken up again at the next start (see `journal.ts`).
  */
 export function OutboxManager() {
   const command = useCommand();
   const backend = useBackend();
   const account = useAccount();
+  const deviceId = useStreamItem('accounts', {}, undefined, account)?.deviceId;
+  const pushNotice = usePushNotice();
   const ownUserId = account;
   const store = useStore();
 
   useEffect(() => {
+    // Records belong to a session; without its device ID nothing is written
+    // or taken up, and entries wait.
+    if (!deviceId) return undefined;
     let disposed = false;
     // Entries being worked on, by ID.
     const running = new Set<string>();
     // The item IDs of every entry seen, for releasing their animated-thumbnail
     // jobs once the entry is gone.
     const known = new Map<string, string[]>();
+    // The journal writes of each entry, one after the other.
+    const writes = new Map<string, Promise<void>>();
+    // Entries whose record is not to be kept, from the moment they leave.
+    const finished = new Set<string>();
+    // The progress name of each entry's direct upload under way.
+    const directs = new Map<string, string>();
+
+    const chain = (id: string, write: () => Promise<void>): Promise<void> => {
+      const next = (writes.get(id) ?? Promise.resolve()).then(write).catch(journalError);
+      writes.set(id, next);
+      return next;
+    };
 
     /**
      * The entry owned its items' animated-thumbnail jobs from submit onwards
@@ -77,17 +196,99 @@ export function OutboxManager() {
     const current = (id: string): MediaOutboxEntry | undefined =>
       store.get(outboxAtom).find((entry) => entry.id === id);
 
-    const patchEntry = (id: string, patch: Partial<Omit<MediaOutboxEntry, 'id' | 'kind'>>) =>
-      store.set(outboxAtom, { type: 'PATCH', id, patch });
+    const patchEntry = (id: string, patch: Partial<Omit<MediaOutboxEntry, 'id' | 'kind'>>) => {
+      if (current(id)) store.set(outboxAtom, { type: 'PATCH', id, patch });
+    };
 
-    /** Hands one event of the entry to the backend. */
+    /** Writes a new entry down, so that a restart finds it. */
+    const journal = (entry: MediaOutboxEntry) => {
+      if (journalBytes(entry.items.map((item) => item.file)) > MAX_JOURNAL_BYTES) {
+        patchEntry(entry.id, { journal: 'unwritten' });
+        return;
+      }
+      const record = recordOf(account, deviceId, entry);
+      chain(entry.id, async () => {
+        if (finished.has(entry.id)) return;
+        try {
+          await putJournalRecord(record);
+          patchEntry(entry.id, { journal: 'written' });
+        } catch (error) {
+          journalError(error);
+          patchEntry(entry.id, { journal: 'unwritten' });
+        }
+      });
+    };
+
+    /**
+     * The entry is gone from the card: the user withdrew it, or the backend
+     * has all of it. Its record goes; an event it was handing over at that
+     * moment, or a file it was uploading, is called back.
+     */
+    const leave = (entryId: string) => {
+      release(entryId);
+      finished.add(entryId);
+      chain(entryId, () => deleteJournalRecord(account, entryId));
+      const progress = directs.get(entryId);
+      if (progress) {
+        command('media.cancelUpload', { progress }).catch(() => undefined);
+      }
+    };
+
+    /** Calls back an event handed over to the backend after its entry was withdrawn. */
+    const callBack = (entry: MediaOutboxEntry, focus: Focus, txnId: string) => {
+      command('timeline.cancel', { roomId: entry.roomId, focus, itemId: txnId })
+        .then(({ cancelled }) => {
+          if (!cancelled) pushNotice('Too late to cancel: the message was already being sent');
+        })
+        .catch((error) => console.error('[Outbox] Could not call a message back:', error));
+    };
+
+    /**
+     * Uploads a file straight away, as this device cannot keep it until it
+     * is uploaded, and hands its event over once it is up. Progress shows on
+     * the card, which can cancel it; a restart starts it over, when the entry
+     * is written down, and loses it otherwise.
+     */
+    const sendDirect = async (
+      entry: MediaOutboxEntry,
+      index: number,
+      params: SendAttachmentParams
+    ) => {
+      const progress = `${entry.id}:${index}`;
+      directs.set(entry.id, progress);
+      let last = 0;
+      patchEntry(entry.id, { direct: { index, loaded: 0, total: 0 } });
+      const stopListening = backend.onEvent((event) => {
+        if (event.kind !== 'uploadProgress' || event.account !== account) return;
+        const data = event.data as UploadProgress;
+        if (data.progress !== progress) return;
+        const now = Date.now();
+        if (now - last < PROGRESS_INTERVAL_MS && data.current < data.total) return;
+        last = now;
+        patchEntry(entry.id, { direct: { index, loaded: data.current, total: data.total } });
+      });
+      try {
+        await command('timeline.sendAttachment', { ...params, direct: progress });
+      } finally {
+        stopListening();
+        directs.delete(entry.id);
+        patchEntry(entry.id, { direct: undefined });
+      }
+    };
+
+    /**
+     * Hands one event of the entry to the backend. Answers false when the
+     * entry was withdrawn before the backend had the event.
+     */
     const issue = async (
       entry: MediaOutboxEntry,
       content: MsgContent,
       prepared: PreparedAttachment | undefined,
       index: number
-    ) => {
+    ): Promise<boolean> => {
       const focus: Focus = entry.threadId ? { t: 'thread', rootId: entry.threadId } : { t: 'live' };
+      const wanted = () => !disposed && !!current(entry.id);
+      const txnId = entry.txnIds[index];
       const { content: body, replyTo } = splitReply(content);
       const item = entry.items[index];
       if (!prepared || !item) {
@@ -95,16 +296,21 @@ export function OutboxManager() {
           roomId: entry.roomId,
           focus,
           content: body as JsonValue,
+          eventType: entry.text?.eventType,
           replyTo,
+          txnId,
         });
-        return;
+        if (!wanted()) callBack(entry, focus, txnId);
+        return true;
       }
       const { file } = item;
       const mimeType = file.type || 'application/octet-stream';
       const staged = await backend.stage(file, account);
+      if (!wanted()) return false;
       const { thumbnail } = prepared;
       const stagedThumbnail = thumbnail && (await backend.stage(thumbnail.blob, account));
-      await command('timeline.sendAttachment', {
+      if (!wanted()) return false;
+      const params = {
         roomId: entry.roomId,
         focus,
         file: staged,
@@ -121,33 +327,90 @@ export function OutboxManager() {
               }
             : undefined,
         replyTo,
-      });
+        txnId,
+      };
+      try {
+        if (!isTauriApp() && file.size > DIRECT_BYTES) {
+          await sendDirect(entry, index, params);
+        } else {
+          try {
+            await command('timeline.sendAttachment', params);
+          } catch (error) {
+            if (!isStorageRefusal(error)) throw error;
+            // The backend took the staged files; they are staged again.
+            if (!wanted()) return false;
+            const again = await backend.stage(file, account);
+            const againThumbnail = thumbnail && (await backend.stage(thumbnail.blob, account));
+            if (!wanted()) return false;
+            await sendDirect(entry, index, {
+              ...params,
+              file: again,
+              thumbnail:
+                params.thumbnail && againThumbnail
+                  ? { ...params.thumbnail, file: againThumbnail }
+                  : undefined,
+            });
+          }
+        }
+      } catch (error) {
+        // A direct upload the card cancelled.
+        if (isCancelled(error) && !wanted()) return false;
+        throw error;
+      }
+      if (!wanted()) {
+        callBack(entry, focus, txnId);
+        return false;
+      }
+      return true;
     };
 
     const run = async (entry: MediaOutboxEntry) => {
       running.add(entry.id);
       try {
-        const prepared = await Promise.all(
-          entry.items.map((item) => prepareAttachment(item, getOutboxThumbnailClient(entry.id)))
-        );
-        const sends = buildOutboxSendContents(
-          entry,
-          prepared.map((attachment) => attachment.content),
-          ownUserId
-        );
+        let sends: MsgContent[];
+        let prepared: (PreparedAttachment | undefined)[] = [];
+        if (entry.kind === 'text' && entry.text) {
+          const { content, replyTo } = entry.text;
+          sends = [
+            replyTo
+              ? { ...content, 'm.relates_to': { 'm.in_reply_to': { event_id: replyTo } } }
+              : content,
+          ];
+        } else {
+          // Files the backend has need no preparing; their place is kept.
+          prepared = await Promise.all(
+            entry.items.map((item, index) =>
+              index < entry.issued
+                ? undefined
+                : prepareAttachment(item, getOutboxThumbnailClient(entry.id))
+            )
+          );
+          sends = buildOutboxSendContents(
+            entry,
+            prepared.map((attachment) => attachment?.content ?? {}),
+            ownUserId
+          );
+        }
         for (let index = entry.issued; index < sends.length; index += 1) {
           // Withdrawn meanwhile: what the backend has is in the timeline.
           if (disposed || !current(entry.id)) return;
           // eslint-disable-next-line no-await-in-loop
-          await issue(entry, sends[index], prepared[index], index);
+          const handed = await issue(entry, sends[index], prepared[index], index);
+          if (!handed) return;
           patchEntry(entry.id, { issued: index + 1 });
+          const issued = index + 1;
+          chain(entry.id, async () => {
+            if (!finished.has(entry.id)) await markJournalIssued(account, entry.id, issued);
+          });
         }
         if (!disposed) store.set(outboxAtom, { type: 'REMOVE', id: entry.id });
       } catch (error) {
-        console.error('[Outbox] Could not hand an attachment over:', error);
+        console.error('[Outbox] Could not hand a message over:', error);
         if (!disposed && current(entry.id)) {
+          const failure: OutboxFailure = isTooLarge(error) ? 'tooLarge' : 'other';
           patchEntry(entry.id, {
             status: 'failed',
+            failure,
             error: errorMessage(error, 'Could not prepare the message'),
           });
         }
@@ -156,42 +419,98 @@ export function OutboxManager() {
       }
     };
 
+    /** Whether closing the page now would lose a message. */
+    const inHand = () =>
+      store.get(outboxAtom).some((entry) => entry.journal !== 'written' || !!entry.direct);
+    let reported = false;
+    const report = () => {
+      const now = inHand();
+      if (now === reported) return;
+      reported = now;
+      setSendsInHand(now);
+    };
+
     const tick = () => {
       if (disposed) return;
       const entries = store.get(outboxAtom);
       const ids = new Set(entries.map((entry) => entry.id));
       Array.from(known.keys()).forEach((id) => {
-        if (!ids.has(id)) release(id);
+        if (!ids.has(id)) leave(id);
       });
       entries.forEach((entry, index) => {
+        if (!known.has(entry.id) && entry.journal === 'pending') journal(entry);
         known.set(
           entry.id,
           entry.items.map((item) => item.id)
         );
         if (entry.status !== 'preparing' || running.has(entry.id)) return;
         // One entry of a room at a time, in submission order. A failed one
-        // does not hold the ones after it.
+        // holds the ones after it: nothing overtakes what was sent first.
         const blocked = entries.some(
-          (other, otherIndex) =>
-            otherIndex < index && other.roomId === entry.roomId && other.status !== 'failed'
+          (other, otherIndex) => otherIndex < index && other.roomId === entry.roomId
         );
         if (blocked) return;
         run(entry).then(tick);
       });
+      report();
     };
 
     const unsubEntries = store.sub(outboxAtom, tick);
     tick();
 
+    // What an earlier run of this session left on its way.
+    const takeUp = () =>
+      takeJournalRecords(account, deviceId)
+        .then((records) => {
+          if (disposed) return;
+          const done = records.filter((record) => record.issued >= record.txnIds.length);
+          done.forEach((record) => {
+            deleteJournalRecord(account, record.entryId).catch(journalError);
+          });
+          // Never this run's own entries, under way or just done.
+          const left = records.filter(
+            (record) =>
+              record.issued < record.txnIds.length &&
+              !known.has(record.entryId) &&
+              !finished.has(record.entryId)
+          );
+          if (left.length > 0) {
+            store.set(outboxAtom, { type: 'RESTORE', entries: left.map(entryOf) });
+          }
+        })
+        .catch(journalError);
+    takeUp();
+    // A tab that closed meanwhile left its messages to the others.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') takeUp();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!inHand()) return;
+      event.preventDefault();
+      // Older browsers ask only when this is set.
+      // eslint-disable-next-line no-param-reassign
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+
     return () => {
       disposed = true;
       unsubEntries();
-      // Client swap, logout or unmount: what the backend does not have yet
-      // goes with the session.
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      if (reported) setSendsInHand(false);
+      // Client swap, logout or unmount: entries stay written down for the
+      // session, which takes them up at its next start; the account's
+      // removal deletes them.
       Array.from(known.keys()).forEach(release);
+      Array.from(directs.values()).forEach((progress) => {
+        command('media.cancelUpload', { progress }).catch(() => undefined);
+      });
       store.set(outboxAtom, { type: 'CLEAR' });
     };
-  }, [command, backend, account, ownUserId, store]);
+  }, [command, backend, account, deviceId, ownUserId, store, pushNotice]);
 
   return null;
 }

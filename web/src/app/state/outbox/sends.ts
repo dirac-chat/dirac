@@ -5,6 +5,14 @@ import type { MediaOutboxEntry } from './outbox';
 /** The content of a message, as it is sent. */
 export type MsgContent = Record<string, unknown>;
 
+/** How many events an entry sends: its files, and its text after two or more. */
+export const outboxSendCount = (
+  entry: Pick<MediaOutboxEntry, 'caption' | 'items'> & { text?: unknown }
+): number => {
+  if (entry.items.length === 0) return 1;
+  return entry.items.length + (entry.caption && entry.items.length >= 2 ? 1 : 0);
+};
+
 /**
  * Turn an entry's built attachment contents into the events to send, in send
  * order, with the composer text and the reply relation placed on them.

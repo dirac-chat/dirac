@@ -190,6 +190,17 @@ export const setUnreadBadge = async (unread: boolean, ping: number): Promise<voi
   }
 };
 
+// Tells the desktop app whether quitting now would lose a message the web
+// client is still preparing, so that it asks first. No-op elsewhere.
+export const setSendsInHand = async (pending: boolean): Promise<void> => {
+  if (!isDesktopApp()) return;
+  try {
+    await invoke('set_sends_in_hand', { pending });
+  } catch {
+    // An older shell without the command quits without asking.
+  }
+};
+
 export const getDesktopSettings = async (): Promise<DesktopSettings> =>
   invoke<DesktopSettings>('get_desktop_settings');
 

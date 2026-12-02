@@ -30,6 +30,7 @@ const TRAY_SHOW_LABEL: &str = "Show";
 const TRAY_HIDE_LABEL: &str = "Hide to Tray";
 const PROMPT_HIDE_LABEL: &str = "Hide to Tray";
 const PROMPT_QUIT_LABEL: &str = "Quit";
+const PROMPT_QUIT_ANYWAY_LABEL: &str = "Quit anyway";
 const PROMPT_CANCEL_LABEL: &str = "Cancel";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +100,11 @@ pub struct DesktopState {
     settings: Mutex<DesktopSettings>,
     is_quitting: AtomicBool,
     close_prompt_open: AtomicBool,
+    // Set by the web client while a message it is preparing would be lost by
+    // quitting: one this device could not write down, or a file it is
+    // uploading straight away.
+    sends_in_hand: AtomicBool,
+    quit_prompt_open: AtomicBool,
     tray: Option<TrayState>,
     // The proxy the webview was actually created with; differs from the saved
     // setting after an edit, until the app restarts.
@@ -175,6 +181,11 @@ pub fn set_close_to_tray_enabled(
 }
 
 #[tauri::command]
+pub fn set_sends_in_hand(state: tauri::State<'_, DesktopState>, pending: bool) {
+    state.sends_in_hand.store(pending, Ordering::SeqCst);
+}
+
+#[tauri::command]
 pub fn set_unread_badge(app: AppHandle, unread: bool, ping: u32) -> Result<(), String> {
     apply_unread_badge(&app, unread, ping).map_err(|err| err.to_string())
 }
@@ -207,6 +218,8 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         settings: Mutex::new(settings),
         is_quitting: AtomicBool::new(false),
         close_prompt_open: AtomicBool::new(false),
+        sends_in_hand: AtomicBool::new(false),
+        quit_prompt_open: AtomicBool::new(false),
         tray,
         launch_proxy_url,
         proxy_supported: webview_proxy_supported(),
@@ -402,6 +415,47 @@ fn handle_toggle_visibility(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn request_app_exit(app: &AppHandle, state: &DesktopState) {
+    if !state.sends_in_hand.load(Ordering::SeqCst) {
+        exit_app(app, state);
+        return;
+    }
+    if state
+        .quit_prompt_open
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let quit = app
+            .dialog()
+            .message(
+                "Dirac is still preparing a message to send. If you quit now, the message is lost.",
+            )
+            .title("Quit before the message is sent?")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                PROMPT_QUIT_ANYWAY_LABEL.to_string(),
+                PROMPT_CANCEL_LABEL.to_string(),
+            ))
+            .blocking_show_with_result();
+        let Some(state) = app.try_state::<DesktopState>() else {
+            return;
+        };
+        state.quit_prompt_open.store(false, Ordering::SeqCst);
+        let quit = match quit {
+            MessageDialogResult::Ok | MessageDialogResult::Yes => true,
+            MessageDialogResult::Custom(choice) => choice == PROMPT_QUIT_ANYWAY_LABEL,
+            _ => false,
+        };
+        if quit {
+            exit_app(&app, &state);
+        }
+    });
+}
+
+fn exit_app(app: &AppHandle, state: &DesktopState) {
     state.is_quitting.store(true, Ordering::SeqCst);
     app.exit(0);
 }

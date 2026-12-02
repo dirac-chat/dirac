@@ -36,7 +36,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - An upload cut off by closing Dirac or losing the connection starts again by itself, from the beginning, instead of waiting as "Interrupted" for you to resume it.
 - Files go up one at a time in each room, and a message with several files posts them one after the other, then its text. Text you send after a file waits until the file is sent; if the file fails, deleting it lets the text go.
 - Uploads start when you send the message, not while the files are still waiting in the composer.
-- Changing your avatar or a room's avatar shows how much of the image has gone up.
+- Changing your avatar or a room's avatar shows how much of the image has gone up, and Cancel stops the upload.
+- A message you send while files of the same room are still being prepared waits behind them, so it never arrives before them. A message that is still being prepared when Dirac closes is prepared and sent at the next start; if it could not be saved on this device, Dirac asks before the page or the desktop app closes.
+- A file too large to keep on this device until it is uploaded (in a browser, over 100 MB) is uploaded straight away, with its progress and a Cancel button above the composer; if Dirac closes before it is up, the upload starts over at the next start, or is lost if the file could not be saved either. Before, such a file failed while being prepared.
+- A file larger than your homeserver accepts says "Too large for your homeserver" instead of a generic failure.
 
 ### Fixed
 
@@ -68,6 +71,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The password reset dialog shows which step of your homeserver's questions you are on, instead of always "Step 1/1".
 - Resetting device verification while your homeserver limits requests answers at once, instead of keeping the dialog waiting. When your homeserver asks for a further step after your password, Dirac asks you instead of sending the same answer again and again, and it offers your password only to a homeserver that asked for it.
 - With Dirac open in several tabs, a tab still running an older version stops when a newer version is opened in another tab, and says that Dirac was updated and offers to reload, instead of both versions using your data at once. A tab that cannot start because an older version keeps running elsewhere, or is still deleting an account's data there, says to close or reload the other tabs. A sign-out of an extra device that the older version had under way is finished later instead of forgotten.
+- Cancelling a file while it is being prepared no longer lets it be sent anyway. If a message was already on its way when you pressed Cancel, Dirac says so, and the message shows as sent with its usual Delete.
+- With two accounts on the same homeserver, the preview of a file that is not uploaded yet shows in each account.
+- The desktop and Android apps no longer keep a copy of a file that is waiting to be uploaded in their media cache.
 
 ## [v1.9.3] - 2026-10-02
 

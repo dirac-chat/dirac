@@ -2,6 +2,7 @@ import { Atom, atom, createStore } from 'jotai';
 import { atomFamily } from 'jotai-family';
 
 import { IReplyDraft, TUploadCaption, TUploadItem } from '../room/roomInputDrafts';
+import { MsgContent, outboxSendCount } from './sends';
 // Type-only: the worker client is a live object owned by the composer, never
 // part of the entry data (see the registry at the bottom of this file).
 import type { AnimatedThumbnailWorkerClient } from '../../workers/AnimatedThumbnailWorkerClient';
@@ -9,50 +10,87 @@ import type { AnimatedThumbnailWorkerClient } from '../../workers/AnimatedThumbn
 type JotaiStore = ReturnType<typeof createStore>;
 
 /**
- * Lifecycle of an attachment-bearing message between "the user pressed send"
- * and "the backend's send queue holds every event of it":
+ * Lifecycle of a message between "the user pressed send" and "the backend's
+ * send queue holds every event of it":
  *
  * - `preparing`: the page is reading the files for their details (sizes,
  *   blurhash, thumbnails) and handing them to the backend, one by one. Each
  *   file shows in the timeline, with its upload's progress, from the moment
- *   the backend has it.
+ *   the backend has it. A file this device cannot keep until it is uploaded
+ *   is uploaded first, on the card, and handed over once it is up.
  * - `failed`: preparing or handing over a file failed; terminal until the
- *   user retries, which picks up at the first file the backend does not
+ *   user retries, which picks up at the first event the backend does not
  *   have yet.
  *
+ * An entry holds its room's place in the send order from the moment it is
+ * submitted: a text message sent while an entry of its room is on the card
+ * becomes an entry of its own behind it, so nothing overtakes what was sent
+ * first, also not a failed entry, until it is retried or removed.
+ *
  * Uploading, encrypting and sending are the send queue's: they survive the
- * page, and the timeline shows and cancels them.
+ * page, and the timeline shows and cancels them. Until then the entry is
+ * written down on this device (see `journal.ts`) and taken up again at the
+ * next start.
  */
 export type OutboxEntryStatus = 'preparing' | 'failed';
 
-type OutboxEntryBase = {
+/** Whether a restart finds the entry: being written, written, or not. */
+export type OutboxJournalState = 'pending' | 'written' | 'unwritten';
+
+/** Why an entry failed, as far as the card tells it apart. */
+export type OutboxFailure = 'tooLarge' | 'other';
+
+/** A file being uploaded from the card, as this device cannot keep it. */
+export type OutboxDirectUpload = {
+  /** The file's index in `items`. */
+  index: number;
+  loaded: number;
+  total: number;
+};
+
+/** A message without files: its content, the event it replies to, its type. */
+export type OutboxText = {
+  content: MsgContent;
+  replyTo?: string;
+  /** `m.room.message` when absent. */
+  eventType?: string;
+};
+
+export type MediaOutboxEntry = {
   id: string;
+  kind: 'media' | 'text';
   roomId: string;
   threadId?: string;
   createdAt: number;
   status: OutboxEntryStatus;
   error?: string;
+  failure?: OutboxFailure;
   /** How many of the entry's events the backend already has, in order. */
   issued: number;
-};
-
-export type MediaOutboxEntry = OutboxEntryBase & {
-  kind: 'media';
+  /** The transaction ID each event is queued under, in send order. */
+  txnIds: string[];
+  journal: OutboxJournalState;
+  direct?: OutboxDirectUpload;
   /**
    * Composer text at submit time: a caption on a single file, or its own text
-   * event after two or more files (see `buildOutboxSendContents`).
+   * event after two or more files (see `buildOutboxSendContents`). On a text
+   * entry, what the card shows.
    */
   caption?: TUploadCaption;
   /** Reply draft snapshot; the relation rides the event carrying the text (else the first file). */
   replyTo?: IReplyDraft;
-  /** Frozen copy of the staged upload items. */
+  /** Frozen copy of the staged upload items; none on a text entry. */
   items: TUploadItem[];
+  /** A text entry's message, as it is sent, and the event it replies to. */
+  text?: OutboxText;
 };
 
 export type OutboxEntry = MediaOutboxEntry;
 
 export type OutboxAction =
   | { type: 'ADD'; entry: OutboxEntry }
+  /** Entries taken up again at a start go before anything submitted since. */
+  | { type: 'RESTORE'; entries: OutboxEntry[] }
   | { type: 'PATCH'; id: string; patch: Partial<Omit<MediaOutboxEntry, 'id' | 'kind'>> }
   | { type: 'REMOVE'; id: string }
   | { type: 'CLEAR' };
@@ -65,6 +103,12 @@ export const outboxAtom = atom<OutboxEntry[], [OutboxAction], undefined>(
     const entries = get(baseOutboxAtom);
     if (action.type === 'ADD') {
       set(baseOutboxAtom, [...entries, action.entry]);
+      return;
+    }
+    if (action.type === 'RESTORE') {
+      const known = new Set(entries.map((entry) => entry.id));
+      const fresh = action.entries.filter((entry) => !known.has(entry.id));
+      if (fresh.length > 0) set(baseOutboxAtom, [...fresh, ...entries]);
       return;
     }
     if (action.type === 'PATCH') {
@@ -90,10 +134,16 @@ export const roomOutboxAtomFamily = atomFamily<string, Atom<OutboxEntry[]>>((roo
   atom((get) => get(baseOutboxAtom).filter((entry) => entry.roomId === roomId))
 );
 
-export type OutboxEntryInput = Omit<
+/** Whether something of the room is still on its way to the send queue. */
+export const roomHasOutboxEntries = (store: JotaiStore, roomId: string): boolean =>
+  store.get(outboxAtom).some((entry) => entry.roomId === roomId);
+
+export type OutboxEntryInput = Pick<
   MediaOutboxEntry,
-  'id' | 'kind' | 'createdAt' | 'status' | 'error' | 'issued'
+  'roomId' | 'threadId' | 'caption' | 'replyTo' | 'items'
 >;
+
+const newTxnId = () => window.crypto.randomUUID().replace(/-/g, '');
 
 export const createOutboxEntry = (input: OutboxEntryInput): MediaOutboxEntry => ({
   ...input,
@@ -102,11 +152,36 @@ export const createOutboxEntry = (input: OutboxEntryInput): MediaOutboxEntry => 
   createdAt: Date.now(),
   status: 'preparing',
   issued: 0,
+  txnIds: Array.from({ length: outboxSendCount(input) }, newTxnId),
+  journal: 'pending',
+});
+
+/** A text message that waits behind an earlier entry of its room. */
+export const createTextOutboxEntry = (
+  input: {
+    roomId: string;
+    threadId?: string;
+  } & OutboxText
+): MediaOutboxEntry => ({
+  kind: 'text',
+  id: window.crypto.randomUUID(),
+  roomId: input.roomId,
+  threadId: input.threadId,
+  createdAt: Date.now(),
+  status: 'preparing',
+  issued: 0,
+  txnIds: [newTxnId()],
+  journal: 'pending',
+  caption: { body: typeof input.content.body === 'string' ? input.content.body : '' },
+  items: [],
+  text: { content: input.content, replyTo: input.replyTo, eventType: input.eventType },
 });
 
 /**
  * Drops the entry: the user withdrew what the backend does not have yet.
- * Events it already has are in the timeline, which cancels them.
+ * Events it already has are in the timeline, which cancels them; the
+ * manager stops what it was doing with the entry, and calls back an event
+ * that it was handing over at that moment.
  */
 export const cancelOutboxEntry = (store: JotaiStore, entry: OutboxEntry): void => {
   store.set(outboxAtom, { type: 'REMOVE', id: entry.id });
@@ -117,7 +192,7 @@ export const resumeOutboxEntry = (store: JotaiStore, entry: MediaOutboxEntry): v
   store.set(outboxAtom, {
     type: 'PATCH',
     id: entry.id,
-    patch: { status: 'preparing', error: undefined },
+    patch: { status: 'preparing', error: undefined, failure: undefined },
   });
 };
 

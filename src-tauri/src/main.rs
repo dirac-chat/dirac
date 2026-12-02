@@ -56,6 +56,7 @@ fn main() {
             desktop::get_desktop_settings,
             desktop::set_close_to_tray_enabled,
             desktop::set_unread_badge,
+            desktop::set_sends_in_hand,
             desktop::set_proxy_url,
             desktop::set_calls_disabled,
             desktop::restart_app,

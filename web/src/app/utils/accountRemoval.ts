@@ -3,6 +3,7 @@ import { clearMessageCache } from '../plugins/message-cache';
 import { clearAvatarMediaStore } from './avatar-media-store';
 import { clearMediaCache } from './media-cache';
 import { clearPackMediaStore } from './pack-media-store';
+import { purgeJournal } from '../state/outbox/journal';
 
 /** A removed account whose session the homeserver did not take the end of. */
 export type SessionLeft = { account: string; userId?: string };
@@ -26,6 +27,8 @@ export const onSessionLeft = (listener: (left: SessionLeft) => void): (() => voi
 export const removeAccount = async (backend: AppBackend, account: string): Promise<void> => {
   const userId = backend.accounts.all().find((a) => a.account === account)?.userId ?? undefined;
   const removed = await backend.client.request('accounts.remove', { account });
+  // Messages it had not handed to the backend yet, files included.
+  await purgeJournal(account).catch(() => undefined);
   if (!removed.sessionEnded) {
     sessionLeftListeners.forEach((listener) => listener({ account, userId }));
   }

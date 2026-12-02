@@ -1,7 +1,7 @@
 import React, { useCallback } from 'react';
 import { useAtomValue, useStore } from 'jotai';
 import classNames from 'classnames';
-import { Badge, Box, Icon, IconButton, Icons, Scroll, Spinner, Text } from 'folds';
+import { Badge, Box, Icon, IconButton, Icons, ProgressBar, Scroll, Spinner, Text } from 'folds';
 
 import * as css from './RoomOutboxTray.css';
 import { useObjectURL } from '../../hooks/useObjectURL';
@@ -71,18 +71,42 @@ type OutboxEntryCardProps = {
    * thread. The composer (and so this tray) is shared between both views.
    */
   threadBadge?: string;
+  /** An earlier entry of the room goes first. */
+  waiting: boolean;
   onDiscard: (entry: MediaOutboxEntry) => void;
 };
-function OutboxEntryCard({ entry, threadBadge, onDiscard }: OutboxEntryCardProps) {
+function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntryCardProps) {
   const store = useStore();
   const failed = entry.status === 'failed';
   // Files the backend already has are in the timeline; the card is about the
   // rest.
   const left = entry.items.length - Math.min(entry.issued, entry.items.length);
+  const { direct } = entry;
+  const percent =
+    direct && direct.total > 0 ? Math.floor((direct.loaded / direct.total) * 100) : undefined;
 
   const statusText = (): string => {
+    if (waiting) return 'Waiting for the message above';
+    if (direct) return percent === undefined ? 'Uploading…' : `Uploading ${percent}%`;
+    if (entry.kind === 'text') return 'Sending…';
     if (left <= 1) return 'Preparing…';
     return `Preparing ${left} files…`;
+  };
+
+  // What closing the app does to it, when that is not "nothing".
+  const closingNote = (): string | undefined => {
+    if (direct) {
+      return entry.journal === 'written'
+        ? 'Too large to keep on this device: if Dirac closes, the upload starts over'
+        : 'Too large to keep on this device: closing Dirac cancels it';
+    }
+    if (entry.journal === 'unwritten') return 'Keep Dirac open until this is sent';
+    return undefined;
+  };
+
+  const failureText = (): string => {
+    if (entry.failure === 'tooLarge') return 'Failed — too large for your homeserver';
+    return entry.error ? `Failed — ${entry.error}` : 'Failed';
   };
 
   const handleDiscard = useCallback(() => {
@@ -97,7 +121,10 @@ function OutboxEntryCard({ entry, threadBadge, onDiscard }: OutboxEntryCardProps
   const thumbs = entry.items.slice(0, MAX_THUMBS);
 
   return (
-    <div className={classNames(css.OutboxCard, failed && css.OutboxCardFailed)}>
+    <div
+      className={classNames(css.OutboxCard, failed && css.OutboxCardFailed)}
+      data-outbox-entry={entry.kind}
+    >
       <div className={css.OutboxCardRow}>
         <Box className={css.OutboxThumbs} shrink="No">
           {thumbs.map((item) => (
@@ -134,7 +161,7 @@ function OutboxEntryCard({ entry, threadBadge, onDiscard }: OutboxEntryCardProps
           <Box alignItems="Center" gap="100" shrink="No">
             <Icon size="50" src={Icons.Warning} />
             <Text as="span" size="T200">
-              {entry.error ? `Failed — ${entry.error}` : 'Failed'}
+              {failureText()}
             </Text>
           </Box>
           <div className={css.OutboxActions}>
@@ -152,12 +179,28 @@ function OutboxEntryCard({ entry, threadBadge, onDiscard }: OutboxEntryCardProps
         </div>
       )}
       {!failed && (
-        <div className={css.OutboxStatus}>
-          <Box alignItems="Center" gap="100">
-            <Spinner size="100" variant="Secondary" />
-            <Text size="T200" priority="300">
-              {statusText()}
-            </Text>
+        <div className={css.OutboxStatus} data-outbox-state={direct ? 'uploading' : undefined}>
+          <Box grow="Yes" direction="Column" gap="100">
+            <Box alignItems="Center" gap="100">
+              {!direct && <Spinner size="100" variant="Secondary" />}
+              <Text size="T200" priority="300">
+                {statusText()}
+              </Text>
+            </Box>
+            {direct && (
+              <ProgressBar
+                variant="Secondary"
+                size="300"
+                min={0}
+                max={direct.total > 0 ? direct.total : 1}
+                value={direct.loaded}
+              />
+            )}
+            {closingNote() && (
+              <Text size="T200" priority="300">
+                {closingNote()}
+              </Text>
+            )}
           </Box>
         </div>
       )}
@@ -187,10 +230,11 @@ export function RoomOutboxTray({ roomId, threadRootId, onRestoreEntry }: RoomOut
     <div className={css.OutboxTray}>
       <Scroll className={css.OutboxTrayScroll} size="300" hideTrack visibility="Hover">
         <div className={css.OutboxTrayContent}>
-          {entries.map((entry) => (
+          {entries.map((entry, index) => (
             <OutboxEntryCard
               key={entry.id}
               entry={entry}
+              waiting={index > 0 && entry.status !== 'failed'}
               // Badge in both directions: a thread entry seen from main, and a
               // main-timeline entry seen from a thread view.
               threadBadge={threadBadgeFor(entry, threadRootId)}

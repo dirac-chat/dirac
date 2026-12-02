@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { useAtom, useSetAtom } from 'jotai';
+import { useAtom, useSetAtom, useStore } from 'jotai';
 import { isKeyHotkey } from 'is-hotkey';
 import { ReactEditor } from 'slate-react';
 import { Transforms, Editor, Descendant, Node, Range } from 'slate';
@@ -88,6 +88,8 @@ import { AnimatedThumbnailPrepResult } from '../../utils/media/animatedThumbnail
 import {
   MediaOutboxEntry,
   createOutboxEntry,
+  createTextOutboxEntry,
+  roomHasOutboxEntries,
   outboxAtom,
   registerOutboxThumbnailClient,
 } from '../../state/outbox';
@@ -227,6 +229,33 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       selectedFiles.map((f) => f.file)
     );
     const setOutbox = useSetAtom(outboxAtom);
+    const jotaiStore = useStore();
+    /**
+     * Sends a message without files. While a message of the room is still on
+     * its way to the send queue, this one queues up behind it, so it never
+     * overtakes what was sent first.
+     */
+    const sendMessage = useCallback(
+      (content: Record<string, JsonValue>, replyTo?: string, eventType?: string) => {
+        if (roomHasOutboxEntries(jotaiStore, roomId)) {
+          setOutbox({
+            type: 'ADD',
+            entry: createTextOutboxEntry({
+              roomId,
+              threadId: focus.t === 'thread' ? focus.rootId : undefined,
+              content,
+              replyTo,
+              eventType,
+            }),
+          });
+          return;
+        }
+        command('timeline.send', { roomId, focus, content, replyTo, eventType }).catch(
+          logSendError
+        );
+      },
+      [jotaiStore, roomId, focus, setOutbox, command]
+    );
     // Same limit (and same `>=` comparison) the upload card uses for its
     // `fileSizeExceeded` error and "Compress to send" rescue.
     const mediaConfig = useMediaConfig();
@@ -460,6 +489,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const restoreCancelledEntry = useCallback(
       (entry: MediaOutboxEntry) => {
         if (!isEmptyEditor(editor)) return;
+        // A sticker has nothing to give back to the composer.
+        if (entry.text?.eventType) return;
         // Never clobber a reply the user has picked in the meantime.
         if (entry.replyTo && !replyDraft) setReplyDraft(entry.replyTo);
         const text = entry.caption?.body;
@@ -759,12 +790,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         content.format = 'org.matrix.custom.html';
         content.formatted_body = formattedBody;
       }
-      command('timeline.send', {
-        roomId,
-        focus,
-        content,
-        replyTo: replyDraft?.eventId,
-      }).catch(logSendError);
+      sendMessage(content, replyDraft?.eventId);
       onSent?.();
       resetEditor(editor);
       resetEditorHistory(editor);
@@ -789,6 +815,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       pushNotice,
       setSelectedFiles,
       setOutbox,
+      sendMessage,
       maxUploadSize,
     ]);
 
@@ -858,12 +885,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         replyDraft,
         ownUserId
       );
-      command('timeline.send', {
-        roomId,
-        focus,
-        content: content as JsonValue,
-        eventType: 'm.sticker',
-      }).catch(logSendError);
+      sendMessage(content as Record<string, JsonValue>, undefined, 'm.sticker');
       onSent?.();
       setReplyDraft(undefined);
     };
