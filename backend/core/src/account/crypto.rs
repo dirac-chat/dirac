@@ -46,6 +46,12 @@ pub(super) fn recovery_error(error: RecoveryError) -> BackendError {
             "the key backup changed on another device; verify this device again \
              with your recovery key first",
         ),
+        // Another device set recovery up with a new key while this one turned
+        // it off, or kept a new key: that device's recovery stays.
+        RecoveryError::KeyChangeSuperseded => BackendError::new(
+            ErrorCode::BadRequest,
+            "recovery was set up with a new key on another device meanwhile, and stays on",
+        ),
         other => BackendError::internal(other.to_string()),
     }
 }
