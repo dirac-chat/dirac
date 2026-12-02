@@ -1304,7 +1304,10 @@ mod tests {
             .iter()
             .map(|s| s.1.localpart()[1..].parse().unwrap())
             .collect();
-        assert!(first_round.iter().all(|n| n.is_multiple_of(2)), "{first_round:?}");
+        assert!(
+            first_round.iter().all(|n| n.is_multiple_of(2)),
+            "{first_round:?}"
+        );
     }
 
     #[test]

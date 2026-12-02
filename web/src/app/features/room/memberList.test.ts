@@ -108,3 +108,31 @@ test('a search matches the user ID only when the query looks like one', () => {
     '@bo:example.org',
   ]);
 });
+
+test('offline members follow everyone else under their own heading', () => {
+  const members = [
+    member('@ada:example.org'),
+    member('@bea:example.org', { powerLevel: 100 }),
+    member('@cy:example.org'),
+    member('@dee:example.org', { powerLevel: 100 }),
+  ];
+  const tag = (userId: string) =>
+    userId === '@bea:example.org' || userId === '@dee:example.org' ? ADMIN : MEMBER;
+  const offline = new Set(['@bea:example.org', '@cy:example.org']);
+  assert.deepEqual(
+    describe(memberListItems(members, new Set(), tag, (userId) => offline.has(userId))),
+    [
+      'Admin — 1',
+      '@dee:example.org',
+      'Member — 1',
+      '@ada:example.org',
+      'Offline — 2',
+      '@bea:example.org',
+      '@cy:example.org',
+    ]
+  );
+  assert.deepEqual(
+    describe(memberListItems(members, new Set(), tag, () => false)),
+    describe(memberListItems(members, new Set(), tag))
+  );
+});

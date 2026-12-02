@@ -43,15 +43,30 @@ export type MemberListItem = MemberListHeader | Member;
 export const isMemberListHeader = (item: MemberListItem): item is MemberListHeader =>
   !('userId' in item);
 
+const OFFLINE_TAG: MemberPowerTag = { name: 'Offline' };
+
 /**
  * Lays the members out under their power tags, the most powerful first. The
- * members keep the order they come in within a tag.
+ * members keep the order they come in within a tag. Given `isOffline`, the
+ * members it picks follow everyone else under an "Offline" heading, in the
+ * order they come in.
  */
 export const memberListItems = (
   members: readonly Member[],
   creators: ReadonlySet<string>,
-  getTag: (userId: string) => MemberPowerTag
+  getTag: (userId: string) => MemberPowerTag,
+  isOffline?: (userId: string) => boolean
 ): MemberListItem[] => {
+  if (isOffline) {
+    const offline = members.filter((member) => isOffline(member.userId));
+    if (offline.length > 0) {
+      const online = members.filter((member) => !isOffline(member.userId));
+      const items = memberListItems(online, creators, getTag);
+      items.push({ ...OFFLINE_TAG, count: offline.length }, ...offline);
+      return items;
+    }
+  }
+
   // Creators have no level of their own: they outrank every level.
   const power = (member: Member) =>
     creators.has(member.userId) ? Infinity : member.powerLevel ?? Infinity;

@@ -398,8 +398,11 @@ export class Replica {
     if (!store.close && store.retry === undefined) this.open(store);
   }
 
-  /** Lets the stream close once nothing has used it for a moment. */
-  release(store: StreamStore): void {
+  /**
+   * Lets the stream close once nothing has used it for a moment: `linger`
+   * milliseconds, the replica's own wait unless given.
+   */
+  release(store: StreamStore, linger = this.linger): void {
     if (!store.release()) return;
     const close = () => {
       if (store.refs > 0) return;
@@ -407,7 +410,7 @@ export class Replica {
       this.dirty.delete(store);
       this.stores.delete(store.key);
     };
-    if (this.linger > 0) store.lingerFor(this.linger, close);
+    if (linger > 0) store.lingerFor(linger, close);
     else close();
   }
 

@@ -8316,8 +8316,9 @@ async fn a_homeserver_without_presence_costs_one_look() {
 /// A member list of a few hundred members on a real homeserver: how fast it
 /// fills and what it costs. Not run by default: it needs a room made for it
 /// (`DIRAC_PRESENCE_ROOM`, a JSON object with the room's `room` ID and the
-/// `viewer` account that is in it, as `DIRAC_TEST_ACCOUNTS` names one) and
-/// takes `DIRAC_PRESENCE_MINUTES` (default 2).
+/// `viewer` account that is in it, as `DIRAC_TEST_ACCOUNTS` names one). The
+/// list stays open for `DIRAC_PRESENCE_MINUTES` (default 2), then the page is
+/// hidden for as long.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn presence_fills_a_big_room_at_the_pace() {
@@ -8383,7 +8384,7 @@ async fn presence_fills_a_big_room_at_the_pace() {
     let mut in_view = joined.clone();
     in_view.sort();
     in_view.truncate(25);
-    let _rows = ui
+    let rows = ui
         .subscribe::<p::PresenceStream>(
             Some(&viewer),
             p::presence::PresenceParams {
@@ -8427,5 +8428,19 @@ async fn presence_fills_a_big_room_at_the_pace() {
         ),
     );
     assert!(most_within(&checks, std::time::Duration::from_secs(1)) <= 5);
-    let _ = window;
+
+    // Hidden for as long: once the account's state is told, nothing.
+    ui.unsubscribe(rows);
+    ui.unsubscribe(list);
+    ui.unsubscribe(window);
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    let before = presence_requests(&proxy);
+    let syncs = proxy.count("sync");
+    tokio::time::sleep(std::time::Duration::from_secs(60 * minutes)).await;
+    let hidden = presence_requests(&proxy) - before;
+    eprintln!(
+        "hidden for {minutes} min: {hidden} presence requests, {} sync requests",
+        proxy.count("sync") - syncs
+    );
+    assert_eq!(hidden, 0, "{:?}", proxy.lines("/presence/"));
 }
