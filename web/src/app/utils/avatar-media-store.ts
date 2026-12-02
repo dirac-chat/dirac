@@ -1,16 +1,27 @@
 // Preview-only persistent storage. The epoch and media are read/written in the
 // same transaction: a clear in another tab cannot be undone by a late download.
+//
+// A record in `media` holds a file and is written once, when it is downloaded:
+// WebKit cannot read a stored file again, until the browser restarts, once the
+// record holding it was rewritten. When a preview was used since is kept in
+// `used`, by key; a record's own `lastUsed` is when it was written.
 export const AVATAR_ENTRY_BYTES = 2 * 1024 * 1024;
 export const AVATAR_TOTAL_BYTES = 32 * 1024 * 1024;
 type RecordValue = { blob: Blob; bytes: number; lastUsed: number };
+const lastUse = (record: { lastUsed: number }, used: unknown) =>
+  Math.max(record.lastUsed, typeof used === 'number' ? used : 0);
 let database: Promise<IDBDatabase> | undefined;
 const open = (): Promise<IDBDatabase> => {
   if (database) return database;
   database = new Promise((resolve, reject) => {
-    const request = indexedDB.open('dirac-avatar-media', 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore('media').createIndex('lastUsed', 'lastUsed');
-      request.result.createObjectStore('meta');
+    const request = indexedDB.open('dirac-avatar-media', 2);
+    request.onupgradeneeded = (event) => {
+      // Version 1 (released) is kept as it is: its records are read as they are.
+      if (event.oldVersion < 1) {
+        request.result.createObjectStore('media').createIndex('lastUsed', 'lastUsed');
+        request.result.createObjectStore('meta');
+      }
+      if (event.oldVersion < 2) request.result.createObjectStore('used');
     };
     request.onerror = () => reject(request.error);
     request.onblocked = () => reject(new Error('Avatar storage blocked'));
@@ -38,16 +49,17 @@ export const readAvatarMedia = async (key: string): Promise<{ blob?: Blob; epoch
     return await new Promise((resolve, reject) => {
       // Touch in the same transaction as the read. Never write a stale captured
       // record back after clear/eviction in a later transaction.
-      const tx = db.transaction(['media', 'meta'], 'readwrite');
-      const media = tx.objectStore('media');
+      const tx = db.transaction(['media', 'meta', 'used'], 'readwrite');
+      const used = tx.objectStore('used');
       const epoch = tx.objectStore('meta').get('epoch');
-      const request = media.get(key);
+      const request = tx.objectStore('media').get(key);
+      const touched = used.get(key);
       let blob: Blob | undefined;
-      request.onsuccess = () => {
+      touched.onsuccess = () => {
         const record: RecordValue | undefined = request.result;
         blob = record?.blob;
-        if (record && Date.now() - record.lastUsed >= 60 * 60 * 1000)
-          media.put({ ...record, lastUsed: Date.now() }, key);
+        if (record && Date.now() - lastUse(record, touched.result) >= 60 * 60 * 1000)
+          used.put(Date.now(), key);
       };
       tx.oncomplete = () => resolve({ blob, epoch: epoch.result ?? 0 });
       tx.onabort = () => reject(tx.error);
@@ -63,31 +75,48 @@ export const writeAvatarMedia = async (key: string, blob: Blob, epoch?: number):
   try {
     const db = await open();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(['media', 'meta'], 'readwrite');
+      const tx = db.transaction(['media', 'meta', 'used'], 'readwrite');
       const media = tx.objectStore('media');
+      const used = tx.objectStore('used');
       const current = tx.objectStore('meta').get('epoch');
       current.onsuccess = () => {
         if ((current.result ?? 0) !== epoch) return;
-        const records: { key: IDBValidKey; bytes: number }[] = [];
+        const usedKeys = used.getAllKeys();
+        const usedTimes = used.getAll();
+        const records: { key: IDBValidKey; bytes: number; lastUsed: number }[] = [];
         let total = blob.size;
         const cursor = media.index('lastUsed').openCursor();
         cursor.onsuccess = () => {
           const entry = cursor.result;
           if (entry) {
             if (entry.primaryKey !== key) {
-              records.push({ key: entry.primaryKey, bytes: entry.value.bytes });
+              records.push({
+                key: entry.primaryKey,
+                bytes: entry.value.bytes,
+                lastUsed: entry.value.lastUsed,
+              });
               total += entry.value.bytes;
             }
             entry.continue();
             return;
           }
-          records.forEach((record) => {
-            if (total > AVATAR_TOTAL_BYTES) {
-              media.delete(record.key);
-              total -= record.bytes;
-            }
-          });
+          // Read before the cursor's first answer: requests answer in order.
+          const usedAt = new Map(
+            usedKeys.result.map((usedKey, index) => [usedKey, usedTimes.result[index]])
+          );
+          records
+            .map((record) => ({ ...record, lastUsed: lastUse(record, usedAt.get(record.key)) }))
+            .sort((a, b) => a.lastUsed - b.lastUsed)
+            .forEach((record) => {
+              if (total > AVATAR_TOTAL_BYTES) {
+                media.delete(record.key);
+                used.delete(record.key);
+                total -= record.bytes;
+              }
+            });
+          // A new file under the key, not the stored one written again.
           media.put({ blob, bytes: blob.size, lastUsed: Date.now() }, key);
+          used.delete(key);
         };
       };
       tx.oncomplete = () => resolve();
@@ -103,8 +132,9 @@ export const removeAvatarMedia = async (key: string): Promise<void> => {
   try {
     const db = await open();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction('media', 'readwrite');
+      const tx = db.transaction(['media', 'used'], 'readwrite');
       tx.objectStore('media').delete(key);
+      tx.objectStore('used').delete(key);
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error);
       tx.onerror = () => reject(tx.error);
@@ -118,11 +148,12 @@ export const clearAvatarMediaStore = async (): Promise<void> => {
   try {
     const db = await open();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(['media', 'meta'], 'readwrite');
+      const tx = db.transaction(['media', 'meta', 'used'], 'readwrite');
       const meta = tx.objectStore('meta');
       const request = meta.get('epoch');
       request.onsuccess = () => meta.put((request.result ?? 0) + 1, 'epoch');
       tx.objectStore('media').clear();
+      tx.objectStore('used').clear();
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error);
       tx.onerror = () => reject(tx.error);

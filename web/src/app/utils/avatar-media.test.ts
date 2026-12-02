@@ -23,6 +23,104 @@ import {
   invalidateAvatarSession,
 } from './media/avatarSession';
 
+/** Each file a write was handed: no other file is ever written. */
+const handed = new Set<Blob>();
+const fileWrites: string[] = [];
+const fileIn = (value: unknown): Blob | undefined =>
+  value instanceof Blob
+    ? value
+    : (typeof value === 'object' &&
+        value !== null &&
+        Object.values(value)
+          .map(fileIn)
+          .find((blob) => blob)) ||
+      undefined;
+const watched = (store: string, value: unknown) => {
+  const file = fileIn(value);
+  if (file && !handed.has(file)) fileWrites.push(store);
+};
+(['add', 'put'] as const).forEach((how) => {
+  const original = IDBObjectStore.prototype[how];
+  IDBObjectStore.prototype[how] = function watchedWrite(this: IDBObjectStore, value, key) {
+    watched(this.name, value);
+    return original.call(this, value, key);
+  };
+});
+const originalUpdate = IDBCursor.prototype.update;
+IDBCursor.prototype.update = function watchedUpdate(this: IDBCursor, value) {
+  watched('cursor', value);
+  return originalUpdate.call(this, value);
+};
+const write = (key: string, blob: Blob, epoch?: number) => {
+  handed.add(blob);
+  return writeAvatarMedia(key, blob, epoch);
+};
+const HOUR = 60 * 60 * 1000;
+const at = async <T>(time: number, run: () => Promise<T>): Promise<T> => {
+  const { now } = Date;
+  Date.now = () => time;
+  try {
+    return await run();
+  } finally {
+    Date.now = now;
+  }
+};
+
+// First, while the database is not there yet.
+test('previews a released build stored are read, and touched without being written again', async () => {
+  const old = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open('dirac-avatar-media', 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('media').createIndex('lastUsed', 'lastUsed');
+      request.result.createObjectStore('meta');
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  await new Promise<void>((resolve, reject) => {
+    const tx = old.transaction(['media', 'meta'], 'readwrite');
+    tx.objectStore('media').put(
+      { blob: new Blob(['released']), bytes: 8, lastUsed: Date.now() - 3 * HOUR },
+      'released'
+    );
+    tx.objectStore('meta').put(4, 'epoch');
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  old.close();
+  fileWrites.length = 0;
+  const read = await readAvatarMedia('released');
+  assert.equal(await read.blob?.text(), 'released');
+  assert.equal(read.epoch, 4);
+  assert.equal(await (await readAvatarMedia('released')).blob?.text(), 'released');
+  assert.deepEqual(fileWrites, []);
+});
+
+// WebKit cannot read a stored file again, until the browser restarts, once
+// the record holding it was rewritten.
+test('a stored preview is never written again, and its use still counts for eviction', async () => {
+  await clearAvatarMediaStore();
+  fileWrites.length = 0;
+  const now = Date.now();
+  const blob = () => new Blob([new Uint8Array(AVATAR_ENTRY_BYTES)]);
+  const { epoch } = await readAvatarMedia('touched');
+  await at(now - 3 * HOUR, () => write('touched', blob(), epoch));
+  await at(now - 2 * HOUR, async () => {
+    for (let i = 0; i < 15; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await write(`untouched-${i}`, blob(), epoch);
+    }
+  });
+  // Used now: this is what a released build wrote over the file.
+  await at(now, () => readAvatarMedia('touched'));
+  // One over the budget: the least recently used goes, not the touched one.
+  await at(now, () => write('new', blob(), epoch));
+  assert.ok((await readAvatarMedia('touched')).blob);
+  assert.equal((await readAvatarMedia('untouched-0')).blob, undefined);
+  assert.ok((await readAvatarMedia('untouched-1')).blob);
+  assert.deepEqual(fileWrites, []);
+});
+
 test('avatar variants normalize legacy/authenticated URLs and measured DPR sizes', () => {
   const mx: any = { getHomeserverUrl: () => 'https://matrix.test' };
   assert.equal(
