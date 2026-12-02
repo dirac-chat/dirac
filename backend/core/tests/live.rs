@@ -816,7 +816,7 @@ async fn an_unverified_device_verifies_a_user(
         },
     )
     .await;
-    ui.wait(bob_flow, "the request to reach Bob", |r| {
+    ui.wait(bob_flow, "the new device's request to reach Bob", |r| {
         (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "requested").then_some(())
     })
     .await;
