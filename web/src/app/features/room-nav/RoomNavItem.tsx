@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import {
   Avatar,
+  Badge,
   Box,
   Icon,
   IconButton,
@@ -21,6 +22,7 @@ import {
   RectCords,
   Spinner,
 } from 'folds';
+import { useAtom, useAtomValue } from 'jotai';
 import { useFocusWithin, useHover } from 'react-aria';
 import { FocusTrap } from 'focus-trap-react';
 import {
@@ -59,9 +61,20 @@ import { useWarmRoom } from '../../hooks/useWarmRoom';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { useRoomSummary, useRooms } from '../../hooks/useRooms';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
-import { aliasOrRoomId, roomAvatarMxc } from '../../state/rooms';
+import { aliasOrRoomId, isCallRoom, roomAvatarMxc } from '../../state/rooms';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
+import { StackedAvatar } from '../../components/stacked-avatar';
+import { UserAvatar } from '../../components/user-avatar';
+import { memberName, useMembersOf } from '../../hooks/useMembers';
+import { useMediaUrl } from '../../hooks/useMediaClient';
+import { useCallEmbed, useCallStart } from '../../hooks/useCallEmbed';
+import { useCallPreferencesAtom } from '../../state/hooks/callPreferences';
+import { callChatAtom } from '../../state/callEmbed';
+import { useLivekitSupport } from '../../hooks/useLivekitSupport';
+import { useDesktopSettings } from '../../hooks/useDesktopSettings';
+import { areCallsDisabled } from '../../utils/desktop';
+import * as css from './styles.css';
 
 type RoomNavItemMenuProps = {
   room: RoomSummary;
@@ -243,6 +256,66 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
   }
 );
 
+const CALL_MEMBER_AVATAR_LIMIT = 3;
+
+/** Who is in the room's call: a few faces and how many there are. */
+function CallActivity({
+  roomId,
+  participants,
+  compact,
+}: {
+  roomId: string;
+  participants: string[];
+  compact: boolean;
+}) {
+  const mediaUrl = useMediaUrl();
+  const visible = participants.slice(0, CALL_MEMBER_AVATAR_LIMIT);
+  const lookup = useMembersOf(roomId, visible);
+  return (
+    <Box as="span" className={css.CallActivity}>
+      <Box as="span" className={css.CallAvatarStack}>
+        {visible.map((userId) => {
+          const member = lookup(userId);
+          const name = memberName(member, userId);
+          return (
+            <StackedAvatar key={userId} size="200" variant="Background" radii="Pill" title={name}>
+              <UserAvatar
+                userId={userId}
+                src={mediaUrl(member?.avatarUrl, 48)}
+                alt={name}
+                renderFallback={() => <Icon size="50" src={Icons.User} filled />}
+              />
+            </StackedAvatar>
+          );
+        })}
+      </Box>
+      <Badge className={css.CallCount} variant="Critical" fill="Solid" size="400">
+        <Text as="span" size="L400" truncate>
+          {compact ? participants.length : `${participants.length} Live`}
+        </Text>
+      </Badge>
+    </Box>
+  );
+}
+
+function CallChatToggle() {
+  const [chat, setChat] = useAtom(callChatAtom);
+
+  return (
+    <IconButton
+      onClick={() => setChat(!chat)}
+      aria-pressed={chat}
+      aria-label="Toggle Chat"
+      variant="Background"
+      fill="None"
+      size="300"
+      radii="300"
+    >
+      <Icon size="50" src={Icons.Message} filled={chat} />
+    </IconButton>
+  );
+}
+
 type RoomNavItemProps = {
   roomId: string;
   selected: boolean;
@@ -300,6 +373,27 @@ function RoomNavRow({
 
   const optionsVisible = hover || !!menuAnchor;
 
+  const callRoom = isCallRoom(room);
+  const participants = room.call?.participants ?? [];
+  const startCall = useCallStart(direct);
+  const callEmbed = useCallEmbed();
+  const callPref = useAtomValue(useCallPreferencesAtom());
+  const livekitSupported = useLivekitSupport();
+  const desktopSettings = useDesktopSettings();
+  const callsDisabled = desktopSettings ? desktopSettings.callsDisabled : areCallsDisabled();
+  // A call room's row, clicked again once the room is open, joins its call.
+  const handleStartCall: MouseEventHandler<HTMLAnchorElement> = (evt) => {
+    // Falls through to plain navigation; the call view then says why there
+    // is no call instead of silently doing nothing.
+    if (callsDisabled) return;
+    if (!livekitSupported && participants.length === 0) return;
+    if (callEmbed) return;
+    if (selected) {
+      evt.preventDefault();
+      startCall(room.roomId, participants.length > 0, callPref);
+    }
+  };
+
   const avatarNode = (
     <Avatar size="200" radii="400">
       {showAvatar ? (
@@ -343,6 +437,9 @@ function RoomNavRow({
       {!optionsVisible && notificationMode !== RoomNotificationMode.Default && (
         <Icon size="50" src={getRoomNotificationModeIcon(notificationMode)} />
       )}
+      {participants.length > 0 && (
+        <CallActivity roomId={room.roomId} participants={participants} compact={optionsVisible} />
+      )}
     </Box>
   );
   const navItemContentStyle = optionsVisible ? { paddingRight: config.space.S100 } : undefined;
@@ -376,20 +473,31 @@ function RoomNavRow({
           >
             {avatarNode}
           </Box>
-          <NavLink to={linkPath} replace={replaceHistory}>
+          <NavLink
+            to={linkPath}
+            replace={replaceHistory}
+            onClick={callRoom ? handleStartCall : undefined}
+          >
             <NavItemContent style={{ paddingLeft: 0, ...navItemContentStyle }}>
               {contentNode}
             </NavItemContent>
           </NavLink>
         </Box>
       ) : (
-        <NavLink to={linkPath} replace={replaceHistory}>
+        <NavLink
+          to={linkPath}
+          replace={replaceHistory}
+          onClick={callRoom ? handleStartCall : undefined}
+        >
           <NavItemContent style={navItemContentStyle}>{contentNode}</NavItemContent>
         </NavLink>
       )}
       {(itemOptions || optionsVisible) && (
         <NavItemOptions>
           {itemOptions}
+          {optionsVisible && selected && (callEmbed?.roomId === room.roomId || callRoom) && (
+            <CallChatToggle />
+          )}
           {optionsVisible && (
             <PopOut
               anchor={menuAnchor}

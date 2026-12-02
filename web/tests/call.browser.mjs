@@ -141,6 +141,13 @@ const run = async (sessions) => {
   await openRoom(two);
 
   const callButton = (page) => page.getByTestId('room-call');
+  // How many are in the call: on the call bar of one in it, and on the
+  // room's row in the room list.
+  const callBar = (page, count) =>
+    page.getByRole('button', { name: 'Live' }).filter({ hasText: `${count} Live` });
+  // (A row under the pointer shows the count alone.)
+  const roomRow = (page, count) =>
+    page.locator(`[data-room-id="${roomId}"]`).getByText(new RegExp(`^${count}( Live)?$`));
 
   // Without a call transport the button says why it cannot call.
   if ((await callButton(one.page).isDisabled()) && !focus) {
@@ -156,17 +163,18 @@ const run = async (sessions) => {
   await one.page.locator('iframe[title="Call Embed"]').waitFor({ state: 'attached', ...PATIENCE });
   await eventually(async () => (await membership(caller)).length === 1, PATIENCE);
   // The call bar shows the room and the one person in it.
-  await one.page.getByText('1 Live').waitFor(PATIENCE);
+  await callBar(one.page, 1).waitFor(PATIENCE);
 
   // The second account sees the call going on in the room, and joins it.
+  await roomRow(two.page, 1).waitFor(PATIENCE);
   await eventually(
     async () => (await callButton(two.page).getAttribute('aria-label')) === 'Join Call',
     PATIENCE
   );
   await callButton(two.page).click();
   await eventually(async () => (await membership(callee)).length === 1, PATIENCE);
-  await one.page.getByText('2 Live').waitFor(PATIENCE);
-  await two.page.getByText('2 Live').waitFor(PATIENCE);
+  await callBar(one.page, 2).waitFor(PATIENCE);
+  await callBar(two.page, 2).waitFor(PATIENCE);
 
   // Real media both ways: each plays the other's video next to its own, and
   // hears the other.
@@ -187,7 +195,8 @@ const run = async (sessions) => {
   await one.page
     .locator('iframe[title="Call Embed"]')
     .waitFor({ state: 'detached', timeout: 30_000 });
-  await two.page.getByText('1 Live').waitFor(PATIENCE);
+  await callBar(two.page, 1).waitFor(PATIENCE);
+  await roomRow(one.page, 1).waitFor(PATIENCE);
   // The room is back to its chat for the one who left, with the call still
   // going on there.
   await one.page.getByTestId('timeline').waitFor(PATIENCE);
@@ -233,6 +242,19 @@ const run = async (sessions) => {
   // The callee looks at another room meanwhile.
   const ring = two.page.getByTestId('incoming-calls');
 
+  // The ring shows; if it does not, what the room holds says whether it was sent.
+  const rung = async () => {
+    try {
+      await ring.waitFor(PATIENCE);
+    } catch (error) {
+      const events = await caller.latest(dmId, 20);
+      const seen = events.map((event) => `${event.type} ${event.sender}`);
+      throw new Error(`no ring shown; the room's latest events: ${JSON.stringify(seen)}`, {
+        cause: error,
+      });
+    }
+  };
+
   const hangUp = async (who, page) => {
     const end = page.getByRole('button', { name: 'End', exact: true }).first();
     if (await end.isVisible()) await end.click();
@@ -241,7 +263,7 @@ const run = async (sessions) => {
 
   await callButton(one.page).click(PATIENCE);
   await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);
-  await ring.waitFor(PATIENCE);
+  await rung();
   await ring.getByRole('button', { name: 'Decline' }).click();
   await ring.waitFor({ state: 'detached', ...PATIENCE });
   await eventually(
@@ -259,11 +281,11 @@ const run = async (sessions) => {
 
   await callButton(one.page).click(PATIENCE);
   await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);
-  await ring.waitFor(PATIENCE);
+  await rung();
   await ring.getByRole('button', { name: 'Voice' }).click();
   await eventually(async () => (await dmMembership(callee)).length === 1, PATIENCE);
   await ring.waitFor({ state: 'detached', ...PATIENCE });
-  await one.page.getByText('2 Live').waitFor(PATIENCE);
+  await callBar(one.page, 2).waitFor(PATIENCE);
   await hangUp(caller, one.page);
   await hangUp(callee, two.page);
   results.ring = 'decline, answer';
