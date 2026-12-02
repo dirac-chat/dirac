@@ -211,6 +211,40 @@ test("a tab that lets go of an account's records leaves them to another tab", as
   assert.deepEqual(await first.takeJournalRecords(account, DEVICE), []);
 });
 
+test('a take answered after the tab let go of the account still leaves the records to another tab', async () => {
+  const account = newAccount();
+  const first = await openTab();
+  const second = await openTab();
+  await write(second, account, 'late');
+
+  // The first tab starts taking the account's records up: the question which
+  // tabs are open is held.
+  const { locks } = navigator;
+  const query = locks.query.bind(locks);
+  let answer = () => {};
+  const asked = new Promise<void>((resolve) => {
+    locks.query = () =>
+      new Promise((answered) => {
+        answer = () => {
+          locks.query = query;
+          answered(query());
+        };
+        resolve();
+      });
+  });
+  const taking = first.takeJournalRecords(account, DEVICE);
+  await asked;
+
+  // It shows another account before the answer comes, and lets go.
+  const releasing = first.releaseJournalRecords(account, () => false);
+  answer();
+  assert.deepEqual(ids(await taking), ['late']);
+  await releasing;
+
+  // The take, answered late, did not keep the record from the other tab.
+  assert.deepEqual(ids(await second.takeJournalRecords(account, DEVICE)), ['late']);
+});
+
 test('a submission older than seven days is deleted, in any account', async () => {
   const account = newAccount();
   const other = newAccount();
