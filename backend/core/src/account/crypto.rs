@@ -36,6 +36,13 @@ pub(super) fn recovery_error(error: RecoveryError) -> BackendError {
         RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(_)) => {
             BackendError::new(ErrorCode::BadRequest, "wrong recovery key or passphrase")
         }
+        // This device knew an older backup: acting on it would undo what
+        // another device did.
+        RecoveryError::BackupChangedElsewhere => BackendError::new(
+            ErrorCode::BadRequest,
+            "the key backup changed on another device; verify this device again \
+             with your recovery key first",
+        ),
         other => BackendError::internal(other.to_string()),
     }
 }

@@ -1712,6 +1712,70 @@ async fn recovery_and_backup_are_managed(
         "a new key keeps the backup"
     );
 
+    // Another client replaces the backup: this device stops using the old
+    // one, and neither changes the recovery key nor turns recovery off over
+    // the new one. Once that backup is deleted too, turning off goes ahead.
+    let other_backup = ui
+        .request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: "POST".to_owned(),
+                path: "/_matrix/client/v3/room_keys/version".to_owned(),
+                query: None,
+                body: Some(json!({
+                    "algorithm": "m.megolm_backup.v1.curve25519-aes-sha2",
+                    "auth_data": { "public_key": "3f3HZ0yI1k1nNzpMmxGSmQ3ZRoaIvbkyXgsIQ8ADK2o" },
+                })),
+            },
+        )
+        .await["version"]
+        .as_str()
+        .expect("the other client's backup")
+        .to_owned();
+    let refused = ui
+        .try_request::<p::CryptoDisableRecovery>(Some(account), Empty {})
+        .await
+        .expect_err("no turning off over another device's backup");
+    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    assert!(refused.message.contains("another device"), "{refused:?}");
+    ui.wait(backup, "the device to let go of the replaced backup", |r| {
+        (r.value["state"] != "enabled").then_some(())
+    })
+    .await;
+    // Its recovery is no longer complete: the new backup's key comes with the
+    // recovery key.
+    let refused = ui
+        .try_request::<p::CryptoChangeRecoveryKey>(Some(account), EnableRecoveryParams::default())
+        .await
+        .expect_err("no new key with a stale backup key");
+    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    assert_eq!(
+        backup_and_recovery(ui, account).await.0,
+        json!(other_backup),
+        "the other client's backup stays"
+    );
+    ui.request::<p::RawRequest>(
+        Some(account),
+        RawRequestParams {
+            method: "DELETE".to_owned(),
+            path: format!("/_matrix/client/v3/room_keys/version/{other_backup}"),
+            query: None,
+            body: None,
+        },
+    )
+    .await;
+    // The device's own backup is the current one again, and it uses it.
+    ui.request::<p::CryptoBackupInfo>(Some(account), Empty {})
+        .await;
+    ui.wait(backup, "the device to use its backup again", |r| {
+        (r.value["state"] == "enabled").then_some(())
+    })
+    .await;
+    ui.wait(session, "recovery to be whole again", |r| {
+        (r.value["recovery"] == "enabled").then_some(())
+    })
+    .await;
+
     // Turning recovery off deletes the backup and the secret storage, and
     // records the backup as turned off.
     ui.request::<p::CryptoDisableRecovery>(Some(account), Empty {})

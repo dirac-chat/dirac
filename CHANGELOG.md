@@ -80,6 +80,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - With two accounts on the same homeserver, the preview of a file that is not uploaded yet shows in each account.
 - The desktop and Android apps no longer keep a copy of a file that is waiting to be uploaded in their media cache.
 - If Dirac closes or loses its connection while it resets device verification, it finishes the reset as soon as your homeserver has taken it, also after a restart. Before, none of your devices could verify others after that.
+- When another device deletes or replaces your encryption backup, the backup settings show it, and this device no longer turns recovery off or changes your Recovery Key over the new backup. Turning recovery off on another device shows here without a restart, and a turn off interrupted half way is finished.
 
 ## [v1.9.3] - 2026-10-02
 

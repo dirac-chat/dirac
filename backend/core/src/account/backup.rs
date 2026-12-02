@@ -102,6 +102,11 @@ impl Active {
     }
 
     pub(super) async fn backup_info(&self) -> Result<BackupInfo> {
+        // A backup another client deleted or replaced is no longer shown as
+        // this device's.
+        if let Err(error) = self.client.encryption().backups().follow_server().await {
+            tracing::warn!(%error, "could not compare the backup with the server's");
+        }
         match self
             .client
             .send(get_latest_backup_info::v3::Request::new())
@@ -124,6 +129,10 @@ impl Active {
     pub(super) async fn restore_backup(&self) -> Result<RestoredBackup> {
         let _restoring = self.restoring.lock().await;
         let backups = self.client.encryption().backups();
+        backups
+            .follow_server()
+            .await
+            .map_err(IntoBackendError::into_backend_error)?;
         if backups.state() != BackupState::Enabled {
             return Err(BackendError::bad_request(
                 "this device does not use the key backup",
@@ -227,18 +236,33 @@ impl Active {
         Ok(())
     }
 
+    /// Whether this device holds every key of the account's identity while
+    /// the homeserver has no key backup.
+    async fn identity_held_without_backup(&self) -> Result<bool> {
+        let encryption = self.client.encryption();
+        let identity_held = encryption
+            .cross_signing_status()
+            .await
+            .is_some_and(|status| status.is_complete());
+        Ok(identity_held
+            && !encryption
+                .backups()
+                .fetch_exists_on_server()
+                .await
+                .map_err(IntoBackendError::into_backend_error)?)
+    }
+
     /// Finishes or drops a change of recovery key the last run left half
-    /// done, see `crypto.changeRecoveryKey`.
+    /// done, see `crypto.changeRecoveryKey`, and finishes turning recovery
+    /// off.
     pub(super) async fn settle_recovery_key_change(&self) {
         let _resetting = self.resetting.lock().await;
-        if let Err(error) = self
-            .client
-            .encryption()
-            .recovery()
-            .resume_key_change()
-            .await
-        {
+        let recovery = self.client.encryption().recovery();
+        if let Err(error) = recovery.resume_key_change().await {
             tracing::warn!(%error, "could not settle an interrupted change of recovery key");
+        }
+        if let Err(error) = recovery.resume_disable().await {
+            tracing::warn!(%error, "could not finish turning recovery off");
         }
     }
 
@@ -246,9 +270,18 @@ impl Active {
     pub(super) async fn disable_recovery(&self) -> Result<()> {
         let _resetting = self.resetting.lock().await;
         let recovery = self.client.encryption().recovery();
+        // A turn off that stopped half way is finished, whatever state it
+        // left recovery in.
+        if recovery.disabling().await.map_err(recovery_error)? {
+            return recovery.resume_disable().await.map_err(recovery_error);
+        }
         match recovery.state() {
             RecoveryState::Disabled => return Ok(()),
             RecoveryState::Enabled => {}
+            // Without a backup on the server, a device that holds the
+            // account's identity leaves nothing behind: its recovery is
+            // incomplete only for want of a backup key.
+            RecoveryState::Incomplete if self.identity_held_without_backup().await? => {}
             // A device without every secret would leave a backup behind that
             // only another device could still open.
             RecoveryState::Incomplete | RecoveryState::Unknown => {
