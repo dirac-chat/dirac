@@ -629,6 +629,19 @@ fn head_or_get(
     response
 }
 
+/// The server name of the addresses the SDK's send queue gives the files
+/// of attachments it has not uploaded yet.
+const QUEUED_MEDIA_SERVER: &str = "send-queue.localhost";
+
+/// Whether this is the file of an attachment the send queue holds.
+fn queued_media(source: &MediaSource) -> bool {
+    matches!(
+        source,
+        MediaSource::Plain(mxc)
+            if mxc.server_name().is_ok_and(|server| server.as_str() == QUEUED_MEDIA_SERVER)
+    )
+}
+
 pub(crate) async fn respond(
     backend: &Backend,
     cache: &Cache,
@@ -664,10 +677,16 @@ pub(crate) async fn respond(
     }
     let decrypted = matches!(media.request.source, MediaSource::Encrypted(_));
     let head = method == tauri::http::Method::HEAD;
+    // The file of an unsent attachment, from the send queue. It is the
+    // queue's for as long as it is queued, and gone once the upload is done
+    // or cancelled: it is neither kept in the shared cache nor by the
+    // webview's.
+    let queued = queued_media(&media.request.source);
     // Where a whole answer must stay small, a whole file is fetched only if
     // it is small enough to be answered, and not read past that otherwise.
     if let Some(limit) = WHOLE_LIMIT
         && !head
+        && !queued
         && range.is_none()
         && matches!(media.request.format, MediaFormat::File)
         && cache.get(key).is_none()
@@ -681,15 +700,18 @@ pub(crate) async fn respond(
             Err(error) => return failure(failure_status(&error), &error.message),
         }
     }
-    let fetched = cache
-        .get_or_fetch(key, || async {
-            backend
-                .media_content(&media.account, &media.request)
-                .await
-                .map(Arc::new)
-                .map_err(|error| (failure_status(&error), error.message))
-        })
-        .await;
+    let fetch = || async {
+        backend
+            .media_content(&media.account, &media.request)
+            .await
+            .map(Arc::new)
+            .map_err(|error| (failure_status(&error), error.message))
+    };
+    let fetched = if queued {
+        fetch().await
+    } else {
+        cache.get_or_fetch(key, fetch).await
+    };
     let body = match fetched {
         Ok(body) => body,
         Err((status, message)) => return failure(status, &message),
@@ -699,7 +721,7 @@ pub(crate) async fn respond(
     } else {
         head_or_get(
             head,
-            body_response(&body, range, decrypted),
+            body_response(&body, range, decrypted || queued),
             WEBVIEW_SKIPS_TO_RANGE,
         )
     };
@@ -867,6 +889,24 @@ mod tests {
         assert_eq!(u64::from(settings.width), 96);
         assert_eq!(u64::from(settings.height), 40);
         assert!(settings.animated);
+    }
+
+    #[test]
+    fn tells_queued_files() {
+        let queued = parse(
+            "/%40ann%3Aexample.org/download/send-queue.localhost/abc",
+            None,
+        )
+        .unwrap();
+        assert!(queued_media(&queued.request.source));
+        let remote = parse("/%40ann%3Aexample.org/download/example.org/abc", None).unwrap();
+        assert!(!queued_media(&remote.request.source));
+        let lookalike = parse(
+            "/%40ann%3Aexample.org/download/send-queue.localhost.example.org/abc",
+            None,
+        )
+        .unwrap();
+        assert!(!queued_media(&lookalike.request.source));
     }
 
     #[test]
