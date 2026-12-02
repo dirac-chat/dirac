@@ -552,4 +552,9 @@ const api = {
   stats: getMediaCacheStats,
 };
 exposeMockBackend(backend);
-(window as any).packTests = api;
+declare global {
+  interface Window {
+    packTests: typeof api;
+  }
+}
+window.packTests = api;

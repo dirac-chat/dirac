@@ -202,7 +202,7 @@ const listed = (page) =>
     if (window.accountsHandle === undefined) {
       window.accountsHandle = window.backendHarness.open('accounts', {});
     }
-    return window.backendHarness.read(window.accountsHandle)?.items ?? [];
+    return /** @type {any} */ (window.backendHarness.read(window.accountsHandle))?.items ?? [];
   });
 
 /** A value the backend keeps in the browser, by key. */

@@ -5,10 +5,17 @@
 
 type Native = { openerFails: boolean; opened: string[] };
 
+/** What the pages and suites use of Tauri's internals. */
+type TauriInternals = {
+  invoke: (cmd: string, args?: any, options?: unknown) => Promise<any>;
+  convertFileSrc?: (path: string, protocol?: string) => string;
+  [key: string]: unknown;
+};
+
 declare global {
   interface Window {
     native?: Native;
-    __TAURI_INTERNALS__?: unknown;
+    __TAURI_INTERNALS__?: TauriInternals;
   }
 }
 

@@ -1,12 +1,18 @@
 {
   // The harness pages of the browser suites (`tests/*.harness.tsx`), under the
   // app's own settings. A page that no longer compiles against the app fails
-  // on load, and its suite with it.
+  // on load, and its suite with it. Its declarations (in `tmp/`) give the
+  // suites (`tsconfig.suites.json`) the types of what each page puts on
+  // `window`.
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "target": "ES2022",
-    "module": "ES2022"
+    "module": "ES2022",
+    "composite": true,
+    "emitDeclarationOnly": true,
+    "outDir": "tmp/types/harness",
+    "tsBuildInfoFile": "tmp/types/harness.tsbuildinfo"
   },
-  "include": ["src/**/*.d.ts", "tests/**/*.ts", "tests/**/*.tsx"],
-  "exclude": ["tests/suites.d.ts"]
+  "include": ["src", "src/**/*.json", "tests/**/*.ts", "tests/**/*.tsx"],
+  "exclude": ["tests/suites-globals.ts"]
 }

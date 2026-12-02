@@ -1,8 +1,23 @@
-// Globals the browser suites read in the page: the test API a harness page
-// puts on `window`, and the records and hooks a suite installs there itself
-// before the app loads. Typed loosely; the harness pages are checked on their
-// own (`tsconfig.harness.json`).
-export {};
+// Globals the browser suites read in the page.
+//
+// A harness page declares the API it puts on `window` with its type
+// (`declare global`), and these imports bring those declarations in, from
+// the harness project's output (`tsconfig.harness.json`): a suite calling a
+// helper that is gone, or with the wrong arguments, fails the check.
+import type {} from './backend.harness';
+import type {} from './emoji-usage.harness';
+import type {} from './login-switch.harness';
+import type {} from './pack-management.harness';
+import type {} from './pack-media.harness';
+import type {} from './search-settings.harness';
+import type {} from './support/mockBackend';
+import type {} from './uia-fallback.harness';
+
+// What is left is untyped: the records and hooks a suite installs on
+// `window` itself before the app loads, and the APIs of harness pages that
+// build them inline (avatar-media, editor, message-edit, mobile-surfaces,
+// recent-mentions, timeline-touch). Such a page gets its global typed by
+// declaring it, and its line here goes.
 
 declare global {
   // Page code in the suites reads what a selector found as the HTML element
@@ -23,12 +38,10 @@ declare global {
     answerTakeover: any;
     autocompleteBlurs: any;
     avatarTests: any;
-    backendHarness: any;
     bus: any;
     deletionWaits: any;
     done: any;
     editorTests: any;
-    emojiUsageTests: any;
     fingers: any;
     freeValues: any;
     heard: any;
@@ -36,35 +49,22 @@ declare global {
     heldIndexFile: any;
     heldStore: any;
     hiddenListWrites: any;
-    loginHarness: any;
     logout: any;
     lookedUp: any;
     lookup: any;
     mentionHarness: any;
     messageEditTests: any;
     mobileSurfaceTests: any;
-    /** The mock backend's record (`exposeMockBackend` in `support/mockBackend.tsx`). */
-    mockBackend: {
-      calls(): { method: string; params: unknown; account: string | undefined }[];
-      unhandled(): string[];
-      answered(): number;
-    };
-    native: any;
-    packManagement: any;
-    packTests: any;
     releaseLocks: any;
     releaseOlderHub: any;
     releaseTake: any;
     releaseWorkerLock: any;
     removals: any;
     removed: any;
-    searchHarness: any;
     takeoverAsked: any;
     testNotifications: any;
-    __TAURI_INTERNALS__: any;
     testSounds: any;
     timelineTests: any;
     tokenTapFocuses: any;
-    uiaHarness: any;
   }
 }
