@@ -75,6 +75,9 @@ macro_rules! other_device {
 const LOOK_BACK: u16 = 20;
 /// How long a request found that way waits at most for the next sync.
 const SETTLE: Duration = Duration::from_secs(3);
+/// How long a request the SDK announces waits before it is followed, by
+/// when what came after it with the same sync or history is taken in too.
+const ANNOUNCED_SETTLE: Duration = Duration::from_secs(1);
 /// The waits before each reading back of an identity this account just
 /// signed, about 30 seconds in all.
 const READ_BACK: [Duration; 7] = [
@@ -347,6 +350,31 @@ impl Verifications {
         active.keep(spawn(
             async move { this.look_again_on_devices(&client).await },
         ));
+        let this = self.clone();
+        let client = active.client.clone();
+        active.keep(spawn(async move { this.follow_announced(&client).await }));
+    }
+
+    /// Follows the requests the SDK announces as it takes them in. The
+    /// handlers below see a request that comes readable with a sync, and the
+    /// history of a room just joined; one decrypted only when its room key
+    /// came, or set aside until the keys of the device that sent it came,
+    /// arrives only this way. It is followed after a moment, so that a
+    /// cancel or done that came with it ends it first and it is not asked.
+    async fn follow_announced(self: &Arc<Self>, client: &Client) {
+        let Some(requests) = client.encryption().incoming_verification_requests().await else {
+            return;
+        };
+        let mut requests = pin!(requests);
+        while let Some(request) = requests.next().await {
+            let this = self.clone();
+            spawn(async move {
+                sleep(ANNOUNCED_SETTLE).await;
+                if !request.we_started() && !request.is_done() && !request.is_cancelled() {
+                    this.follow(request, true, false);
+                }
+            });
+        }
     }
 
     /// Looks through the rooms in `look_again` again once keys of theirs
