@@ -8321,7 +8321,8 @@ async fn a_homeserver_without_presence_costs_one_look() {
 }
 
 /// The account's status message, set in another client while Dirac is in
-/// use, stays: every change Dirac tells reads it first.
+/// use, stays: every change Dirac tells reads it first. Signing out tells
+/// offline.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_status_set_elsewhere_stays() {
     let Some((homeserver, accounts)) = live() else {
@@ -8386,10 +8387,24 @@ async fn a_status_set_elsewhere_stays() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
-    let told = told.lock().unwrap();
-    for body in &told[from..] {
-        assert_eq!(body["status_msg"], "Out to lunch", "{told:?}");
+    {
+        let told = told.lock().unwrap();
+        for body in &told[from..] {
+            assert_eq!(body["status_msg"], "Out to lunch", "{told:?}");
+        }
     }
+
+    // Signing out tells offline first, the status still kept.
+    ui.request::<p::AuthLogout>(Some(&viewer), Empty {}).await;
+    let last = told.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last["presence"], "offline", "{last:?}");
+    assert_eq!(last["status_msg"], "Out to lunch", "{last:?}");
+    let lines = proxy.lines("");
+    let put = lines
+        .iter()
+        .rposition(|(_, l)| l.starts_with("PUT ") && l.contains("/presence/"));
+    let logout = lines.iter().position(|(_, l)| l.contains("/logout"));
+    assert!(put < logout && logout.is_some(), "{lines:?}");
 }
 
 /// A member list of a few hundred members on a real homeserver: how fast it

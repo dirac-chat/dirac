@@ -126,6 +126,10 @@ pub(crate) const HEARTBEAT: Duration = Duration::from_secs(25);
 /// the UI's to decide; this is how long a change of windows waits before it
 /// is told, so that a window replacing another tells nothing in between.
 const OWN_SETTLE: Duration = Duration::from_millis(500);
+/// The account's state changes at most this often (Synapse takes one a
+/// change about every ten seconds), so that switching windows back and
+/// forth does not flicker for everyone else.
+const OWN_SPACING: Duration = Duration::from_secs(10);
 
 /// Whether the app is in the background, for every account.
 static IN_BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1136,14 +1140,10 @@ pub(crate) async fn own_task(active: Arc<Active>) {
                 presence.schedule.lock().unwrap().disabled,
             )
         };
-        let due = match told {
-            _ if disabled => None,
-            // Nothing was told yet, and nothing visible wants anything.
-            None if wanted == PresenceState::Offline => None,
-            Some((state, _)) if state != wanted => Some(now),
-            None => Some(now),
-            Some((PresenceState::Offline, _)) => None,
-            Some((_, at)) => Some(at + HEARTBEAT),
+        let due = if disabled {
+            None
+        } else {
+            own_due(told, wanted, now)
         };
         let due = match (due, paused) {
             (Some(due), Some(paused)) => Some(due.max(paused)),
@@ -1165,6 +1165,25 @@ pub(crate) async fn own_task(active: Arc<Active>) {
             }
             None => woken.await,
         }
+    }
+}
+
+/// When the account's state is to be told next, if at all: at once the
+/// first time, then a change no sooner than [`OWN_SPACING`] after the last
+/// one, so that a window hidden and shown again in between tells nothing;
+/// and the same state again every [`HEARTBEAT`] while it is not offline.
+fn own_due(
+    told: Option<(PresenceState, Instant)>,
+    wanted: PresenceState,
+    now: Instant,
+) -> Option<Instant> {
+    match told {
+        // Nothing was told yet, and nothing visible wants anything.
+        None if wanted == PresenceState::Offline => None,
+        None => Some(now),
+        Some((state, at)) if state != wanted => Some(at + OWN_SPACING),
+        Some((PresenceState::Offline, _)) => None,
+        Some((_, at)) => Some(at + HEARTBEAT),
     }
 }
 
@@ -1866,6 +1885,35 @@ mod tests {
         assert_eq!(schedule.next(start, told), Next::Probe);
         let done = OwnView::default();
         assert_eq!(schedule.next(start, done), Next::Check(user(1), Kind::Fill));
+    }
+
+    #[test]
+    fn the_own_state_changes_at_most_every_ten_seconds() {
+        let now = Instant::now();
+        assert_eq!(own_due(None, PresenceState::Offline, now), None);
+        assert_eq!(own_due(None, PresenceState::Online, now), Some(now));
+        // Online two seconds ago, hidden now: offline eight seconds later,
+        // and nothing if the window shows again before.
+        let online = Some((PresenceState::Online, now - Duration::from_secs(2)));
+        assert_eq!(
+            own_due(online, PresenceState::Offline, now),
+            Some(now + Duration::from_secs(8))
+        );
+        assert_eq!(
+            own_due(online, PresenceState::Online, now),
+            Some(now + Duration::from_secs(23))
+        );
+        // A change long after the last goes at once.
+        let long_ago = Some((PresenceState::Online, now - Duration::from_secs(60)));
+        assert!(own_due(long_ago, PresenceState::Unavailable, now).unwrap() <= now);
+        assert_eq!(
+            own_due(
+                Some((PresenceState::Offline, now)),
+                PresenceState::Offline,
+                now
+            ),
+            None
+        );
     }
 
     #[test]

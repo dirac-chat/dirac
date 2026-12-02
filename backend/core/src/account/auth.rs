@@ -1506,6 +1506,9 @@ impl Inner {
                 .save(&teardown_key(&self.slot), "1")
                 .await
                 .context("starting to sign out")?;
+            // Others see the account leave now, not when the homeserver's
+            // own timer runs out.
+            super::presence::tell_offline(&active).await;
             super::stop_sync(&active.sync).await;
             // Before the stores go: nothing queued goes out after this.
             super::send_queue::purge(&active.client, &active.queue_gate).await;
