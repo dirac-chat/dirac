@@ -64,8 +64,6 @@ const api = {
   versions,
   request: <M extends keyof Commands>(method: M, params: Commands[M]['params'], account?: string) =>
     harness().client.request(method, params, account),
-  /** Hands the account's worker a file with this text, as a picked file would be. */
-  stage: (text: string, account?: string) => harness().client.stage(new Blob([text]), account),
   open: <S extends keyof Streams>(stream: S, params: Streams[S]['params'], account?: string) => {
     const { replica } = harness();
     const store: StreamStore = replica.store(stream, params, account);

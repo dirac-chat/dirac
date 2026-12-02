@@ -404,7 +404,10 @@ try {
   const keys = await second.evaluate(
     async ([account]) => {
       const h = window.backendHarness;
-      const pause = () => new Promise((resolve) => setTimeout(resolve, 50));
+      const pause = () =>
+        new Promise((resolve) => {
+          setTimeout(resolve, 50);
+        });
       const whoami = { method: 'GET', path: '/_matrix/client/v3/account/whoami' };
       // Runs the operation, sends a request while it runs, and says when each
       // ended, in milliseconds from when the request went out.
@@ -425,7 +428,8 @@ try {
         h.request('crypto.exportKeys', { passphrase: 'tide tables' }, account)
       );
       const { data } = exported.reply;
-      const file = await h.stage(data, account);
+      const bytes = Array.from(new TextEncoder().encode(data));
+      const file = await h.stage(bytes, 'text/plain', account);
       const imported = await during(() =>
         h.request('crypto.importKeys', { passphrase: 'tide tables', file }, account)
       );
