@@ -84,6 +84,10 @@ import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { useJoinedSpaceHierarchy, useSpaceId } from '../../../hooks/useSpaceRooms';
 import { aliasOrRoomId } from '../../../state/rooms';
+import { useSetting } from '../../../state/hooks/settings';
+import { settingsAtom } from '../../../state/settings';
+import { useOwnPermissions, useRoomDetails } from '../../../hooks/useRoomDetails';
+import { InviteUserPrompt } from '../../../components/invite-user-prompt';
 
 type SpaceMenuProps = {
   spaceId: string;
@@ -93,6 +97,11 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, request
   const rooms = useRooms();
   const command = useCommand();
   const roomToParents = useAtomValue(roomToParentsAtom);
+  const [developerTools] = useSetting(settingsAtom, 'developerTools');
+  const permissions = useOwnPermissions(useRoomDetails(spaceId));
+  const canInvite = permissions.action('invite');
+  const { navigateRoom } = useRoomNavigate();
+  const [invitePrompt, setInvitePrompt] = useState(false);
 
   const allChild = useSpaceChildren(
     allRoomsAtom,
@@ -117,9 +126,21 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, request
     requestClose();
   };
 
+  const handleInvite = () => {
+    setInvitePrompt(true);
+  };
+
+  const handleOpenTimeline = () => {
+    navigateRoom(spaceId);
+    requestClose();
+  };
+
   return (
     <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
       <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+        {invitePrompt && (
+          <InviteUserPrompt roomId={spaceId} requestClose={() => setInvitePrompt(false)} />
+        )}
         <MarkAsReadMenuItem
           roomIds={allChild}
           requestClose={requestClose}
@@ -130,6 +151,20 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, request
       </Box>
       <Line variant="Surface" size="300" />
       <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+        <MenuItem
+          onClick={handleInvite}
+          variant="Primary"
+          fill="None"
+          size="300"
+          after={<Icon size="100" src={Icons.UserPlus} />}
+          radii="300"
+          aria-pressed={invitePrompt}
+          disabled={!canInvite}
+        >
+          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+            Invite
+          </Text>
+        </MenuItem>
         <MenuItem
           onClick={handleCopyLink}
           size="300"
@@ -150,6 +185,18 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, request
             Space Settings
           </Text>
         </MenuItem>
+        {developerTools && (
+          <MenuItem
+            onClick={handleOpenTimeline}
+            size="300"
+            after={<Icon size="100" src={Icons.Terminal} />}
+            radii="300"
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              Event Timeline
+            </Text>
+          </MenuItem>
+        )}
       </Box>
       <Line variant="Surface" size="300" />
       <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>

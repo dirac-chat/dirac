@@ -36,6 +36,14 @@ const run = async (page) => {
   const enc = encodeURIComponent;
   const button = (name, scope = page) => scope.getByRole('button', { name, exact: true });
   const menuItem = (name) => page.getByRole('button', { name, exact: true }).last();
+  // A menu stays open behind the invite prompt it opened: both are closed.
+  const closeInvite = async () => {
+    await page.keyboard.press('Escape');
+    await page.locator('input[name="userIdInput"]').waitFor({ state: 'detached', ...PATIENCE });
+    const invite = page.getByRole('button', { name: 'Invite', exact: true });
+    if (await invite.count()) await page.keyboard.press('Escape');
+    await eventually(async () => (await invite.count()) === 0, PATIENCE);
+  };
   const stateOf = (roomId, type, stateKey = '') =>
     me.get(`/rooms/${enc(roomId)}/state/${type}/${enc(stateKey)}`).catch(() => undefined);
   const child = (spaceId, roomId) => stateOf(spaceId, 'm.space.child', roomId);
@@ -209,7 +217,44 @@ const run = async (page) => {
   await button('More options', page.getByTestId('lobby-header')).click();
   await menuItem('Invite').click();
   await page.locator('input[name="userIdInput"]').waitFor(PATIENCE);
+  await closeInvite();
+
+  // The space's own menu, beside its name, invites to it.
+  await button('Space options').click();
+  await menuItem('Invite').click();
+  await page.locator('input[name="userIdInput"]').fill(stranger.userId);
+  await page.locator('input[name="userIdInput"]').press('Enter');
+  await eventually(
+    async () => (await stateOf(fleet, 'm.room.member', stranger.userId))?.membership === 'invite',
+    PATIENCE
+  );
+  await closeInvite();
+
+  // The space's menu in the sidebar invites to it and opens its settings.
+  await page.locator(`button[data-id="${fleet}"]`).click({ button: 'right' });
+  await menuItem('Invite').click();
+  await page.locator('input[name="userIdInput"]').waitFor(PATIENCE);
+  await closeInvite();
+  await page.locator(`button[data-id="${fleet}"]`).click({ button: 'right' });
+  await menuItem('Space Settings').click();
+  await page.getByText('Space Access', { exact: true }).waitFor(PATIENCE);
   await page.keyboard.press('Escape');
+  await page.getByText('Space Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
+
+  // With the developer tools turned on, the space's menu opens its timeline.
+  await page.evaluate(() => {
+    const stored = JSON.parse(localStorage.getItem('settings') ?? '{}');
+    localStorage.setItem('settings', JSON.stringify({ ...stored, developerTools: true }));
+  });
+  await page.reload();
+  await lobby.waitFor(PATIENCE);
+  await button('Space options').click(PATIENCE);
+  await menuItem('Event Timeline').click();
+  await page.waitForURL(
+    (url) => decodeURIComponent(url.toString()).includes(`${fleet}/${fleet}`),
+    PATIENCE
+  );
+  await page.getByTestId('room-title').getByText('Fleet', { exact: true }).waitFor(PATIENCE);
 
   // A space the account is not in opens on what it is, and is joined from
   // there onto its lobby.
