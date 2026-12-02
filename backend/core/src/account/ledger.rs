@@ -99,7 +99,7 @@ use super::{
     Active,
     matching::{Matcher, Me, same_room_notifiers},
     unread::{
-        self, Counted, Counts, Edit, Revision, RoomKind, Rules, SCAN_LIMIT, Tallied, Tally,
+        self, Counted, Counts, Edit, Peek, Revision, RoomKind, Rules, SCAN_LIMIT, Tallied, Tally,
         latest_revision, peek, read_up_to, redaction_target, sdk_counts, server_counts,
         thread_root, ts_of,
     },
@@ -146,10 +146,6 @@ pub(crate) struct Ledger {
     /// The newest event when the entries were last complete, for the same
     /// position and basis.
     exact_at: Option<OwnedEventId>,
-    /// The homeserver's counts, for a room whose history could not be
-    /// fetched back to its receipt: the highest since the position last
-    /// moved.
-    server: Counts,
 }
 
 /// How far back the room's own timeline was looked at.
@@ -200,6 +196,9 @@ struct Look {
     met: HashSet<OwnedEventId>,
     /// Events that the redactions the look met remove.
     redacted: HashSet<OwnedEventId>,
+    /// Messages of the room's own timeline after the receipt that the look
+    /// met redacted.
+    redacted_messages: u32,
 }
 
 /// Looks at the room once; see the module's documentation. `unthreaded`:
@@ -225,6 +224,7 @@ async fn look(
         found: Vec::new(),
         met: HashSet::new(),
         redacted: HashSet::new(),
+        redacted_messages: 0,
     };
     let mut wanted: HashSet<&EventId> = unthreaded.iter().map(AsRef::as_ref).collect();
     // The edits seen so far, newer than what comes next, by the message they
@@ -333,6 +333,9 @@ async fn look(
                 main_done = true;
                 return None;
             }
+            if redacted_message(&peek) {
+                look.redacted_messages += 1;
+            }
             look.main.push(Entry {
                 ts: peek.origin_server_ts,
                 id: id.map(ToOwned::to_owned),
@@ -411,6 +414,19 @@ async fn look(
         }
     }
     look
+}
+
+/// Whether an event was a message before it was redacted.
+fn redacted_message(peek: &Peek) -> bool {
+    peek.unsigned.redacted_because.is_some()
+        && matches!(
+            peek.kind.as_str(),
+            "m.room.message"
+                | "m.room.encrypted"
+                | "m.sticker"
+                | "m.poll.start"
+                | "org.matrix.msc3381.poll.start"
+        )
 }
 
 /// The account's receipts for the room as a whole, public and private:
@@ -902,7 +918,6 @@ impl Book {
             // receipts.
             ledger.entries.retain(|_, entry| entry.root.is_some());
             ledger.exact_at = None;
-            ledger.server = Counts::default();
             ledger.position = Some(position);
         }
         let complete = on_reply.is_some() || look.stop != Stop::Held;
@@ -1041,9 +1056,18 @@ impl Book {
             let receipt = ledger.position.as_ref().and_then(|p| p.receipt.clone());
             if !kind.encrypted && self.chases.stuck(room_id, &receipt) {
                 // The history cannot be had: the homeserver's counts are all
-                // there is.
-                ledger.server = ledger.server.at_least(look.server);
-                counts = counts.at_least(ledger.server);
+                // there is, as it sends them now (it lowers them when it
+                // counted too much), less the redacted messages the look met
+                // after the receipt (Tuwunel and Continuwuity count those
+                // until they are read).
+                let redacted = look.redacted_messages;
+                let notifications = look.server.notifications.saturating_sub(redacted);
+                let server = Counts {
+                    messages: look.server.messages.saturating_sub(redacted),
+                    notifications,
+                    mentions: look.server.mentions.min(notifications),
+                };
+                counts = counts.at_least(server);
             }
             if !muted {
                 let target = Target {

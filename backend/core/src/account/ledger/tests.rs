@@ -31,6 +31,8 @@ enum Why {
     Read,
     /// A message was redacted.
     Redacted,
+    /// The homeserver lowered its count, where it stands in.
+    Server,
 }
 
 /// A room on a mocked homeserver, the account's client syncing it, and the
@@ -673,7 +675,7 @@ async fn backfill_resumes_after_transient_failures() {
 async fn the_homeservers_count_stands_in_where_history_cannot_be_had() {
     let mut lab = Lab::new().await;
     let one = lab.message("$one");
-    lab.sync(vec![one], (1, 0)).await;
+    lab.sync(vec![one.clone()], (1, 0)).await;
     lab.count().await;
     let receipt = lab.receipt("$one", None);
     lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
@@ -687,6 +689,10 @@ async fn the_homeservers_count_stands_in_where_history_cannot_be_had() {
         .clear_all_rooms()
         .await
         .unwrap();
+    // What the device missed meanwhile.
+    let missed: Vec<Value> = (0..3)
+        .map(|i| lab.message(&format!("$missed{i}")))
+        .collect();
     let two = lab.message("$two");
     lab.endless_history().await;
     lab.sync_with(vec![two], (3, 0), Some("gap"), None).await;
@@ -697,6 +703,30 @@ async fn the_homeservers_count_stands_in_where_history_cannot_be_had() {
     // The homeserver counts more, without events.
     lab.sync(vec![], (5, 0)).await;
     assert_eq!(lab.count().await.counts.messages, 5);
+    // And corrects itself for the same receipt: the stale count goes.
+    lab.sync(vec![], (4, 0)).await;
+    lab.why = Why::Server;
+    assert_eq!(lab.count().await.counts.messages, 4);
+    // A message it still counts is redacted (as Tuwunel and Continuwuity
+    // keep counting one until it is read): it counts no more.
+    let redaction = lab.redaction("$unsaid", "$two");
+    lab.sync(vec![redaction], (4, 0)).await;
+    lab.why = Why::Redacted;
+    assert_eq!(lab.count().await.counts.messages, 3);
+    // The history can be had again: the exact count is what the
+    // homeserver's count said, and nothing drops on the way.
+    let mut history = missed;
+    history.reverse();
+    history.push(one);
+    lab.server
+        .mock_room_messages()
+        .match_from("further")
+        .ok_json(json!({ "start": "further", "end": null, "chunk": history, "state": [] }))
+        .with_priority(1)
+        .mount()
+        .await;
+    let counting = lab.settle().await;
+    assert_eq!(counting.counts, counts(3, 0));
     lab.assert_never_back();
 }
 
