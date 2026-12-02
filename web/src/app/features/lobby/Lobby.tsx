@@ -3,15 +3,12 @@ import { Box, Chip, Icon, IconButton, Icons, Line, Scroll, Spinner, Text, config
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useAtom, useAtomValue } from 'jotai';
 import { useNavigate } from 'react-router-dom';
-import { JoinRule, RestrictedAllowType, Room } from 'matrix-js-sdk';
-import { RoomJoinRulesEventContent } from 'matrix-js-sdk/lib/types';
-import { IHierarchyRoom } from 'matrix-js-sdk/lib/@types/spaces';
-import { produce } from 'immer';
-import { useSpace } from '../../hooks/useSpace';
 import { Page, PageContent, PageContentCenter, PageHeroSection } from '../../components/page';
 import {
+  GetJoinedRoom,
   HierarchyItem,
   HierarchyItemSpace,
+  HierarchyRoom,
   useSpaceHierarchy,
 } from '../../hooks/useSpaceHierarchy';
 import { VirtualTile } from '../../components/virtualizer';
@@ -24,44 +21,47 @@ import { LobbyHeader } from './LobbyHeader';
 import { LobbyHero } from './LobbyHero';
 import { ScrollTopContainer } from '../../components/scroll-top-container';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
-import {
-  IPowerLevels,
-  PowerLevelsContextProvider,
-  usePowerLevels,
-  useRoomsPowerLevels,
-} from '../../hooks/usePowerLevels';
 import { mDirectAtom } from '../../state/mDirectList';
 import { makeLobbyCategoryId } from '../../state/closedLobbyCategories';
 import { useCategoryHandler } from '../../hooks/useCategoryHandler';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { allRoomsAtom } from '../../state/room-list/roomList';
-import { getCanonicalAliasOrRoomId, rateLimitedActions } from '../../utils/matrix';
+import { rateLimitedActions } from '../../utils/matrix';
 import { getSpaceRoomPath } from '../../pages/pathUtils';
 import { StateEvent } from '../../../types/matrix/room';
 import { CanDropCallback, useDnDMonitor } from './DnD';
 import { ASCIILexicalTable, orderKeys } from '../../utils/ASCIILexicalTable';
-import { getStateEvent } from '../../utils/room';
 import { useClosedLobbyCategoriesAtom } from '../../state/hooks/closedLobbyCategories';
 import {
-  makeCinnySpacesContent,
+  InCinnySpacesContent,
+  parseSidebarItems,
+  sidebarContent,
   sidebarItemWithout,
   useSidebarItems,
 } from '../../hooks/useSidebarItems';
-import { useOrphanSpaces } from '../../state/hooks/roomList';
+import { useOrphanSpaces } from '../../state/hooks/roomSelectors';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
 import { AccountDataEvent } from '../../../types/matrix/accountData';
 import { SpaceHierarchy } from './SpaceHierarchy';
-import { useGetRoom } from '../../hooks/useGetRoom';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { getRoomPermissionsAPI } from '../../hooks/useRoomPermissions';
-import { getRoomCreatorsForRoomId } from '../../hooks/useRoomCreators';
+import { RoomPermissionsAPI } from '../../hooks/useRoomPermissions';
+import { roomPermissions, useRoomsDetails } from '../../hooks/useRoomDetails';
+import { useAccountDataContent, useRooms } from '../../hooks/useRooms';
+import { useSpaceId } from '../../hooks/useSpaceRooms';
+import { useAccount, useCommand } from '../../../backend/hooks';
+import { aliasOrRoomId } from '../../state/rooms';
+import { useSpaceChildState } from './spaceChildren';
+
+type JoinRulesContent = {
+  join_rule?: string;
+  allow?: Array<{ type?: string; room_id?: string }>;
+};
 
 const useCanDropLobbyItem = (
-  space: Room,
-  roomsPowerLevels: Map<string, IPowerLevels>,
-  getRoom: (roomId: string) => Room | undefined
+  spaceId: string,
+  roomsPermissions: Map<string, RoomPermissionsAPI>,
+  getRoom: GetJoinedRoom
 ): CanDropCallback => {
-  const mx = useMatrixClient();
+  const userId = useAccount();
 
   const canDropSpace: CanDropCallback = useCallback(
     (item, container) => {
@@ -71,22 +71,20 @@ const useCanDropLobbyItem = (
         return false;
       }
 
-      const containerSpaceId = space.roomId;
+      const containerSpaceId = spaceId;
 
-      const powerLevels = roomsPowerLevels.get(containerSpaceId) ?? {};
-      const creators = getRoomCreatorsForRoomId(mx, containerSpaceId);
-      const permissions = getRoomPermissionsAPI(creators, powerLevels);
+      const permissions = roomsPermissions.get(containerSpaceId);
 
       if (
         getRoom(containerSpaceId) === undefined ||
-        !permissions.stateEvent(StateEvent.SpaceChild, mx.getSafeUserId())
+        !permissions?.stateEvent(StateEvent.SpaceChild, userId)
       ) {
         return false;
       }
 
       return true;
     },
-    [space, roomsPowerLevels, getRoom, mx]
+    [spaceId, roomsPermissions, getRoom, userId]
   );
 
   const canDropRoom: CanDropCallback = useCallback(
@@ -95,36 +93,33 @@ const useCanDropLobbyItem = (
         'space' in container.item ? container.item.roomId : container.item.parentId;
 
       const draggingOutsideSpace = item.parentId !== containerSpaceId;
-      const restrictedItem = mx.getRoom(item.roomId)?.getJoinRule() === JoinRule.Restricted;
+      const restrictedItem = getRoom(item.roomId)?.joinRule === 'restricted';
 
       // check and do not allow restricted room to be dragged outside
       // current space if can't change `m.room.join_rules` `content.allow`
       if (draggingOutsideSpace && restrictedItem) {
-        const itemPowerLevels = roomsPowerLevels.get(item.roomId) ?? {};
-        const itemCreators = getRoomCreatorsForRoomId(mx, item.roomId);
-        const itemPermissions = getRoomPermissionsAPI(itemCreators, itemPowerLevels);
+        const itemPermissions = roomsPermissions.get(item.roomId);
 
-        const canChangeJoinRuleAllow = itemPermissions.stateEvent(
+        const canChangeJoinRuleAllow = !!itemPermissions?.stateEvent(
           StateEvent.RoomJoinRules,
-          mx.getSafeUserId()
+          userId
         );
         if (!canChangeJoinRuleAllow) {
           return false;
         }
       }
 
-      const powerLevels = roomsPowerLevels.get(containerSpaceId) ?? {};
-      const creators = getRoomCreatorsForRoomId(mx, containerSpaceId);
-      const permissions = getRoomPermissionsAPI(creators, powerLevels);
+      const permissions = containerSpaceId ? roomsPermissions.get(containerSpaceId) : undefined;
       if (
+        !containerSpaceId ||
         getRoom(containerSpaceId) === undefined ||
-        !permissions.stateEvent(StateEvent.SpaceChild, mx.getSafeUserId())
+        !permissions?.stateEvent(StateEvent.SpaceChild, userId)
       ) {
         return false;
       }
       return true;
     },
-    [mx, getRoom, roomsPowerLevels]
+    [userId, getRoom, roomsPermissions]
   );
 
   const canDrop: CanDropCallback = useCallback(
@@ -147,15 +142,21 @@ const useCanDropLobbyItem = (
   return canDrop;
 };
 
+/**
+ * A space's lobby: everything the space and the spaces below it hold,
+ * joined or not, and the means to arrange it for those who may.
+ */
 export function Lobby() {
   const navigate = useNavigate();
-  const mx = useMatrixClient();
+  const userId = useAccount();
+  const command = useCommand();
+  const rooms = useRooms();
   const mDirects = useAtomValue(mDirectAtom);
   const allRooms = useAtomValue(allRoomsAtom);
   const allJoinedRooms = useMemo(() => new Set(allRooms), [allRooms]);
-  const space = useSpace();
-  const spacePowerLevels = usePowerLevels(space);
+  const spaceId = useSpaceId();
   const lex = useMemo(() => new ASCIILexicalTable(' '.charCodeAt(0), '~'.charCodeAt(0), 6), []);
+  const { childContents, setChild } = useSpaceChildState();
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const heroSectionRef = useRef<HTMLDivElement>(null);
@@ -165,9 +166,10 @@ export function Lobby() {
   const screenSize = useScreenSizeContext();
   const [onTop, setOnTop] = useState(true);
   const [closedCategories, setClosedCategories] = useAtom(useClosedLobbyCategoriesAtom());
-  const [sidebarItems] = useSidebarItems(
-    useOrphanSpaces(mx, allRoomsAtom, useAtomValue(roomToParentsAtom))
-  );
+  const roomToParents = useAtomValue(roomToParentsAtom);
+  const orphanSpaces = useOrphanSpaces(rooms, allRoomsAtom, roomToParents);
+  const spacesContent = useAccountDataContent<InCinnySpacesContent>(AccountDataEvent.CinnySpaces);
+  const [sidebarItems, localEchoSidebarItems] = useSidebarItems(orphanSpaces);
   const sidebarSpaces = useMemo(() => {
     const sideSpaces = sidebarItems.flatMap((item) => {
       if (typeof item === 'string') return item;
@@ -177,25 +179,29 @@ export function Lobby() {
     return new Set(sideSpaces);
   }, [sidebarItems]);
 
-  const [spacesItems, setSpacesItem] = useState<Map<string, IHierarchyRoom>>(() => new Map());
+  const [spacesItems, setSpacesItem] = useState<Map<string, HierarchyRoom>>(() => new Map());
 
   useElementSizeObserver(
     useCallback(() => heroSectionRef.current, []),
     useCallback((w, height) => setHeroSectionHeight(height), [])
   );
 
-  const getRoom = useGetRoom(allJoinedRooms);
+  // Joined rooms only; the cards read their rooms' summaries themselves.
+  const getRoom: GetJoinedRoom = useCallback(
+    (rId: string) => (allJoinedRooms.has(rId) ? rooms.get(rId) : undefined),
+    [rooms, allJoinedRooms]
+  );
 
   const [draggingItem, setDraggingItem] = useState<HierarchyItem>();
   const hierarchy = useSpaceHierarchy(
-    space.roomId,
+    spaceId,
     spaceRooms,
     getRoom,
     useCallback(
       (childId) =>
-        closedCategories.has(makeLobbyCategoryId(space.roomId, childId)) ||
+        closedCategories.has(makeLobbyCategoryId(spaceId, childId)) ||
         (draggingItem ? 'space' in draggingItem : false),
-      [closedCategories, space.roomId, draggingItem]
+      [closedCategories, spaceId, draggingItem]
     )
   );
 
@@ -208,21 +214,27 @@ export function Lobby() {
   });
   const vItems = virtualizer.getVirtualItems();
 
-  const roomsPowerLevels = useRoomsPowerLevels(
-    useMemo(
-      () =>
-        hierarchy
-          .flatMap((i) => {
-            const childRooms = Array.isArray(i.rooms) ? i.rooms.map((r) => getRoom(r.roomId)) : [];
-
-            return [getRoom(i.space.roomId), ...childRooms];
-          })
-          .filter((r) => !!r) as Room[],
-      [hierarchy, getRoom]
-    )
+  // What the account may do in each joined space and room on the page.
+  const joinedIds = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          hierarchy.flatMap((i) => [
+            i.space.roomId,
+            ...(Array.isArray(i.rooms) ? i.rooms.map((r) => r.roomId) : []),
+          ])
+        )
+      ).filter((rId) => getRoom(rId) !== undefined),
+    [hierarchy, getRoom]
   );
+  const roomsDetails = useRoomsDetails(joinedIds);
+  const roomsPermissions = useMemo(() => {
+    const map = new Map<string, RoomPermissionsAPI>();
+    roomsDetails.forEach((details, rId) => map.set(rId, roomPermissions(details)));
+    return map;
+  }, [roomsDetails]);
 
-  const canDrop: CanDropCallback = useCanDropLobbyItem(space, roomsPowerLevels, getRoom);
+  const canDrop: CanDropCallback = useCanDropLobbyItem(spaceId, roomsPermissions, getRoom);
 
   const [reorderSpaceState, reorderSpace] = useAsyncCallback(
     useCallback(
@@ -257,28 +269,28 @@ export function Lobby() {
           }))
           .filter((reorder, index) => {
             if (!reorder.item.parentId) return false;
-            const parentPL = roomsPowerLevels.get(reorder.item.parentId);
-            if (!parentPL) return false;
+            const parentPermissions = roomsPermissions.get(reorder.item.parentId);
+            if (!parentPermissions) return false;
 
-            const creators = getRoomCreatorsForRoomId(mx, reorder.item.parentId);
-            const permissions = getRoomPermissionsAPI(creators, parentPL);
-            const canEdit = permissions.stateEvent(StateEvent.SpaceChild, mx.getSafeUserId());
+            const canEdit = parentPermissions.stateEvent(StateEvent.SpaceChild, userId);
             return canEdit && reorder.orderKey !== currentOrders[index];
           });
 
         if (reorders) {
+          const contents = new Map<string, Awaited<ReturnType<typeof childContents>>>();
           await rateLimitedActions(reorders, async (reorder) => {
-            if (!reorder.item.parentId) return;
-            await mx.sendStateEvent(
-              reorder.item.parentId,
-              StateEvent.SpaceChild as any,
-              { ...reorder.item.content, order: reorder.orderKey },
-              reorder.item.roomId
-            );
+            const { parentId } = reorder.item;
+            if (!parentId) return;
+            if (!contents.has(parentId)) contents.set(parentId, await childContents(parentId));
+            const stored = contents.get(parentId)?.get(reorder.item.roomId);
+            await setChild(parentId, reorder.item.roomId, {
+              ...(stored ?? reorder.item.content),
+              order: reorder.orderKey,
+            });
           });
         }
       },
-      [mx, hierarchy, lex, roomsPowerLevels]
+      [userId, hierarchy, lex, roomsPermissions, childContents, setChild]
     )
   );
   const reorderingSpace = reorderSpaceState.status === AsyncStatus.Loading;
@@ -286,46 +298,55 @@ export function Lobby() {
   const [reorderRoomState, reorderRoom] = useAsyncCallback(
     useCallback(
       async (item: HierarchyItem, containerItem: HierarchyItem) => {
-        const itemRoom = mx.getRoom(item.roomId);
+        const itemRoom = getRoom(item.roomId);
         if (!item.parentId) {
           return;
         }
-        const containerParentId: string =
+        const containerParentId: string | undefined =
           'space' in containerItem ? containerItem.roomId : containerItem.parentId;
-        const itemContent = item.content;
+        if (!containerParentId) return;
+        const fromParentId = item.parentId;
+
+        // What the event says beyond via, order and suggested is kept.
+        const fromContents = await childContents(fromParentId);
+        const itemContent = { ...item.content, ...(fromContents.get(item.roomId) ?? {}) };
 
         // remove from current space
-        if (item.parentId !== containerParentId) {
-          mx.sendStateEvent(item.parentId, StateEvent.SpaceChild as any, {}, item.roomId);
+        if (fromParentId !== containerParentId) {
+          setChild(fromParentId, item.roomId, {}).catch(() => undefined);
         }
 
-        if (
-          itemRoom &&
-          itemRoom.getJoinRule() === JoinRule.Restricted &&
-          item.parentId !== containerParentId
-        ) {
+        if (itemRoom && itemRoom.joinRule === 'restricted' && fromParentId !== containerParentId) {
           // change join rule allow parameter when dragging
           // restricted room from one space to another
-          const joinRuleContent = getStateEvent(
-            itemRoom,
-            StateEvent.RoomJoinRules
-          )?.getContent<RoomJoinRulesEventContent>();
-
-          if (joinRuleContent) {
-            const allow =
-              joinRuleContent.allow?.filter((allowRule) => allowRule.room_id !== item.parentId) ??
-              [];
-            allow.push({ type: RestrictedAllowType.RoomMembership, room_id: containerParentId });
-            mx.sendStateEvent(itemRoom.roomId, StateEvent.RoomJoinRules as any, {
-              ...joinRuleContent,
-              allow,
-            });
-          }
+          command('room.getState', {
+            roomId: itemRoom.roomId,
+            type: StateEvent.RoomJoinRules,
+            stateKey: '',
+          })
+            .then((events) => {
+              const joinRuleContent = (events[0] as { content?: JoinRulesContent } | undefined)
+                ?.content;
+              if (!joinRuleContent) return undefined;
+              const allow =
+                joinRuleContent.allow?.filter((allowRule) => allowRule.room_id !== fromParentId) ??
+                [];
+              allow.push({ type: 'm.room_membership', room_id: containerParentId });
+              return command('room.setState', {
+                roomId: itemRoom.roomId,
+                type: StateEvent.RoomJoinRules,
+                stateKey: '',
+                content: { ...joinRuleContent, allow },
+              });
+            })
+            .catch(() => undefined);
         }
 
+        // The room leaves its old place: listed twice, the later of its two
+        // new orders would win and put it after the others.
         const itemSpaces = Array.from(
           hierarchy?.find((i) => i.space.roomId === containerParentId)?.rooms ?? []
-        );
+        ).filter((i) => i.roomId !== item.roomId);
 
         const beforeItem: HierarchyItem | undefined =
           'space' in containerItem ? undefined : containerItem;
@@ -355,17 +376,21 @@ export function Lobby() {
           .filter((reorder, index) => reorder.item && reorder.orderKey !== currentOrders[index]);
 
         if (reorders) {
+          const contents =
+            containerParentId === fromParentId
+              ? fromContents
+              : await childContents(containerParentId);
           await rateLimitedActions(reorders, async (reorder) => {
-            await mx.sendStateEvent(
-              containerParentId,
-              StateEvent.SpaceChild as any,
-              { ...reorder.item.content, order: reorder.orderKey },
-              reorder.item.roomId
-            );
+            const stored =
+              reorder.item.roomId === item.roomId ? undefined : contents.get(reorder.item.roomId);
+            await setChild(containerParentId, reorder.item.roomId, {
+              ...(stored ?? reorder.item.content),
+              order: reorder.orderKey,
+            });
           });
         }
       },
-      [mx, hierarchy, lex]
+      [hierarchy, lex, getRoom, command, childContents, setChild]
     )
   );
   const reorderingRoom = reorderRoomState.status === AsyncStatus.Loading;
@@ -390,13 +415,13 @@ export function Lobby() {
   );
 
   const handleSpacesFound = useCallback(
-    (sItems: IHierarchyRoom[]) => {
+    (sItems: HierarchyRoom[]) => {
       setSpaceRooms({ type: 'PUT', roomIds: sItems.map((i) => i.room_id) });
       setSpacesItem((current) => {
-        const newItems = produce(current, (draft) => {
-          sItems.forEach((item) => draft.set(item.room_id, item));
-        });
-        return current.size === newItems.size ? current : newItems;
+        if (sItems.every((item) => current.get(item.room_id) === item)) return current;
+        const newItems = new Map(current);
+        sItems.forEach((item) => newItems.set(item.room_id, item));
+        return newItems;
       });
     },
     [setSpaceRooms]
@@ -409,8 +434,8 @@ export function Lobby() {
   const handleOpenRoom: MouseEventHandler<HTMLButtonElement> = (evt) => {
     const rId = evt.currentTarget.getAttribute('data-room-id');
     if (!rId) return;
-    const pSpaceIdOrAlias = getCanonicalAliasOrRoomId(mx, space.roomId);
-    navigate(getSpaceRoomPath(pSpaceIdOrAlias, getCanonicalAliasOrRoomId(mx, rId)));
+    const pSpaceIdOrAlias = aliasOrRoomId(rooms, spaceId);
+    navigate(getSpaceRoomPath(pSpaceIdOrAlias, aliasOrRoomId(rooms, rId)));
   };
 
   const togglePinToSidebar = useCallback(
@@ -419,127 +444,133 @@ export function Lobby() {
       if (!sidebarSpaces.has(rId)) {
         newItems.push(rId);
       }
-      const newSpacesContent = makeCinnySpacesContent(mx, newItems);
-      mx.setAccountData(AccountDataEvent.CinnySpaces as any, newSpacesContent as any);
+      const content = sidebarContent(spacesContent, newItems);
+      localEchoSidebarItems(parseSidebarItems(rooms, orphanSpaces, content));
+      command('account.setData', { type: AccountDataEvent.CinnySpaces, content }).catch(
+        () => undefined
+      );
     },
-    [mx, sidebarItems, sidebarSpaces]
+    [
+      sidebarItems,
+      sidebarSpaces,
+      spacesContent,
+      localEchoSidebarItems,
+      rooms,
+      orphanSpaces,
+      command,
+    ]
   );
 
   return (
-    <PowerLevelsContextProvider value={spacePowerLevels}>
-      <Box grow="Yes">
-        <Page>
-          <LobbyHeader
-            showProfile={!onTop}
-            powerLevels={roomsPowerLevels.get(space.roomId) ?? {}}
-          />
-          <Box style={{ position: 'relative' }} grow="Yes">
-            <Scroll ref={scrollRef} hideTrack visibility="Hover">
-              <PageContent>
-                <PageContentCenter>
-                  <ScrollTopContainer
-                    scrollRef={scrollRef}
-                    anchorRef={heroSectionRef}
-                    onVisibilityChange={setOnTop}
+    <Box grow="Yes">
+      <Page>
+        <LobbyHeader showProfile={!onTop} permissions={roomsPermissions.get(spaceId)} />
+        <Box style={{ position: 'relative' }} grow="Yes">
+          <Scroll ref={scrollRef} hideTrack visibility="Hover">
+            <PageContent>
+              <PageContentCenter data-testid="space-lobby">
+                <ScrollTopContainer
+                  scrollRef={scrollRef}
+                  anchorRef={heroSectionRef}
+                  onVisibilityChange={setOnTop}
+                >
+                  <IconButton
+                    onClick={() => virtualizer.scrollToOffset(0)}
+                    variant="SurfaceVariant"
+                    radii="Pill"
+                    outlined
+                    size="300"
+                    aria-label="Scroll to Top"
                   >
-                    <IconButton
-                      onClick={() => virtualizer.scrollToOffset(0)}
-                      variant="SurfaceVariant"
-                      radii="Pill"
-                      outlined
-                      size="300"
-                      aria-label="Scroll to Top"
-                    >
-                      <Icon src={Icons.ChevronTop} size="300" />
-                    </IconButton>
-                  </ScrollTopContainer>
-                  <div
-                    style={{
-                      position: 'relative',
-                      height: virtualizer.getTotalSize(),
-                    }}
-                  >
-                    <PageHeroSection ref={heroSectionRef} style={{ paddingTop: 0 }}>
-                      <LobbyHero />
-                    </PageHeroSection>
-                    {vItems.map((vItem) => {
-                      const item = hierarchy[vItem.index];
-                      if (!item) return null;
-                      const nextSpaceId = hierarchy[vItem.index + 1]?.space.roomId;
+                    <Icon src={Icons.ChevronTop} size="300" />
+                  </IconButton>
+                </ScrollTopContainer>
+                <div
+                  style={{
+                    position: 'relative',
+                    height: virtualizer.getTotalSize(),
+                  }}
+                >
+                  <PageHeroSection ref={heroSectionRef} style={{ paddingTop: 0 }}>
+                    <LobbyHero />
+                  </PageHeroSection>
+                  {vItems.map((vItem) => {
+                    const item = hierarchy[vItem.index];
+                    if (!item) return null;
+                    const nextSpaceId = hierarchy[vItem.index + 1]?.space.roomId;
 
-                      const categoryId = makeLobbyCategoryId(space.roomId, item.space.roomId);
+                    const categoryId = makeLobbyCategoryId(spaceId, item.space.roomId);
 
-                      return (
-                        <VirtualTile
-                          virtualItem={vItem}
-                          style={{
-                            paddingTop: vItem.index === 0 ? 0 : config.space.S500,
-                          }}
-                          ref={virtualizer.measureElement}
-                          key={vItem.index}
-                        >
-                          <SpaceHierarchy
-                            spaceItem={item.space}
-                            summary={spacesItems.get(item.space.roomId)}
-                            roomItems={item.rooms}
-                            allJoinedRooms={allJoinedRooms}
-                            mDirects={mDirects}
-                            roomsPowerLevels={roomsPowerLevels}
-                            categoryId={categoryId}
-                            closed={
-                              closedCategories.has(categoryId) ||
-                              (draggingItem ? 'space' in draggingItem : false)
-                            }
-                            handleClose={handleCategoryClick}
-                            draggingItem={draggingItem}
-                            onDragging={setDraggingItem}
-                            canDrop={canDrop}
-                            disabledReorder={reordering}
-                            nextSpaceId={nextSpaceId}
-                            getRoom={getRoom}
-                            pinned={sidebarSpaces.has(item.space.roomId)}
-                            togglePinToSidebar={togglePinToSidebar}
-                            onSpacesFound={handleSpacesFound}
-                            onOpenRoom={handleOpenRoom}
-                          />
-                        </VirtualTile>
-                      );
-                    })}
-                  </div>
-                  {reordering && (
-                    <Box
-                      style={{
-                        position: 'absolute',
-                        bottom: config.space.S400,
-                        left: 0,
-                        right: 0,
-                        zIndex: 2,
-                        pointerEvents: 'none',
-                      }}
-                      justifyContent="Center"
-                    >
-                      <Chip
-                        variant="Secondary"
-                        outlined
-                        radii="Pill"
-                        before={<Spinner variant="Secondary" fill="Soft" size="100" />}
+                    return (
+                      <VirtualTile
+                        virtualItem={vItem}
+                        style={{
+                          paddingTop: vItem.index === 0 ? 0 : config.space.S500,
+                        }}
+                        ref={virtualizer.measureElement}
+                        key={vItem.index}
                       >
-                        <Text size="L400">Reordering</Text>
-                      </Chip>
-                    </Box>
-                  )}
-                </PageContentCenter>
-              </PageContent>
-            </Scroll>
-          </Box>
-        </Page>
-        {screenSize === ScreenSize.Desktop && isDrawer && (
-          <>
-            <Line variant="Background" direction="Vertical" size="300" />
-            <MembersDrawer roomId={space.roomId} onClose={() => setDrawer(false)} />
-          </>
-        )}
-      </Box>
-    </PowerLevelsContextProvider>
+                        <SpaceHierarchy
+                          spaceItem={item.space}
+                          summary={spacesItems.get(item.space.roomId)}
+                          roomItems={item.rooms}
+                          allJoinedRooms={allJoinedRooms}
+                          mDirects={mDirects}
+                          roomsPermissions={roomsPermissions}
+                          categoryId={categoryId}
+                          closed={
+                            closedCategories.has(categoryId) ||
+                            (draggingItem ? 'space' in draggingItem : false)
+                          }
+                          handleClose={handleCategoryClick}
+                          draggingItem={draggingItem}
+                          onDragging={setDraggingItem}
+                          canDrop={canDrop}
+                          disabledReorder={reordering}
+                          nextSpaceId={nextSpaceId}
+                          getRoom={getRoom}
+                          pinned={sidebarSpaces.has(item.space.roomId)}
+                          togglePinToSidebar={togglePinToSidebar}
+                          onSpacesFound={handleSpacesFound}
+                          onOpenRoom={handleOpenRoom}
+                        />
+                      </VirtualTile>
+                    );
+                  })}
+                </div>
+                {reordering && (
+                  <Box
+                    style={{
+                      position: 'absolute',
+                      bottom: config.space.S400,
+                      left: 0,
+                      right: 0,
+                      zIndex: 2,
+                      pointerEvents: 'none',
+                    }}
+                    justifyContent="Center"
+                  >
+                    <Chip
+                      variant="Secondary"
+                      outlined
+                      radii="Pill"
+                      before={<Spinner variant="Secondary" fill="Soft" size="100" />}
+                    >
+                      <Text size="L400">Reordering</Text>
+                    </Chip>
+                  </Box>
+                )}
+              </PageContentCenter>
+            </PageContent>
+          </Scroll>
+        </Box>
+      </Page>
+      {screenSize === ScreenSize.Desktop && isDrawer && (
+        <>
+          <Line variant="Background" direction="Vertical" size="300" />
+          <MembersDrawer roomId={spaceId} onClose={() => setDrawer(false)} />
+        </>
+      )}
+    </Box>
   );
 }

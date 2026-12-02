@@ -17,31 +17,27 @@ import {
 } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
 import classNames from 'classnames';
-import { MatrixError, Room } from 'matrix-js-sdk';
-import { IHierarchyRoom } from 'matrix-js-sdk/lib/@types/spaces';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
 } from '../../components/drawer/focusTrap';
-import { HierarchyItem } from '../../hooks/useSpaceHierarchy';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { GetJoinedRoom, HierarchyItem, HierarchyRoom } from '../../hooks/useSpaceHierarchy';
 import { RoomAvatar } from '../../components/room-avatar';
 import { nameInitials } from '../../utils/common';
-import { LocalRoomSummaryLoader } from '../../components/RoomSummaryLoader';
-import { getRoomAvatarUrl } from '../../utils/room';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import * as css from './SpaceItem.css';
 import * as styleCss from './style.css';
 import { useDraggableItem } from './DnD';
 import { stopPropagation } from '../../utils/keyboard';
-import { mxcUrlToHttp } from '../../utils/matrix';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useOpenCreateRoomModal } from '../../state/hooks/createRoomModal';
 import { useOpenCreateSpaceModal } from '../../state/hooks/createSpaceModal';
 import { AddExistingModal } from '../add-existing';
 import { CreateRoomType } from '../../components/create-room/types';
 import { BetaNoticeBadge } from '../../components/BetaNoticeBadge';
 import { PopOut } from '../../components/popout';
+import { useCommand } from '../../../backend/hooks';
+import { BackendError } from '../../../backend/client';
+import { useRoomSummary } from '../../hooks/useRooms';
 
 function SpaceProfileLoading() {
   return (
@@ -114,10 +110,13 @@ function UnjoinedSpaceProfile({
   avatarUrl,
   suggested,
 }: UnjoinedSpaceProfileProps) {
-  const mx = useMatrixClient();
+  const command = useCommand();
 
-  const [joinState, join] = useAsyncCallback<Room, MatrixError, []>(
-    useCallback(() => mx.joinRoom(roomId, { viaServers: via }), [mx, roomId, via])
+  const [joinState, join] = useAsyncCallback<unknown, BackendError, []>(
+    useCallback(
+      () => command('room.join', { idOrAlias: roomId, via: via ?? [] }),
+      [command, roomId, via]
+    )
   );
 
   const canJoin = joinState.status === AsyncStatus.Idle || joinState.status === AsyncStatus.Error;
@@ -158,7 +157,7 @@ function UnjoinedSpaceProfile({
         {joinState.status === AsyncStatus.Error && (
           <Badge variant="Critical" fill="Soft" radii="Pill" outlined>
             <Text size="L400" truncate>
-              {joinState.error.name}
+              {joinState.error.errcode ?? joinState.error.name}
             </Text>
           </Badge>
         )}
@@ -394,7 +393,7 @@ function AddSpaceButton({ item }: { item: HierarchyItem }) {
 }
 
 type SpaceItemCardProps = {
-  summary: IHierarchyRoom | undefined;
+  summary: HierarchyRoom | undefined;
   loading?: boolean;
   item: HierarchyItem;
   joined?: boolean;
@@ -407,7 +406,7 @@ type SpaceItemCardProps = {
   canEditChild: boolean;
   canReorder: boolean;
   onDragging: (item?: HierarchyItem) => void;
-  getRoom: (roomId: string) => Room | undefined;
+  getRoom: GetJoinedRoom;
 };
 export const SpaceItemCard = as<'div', SpaceItemCardProps>(
   (
@@ -431,10 +430,10 @@ export const SpaceItemCard = as<'div', SpaceItemCardProps>(
     },
     ref
   ) => {
-    const mx = useMatrixClient();
-    const useAuthentication = useMediaAuthentication();
     const { roomId, content } = item;
-    const space = getRoom(roomId);
+    // Re-renders when the joined space's name or picture changes.
+    const joinedSpace = useRoomSummary(roomId);
+    const space = getRoom(roomId) ? joinedSpace : undefined;
     const targetRef = useRef<HTMLDivElement>(null);
     useDraggableItem(item, targetRef, onDragging);
 
@@ -450,29 +449,21 @@ export const SpaceItemCard = as<'div', SpaceItemCardProps>(
         {before}
         <Box grow="Yes" gap="100" alignItems="Inherit" justifyContent="SpaceBetween">
           <Box ref={canReorder ? targetRef : null}>
-            {space ? (
-              <LocalRoomSummaryLoader room={space}>
-                {(localSummary) =>
-                  item.parentId ? (
-                    <SpaceProfile
-                      roomId={roomId}
-                      name={localSummary.name}
-                      avatarUrl={getRoomAvatarUrl(mx, space, 96, useAuthentication)}
-                      suggested={content.suggested}
-                      closed={closed}
-                      categoryId={categoryId}
-                      handleClose={handleClose}
-                    />
-                  ) : (
-                    <RootSpaceProfile
-                      closed={closed}
-                      categoryId={categoryId}
-                      handleClose={handleClose}
-                    />
-                  )
-                }
-              </LocalRoomSummaryLoader>
-            ) : (
+            {space && item.parentId && (
+              <SpaceProfile
+                roomId={roomId}
+                name={space.name}
+                avatarUrl={space.avatarUrl}
+                suggested={content.suggested}
+                closed={closed}
+                categoryId={categoryId}
+                handleClose={handleClose}
+              />
+            )}
+            {space && !item.parentId && (
+              <RootSpaceProfile closed={closed} categoryId={categoryId} handleClose={handleClose} />
+            )}
+            {!space && (
               <>
                 {!summary &&
                   (loading ? (
@@ -488,12 +479,7 @@ export const SpaceItemCard = as<'div', SpaceItemCardProps>(
                     roomId={roomId}
                     via={item.content.via}
                     name={summary.name || summary.canonical_alias || roomId}
-                    avatarUrl={
-                      summary?.avatar_url
-                        ? mxcUrlToHttp(mx, summary.avatar_url, useAuthentication, 96, 96, 'crop') ??
-                          undefined
-                        : undefined
-                    }
+                    avatarUrl={summary.avatar_url}
                     suggested={content.suggested}
                   />
                 )}

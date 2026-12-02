@@ -14,23 +14,24 @@ import {
   Spinner,
   toRem,
 } from 'folds';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../components/drawer/focusTrap';
 import { HierarchyItem } from '../../hooks/useSpaceHierarchy';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { MSpaceChildContent, StateEvent } from '../../../types/matrix/room';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { LeaveSpacePrompt } from '../../components/leave-space-prompt';
 import { LeaveRoomPrompt } from '../../components/leave-room-prompt';
 import { stopPropagation } from '../../utils/keyboard';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
-import { useSpaceOptionally } from '../../hooks/useSpace';
+import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
-import { IPowerLevels } from '../../hooks/usePowerLevels';
-import { getRoomCreatorsForRoomId } from '../../hooks/useRoomCreators';
-import { getRoomPermissionsAPI } from '../../hooks/useRoomPermissions';
+import { RoomPermissionsAPI } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { PopOut } from '../../components/popout';
+import { useAccount } from '../../../backend/hooks';
+import { useSpaceChildState } from './spaceChildren';
 
 type HierarchyItemWithParent = HierarchyItem & {
   parentId: string;
@@ -43,14 +44,14 @@ function SuggestMenuItem({
   item: HierarchyItemWithParent;
   requestClose: () => void;
 }) {
-  const mx = useMatrixClient();
+  const { updateChild } = useSpaceChildState();
   const { roomId, parentId, content } = item;
 
   const [toggleState, handleToggleSuggested] = useAsyncCallback(
-    useCallback(() => {
-      const newContent: MSpaceChildContent = { ...content, suggested: !content.suggested };
-      return mx.sendStateEvent(parentId, StateEvent.SpaceChild as any, newContent, roomId);
-    }, [mx, parentId, roomId, content])
+    useCallback(
+      () => updateChild(parentId, roomId, content, { suggested: !content.suggested }),
+      [updateChild, parentId, roomId, content]
+    )
   );
 
   useEffect(() => {
@@ -81,14 +82,11 @@ function RemoveMenuItem({
   item: HierarchyItemWithParent;
   requestClose: () => void;
 }) {
-  const mx = useMatrixClient();
+  const { setChild } = useSpaceChildState();
   const { roomId, parentId } = item;
 
   const [removeState, handleRemove] = useAsyncCallback(
-    useCallback(
-      () => mx.sendStateEvent(parentId, StateEvent.SpaceChild as any, {}, roomId),
-      [mx, parentId, roomId]
-    )
+    useCallback(() => setChild(parentId, roomId, {}), [setChild, parentId, roomId])
   );
 
   useEffect(() => {
@@ -118,15 +116,7 @@ function RemoveMenuItem({
   );
 }
 
-function InviteMenuItem({
-  item,
-  disabled,
-}: {
-  item: HierarchyItemWithParent;
-  disabled?: boolean;
-}) {
-  const mx = useMatrixClient();
-  const room = mx.getRoom(item.roomId);
+function InviteMenuItem({ item, disabled }: { item: HierarchyItemWithParent; disabled?: boolean }) {
   const [invitePrompt, setInvitePrompt] = useState(false);
 
   const handleInvite = () => {
@@ -142,14 +132,14 @@ function InviteMenuItem({
         variant="Primary"
         fill="None"
         aria-pressed={invitePrompt}
-        disabled={disabled || !room}
+        disabled={disabled}
       >
         <Text as="span" size="T300" truncate>
           Invite
         </Text>
       </MenuItem>
-      {invitePrompt && room && (
-        <InviteUserPrompt roomId={room.roomId} requestClose={() => setInvitePrompt(false)} />
+      {invitePrompt && (
+        <InviteUserPrompt roomId={item.roomId} requestClose={() => setInvitePrompt(false)} />
       )}
     </>
   );
@@ -166,13 +156,13 @@ function SettingsMenuItem({
 }) {
   const openRoomSettings = useOpenRoomSettings();
   const openSpaceSettings = useOpenSpaceSettings();
-  const space = useSpaceOptionally();
+  const spaceId = useSpaceIdOptionally();
 
   const handleSettings = () => {
     if ('space' in item) {
       openSpaceSettings(item.roomId, item.parentId);
     } else {
-      openRoomSettings(item.roomId, space?.roomId);
+      openRoomSettings(item.roomId, spaceId ?? undefined);
     }
     requestClose();
   };
@@ -191,7 +181,7 @@ type HierarchyItemMenuProps = {
     parentId: string;
   };
   joined: boolean;
-  powerLevels?: IPowerLevels;
+  permissions?: RoomPermissionsAPI;
   canEditChild: boolean;
   pinned?: boolean;
   onTogglePin?: (roomId: string) => void;
@@ -199,22 +189,16 @@ type HierarchyItemMenuProps = {
 export function HierarchyItemMenu({
   item,
   joined,
-  powerLevels,
+  permissions,
   canEditChild,
   pinned,
   onTogglePin,
 }: HierarchyItemMenuProps) {
-  const mx = useMatrixClient();
+  const userId = useAccount();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const canInvite = (): boolean => {
-    if (!powerLevels) return false;
-    const creators = getRoomCreatorsForRoomId(mx, item.roomId);
-    const permissions = getRoomPermissionsAPI(creators, powerLevels);
-
-    return permissions.action('invite', mx.getSafeUserId());
-  };
+  const canInvite = (): boolean => !!permissions?.action('invite', userId);
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuAnchor(evt.currentTarget.getBoundingClientRect());
@@ -235,6 +219,7 @@ export function HierarchyItemMenu({
         fill="None"
         radii="300"
         aria-pressed={!!menuAnchor}
+        aria-label="More options"
       >
         <Icon size="50" src={Icons.VerticalDots} />
       </IconButton>

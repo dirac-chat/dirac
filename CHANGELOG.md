@@ -69,6 +69,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - If Recovery cannot be set up after device verification was reset, your old key backup stays until the new one works, and Dirac asks you to set up Recovery for the new identity, also after a restart. Before, the old backup was deleted first, and after a restart Recovery looked set up while it still held the old identity's keys.
 - After device verification is reset, your old Recovery Key and key backup go on bringing back your encrypted messages, also on a new device, until you confirm that you saved the new key. Only then does the new key replace the old one: the keys only your old backup held move to the new backup first, and the old backup is deleted only if all of them did and no other device has added keys to it since. Before, the old key and backup were gone before you had seen the new key, together with messages only the old backup could read.
 - When another device deletes or replaces your encryption backup, or turns recovery off, the backup settings show it without a restart, and this device no longer turns recovery off or changes your Recovery Key over the new backup.
+- Dragging a room to another place in a space's lobby, in a space whose rooms have no order yet, puts it where you dropped it. It sometimes landed after the other rooms.
 
 ## [v1.9.3] - 2026-10-02
 

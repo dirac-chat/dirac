@@ -24,6 +24,7 @@ import { AccountDataEvent } from '../../types/matrix/accountData';
 import { getStateEvent } from './room';
 import { Membership, StateEvent } from '../../types/matrix/room';
 import { getFileName } from './fileName';
+import { BackendError } from '../../backend/client';
 
 const DOMAIN_REGEX = /\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b/;
 
@@ -413,14 +414,24 @@ export const rateLimitedActions = async <T, R = void>(
     });
 
   const performAction = async (dataItem: T, index: number) => {
-    const [err] = await to<R, MatrixError>(callback(dataItem, index));
+    const [err] = await to<R, MatrixError | BackendError>(callback(dataItem, index));
 
-    if (err?.httpStatus === 429) {
+    // A homeserver's 429 comes as a `MatrixError` from matrix-js-sdk, and as
+    // a `BackendError` that carries the homeserver's answer from the backend.
+    const backendLimit = err instanceof BackendError ? err.matrix : undefined;
+    const limited =
+      backendLimit !== undefined
+        ? backendLimit.status === 429
+        : (err as MatrixError | undefined)?.httpStatus === 429;
+    if (err && limited) {
       if (retryCount === maxRetryCount) {
         return;
       }
 
-      const waitMS = err.getRetryAfterMs() ?? 3000;
+      const waitMS =
+        (backendLimit !== undefined
+          ? backendLimit.retryAfterMs
+          : (err as MatrixError).getRetryAfterMs()) ?? 3000;
       actionInterval = waitMS * 1.5;
       await sleepForMs(waitMS);
       retryCount += 1;

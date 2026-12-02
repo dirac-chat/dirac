@@ -1,0 +1,247 @@
+// Drives spaces in the real app against a real homeserver: the lobby that
+// arranges a space (adding existing rooms and spaces, creating a room inside
+// it, joining, suggesting, reordering by drag and drop, removing, collapsing,
+// the member list, the shortcuts of each row). Like the `app` suite it needs
+// a homeserver and accounts; see the README.
+
+import assert from 'node:assert/strict';
+import { chromium, firefox, webkit } from 'playwright-core';
+import { device, eventually } from './support/homeserver.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 3) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and three DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+
+const engines = { chromium, firefox, webkit };
+const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
+const browser = engines[browserName]
+  ? await engines[browserName].launch({ headless: true })
+  : await chromium.launch({ channel: browserName, headless: true });
+
+const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
+const PATIENCE = { timeout: 60_000 };
+const SPACE = { type: 'm.space' };
+
+const errors = [];
+const consoleLines = [];
+
+const run = async (page) => {
+  const me = await device(homeserver, accounts[0]);
+  const friend = await device(homeserver, accounts[1]);
+  const stranger = await device(homeserver, accounts[2]);
+  const enc = encodeURIComponent;
+  const button = (name, scope = page) => scope.getByRole('button', { name, exact: true });
+  const menuItem = (name) => page.getByRole('button', { name, exact: true }).last();
+  const stateOf = (roomId, type, stateKey = '') =>
+    me.get(`/rooms/${enc(roomId)}/state/${type}/${enc(stateKey)}`).catch(() => undefined);
+  const child = (spaceId, roomId) => stateOf(spaceId, 'm.space.child', roomId);
+  const lobbyPath = (spaceId) => `${base}/#/${enc(spaceId)}/lobby/`;
+
+  // A space of this account's with nothing in it yet, rooms to put in it,
+  // and a room of someone else's that the space lists before anything else.
+  const fleet = await me.createRoom({
+    name: 'Fleet',
+    preset: 'public_chat',
+    creation_content: SPACE,
+  });
+  const bridge = await me.createRoom({
+    name: 'Bridge',
+    topic: 'Command deck',
+    preset: 'public_chat',
+  });
+  const enginesSpace = await me.createRoom({
+    name: 'Engines',
+    preset: 'public_chat',
+    creation_content: SPACE,
+  });
+  const cargo = await friend.createRoom({
+    name: 'Cargo',
+    topic: 'Holds and crates',
+    preset: 'public_chat',
+  });
+  await friend.send(cargo, 'crates stacked');
+  await me.setState(fleet, 'm.space.child', cargo, { via: [friend.server] });
+  await friend.join(fleet);
+
+  await page.goto(loginUrl);
+  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await button('Login').click();
+  await page.locator(`button[data-id="${fleet}"]`).click(PATIENCE);
+  await page.waitForURL(/lobby/, PATIENCE);
+  const lobby = page.getByTestId('space-lobby');
+  const card = (roomId) => lobby.locator(`[data-lobby-id="${roomId}"]`);
+
+  // A room the account is not in shows what its homeserver says about it,
+  // and is joined from its card, which then opens it.
+  await card(cargo).getByText('Holds and crates').waitFor(PATIENCE);
+  await button('Join', card(cargo)).click();
+  await button('Open Room', card(cargo)).click(PATIENCE);
+  await page.getByTestId('room-title').getByText('Cargo', { exact: true }).waitFor(PATIENCE);
+  await page.getByTestId('timeline').getByText('crates stacked').waitFor(PATIENCE);
+  await page.goto(lobbyPath(fleet));
+
+  // An existing room is added to the space.
+  const root = card(fleet);
+  await button('Add Room', root).click(PATIENCE);
+  await menuItem('Existing Room').click();
+  await page.getByRole('button', { name: 'Bridge' }).click();
+  await button('Apply Changes').click();
+  await card(bridge).getByText('Command deck').waitFor(PATIENCE);
+  const added = await eventually(async () => child(fleet, bridge), PATIENCE);
+  assert.ok(added.via?.includes(me.server), `the child names a server: ${JSON.stringify(added)}`);
+  assert.equal(added.auto_join, false);
+
+  // A room is created inside the space and listed in it.
+  await button('Add Room', root).click();
+  await menuItem('Chat Room').click();
+  await page.locator('input[name="nameInput"]').fill('Galley');
+  await button('Create').click();
+  const galleyCard = lobby.getByTestId('lobby-room').filter({ hasText: 'Galley' });
+  await galleyCard.waitFor(PATIENCE);
+  const galley = await galleyCard.getAttribute('data-lobby-id');
+  assert.ok((await child(fleet, galley))?.via?.length > 0, 'the new room is a child of the space');
+
+  // An existing space is added below it, as a category of its own.
+  await button('Add Space', root).click();
+  await menuItem('Existing Space').click();
+  await page.getByRole('button', { name: 'Engines' }).click();
+  await button('Apply Changes').click();
+  await lobby
+    .locator(`[data-testid="lobby-space"][data-lobby-id="${enginesSpace}"]`)
+    .getByText('Engines')
+    .waitFor(PATIENCE);
+  await eventually(async () => (await child(fleet, enginesSpace))?.via?.length > 0, PATIENCE);
+
+  // A room is marked as suggested, and the rest of what the space says
+  // about it stays.
+  await button('More options', card(bridge)).click();
+  await menuItem('Set Suggested').click();
+  await card(bridge).getByText('Suggested', { exact: true }).waitFor(PATIENCE);
+  const suggested = await child(fleet, bridge);
+  assert.equal(suggested.suggested, true);
+  assert.equal(suggested.auto_join, false);
+  assert.deepEqual(suggested.via, added.via);
+
+  // While none has an order the rooms are listed by when the space last
+  // changed what it says about them, so the room just suggested comes last.
+  // One dragged to the top of the space is first from then on.
+  const roomOrder = async () =>
+    lobby
+      .getByTestId('lobby-room')
+      .evaluateAll((cards) => cards.map((element) => element.getAttribute('data-lobby-id')));
+  await eventually(
+    async () => JSON.stringify(await roomOrder()) === JSON.stringify([cargo, galley, bridge]),
+    PATIENCE
+  );
+  await card(galley)
+    .getByTestId('lobby-drag-handle')
+    .dragTo(root.locator('div[data-hover]').last());
+  await eventually(
+    async () => JSON.stringify(await roomOrder()) === JSON.stringify([galley, cargo, bridge]),
+    PATIENCE
+  );
+  const orders = await Promise.all([galley, cargo, bridge].map((id) => child(fleet, id)));
+  const keys = orders.map((content) => content.order);
+  assert.ok(
+    keys.every((key) => typeof key === 'string') && keys[0] < keys[1] && keys[1] < keys[2],
+    `the orders follow the drop: ${JSON.stringify(keys)}`
+  );
+  assert.equal(orders[2].suggested, true, 'a new order keeps the rest of the event');
+
+  // A room is taken out of the space.
+  await button('More options', card(galley)).click();
+  await menuItem('Remove').click();
+  await card(galley).waitFor({ state: 'detached', ...PATIENCE });
+  await eventually(async () => (await child(fleet, galley))?.via === undefined, PATIENCE);
+
+  // A category collapses and opens again.
+  await root.locator('[data-category-id]').click();
+  await card(bridge).waitFor({ state: 'detached', ...PATIENCE });
+  await root.locator('[data-category-id]').click();
+  await card(bridge).waitFor(PATIENCE);
+
+  // The space's members are listed beside the lobby.
+  const drawer = page.getByTestId('members-drawer');
+  if ((await drawer.count()) === 0) await button('Members').click();
+  await drawer.getByText('2 Members').waitFor(PATIENCE);
+  await drawer.locator(`[data-user-id="${friend.userId}"]`).waitFor(PATIENCE);
+
+  // A joined room's row invites to the room and opens its settings.
+  await button('More options', card(bridge)).click();
+  await menuItem('Invite').click();
+  await page.locator('input[name="userIdInput"]').fill(stranger.userId);
+  await page.locator('input[name="userIdInput"]').press('Enter');
+  await eventually(
+    async () => (await stateOf(bridge, 'm.room.member', stranger.userId))?.membership === 'invite',
+    PATIENCE
+  );
+  await page.keyboard.press('Escape');
+  await page.locator('input[name="userIdInput"]').waitFor({ state: 'detached', ...PATIENCE });
+  // The row's menu stays open behind the invite prompt.
+  await menuItem('Settings').click();
+  await page.getByText('Room Access', { exact: true }).waitFor(PATIENCE);
+  await page.keyboard.press('Escape');
+  await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
+
+  // A space below it is pinned to the sidebar from its row.
+  const enginesCard = lobby.locator(`[data-testid="lobby-space"][data-lobby-id="${enginesSpace}"]`);
+  await button('More options', enginesCard).click();
+  await menuItem('Pin to Sidebar').click();
+  await page.locator(`button[data-id="${enginesSpace}"]`).waitFor(PATIENCE);
+  await eventually(async () => {
+    const content = await me.getAccountData('in.cinny.spaces').catch(() => undefined);
+    return JSON.stringify(content?.sidebar ?? []).includes(enginesSpace);
+  }, PATIENCE);
+
+  // The lobby's own menu invites to the space.
+  await button('More options', page.getByTestId('lobby-header')).click();
+  await menuItem('Invite').click();
+  await page.locator('input[name="userIdInput"]').waitFor(PATIENCE);
+  await page.keyboard.press('Escape');
+
+  assert.deepEqual(errors, []);
+  return { lobby: true };
+};
+
+try {
+  const context = await browser.newContext();
+  // The test homeserver is the app's only and default one.
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [homeserver],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  const page = await context.newPage();
+  let outcome;
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
+  try {
+    outcome = await run(page);
+  } catch (error) {
+    // What the page showed when a step failed says more than the failure.
+    const text = await page.evaluate(() => document.body.innerText).catch(() => '');
+    const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
+    console.error(['URL', page.url()].join(': '));
+    console.error(['PAGE', text.slice(0, 1500)].join(': '));
+    console.error(['ERRORS', JSON.stringify(errors)].join(': '));
+    console.error(['CONSOLE', ...lines].join(' | '));
+    if (process.env.ROOM_TEST_SCREENSHOT) {
+      await page.screenshot({ path: process.env.ROOM_TEST_SCREENSHOT }).catch(() => undefined);
+    }
+    throw error;
+  }
+  console.log(JSON.stringify({ browser: browserName, ...outcome }));
+  await context.close();
+} finally {
+  await browser.close();
+}

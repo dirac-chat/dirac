@@ -47,7 +47,7 @@ import { Direct, DirectCreate } from './client/direct';
 import { Create } from './client/create';
 import { Inbox, Invites, Notifications } from './client/inbox';
 import { Explore, FeaturedRooms, PublicRooms } from './client/explore';
-import { SpaceLobby } from '../features/space-lobby/SpaceLobby';
+import { Lobby } from '../features/lobby';
 import { ClientCapabilities } from './client/ClientCapabilities';
 import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
 import { CreateRoomModalRenderer } from '../features/create-room';
@@ -293,7 +293,7 @@ export const createRouter = (
               element={<WelcomePage />}
             />
           )}
-          <Route path={_LOBBY_PATH} element={<SpaceLobby />} />
+          <Route path={_LOBBY_PATH} element={<Lobby />} />
           <Route path={_SEARCH_PATH} element={<SpaceSearch />} />
           <Route path={_ROOM_PATH} element={<Room />} />
         </Route>

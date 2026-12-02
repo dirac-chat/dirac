@@ -1,15 +1,11 @@
-import { atom, useAtom, useAtomValue } from 'jotai';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MatrixError, Room } from 'matrix-js-sdk';
-import { IHierarchyRoom } from 'matrix-js-sdk/lib/@types/spaces';
-import { QueryFunction, useInfiniteQuery } from '@tanstack/react-query';
-import { useMatrixClient } from './useMatrixClient';
-import { roomToParentsAtom } from '../state/room/roomToParents';
-import { MSpaceChildContent, StateEvent } from '../../types/matrix/room';
-import { getAllParents, getStateEvents, isValidChild } from '../utils/room';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useInfiniteQuery } from '@tanstack/react-query';
+import { useAccount, useCommand, useStreamItems } from '../../backend/hooks';
+import { BackendError } from '../../backend/client';
+import { RoomSummary, SpaceNode } from '../../backend/protocol.gen';
+import { MSpaceChildContent } from '../../types/matrix/room';
 import { isRoomId } from '../utils/matrix';
-import { SortFunc, byOrderKey, byTsOldToNew, factoryRoomIdByActivity } from '../utils/sort';
-import { useStateEventCallback } from './useStateEventCallback';
+import { SortFunc, byOrderKey, byTsOldToNew } from '../utils/sort';
 import { ErrorCode } from '../cs-errorcode';
 
 export type HierarchyItemSpace = {
@@ -29,15 +25,37 @@ export type HierarchyItemRoom = {
 
 export type HierarchyItem = HierarchyItemSpace | HierarchyItemRoom;
 
-type GetRoomCallback = (roomId: string) => Room | undefined;
+/** One room of a space's hierarchy, as the homeserver describes it. */
+export type HierarchyRoom = {
+  room_id: string;
+  name?: string;
+  topic?: string;
+  avatar_url?: string;
+  canonical_alias?: string;
+  num_joined_members?: number;
+  join_rule?: string;
+  room_type?: string;
+};
+
+/** A joined room by its ID; `undefined` for one the account is not in. */
+export type GetJoinedRoom = (roomId: string) => RoomSummary | undefined;
 
 const hierarchyItemTs: SortFunc<HierarchyItem> = (a, b) => byTsOldToNew(a.ts, b.ts);
 const hierarchyItemByOrder: SortFunc<HierarchyItem> = (a, b) =>
   byOrderKey(a.content.order, b.content.order);
 
+/** What a space's `m.space.child` event says, as far as the lobby uses it. */
+const childContent = (child: SpaceNode['children'][number]): MSpaceChildContent => {
+  const content: MSpaceChildContent = { via: child.via };
+  if (child.suggested) content.suggested = true;
+  if (child.order !== undefined) content.order = child.order;
+  return content;
+};
+
 const getHierarchySpaces = (
   rootSpaceId: string,
-  getRoom: GetRoomCallback,
+  spaces: ReadonlyMap<string, SpaceNode>,
+  getRoom: GetJoinedRoom,
   spaceRooms: Set<string>
 ): HierarchyItemSpace[] => {
   const rootSpaceItem: HierarchyItemSpace = {
@@ -54,21 +72,18 @@ const getHierarchySpaces = (
     spaceItems.push(spaceItem);
 
     if (!space) return;
-    const childEvents = getStateEvents(space, StateEvent.SpaceChild);
+    spaces.get(spaceItem.roomId)?.children.forEach((child) => {
+      const childId = child.roomId;
+      if (!isRoomId(childId)) return;
 
-    childEvents.forEach((childEvent) => {
-      if (!isValidChild(childEvent)) return;
-      const childId = childEvent.getStateKey();
-      if (!childId || !isRoomId(childId)) return;
-
-      // because we can not find if a childId is space without joining
-      // or requesting room summary, we will look it into spaceRooms local
-      // cache which we maintain as we load summary in UI.
-      if (getRoom(childId)?.isSpaceRoom() || spaceRooms.has(childId)) {
+      // Whether a child the account is not in is a space is only known from
+      // the homeserver's description of it, which the lobby keeps in
+      // `spaceRooms` as it loads.
+      if (getRoom(childId)?.isSpace || spaceRooms.has(childId)) {
         const childItem: HierarchyItemSpace = {
           roomId: childId,
-          content: childEvent.getContent<MSpaceChildContent>(),
-          ts: childEvent.getTs(),
+          content: childContent(child),
+          ts: child.ts,
           space: true,
           parentId: spaceItem.roomId,
         };
@@ -93,36 +108,38 @@ export type SpaceHierarchy = {
   space: HierarchyItemSpace;
   rooms?: HierarchyItemRoom[];
 };
-const getSpaceHierarchy = (
+
+/**
+ * The lobby's layout of a space: the space and every space below it, each
+ * with the rooms it lists, from the `m.space.child` events of the joined
+ * spaces. A closed category lists no rooms.
+ */
+export const getSpaceHierarchy = (
   rootSpaceId: string,
+  spaces: ReadonlyMap<string, SpaceNode>,
   spaceRooms: Set<string>,
-  getRoom: (roomId: string) => Room | undefined,
+  getRoom: GetJoinedRoom,
   closedCategory: (spaceId: string) => boolean
 ): SpaceHierarchy[] => {
-  const spaceItems: HierarchyItemSpace[] = getHierarchySpaces(rootSpaceId, getRoom, spaceRooms);
+  const spaceItems = getHierarchySpaces(rootSpaceId, spaces, getRoom, spaceRooms);
 
-  const hierarchy: SpaceHierarchy[] = spaceItems.map((spaceItem) => {
+  return spaceItems.map((spaceItem) => {
     const space = getRoom(spaceItem.roomId);
     if (!space || closedCategory(spaceItem.roomId)) {
-      return {
-        space: spaceItem,
-      };
+      return { space: spaceItem };
     }
-    const childEvents = getStateEvents(space, StateEvent.SpaceChild);
     const childItems: HierarchyItemRoom[] = [];
-    childEvents.forEach((childEvent) => {
-      if (!isValidChild(childEvent)) return;
-      const childId = childEvent.getStateKey();
-      if (!childId || !isRoomId(childId)) return;
-      if (getRoom(childId)?.isSpaceRoom() || spaceRooms.has(childId)) return;
+    spaces.get(spaceItem.roomId)?.children.forEach((child) => {
+      const childId = child.roomId;
+      if (!isRoomId(childId)) return;
+      if (getRoom(childId)?.isSpace || spaceRooms.has(childId)) return;
 
-      const childItem: HierarchyItemRoom = {
+      childItems.push({
         roomId: childId,
-        content: childEvent.getContent<MSpaceChildContent>(),
-        ts: childEvent.getTs(),
+        content: childContent(child),
+        ts: child.ts,
         parentId: spaceItem.roomId,
-      };
-      childItems.push(childItem);
+      });
     });
 
     return {
@@ -130,140 +147,29 @@ const getSpaceHierarchy = (
       rooms: childItems.sort(hierarchyItemTs).sort(hierarchyItemByOrder),
     };
   });
-
-  return hierarchy;
 };
 
 export const useSpaceHierarchy = (
   spaceId: string,
   spaceRooms: Set<string>,
-  getRoom: (roomId: string) => Room | undefined,
+  getRoom: GetJoinedRoom,
   closedCategory: (spaceId: string) => boolean
 ): SpaceHierarchy[] => {
-  const mx = useMatrixClient();
-  const roomToParents = useAtomValue(roomToParentsAtom);
-
-  const [hierarchyAtom] = useState(() =>
-    atom(getSpaceHierarchy(spaceId, spaceRooms, getRoom, closedCategory))
-  );
-  const [hierarchy, setHierarchy] = useAtom(hierarchyAtom);
-
-  useEffect(() => {
-    setHierarchy(getSpaceHierarchy(spaceId, spaceRooms, getRoom, closedCategory));
-  }, [mx, spaceId, spaceRooms, setHierarchy, getRoom, closedCategory]);
-
-  useStateEventCallback(
-    mx,
-    useCallback(
-      (mEvent) => {
-        if (mEvent.getType() !== StateEvent.SpaceChild) return;
-        const eventRoomId = mEvent.getRoomId();
-        if (!eventRoomId) return;
-
-        if (spaceId === eventRoomId || getAllParents(roomToParents, eventRoomId).has(spaceId)) {
-          setHierarchy(getSpaceHierarchy(spaceId, spaceRooms, getRoom, closedCategory));
-        }
-      },
-      [spaceId, roomToParents, setHierarchy, spaceRooms, getRoom, closedCategory]
-    )
+  const spaceNodes = useStreamItems('spaces', {}, useAccount());
+  const spaces = useMemo(
+    () => new Map(spaceNodes.map((node) => [node.roomId, node])),
+    [spaceNodes]
   );
 
-  return hierarchy;
+  return useMemo(
+    () => getSpaceHierarchy(spaceId, spaces, spaceRooms, getRoom, closedCategory),
+    [spaceId, spaces, spaceRooms, getRoom, closedCategory]
+  );
 };
 
-const getSpaceJoinedHierarchy = (
-  rootSpaceId: string,
-  getRoom: GetRoomCallback,
-  excludeRoom: (parentId: string, roomId: string) => boolean,
-  sortRoomItems: (parentId: string, items: HierarchyItem[]) => HierarchyItem[]
-): HierarchyItem[] => {
-  const spaceItems: HierarchyItemSpace[] = getHierarchySpaces(rootSpaceId, getRoom, new Set());
-
-  const hierarchy: HierarchyItem[] = spaceItems.flatMap((spaceItem) => {
-    const space = getRoom(spaceItem.roomId);
-    if (!space) {
-      return [];
-    }
-    const joinedRoomEvents = getStateEvents(space, StateEvent.SpaceChild).filter((childEvent) => {
-      if (!isValidChild(childEvent)) return false;
-      const childId = childEvent.getStateKey();
-      if (!childId || !isRoomId(childId)) return false;
-      const room = getRoom(childId);
-      if (!room || room.isSpaceRoom()) return false;
-
-      return true;
-    });
-
-    if (joinedRoomEvents.length === 0) return [];
-
-    const childItems: HierarchyItemRoom[] = [];
-    joinedRoomEvents.forEach((childEvent) => {
-      const childId = childEvent.getStateKey();
-      if (!childId) return;
-
-      if (excludeRoom(space.roomId, childId)) return;
-
-      const childItem: HierarchyItemRoom = {
-        roomId: childId,
-        content: childEvent.getContent<MSpaceChildContent>(),
-        ts: childEvent.getTs(),
-        parentId: spaceItem.roomId,
-      };
-      childItems.push(childItem);
-    });
-    return [spaceItem, ...sortRoomItems(spaceItem.roomId, childItems)];
-  });
-
-  return hierarchy;
-};
-
-export const useSpaceJoinedHierarchy = (
-  spaceId: string,
-  getRoom: GetRoomCallback,
-  excludeRoom: (parentId: string, roomId: string) => boolean,
-  sortByActivity: (spaceId: string) => boolean
-): HierarchyItem[] => {
-  const mx = useMatrixClient();
-  const roomToParents = useAtomValue(roomToParentsAtom);
-
-  const sortRoomItems = useCallback(
-    (sId: string, items: HierarchyItem[]) => {
-      if (sortByActivity(sId)) {
-        items.sort((a, b) => factoryRoomIdByActivity(mx)(a.roomId, b.roomId));
-        return items;
-      }
-      items.sort(hierarchyItemTs).sort(hierarchyItemByOrder);
-      return items;
-    },
-    [mx, sortByActivity]
-  );
-
-  const [hierarchyAtom] = useState(() =>
-    atom(getSpaceJoinedHierarchy(spaceId, getRoom, excludeRoom, sortRoomItems))
-  );
-  const [hierarchy, setHierarchy] = useAtom(hierarchyAtom);
-
-  useEffect(() => {
-    setHierarchy(getSpaceJoinedHierarchy(spaceId, getRoom, excludeRoom, sortRoomItems));
-  }, [mx, spaceId, setHierarchy, getRoom, excludeRoom, sortRoomItems]);
-
-  useStateEventCallback(
-    mx,
-    useCallback(
-      (mEvent) => {
-        if (mEvent.getType() !== StateEvent.SpaceChild) return;
-        const eventRoomId = mEvent.getRoomId();
-        if (!eventRoomId) return;
-
-        if (spaceId === eventRoomId || getAllParents(roomToParents, eventRoomId).has(spaceId)) {
-          setHierarchy(getSpaceJoinedHierarchy(spaceId, getRoom, excludeRoom, sortRoomItems));
-        }
-      },
-      [spaceId, roomToParents, setHierarchy, getRoom, excludeRoom, sortRoomItems]
-    )
-  );
-
-  return hierarchy;
+type HierarchyPage = {
+  rooms?: HierarchyRoom[];
+  next_batch?: string;
 };
 
 // we will paginate until 5000 items
@@ -272,28 +178,40 @@ const MAX_AUTO_PAGE_COUNT = 50;
 export type FetchSpaceHierarchyLevelData = {
   fetching: boolean;
   error: Error | null;
-  rooms: Map<string, IHierarchyRoom>;
+  rooms: Map<string, HierarchyRoom>;
 };
+
+/** One level of a space's hierarchy, as its homeserver describes it. */
 export const useFetchSpaceHierarchyLevel = (
   roomId: string,
   enable: boolean
 ): FetchSpaceHierarchyLevelData => {
-  const mx = useMatrixClient();
+  const account = useAccount();
+  const command = useCommand();
   const pageNoRef = useRef(0);
 
-  const fetchLevel: QueryFunction<
-    Awaited<ReturnType<typeof mx.getRoomHierarchy>>,
-    string[],
-    string | undefined
-  > = useCallback(
-    ({ pageParam }) => mx.getRoomHierarchy(roomId, PER_PAGE_COUNT, 1, false, pageParam),
-    [roomId, mx]
+  const fetchLevel = useCallback(
+    async ({ pageParam }: { pageParam: string | undefined }): Promise<HierarchyPage> => {
+      const query: [string, string][] = [
+        ['limit', String(PER_PAGE_COUNT)],
+        ['max_depth', '1'],
+        ['suggested_only', 'false'],
+      ];
+      if (pageParam) query.push(['from', pageParam]);
+      const answer = (await command('raw.request', {
+        method: 'GET',
+        path: `/_matrix/client/v1/rooms/${encodeURIComponent(roomId)}/hierarchy`,
+        query,
+      })) as HierarchyPage | null;
+      return answer ?? {};
+    },
+    [roomId, command]
   );
 
   const queryResponse = useInfiniteQuery({
     refetchOnMount: enable,
-    queryKey: [roomId, 'hierarchy_level'],
-    initialPageParam: undefined,
+    queryKey: [account, roomId, 'hierarchy_level'],
+    initialPageParam: undefined as string | undefined,
     queryFn: fetchLevel,
     getNextPageParam: (result) => {
       if (result.next_batch) return result.next_batch;
@@ -301,8 +219,8 @@ export const useFetchSpaceHierarchyLevel = (
     },
     retry: 5,
     retryDelay: (failureCount, error) => {
-      if (error instanceof MatrixError && error.errcode === ErrorCode.M_LIMIT_EXCEEDED) {
-        const { retry_after_ms: delay } = error.data;
+      if (error instanceof BackendError && error.errcode === ErrorCode.M_LIMIT_EXCEEDED) {
+        const delay = error.matrix?.retryAfterMs;
         if (typeof delay === 'number') {
           return delay;
         }
@@ -327,11 +245,11 @@ export const useFetchSpaceHierarchyLevel = (
     }
   }, [fetchNextPage, hasNextPage, data, error]);
 
-  const rooms: Map<string, IHierarchyRoom> = useMemo(() => {
-    const roomsMap: Map<string, IHierarchyRoom> = new Map();
+  const rooms: Map<string, HierarchyRoom> = useMemo(() => {
+    const roomsMap: Map<string, HierarchyRoom> = new Map();
     if (!data) return roomsMap;
 
-    const rms = data.pages.flatMap((result) => result.rooms);
+    const rms = data.pages.flatMap((result) => result.rooms ?? []);
     rms.forEach((r) => {
       roomsMap.set(r.room_id, r);
     });

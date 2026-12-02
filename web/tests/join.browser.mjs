@@ -138,10 +138,10 @@ const run = async (page) => {
   await page.locator(`button[data-id="${harbor}"]`).click(PATIENCE);
   await page.waitForURL(/lobby/, PATIENCE);
   const lobby = page.getByTestId('space-lobby');
-  const dock = card(lobby, 'Docks');
+  const dock = lobby.locator(`[data-lobby-id="${docks}"]`);
   await dock.getByText('Ships come and go').waitFor(PATIENCE);
   await dock.getByRole('button', { name: 'Join', exact: true }).click();
-  await dock.getByRole('button', { name: 'View', exact: true }).click(PATIENCE);
+  await dock.getByRole('button', { name: 'Open Room', exact: true }).click(PATIENCE);
   await title.getByText('Docks', { exact: true }).waitFor(PATIENCE);
   await page.getByTestId('timeline').getByText('ahoy').waitFor(PATIENCE);
   await row(docks).waitFor(PATIENCE);
