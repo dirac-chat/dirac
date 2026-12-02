@@ -12,7 +12,7 @@ use dirac_protocol::{
 use futures_util::{StreamExt, stream::select_all};
 use matrix_sdk::{
     encryption::{
-        backups::{BackupState, UploadState},
+        backups::{BackupState, RestoreError, UploadState},
         recovery::{RecoveryError, RecoveryState},
     },
     ruma::api::{
@@ -133,73 +133,71 @@ impl Active {
     pub(super) async fn backup_info(&self) -> Result<BackupInfo> {
         // A backup another client deleted or replaced is no longer shown as
         // this device's.
-        if let Err(error) = self.client.encryption().backups().follow_server().await {
+        let backups = self.client.encryption().backups();
+        if let Err(error) = backups.follow_server().await {
             tracing::warn!(%error, "could not compare the backup with the server's");
         }
-        match self
-            .client
-            .send(get_latest_backup_info::v3::Request::new())
+        let current = backups
+            .current_backup()
             .await
-        {
-            Ok(info) => Ok(BackupInfo {
-                version: Some(info.version),
-                count: Some(info.count.into()),
+            .map_err(IntoBackendError::into_backend_error)?;
+        Ok(
+            current.map_or_else(BackupInfo::default, |current| BackupInfo {
+                version: Some(current.version),
+                count: Some(current.count),
+                key_matches: current.key_matches,
+                trusted: Some(current.trusted),
             }),
-            Err(error) if error.client_api_error_kind() == Some(&ErrorKind::NotFound) => {
-                Ok(BackupInfo::default())
-            }
-            Err(error) => Err(error.into_backend_error()),
-        }
+        )
     }
 
-    /// Fetches the keys of every encrypted room the account is in from the
-    /// backup, a room at a time. One restore runs at a time; a second call
-    /// waits for it and goes through the rooms again, which costs little.
+    /// Fetches every room key of the homeserver's current backup, once the
+    /// key this device holds is found to open it. One restore runs at a
+    /// time; a second call waits for it and fetches again.
     pub(super) async fn restore_backup(&self) -> Result<RestoredBackup> {
         let _restoring = self.restoring.lock().await;
         let backups = self.client.encryption().backups();
-        backups
-            .follow_server()
-            .await
-            .map_err(IntoBackendError::into_backend_error)?;
-        if backups.state() != BackupState::Enabled {
-            return Err(BackendError::bad_request(
-                "this device does not use the key backup",
-            ));
+        if let Err(error) = backups.follow_server().await {
+            tracing::warn!(%error, "could not compare the backup with the server's");
         }
-        let mut rooms = Vec::new();
-        for room in self.client.joined_rooms() {
-            if room
-                .latest_encryption_state()
-                .await
-                .is_ok_and(|state| state.is_encrypted())
-            {
-                rooms.push(room.room_id().to_owned());
+        self.restore
+            .set(Some(RestoreProgress { done: 0, total: 0 }));
+        // The stream is told about every hundredth of the keys, not each one.
+        let last = std::sync::atomic::AtomicUsize::new(0);
+        let progress = |done: usize, total: usize| {
+            let step = (total / 100).max(1);
+            let previous = last.load(std::sync::atomic::Ordering::Relaxed);
+            if done == total || done < previous || done - previous >= step {
+                last.store(done, std::sync::atomic::Ordering::Relaxed);
+                self.restore.set(Some(RestoreProgress {
+                    done: done as u32,
+                    total: total as u32,
+                }));
             }
-        }
-        let total = rooms.len() as u32;
-        let progress = |done| {
-            self.restore.set(Some(RestoreProgress { done, total }));
         };
-        progress(0);
-        let result = async {
-            for (done, room_id) in rooms.iter().enumerate() {
-                match backups.download_room_keys_for_room(room_id).await {
-                    Ok(()) => {}
-                    // A room the backup has no keys for.
-                    Err(error) if error.client_api_error_kind() == Some(&ErrorKind::NotFound) => {}
-                    Err(error) => {
-                        return Err(error.into_backend_error())
-                            .context("fetching keys from the backup");
-                    }
-                }
-                progress(done as u32 + 1);
-            }
-            Ok(RestoredBackup { rooms: total })
-        }
-        .await;
+        let result = backups.restore_current(progress).await;
         self.restore.set(None);
-        result
+        match result {
+            Ok(restore) => Ok(RestoredBackup {
+                total: restore.total as u64,
+                imported: restore.imported as u64,
+                skipped: restore.skipped as u64,
+                failed: restore.failed as u64,
+            }),
+            Err(RestoreError::NoBackup) => Err(BackendError::bad_request(
+                "the homeserver has no key backup",
+            )),
+            Err(RestoreError::NoKey) => Err(BackendError::bad_request(
+                "this device holds no key for the key backup; verify it with your recovery key \
+                 first",
+            )),
+            Err(RestoreError::WrongKey) => Err(BackendError::bad_request(
+                "the key this device holds does not open the current key backup",
+            )),
+            Err(RestoreError::Sdk(error)) => {
+                Err(error.into_backend_error()).context("fetching keys from the backup")
+            }
+        }
     }
 
     /// Gives recovery a new key. Only a device that holds every secret can

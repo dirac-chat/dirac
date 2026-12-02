@@ -138,9 +138,9 @@ pub enum KeyBackupState {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreProgress {
-    /// Rooms whose keys have been fetched.
+    /// Room keys of the backup handled so far.
     pub done: u32,
-    /// Rooms to fetch keys for.
+    /// Room keys the backup holds; 0 while they are being fetched.
     pub total: u32,
 }
 
@@ -152,11 +152,24 @@ pub struct BackupInfo {
     pub version: Option<String>,
     /// How many keys it holds.
     pub count: Option<u64>,
+    /// Whether the backup key this device holds opens the backup; `null`
+    /// when this device holds none, or there is no backup.
+    pub key_matches: Option<bool>,
+    /// Whether the backup is signed by the account's identity or a verified
+    /// device of the account; `null` when there is no backup.
+    pub trusted: Option<bool>,
 }
 
+/// What `crypto.restoreBackup` did, counted in room keys.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoredBackup {
-    /// The rooms whose keys were fetched.
-    pub rooms: u32,
+    /// The room keys the backup holds.
+    pub total: u64,
+    /// Those this device lacked, or held in a worse form, and took in.
+    pub imported: u64,
+    /// Those this device held already.
+    pub skipped: u64,
+    /// Those that could not be read.
+    pub failed: u64,
 }

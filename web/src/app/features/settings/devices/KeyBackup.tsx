@@ -26,7 +26,7 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAlive } from '../../../hooks/useAlive';
 import { stopPropagation } from '../../../utils/keyboard';
 import { useAccount, useCommand, useStreamValue } from '../../../../backend/hooks';
-import { BackupInfo, RestoreProgress } from '../../../../backend/protocol.gen';
+import { BackupInfo, RestoreProgress, RestoredBackup } from '../../../../backend/protocol.gen';
 
 function BackupStatus({ enabled }: { enabled: boolean }) {
   return (
@@ -54,7 +54,67 @@ function BackupSyncing({ count }: { count: number }) {
   );
 }
 
+function BackupTrustInfo({ info }: { info: BackupInfo }) {
+  return (
+    <Box direction="Column" data-testid="backup-trust">
+      {info.keyMatches ? (
+        <Text size="T200" style={{ color: color.Success.Main }}>
+          <b>Backup has trusted decryption key.</b>
+        </Text>
+      ) : (
+        <Text size="T200" style={{ color: color.Critical.Main }}>
+          <b>Backup does not have trusted decryption key!</b>
+        </Text>
+      )}
+      {info.trusted ? (
+        <Text size="T200" style={{ color: color.Success.Main }}>
+          <b>Backup has trusted by signature.</b>
+        </Text>
+      ) : (
+        <Text size="T200" style={{ color: color.Critical.Main }}>
+          <b>Backup does not have trusted signature!</b>
+        </Text>
+      )}
+    </Box>
+  );
+}
+
+function RestoreReport({ restored }: { restored: RestoredBackup }) {
+  const { total, imported, skipped, failed } = restored;
+  return (
+    <Box direction="Column" data-testid="backup-restored">
+      <Text size="T200">
+        Restored {total} {total === 1 ? 'key' : 'keys'} from the backup: {imported} new, {skipped}{' '}
+        already on this device.
+      </Text>
+      {failed > 0 && (
+        <Text size="T200" style={{ color: color.Warning.Main }}>
+          <b>
+            {failed} {failed === 1 ? 'key' : 'keys'} could not be read.
+          </b>
+        </Text>
+      )}
+    </Box>
+  );
+}
+
+function BackupProgressFetching() {
+  return (
+    <Box grow="Yes" gap="200" alignItems="Center" data-testid="backup-restore-progress">
+      <Badge variant="Secondary" fill="Solid" radii="300">
+        <Text size="L400">Restoring: 0%</Text>
+      </Badge>
+      <Box grow="Yes" direction="Column">
+        <ProgressBar variant="Secondary" size="300" min={0} max={1} value={0} />
+      </Box>
+      <Spinner size="50" variant="Secondary" fill="Soft" />
+    </Box>
+  );
+}
+
 function BackupProgress({ total, done }: RestoreProgress) {
+  // The keys are still being fetched.
+  if (total === 0) return <BackupProgressFetching />;
   return (
     <Box grow="Yes" gap="200" alignItems="Center" data-testid="backup-restore-progress">
       <Badge variant="Secondary" fill="Solid" radii="300">
@@ -76,8 +136,9 @@ function BackupProgress({ total, done }: RestoreProgress) {
 
 /**
  * The account's backup of room keys, as this device takes part in it:
- * whether it backs keys up, how many wait to go up, and fetching every key
- * from the backup again.
+ * whether it backs keys up, how many wait to go up, whether its key opens
+ * the backup and the backup is trusted, and fetching every key the backup
+ * holds.
  */
 export function KeyBackupTile() {
   const account = useAccount();
@@ -105,6 +166,8 @@ export function KeyBackupTile() {
     useCallback(() => command('crypto.restoreBackup', {}), [command])
   );
   const restoring = restoreState.status === AsyncStatus.Loading || !!restore;
+  // Only a backup the key this device holds opens can be restored.
+  const canRestore = !restoring && info?.keyMatches === true;
 
   const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuCords(evt.currentTarget.getBoundingClientRect());
@@ -167,8 +230,8 @@ export function KeyBackupTile() {
                       size="300"
                       variant="Success"
                       radii="300"
-                      aria-disabled={restoring || !enabled}
-                      onClick={restoring || !enabled ? undefined : handleRestore}
+                      aria-disabled={!canRestore}
+                      onClick={canRestore ? handleRestore : undefined}
                       before={<Icon size="100" src={Icons.Download} />}
                     >
                       <Text size="B300">Restore Backup</Text>
@@ -191,7 +254,8 @@ export function KeyBackupTile() {
           <b>No backup present on server!</b>
         </Text>
       )}
-      {backup?.state === 'unknown' && info?.version && session?.recovery !== 'disabled' && (
+      {!backup?.uploadFailed && !enabled && info?.version && <BackupTrustInfo info={info} />}
+      {info?.version && info.keyMatches === null && (
         <Text size="T200" style={{ color: color.Warning.Main }}>
           <b>Backup decryption key is not cached on this device yet.</b>
         </Text>
@@ -213,10 +277,7 @@ export function KeyBackupTile() {
       )}
       {restore && <BackupProgress done={restore.done} total={restore.total} />}
       {restoreState.status === AsyncStatus.Success && !restore && (
-        <Text size="T200" data-testid="backup-restored">
-          Restored the keys of {restoreState.data.rooms}{' '}
-          {restoreState.data.rooms === 1 ? 'room' : 'rooms'}.
-        </Text>
+        <RestoreReport restored={restoreState.data} />
       )}
     </InfoCard>
   );

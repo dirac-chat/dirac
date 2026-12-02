@@ -113,7 +113,17 @@ version: string | null,
 /**
  * How many keys it holds.
  */
-count: number | null, };
+count: number | null, 
+/**
+ * Whether the backup key this device holds opens the backup; `null`
+ * when this device holds none, or there is no backup.
+ */
+keyMatches: boolean | null, 
+/**
+ * Whether the backup is signed by the account's identity or a verified
+ * device of the account; `null` when there is no backup.
+ */
+trusted: boolean | null, };
 
 export type BeginLogin = { 
 /**
@@ -901,19 +911,34 @@ email: string, newPassword: string, };
 
 export type RestoreProgress = { 
 /**
- * Rooms whose keys have been fetched.
+ * Room keys of the backup handled so far.
  */
 done: number, 
 /**
- * Rooms to fetch keys for.
+ * Room keys the backup holds; 0 while they are being fetched.
  */
 total: number, };
 
+/**
+ * What `crypto.restoreBackup` did, counted in room keys.
+ */
 export type RestoredBackup = { 
 /**
- * The rooms whose keys were fetched.
+ * The room keys the backup holds.
  */
-rooms: number, };
+total: number, 
+/**
+ * Those this device lacked, or held in a worse form, and took in.
+ */
+imported: number, 
+/**
+ * Those this device held already.
+ */
+skipped: number, 
+/**
+ * Those that could not be read.
+ */
+failed: number, };
 
 /**
  * The `room` stream: what an open room needs beyond its summary.

@@ -172,7 +172,7 @@ const run = async () => {
   await second.getByRole('button', { name: 'Restore Backup' }).click();
   await second
     .getByTestId('backup-restored')
-    .getByText(/^Restored the keys of [1-9]\d* rooms?\.$/)
+    .getByText(/^Restored [1-9]\d* keys? from the backup: \d+ new, \d+ already on this device\.$/)
     .waitFor(PATIENCE);
 
   // Recovery gets a new key, shown once.

@@ -1610,7 +1610,7 @@ async fn a_new_device_recovers_the_encrypted_history() {
 }
 
 /// The key backup as a device that opened recovery sees it: details, every
-/// key fetched again, room by room. Then recovery gets a new key, and is
+/// key fetched again. Then recovery gets a new key, and is
 /// turned off, set up again without a backup (the user turned it off), and
 /// turned off once more.
 async fn recovery_and_backup_are_managed(
@@ -1632,13 +1632,19 @@ async fn recovery_and_backup_are_managed(
         .await;
     let version = info.version.clone().expect("the homeserver's backup");
     assert!(info.count.is_some_and(|count| count >= 1), "{info:?}");
+    assert_eq!(info.key_matches, Some(true), "{info:?}");
+    assert_eq!(info.trusted, Some(true), "{info:?}");
     let restored = ui
         .request::<p::CryptoRestoreBackup>(Some(account), Empty {})
         .await;
+    // Everything the backup holds, which this device already has.
+    assert!(restored.total >= 1, "{restored:?}");
     assert_eq!(
-        restored.rooms, 1,
-        "the diary is the account's encrypted room"
+        restored.imported + restored.skipped + restored.failed,
+        restored.total,
+        "{restored:?}"
     );
+    assert_eq!(restored.failed, 0, "{restored:?}");
     ui.wait(backup, "the restore to be over", |r| {
         r.value.get("restore").is_none().then_some(())
     })
