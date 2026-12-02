@@ -80,6 +80,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When the homeserver asks the lobby to slow down while it saves orders, moves a room or adds existing rooms, it waits at most a minute each time, and no longer waits after the last change.
 - A room or space created inside a space always names a server in its link to that space. If the room is created but the space does not take it, the form says so and offers to add it to the space again, instead of leaving it outside the space; if the form was closed meanwhile, the space's lobby does.
 - On Android, another app can no longer share Dirac's own files, such as your sign-in and encryption keys, into a message: Dirac takes only files that the sharing app itself offers.
+- On Android, your sign-in and encryption keys are no longer copied into the phone's backups or onto a new phone, where they would have made a second device with this one's keys. On a new phone you sign in again.
 
 ## [v1.9.3] - 2026-10-02
 

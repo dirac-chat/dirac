@@ -97,6 +97,33 @@ ${revocation}
         if (!manifest.includes('<application')) throw new Error('Android application element missing');
         manifest = manifest.replace('<application', '<application android:networkSecurityConfig="@xml/network_security_config"');
       }
+      // The app's data holds every account's session and encryption keys:
+      // neither a backup to the cloud nor a move to a new phone may copy it.
+      // A copy would sign in as the same device elsewhere, with its keys.
+      // allowBackup covers backups, the rules (Android 12 and later) also
+      // the transfer from device to device, which allowBackup does not stop.
+      const everything = ['root', 'file', 'database', 'sharedpref', 'external']
+        .map((domain) => `    <exclude domain="${domain}" path="." />`)
+        .join('\n');
+      writeFileSync(join(xmlDir, 'data_extraction_rules.xml'), `<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+  <cloud-backup>
+${everything}
+  </cloud-backup>
+  <device-transfer>
+${everything}
+  </device-transfer>
+</data-extraction-rules>
+`);
+      for (const [name, value] of [
+        ['allowBackup', 'false'],
+        ['fullBackupContent', 'false'],
+        ['dataExtractionRules', '@xml/data_extraction_rules'],
+      ]) {
+        if (!manifest.includes(`android:${name}=`)) {
+          manifest = manifest.replace('<application', `<application android:${name}="${value}"`);
+        }
+      }
       if (!manifest.includes('android.permission.ACCESS_NETWORK_STATE')) {
         manifest = manifest.replace('</manifest>', '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n</manifest>');
       }
