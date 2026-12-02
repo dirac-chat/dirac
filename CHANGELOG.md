@@ -80,6 +80,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When the homeserver asks the lobby to slow down while it saves orders, moves a room or adds existing rooms, it waits at most a minute each time, and no longer waits after the last change.
 - A room or space created inside a space always names a server in its link to that space. If the room is created but the space does not take it, the form says so and offers to add it to the space again, instead of leaving it outside the space; if the form was closed meanwhile, the space's lobby does.
 - Calls in the desktop app: the microphone and the camera are given to a call without a prompt of the app's own, unless calls are disabled in its settings; macOS asks once, with the reason. On Linux the app turns on the microphone, the camera and WebRTC, which the system's web engine leaves off, and where that engine was built without WebRTC, as on Ubuntu, the call button and the call screen say that this system cannot make calls instead of failing after three attempts.
+- The Android app asks for the microphone when a call needs it, as it does for the camera.
 
 ## [v1.9.3] - 2026-10-02
 

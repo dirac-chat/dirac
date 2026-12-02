@@ -9,6 +9,14 @@
 // sees, with WebView debugging on (the app's `devtools` feature turns it on),
 // the homeserver reachable from the device at the address the suite is given
 // (`adb reverse` for a local one), and fresh app data. See the README.
+//
+// With DIRAC_TEST_RTC_FOCUS, the address of a JWT service on this machine,
+// it also starts a call: it signs in through a proxy that offers that
+// service as the homeserver's call transport, and gives the device the
+// proxy's, the service's and LiveKit's ports (CALL_TEST_LIVEKIT_PORTS,
+// default 17880,17881: LiveKit's signaling and its media over TCP) with
+// `adb reverse`. The second account then joins from the web client at
+// CALL_TEST_WEB_URL in a headless Chromium, and must hear the phone.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -16,8 +24,9 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _android as android } from 'playwright-core';
+import { _android as android, chromium } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
+import { startRtcProxy } from './support/rtcProxy.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -30,6 +39,12 @@ const pkg = process.env.ANDROID_TEST_PACKAGE ?? 'chat.dirac.dev';
 // debug build (`http://localhost:9080`).
 const origin = process.env.ANDROID_TEST_ORIGIN ?? 'http://tauri.localhost';
 const shots = process.env.ANDROID_TEST_SCREENSHOTS;
+const focus = process.env.DIRAC_TEST_RTC_FOCUS;
+const proxyPort = Number(process.env.CALL_TEST_PROXY_PORT ?? 8301);
+const proxy = focus ? await startRtcProxy({ homeserver, focus, port: proxyPort }) : undefined;
+// The address the app signs in to.
+const appHomeserver = proxy ? `http://127.0.0.1:${proxyPort}` : homeserver;
+const MEMBER = 'org.matrix.msc3401.call.member';
 const PATIENCE = { timeout: 90_000 };
 
 /** A one-second test pattern as WebM, when ffmpeg is there to make it. */
@@ -86,7 +101,12 @@ const longSound = (() => {
 
 const me = await device(homeserver, accounts[0]);
 const friend = await device(homeserver, accounts[1]);
-const talk = await me.createRoom({ name: 'Talk', preset: 'public_chat' });
+// As Dirac makes rooms: every member may join a call.
+const talk = await me.createRoom({
+  name: 'Talk',
+  preset: 'public_chat',
+  power_level_content_override: { events: { [MEMBER]: 0 } },
+});
 await friend.join(talk);
 await friend.send(talk, 'morning from the other side');
 
@@ -175,6 +195,14 @@ if (tlsStep) {
 const phones = await android.devices();
 const phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
 if (!phone) throw new Error(serial ? `no Android device ${serial}` : 'no Android device');
+// The app signs in through the proxy, and calls reach the JWT service and
+// LiveKit's signaling and media over TCP (LiveKit announces 127.0.0.1).
+if (focus) {
+  const livekit = (process.env.CALL_TEST_LIVEKIT_PORTS ?? '17880,17881').split(',');
+  [String(proxyPort), new URL(focus).port, ...livekit].forEach((port) => {
+    execFileSync('adb', ['-s', phone.serial(), 'reverse', `tcp:${port}`, `tcp:${port}`]);
+  });
+}
 const webview = await phone.webView({ pkg });
 const page = await webview.page();
 // What the page says about shares, for when one does not arrive.
@@ -399,12 +427,12 @@ const run = async () => {
   // is typed: the app opens on the default homeserver's page.
   await page.evaluate((hash) => {
     window.location.hash = hash;
-  }, `#/login/${encodeURIComponent(homeserver)}/`);
+  }, `#/login/${encodeURIComponent(appHomeserver)}/`);
   await page.waitForFunction(
     (hs) =>
       Array.from(document.querySelectorAll('input')).some((input) => input.value === hs) &&
       !document.body.innerText.includes('Looking for homeserver'),
-    homeserver,
+    appHomeserver,
     PATIENCE
   );
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
@@ -1098,6 +1126,109 @@ const run = async () => {
     );
     assert.equal(whole.status, 413);
   }
+  // A call in a room: Element Call in the app's webview, with the
+  // microphone and the camera, which the app asks Android for.
+  await page.evaluate((hash) => {
+    window.location.hash = hash;
+  }, `#/home/${encodeURIComponent(talk)}/`);
+  const callButton = page.getByTestId('room-call');
+  await callButton.waitFor(PATIENCE);
+  if (!focus) {
+    assert.ok(await callButton.isDisabled(), 'a call button without a call transport');
+    console.log('call: no transport');
+  } else {
+    const webUrl = process.env.CALL_TEST_WEB_URL;
+    assert.ok(webUrl, 'CALL_TEST_WEB_URL: the web client, for the other side of the call');
+    const memberships = async (who) =>
+      (await me.get(`/rooms/${encodeURIComponent(talk)}/state`)).filter(
+        (each) =>
+          each.type === MEMBER &&
+          each.state_key.includes(who.userId) &&
+          Object.keys(each.content ?? {}).length > 0
+      ).length;
+    await callButton.click();
+    // Android asks for the microphone, which the app must declare to ask for
+    // it at all; a person allows it (and the camera, if it is asked for).
+    const allow = async (left) => {
+      if (left === 0) return;
+      const asked = await pressSystemButton(/^(While using the app|Allow)$/i, { timeout: 20_000 })
+        .then(() => true)
+        .catch(() => false);
+      if (asked) await allow(left - 1);
+    };
+    await allow(2);
+    const granted = (await phone.shell(`dumpsys package ${pkg}`)).toString();
+    // A call starts with the camera off unless the person turned it on, so
+    // only the microphone is asked for.
+    assert.match(granted, /android\.permission\.RECORD_AUDIO: granted=true/, 'the microphone');
+    await page.locator('iframe[title="Call Embed"]').waitFor({ state: 'attached', ...PATIENCE });
+    await eventually(async () => (await memberships(me)) === 1, PATIENCE);
+    await shot('4-call');
+
+    // The other side: the second account in a browser, with the web client,
+    // joins and must hear the phone.
+    const browser = await chromium.launch({
+      headless: true,
+      args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+    });
+    try {
+      const context = await browser.newContext({ permissions: ['microphone', 'camera'] });
+      await context.route(
+        (url) => url.pathname === '/config.json',
+        (route) =>
+          route.fulfill({
+            json: {
+              defaultHomeserver: 0,
+              homeserverList: [appHomeserver],
+              allowCustomHomeservers: false,
+              hashRouter: { enabled: true, basename: '/' },
+            },
+          })
+      );
+      const peer = await context.newPage();
+      await peer.goto(`${webUrl}/#/login/${encodeURIComponent(appHomeserver)}/`);
+      await peer.locator('input[name="usernameInput"]').fill(accounts[1].user);
+      await peer.locator('input[name="passwordInput"]').fill(accounts[1].password);
+      await peer.getByRole('button', { name: 'Login', exact: true }).click();
+      await peer.locator(`[data-room-id="${talk}"]`).getByText('Talk').click(PATIENCE);
+      const peerButton = peer.getByTestId('room-call');
+      await eventually(
+        async () => (await peerButton.getAttribute('aria-label')) === 'Join Call',
+        PATIENCE
+      );
+      await peerButton.click();
+      await eventually(async () => (await memberships(friend)) === 1, PATIENCE);
+      // A remote track turns unmuted once its media arrives.
+      const heard = await eventually(
+        async () => {
+          const audio = await peer
+            .frameLocator('iframe[title="Call Embed"]')
+            .locator('body')
+            .evaluate(
+              () =>
+                Array.from(document.querySelectorAll('audio'))
+                  .flatMap((element) =>
+                    element.srcObject instanceof MediaStream
+                      ? element.srcObject.getAudioTracks()
+                      : []
+                  )
+                  .filter((track) => track.readyState === 'live' && !track.muted).length
+            )
+            .catch(() => 0);
+          return audio > 0 ? audio : undefined;
+        },
+        { timeout: 90_000, every: 1_000 }
+      );
+      console.log(`call: the phone joined, and the other side hears it (${heard} audio)`);
+      await peer.getByRole('button', { name: 'End', exact: true }).first().click();
+      await eventually(async () => (await memberships(friend)) === 0, PATIENCE);
+    } finally {
+      await browser.close();
+    }
+    await page.getByRole('button', { name: 'End', exact: true }).first().click();
+    await eventually(async () => (await memberships(me)) === 0, PATIENCE);
+    await page.locator('iframe[title="Call Embed"]').waitFor({ state: 'detached', ...PATIENCE });
+  }
   // The same, encrypted (ANDROID_TEST_LARGE_ENCRYPTED: "<mxc> <sha256 of the
   // plaintext> <size> <the event's file, as base64url JSON, without url>"):
   // saved through the picker, decrypted a part at a time.
@@ -1179,4 +1310,5 @@ try {
       // Left for the next run, which replaces it.
     });
   }
+  proxy?.close();
 }

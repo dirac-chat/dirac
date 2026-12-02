@@ -100,13 +100,19 @@ ${revocation}
       if (!manifest.includes('android.permission.ACCESS_NETWORK_STATE')) {
         manifest = manifest.replace('</manifest>', '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n</manifest>');
       }
-      // The camera scans the QR code another device shows to verify it. It
-      // is asked for only then, and a device without one installs the app.
-      if (!manifest.includes('android.permission.CAMERA')) {
-        manifest = manifest.replace('</manifest>', '    <uses-permission android:name="android.permission.CAMERA" />\n</manifest>');
+      // Calls use the microphone and the camera, and the camera also scans
+      // the QR code another device shows to verify it. The webview asks for
+      // each only when a page wants it, and only for what is declared here;
+      // a device without a camera or a microphone still installs the app.
+      for (const permission of ['CAMERA', 'RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS']) {
+        if (!manifest.includes(`android.permission.${permission}"`)) {
+          manifest = manifest.replace('</manifest>', `    <uses-permission android:name="android.permission.${permission}" />\n</manifest>`);
+        }
       }
-      if (!manifest.includes('android.hardware.camera"')) {
-        manifest = manifest.replace('</manifest>', '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n</manifest>');
+      for (const feature of ['camera', 'microphone']) {
+        if (!manifest.includes(`android.hardware.${feature}"`)) {
+          manifest = manifest.replace('</manifest>', `    <uses-feature android:name="android.hardware.${feature}" android:required="false" />\n</manifest>`);
+        }
       }
     }
     if (['all', 'manifest', 'share'].includes(mode)) {
