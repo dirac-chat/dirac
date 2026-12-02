@@ -488,7 +488,7 @@ export function Search({ requestClose }: SearchProps) {
 
   const setEncryptedSearchIndex = useCallback(
     (enabled: boolean) => {
-      command('search.setIndexing', { enabled }).catch(() => undefined);
+      command('search.setIndexing', { enabled, onlyIfUnset: false }).catch(() => undefined);
     },
     [command]
   );

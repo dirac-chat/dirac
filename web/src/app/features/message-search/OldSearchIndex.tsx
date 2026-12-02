@@ -1,7 +1,8 @@
-import { useEffect } from 'react';
-import { useAccount, useCommand } from '../../../backend/hooks';
+import { useEffect, useRef, useState } from 'react';
+import { useBackend, useStreamItems } from '../../../backend/hooks';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
+import { handStoredChoice } from './storedChoice';
 
 /**
  * The directory of the index the web client kept itself, in the origin's
@@ -9,7 +10,8 @@ import { settingsAtom } from '../../state/settings';
  */
 const OLD_INDEX_DIRECTORY = '.dirac-msg-index';
 const REMOVED_KEY = 'dirac.oldSearchIndexRemoved';
-const CARRIED_KEY = 'dirac.searchIndexChoiceCarried';
+/** How long an account that could not take the stored choice waits for another try. */
+const RETRY_AFTER = 5000;
 
 const read = (key: string): string | null => {
   try {
@@ -42,33 +44,48 @@ const removeOldIndex = async (): Promise<boolean> => {
 /**
  * Leaves the old index behind. Its content is not carried over: the
  * backend's index fills itself again, from new messages and from the history
- * of the rooms the user picks. A choice not to index is carried over, once
- * for each account.
+ * of the rooms the user picks. The stored choice to index or not goes to
+ * every account, which indexes nothing until it has one.
  */
 export function OldSearchIndex() {
-  const account = useAccount();
-  const command = useCommand();
+  const backend = useBackend();
+  const accounts = useStreamItems('accounts', {}, undefined);
   const [indexingWanted] = useSetting(settingsAtom, 'encryptedSearchIndex');
+  const handed = useRef(new Set<string>());
+  const [retry, setRetry] = useState(0);
+  const running = accounts
+    .filter((a) => a.phase === 'ready')
+    .map((a) => a.account)
+    .sort()
+    .join(' ');
 
   useEffect(() => {
-    const carried = `${CARRIED_KEY}:${account}`;
-    if (!read(carried)) {
-      (indexingWanted
-        ? Promise.resolve(null)
-        : command('search.setIndexing', { enabled: false })
-      ).then(
-        () => write(carried),
-        () => undefined
-      );
-    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    handStoredChoice(
+      accounts,
+      handed.current,
+      (account) =>
+        backend.request(
+          'search.setIndexing',
+          { enabled: indexingWanted, onlyIfUnset: true },
+          account
+        ),
+      () => {
+        if (timer === undefined) timer = setTimeout(() => setRetry((n) => n + 1), RETRY_AFTER);
+      }
+    );
+    return () => clearTimeout(timer);
+    // The accounts that run are what counts, not each change of theirs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backend, running, indexingWanted, retry]);
+
+  useEffect(() => {
     if (!read(REMOVED_KEY)) {
       removeOldIndex().then((removed) => {
         if (removed) write(REMOVED_KEY);
       });
     }
-    // Once for each account; the setting is only read here.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [account, command]);
+  }, []);
 
   return null;
 }

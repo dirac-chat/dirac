@@ -296,6 +296,12 @@ impl Index {
                 }
                 Reply::Done
             }
+            Op::SetDefault(enabled) => {
+                if !self.settled()? {
+                    self.set_meta("enabled", if enabled { "1" } else { "0" })?;
+                }
+                Reply::Done
+            }
             Op::Apply {
                 changes,
                 heads,
@@ -388,6 +394,12 @@ impl Index {
     /// Whether indexing is on: it is until turned off.
     pub fn enabled(&self) -> Result<bool> {
         Ok(self.meta("enabled")?.as_deref() != Some("0"))
+    }
+
+    /// Whether a choice to index or not was made for this index. Until it
+    /// is, the account indexes nothing.
+    pub fn settled(&self) -> Result<bool> {
+        Ok(self.meta("enabled")?.is_some())
     }
 
     // Changes.
@@ -760,6 +772,7 @@ impl Index {
             .collect::<Result<Vec<_>>>()?;
         Ok(IndexState {
             enabled: self.enabled()?,
+            settled: self.settled()?,
             unavailable: None,
             rooms,
         })

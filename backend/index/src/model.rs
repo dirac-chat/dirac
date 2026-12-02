@@ -193,6 +193,10 @@ pub enum Op {
     /// Whether indexing is on, and the state of the rooms.
     State,
     SetEnabled(bool),
+    /// Sets whether indexing is on unless a choice was made already: for
+    /// the app's stored choice, which a new index takes before it indexes
+    /// anything.
+    SetDefault(bool),
     /// Writes what happened, all of it or, for a page of a job that was
     /// called off since, none. Only redactions are written for a room the
     /// account left, or while indexing is off.

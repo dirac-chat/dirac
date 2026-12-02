@@ -937,6 +937,24 @@ fn forget_reset_and_the_switch() {
 }
 
 #[test]
+fn the_stored_choice_counts_only_until_one_is_made() {
+    let mut index = Index::in_memory().unwrap();
+    assert!(!index.state().unwrap().settled);
+    index.handle(Op::SetDefault(false)).unwrap();
+    let state = index.state().unwrap();
+    assert!(state.settled && !state.enabled);
+    // A choice made stays, whatever default comes after it.
+    index.handle(Op::SetDefault(true)).unwrap();
+    assert!(!index.enabled().unwrap());
+    index.handle(Op::SetEnabled(true)).unwrap();
+    index.handle(Op::SetDefault(false)).unwrap();
+    assert!(index.enabled().unwrap());
+    // A reset keeps it.
+    index.reset(false).unwrap();
+    assert!(index.state().unwrap().settled);
+}
+
+#[test]
 fn the_file_opens_again() {
     let dir = std::env::temp_dir().join(format!("dirac-index-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

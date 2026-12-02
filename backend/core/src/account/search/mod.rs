@@ -21,7 +21,7 @@
 mod extract;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -72,6 +72,9 @@ const RETRY_SEALED: u32 = 100;
 /// How long the state stream lets changes gather before it reads the state
 /// again.
 const STATE_PAUSE: Duration = Duration::from_millis(500);
+/// How many syncs' worth of updates wait for the account's choice to index.
+/// What comes beyond them is fetched again for the picked rooms.
+const HELD_UPDATES: usize = 1000;
 
 fn now_ms() -> u64 {
     MilliSecondsSinceUnixEpoch::now().get().into()
@@ -159,6 +162,13 @@ pub(crate) struct SearchIndex {
     wake: Notify,
     /// Whether indexing is on, as the index says.
     enabled: watch::Sender<bool>,
+    /// Whether a choice to index or not was made for the account. Until it
+    /// is, nothing is written: what the sync brings waits.
+    settled: watch::Sender<bool>,
+    /// Messages sent before this time are the history of their room, and
+    /// go in only for a room picked for it: when this device came to be,
+    /// or, while that is unknown, when the live feed started.
+    cutoff: Mutex<Option<u64>>,
     /// The rooms picked for their history.
     picked: Mutex<HashSet<String>>,
 }
@@ -183,6 +193,8 @@ impl SearchIndex {
             changed: watch::channel(0).0,
             wake: Notify::new(),
             enabled: watch::channel(true).0,
+            settled: watch::channel(false).0,
+            cutoff: Mutex::new(None),
             picked: Mutex::new(HashSet::new()),
         })
     }
@@ -305,6 +317,7 @@ impl SearchIndex {
     async fn load(&self) {
         if let Ok(Reply::State(state)) = self.run(Op::State).await {
             self.enabled.send_replace(state.enabled);
+            self.settled.send_replace(state.settled);
         }
         if let Ok(Reply::Rooms(rooms)) = self.run(Op::Picked).await {
             *self.picked.lock().unwrap() = rooms.into_iter().collect();
@@ -313,6 +326,17 @@ impl SearchIndex {
 
     fn is_enabled(&self) -> bool {
         *self.enabled.borrow()
+    }
+
+    /// Whether the account indexes: its choice is known, and it is on.
+    fn indexing(&self) -> bool {
+        *self.settled.borrow() && self.is_enabled()
+    }
+
+    /// See `cutoff`; before the live feed has one, now, which leaves out
+    /// the most.
+    fn cutoff(&self) -> u64 {
+        self.cutoff.lock().unwrap().unwrap_or_else(now_ms)
     }
 
     fn is_picked(&self, room_id: &str) -> bool {
@@ -366,11 +390,13 @@ impl SearchIndex {
             Ok(Reply::State(state)) => state,
             Err(IndexError::Unavailable(why)) => IndexState {
                 enabled: self.is_enabled(),
+                settled: *self.settled.borrow(),
                 unavailable: Some(why),
                 rooms: Vec::new(),
             },
             _ => IndexState {
                 enabled: self.is_enabled(),
+                settled: *self.settled.borrow(),
                 unavailable: Some(IndexUnavailable::Failed),
                 rooms: Vec::new(),
             },
@@ -520,10 +546,16 @@ impl Active {
     }
 
     pub(crate) async fn search_set_indexing(&self, params: SetIndexingParams) -> Result<()> {
-        let was = self.search.is_enabled();
-        self.search.change(Op::SetEnabled(params.enabled)).await?;
-        self.search.enabled.send_replace(params.enabled);
-        if params.enabled && !was {
+        let was = self.search.indexing();
+        if params.only_if_unset {
+            self.search.change(Op::SetDefault(params.enabled)).await?;
+            self.search.load().await;
+        } else {
+            self.search.change(Op::SetEnabled(params.enabled)).await?;
+            self.search.enabled.send_replace(params.enabled);
+            self.search.settled.send_replace(true);
+        }
+        if self.search.indexing() && !was {
             // What came while it was off is fetched for the picked rooms.
             self.search.fill_picked().await;
         }
@@ -533,6 +565,7 @@ impl Active {
     pub(crate) async fn search_index_stream(&self, emitter: &Emitter) -> Result<()> {
         let mut changed = self.search.changed.subscribe();
         let mut enabled = self.search.enabled.subscribe();
+        let mut settled = self.search.settled.subscribe();
         let mut last: Option<IndexState> = None;
         loop {
             let state = self.search.state().await;
@@ -543,10 +576,12 @@ impl Active {
             tokio::select! {
                 result = changed.changed() => if result.is_err() { return Ok(()) },
                 result = enabled.changed() => if result.is_err() { return Ok(()) },
+                result = settled.changed() => if result.is_err() { return Ok(()) },
             }
             sleep(STATE_PAUSE).await;
             changed.borrow_and_update();
             enabled.borrow_and_update();
+            settled.borrow_and_update();
         }
     }
 }
@@ -586,7 +621,9 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
         setup.search.load().await;
         // The app was closed, or the index off: what came meanwhile is
         // fetched for the picked rooms.
-        setup.search.fill_picked().await;
+        if setup.search.indexing() {
+            setup.search.fill_picked().await;
+        }
         let live = live(setup.clone(), updates);
         let history = history(setup.clone());
         let keys = keys(setup);
@@ -597,21 +634,42 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
 /// Takes in what each sync brings.
 async fn live(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>) {
     let search = &active.search;
-    // Unknown until the crypto store has this device: nothing is left out
-    // until then.
+    let started = now_ms();
+    // Unknown until the crypto store has this device; meanwhile the start
+    // of this feed stands in, which leaves out more, never less.
     let mut created = device_creation(&active.client).await;
+    *search.cutoff.lock().unwrap() = Some(created.unwrap_or(started));
+    let mut settled = search.settled.subscribe();
+    // What came before the account's choice was known, in order.
+    let mut held: VecDeque<RoomUpdates> = VecDeque::new();
+    let mut lost = false;
     loop {
-        let updates = match updates.recv().await {
-            Ok(updates) => updates,
-            // What was missed is fetched for the picked rooms; for the others
-            // it is lost, as it would be on a device that was off.
-            Err(broadcast::error::RecvError::Lagged(_)) => {
-                if search.is_enabled() {
-                    search.fill_picked().await;
-                }
-                continue;
+        if !*settled.borrow_and_update() {
+            tokio::select! {
+                received = updates.recv() => match received {
+                    Ok(updates) if held.len() < HELD_UPDATES => held.push_back(updates),
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => lost = true,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                },
+                changed = settled.changed() => if changed.is_err() { return },
             }
-            Err(broadcast::error::RecvError::Closed) => return,
+            continue;
+        }
+        if std::mem::take(&mut lost) && search.indexing() {
+            search.fill_picked().await;
+        }
+        let updates = match held.pop_front() {
+            Some(updates) => updates,
+            None => match updates.recv().await {
+                Ok(updates) => updates,
+                // What was missed is fetched for the picked rooms; for the
+                // others it is lost, as it would be on a device that was off.
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    lost = true;
+                    continue;
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
         };
         // A room left takes nothing more; its picks and pending work go.
         for room_id in updates.left.keys() {
@@ -628,7 +686,9 @@ async fn live(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>
         let enabled = search.is_enabled();
         if enabled && created.is_none() {
             created = device_creation(&active.client).await;
+            *search.cutoff.lock().unwrap() = Some(created.unwrap_or(started));
         }
+        let cutoff = created.unwrap_or(started);
         let mut changes = Vec::new();
         let mut heads = Vec::new();
         let mut joined = Vec::new();
@@ -671,20 +731,10 @@ async fn live(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>
                 let Some(change) = read_event(room_id, &event, &active.user_id) else {
                     continue;
                 };
-                // What was sent before this device existed is the room's
-                // history, which goes in only for a picked room. Whatever
-                // changes or removes a message always goes in.
-                let new_content = matches!(change, Change::Message(_) | Change::Sealed(_));
-                if new_content
-                    && !picked
-                    && is_history(
-                        event.get("origin_server_ts").and_then(Value::as_u64),
-                        created,
-                    )
-                {
-                    continue;
+                let ts = event.get("origin_server_ts").and_then(Value::as_u64);
+                if taken_live(&change, ts, picked, cutoff) {
+                    changes.push(change);
                 }
-                changes.push(change);
             }
         }
         search.apply(changes, heads, None, joined).await;
@@ -835,10 +885,15 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), String> {
 async fn history(active: Arc<Active>) {
     let search = &active.search;
     let mut enabled = search.enabled.subscribe();
+    let mut settled = search.settled.subscribe();
     let mut failures: HashMap<String, u32> = HashMap::new();
     loop {
-        if enabled.wait_for(|on| *on).await.is_err() {
-            return;
+        if !(*enabled.borrow_and_update() && *settled.borrow_and_update()) {
+            tokio::select! {
+                changed = enabled.changed() => if changed.is_err() { return },
+                changed = settled.changed() => if changed.is_err() { return },
+            }
+            continue;
         }
         let now = now_ms();
         let job = match search.run(Op::NextJob { now }).await {
@@ -884,7 +939,16 @@ async fn unseal(active: &Active, sealed: Vec<Sealed>) {
     }
     let mut changes = Vec::new();
     let mut still = Vec::new();
+    let cutoff = active.search.cutoff();
     for event in sealed {
+        // What was sent before this device existed goes in only for a
+        // picked room, however late it can be read.
+        if !active.search.is_picked(&event.room_id) && is_history(Some(event.ts), cutoff) {
+            changes.push(Change::Unsealed {
+                event_id: event.event_id,
+            });
+            continue;
+        }
         let Some(room) = active.client.get_room(&update_room_id(&event.room_id)) else {
             changes.push(Change::Unsealed {
                 event_id: event.event_id,
@@ -941,7 +1005,7 @@ async fn keys(active: Arc<Active>) {
             },
             _ = sleep(RETRY_SEALED_EVERY) => None,
         };
-        if !search.is_enabled() {
+        if !search.indexing() {
             continue;
         }
         let op = match sessions {
@@ -965,11 +1029,17 @@ async fn device_creation(client: &matrix_sdk::Client) -> Option<u64> {
     Some(device.first_time_seen_ts().get().into())
 }
 
-/// Whether an event sent at `ts` was sent before this device existed: a new
-/// device's first sync hands over each room's newest events, which are the
-/// room's history, not news. While either is unknown it is taken as new.
-fn is_history(ts: Option<u64>, created: Option<u64>) -> bool {
-    matches!((ts, created), (Some(ts), Some(created)) if ts < created)
+/// Whether an event sent at `ts` was sent before `cutoff`: a new device's
+/// first sync hands over each room's newest events, which are the room's
+/// history, not news. One without a time is taken as new.
+fn is_history(ts: Option<u64>, cutoff: u64) -> bool {
+    ts.is_some_and(|ts| ts < cutoff)
+}
+
+/// Whether the live feed takes `change`, sent at `ts`: the history of a room
+/// goes in only when it is picked, and whatever removes a message always.
+fn taken_live(change: &Change, ts: Option<u64>, picked: bool, cutoff: u64) -> bool {
+    picked || matches!(change, Change::Redaction { .. }) || !is_history(ts, cutoff)
 }
 
 #[cfg(test)]
@@ -978,12 +1048,48 @@ mod tests {
 
     #[test]
     fn what_was_sent_before_the_device_existed_is_history() {
-        assert!(is_history(Some(999), Some(1000)));
-        assert!(!is_history(Some(1000), Some(1000)));
-        assert!(!is_history(Some(1001), Some(1000)));
-        // Unknown either way: taken as new.
-        assert!(!is_history(None, Some(1000)));
-        assert!(!is_history(Some(999), None));
+        assert!(is_history(Some(999), 1000));
+        assert!(!is_history(Some(1000), 1000));
+        assert!(!is_history(Some(1001), 1000));
+        assert!(!is_history(None, 1000));
+    }
+
+    #[test]
+    fn the_history_of_a_room_not_picked_stays_out_whatever_it_is() {
+        use serde_json::json;
+        let me = OwnedUserId::try_from("@me:x").unwrap();
+        let read = |event: Value| change_of("!r:x", &event, &me).expect("a change");
+        let message = read(json!({
+            "type": "m.room.message", "event_id": "$m", "sender": "@a:x",
+            "origin_server_ts": 500, "content": { "msgtype": "m.text", "body": "old" }
+        }));
+        let edit = read(json!({
+            "type": "m.room.message", "event_id": "$e", "sender": "@a:x",
+            "origin_server_ts": 500, "content": {
+                "msgtype": "m.text", "body": "* old, edited",
+                "m.new_content": { "msgtype": "m.text", "body": "old, edited" },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": "$m" }
+            }
+        }));
+        let reaction = read(json!({
+            "type": "m.reaction", "event_id": "$re", "sender": "@a:x",
+            "origin_server_ts": 500, "content": {
+                "m.relates_to": { "rel_type": "m.annotation", "event_id": "$m", "key": "👍" }
+            }
+        }));
+        assert!(matches!(edit, Change::Edit(_)), "{edit:?}");
+        assert!(matches!(reaction, Change::Reaction(_)), "{reaction:?}");
+        let redaction = Change::Redaction {
+            room_id: "!r:x".to_owned(),
+            event_id: "$m".to_owned(),
+        };
+        let (before, after) = (Some(500), Some(1500));
+        for change in [message, edit, reaction] {
+            assert!(!taken_live(&change, before, false, 1000), "{change:?}");
+            assert!(taken_live(&change, after, false, 1000), "{change:?}");
+            assert!(taken_live(&change, before, true, 1000), "{change:?}");
+        }
+        assert!(taken_live(&redaction, before, false, 1000));
     }
 
     #[test]

@@ -1498,6 +1498,7 @@ async fn a_new_device_recovers_the_encrypted_history() {
     let first_backend = start(&first_dir).await;
     let mut first = Ui::connect(&first_backend);
     let erin = login(&mut first, &homeserver, account).await;
+    stored_index_choice(&mut first, &erin, true).await;
     let session = first
         .subscribe::<p::SessionStream>(Some(&erin), Empty {})
         .await;
@@ -1523,6 +1524,7 @@ async fn a_new_device_recovers_the_encrypted_history() {
     let second_backend = start(&second_dir).await;
     let mut second = Ui::connect(&second_backend);
     let erin_again = login(&mut second, &homeserver, account).await;
+    stored_index_choice(&mut second, &erin_again, true).await;
     assert_eq!(erin_again, erin);
     let session = second
         .subscribe::<p::SessionStream>(Some(&erin), Empty {})
@@ -8029,6 +8031,19 @@ async fn search_until(
 
 /// The bodies of a room's messages in the account's search index, newest
 /// first, once the index has `last`.
+/// Hands the account the app's stored choice to index, as the UI does for
+/// every account; until then it indexes nothing.
+async fn stored_index_choice(ui: &mut Ui, account: &str, enabled: bool) {
+    ui.request::<p::SearchSetIndexing>(
+        Some(account),
+        p::search::SetIndexingParams {
+            enabled,
+            only_if_unset: true,
+        },
+    )
+    .await;
+}
+
 async fn indexed_bodies(ui: &mut Ui, account: &str, room_id: &str, last: &str) -> Vec<String> {
     let deadline = tokio::time::Instant::now() + PATIENCE;
     loop {
@@ -8077,8 +8092,29 @@ async fn the_search_index_keeps_what_the_rooms_say() {
         .await;
     assert_eq!(ui.replica(index).value["enabled"], true);
     assert!(ui.replica(index).value.get("unavailable").is_none());
-
+    // Nothing is indexed until the account has its choice to index or not,
+    // and what came meanwhile goes in once it has.
+    assert_eq!(ui.replica(index).value["settled"], false);
+    // The diary waits a few seconds after its message, which the sync
+    // has brought by then.
     let room_id = diary(&mut ui, &me).await;
+    let early = ui
+        .request::<p::SearchCount>(
+            Some(&me),
+            p::search::SearchFilter {
+                terms: "diary".to_owned(),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert_eq!(early, 0, "indexed before the choice was known");
+    stored_index_choice(&mut ui, &me, true).await;
+    // A later stored choice does not undo the account's own.
+    stored_index_choice(&mut ui, &me, false).await;
+    ui.wait(index, "the choice to be known", |r| {
+        (r.value["settled"] == true && r.value["enabled"] == true).then_some(())
+    })
+    .await;
     let in_room = |terms: &str| p::search::SearchFilter {
         rooms: vec![room_id.clone()],
         terms: terms.to_owned(),
@@ -8218,8 +8254,14 @@ async fn the_search_index_keeps_what_the_rooms_say() {
         "the note",
     )
     .await;
-    ui.request::<p::SearchSetIndexing>(Some(&me), p::search::SetIndexingParams { enabled: false })
-        .await;
+    ui.request::<p::SearchSetIndexing>(
+        Some(&me),
+        p::search::SetIndexingParams {
+            enabled: false,
+            only_if_unset: false,
+        },
+    )
+    .await;
     ui.wait(index, "indexing to be off", |r| {
         (r.value["enabled"] == false).then_some(())
     })
@@ -8253,8 +8295,14 @@ async fn the_search_index_keeps_what_the_rooms_say() {
     .await;
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     search_until(&mut ui, &me, in_room("nobody"), &[], "nothing while off").await;
-    ui.request::<p::SearchSetIndexing>(Some(&me), p::search::SetIndexingParams { enabled: true })
-        .await;
+    ui.request::<p::SearchSetIndexing>(
+        Some(&me),
+        p::search::SetIndexingParams {
+            enabled: true,
+            only_if_unset: false,
+        },
+    )
+    .await;
     ui.request::<p::SearchPickRoom>(
         Some(&me),
         p::search::PickRoomParams {

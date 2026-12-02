@@ -103,9 +103,10 @@ export interface Settings {
   confirmExternalLinks: boolean;
 
   /**
-   * Whether messages were indexed for search, from before the backend kept
-   * the index. Read once, to carry a choice not to index over to it
-   * (`OldSearchIndex`); the backend's `searchIndex` stream says now.
+   * The stored choice to index messages for search, from before the backend
+   * kept the index. Every account takes it before it indexes anything,
+   * unless it has its own (`OldSearchIndex`); the backend's `searchIndex`
+   * stream says what each account does now.
    */
   encryptedSearchIndex: boolean;
   recentMentionsIncludeNames: boolean;

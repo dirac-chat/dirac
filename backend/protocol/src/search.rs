@@ -246,6 +246,11 @@ pub struct ResetIndexParams {
 pub struct SetIndexingParams {
     /// Off stops all indexing on this device and keeps what is indexed.
     pub enabled: bool,
+    /// Only when no choice was made for this account yet: the app's stored
+    /// choice, which the UI hands to every account. An account indexes
+    /// nothing until a choice is made.
+    #[serde(default)]
+    pub only_if_unset: bool,
 }
 
 /// The state of the index, for the `searchIndex` stream.
@@ -254,6 +259,10 @@ pub struct SetIndexingParams {
 pub struct IndexState {
     /// Whether messages are being indexed on this device.
     pub enabled: bool,
+    /// Whether a choice to index or not was made for this account; until
+    /// it is, nothing is indexed (`search.setIndexing` with `onlyIfUnset`).
+    #[serde(default)]
+    pub settled: bool,
     /// Why the index cannot be used here, when it cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

@@ -450,6 +450,11 @@ export type IndexState = {
  */
 enabled: boolean, 
 /**
+ * Whether a choice to index or not was made for this account; until
+ * it is, nothing is indexed (`search.setIndexing` with `onlyIfUnset`).
+ */
+settled: boolean, 
+/**
  * Why the index cannot be used here, when it cannot.
  */
 unavailable?: IndexUnavailable, 
@@ -1441,7 +1446,13 @@ export type SetIndexingParams = {
 /**
  * Off stops all indexing on this device and keeps what is indexed.
  */
-enabled: boolean, };
+enabled: boolean, 
+/**
+ * Only when no choice was made for this account yet: the app's stored
+ * choice, which the UI hands to every account. An account indexes
+ * nothing until a choice is made.
+ */
+onlyIfUnset: boolean, };
 
 export type SetLabelParams = { account: string, label?: string, };
 
