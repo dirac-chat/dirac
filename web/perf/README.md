@@ -150,7 +150,7 @@ Environment variables:
 | `PERF_HS` | base URL of the test homeserver; set it, the default is a placeholder |
 | `PERF_BROWSER_CHANNEL` | Playwright browser channel; default `msedge` |
 
-The runner reads room IDs from `perf-rooms.json` beside `sessions.json` and keeps one browser profile per session in a `profile-<session>` directory there, so the client's sync and encryption stores survive between runs. On the first run it signs the browser in by writing the session into `localStorage`. It sets `dirac_perf_raw_ids`, so its dumps contain real room IDs of the synthetic account. Each scenario ends with a dump named `<timestamp>-<label>-<scenario>.json` and a printed summary. The run ends with a tally of console output.
+The runner reads room IDs from `perf-rooms.json` beside `sessions.json` and keeps one browser profile per session in a `profile-<session>` directory there, so the client's sync and encryption stores survive between runs. On the first run it signs the browser in by writing the session into `localStorage`, as the client did before its sessions moved into the backend: against the current client this sign-in does nothing, and the runner needs a profile that is already signed in. `--fullcache` and `--emptycache` act on a message cache the current client no longer reads. It sets `dirac_perf_raw_ids`, so its dumps contain real room IDs of the synthetic account. Each scenario ends with a dump named `<timestamp>-<label>-<scenario>.json` and a printed summary. The run ends with a tally of console output.
 
 ## Seeder
 
@@ -233,4 +233,4 @@ Query plans can differ between the WebAssembly build and native SQLite, so a res
 
 ## SDK console logging
 
-Console output from the Matrix SDK costs main-thread time, so the app limits it: `warn` and above in production builds, `info` and above on the dev server. `localStorage.dirac_log_level` overrides the level with `trace`, `debug`, `info`, `warn`, `error` or `silent`. Reload to apply it. Logging out removes the override.
+Console output from matrix-js-sdk, which the parts of the client not yet moved to the backend still load, costs main-thread time, so the app limits it: `warn` and above in production builds, `info` and above on the dev server. `localStorage.dirac_log_level` overrides the level with `trace`, `debug`, `info`, `warn`, `error` or `silent`. Reload to apply it. Logging out removes the override.
