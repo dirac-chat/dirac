@@ -5,6 +5,7 @@ import { UnreadBadge, UnreadBadgeCenter } from '../../components/unread-badge';
 import { UserAvatar } from '../../components/user-avatar';
 
 type ThreadNavItemProps = {
+  threadRootId?: string;
   title: string;
   preview: string;
   selected: boolean;
@@ -15,6 +16,7 @@ type ThreadNavItemProps = {
 };
 
 export function ThreadNavItem({
+  threadRootId,
   title,
   preview,
   selected,
@@ -32,6 +34,7 @@ export function ThreadNavItem({
       radii="400"
       highlight={unread > 0}
       aria-selected={selected}
+      data-thread-id={threadRootId}
       title={title}
       style={{ minHeight: toRem(54) }}
     >

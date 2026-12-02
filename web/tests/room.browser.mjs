@@ -278,6 +278,17 @@ const run = async (page) => {
   await message('then ship it').waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Back to the room' }).click();
   await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
+  // The room's threads are listed under the room list, by the message each
+  // starts at and its latest reply, and open from there.
+  const threadRow = page.locator(`[data-thread-id="${question}"]`);
+  await threadRow.getByText('did the build finish?').waitFor(PATIENCE);
+  await threadRow.getByText('then ship it').waitFor(PATIENCE);
+  await threadRow.click();
+  await threadHeader.waitFor(PATIENCE);
+  await page.locator(`[data-thread-id="${question}"][aria-selected="true"]`).waitFor(PATIENCE);
+  await message('only the tests are left').waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
 
   // A poll is made from the composer.
   await composer.click();
