@@ -19,7 +19,7 @@ use std::{
 
 use dirac_core::protocol::{
     self as p, Empty, RawRequestParams,
-    auth::{DiscoverParams, LoginPasswordParams},
+    auth::LoginPasswordParams,
     rooms::{CreateRoomParams, JoinParams, MarkRoomReadParams},
 };
 use serde_json::{Value, json};
@@ -61,13 +61,7 @@ async fn login(ui: &mut Ui, homeserver: &str, account: &TestAccount) -> String {
         .request::<p::AccountsBeginLogin>(None, Empty {})
         .await
         .account;
-    ui.request::<p::AuthDiscover>(
-        Some(&pending),
-        DiscoverParams {
-            server: homeserver.to_owned(),
-        },
-    )
-    .await;
+    ui.discover(&pending, homeserver).await;
     ui.request::<p::AuthLoginPassword>(
         Some(&pending),
         LoginPasswordParams {

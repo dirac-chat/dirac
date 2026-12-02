@@ -392,6 +392,44 @@ impl Ui {
         }
     }
 
+    /// Looks a homeserver up for a pending account, asking again while the
+    /// homeserver limits it, as someone pressing Try Again would. Every test
+    /// asks from one address: Continuwuity lets that ask how to log in 30
+    /// times at once and then once every two seconds, and says no time.
+    pub async fn discover(
+        &mut self,
+        account: &str,
+        server: &str,
+    ) -> dirac_core::protocol::auth::ServerInfo {
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            let params = dirac_core::protocol::auth::DiscoverParams {
+                server: server.to_owned(),
+            };
+            let error = match self
+                .try_request::<dirac_core::protocol::AuthDiscover>(Some(account), params)
+                .await
+            {
+                Ok(info) => return info,
+                Err(error) => error,
+            };
+            let Some(limit) = error
+                .matrix
+                .as_ref()
+                .filter(|matrix| matrix.errcode == "M_LIMIT_EXCEEDED")
+            else {
+                panic!("auth.discover failed: {error}");
+            };
+            let wait = limit.retry_after_ms.map_or(Duration::from_secs(2), |ms| {
+                Duration::from_millis(ms.into())
+            });
+            if tokio::time::Instant::now() + wait > deadline {
+                panic!("auth.discover still limited: {error}");
+            }
+            tokio::time::sleep(wait).await;
+        }
+    }
+
     /// Opens a stream and waits for its snapshot.
     pub async fn subscribe<S: StreamDef>(
         &mut self,

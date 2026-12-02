@@ -15,7 +15,7 @@ use dirac_core::protocol::{
     self as p, Capability, Empty, ErrorCode, HelloParams, PROTOCOL_VERSION, RawRequestParams,
     accounts::AccountParams,
     auth::{
-        DiscoverParams, LoginPasswordParams, LoginSsoParams, RegisterFlowsParams, RegisterParams,
+        LoginPasswordParams, LoginSsoParams, RegisterFlowsParams, RegisterParams,
         RegistrationStatus, ResetPasswordParams, SsoAction, SsoUrlParams,
     },
     crypto::{
@@ -54,14 +54,7 @@ async fn login(ui: &mut Ui, homeserver: &str, account: &TestAccount) -> String {
         .request::<p::AccountsBeginLogin>(None, Empty {})
         .await
         .account;
-    let info = ui
-        .request::<p::AuthDiscover>(
-            Some(&pending),
-            DiscoverParams {
-                server: homeserver.to_owned(),
-            },
-        )
-        .await;
+    let info = ui.discover(&pending, homeserver).await;
     assert!(
         info.sliding_sync,
         "the test homeserver must offer simplified sliding sync"
@@ -2506,13 +2499,7 @@ async fn single_sign_on_comes_back_to_a_loopback_address() {
         .request::<p::AccountsBeginLogin>(None, Empty {})
         .await
         .account;
-    ui.request::<p::AuthDiscover>(
-        Some(&pending),
-        DiscoverParams {
-            server: homeserver.clone(),
-        },
-    )
-    .await;
+    ui.discover(&pending, &homeserver).await;
     // The browser comes back with the token, which the homeserver refuses.
     let refused = ui
         .try_request::<p::AuthLoginSso>(
@@ -2593,13 +2580,7 @@ async fn an_account_stopped_right_after_it_starts_stops() {
             .request::<p::AccountsBeginLogin>(None, Empty {})
             .await
             .account;
-        ui.request::<p::AuthDiscover>(
-            Some(&pending),
-            DiscoverParams {
-                server: homeserver.clone(),
-            },
-        )
-        .await;
+        ui.discover(&pending, &homeserver).await;
         ui.request::<p::AuthLoginPassword>(
             Some(&pending),
             LoginPasswordParams {
@@ -2743,13 +2724,7 @@ async fn a_login_waits_for_its_slot_to_start() {
     tokio::time::timeout(PATIENCE, host.reached())
         .await
         .expect("the start reaches the hold");
-    ui.request::<p::AuthDiscover>(
-        Some(&pending),
-        DiscoverParams {
-            server: homeserver.clone(),
-        },
-    )
-    .await;
+    ui.discover(&pending, &homeserver).await;
     let release = async {
         tokio::time::sleep(hold).await;
         host.release();
@@ -2793,13 +2768,7 @@ async fn a_login_waits_for_its_slot_to_start() {
         .request::<p::AccountsBeginLogin>(None, Empty {})
         .await
         .account;
-    ui.request::<p::AuthDiscover>(
-        Some(&again),
-        DiscoverParams {
-            server: homeserver.clone(),
-        },
-    )
-    .await;
+    ui.discover(&again, &homeserver).await;
     // Signing in to it again switches to it, on its own slot.
     let twice = ui
         .request::<p::AuthLoginPassword>(
@@ -2861,13 +2830,7 @@ async fn single_sign_on_goes_through_the_homeserver_page() {
         .request::<p::AccountsBeginLogin>(None, Empty {})
         .await
         .account;
-    ui.request::<p::AuthDiscover>(
-        Some(&pending),
-        DiscoverParams {
-            server: proxy.url.clone(),
-        },
-    )
-    .await;
+    ui.discover(&pending, &proxy.url).await;
     let mxid = ui
         .request::<p::AuthLoginPassword>(
             Some(&pending),
@@ -2921,13 +2884,7 @@ async fn pending_on(ui: &mut Ui, server: &str) -> String {
         .request::<p::AccountsBeginLogin>(None, Empty {})
         .await
         .account;
-    ui.request::<p::AuthDiscover>(
-        Some(&pending),
-        DiscoverParams {
-            server: server.to_owned(),
-        },
-    )
-    .await;
+    ui.discover(&pending, server).await;
     pending
 }
 
@@ -3400,13 +3357,7 @@ async fn a_limited_login_says_when_to_try_again() {
         .request::<p::AccountsBeginLogin>(None, Empty {})
         .await
         .account;
-    ui.request::<p::AuthDiscover>(
-        Some(&pending),
-        DiscoverParams {
-            server: proxy.url.clone(),
-        },
-    )
-    .await;
+    ui.discover(&pending, &proxy.url).await;
     let started = std::time::Instant::now();
     let refused = ui
         .try_request::<p::AuthLoginPassword>(
@@ -3457,13 +3408,7 @@ async fn an_account_signs_in_once_per_device() {
             .request::<p::AccountsBeginLogin>(None, Empty {})
             .await
             .account;
-        ui.request::<p::AuthDiscover>(
-            Some(&pending),
-            DiscoverParams {
-                server: homeserver.clone(),
-            },
-        )
-        .await;
+        ui.discover(&pending, &homeserver).await;
         pending
     };
     // Other tests sign the same accounts in and out meanwhile: each login
