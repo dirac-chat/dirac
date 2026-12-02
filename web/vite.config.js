@@ -12,10 +12,21 @@ import buildConfig from './build.config.ts';
 // leading directories so the files land where the app asks for them.
 const copyFiles = {
   targets: [
+    // Element Call, without its source maps (they would only add to the
+    // deployment), and with our config.json beside its index.html: it pins
+    // the call signaling to compatibility mode, which every homeserver takes.
     {
-      src: 'node_modules/@element-hq/element-call-embedded/dist/**/*',
+      src: [
+        'node_modules/@element-hq/element-call-embedded/dist/**/*',
+        '!node_modules/@element-hq/element-call-embedded/dist/**/*.map',
+      ],
       dest: 'public/element-call',
       rename: { stripBase: 4 },
+    },
+    {
+      src: 'element-call/config.json',
+      dest: 'public/element-call',
+      rename: { stripBase: true },
     },
     {
       src: 'node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs',
@@ -167,7 +178,10 @@ function perfDumpEndpoint() {
       );
       const dir = path.resolve('perf/dumps');
       fs.mkdirSync(dir, { recursive: true });
-      const file = path.join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${label}.json`);
+      const file = path.join(
+        dir,
+        `${new Date().toISOString().replace(/[:.]/g, '-')}-${label}.json`
+      );
       fs.writeFileSync(file, Buffer.concat(chunks));
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ file: path.relative(path.resolve(), file) }));
@@ -251,8 +265,8 @@ export default defineConfig(({ mode }) => ({
       },
       devOptions: {
         enabled: true,
-        type: 'module'
-      }
+        type: 'module',
+      },
     }),
   ],
   optimizeDeps: {
