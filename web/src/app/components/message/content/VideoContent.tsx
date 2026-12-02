@@ -21,7 +21,7 @@ import {
   MATRIX_BLUR_HASH_PROPERTY_NAME,
 } from '../../../../types/matrix/common';
 import * as css from './style.css';
-import { nativePlayableSrc } from '../../../utils/media/mediaClient';
+import { MediaTooLargeError, nativePlayableSrc } from '../../../utils/media/mediaClient';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { bytesToSize, millisecondsToMinutesAndSeconds } from '../../../utils/common';
@@ -232,6 +232,7 @@ export const VideoContent = as<'div', VideoContentProps>(
         : undefined;
     const requestInFlight = pendingKey === requestKey && srcState.status === AsyncStatus.Loading;
     const requestFailed = pendingKey === requestKey && srcState.status === AsyncStatus.Error;
+    const tooLargeToPlay = requestFailed && srcState.error instanceof MediaTooLargeError;
     const srcForCurrent = successForCurrent ?? resolvedForCurrent;
 
     useEffect(() => {
@@ -340,7 +341,12 @@ export const VideoContent = as<'div', VideoContentProps>(
             <Spinner variant="Secondary" />
           </Box>
         )}
-        {(error || requestFailed) && !srcForCurrent && (
+        {tooLargeToPlay && !srcForCurrent && (
+          <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
+            <Text size="T300">Too large to play here</Text>
+          </Box>
+        )}
+        {(error || requestFailed) && !tooLargeToPlay && !srcForCurrent && (
           <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
             <TooltipProvider
               tooltip={

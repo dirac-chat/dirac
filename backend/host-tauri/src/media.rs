@@ -83,11 +83,45 @@ const WHOLE_LIMIT: Option<usize> = if cfg!(target_os = "android") {
 };
 /// The status of that refusal.
 const WHOLE_REFUSED: u16 = 413;
+/// The most of a file the page puts together from ranges where whole
+/// answers must stay small (`ASSEMBLE_LIMIT` in `mediaClient.ts`): a
+/// request for a file whole reads no more of it than that, and one that
+/// is larger is refused as larger, whether or not the homeserver says how
+/// large it is.
+const ASSEMBLED_LIMIT: u64 = 64 * 1024 * 1024;
+/// The most of a file held in memory to answer ranges of it where memory is
+/// short (Android): a video or sound plays from ranges of a body held whole,
+/// and an encrypted one cannot be decrypted from the middle. A 525 MB video
+/// ended the app on a phone with 1.5 GB; a larger file is refused as too
+/// large, and the user saves it instead.
+const HELD_LIMIT: Option<u64> = if cfg!(target_os = "android") {
+    Some(256 * 1024 * 1024)
+} else {
+    None
+};
 
 type Body = Arc<Vec<u8>>;
 
-/// A body, or the status and message to fail with.
-type Fetched = Result<Body, (u16, String)>;
+/// A body, or why there is none.
+type Fetched = Result<Body, Failed>;
+
+/// Why a body was not fetched.
+#[derive(Clone, Debug, PartialEq)]
+enum Failed {
+    /// The status and message to fail with.
+    Status(u16, String),
+    /// Larger than may be held (at least this many bytes).
+    TooLarge(u64),
+}
+
+impl Failed {
+    fn response(&self) -> Response<Vec<u8>> {
+        match self {
+            Failed::Status(status, message) => failure(*status, message),
+            Failed::TooLarge(size) => too_large(Some(*size)),
+        }
+    }
+}
 
 /// The last few bodies served, by URL, and the fetches under way.
 ///
@@ -119,7 +153,19 @@ impl Cache {
     }
 
     /// The body at `key`: kept, being fetched, or fetched now with `fetch`.
+    #[cfg(test)]
     async fn get_or_fetch<F, Fut>(&self, key: &str, fetch: F) -> Fetched
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Fetched>,
+    {
+        self.get_or_fetch_as(key, key, fetch).await
+    }
+
+    /// [`Self::get_or_fetch`], where requests share a fetch under `fetch_key`
+    /// alone: a fetch that reads up to one limit does not answer a request
+    /// that may read up to another.
+    async fn get_or_fetch_as<F, Fut>(&self, key: &str, fetch_key: &str, fetch: F) -> Fetched
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Fetched>,
@@ -131,7 +177,7 @@ impl Cache {
             .pending
             .lock()
             .unwrap()
-            .entry(key.to_owned())
+            .entry(fetch_key.to_owned())
             .or_default()
             .clone();
         let fetched = cell.get_or_init(fetch).await.clone();
@@ -139,8 +185,11 @@ impl Cache {
             // Whoever gets here first puts the body away; a request that
             // comes later finds it kept, or fetches again after a failure.
             let mut pending = self.pending.lock().unwrap();
-            if pending.get(key).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
-                pending.remove(key);
+            if pending
+                .get(fetch_key)
+                .is_some_and(|c| Arc::ptr_eq(c, &cell))
+            {
+                pending.remove(fetch_key);
                 if let Ok(body) = &fetched {
                     self.put(key.to_owned(), body.clone());
                 }
@@ -682,39 +731,43 @@ pub(crate) async fn respond(
     // or cancelled: it is neither kept in the shared cache nor by the
     // webview's.
     let queued = queued_media(&media.request.source);
-    // Where a whole answer must stay small, a whole file is fetched only if
-    // it is small enough to be answered, and not read past that otherwise.
-    if let Some(limit) = WHOLE_LIMIT
-        && !head
-        && !queued
-        && range.is_none()
-        && matches!(media.request.format, MediaFormat::File)
-        && cache.get(key).is_none()
-    {
-        match backend
-            .media_content_within(&media.account, &media.request, limit as u64)
-            .await
-        {
-            Ok(Within::Body(body)) => cache.put(key.to_owned(), Arc::new(body)),
-            Ok(Within::TooLarge(size)) => return too_large(size),
-            Err(error) => return failure(failure_status(&error), &error.message),
-        }
-    }
+    // Where memory is short, a file is read only up to what may be held of
+    // it, and refused as too large beyond that.
+    let cap = if queued || !matches!(media.request.format, MediaFormat::File) {
+        None
+    } else {
+        held_limit(head, range, WHOLE_LIMIT, HELD_LIMIT)
+    };
     let fetch = || async {
-        backend
-            .media_content(&media.account, &media.request)
-            .await
-            .map(Arc::new)
-            .map_err(|error| (failure_status(&error), error.message))
+        let failed = |error: BackendError| Failed::Status(failure_status(&error), error.message);
+        match cap {
+            Some(cap) => match backend
+                .media_content_within(&media.account, &media.request, cap)
+                .await
+            {
+                Ok(Within::Body(body)) => Ok(Arc::new(body)),
+                Ok(Within::TooLarge(size)) => Err(Failed::TooLarge(size.unwrap_or(cap + 1))),
+                Err(error) => Err(failed(error)),
+            },
+            None => backend
+                .media_content(&media.account, &media.request)
+                .await
+                .map(Arc::new)
+                .map_err(failed),
+        }
     };
     let fetched = if queued {
         fetch().await
     } else {
-        cache.get_or_fetch(key, fetch).await
+        let fetch_key = match cap {
+            Some(cap) => format!("{key} within {cap}"),
+            None => key.to_owned(),
+        };
+        cache.get_or_fetch_as(key, &fetch_key, fetch).await
     };
     let body = match fetched {
         Ok(body) => body,
-        Err((status, message)) => return failure(status, &message),
+        Err(failed) => return failed.response(),
     };
     let response = if refuses_whole(head, range, body.len(), WHOLE_LIMIT) {
         too_large(Some(body.len() as u64))
@@ -751,6 +804,23 @@ fn too_large(size: Option<u64>) -> Response<Vec<u8>> {
     response
 }
 
+/// The most of a file read to answer a request where memory is short:
+/// what the page puts together at most for a request for the file whole,
+/// and what may be held of it for ranges or `HEAD`. None where nothing
+/// limits it.
+fn held_limit(
+    head: bool,
+    range: Option<&str>,
+    whole_limit: Option<usize>,
+    held_limit: Option<u64>,
+) -> Option<u64> {
+    if !head && range.is_none() && whole_limit.is_some() {
+        Some(ASSEMBLED_LIMIT)
+    } else {
+        held_limit
+    }
+}
+
 /// Whether a request for a body of `len` bytes is refused for asking for it
 /// whole where answers must stay below `limit` ([`WHOLE_LIMIT`]).
 fn refuses_whole(head: bool, range: Option<&str>, len: usize, limit: Option<usize>) -> bool {
@@ -771,6 +841,33 @@ mod tests {
         assert!(!refuses_whole(true, None, 1001, limit));
         assert!(!refuses_whole(false, None, usize::MAX, None));
         assert_eq!(WHOLE_LIMIT.is_some(), cfg!(target_os = "android"));
+    }
+
+    #[test]
+    fn where_memory_is_short_a_file_is_read_only_as_far_as_it_may_be_held() {
+        let (whole, held) = (Some(32), Some(256));
+        // Asked for whole: no further than the page puts together, which a
+        // homeserver that gives no length used to have read to the end.
+        assert_eq!(held_limit(false, None, whole, held), Some(ASSEMBLED_LIMIT));
+        // Ranges and HEAD, as a player asks: no further than may be held.
+        assert_eq!(held_limit(false, Some("bytes=0-"), whole, held), Some(256));
+        assert_eq!(held_limit(true, None, whole, held), Some(256));
+        // Elsewhere nothing limits it.
+        assert_eq!(held_limit(false, None, None, None), None);
+        assert_eq!(held_limit(false, Some("bytes=0-"), None, None), None);
+        assert_eq!(HELD_LIMIT.is_some(), cfg!(target_os = "android"));
+        assert!(HELD_LIMIT.is_none_or(|held| held > ASSEMBLED_LIMIT));
+    }
+
+    #[test]
+    fn a_file_larger_than_may_be_held_is_refused_with_its_size() {
+        let refused = Failed::TooLarge(ASSEMBLED_LIMIT + 1).response();
+        assert_eq!(refused.status(), WHOLE_REFUSED);
+        assert_eq!(
+            refused.headers()["dirac-size"],
+            (ASSEMBLED_LIMIT + 1).to_string().as_str()
+        );
+        assert_eq!(refused.headers()[header::CACHE_CONTROL], "no-store");
     }
 
     #[test]
@@ -1200,7 +1297,7 @@ mod tests {
         assert!(
             cache
                 .get_or_fetch("/video", || async {
-                    Err((500, "fetched again".to_owned()))
+                    Err(Failed::Status(500, "fetched again".to_owned()))
                 })
                 .await
                 .is_ok()
@@ -1212,9 +1309,11 @@ mod tests {
     async fn a_failure_is_not_kept() {
         let cache = Cache::default();
         let failed = cache
-            .get_or_fetch("/flaky", || async { Err((502, "down".to_owned())) })
+            .get_or_fetch("/flaky", || async {
+                Err(Failed::Status(502, "down".to_owned()))
+            })
             .await;
-        assert_eq!(failed.unwrap_err().0, 502);
+        assert_eq!(failed.unwrap_err(), Failed::Status(502, "down".to_owned()));
         let later = cache
             .get_or_fetch("/flaky", || async { Ok(Arc::new(b"up".to_vec())) })
             .await;
@@ -1250,7 +1349,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let kept = cache
             .get_or_fetch("/large", || async {
-                Err((500, "fetched again".to_owned()))
+                Err(Failed::Status(500, "fetched again".to_owned()))
             })
             .await;
         assert_eq!(kept.unwrap().as_slice(), b"at last");

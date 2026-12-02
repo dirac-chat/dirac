@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import {
   ASSEMBLE_LIMIT,
   MEDIA_TOO_LARGE,
+  MediaTooLargeError,
   fetchNative,
   isNativeMediaAddress,
   mayRetryOutsideWebview,
   fetchedByBackendOnFailure,
   nativeDecryptingSrc,
   nativeMediaSrc,
+  nativePlayableSrc,
 } from './mediaClient';
 
 type Internals = { convertFileSrc: (path: string, protocol: string) => string };
@@ -262,4 +264,30 @@ test('on Android a linked picture the page cannot fetch is fetched by the backen
     fetchedByBackendOnFailure('http://dirac-media.localhost/%40a%3Ab/download/b/c', true),
     false
   );
+});
+
+test('a video too large to hold for playing says so, and other failures do not', async () => {
+  const before = globals.window;
+  globals.window = {
+    __TAURI_INTERNALS__: {
+      convertFileSrc: (path, protocol) => `http://${protocol}.localhost/${path}`,
+    },
+  };
+  const realFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () =>
+      new Response('too large', {
+        status: MEDIA_TOO_LARGE,
+        headers: { 'Dirac-Size': String(300 * 1024 * 1024) },
+      })) as typeof fetch;
+    await assert.rejects(nativePlayableSrc(mx, file.url, file), MediaTooLargeError);
+    globalThis.fetch = (async () => new Response('down', { status: 502 })) as typeof fetch;
+    await assert.rejects(
+      nativePlayableSrc(mx, file.url, file),
+      (error: unknown) => !(error instanceof MediaTooLargeError)
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+    globals.window = before;
+  }
 });

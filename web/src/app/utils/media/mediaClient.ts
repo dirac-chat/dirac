@@ -144,6 +144,18 @@ export const ASSEMBLE_LIMIT = 64 * 1024 * 1024;
 /** The status of a file too large to be read whole in the page. */
 export const MEDIA_TOO_LARGE = 413;
 
+/**
+ * A file too large to be read whole in the page (see `ASSEMBLE_LIMIT`), or
+ * to be played where the app's memory is short: it can be saved, not
+ * previewed.
+ */
+export class MediaTooLargeError extends Error {
+  constructor() {
+    super('Too large to preview');
+    this.name = 'MediaTooLargeError';
+  }
+}
+
 const tooLarge = (): Response =>
   new Response(null, { status: MEDIA_TOO_LARGE, statusText: 'too large to preview' });
 
@@ -340,6 +352,9 @@ export const nativePlayableSrc = async (
     // The player gives up on a file the backend is still fetching, so the
     // backend has it first.
     const ready = await fetchNative(src, { headers: { Range: 'bytes=0-0' } });
+    // Larger than the app may hold to play it (Android: `HELD_LIMIT` in
+    // `media.rs`).
+    if (ready.status === MEDIA_TOO_LARGE) throw new MediaTooLargeError();
     if (!ready.ok) throw new Error(`Media download failed: ${ready.status}`);
     return src;
   }
