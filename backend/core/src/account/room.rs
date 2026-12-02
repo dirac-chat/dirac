@@ -2,7 +2,7 @@
 //! the commands that act on a room. Also `typingRooms`, the typing in every
 //! room.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use dirac_protocol::{
     BackendError, ErrorCode, Json, MatrixErrorInfo, RawRequestParams,
@@ -34,6 +34,7 @@ use matrix_sdk::{
         room_version_rules::RoomVersionRules,
         serde::Raw,
     },
+    sleep::sleep,
     sync::RoomUpdate,
 };
 use matrix_sdk_base::store::redaction_targets::targets_of_json;
@@ -249,6 +250,8 @@ const STATE_REFETCH_AFTER_MS: u64 = 30_000;
 /// How long what the homeserver said about a room's state is used without
 /// asking again.
 const STATE_CACHE_MS: u64 = 60_000;
+/// How long someone is shown as typing in a room's row after they started.
+const TYPING_SHOWN_FOR_MS: u64 = 5_000;
 
 /// Takes in a state event that is newer than what is known under its key.
 fn upsert_state(known: &mut Vec<Value>, event: Value) {
@@ -757,16 +760,50 @@ impl Active {
                 }
             });
         let _guard = self.client.event_handler_drop_guard(handle);
-        let mut rooms: HashMap<String, RoomTyping> = HashMap::new();
+        // Who is typing in each room, with when they started. Someone is shown
+        // for a few seconds after they start, even if the event that says
+        // they stopped never comes (a room that left the sliding sync window,
+        // a sync that restarted).
+        let mut rooms: HashMap<String, Vec<(String, u64)>> = HashMap::new();
         let mut differ = KeyedDiffer::new();
         emitter.snap(&Vec::<RoomTyping>::new());
-        while let Some((room_id, user_ids)) = typing.recv().await {
-            if user_ids.is_empty() {
-                rooms.remove(&room_id);
-            } else {
-                rooms.insert(room_id.clone(), RoomTyping { room_id, user_ids });
+        let now = || u64::from(MilliSecondsSinceUnixEpoch::now().0);
+        loop {
+            let expiry = rooms
+                .values()
+                .flatten()
+                .map(|(_, started)| started + TYPING_SHOWN_FOR_MS)
+                .min();
+            let wait = expiry.map(|at| Duration::from_millis(at.saturating_sub(now())));
+            tokio::select! {
+                received = typing.recv() => {
+                    let Some((room_id, user_ids)) = received else {
+                        break;
+                    };
+                    let at = now();
+                    let typing = rooms.entry(room_id.clone()).or_default();
+                    typing.retain(|(user_id, _)| user_ids.contains(user_id));
+                    for user_id in user_ids {
+                        if !typing.iter().any(|(known, _)| *known == user_id) {
+                            typing.push((user_id, at));
+                        }
+                    }
+                }
+                () = sleep(wait.unwrap_or_default()), if wait.is_some() => {
+                    let at = now();
+                    for typing in rooms.values_mut() {
+                        typing.retain(|(_, started)| started + TYPING_SHOWN_FOR_MS > at);
+                    }
+                }
             }
-            let ops = differ.update(rooms.iter().map(|(id, room)| (id.clone(), room.clone())));
+            rooms.retain(|_, typing| !typing.is_empty());
+            let ops = differ.update(rooms.iter().map(|(room_id, typing)| {
+                let room = RoomTyping {
+                    room_id: room_id.clone(),
+                    user_ids: typing.iter().map(|(user_id, _)| user_id.clone()).collect(),
+                };
+                (room_id.clone(), room)
+            }));
             if !ops.is_empty() {
                 emitter.diff(&ops);
             }

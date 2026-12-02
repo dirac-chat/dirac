@@ -7883,6 +7883,34 @@ async fn typing_shows_for_every_room() {
         (!r.keyed.contains_key(&room_id)).then_some(())
     })
     .await;
+
+    // Someone whose "stopped typing" never comes is not shown for good: they
+    // go a few seconds after they started, although the homeserver still
+    // has them typing for half a minute.
+    ui.request::<p::RawRequest>(
+        Some(&max),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: format!("/_matrix/client/v3/rooms/{room_id}/typing/{max}"),
+            query: None,
+            body: Some(json!({ "typing": true, "timeout": 30_000 })),
+        },
+    )
+    .await;
+    ui.wait(typing, "the other member typing again", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    let shown = std::time::Instant::now();
+    ui.wait(typing, "the typing to expire", |r| {
+        (!r.keyed.contains_key(&room_id)).then_some(())
+    })
+    .await;
+    assert!(
+        shown.elapsed() < std::time::Duration::from_secs(15),
+        "shown for {:?}",
+        shown.elapsed()
+    );
     ui.request::<p::RoomSetTyping>(Some(&lena), set_typing(false))
         .await;
 
