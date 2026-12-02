@@ -878,7 +878,7 @@ impl Index {
                 (false, sender) => {
                     let mut clause = format!(
                         "EXISTS (SELECT 1 FROM reactions r WHERE r.target = m.event_id \
-                         AND r.key IN ({})",
+                         AND r.room_id = m.room_id AND r.key IN ({})",
                         placeholders(predicate.keys.len())
                     );
                     bind.extend(predicate.keys.iter().cloned().map(Value::Text));
@@ -892,7 +892,7 @@ impl Index {
                 (true, Some(sender)) => {
                     any.push(
                         "EXISTS (SELECT 1 FROM reactions r WHERE r.target = m.event_id \
-                         AND r.sender = ?)"
+                         AND r.room_id = m.room_id AND r.sender = ?)"
                             .to_owned(),
                     );
                     bind.push(Value::Text(sender.clone()));
@@ -1038,17 +1038,24 @@ impl Index {
     fn hits(&self, rows: Vec<Row>, forced: &[String]) -> Result<Vec<SearchHit>> {
         let mut reactions: HashMap<String, Vec<ReactionCount>> = HashMap::new();
         if !rows.is_empty() {
+            // Reactions count only from the message's own room.
             let ids: Vec<Value> = rows
                 .iter()
-                .map(|r| Value::Text(r.event_id.clone()))
+                .flat_map(|r| {
+                    [
+                        Value::Text(r.event_id.clone()),
+                        Value::Text(r.room_id.clone()),
+                    ]
+                })
                 .collect();
             let query = format!(
                 "SELECT r.target, r.key, COUNT(*), MAX(r.ts), \
                  (SELECT e.shortcode FROM emoji e WHERE e.key = r.key \
                   ORDER BY e.uses DESC, e.latest DESC, e.shortcode_lc LIMIT 1) \
-                 FROM reactions r WHERE r.target IN ({}) GROUP BY r.target, r.key \
+                 FROM reactions r WHERE (r.target, r.room_id) IN (VALUES {}) \
+                 GROUP BY r.target, r.key \
                  ORDER BY r.target, COUNT(*) DESC, MAX(r.ts) DESC, r.key",
-                placeholders(ids.len())
+                vec!["(?, ?)"; rows.len()].join(",")
             );
             let mut stmt = self.conn.prepare(&query)?;
             let found = stmt.query_map(params_from_iter(ids), |r| {
@@ -1301,12 +1308,11 @@ fn insert_gap(tx: &Transaction<'_>, room_id: &str, token: Option<&str>) -> Resul
     Ok(())
 }
 
-fn is_redacted(tx: &Transaction<'_>, event_id: &str) -> Result<bool> {
-    tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM redacted WHERE event_id = ?1)",
-        [event_id],
-        |r| r.get(0),
-    )
+fn is_redacted(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<bool> {
+    tx.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM redacted WHERE event_id = ?1 AND room_id = ?2)",
+    )?
+    .query_row([event_id, room_id], |r| r.get(0))
 }
 
 fn unseal(tx: &Transaction<'_>, event_id: &str) -> Result<()> {
@@ -1396,12 +1402,17 @@ fn count_out(tx: &Transaction<'_>, room_id: &str) -> Result<()> {
 }
 
 /// The edit that counts for a message: the latest by its sender.
-fn latest_edit(tx: &Transaction<'_>, target: &str, sender: &str) -> Result<Option<Edit>> {
+fn latest_edit(
+    tx: &Transaction<'_>,
+    room_id: &str,
+    target: &str,
+    sender: &str,
+) -> Result<Option<Edit>> {
     tx.prepare_cached(
         "SELECT event_id, room_id, ts, body FROM edits WHERE target = ?1 AND sender = ?2 \
-         ORDER BY ts DESC, event_id DESC LIMIT 1",
+         AND room_id = ?3 ORDER BY ts DESC, event_id DESC LIMIT 1",
     )?
-    .query_row([target, sender], |r| {
+    .query_row([target, sender, room_id], |r| {
         let body: String = r.get(3)?;
         Ok(Edit {
             event_id: r.get(0)?,
@@ -1417,7 +1428,7 @@ fn latest_edit(tx: &Transaction<'_>, target: &str, sender: &str) -> Result<Optio
 
 fn add_message(tx: &Transaction<'_>, message: &Message) -> Result<()> {
     unseal(tx, &message.event_id)?;
-    if is_redacted(tx, &message.event_id)? {
+    if is_redacted(tx, &message.room_id, &message.event_id)? {
         return Ok(());
     }
     let known: bool = tx
@@ -1426,7 +1437,7 @@ fn add_message(tx: &Transaction<'_>, message: &Message) -> Result<()> {
     if known {
         return Ok(());
     }
-    let edit = latest_edit(tx, &message.event_id, &message.sender)?;
+    let edit = latest_edit(tx, &message.room_id, &message.event_id, &message.sender)?;
     let (body, original, edited_by, edited_ts) = match &edit {
         Some(edit) => (
             &edit.body,
@@ -1506,11 +1517,14 @@ struct Target {
     original: Option<String>,
 }
 
-fn target(tx: &Transaction<'_>, event_id: &str) -> Result<Option<Target>> {
+/// The message `event_id` of `room_id`: a relation counts only within its
+/// room.
+fn target(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<Option<Target>> {
     tx.prepare_cached(
-        "SELECT id, sender, edited_by, edited_ts, original FROM messages WHERE event_id = ?1",
+        "SELECT id, sender, edited_by, edited_ts, original FROM messages \
+         WHERE event_id = ?1 AND room_id = ?2",
     )?
-    .query_row([event_id], |r| {
+    .query_row([event_id, room_id], |r| {
         Ok(Target {
             id: r.get(0)?,
             sender: r.get(1)?,
@@ -1557,7 +1571,10 @@ fn current_body(tx: &Transaction<'_>, id: i64) -> Result<Body> {
 
 fn add_edit(tx: &Transaction<'_>, edit: &Edit) -> Result<()> {
     unseal(tx, &edit.event_id)?;
-    if is_redacted(tx, &edit.event_id)? {
+    // An edit of a message taken back is never shown, nor kept.
+    if is_redacted(tx, &edit.room_id, &edit.event_id)?
+        || is_redacted(tx, &edit.room_id, &edit.target)?
+    {
         return Ok(());
     }
     let inserted = tx
@@ -1576,7 +1593,7 @@ fn add_edit(tx: &Transaction<'_>, edit: &Edit) -> Result<()> {
     if inserted == 0 {
         return Ok(());
     }
-    let Some(target) = target(tx, &edit.target)? else {
+    let Some(target) = target(tx, &edit.room_id, &edit.target)? else {
         // Applied when the message arrives.
         return Ok(());
     };
@@ -1608,7 +1625,9 @@ fn add_edit(tx: &Transaction<'_>, edit: &Edit) -> Result<()> {
 
 fn add_reaction(tx: &Transaction<'_>, reaction: &Reaction) -> Result<()> {
     unseal(tx, &reaction.event_id)?;
-    if is_redacted(tx, &reaction.event_id)? {
+    if is_redacted(tx, &reaction.room_id, &reaction.event_id)?
+        || is_redacted(tx, &reaction.room_id, &reaction.target)?
+    {
         return Ok(());
     }
     let inserted = tx
@@ -1646,10 +1665,13 @@ fn add_reaction(tx: &Transaction<'_>, reaction: &Reaction) -> Result<()> {
     Ok(())
 }
 
-fn remove_reaction(tx: &Transaction<'_>, event_id: &str) -> Result<()> {
+fn remove_reaction(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<()> {
     let gone: Option<(String, Option<String>)> = tx
-        .prepare_cached("DELETE FROM reactions WHERE event_id = ?1 RETURNING key, shortcode")?
-        .query_row([event_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .prepare_cached(
+            "DELETE FROM reactions WHERE event_id = ?1 AND room_id = ?2 \
+             RETURNING key, shortcode",
+        )?
+        .query_row([event_id, room_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     if let Some((key, Some(shortcode))) = gone {
         let lc = shortcode.to_lowercase();
@@ -1675,7 +1697,7 @@ fn rebuild_emoji(tx: &Transaction<'_>) -> Result<()> {
 }
 
 fn add_sealed(tx: &Transaction<'_>, sealed: &Sealed) -> Result<()> {
-    if is_redacted(tx, &sealed.event_id)? {
+    if is_redacted(tx, &sealed.room_id, &sealed.event_id)? {
         return Ok(());
     }
     let known: bool = tx
@@ -1710,7 +1732,7 @@ fn redact(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<()> {
     .execute([event_id, room_id])?;
     unseal(tx, event_id)?;
     // A message: it goes with its reactions and edits.
-    if let Some(message) = target(tx, event_id)? {
+    if let Some(message) = target(tx, room_id, event_id)? {
         unindex(tx, message.id)?;
         tx.execute("DELETE FROM mentions WHERE message = ?1", [message.id])?;
         tx.execute("DELETE FROM domains WHERE message = ?1", [message.id])?;
@@ -1721,29 +1743,44 @@ fn redact(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<()> {
         )?;
         count_out(tx, &room)?;
         let reactions: Vec<String> = tx
-            .prepare_cached("SELECT event_id FROM reactions WHERE target = ?1")?
-            .query_map([event_id], |r| r.get(0))?
+            .prepare_cached("SELECT event_id FROM reactions WHERE target = ?1 AND room_id = ?2")?
+            .query_map([event_id, room_id], |r| r.get(0))?
             .collect::<Result<_>>()?;
         for reaction in reactions {
-            remove_reaction(tx, &reaction)?;
+            remove_reaction(tx, room_id, &reaction)?;
         }
-        tx.execute("DELETE FROM edits WHERE target = ?1", [event_id])?;
+        tx.execute(
+            "DELETE FROM edits WHERE target = ?1 AND room_id = ?2",
+            [event_id, room_id],
+        )?;
         return Ok(());
     }
-    remove_reaction(tx, event_id)?;
+    // What was kept of edits and reactions to it before it arrived goes.
+    tx.execute(
+        "DELETE FROM edits WHERE target = ?1 AND room_id = ?2",
+        [event_id, room_id],
+    )?;
+    let early: Vec<String> = tx
+        .prepare_cached("SELECT event_id FROM reactions WHERE target = ?1 AND room_id = ?2")?
+        .query_map([event_id, room_id], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    for reaction in early {
+        remove_reaction(tx, room_id, &reaction)?;
+    }
+    remove_reaction(tx, room_id, event_id)?;
     // An edit: its message shows the edit before it, or what it said first.
     let edit: Option<(String, String)> = tx
         .query_row(
-            "DELETE FROM edits WHERE event_id = ?1 RETURNING target, sender",
-            [event_id],
+            "DELETE FROM edits WHERE event_id = ?1 AND room_id = ?2 RETURNING target, sender",
+            [event_id, room_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
     if let Some((target_id, sender)) = edit
-        && let Some(message) = target(tx, &target_id)?
+        && let Some(message) = target(tx, room_id, &target_id)?
         && message.edited_by.as_deref() == Some(event_id)
     {
-        match latest_edit(tx, &target_id, &sender)? {
+        match latest_edit(tx, room_id, &target_id, &sender)? {
             Some(previous) => show_body(
                 tx,
                 message.id,

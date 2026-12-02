@@ -280,6 +280,16 @@ pub(super) fn change_of(room_id: &str, event: &Value, me: &UserId) -> Option<Cha
     }
 }
 
+/// The redaction a redacted copy of an event stands for: the homeserver
+/// handed it over redacted, whatever its type, sealed or not.
+pub(super) fn redacted_copy(room_id: &str, event: &Value) -> Option<Change> {
+    let envelope = envelope(event)?;
+    is_redacted(event).then(|| Change::Redaction {
+        room_id: room_id.to_owned(),
+        event_id: envelope.event_id.to_owned(),
+    })
+}
+
 /// An event this device cannot read yet, to keep until its key arrives;
 /// `None` for one that was redacted (it changes nothing) or lacks what a
 /// retry needs.
@@ -409,6 +419,15 @@ mod tests {
         assert!(matches!(
             change_of("!r", &event(REDACTION, json!({ "redacts": "$x" })), me()),
             Some(Change::Redaction { event_id, .. }) if event_id == "$x"
+        ));
+        // The homeserver's redacted copy of an event this device could not
+        // read removes what the index has of it.
+        let mut sealed_gone = event(ENCRYPTED, json!({}));
+        sealed_gone["unsigned"] = json!({ "redacted_because": { "type": REDACTION } });
+        assert_eq!(sealed_of("!r", &sealed_gone), None);
+        assert!(matches!(
+            redacted_copy("!r", &sealed_gone),
+            Some(Change::Redaction { event_id, .. }) if event_id == "$e"
         ));
 
         let Some(Change::Message(poll)) = change_of(

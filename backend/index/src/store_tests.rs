@@ -542,6 +542,75 @@ fn called_off_pages_and_left_rooms_write_nothing() {
 }
 
 #[test]
+fn relations_count_in_their_room_and_not_after_a_redaction() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$1", ROOM, ALICE, 1, "original words")),
+            Change::Message(message("$2", ROOM, ALICE, 2, "taken back")),
+        ],
+    );
+    // The same sender, in another room, naming the message.
+    let mut elsewhere = edit("$e1", "$1", ALICE, 3, "hijacked words");
+    elsewhere.room_id = OTHER.to_owned();
+    let mut far_reaction = reaction("$r1", "$1", BOB, 3, "👍");
+    far_reaction.room_id = OTHER.to_owned();
+    apply(
+        &mut index,
+        vec![Change::Edit(elsewhere), Change::Reaction(far_reaction)],
+    );
+    assert_eq!(find(&index, filter("hijacked")), Vec::<String>::new());
+    assert_eq!(find(&index, filter("original")), ids(&["$1"]));
+    let hit = index
+        .message(&MessageParams {
+            room_id: ROOM.to_owned(),
+            event_id: "$1".to_owned(),
+        })
+        .unwrap()
+        .unwrap();
+    assert!(hit.reactions.is_empty(), "{:?}", hit.reactions);
+    // A redaction in another room does not take the message.
+    apply(
+        &mut index,
+        vec![Change::Redaction {
+            room_id: OTHER.to_owned(),
+            event_id: "$1".to_owned(),
+        }],
+    );
+    assert_eq!(find(&index, filter("original")), ids(&["$1"]));
+
+    // An edit or a reaction that arrives after its message was taken back
+    // puts nothing back.
+    apply(
+        &mut index,
+        vec![Change::Redaction {
+            room_id: ROOM.to_owned(),
+            event_id: "$2".to_owned(),
+        }],
+    );
+    apply(
+        &mut index,
+        vec![
+            Change::Edit(edit("$e2", "$2", ALICE, 4, "taken back zqxlateedit")),
+            Change::Reaction(reaction("$r2", "$2", BOB, 4, "🎉")),
+        ],
+    );
+    let kept = |table: &str| {
+        index
+            .conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE target = '$2'"),
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!((kept("edits"), kept("reactions")), (0, 0));
+    assert_eq!(find(&index, filter("zqxlateedit")), Vec::<String>::new());
+}
+
+#[test]
 fn results_carry_their_reactions() {
     let mut index = Index::in_memory().unwrap();
     let mut changes = vec![Change::Message(message("$1", ROOM, ALICE, 1, "hello"))];

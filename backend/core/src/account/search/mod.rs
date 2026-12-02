@@ -568,7 +568,9 @@ fn is_sealed(event: &Value) -> bool {
 /// not take.
 fn read_event(room_id: &str, event: &Value, me: &OwnedUserId) -> Option<Change> {
     if is_sealed(event) {
-        sealed_of(room_id, event).map(Change::Sealed)
+        sealed_of(room_id, event)
+            .map(Change::Sealed)
+            .or_else(|| extract::redacted_copy(room_id, event))
     } else {
         change_of(room_id, event, me)
     }
@@ -621,10 +623,10 @@ async fn live(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>
                 .await;
             search.picked.lock().unwrap().remove(room_id.as_str());
         }
-        if !search.is_enabled() {
-            continue;
-        }
-        if created.is_none() {
+        // While indexing is off, and in rooms it does not take, redactions
+        // still go in: a room's rows may be from before.
+        let enabled = search.is_enabled();
+        if enabled && created.is_none() {
             created = device_creation(&active.client).await;
         }
         let mut changes = Vec::new();
@@ -635,13 +637,19 @@ async fn live(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>
             let room_id = room_id.as_str();
             joined.push(room_id.to_owned());
             let picked = search.is_picked(room_id);
-            if !picked {
-                let Some(room) = active.client.get_room(&update_room_id(room_id)) else {
-                    continue;
-                };
-                if !room.encryption_state().is_encrypted() {
-                    continue;
-                }
+            let taken = enabled
+                && (picked
+                    || active
+                        .client
+                        .get_room(&update_room_id(room_id))
+                        .is_some_and(|room| room.encryption_state().is_encrypted()));
+            if !taken {
+                changes.extend(update.timeline.events.iter().filter_map(|event| {
+                    let event = raw_value(event.raw())?;
+                    read_event(room_id, &event, &active.user_id)
+                        .filter(|change| matches!(change, Change::Redaction { .. }))
+                }));
+                continue;
             }
             if picked && update.timeline.limited {
                 // Recorded against the head before the events below move it.

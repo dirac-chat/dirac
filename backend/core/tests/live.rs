@@ -8196,13 +8196,51 @@ async fn the_search_index_keeps_what_the_rooms_say() {
     .await;
     search_until(&mut ui, &me, in_room("secret"), &[], "the secret to go").await;
 
-    // With indexing off nothing goes in; a room picked has its history
-    // fetched once it is on again.
+    // With indexing off nothing goes in, but what is taken back still goes
+    // out; a room picked has its history fetched once it is on again.
+    ui.request::<p::TimelineSend>(Some(&me), send("a note to take back while off"))
+        .await;
+    let note = ui
+        .wait(timeline, "the note to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, b)| {
+                    *b == "a note to take back while off" && item["eventId"].is_string()
+                })
+                .map(|(item, _)| item["id"].as_str().unwrap().to_owned())
+        })
+        .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_room("note"),
+        &["a note to take back while off"],
+        "the note",
+    )
+    .await;
     ui.request::<p::SearchSetIndexing>(Some(&me), p::search::SetIndexingParams { enabled: false })
         .await;
     ui.wait(index, "indexing to be off", |r| {
         (r.value["enabled"] == false).then_some(())
     })
+    .await;
+    ui.request::<p::TimelineRedact>(
+        Some(&me),
+        RedactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: note,
+            reason: None,
+        },
+    )
+    .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_room("note"),
+        &[],
+        "the note to go while off",
+    )
     .await;
     ui.request::<p::TimelineSend>(Some(&me), send("written while nobody indexed"))
         .await;
