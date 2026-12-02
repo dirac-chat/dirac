@@ -9,7 +9,13 @@ import { rateLimited } from '../utils/rateLimited';
 import { useAccount, useCommand } from '../../backend/hooks';
 import { JsonValue } from '../../backend/protocol.gen';
 import { useAccountDataContent, useRooms } from './useRooms';
-import { MemberStateEvent, directChatPartner } from '../utils/directChat';
+import {
+  MemberStateEvent,
+  DirectChatIo,
+  convertToDirectChat,
+  convertToRoom,
+} from '../utils/directChat';
+import { BackendError } from '../../backend/client';
 
 export const SHRUG = '¯\\_(ツ)_/¯';
 export const TABLEFLIP = '(╯°□°)╯︵ ┻━┻';
@@ -215,6 +221,40 @@ export const useCommands = (roomId: string): CommandRecord => {
       const content = directRef.current;
       return content && typeof content === 'object' ? { ...content } : {};
     };
+
+    /**
+     * What turning a room into a direct chat and back reads and writes: the
+     * room's complete member list and the account's list of direct chats,
+     * both as the homeserver has them at that moment.
+     */
+    const directIo = (): DirectChatIo => ({
+      members: async () => {
+        const response = (await raw('GET', `${roomPath}/members`).catch(() => null)) as {
+          chunk?: MemberStateEvent[];
+        } | null;
+        if (!Array.isArray(response?.chunk)) {
+          throw new Error("the room's members could not be read, so nothing was changed");
+        }
+        return response.chunk;
+      },
+      readDirect: async () => {
+        try {
+          const content = await raw(
+            'GET',
+            `/_matrix/client/v3/user/${encodeURIComponent(account)}/account_data/${DIRECT}`
+          );
+          return content && typeof content === 'object' && !Array.isArray(content)
+            ? (content as Record<string, unknown>)
+            : {};
+        } catch (error) {
+          // An account that never had direct chats has no such data.
+          if (error instanceof BackendError && error.matrix?.status === 404) return {};
+          throw error;
+        }
+      },
+      writeDirect: (content) =>
+        command('account.setData', { type: DIRECT, content: content as JsonValue }),
+    });
 
     const fail = (what: string, error: unknown) =>
       pushNotice(`${what}: ${error instanceof Error ? error.message : 'unknown error'}`, 'error');
@@ -435,34 +475,14 @@ export const useCommands = (roomId: string): CommandRecord => {
         name: Command.ConvertToDm,
         description: 'Convert room to direct message',
         exe: async () => {
-          const members = (await command('room.getState', {
-            roomId,
-            type: StateEvent.RoomMember,
-          })) as MemberEvent[];
-          const other = directChatPartner(members, account);
-          // A room is a direct chat with one person only.
-          const content = directContent();
-          Object.keys(content).forEach((userId) => {
-            if (userId === other) return;
-            content[userId] = content[userId].filter((id) => id !== roomId);
-            if (content[userId].length === 0) delete content[userId];
-          });
-          if (!content[other]?.includes(roomId)) {
-            content[other] = [...(content[other] ?? []), roomId];
-          }
-          await command('account.setData', { type: DIRECT, content });
+          await convertToDirectChat(directIo(), roomId, account);
         },
       },
       [Command.ConvertToRoom]: {
         name: Command.ConvertToRoom,
         description: 'Convert direct message to room',
         exe: async () => {
-          const content = directContent();
-          Object.keys(content).forEach((userId) => {
-            content[userId] = content[userId].filter((id) => id !== roomId);
-            if (content[userId].length === 0) delete content[userId];
-          });
-          await command('account.setData', { type: DIRECT, content });
+          await convertToRoom(directIo(), roomId);
         },
       },
       [Command.Delete]: {
