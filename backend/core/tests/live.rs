@@ -3914,6 +3914,144 @@ async fn verify_by_qr_code(
         .await;
 }
 
+/// The keys of an encrypted room's history go with an invite (MSC4268): the
+/// invitee reads what was written before they were invited.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invite_shares_the_keys_of_the_history() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // The accounts of `a_recent_room_is_ready_before_it_is_opened` and
+    // `rooms_made_elsewhere_arrive_with_their_names`, which neither look at
+    // the rooms made here nor at the account's identity.
+    assert!(accounts.len() >= 10, "this test needs a tenth account");
+    let dir = data_dir("keys-with-invite");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let ivan = login(&mut ui, &homeserver, &accounts[9]).await;
+    let olga = login(&mut ui, &homeserver, &accounts[3]).await;
+    // Keys are shared only by a device of a cross-signed identity, and only
+    // with the devices the invitee's identity signed.
+    hold_the_identity(&mut ui, &ivan, &accounts[9].password).await;
+    hold_the_identity(&mut ui, &olga, &accounts[3].password).await;
+
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&ivan),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Field notes",
+                    "preset": "private_chat",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let ivan_rooms = ui.subscribe::<p::Rooms>(Some(&ivan), Empty {}).await;
+    ui.wait(ivan_rooms, "the encrypted room", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+    let ivan_timeline = ui
+        .subscribe::<p::Timeline>(Some(&ivan), live_timeline(&room_id))
+        .await;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    for body in ["the creek rose overnight", "moss on the north side"] {
+        ui.request::<p::TimelineSend>(Some(&ivan), send(body)).await;
+    }
+    ui.wait(ivan_timeline, "both notes to be sent", |r| {
+        let sent = messages(&r.list)
+            .iter()
+            .filter(|(item, _)| item["eventId"].is_string())
+            .count();
+        (sent == 2).then_some(())
+    })
+    .await;
+
+    ui.request::<p::RoomInvite>(
+        Some(&ivan),
+        MemberActionParams {
+            room_id: room_id.clone(),
+            user_id: olga.clone(),
+            reason: Some("to read the notes".to_owned()),
+        },
+    )
+    .await;
+    let olga_rooms = ui.subscribe::<p::Rooms>(Some(&olga), Empty {}).await;
+    ui.wait(olga_rooms, "the invite", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["membership"] == "invited")
+            .map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&olga),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let olga_timeline = ui
+        .subscribe::<p::Timeline>(Some(&olga), live_timeline(&room_id))
+        .await;
+    let readable = |r: &support::Replica| {
+        let notes: Vec<_> = messages(&r.list)
+            .into_iter()
+            .filter(|(_, body)| {
+                ["the creek rose overnight", "moss on the north side"].contains(body)
+            })
+            .map(|(item, _)| item.clone())
+            .collect();
+        (notes.len() == 2).then_some(notes)
+    };
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let Some(notes) = readable(ui.replica(olga_timeline)) {
+                break notes;
+            }
+            ui.request::<p::TimelinePaginate>(
+                Some(&olga),
+                PaginateParams {
+                    room_id: room_id.clone(),
+                    focus: Focus::Live,
+                    dir: Direction::Back,
+                    count: 20,
+                },
+            )
+            .await;
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                ui.wait(olga_timeline, "the notes to be readable", readable),
+            )
+            .await;
+        }
+    })
+    .await
+    .expect("the notes written before the invite to be readable");
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A room with recent activity is ready before anyone opens it: what was
 /// written while this device was off is fetched in the background.
 #[tokio::test(flavor = "multi_thread")]

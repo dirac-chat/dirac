@@ -22,10 +22,7 @@ use matrix_sdk::{
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedRoomOrAliasId,
         OwnedServerName, OwnedUserId, RoomAliasId, RoomId, RoomOrAliasId, UInt, UserId,
-        api::client::{
-            membership::invite_user::{self, v3::InviteUserId},
-            room::{get_event_by_timestamp, get_room_event},
-        },
+        api::client::room::{get_event_by_timestamp, get_room_event},
         events::{
             AnyGlobalAccountDataEvent, AnyRoomAccountDataEvent, AnySyncTimelineEvent,
             GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType,
@@ -1105,13 +1102,12 @@ impl Active {
     }
 
     pub(super) async fn invite(&self, params: MemberActionParams) -> Result<()> {
-        // The SDK's own call has no place for the reason.
-        let room = self.room(&params.room_id)?;
-        let mut recipient = InviteUserId::new(user_id(&params.user_id)?);
-        recipient.reason = params.reason;
-        let request = invite_user::v3::Request::new(room.room_id().to_owned(), recipient.into());
-        self.client.send(request).await.context("inviting")?;
-        Ok(())
+        // Shares the keys of the room's history with the invitee first, when
+        // the room's history is visible to them (MSC4268).
+        self.room(&params.room_id)?
+            .invite_user_by_id_with_reason(&user_id(&params.user_id)?, params.reason.as_deref())
+            .await
+            .context("inviting")
     }
 
     pub(super) async fn kick(&self, params: MemberActionParams) -> Result<()> {
