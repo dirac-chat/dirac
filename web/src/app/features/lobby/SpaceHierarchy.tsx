@@ -124,7 +124,6 @@ export const SpaceHierarchy = forwardRef<HTMLDivElement, SpaceHierarchyProps>(
             parentPermissions && (
               <HierarchyItemMenu
                 item={{ ...spaceItem, parentId }}
-                permissions={spacePermissions}
                 joined={allJoinedRooms.has(spaceItem.roomId)}
                 canEditChild={!!parentPermissions?.stateEvent(StateEvent.SpaceChild, userId)}
                 pinned={pinned}
@@ -174,7 +173,6 @@ export const SpaceHierarchy = forwardRef<HTMLDivElement, SpaceHierarchyProps>(
                   options={
                     <HierarchyItemMenu
                       item={roomItem}
-                      permissions={roomsPermissions.get(roomItem.roomId)}
                       joined={allJoinedRooms.has(roomItem.roomId)}
                       canEditChild={!!spacePermissions?.stateEvent(StateEvent.SpaceChild, userId)}
                     />

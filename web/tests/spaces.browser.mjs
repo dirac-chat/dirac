@@ -370,6 +370,33 @@ const run = async (page) => {
   await page.waitForTimeout(3000);
   assert.ok(page.url().includes('/inbox/'), `the newer navigation stays: ${page.url()}`);
 
+  // A lobby of many rooms reads the details of its spaces, not of every
+  // room it lists.
+  const depot = await me.createRoom({
+    name: 'Depot',
+    preset: 'public_chat',
+    creation_content: SPACE,
+  });
+  const crates = [];
+  await Array.from({ length: 30 }).reduce(async (previous, _, index) => {
+    await previous;
+    const crate = await me.createRoom({ name: `Crate ${index}`, preset: 'public_chat' });
+    crates.push(crate);
+    await me.setState(depot, 'm.space.child', crate, { via: [me.server] });
+  }, Promise.resolve());
+  await page.goto(lobbyPath(depot));
+  await eventually(async () => (await lobby.getByTestId('lobby-room').count()) === 30, PATIENCE);
+  await page.waitForTimeout(1000);
+  const detailStreams = await page.evaluate(
+    (ids) =>
+      // @ts-expect-error: the test's own record on the page
+      Array.from(window.openStreams.values()).filter(
+        (sub) => sub.stream === 'room' && ids.includes(sub.params?.roomId)
+      ).length,
+    crates
+  );
+  assert.equal(detailStreams, 0, 'no room of the lobby has its details open');
+
   // A space the account is not in opens on what it is, and is joined from
   // there onto its lobby.
   await page.goto(`${base}/#/${enc(harbor)}/`);
@@ -402,6 +429,23 @@ try {
       },
     })
   );
+  // Which streams the page has open, from what it tells the backend.
+  await context.addInitScript(() => {
+    const open = new Map();
+    // @ts-expect-error: a test's own record on the page
+    window.openStreams = open;
+    const watch = (proto) => {
+      const send = proto.postMessage;
+      // eslint-disable-next-line no-param-reassign, func-names
+      proto.postMessage = function (message, ...rest) {
+        if (message?.t === 'sub') open.set(message.id, message);
+        if (message?.t === 'unsub') open.delete(message.id);
+        return send.call(this, message, ...rest);
+      };
+    };
+    watch(MessagePort.prototype);
+    if (typeof Worker !== 'undefined') watch(Worker.prototype);
+  });
   const page = await context.newPage();
   let outcome;
   page.on('pageerror', (error) => errors.push(error.message));

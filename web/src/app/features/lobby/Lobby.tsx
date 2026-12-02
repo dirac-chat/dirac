@@ -214,18 +214,18 @@ export function Lobby() {
   });
   const vItems = virtualizer.getVirtualItems();
 
-  // What the account may do in each joined space and room on the page.
+  // What the account may do in each joined space on the page, and in the
+  // room being dragged (whose join rules a move may change). Not every room:
+  // a space can list thousands, and a row's menu reads its own.
   const joinedIds = useMemo(
     () =>
       Array.from(
-        new Set(
-          hierarchy.flatMap((i) => [
-            i.space.roomId,
-            ...(Array.isArray(i.rooms) ? i.rooms.map((r) => r.roomId) : []),
-          ])
-        )
+        new Set([
+          ...hierarchy.map((i) => i.space.roomId),
+          ...(draggingItem ? [draggingItem.roomId] : []),
+        ])
       ).filter((rId) => getRoom(rId) !== undefined),
-    [hierarchy, getRoom]
+    [hierarchy, getRoom, draggingItem]
   );
   const roomsDetails = useRoomsDetails(joinedIds);
   const roomsPermissions = useMemo(() => {

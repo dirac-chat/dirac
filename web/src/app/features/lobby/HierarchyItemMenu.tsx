@@ -27,10 +27,9 @@ import { stopPropagation } from '../../utils/keyboard';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
-import { RoomPermissionsAPI } from '../../hooks/useRoomPermissions';
+import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { PopOut } from '../../components/popout';
-import { useAccount } from '../../../backend/hooks';
 import { useSpaceChildState } from './spaceChildren';
 
 type HierarchyItemWithParent = HierarchyItem & {
@@ -116,8 +115,11 @@ function RemoveMenuItem({
   );
 }
 
-function InviteMenuItem({ item, disabled }: { item: HierarchyItemWithParent; disabled?: boolean }) {
+// The menu exists only while it is open, so the room's details are read
+// only then, not for every row of the lobby.
+function InviteMenuItem({ item }: { item: HierarchyItemWithParent }) {
   const [invitePrompt, setInvitePrompt] = useState(false);
+  const disabled = !useOwnPermissions(useRoomDetails(item.roomId)).action('invite');
 
   const handleInvite = () => {
     setInvitePrompt(true);
@@ -181,7 +183,6 @@ type HierarchyItemMenuProps = {
     parentId: string;
   };
   joined: boolean;
-  permissions?: RoomPermissionsAPI;
   canEditChild: boolean;
   pinned?: boolean;
   onTogglePin?: (roomId: string) => void;
@@ -189,16 +190,12 @@ type HierarchyItemMenuProps = {
 export function HierarchyItemMenu({
   item,
   joined,
-  permissions,
   canEditChild,
   pinned,
   onTogglePin,
 }: HierarchyItemMenuProps) {
-  const userId = useAccount();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const menuRef = useRef<HTMLDivElement>(null);
-
-  const canInvite = (): boolean => !!permissions?.action('invite', userId);
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuAnchor(evt.currentTarget.getBoundingClientRect());
@@ -260,7 +257,7 @@ export function HierarchyItemMenu({
                         </Text>
                       </MenuItem>
                     )}
-                    <InviteMenuItem item={item} disabled={!canInvite()} />
+                    <InviteMenuItem item={item} />
                     <SettingsMenuItem item={item} requestClose={handleRequestClose} />
                     <UseStateProvider initial={false}>
                       {(promptLeave, setPromptLeave) => (
