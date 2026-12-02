@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>A homeserver's page for a step</title>
+  </head>
+  <body>
+    <!-- Stands in for a homeserver's fallback page: the suite calls done()
+         once the step is "complete", and the page tells the window that
+         opened it, as the real ones do. -->
+    <script>
+      window.done = () => window.opener && window.opener.postMessage('authDone', '*');
+    </script>
+  </body>
+</html>

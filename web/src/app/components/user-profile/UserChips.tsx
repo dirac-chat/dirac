@@ -114,7 +114,7 @@ export function ServerChip({ server }: { server: string }) {
                 size="300"
                 radii="300"
                 onClick={() => {
-                  void openExternalUrl(`https://${server}`);
+                  openExternalUrl(`https://${server}`).catch(() => undefined);
                   close();
                 }}
               >

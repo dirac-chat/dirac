@@ -90,6 +90,8 @@ type FallbackStepProps = {
 function FallbackStep({ question, url, action }: FallbackStepProps) {
   const stage = question.stage?.stage ?? '';
   const [opened, setOpened] = useState<Window | true>();
+  /** The window inside the app is open: the user continues once it closes. */
+  const [inApp, setInApp] = useState(false);
   const proxy = useLaunchProxy();
   const [choosing, setChoosing] = useState(false);
   /** Why the page did not open. */
@@ -112,9 +114,12 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
     setChoosing(false);
     setOpenFailure(undefined);
     if (isTauriApp()) {
-      // The system browser; it cannot tell the app when it is done.
+      // The system browser; it cannot tell the app when it is done. Not
+      // opened when the user declined to.
       openExternalUrl(url).then(
-        () => setOpened(true),
+        (shown) => {
+          if (shown) setOpened(true);
+        },
         (error) => setOpenFailure(`Dirac could not open your browser: ${String(error)}`)
       );
       return;
@@ -132,17 +137,23 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
     setChoosing(false);
     setOpenFailure(undefined);
     // The window cannot tell the app when it is done either: the user
-    // continues here once it is closed, or before.
-    setOpened(true);
-    pageInApp(url).catch((error) => {
-      setOpened(undefined);
-      const unavailable = inAppUnavailable(error);
-      setOpenFailure(
-        `The window inside Dirac cannot open: ${
-          unavailable ?? String(error)
-        }. You can use your browser instead.`
-      );
-    });
+    // continues here once it is closed.
+    setInApp(true);
+    pageInApp(url).then(
+      () => {
+        setInApp(false);
+        setOpened(true);
+      },
+      (error) => {
+        setInApp(false);
+        const unavailable = inAppUnavailable(error);
+        setOpenFailure(
+          `The window inside Dirac cannot open: ${
+            unavailable ?? String(error)
+          }. You can use your browser instead.`
+        );
+      }
+    );
   };
   const open = () => {
     if (proxy.state === 'known' && proxy.proxied) setChoosing(true);
@@ -160,6 +171,9 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
             } before it ${action}, on a page of its own.`}
       </Text>
       {opened && <Text size="T300">Once you are done there, come back and continue.</Text>}
+      {inApp && (
+        <Text size="T300">Once you are done in the window inside Dirac, close it to continue.</Text>
+      )}
       <Failure text={failureOf(question)} />
       <Failure text={openFailure} />
       {proxy.state === 'failed' && !opened && (
@@ -198,7 +212,7 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
       ) : (
         <Button
           variant="Primary"
-          disabled={question.busy || proxy.state !== 'known'}
+          disabled={question.busy || inApp || proxy.state !== 'known'}
           onClick={open}
           before={
             proxy.state === 'loading' && <Spinner size="200" variant="Primary" fill="Solid" />
@@ -432,7 +446,16 @@ export function UiaStep({ question, action, submit = 'Continue', email }: UiaSte
     );
   }
   if (stage.fallback) {
-    return <FallbackStep question={question} url={stage.fallback} action={action} />;
+    // A step of its own for each page: what one opened never answers the
+    // question of another.
+    return (
+      <FallbackStep
+        key={`${stage.stage}\n${stage.fallback}`}
+        question={question}
+        url={stage.fallback}
+        action={action}
+      />
+    );
   }
   switch (stage.stage) {
     case 'm.login.password':

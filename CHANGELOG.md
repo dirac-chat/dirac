@@ -56,6 +56,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On the web, a newer version of Dirac that cannot load no longer stops the older version that is still working in other tabs.
 - After Dirac stops with an error, Retry starts it again, instead of showing the app as if it were still running.
 - A logout or account removal that Dirac was closed in the middle of is finished the next time it starts, and the device is signed out on your homeserver, instead of the account coming back or the device staying signed in.
+- When a step of your homeserver's opens a page of its own, such as a CAPTCHA or single sign-on, declining Dirac's question before it opens the page, or a browser that could not be opened, leaves the step offering to open the page again, instead of moving on as if the page had opened. In a window inside Dirac, the step goes on once you close the window. When a second such step follows, its page starts afresh, and only finishing that page answers it.
+- The password reset dialog shows which step of your homeserver's questions you are on, instead of always "Step 1/1".
 - With Dirac open in several tabs, a tab still running an older version stops when a newer version is opened in another tab, and says that Dirac was updated and offers to reload, instead of both versions using your data at once. A tab that cannot start because an older version keeps running elsewhere says to close or reload the other tabs.
 
 ## [v1.9.3] - 2026-10-02

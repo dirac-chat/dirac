@@ -127,15 +127,24 @@ const performExternalUrlOpen = async (normalizedUrl: URL): Promise<void> => {
   // Use the OS opener in any native build (desktop and Android) so links leave
   // the in-app webview; only a real browser falls through to window.open.
   if (isTauriApp()) {
+    let failure: unknown;
     try {
       const { openUrl } = await loadOpener();
       await openUrl(normalizedUrl);
       return;
-    } catch {
-      // Fall back to browser behavior when opener is unavailable.
+    } catch (error) {
+      failure = error;
     }
+    // The webview's own handling, when the opener is unavailable. A window
+    // it does not open means the link did not open at all.
+    const page = window.open(normalizedUrl.toString(), '_blank');
+    if (!page) throw failure instanceof Error ? failure : new Error(String(failure));
+    page.opener = null;
+    return;
   }
 
+  // With noopener, window.open returns nothing even when the page opened, so
+  // a browser's own refusal cannot be told here.
   window.open(normalizedUrl.toString(), '_blank', 'noopener,noreferrer');
 };
 
@@ -151,15 +160,21 @@ export const setExternalUrlConfirmationHandler = (
   };
 };
 
-export const openExternalUrl = async (url: string | URL): Promise<void> => {
+/**
+ * Opens a link outside the app, after the user confirmed it where the app
+ * asks. Resolves to false when the user declined; fails when it could not
+ * be opened.
+ */
+export const openExternalUrl = async (url: string | URL): Promise<boolean> => {
   const normalizedUrl = url instanceof URL ? url : new URL(url);
 
   if (externalUrlConfirmationHandler) {
     const confirmed = await externalUrlConfirmationHandler(normalizedUrl);
-    if (!confirmed) return;
+    if (!confirmed) return false;
   }
 
   await performExternalUrlOpen(normalizedUrl);
+  return true;
 };
 
 // Reflect unread/ping state on the OS taskbar, dock, or tray — the desktop

@@ -20,10 +20,14 @@ import { useAppBackend } from '../../../components/BackendLoader';
 import { PasswordInput } from '../../../components/password-input';
 import { ConfirmPasswordMatch } from '../../../components/ConfirmPasswordMatch';
 import { FieldError } from '../FiledError';
-import { UIAFlowOverlay } from '../../../components/UIAFlowOverlay';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
-import { RESET_PASSWORD_STAGES, UiaStep, useUia } from '../../../components/uia';
+import {
+  RESET_PASSWORD_STAGES,
+  UiaQuestionOverlay,
+  UiaStep,
+  useUia,
+} from '../../../components/uia';
 import { BackendError } from '../../../../backend/client';
 import { getLoginPath, withSearchParam } from '../../pathUtils';
 import { LoginPathSearchParams } from '../../paths';
@@ -202,13 +206,13 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
       )}
 
       {question && (
-        <UIAFlowOverlay currentStep={1} stepCount={1} onCancel={() => question.answer(null)}>
+        <UiaQuestionOverlay question={question}>
           <Dialog data-testid="reset-password-stage">
             <Box style={{ padding: config.space.S400 }} direction="Column">
               <UiaStep question={question} action="sets your new password" email={email} />
             </Box>
           </Dialog>
-        </UIAFlowOverlay>
+        </UiaQuestionOverlay>
       )}
 
       <Overlay

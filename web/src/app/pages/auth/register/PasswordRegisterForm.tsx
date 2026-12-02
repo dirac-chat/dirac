@@ -21,8 +21,13 @@ import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import { FieldError } from '../FiledError';
 import { ConfirmPasswordMatch } from '../../../components/ConfirmPasswordMatch';
-import { UIAFlowOverlay } from '../../../components/UIAFlowOverlay';
-import { REGISTER_STAGES, UiaStep, termsPolicies, useUia } from '../../../components/uia';
+import {
+  REGISTER_STAGES,
+  UiaQuestionOverlay,
+  UiaStep,
+  termsPolicies,
+  useUia,
+} from '../../../components/uia';
 import type { JsonValue, Registered, UiaAnswer } from '../../../../backend/protocol.gen';
 import { getMxIdLocalPart, getMxIdServer } from '../../../utils/matrix';
 import { getLoginPath, withSearchParam } from '../../pathUtils';
@@ -332,11 +337,7 @@ export function PasswordRegisterForm({
         </Button>
       </Box>
       {question && (
-        <UIAFlowOverlay
-          currentStep={question.stage?.step ?? 1}
-          stepCount={question.stage?.steps ?? 1}
-          onCancel={() => question.answer(null)}
-        >
+        <UiaQuestionOverlay question={question}>
           <Dialog
             data-testid="register-stage"
             data-round={question.round}
@@ -346,7 +347,7 @@ export function PasswordRegisterForm({
               <UiaStep question={question} action="creates your account" />
             </Box>
           </Dialog>
-        </UIAFlowOverlay>
+        </UiaQuestionOverlay>
       )}
       {registerState.status === AsyncStatus.Loading && !question && (
         <Overlay open backdrop={<OverlayBackdrop />}>
