@@ -232,7 +232,7 @@ export const createRouter = (
           element={
             <PageRoot
               nav={
-                <MobileFriendlyPageNav path={HOME_PATH}>
+                <MobileFriendlyPageNav>
                   <Home />
                 </MobileFriendlyPageNav>
               }
@@ -251,7 +251,7 @@ export const createRouter = (
           element={
             <PageRoot
               nav={
-                <MobileFriendlyPageNav path={DIRECT_PATH}>
+                <MobileFriendlyPageNav>
                   <Direct />
                 </MobileFriendlyPageNav>
               }
@@ -270,7 +270,7 @@ export const createRouter = (
             <RouteSpaceProvider>
               <PageRoot
                 nav={
-                  <MobileFriendlyPageNav path={SPACE_PATH}>
+                  <MobileFriendlyPageNav>
                     <Space />
                   </MobileFriendlyPageNav>
                 }
@@ -303,7 +303,7 @@ export const createRouter = (
           element={
             <PageRoot
               nav={
-                <MobileFriendlyPageNav path={INBOX_PATH}>
+                <MobileFriendlyPageNav>
                   <Inbox />
                 </MobileFriendlyPageNav>
               }
@@ -327,7 +327,7 @@ export const createRouter = (
           element={
             <PageRoot
               nav={
-                <MobileFriendlyPageNav path={EXPLORE_PATH}>
+                <MobileFriendlyPageNav>
                   <Explore />
                 </MobileFriendlyPageNav>
               }
