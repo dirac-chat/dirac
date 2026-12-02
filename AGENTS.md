@@ -25,7 +25,7 @@ If an untracked file named `AGENTS.local.md` exists next to this one, read it to
 | Backend tests, format and lints | in `backend/`: `cargo test --workspace`, `cargo fmt`, `cargo clippy --workspace --all-targets` |
 | Android on Windows | `npm run android:setup` once, then `npm run android:dev` |
 
-The web client neither builds nor runs without the backend package in `web/backend-pkg`, which `npm run backend:web` writes and which is not committed. Build it again after changing anything in `backend/`. A change to the protocol also regenerates `web/src/backend/protocol.gen.ts`, which is committed; `backend/README.md` has the steps.
+In a browser the web client neither builds nor runs without the backend package in `web/backend-pkg`, which `npm run backend:web` writes and which is not committed; the desktop and Android builds run the backend natively and leave it out. Build it again after changing anything in `backend/`. A change to the protocol also regenerates `web/src/backend/protocol.gen.ts`, which is committed; `backend/README.md` has the steps.
 
 The browser suites in `web/tests/` need a running dev server and do not run in CI. Run the ones covering what you changed; `web/tests/README.md` lists them.
 

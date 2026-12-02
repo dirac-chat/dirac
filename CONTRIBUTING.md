@@ -7,7 +7,7 @@ Bug reports and feature requests go in the [issue tracker](https://github.com/di
 - For anything larger than a small fix, open an issue first so the approach can be agreed before you write it.
 - Keep a pull request to one change. Unrelated cleanups belong in their own pull request.
 - Add a line under `## [Unreleased]` in `CHANGELOG.md` for anything a user can notice, written for users.
-- The Checks workflow must pass. Locally that is `npm run changelog -- validate`, `npm test`, `npm test --prefix web` and `npm run typecheck --prefix web`.
+- The Checks workflow must pass. Locally that is `npm run changelog -- validate`, `npm test`, `npm test --prefix web` and `npm run typecheck --prefix web`, and for a change in `backend/`, in that directory: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`. A change to the protocol commits the regenerated `web/src/backend/protocol.gen.ts` with it (see `backend/README.md`).
 - Commit messages are one short subject line.
 
 `AGENTS.md` has the layout of the repository and the commands; the `docs/` folder describes how the main features are meant to behave.

@@ -36,6 +36,8 @@ The web package's module ships without the names of its functions, which would b
 
 Use a throwaway homeserver and accounts made for the purpose. The tests create rooms and devices and never clean them up.
 
+`core/tests/cost.rs` measures what the unread counts cost in a large account (a few hundred rooms, a message edited two hundred times, an inbox of a thousand unread messages) and fails only far past what the counts need. It makes thousands of requests and does not run by default: `cargo test -p dirac-core --test cost -- --ignored --nocapture`, with the same two variables.
+
 The same two variables drive the browser suite `web/tests/backend.browser.mjs`, which runs the web host in real browsers; `web/tests/README.md` describes it.
 
 ## Files
