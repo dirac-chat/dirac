@@ -8,7 +8,7 @@
 // builds. The older build yields: its workers stop, let go of their stores
 // and their locks, and tell their tabs, which offer to reload.
 
-import init, { Worker as Backend } from 'dirac-host-web';
+import init, { Worker as Backend, attachIndex } from 'dirac-host-web';
 import { BUILD, isNewer, versionMessage, type WorkerControl } from './workerControl';
 
 type TabPort = {
@@ -33,6 +33,8 @@ let backend: Backend | undefined;
 /** Why the backend is not there, once that is settled. */
 let failure: WorkerControl | undefined;
 let nextId = 1;
+/** The WebAssembly loading, then loaded. */
+let loading: Promise<unknown> | undefined;
 /** Tabs that connected before the backend was ready. */
 const early: Array<() => void> = [];
 /** Every tab, to tell them when the worker stops. */
@@ -128,6 +130,13 @@ const attach = (port: TabPort) => {
       // A tab of a newer build than this worker: only in development, where
       // a worker outlives a restart of the server with the same script.
       if (typeof message.build === 'number' && isNewer(message.build)) supersede();
+      return;
+    }
+    if (message?.t === 'index') {
+      // The port to this account's search index, in a worker the tab
+      // started (see `indexWorker.ts`).
+      const [indexPort] = event.ports;
+      if (indexPort) loading?.then(() => attachIndex(indexPort)).catch(() => undefined);
       return;
     }
     if (connected) handle(message);
@@ -230,7 +239,8 @@ const takeOver = () => {
     });
 };
 
-init().then(
+loading = init();
+loading.then(
   () => {
     if (failure !== undefined) {
       started();

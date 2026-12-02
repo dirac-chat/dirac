@@ -231,7 +231,44 @@ export class WebTransport implements Transport {
     // would get it at once and take the tab for gone.
     this.lockHeld.then(() => port.postMessage({ t: 'attach', lock: this.tabLock, build: BUILD }));
     this.ports.set(worker, port);
+    if (worker.startsWith(ACCOUNT_PREFIX))
+      this.startIndex(worker.slice(ACCOUNT_PREFIX.length), port);
     return port;
+  }
+
+  /**
+   * Starts the worker that holds the account's search index, if this tab is
+   * the one to: of all the tabs, the one holding the account's index lock.
+   * When it closes, the lock passes to another tab, which starts the worker
+   * anew. The account's worker gets a port to it.
+   */
+  private startIndex(slot: string, port: Port) {
+    if (
+      !navigator.locks ||
+      typeof Worker === 'undefined' ||
+      typeof MessageChannel === 'undefined'
+    ) {
+      return;
+    }
+    let release: (() => void) | undefined;
+    this.closers.push(() => release?.());
+    navigator.locks.request(`dirac-index-${slot}`, () => {
+      if (this.closed) return undefined;
+      const index = new Worker(
+        new URL('./indexWorker.ts', import.meta.url),
+        /* @vite-ignore */ { type: 'module', name: `dirac-index-${slot}` }
+      );
+      const channel = new MessageChannel();
+      index.postMessage({ t: 'open', slot }, [channel.port1]);
+      port.postMessage({ t: 'index' }, [channel.port2]);
+      // Held while this tab runs the backend; let go when it stops.
+      return new Promise<void>((resolve) => {
+        release = () => {
+          index.terminate();
+          resolve();
+        };
+      });
+    });
   }
 
   /**

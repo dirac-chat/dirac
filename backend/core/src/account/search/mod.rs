@@ -45,7 +45,9 @@ use matrix_sdk::{
     sync::RoomUpdates,
 };
 use serde_json::Value;
-use tokio::sync::{Notify, broadcast, oneshot, watch};
+#[cfg(not(target_family = "wasm"))]
+use tokio::sync::oneshot;
+use tokio::sync::{Notify, broadcast, watch};
 
 use self::extract::{ENCRYPTED, change_of, sealed_of};
 use super::{

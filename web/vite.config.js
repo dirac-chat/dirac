@@ -167,7 +167,10 @@ function perfDumpEndpoint() {
       );
       const dir = path.resolve('perf/dumps');
       fs.mkdirSync(dir, { recursive: true });
-      const file = path.join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${label}.json`);
+      const file = path.join(
+        dir,
+        `${new Date().toISOString().replace(/[:.]/g, '-')}-${label}.json`
+      );
       fs.writeFileSync(file, Buffer.concat(chunks));
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ file: path.relative(path.resolve(), file) }));
@@ -200,6 +203,9 @@ export default defineConfig(({ mode }) => ({
     alias: [
       // The backend's web host, built from backend/host-web into backend-pkg.
       { find: /^dirac-host-web$/, replacement: path.resolve('backend-pkg/dirac_host_web.js') },
+      // Its search index, from backend/index-web, which runs in a worker of
+      // its own.
+      { find: /^dirac-index-web$/, replacement: path.resolve('backend-pkg/dirac_index_web.js') },
       ...(appBuild
         ? [
             {
@@ -251,8 +257,8 @@ export default defineConfig(({ mode }) => ({
       },
       devOptions: {
         enabled: true,
-        type: 'module'
-      }
+        type: 'module',
+      },
     }),
   ],
   optimizeDeps: {

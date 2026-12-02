@@ -126,6 +126,52 @@ const messages = (state) =>
     .filter((item) => item.kind === 'event' && item.body.t === 'message')
     .map((item) => item.body.content.body);
 
+/**
+ * Searches the account's message index until the bodies found satisfy
+ * `check`, and returns them.
+ */
+const searchUntil = async (page, account, rooms, terms, what, check) => {
+  const deadline = Date.now() + PATIENCE;
+  for (;;) {
+    const found = await request(
+      page,
+      'search.messages',
+      { rooms, terms, order: 'newest', limit: 20 },
+      account
+    ).then(
+      (result) => result.results.map((hit) => hit.event.content?.body),
+      (error) => [`error: ${error.message}`]
+    );
+    if (check(found)) return found;
+    if (Date.now() > deadline) {
+      throw new Error(`timed out waiting for ${what}; found ${JSON.stringify(found)}`);
+    }
+    await page.waitForTimeout(250);
+  }
+};
+
+/** Whether the account's search index still has a directory in the tab's origin. */
+const indexKept = (page, slot) =>
+  page.evaluate(async (s) => {
+    try {
+      const root = await navigator.storage.getDirectory();
+      const all = await root.getDirectoryHandle('.dirac-search');
+      await all.getDirectoryHandle(s);
+      return true;
+    } catch {
+      return false;
+    }
+  }, slot);
+
+/** Waits for the search index of an account's slot to be deleted. */
+const indexGone = async (page, slot) => {
+  const deadline = Date.now() + 5_000;
+  while (await indexKept(page, slot)) {
+    if (Date.now() > deadline) throw new Error(`the search index of ${slot} is still there`);
+    await page.waitForTimeout(100);
+  }
+};
+
 const send = (page, roomId, body, account) =>
   request(
     page,
@@ -177,6 +223,47 @@ try {
       (i) => i.kind === 'event' && i.eventId && i.body.content?.body === 'from the first tab'
     )
   );
+
+  // The message search index: kept in this origin's private file system by
+  // a dedicated worker that one tab runs for each account.
+  const { roomId: sealedId } = await request(
+    first,
+    'room.create',
+    {
+      request: {
+        name: 'Sealed',
+        invite: [bob],
+        preset: 'private_chat',
+        initial_state: [
+          {
+            type: 'm.room.encryption',
+            state_key: '',
+            content: { algorithm: 'm.megolm.v1.aes-sha2' },
+          },
+        ],
+      },
+    },
+    alice
+  );
+  await until(first, aliceRooms, 'the encrypted room', (s) =>
+    s.items.some((r) => r.name === 'Sealed' && r.membership === 'joined')
+  );
+  await request(first, 'room.join', { idOrAlias: sealedId, via: [] }, bob);
+  const sealedParams = { roomId: sealedId, focus: { t: 'live' }, showHidden: false };
+  const aliceSealed = await open(first, 'timeline', sealedParams, alice);
+  await send(first, sealedId, 'lanterns over the harbor', alice);
+  await until(first, aliceSealed, 'the encrypted message to be sent', (s) =>
+    s.items.some(
+      (i) => i.kind === 'event' && i.eventId && i.body.content?.body?.startsWith('lanterns')
+    )
+  );
+  await searchUntil(first, alice, [sealedId], 'Harbor', 'the indexed message', (found) =>
+    found.includes('lanterns over the harbor')
+  );
+  await searchUntil(first, bob, [sealedId], 'lanterns', "the message in Bob's index", (found) =>
+    found.includes('lanterns over the harbor')
+  );
+  const searchMs = Date.now() - started;
 
   // Carol signs in through the gate, for the upload steps.
   const carol = await login(first, accounts[2], uploads.url);
@@ -374,6 +461,26 @@ try {
     )
   );
 
+  // The tab that ran the index workers is gone: this one takes them over,
+  // on the same files.
+  await send(second, sealedId, 'kites above the dunes', bob);
+  await searchUntil(
+    second,
+    alice,
+    [sealedId],
+    'kites lanterns',
+    'nothing with both words',
+    (found) => found.length === 0
+  );
+  await searchUntil(
+    second,
+    alice,
+    [sealedId],
+    '',
+    'both encrypted messages after the first tab closed',
+    (found) => found.includes('kites above the dunes') && found.includes('lanterns over the harbor')
+  );
+
   // A reload restores both sessions from storage.
   await second.reload();
   await second.waitForFunction(() => window.backendHarness !== undefined);
@@ -394,6 +501,9 @@ try {
     'from the second tab',
     'after the first tab closed',
   ]);
+  await searchUntil(second, alice, [sealedId], 'dunes', 'the index after a reload', (found) =>
+    found.includes('kites above the dunes')
+  );
 
   // A room key export, and the import of it, run their 500,000 rounds of
   // PBKDF2 without stalling the account's worker: a request sent while one
@@ -462,12 +572,19 @@ try {
   await request(second, 'accounts.remove', { account: bob });
   await until(second, reloaded, 'one account left', (s) => s.items.length === 1);
   await storesGone(second, bobSlot);
+  await indexGone(second, bobSlot);
+  assert.equal(
+    await indexKept(second, slotOf(await until(second, reloaded, 'the slots', () => true), alice)),
+    true,
+    "Alice's search index went with Bob's"
+  );
 
   // A logout deletes the account's stores as well, and the same account
   // signs in again on the slot it leaves, on new stores.
   const aliceSlot = slotOf(await until(second, reloaded, 'the slots', () => true), alice);
   await request(second, 'auth.logout', {}, alice);
   await storesGone(second, aliceSlot);
+  await indexGone(second, aliceSlot);
   // Only this slot is left, so the checks, which run in the page, need no
   // names from here.
   const blank = `pending:${aliceSlot}`;
@@ -804,6 +921,7 @@ try {
       browser: browserName,
       sharedWorkers,
       helloMs,
+      searchMs,
       twoTabs: true,
       reload: true,
       remove: true,

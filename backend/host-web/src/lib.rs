@@ -20,12 +20,15 @@ use dirac_core::{
     AccountBackend, AppBackend, Connection, Emitter, Host, MediaSession,
     account::{Claim, Claims, wipe_stored},
     app::pending_key,
+    host::IndexFailure,
 };
+use dirac_index::model::{Op, Reply};
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
     AppGetState, AppHello, BackendError, Capability, Command, Down, HostKind, Request, Scope,
     Subscribe, Up,
     accounts::{AccountSummary, BeginLogin, Removed},
+    search::IndexUnavailable,
 };
 use futures_util::{
     future::{Either, select},
@@ -71,6 +74,29 @@ extern "C" {
     async fn try_lock(name: &str) -> JsValue;
     #[wasm_bindgen(js_name = deletesSettled)]
     async fn deletes_settled() -> JsValue;
+    #[wasm_bindgen(js_name = indexAttach)]
+    fn index_attach(port: JsValue);
+    #[wasm_bindgen(js_name = indexRequest, catch)]
+    async fn index_request(op: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(js_name = indexDestroy, catch)]
+    async fn index_destroy() -> Result<(), JsValue>;
+}
+
+/// Takes the port to this account's search index, in the dedicated worker a
+/// tab started for it (see `web/src/backend/indexWorker.ts`).
+#[wasm_bindgen(js_name = attachIndex)]
+pub fn attach_index(port: JsValue) {
+    index_attach(port);
+}
+
+/// Why the index worker could not answer, from its error message.
+fn index_failure(message: String) -> IndexFailure {
+    match message.strip_prefix("unavailable:") {
+        Some("noStorage") => IndexFailure::Unavailable(IndexUnavailable::NoStorage),
+        Some("opening") => IndexFailure::Unavailable(IndexUnavailable::Opening),
+        Some(_) => IndexFailure::Unavailable(IndexUnavailable::Failed),
+        None => IndexFailure::Failed(message),
+    }
 }
 
 /// A wait for the Web Lock a worker holds for as long as it runs, and then
@@ -239,10 +265,29 @@ impl Host for WebHost {
         Self::store_prefix(slot)
     }
 
+    fn keeps_search_index(&self) -> bool {
+        true
+    }
+
+    async fn search_index(&self, _slot: &str, op: Op) -> Result<Reply, IndexFailure> {
+        let op = serde_json::to_string(&op).map_err(|e| IndexFailure::Failed(e.to_string()))?;
+        let reply = index_request(&op)
+            .await
+            .map_err(|error| index_failure(js_error(error)))?;
+        serde_json::from_str(&reply.as_string().unwrap_or_default())
+            .map_err(|e| IndexFailure::Failed(e.to_string()))
+    }
+
     async fn delete_stores(&self, slot: &str) -> Result<(), String> {
         // The SDK names its databases `<location>::<store>`.
         self.write(delete_databases(&format!("{}::", Self::store_prefix(slot))))
-            .await
+            .await?;
+        // The search index, in the origin's private file system. Where the
+        // browser cannot keep one there is none to delete.
+        match self.write(index_destroy()).await {
+            Err(error) if error.starts_with("unavailable:noStorage") => Ok(()),
+            other => other,
+        }
     }
 
     async fn load(&self, key: &str) -> Result<Option<String>, String> {

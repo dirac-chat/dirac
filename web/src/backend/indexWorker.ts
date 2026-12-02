@@ -1,0 +1,113 @@
+// The worker that holds the message search index of one account in the
+// browser. SQLite keeps the index in the origin's private file system,
+// through file handles only a dedicated worker may open, while the account's
+// backend runs in a shared worker. So one tab per account starts this worker
+// (`webTransport.ts`, which elects that tab with a Web Lock) and hands the
+// account's worker a port to it; the account's backend sends its requests
+// through that port (`backend/host-web/src/glue.js`).
+
+import init, { IndexDb, indexDirectory } from 'dirac-index-web';
+
+type Ask = { t: 'op'; id: number; op: string } | { t: 'destroy'; id: number };
+
+/** How often, and how far apart, opening is tried while another worker lets go. */
+const OPEN_TRIES = 40;
+const OPEN_PAUSE_MS = 500;
+
+const pause = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+const noStorage = (error: unknown) => String(error).startsWith('noStorage');
+
+let slot = '';
+let db: IndexDb | undefined;
+
+/**
+ * Opens the index. The worker of a tab that just closed may still hold its
+ * files for a moment: opening is tried again until it lets go.
+ */
+async function open(): Promise<IndexDb> {
+  let last: unknown;
+  for (let attempt = 0; attempt < OPEN_TRIES; attempt += 1) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      return await IndexDb.open(slot);
+    } catch (error) {
+      if (noStorage(error)) throw error;
+      last = error;
+      // eslint-disable-next-line no-await-in-loop
+      await pause(OPEN_PAUSE_MS);
+    }
+  }
+  throw last;
+}
+
+/** Removes the index's directory, once nothing holds its files. */
+async function removeDirectory() {
+  const root = await navigator.storage.getDirectory();
+  const [parent, name] = indexDirectory(slot).split('/');
+  try {
+    const directory = await root.getDirectoryHandle(parent);
+    await directory.removeEntry(name, { recursive: true });
+  } catch (error) {
+    if ((error as DOMException)?.name !== 'NotFoundError') throw error;
+  }
+}
+
+async function answer(port: MessagePort, ask: Ask) {
+  try {
+    if (ask.t === 'destroy') {
+      db?.destroy();
+      db?.free();
+      db = undefined;
+      await removeDirectory();
+      port.postMessage({ t: 'reply', id: ask.id, ok: true, reply: '"done"' });
+      return;
+    }
+    if (!db) db = await open();
+    const reply = db.handle(ask.op);
+    if (ask.op === '"close"') {
+      db.free();
+      db = undefined;
+    }
+    port.postMessage({ t: 'reply', id: ask.id, ok: true, reply });
+  } catch (error) {
+    port.postMessage({ t: 'reply', id: ask.id, ok: false, error: String(error) });
+  }
+}
+
+const start = async (port: MessagePort) => {
+  // One request at a time, in the order they came, after the index is open.
+  let queue: Promise<unknown> = init()
+    .then(open)
+    .then(
+      (opened) => {
+        db = opened;
+      },
+      (error) => {
+        port.postMessage({
+          t: 'unavailable',
+          why: noStorage(error) ? 'noStorage' : 'failed',
+          error: String(error),
+        });
+      }
+    );
+  // eslint-disable-next-line no-param-reassign
+  port.onmessage = (event: MessageEvent<Ask>) => {
+    const ask = event.data;
+    queue = queue.then(() => answer(port, ask));
+  };
+};
+
+const scope = globalThis as unknown as {
+  onmessage: ((event: MessageEvent<{ t?: string; slot?: string }>) => void) | null;
+};
+
+scope.onmessage = (event) => {
+  const [port] = event.ports;
+  if (event.data?.t !== 'open' || typeof event.data.slot !== 'string' || !port) return;
+  slot = event.data.slot;
+  start(port);
+};

@@ -14,7 +14,8 @@
     "lib": ["ES2016", "DOM"],
     "types": ["node"],
     "paths": {
-      "dirac-host-web": ["./backend-pkg/dirac_host_web", "./src/backend/hostWebStub"]
+      "dirac-host-web": ["./backend-pkg/dirac_host_web", "./src/backend/hostWebStub"],
+      "dirac-index-web": ["./backend-pkg/dirac_index_web", "./src/backend/indexWebStub"]
     }
   },
   "exclude": ["node_modules", "dist"],

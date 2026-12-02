@@ -233,3 +233,78 @@ export async function pbkdf2Sha512(passphrase, salt, rounds) {
   );
   return new Uint8Array(bits);
 }
+
+// The account's message search index runs in a dedicated worker of its own
+// that a tab starts (`web/src/backend/indexWorker.ts`): only a dedicated
+// worker may use the file handles SQLite keeps it in. The tab hands this
+// worker a port to it; when that tab closes, another one starts a new index
+// worker and hands its port over, and what the old one left unanswered is
+// asked again.
+
+// How long a request waits for a tab to hand a port over.
+const INDEX_PATIENCE_MS = 20_000;
+
+let indexPort = null;
+// Why there is no index ('noStorage', 'failed'), once the worker said so.
+let indexUnavailable = null;
+let indexNext = 1;
+// Requests sent and not answered yet, by ID: { message, resolve, reject }.
+const indexPending = new Map();
+
+function indexSend(id) {
+  const entry = indexPending.get(id);
+  if (entry && indexPort) indexPort.postMessage({ ...entry.message, id });
+}
+
+function indexSettle(id, settle) {
+  const entry = indexPending.get(id);
+  if (!entry) return;
+  indexPending.delete(id);
+  clearTimeout(entry.timer);
+  settle(entry);
+}
+
+export function indexAttach(port) {
+  if (indexPort) indexPort.close();
+  indexPort = port;
+  indexUnavailable = null;
+  port.onmessage = (event) => {
+    const message = event.data ?? {};
+    if (message.t === 'unavailable') {
+      indexUnavailable = message.why === 'noStorage' ? 'noStorage' : 'failed';
+      [...indexPending.keys()].forEach((id) =>
+        indexSettle(id, (entry) => entry.reject(new Error(`unavailable:${indexUnavailable}`)))
+      );
+      return;
+    }
+    if (message.t !== 'reply') return;
+    indexSettle(message.id, (entry) =>
+      message.ok ? entry.resolve(message.reply) : entry.reject(new Error(message.error))
+    );
+  };
+  [...indexPending.keys()].forEach(indexSend);
+}
+
+function indexAsk(message) {
+  if (indexUnavailable) return Promise.reject(new Error(`unavailable:${indexUnavailable}`));
+  return new Promise((resolve, reject) => {
+    const id = indexNext;
+    indexNext += 1;
+    const timer = setTimeout(() => {
+      if (indexPort) return;
+      indexSettle(id, (entry) => entry.reject(new Error('unavailable:opening')));
+    }, INDEX_PATIENCE_MS);
+    indexPending.set(id, { message, resolve, reject, timer });
+    indexSend(id);
+  });
+}
+
+// Answers a request to the index (JSON), with the index's reply (JSON).
+export function indexRequest(op) {
+  return indexAsk({ t: 'op', op });
+}
+
+// Deletes the index of this account, closed or not.
+export async function indexDestroy() {
+  await indexAsk({ t: 'destroy' });
+}

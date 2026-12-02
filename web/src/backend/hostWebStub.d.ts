@@ -19,4 +19,7 @@ export class Worker {
   free(): void;
 }
 
+/** Takes the port to the account's search index worker. */
+export function attachIndex(port: MessagePort): void;
+
 export default function init(input?: unknown): Promise<unknown>;
