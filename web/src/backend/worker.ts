@@ -21,6 +21,7 @@ type WorkerScope = {
   onconnect?: ((event: MessageEvent) => void) | null;
   navigator: Navigator;
   addEventListener(type: string, listener: (event: Event) => void): void;
+  close(): void;
 };
 
 const scope = globalThis as unknown as WorkerScope & TabPort;
@@ -38,6 +39,22 @@ const early: Array<() => void> = [];
 const ports = new Set<TabPort>();
 
 const tellTabs = (control: WorkerControl) => ports.forEach((port) => port.postMessage(control));
+
+/**
+ * The backend broke, or could not start: every tab hears why, and the
+ * worker ends. A shared worker another tab keeps open would otherwise
+ * answer every later connection with the same error, so that Retry could
+ * never reach a working backend; once this one has closed, the next
+ * connection under its name starts a new worker.
+ */
+const breakDown = (error: unknown) => {
+  if (failure !== undefined) return;
+  failure = { t: 'fatal', error: String((error as Error)?.message ?? error) };
+  tellTabs(failure);
+  early.splice(0).forEach((start) => start());
+  // After the messages above have gone out.
+  setTimeout(() => scope.close(), 0);
+};
 
 /** Gives the lock up, once the backend has let go of its stores. */
 let releaseLock: (() => void) | undefined;
@@ -79,8 +96,13 @@ const attach = (port: TabPort) => {
   // other message is the protocol's.
   const handle = (message: unknown) => {
     if (failure !== undefined) return;
-    const file = message as { t?: string; id?: string; data?: ArrayBuffer };
+    const file = message as { t?: string; id?: string; data?: ArrayBuffer; method?: string };
     try {
+      // Lets the browser suites break a worker as a panic would; never in a
+      // production build.
+      if (import.meta.env.DEV && file?.t === 'req' && file.method === 'dirac.test.break') {
+        throw new Error('broken on purpose by a test');
+      }
       if (file?.t === 'file' && typeof file.id === 'string' && file.data) {
         backend?.putFile(file.id, new Uint8Array(file.data));
         return;
@@ -89,8 +111,7 @@ const attach = (port: TabPort) => {
     } catch (error) {
       // The backend broke (a panic leaves it unusable): every tab hears of
       // it, and settles what it was waiting for.
-      failure = { t: 'fatal', error: String((error as Error)?.message ?? error) };
-      tellTabs(failure);
+      breakDown(error);
     }
   };
 
@@ -166,9 +187,12 @@ const run = async () => {
 };
 
 const started = () => early.splice(0).forEach((start) => start());
+/** The backend could not start: the tabs hear why, then the worker ends. */
 const failed = (error: unknown) => {
   if (failure === undefined) {
     failure = { t: 'fatal', error: String((error as Error)?.message ?? error) };
+    // After the tabs waiting for the start have been told (`started`).
+    setTimeout(() => scope.close(), 0);
   }
 };
 

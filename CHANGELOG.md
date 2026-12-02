@@ -54,7 +54,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On the web, removing an account while Dirac is still starting it in another tab waits until it has started, instead of deleting the account's data under it, and removing it twice at once gives both the same result.
 - On the web, a tab of an older version of Dirac that was logging out when a newer version took over no longer deletes what the newer version stored once the homeserver finally answers.
 - On the web, a newer version of Dirac that cannot load no longer stops the older version that is still working in other tabs.
-- After Dirac stops with an error, Retry starts it again, instead of showing the app as if it were still running.
+- After Dirac stops with an error, Retry starts it again, instead of showing the app as if it were still running. This also works while Dirac is open in another tab, and in browsers that run Dirac separately in each tab.
 - A logout or account removal that Dirac was closed in the middle of is finished the next time it starts, and the device is signed out on your homeserver, instead of the account coming back or the device staying signed in.
 - When a step of your homeserver's opens a page of its own, such as a CAPTCHA or single sign-on, declining Dirac's question before it opens the page, or a browser that could not be opened, leaves the step offering to open the page again, instead of moving on as if the page had opened. In a window inside Dirac, the step goes on once you close the window. When a second such step follows, its page starts afresh, and only finishing that page answers it.
 - Registration and password reset send a verification email only for a step your homeserver is asking for at that moment.

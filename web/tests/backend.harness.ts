@@ -5,22 +5,33 @@ import { BackendClient } from '../src/backend/client';
 import type { Commands, Streams } from '../src/backend/protocol.gen';
 import { KeyedStore, ListStore, Replica, StreamStore, ValueStore } from '../src/backend/replica';
 import { WebTransport, sharedWorkersAvailable } from '../src/backend/webTransport';
+import { type AppBackend, BackendStartError, startBackend } from '../src/app/state/backend';
+import { PROTOCOL_VERSION } from '../src/backend/protocol.gen';
+import { BUILD } from '../src/backend/workerControl';
 
 const fatal: string[] = [];
 /** What the workers said about other versions of the app. */
 const versions = { updated: false, blocked: false };
-const client = new BackendClient(
-  new WebTransport({
-    onFatal: (worker, error) => fatal.push(`${worker}: ${error}`),
-    onUpdated: () => {
-      versions.updated = true;
-    },
-    onBlocked: () => {
-      versions.blocked = true;
-    },
-  })
-);
-const replica = new Replica(client, { linger: 0 });
+// Made on first use: a page that only starts the app's backend (`startApp`)
+// runs no transport of its own.
+let made: { client: BackendClient; replica: Replica } | undefined;
+const harness = () => {
+  if (!made) {
+    const client = new BackendClient(
+      new WebTransport({
+        onFatal: (worker, error) => fatal.push(`${worker}: ${error}`),
+        onUpdated: () => {
+          versions.updated = true;
+        },
+        onBlocked: () => {
+          versions.blocked = true;
+        },
+      })
+    );
+    made = { client, replica: new Replica(client, { linger: 0 }) };
+  }
+  return made;
+};
 const open = new Map<number, StreamStore>();
 let nextHandle = 1;
 
@@ -32,13 +43,20 @@ const read = (store: StreamStore) => {
   return state;
 };
 
+/** The app's backend (`startApp`), and why it was lost, each time. */
+let app: AppBackend | undefined;
+const appLost: string[] = [];
+
 const api = {
   sharedWorkers: sharedWorkersAvailable(),
+  /** The channel this build's workers talk over (see the host's `bus_name`). */
+  bus: `dirac-backend:${BUILD}`,
   fatal,
   versions,
   request: <M extends keyof Commands>(method: M, params: Commands[M]['params'], account?: string) =>
-    client.request(method, params, account),
+    harness().client.request(method, params, account),
   open: <S extends keyof Streams>(stream: S, params: Streams[S]['params'], account?: string) => {
+    const { replica } = harness();
     const store: StreamStore = replica.store(stream, params, account);
     replica.retain(store);
     const handle = nextHandle;
@@ -52,9 +70,36 @@ const api = {
   },
   close: (handle: number) => {
     const store = open.get(handle);
-    if (store) replica.release(store);
+    if (store) harness().replica.release(store);
     open.delete(handle);
   },
+  /**
+   * Starts the backend as the app does, or again after it was lost, as
+   * Retry does: the reason it gave when it could not, or the host's name.
+   */
+  startApp: async (): Promise<{ host?: string; reason?: string; message?: string }> => {
+    try {
+      app = await startBackend();
+      const current = app;
+      current.onLost((error) => appLost.push(error.reason));
+      const hello = await current.client.request('app.hello', {
+        protocolVersion: PROTOCOL_VERSION,
+      });
+      return { host: hello.host };
+    } catch (error) {
+      return {
+        reason: error instanceof BackendStartError ? error.reason : 'failed',
+        message: String((error as Error)?.message ?? error),
+      };
+    }
+  },
+  /** Breaks the app's hub as a panic would (development builds only). */
+  breakApp: () =>
+    app?.client.request('dirac.test.break' as keyof Commands, {} as never).then(
+      () => 'answered',
+      (error: Error) => error.message
+    ),
+  appLost,
 };
 
 declare global {

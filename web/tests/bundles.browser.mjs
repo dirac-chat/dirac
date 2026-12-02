@@ -327,13 +327,53 @@ try {
     await context.close();
   }
 
+  // The app's backend breaks (a panic in the hub) while a second tab keeps
+  // it open: Retry in the first tab reaches a working backend, not the
+  // broken worker the other tab still holds.
+  const retried = {};
+  {
+    const context = await browser.newContext();
+    const first = await openTab(context, errors);
+    const second = await openTab(context, errors);
+    assert.equal((await first.evaluate(() => window.backendHarness.startApp())).host, 'web');
+    assert.equal((await second.evaluate(() => window.backendHarness.startApp())).host, 'web');
+    await first.evaluate(() => window.backendHarness.breakApp());
+    await first.waitForFunction(() => window.backendHarness.appLost.length > 0, null, {
+      timeout: 10_000,
+    });
+    const again = await first.evaluate(() => window.backendHarness.startApp());
+    assert.equal(again.host, 'web', `Retry with a second tab open: ${JSON.stringify(again)}`);
+    retried.shared = true;
+    await context.close();
+  }
+
+  // The same where this browser has no shared workers, so each tab runs its
+  // own: Retry in the same tab is not taken for another tab.
+  {
+    const context = await browser.newContext();
+    await context.addInitScript(() => {
+      delete window.SharedWorker;
+    });
+    const tab = await openTab(context, errors);
+    assert.equal(await tab.evaluate(() => window.backendHarness.sharedWorkers), false);
+    assert.equal((await tab.evaluate(() => window.backendHarness.startApp())).host, 'web');
+    await tab.evaluate(() => window.backendHarness.breakApp());
+    await tab.waitForFunction(() => window.backendHarness.appLost.length > 0, null, {
+      timeout: 10_000,
+    });
+    const again = await tab.evaluate(() => window.backendHarness.startApp());
+    assert.equal(again.host, 'web', `Retry without shared workers: ${JSON.stringify(again)}`);
+    retried.dedicated = true;
+    await context.close();
+  }
+
   // The two builds' pages run without Vite's live reload, whose client
   // complains that it has no connection.
   const buildError = (error) => {
     if (!/^WebSocket closed without opened/.test(error.message)) errors.push(error.message);
   };
   const builds = await twoBuilds();
-  const outcome = { browser: browserName, updated: true, blocked: true };
+  const outcome = { browser: browserName, updated: true, blocked: true, retried };
   try {
     // A newer build that cannot load its WebAssembly says nothing: the
     // older one keeps running, and its tabs are not told to reload.

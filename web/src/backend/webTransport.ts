@@ -377,20 +377,30 @@ export class WebTransport implements Transport {
   }
 }
 
+/** This tab's claim on the backend, once it has one. */
+let claimed: Promise<boolean> | undefined;
+
 /**
  * For browsers without shared workers: resolves to true when this tab may
  * run the backend, false when another tab already does. The claim lasts as
- * long as the tab.
+ * long as the tab, so a start after a failed one (Retry) finds this tab
+ * holding it already.
  */
-export const claimBackend = (): Promise<boolean> =>
-  new Promise((resolve) => {
-    if (sharedWorkersAvailable() || !navigator.locks) {
-      resolve(true);
-      return;
-    }
-    navigator.locks.request('dirac-backend-owner', { ifAvailable: true }, (lock) => {
-      resolve(lock !== null);
-      // Never settles while the tab lives, so the lock is held until then.
-      return lock ? forever() : undefined;
+export const claimBackend = (): Promise<boolean> => {
+  if (sharedWorkersAvailable() || !navigator.locks) return Promise.resolve(true);
+  if (!claimed) {
+    const claim = new Promise<boolean>((resolve) => {
+      navigator.locks.request('dirac-backend-owner', { ifAvailable: true }, (lock) => {
+        resolve(lock !== null);
+        // Never settles while the tab lives, so the lock is held until then.
+        return lock ? forever() : undefined;
+      });
     });
-  });
+    claimed = claim;
+    // Refused: asked again next time, once the other tab may have closed.
+    claim.then((held) => {
+      if (!held && claimed === claim) claimed = undefined;
+    });
+  }
+  return claimed;
+};
