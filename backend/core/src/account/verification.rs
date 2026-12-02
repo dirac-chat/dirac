@@ -74,6 +74,17 @@ macro_rules! other_device {
 const LOOK_BACK: u16 = 20;
 /// How long a request found that way waits at most for the next sync.
 const SETTLE: Duration = Duration::from_secs(3);
+/// The waits before each reading back of an identity this account just
+/// signed, about 30 seconds in all.
+const READ_BACK: [Duration; 7] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+];
 /// How long a request can be answered, in milliseconds: the SDK refuses one
 /// sent longer ago, as the specification has it.
 const REQUEST_LIFETIME: u64 = 10 * 60 * 1000;
@@ -896,7 +907,36 @@ impl Verifications {
         self.release_room(request);
         if finished {
             let _ = self.done.send(());
+            self.read_back_signature(request);
         }
+    }
+
+    /// After a verification with another user, reads their identity back
+    /// from the homeserver until it carries the signature this account put
+    /// on it. The SDK uploads the signature but keeps its copy of the
+    /// identity as it was until the next key query, which nothing may
+    /// prompt; once the copy changes, whatever follows the identity, as
+    /// `userVerification` does, sees it verified.
+    fn read_back_signature(&self, request: &VerificationRequest) {
+        let Some(active) = self.active.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let user_id = request.other_user_id().to_owned();
+        if active.client.user_id() == Some(&*user_id) {
+            return;
+        }
+        let client = active.client.clone();
+        active.keep(spawn(async move {
+            let encryption = client.encryption();
+            for wait in READ_BACK {
+                sleep(wait).await;
+                match encryption.request_user_identity(&user_id).await {
+                    Ok(Some(identity)) if identity.is_verified() => return,
+                    Ok(_) => {}
+                    Err(error) => tracing::debug!(%error, "could not read the identity back"),
+                }
+            }
+        }));
     }
 
     /// Lets the room a verification went through go, once it is over.
