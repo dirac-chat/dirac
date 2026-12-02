@@ -199,6 +199,17 @@ fn qr_code(qr: &QrVerification) -> Option<QrCode> {
     })
 }
 
+/// Changes what the UIs are told of a verification, unless they were told it
+/// ended: a late change of its method never takes an end back.
+fn unless_ended(v: &mut Verification, change: impl FnOnce(&mut Verification)) {
+    if !matches!(
+        v.phase,
+        VerificationPhase::Cancelled | VerificationPhase::Done | VerificationPhase::DeviceOnly
+    ) {
+        change(v);
+    }
+}
+
 /// Whether what this device knows of a user's verification is shown before
 /// the homeserver is asked: when it takes back a "verified" that is shown.
 fn shows_at_once(last: Option<&UserVerification>, known: &UserVerification) -> bool {
@@ -877,10 +888,14 @@ impl Verifications {
                 };
                 // A request that ended stays ended: a code this device shows
                 // is still started when a code it scanned ended the request.
+                // Checked under the lock the UIs' state changes under, so that
+                // an end published since cannot be overwritten.
                 if !this.while_current_qr(&request, &key, || {
-                    if !request.is_cancelled() && !request.is_done() {
-                        this.update(&request, change);
-                    }
+                    this.update(&request, |v| {
+                        if !request.is_cancelled() && !request.is_done() {
+                            unless_ended(v, change);
+                        }
+                    });
                 }) {
                     return;
                 }
@@ -1469,6 +1484,44 @@ mod tests {
         assert_eq!(keys.len(), REMEMBERED);
         assert_eq!(keys[0], 1);
         assert_eq!(keys.last(), Some(&u64::MAX));
+    }
+
+    #[test]
+    fn a_change_of_method_never_takes_an_end_back() {
+        let ended = |phase| Verification {
+            flow_id: "flow".to_owned(),
+            incoming: true,
+            other_user_id: "@someone:example.org".to_owned(),
+            room_id: None,
+            other_device_id: None,
+            other_device_name: None,
+            phase,
+            qr_code: None,
+            can_scan: false,
+            scanned: None,
+            emojis: None,
+            decimals: None,
+            cancel_reason: None,
+            cancelled_here: false,
+            keys_mismatched: false,
+            device_only: None,
+        };
+        let ready = |v: &mut Verification| {
+            v.phase = VerificationPhase::Ready;
+            v.can_scan = true;
+        };
+        for phase in [
+            VerificationPhase::Cancelled,
+            VerificationPhase::Done,
+            VerificationPhase::DeviceOnly,
+        ] {
+            let mut v = ended(phase);
+            unless_ended(&mut v, ready);
+            assert_eq!(v, ended(phase), "{phase:?} stays");
+        }
+        let mut v = ended(VerificationPhase::Requested);
+        unless_ended(&mut v, ready);
+        assert_eq!(v.phase, VerificationPhase::Ready);
     }
 
     #[test]
