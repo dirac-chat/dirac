@@ -6,7 +6,7 @@ This document describes how Dirac loads, caches, displays and uploads images. It
 
 ## Where media comes from
 
-The page loads media by URL from the homeserver's authenticated media endpoints. In a browser, a service worker adds the account's access token to those requests, so the page never holds the token. In the desktop and Android apps, the backend serves media itself from its `dirac-media` scheme: from its media cache or the homeserver, with ranges for audio and video, and with encrypted attachments decrypted natively. `backend/README.md` ("Media" and "Saving files") describes the backend's side, including downloads.
+The page loads media by URL from the homeserver's authenticated media endpoints. In a browser, a service worker adds the account's access token to those requests, so the page never holds the token; a file of a message that is not sent yet is answered from the account's worker, which holds it in the send queue (`web/src/sw-local.ts`). In the desktop and Android apps, the backend serves media itself from its `dirac-media` scheme, avatars included: from its media cache or the homeserver, with ranges for audio and video, and with encrypted attachments decrypted natively. On Linux, and on macOS for now, the system's media player cannot load from a scheme of its own, so audio and video are fetched from the scheme and handed to the player as a blob. `backend/README.md` ("Media" and "Saving files") describes the backend's side, including downloads.
 
 ## Pack media display
 
