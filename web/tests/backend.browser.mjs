@@ -397,44 +397,58 @@ try {
 
   // A room key export, and the import of it, run their 500,000 rounds of
   // PBKDF2 without stalling the account's worker: a request sent while one
-  // runs is answered before it is done.
-  const keys = await second.evaluate(async ([account]) => {
-    const h = window.backendHarness;
-    const finished = [];
-    const pause = () => new Promise((resolve) => setTimeout(resolve, 50));
-    const exporting = h
-      .request('crypto.exportKeys', { passphrase: 'tide tables' }, account)
-      .then((reply) => {
-        finished.push('export');
-        return reply;
-      });
-    await pause();
-    const whoami = { method: 'GET', path: '/_matrix/client/v3/account/whoami' };
-    await h.request('raw.request', whoami, account);
-    finished.push('request during the export');
-    const { data } = await exporting;
-
-    const file = await h.stage(data, account);
-    const importing = h
-      .request('crypto.importKeys', { passphrase: 'tide tables', file }, account)
-      .then((reply) => {
-        finished.push('import');
-        return reply;
-      });
-    await pause();
-    await h.request('raw.request', whoami, account);
-    finished.push('request during the import');
-    const imported = await importing;
-    return { finished, header: data.split('\n')[0], imported };
-  }, [alice]);
+  // runs is answered before it is done. Where the browser is quick enough
+  // for the operation to end soon after the request went out, the order
+  // tells nothing either way; a stall shows as an answer that waited for an
+  // operation that ran on for longer than that.
+  const keys = await second.evaluate(
+    async ([account]) => {
+      const h = window.backendHarness;
+      const pause = () => new Promise((resolve) => setTimeout(resolve, 50));
+      const whoami = { method: 'GET', path: '/_matrix/client/v3/account/whoami' };
+      // Runs the operation, sends a request while it runs, and says when each
+      // ended, in milliseconds from when the request went out.
+      const during = async (operation) => {
+        let ended;
+        const running = operation().then((reply) => {
+          ended = performance.now();
+          return reply;
+        });
+        await pause();
+        const sent = performance.now();
+        await h.request('raw.request', whoami, account);
+        const answered = performance.now() - sent;
+        const reply = await running;
+        return { reply, answered, ended: ended - sent };
+      };
+      const exported = await during(() =>
+        h.request('crypto.exportKeys', { passphrase: 'tide tables' }, account)
+      );
+      const { data } = exported.reply;
+      const file = await h.stage(data, account);
+      const imported = await during(() =>
+        h.request('crypto.importKeys', { passphrase: 'tide tables', file }, account)
+      );
+      return {
+        header: data.split('\n')[0],
+        imported: imported.reply,
+        timings: [
+          ['export', exported.answered, exported.ended],
+          ['import', imported.answered, imported.ended],
+        ],
+      };
+    },
+    [alice]
+  );
   assert.equal(keys.header, '-----BEGIN MEGOLM SESSION DATA-----');
   assert.equal(keys.imported.imported, 0, 'the account has these keys already');
-  assert.deepEqual(keys.finished, [
-    'request during the export',
-    'export',
-    'request during the import',
-    'import',
-  ]);
+  keys.timings.forEach(([operation, answered, ended]) => {
+    assert.ok(
+      answered < ended || ended < 250,
+      `a request during the ${operation} waited for it: answered after ${answered} ms, ` +
+        `the ${operation} ended after ${ended} ms`
+    );
+  });
 
   // Removing an account takes it out of every tab's list, and its stores
   // with it.
