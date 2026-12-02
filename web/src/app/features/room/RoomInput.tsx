@@ -116,6 +116,7 @@ import { useSenderLook } from '../../hooks/usePowerTags';
 import { useRoomDetails } from '../../hooks/useRoomDetails';
 import { useComposingCheck } from '../../hooks/useComposingCheck';
 import { PopOut } from '../../components/popout';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { usePushNotice } from '../../hooks/useNotice';
 import { EventItem, Focus, JsonValue } from '../../../backend/protocol.gen';
 import { useAccount, useCommand } from '../../../backend/hooks';
@@ -189,6 +190,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const focus = sendFocus;
     const commands = useCommands(roomId);
     const [pollDialog, setPollDialog] = useState(false);
+    // On a phone, polls are made from the add menu instead.
+    const mobileScreen = useScreenSizeContext() === ScreenSize.Mobile;
     const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
     const [isMarkdown] = useSetting(settingsAtom, 'isMarkdown');
     const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
@@ -1324,6 +1327,21 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           }
           after={
             <>
+              {!mobileScreen && (
+                <IconButton
+                  variant="SurfaceVariant"
+                  size="300"
+                  radii="300"
+                  aria-label="Poll"
+                  disabled={editing}
+                  // Same keyboard/focus preservation as the other composer
+                  // buttons: don't let the trigger blur the Slate input.
+                  onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
+                  onClick={() => setPollDialog(true)}
+                >
+                  <Icon src={Icons.OrderList} />
+                </IconButton>
+              )}
               <IconButton
                 variant="SurfaceVariant"
                 size="300"

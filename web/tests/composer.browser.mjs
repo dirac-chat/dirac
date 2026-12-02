@@ -122,6 +122,16 @@ const run = async (page) => {
   assert.ok(!shown[shown.length - 1].typing, `the typing did not end: ${JSON.stringify(shown)}`);
   done.typing = true;
 
+  // On a wide window the composer has a button that makes a poll, as the
+  // add menu does on a phone.
+  await page.getByRole('button', { name: 'Poll', exact: true }).click();
+  await page.getByPlaceholder('Ask a question…').fill('Which wood?');
+  await page.getByPlaceholder('Option 1').fill('Oak');
+  await page.getByPlaceholder('Option 2').fill('Pine');
+  await page.getByRole('button', { name: 'Create poll', exact: true }).click();
+  await timeline.getByTestId('poll').getByText('Which wood?').waitFor(PATIENCE);
+  done.pollButton = true;
+
   assert.deepEqual(errors, []);
 };
 
