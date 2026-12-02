@@ -11,8 +11,9 @@ pub fn run() {
 
     // Production builds load the UI from Tauri's own protocol, as on
     // desktop; the backend runs in this process (see main.rs).
-    #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut context = tauri::generate_context!();
+    let inspectable = webview_inspectable(&context.config().identifier);
+    context.config_mut().app.windows[0].devtools = Some(inspectable);
 
     let builder = tauri::Builder::default()
         .plugin(dirac_host_tauri::init(dirac_host_tauri::Options::default()));
@@ -70,4 +71,31 @@ fn dev_server_capability(dev_url: &str) -> String {
         "urls": [dev_url, "http://localhost:9080", "http://127.0.0.1:9080"],
     });
     capability.to_string()
+}
+
+/// The identifier of the app users install.
+const PRODUCTION_IDENTIFIER: &str = "chat.dirac";
+
+/// Whether a computer the phone is connected to (USB or wireless debugging)
+/// may attach to the app's webview, as the Android suite does. Not the app
+/// users install: whoever attaches can do all the page can, with every
+/// account's session and keys.
+#[cfg_attr(not(mobile), allow(dead_code))]
+fn webview_inspectable(identifier: &str) -> bool {
+    identifier != PRODUCTION_IDENTIFIER
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_test_builds_let_a_computer_attach_to_the_webview() {
+        assert!(!webview_inspectable("chat.dirac"));
+        assert!(webview_inspectable("chat.dirac.dev"));
+        // The production identifier is the one the app is built with.
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["identifier"], PRODUCTION_IDENTIFIER);
+    }
 }

@@ -6,7 +6,8 @@
 // app, a file that reaches the backend in parts, and an empty file.
 //
 // It needs the app installed and started on a device or emulator that adb
-// sees, with WebView debugging on (the app's `devtools` feature turns it on),
+// sees, with WebView debugging on (a test build, `chat.dirac.dev`, has it; the
+// app users install, `chat.dirac`, does not),
 // the homeserver reachable from the device at the address the suite is given
 // (`adb reverse` for a local one), and fresh app data. See the README.
 
