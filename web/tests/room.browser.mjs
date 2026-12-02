@@ -620,18 +620,47 @@ const run = async (page) => {
   await page.keyboard.type('/poll');
   await page.locator('button').getByText('/poll', { exact: true }).click(PATIENCE);
   await page.keyboard.press('Enter');
-  await page.getByPlaceholder('Ask a question…').fill('Where to?');
+  await page.getByPlaceholder('Ask a question…').fill('Where?');
   await page.getByPlaceholder('Option 1').fill('North');
-  await page.getByPlaceholder('Option 2').fill('South');
+  await page.getByPlaceholder('Option 2').fill('Wset');
   await page.getByRole('button', { name: 'Create poll', exact: true }).click();
   const poll = timeline.getByTestId('poll').last();
-  await poll.getByText('Where to?').waitFor(PATIENCE);
-  // Someone else's vote is counted.
+  await poll.getByText('Where?').waitFor(PATIENCE);
   const POLL = 'org.matrix.msc3381.poll';
   const pollStart = await eventually(async () =>
-    (await friend.latest(talk, 20)).find((event) => event.type === `${POLL}.start`)
+    (
+      await friend.latest(talk, 20)
+    ).find((event) => event.type === `${POLL}.start` && !event.content['m.relates_to'])
   );
-  const [north, south] = pollStart.content[`${POLL}.start`].answers.map((answer) => answer.id);
+  // Whoever made it may change it while nobody has voted: the dialog opens
+  // with the poll as it is, and the change goes out as an edit.
+  await poll.getByText('Edit', { exact: true }).click();
+  await page.getByText('Edit poll').first().waitFor(PATIENCE);
+  assert.equal(await page.getByPlaceholder('Ask a question…').inputValue(), 'Where?');
+  assert.equal(await page.getByPlaceholder('Option 2').inputValue(), 'Wset');
+  await page.getByPlaceholder('Ask a question…').fill('Where to?');
+  await page.getByPlaceholder('Option 2').fill('South');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await poll.getByText('Where to?').waitFor(PATIENCE);
+  await poll.getByText('South', { exact: true }).waitFor(PATIENCE);
+  const pollEdit = await eventually(async () =>
+    (
+      await friend.latest(talk, 20)
+    ).find(
+      (event) =>
+        event.type === `${POLL}.start` &&
+        event.content['m.relates_to']?.rel_type === 'm.replace' &&
+        event.content['m.relates_to']?.event_id === pollStart.event_id
+    )
+  );
+  assert.equal(
+    pollEdit.content['m.new_content'][`${POLL}.start`].question['org.matrix.msc1767.text'],
+    'Where to?'
+  );
+  // Someone else's vote is counted.
+  const [north, south] = pollEdit.content['m.new_content'][`${POLL}.start`].answers.map(
+    (answer) => answer.id
+  );
   const reference = { rel_type: 'm.reference', event_id: pollStart.event_id };
   const pollEnd = {
     'm.relates_to': reference,
@@ -648,6 +677,8 @@ const run = async (page) => {
   });
   await poll.getByText('1 vote', { exact: true }).waitFor(PATIENCE);
   assert.equal(await timeline.getByTestId('poll-results').count(), 0);
+  // With a vote in, it can no longer be changed.
+  assert.equal(await poll.getByText('Edit', { exact: true }).count(), 0);
   assert.equal(await poll.getByText('Poll ended').count(), 0);
   // The account's own vote is marked, counted, and sent.
   await poll.getByRole('radio', { name: 'North' }).click();

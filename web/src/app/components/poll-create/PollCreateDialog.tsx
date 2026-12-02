@@ -3,6 +3,7 @@ import {
   M_POLL_START,
   M_POLL_KIND_DISCLOSED,
   M_POLL_KIND_UNDISCLOSED,
+  PollStartSubtype,
 } from 'matrix-js-sdk/lib/@types/polls';
 import { M_TEXT } from 'matrix-js-sdk/lib/@types/extensible_events';
 import {
@@ -58,6 +59,16 @@ function reorder(list: PollOption[], from: number, to: number, edge: Edge | null
   const insertIndex = Math.max(0, Math.min(result.length, from < desired ? desired - 1 : desired));
   result.splice(insertIndex, 0, moved);
   return result;
+}
+
+function getTextFromContent(content: Record<string, unknown> | undefined): string {
+  if (!content) return '';
+  return (
+    (content[M_TEXT.name] as string) ||
+    (content[M_TEXT.altName] as string) ||
+    (content.body as string) ||
+    ''
+  );
 }
 
 type OptionRowProps = {
@@ -169,13 +180,16 @@ type PollCreateDialogProps = {
   /** The timeline the poll goes to: the room's, or a thread. */
   focus: Focus;
   onClose: () => void;
+  /**
+   * When set, the dialog changes this poll that was sent, showing what it
+   * asks now: the content of its latest edit.
+   */
+  edit?: { eventId: string; content: Record<string, unknown> };
 };
 
-// Changing a poll that was sent is not offered: a poll with votes cannot be
-// changed, and telling whether it has any is the timeline's business.
-export function PollCreateDialog({ roomId, focus, onClose }: PollCreateDialogProps) {
+export function PollCreateDialog({ roomId, focus, onClose, edit }: PollCreateDialogProps) {
   const command = useCommand();
-  const editing = false;
+  const editing = !!edit;
   const idRef = useRef(0);
   const makeOption = (text = ''): PollOption => {
     idRef.current += 1;
@@ -183,13 +197,34 @@ export function PollCreateDialog({ roomId, focus, onClose }: PollCreateDialogPro
   };
 
   const initial = useMemo(
-    () => ({
-      question: '',
-      options: [makeOption(), makeOption()],
-      multiAnswer: false,
-      maxSelections: MIN_OPTIONS,
-      undisclosed: false,
-    }),
+    () => {
+      if (!edit) {
+        return {
+          question: '',
+          options: [makeOption(), makeOption()],
+          multiAnswer: false,
+          maxSelections: MIN_OPTIONS,
+          undisclosed: false,
+        };
+      }
+      const pollData =
+        (edit.content[M_POLL_START.name] as PollStartSubtype | undefined) ||
+        (edit.content[M_POLL_START.altName] as PollStartSubtype | undefined);
+      const answers = pollData?.answers ?? [];
+      const max = pollData?.max_selections ?? 1;
+      return {
+        question: getTextFromContent(pollData?.question as Record<string, unknown> | undefined),
+        options:
+          answers.length >= MIN_OPTIONS
+            ? answers.map((a) =>
+                makeOption(getTextFromContent(a as unknown as Record<string, unknown>))
+              )
+            : [makeOption(), makeOption()],
+        multiAnswer: max > 1,
+        maxSelections: Math.max(MIN_OPTIONS, max),
+        undisclosed: !!(pollData?.kind && M_POLL_KIND_UNDISCLOSED.matches(pollData.kind)),
+      };
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
@@ -271,11 +306,20 @@ export function PollCreateDialog({ roomId, focus, onClose }: PollCreateDialogPro
 
     setSending(true);
     try {
+      // A change is a new poll start that replaces the first: clients that
+      // know edits show what it holds, others the poll as it was.
+      const content = edit
+        ? {
+            ...pollStart,
+            'm.new_content': pollStart,
+            'm.relates_to': { rel_type: 'm.replace', event_id: edit.eventId },
+          }
+        : pollStart;
       await command('timeline.send', {
         roomId,
         focus,
         eventType: M_POLL_START.name,
-        content: pollStart as JsonValue,
+        content: content as JsonValue,
       });
       onClose();
     } catch {

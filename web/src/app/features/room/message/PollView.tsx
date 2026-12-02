@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Box, Text, color, config, toRem } from 'folds';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
+import { PollCreateDialog } from '../../../components/poll-create/PollCreateDialog';
 import { useAccount, useCommand } from '../../../../backend/hooks';
 import { Focus, JsonValue, PollState } from '../../../../backend/protocol.gen';
 import { nextSelection, pollEnd, pollResponse, pollTally } from './poll';
@@ -36,6 +37,10 @@ type PollViewProps = {
   /** The event the poll started with; absent until it has been sent. */
   eventId?: string;
   poll: PollState;
+  /** What the poll's event holds now: the content of its latest edit. */
+  content?: Record<string, unknown>;
+  /** The account made the poll. */
+  isOwn?: boolean;
   /** Whether the account may close the poll. */
   canEnd: boolean;
   nameOf: (userId: string) => string;
@@ -55,6 +60,8 @@ export function PollView({
   focus,
   eventId,
   poll,
+  content,
+  isOwn = false,
   canEnd,
   nameOf,
   closedCard = false,
@@ -63,6 +70,7 @@ export function PollView({
   const myUserId = useAccount();
   const [busy, setBusy] = useState(false);
   const [endConfirmOpen, setEndConfirmOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const [votersOf, setVotersOf] = useState<string>();
 
   const tally = useMemo(() => pollTally(poll, myUserId), [poll, myUserId]);
@@ -107,6 +115,9 @@ export function PollView({
     await send(pollEnd(eventId, poll.question));
     setEndConfirmOpen(false);
   };
+
+  // Whoever made a poll may change it until the first vote arrives (MSC3381).
+  const canEdit = !ended && isOwn && tally.voters === 0 && !!eventId && !!content;
 
   const voters = votersOf
     ? poll.votes.find((votes) => votes.answerId === votersOf)?.voters ?? []
@@ -246,14 +257,32 @@ export function PollView({
               ? 'Results are hidden until the poll ends'
               : `${tally.voters} ${tally.voters === 1 ? 'vote' : 'votes'}`}
           </Text>
-          {canEnd && eventId && (
-            <button type="button" onClick={() => setEndConfirmOpen(true)} style={linkButtonStyle}>
-              <Text as="span" size="T200" style={{ color: color.Primary.Main }}>
-                End poll
-              </Text>
-            </button>
-          )}
+          <Box alignItems="Center" gap="300" shrink="No">
+            {canEdit && (
+              <button type="button" onClick={() => setEditOpen(true)} style={linkButtonStyle}>
+                <Text as="span" size="T200" style={{ color: color.Primary.Main }}>
+                  Edit
+                </Text>
+              </button>
+            )}
+            {canEnd && eventId && (
+              <button type="button" onClick={() => setEndConfirmOpen(true)} style={linkButtonStyle}>
+                <Text as="span" size="T200" style={{ color: color.Primary.Main }}>
+                  End poll
+                </Text>
+              </button>
+            )}
+          </Box>
         </Box>
+      )}
+
+      {editOpen && eventId && content && (
+        <PollCreateDialog
+          roomId={roomId}
+          focus={focus}
+          edit={{ eventId, content }}
+          onClose={() => setEditOpen(false)}
+        />
       )}
 
       {endConfirmOpen && (

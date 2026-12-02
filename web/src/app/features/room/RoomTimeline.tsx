@@ -280,6 +280,8 @@ const renderMessageBody = (
         focus={ctx.focus}
         eventId={item.eventId}
         poll={body.poll}
+        content={asObject(body.content)}
+        isOwn={item.isOwn}
         // Whoever made the poll closes it, and so may whoever could remove it.
         canEnd={item.isOwn || ctx.canRedact}
         nameOf={ctx.nameOf}
