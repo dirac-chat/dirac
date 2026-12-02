@@ -86,9 +86,11 @@ export function BrowserSSOLogin({
     // The state carries the error; the rejection has no other consumer.
     startLogin(idpId, inAppWindow).catch(() => undefined);
   };
-  useLoginComplete(loginState.status === AsyncStatus.Success ? loginState.data : undefined);
+  const switchFailure = useLoginComplete(
+    loginState.status === AsyncStatus.Success ? loginState.data : undefined
+  );
 
-  let failure: string | undefined;
+  let failure: string | undefined = switchFailure;
   if (loginState.status === AsyncStatus.Error) {
     const { error } = loginState;
     if (error.errcode === LoginError.RateLimited) failure = rateLimitedMessage(error);

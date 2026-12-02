@@ -141,6 +141,11 @@ pub struct LoggedIn {
     /// stays a blank login, and the UI goes to the existing account.
     #[serde(default)]
     pub switched: bool,
+    /// When `switched`: the homeserver could not yet be told to end the
+    /// session the login made. The backend tries again each time it
+    /// starts; until then the account lists a device nobody uses.
+    #[serde(default)]
+    pub session_left: bool,
 }
 
 /// The result of a registration.

@@ -55,6 +55,11 @@ struct Entry {
     /// signed out until the user removes it; it does not start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stranded: Option<String>,
+    /// The account's removal has started: the entry stays until what the
+    /// device stored for it is gone, and a removal that stopped part way
+    /// (the process ended, a deletion failed) is finished, never undone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    removing: bool,
 }
 
 impl Entry {
@@ -65,15 +70,72 @@ impl Entry {
             label: None,
             attempt: None,
             stranded: None,
+            removing: false,
         }
     }
+
+    /// The account as the switcher shows it, from what it last reported or,
+    /// before it has, from the registry alone. The registry decides the
+    /// key, the label and the position.
+    fn listed(&self, order: usize, reported: Option<&AccountSummary>) -> AccountSummary {
+        let mut summary = reported.cloned().unwrap_or_else(|| AccountSummary {
+            account: String::new(),
+            slot: self.slot.clone(),
+            phase: if self.stranded.is_some() || self.removing {
+                AccountPhase::Failed
+            } else if self.user_id.is_some() {
+                AccountPhase::Restoring
+            } else {
+                AccountPhase::Pending
+            },
+            user_id: self.user_id.clone().or_else(|| self.stranded.clone()),
+            device_id: None,
+            homeserver: None,
+            display_name: None,
+            avatar_url: None,
+            label: None,
+            order: 0,
+            sync: SyncState::Idle,
+            unread: UnreadTotals::default(),
+            attention: if self.removing {
+                Some(Attention::TeardownUnfinished)
+            } else {
+                self.stranded.as_ref().map(|_| Attention::LoggedOut)
+            },
+        });
+        summary.account = self
+            .user_id
+            .clone()
+            .unwrap_or_else(|| pending_key(&self.slot));
+        summary.label = self.label.clone();
+        summary.order = order as u32;
+        summary
+    }
+}
+
+/// What a registry change may go by besides the registry.
+struct Seen<'a> {
+    summaries: &'a HashMap<String, AccountSummary>,
+    removing: &'a HashSet<String>,
+}
+
+/// What `AppBackend::load` found to do.
+pub struct Loaded {
+    pub app: Arc<AppBackend>,
+    /// The accounts to start.
+    pub slots: Vec<String>,
+    /// Logins that were never finished, whose leftovers the caller deletes.
+    pub abandoned: Vec<String>,
+    /// Removals that stopped part way, which the caller finishes.
+    pub removing: Vec<String>,
 }
 
 struct State {
     registry: Registry,
     /// What each account last reported, by slot.
     summaries: HashMap<String, AccountSummary>,
-    /// Slots whose removal has started and not finished.
+    /// Slots whose removal has started, from the moment it starts: before
+    /// the registry has recorded it, which waits its turn.
     removing: HashSet<String>,
 }
 
@@ -92,10 +154,9 @@ pub fn pending_key(slot: &str) -> String {
 }
 
 impl AppBackend {
-    /// Loads the registry. Returns the slots of the accounts to start, and
-    /// those of logins that were never finished, whose leftovers the caller
-    /// deletes.
-    pub async fn load(host: Arc<dyn Host>) -> Result<(Arc<Self>, Vec<String>, Vec<String>)> {
+    /// Loads the registry, and says what there is to start, delete and
+    /// finish.
+    pub async fn load(host: Arc<dyn Host>) -> Result<Loaded> {
         let mut registry: Registry = match host
             .load(REGISTRY_KEY)
             .await
@@ -129,16 +190,36 @@ impl AppBackend {
             .drain(..)
             .partition(|entry| entry.user_id.is_some() || entry.stranded.is_some());
         registry.accounts = kept;
-        let slots = registry.accounts.iter().map(|e| e.slot.clone()).collect();
+        let (removing, slots): (Vec<_>, Vec<_>) = registry
+            .accounts
+            .iter()
+            .partition::<Vec<&Entry>, _>(|e| e.removing);
+        let removing = removing.into_iter().map(|e| e.slot.clone()).collect();
+        let slots = slots.into_iter().map(|e| e.slot.clone()).collect();
         let abandoned: Vec<String> = abandoned.into_iter().map(|e| e.slot).collect();
         changed |= !abandoned.is_empty();
+        // A login that was given up may have left a session the homeserver
+        // was not told had ended (a second sign-in of an account this
+        // device has): it is ended from the list of removed accounts.
+        for slot in &abandoned {
+            if crate::account::has_unended(host.as_ref(), slot).await
+                && !registry.unended.contains(slot)
+            {
+                registry.unended.push(slot.clone());
+            }
+        }
 
         let app = Arc::new(Self {
             host,
             state: Mutex::new(State {
-                registry,
                 summaries: HashMap::new(),
-                removing: HashSet::new(),
+                removing: registry
+                    .accounts
+                    .iter()
+                    .filter(|e| e.removing)
+                    .map(|e| e.slot.clone())
+                    .collect(),
+                registry,
             }),
             changed: watch::channel(0).0,
             saving: tokio::sync::Mutex::new(()),
@@ -146,25 +227,49 @@ impl AppBackend {
         if changed {
             app.commit(|_| Ok(())).await?;
         }
-        Ok((app, slots, abandoned))
+        Ok(Loaded {
+            app,
+            slots,
+            abandoned,
+            removing,
+        })
     }
 
     /// Makes a change to the registry and stores it. A change that cannot
     /// be stored is undone, so that what this backend goes by is what the
     /// next run will read. Changes are made and stored one at a time.
     async fn commit<T>(&self, change: impl FnOnce(&mut Registry) -> Result<T>) -> Result<T> {
+        self.commit_seeing(|registry, _| change(registry)).await
+    }
+
+    /// `commit`, for a change that goes by what the accounts last reported
+    /// and which removals have started as well, as they are when its turn
+    /// comes.
+    async fn commit_seeing<T>(
+        &self,
+        change: impl FnOnce(&mut Registry, &Seen) -> Result<T>,
+    ) -> Result<T> {
         let _order = self.saving.lock().await;
         let (before, value, json) = {
-            let mut state = self.state.lock().unwrap();
-            let before = state.registry.clone();
-            let value = match change(&mut state.registry) {
+            let mut guard = self.state.lock().unwrap();
+            let State {
+                registry,
+                summaries,
+                removing,
+            } = &mut *guard;
+            let before = registry.clone();
+            let seen = Seen {
+                summaries,
+                removing,
+            };
+            let value = match change(registry, &seen) {
                 Ok(value) => value,
                 Err(error) => {
-                    state.registry = before;
+                    *registry = before;
                     return Err(error);
                 }
             };
-            let json = serde_json::to_string(&state.registry);
+            let json = serde_json::to_string(&*registry);
             (before, value, json)
         };
         let saved = match json {
@@ -229,22 +334,19 @@ impl AppBackend {
     /// account if it is signed in, and is refused while it is being removed
     /// or its session has ended.
     pub async fn claim(&self, slot: &str, user_id: &str, attempt: &str) -> Result<Claim> {
-        // Read before the registry is: an account cannot be added or
-        // removed between the two, which both happen on `saving`.
-        let summaries: HashMap<String, AccountSummary> = self
-            .accounts()
-            .into_iter()
-            .map(|summary| (summary.slot.clone(), summary))
-            .collect();
-        let removing = self.state.lock().unwrap().removing.clone();
+        // Decided under the registry's lock: a removal, which is marked
+        // under it too, is either seen here or starts after the switch.
         let claim = self
-            .commit(|registry| {
+            .commit_seeing(|registry, seen| {
                 let entries = &mut registry.accounts;
-                if let Some(existing) = entries
+                if let Some((order, existing)) = entries
                     .iter()
-                    .find(|e| e.slot != slot && e.user_id.as_deref() == Some(user_id))
+                    .enumerate()
+                    .find(|(_, e)| e.slot != slot && e.user_id.as_deref() == Some(user_id))
                 {
-                    return switch_to(user_id, &existing.slot, &summaries, &removing);
+                    let listed = existing.listed(order, seen.summaries.get(&existing.slot));
+                    let removing = existing.removing || seen.removing.contains(&existing.slot);
+                    return switch_to(user_id, removing, &listed);
                 }
                 let Some(entry) = entries.iter_mut().find(|e| e.slot == slot) else {
                     return Err(BackendError::not_found("no such account"));
@@ -260,10 +362,21 @@ impl AppBackend {
         Ok(claim)
     }
 
-    /// Notes that a slot's removal has started: a login of its user does
-    /// not switch to it from here on.
-    pub fn removing(&self, slot: &str) {
+    /// Records that a slot's removal has started, before anything of it is
+    /// deleted: a login of its user does not switch to it from here on, and
+    /// a removal that stops part way is finished at the next start.
+    pub async fn mark_removing(&self, slot: &str) -> Result<()> {
+        // At once, for a claim already waiting for the registry.
         self.state.lock().unwrap().removing.insert(slot.to_owned());
+        self.commit(|registry| {
+            if let Some(entry) = registry.accounts.iter_mut().find(|e| e.slot == slot) {
+                entry.removing = true;
+            }
+            Ok(())
+        })
+        .await?;
+        self.notify();
+        Ok(())
     }
 
     /// Gives a slot's user up: its login did not go through after all, or
@@ -451,41 +564,7 @@ impl AppBackend {
             .accounts
             .iter()
             .enumerate()
-            .map(|(order, entry)| {
-                let mut summary = state
-                    .summaries
-                    .get(&entry.slot)
-                    .cloned()
-                    .unwrap_or_else(|| AccountSummary {
-                        account: String::new(),
-                        slot: entry.slot.clone(),
-                        phase: if entry.stranded.is_some() {
-                            AccountPhase::Failed
-                        } else if entry.user_id.is_some() {
-                            AccountPhase::Restoring
-                        } else {
-                            AccountPhase::Pending
-                        },
-                        user_id: entry.user_id.clone().or_else(|| entry.stranded.clone()),
-                        device_id: None,
-                        homeserver: None,
-                        display_name: None,
-                        avatar_url: None,
-                        label: None,
-                        order: 0,
-                        sync: SyncState::Idle,
-                        unread: UnreadTotals::default(),
-                        attention: entry.stranded.as_ref().map(|_| Attention::LoggedOut),
-                    });
-                // The registry decides the key, the label and the position.
-                summary.account = entry
-                    .user_id
-                    .clone()
-                    .unwrap_or_else(|| pending_key(&entry.slot));
-                summary.label = entry.label.clone();
-                summary.order = order as u32;
-                summary
-            })
+            .map(|(order, entry)| entry.listed(order, state.summaries.get(&entry.slot)))
             .collect()
     }
 
@@ -510,24 +589,16 @@ impl AppBackend {
 
 /// Whether a login of `user_id` may switch to the account in `slot`, which
 /// is that user already: only while it is signed in and staying.
-fn switch_to(
-    user_id: &str,
-    slot: &str,
-    summaries: &HashMap<String, AccountSummary>,
-    removing: &HashSet<String>,
-) -> Result<Claim> {
+fn switch_to(user_id: &str, removing: bool, summary: &AccountSummary) -> Result<Claim> {
     let refused = |why: &str| {
         Err(BackendError::new(
             ErrorCode::Conflict,
             format!("{user_id} {why}"),
         ))
     };
-    if removing.contains(slot) {
+    if removing {
         return refused("is being removed from this device. Try again once it is gone.");
     }
-    let Some(summary) = summaries.get(slot) else {
-        return refused("is already on this device.");
-    };
     let signed_in = matches!(summary.phase, AccountPhase::Ready | AccountPhase::Restoring)
         && !matches!(
             summary.attention,
@@ -570,7 +641,7 @@ mod tests {
     async fn a_claim_that_cannot_be_stored_is_undone() {
         let dir = temp_dir();
         let host = FlakyHost::new(&dir);
-        let (app, _, _) = AppBackend::load(host.clone()).await.unwrap();
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
         let first = app.begin_login().await.unwrap();
         let second = app.begin_login().await.unwrap();
 
@@ -598,7 +669,7 @@ mod tests {
     async fn a_second_login_of_a_user_switches_to_its_account() {
         let dir = temp_dir();
         let host = FlakyHost::new(&dir);
-        let (app, _, _) = AppBackend::load(host.clone()).await.unwrap();
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
         let first = app.begin_login().await.unwrap();
         let second = app.begin_login().await.unwrap();
         let me = "@me:example.org";
@@ -645,7 +716,7 @@ mod tests {
 
         // Nor to one being removed.
         app.update_summary(summary).await.unwrap();
-        app.removing(&first);
+        app.mark_removing(&first).await.unwrap();
         let refused = app.claim(&second, me, "d").await.unwrap_err();
         assert_eq!(refused.code, ErrorCode::Conflict);
         assert!(
@@ -660,11 +731,95 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Claims `@me` on a first slot that reports itself signed in, and
+    /// opens a second, blank one.
+    async fn signed_in_and_blank(app: &AppBackend) -> (String, String) {
+        let first = app.begin_login().await.unwrap();
+        let second = app.begin_login().await.unwrap();
+        app.claim(&first, "@me:example.org", "a").await.unwrap();
+        let mut summary = app
+            .accounts()
+            .into_iter()
+            .find(|s| s.slot == first)
+            .unwrap();
+        summary.phase = AccountPhase::Ready;
+        app.update_summary(summary).await.unwrap();
+        (first, second)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_that_starts_while_a_switch_waits_refuses_it() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let (first, second) = signed_in_and_blank(&app).await;
+
+        // The switch waits for the registry, and the removal starts
+        // meanwhile.
+        let held = app.saving.lock().await;
+        let claiming = tokio::spawn({
+            let app = app.clone();
+            let second = second.clone();
+            async move { app.claim(&second, "@me:example.org", "b").await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let marking = tokio::spawn({
+            let app = app.clone();
+            let first = first.clone();
+            async move { app.mark_removing(&first).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        drop(held);
+        let refused = claiming.await.unwrap().expect_err("no switch to it");
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert!(
+            refused.message.contains("being removed"),
+            "{}",
+            refused.message
+        );
+        marking.await.unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_removal_that_stopped_is_finished_at_the_next_start() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let (first, _) = signed_in_and_blank(&app).await;
+        app.mark_removing(&first).await.unwrap();
+        drop(app);
+
+        // The process stopped before the entry was removed: the account is
+        // not started again, as a login or otherwise, but finished.
+        let Loaded {
+            app,
+            slots,
+            removing,
+            ..
+        } = AppBackend::load(host.clone()).await.unwrap();
+        assert_eq!(removing, vec![first.clone()]);
+        assert!(!slots.contains(&first));
+        let listed = app.accounts();
+        assert_eq!(listed[0].attention, Some(Attention::TeardownUnfinished));
+        let second = app.begin_login().await.unwrap();
+        let refused = app
+            .claim(&second, "@me:example.org", "c")
+            .await
+            .expect_err("no switch to it");
+        assert!(
+            refused.message.contains("being removed"),
+            "{}",
+            refused.message
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn only_the_login_that_claimed_a_user_gives_it_up() {
         let dir = temp_dir();
         let host = FlakyHost::new(&dir);
-        let (app, _, _) = AppBackend::load(host.clone()).await.unwrap();
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
         let slot = app.begin_login().await.unwrap();
         app.claim(&slot, "@me:example.org", "first").await.unwrap();
         // A second login on the slot replaced the claim; the first gives
@@ -700,7 +855,12 @@ mod tests {
             .await
             .unwrap();
 
-        let (app, slots, abandoned) = AppBackend::load(host.clone()).await.unwrap();
+        let Loaded {
+            app,
+            slots,
+            abandoned,
+            ..
+        } = AppBackend::load(host.clone()).await.unwrap();
         // Neither copy is thrown away: the second is set aside, to start
         // signed out until the user removes it.
         assert_eq!(slots, vec!["one".to_owned(), "two".to_owned()]);
@@ -720,7 +880,7 @@ mod tests {
 
         // As read again on the next run.
         drop(app);
-        let (app, slots, _) = AppBackend::load(host.clone()).await.unwrap();
+        let Loaded { app, slots, .. } = AppBackend::load(host.clone()).await.unwrap();
         assert_eq!(slots, vec!["one".to_owned(), "two".to_owned()]);
         assert_eq!(app.slot_of("@me:example.org"), Some("one".to_owned()));
         let _ = std::fs::remove_dir_all(&dir);

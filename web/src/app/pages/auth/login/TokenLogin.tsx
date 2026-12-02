@@ -69,10 +69,13 @@ export function TokenLogin({ token }: TokenLoginProps) {
     startLogin().catch(() => undefined);
   }, [startLogin]);
 
-  useLoginComplete(loginState.status === AsyncStatus.Success ? loginState.data : undefined);
+  const switchFailure = useLoginComplete(
+    loginState.status === AsyncStatus.Success ? loginState.data : undefined
+  );
 
   return (
     <>
+      {switchFailure && <LoginTokenError message={switchFailure} />}
       {loginState.status === AsyncStatus.Error && (
         <>
           {loginState.error.errcode === LoginError.Forbidden && (
@@ -98,7 +101,10 @@ export function TokenLogin({ token }: TokenLoginProps) {
           )}
         </>
       )}
-      <Overlay open={loginState.status !== AsyncStatus.Error} backdrop={<OverlayBackdrop />}>
+      <Overlay
+        open={loginState.status !== AsyncStatus.Error && !switchFailure}
+        backdrop={<OverlayBackdrop />}
+      >
         <OverlayCenter>
           <Spinner size="600" variant="Secondary" />
         </OverlayCenter>

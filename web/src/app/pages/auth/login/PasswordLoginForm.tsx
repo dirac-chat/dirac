@@ -133,7 +133,9 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
     )
   );
 
-  useLoginComplete(loginState.status === AsyncStatus.Success ? loginState.data : undefined);
+  const switchFailure = useLoginComplete(
+    loginState.status === AsyncStatus.Success ? loginState.data : undefined
+  );
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
@@ -227,6 +229,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
               )}
             </>
           )}
+          {switchFailure && <FieldError message={switchFailure} />}
           <Box grow="Yes" shrink="No" justifyContent="End">
             <Text as="span" size="T200" priority="400" align="Right">
               <Link to={getResetPasswordPath(server)}>Forget Password?</Link>

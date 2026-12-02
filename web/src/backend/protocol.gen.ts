@@ -464,7 +464,13 @@ deviceId: string,
  * accounts: the session the login made was ended, the pending account
  * stays a blank login, and the UI goes to the existing account.
  */
-switched: boolean, };
+switched: boolean, 
+/**
+ * When `switched`: the homeserver could not yet be told to end the
+ * session the login made. The backend tries again each time it
+ * starts; until then the account lists a device nobody uses.
+ */
+sessionLeft: boolean, };
 
 /**
  * `Debug` leaves the secrets out; see `redact`.

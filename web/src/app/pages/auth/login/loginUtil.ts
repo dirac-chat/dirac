@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BackendError } from '../../../../backend/client';
 import { LoggedIn, ServerInfo, SsoAction } from '../../../../backend/protocol.gen';
@@ -260,30 +260,54 @@ export const loginWithSsoInApp = async (
 /**
  * Opens the app once the account that just logged in is ready. A login
  * that switched to an account this device had signed in already opens
- * that account at once, as it is, and says so.
+ * that account at once, as it is, and says so; if the switch itself fails
+ * (the account went meanwhile), the page stays, and this returns what to
+ * say.
  */
-export const useLoginComplete = (done?: Pick<LoggedIn, 'account' | 'switched'>) => {
+export const useLoginComplete = (
+  done?: Pick<LoggedIn, 'account' | 'switched'> & { sessionLeft?: boolean }
+): string | undefined => {
   const navigate = useNavigate();
   const backend = useAppBackend();
   const account = done?.account;
   const switched = done?.switched ?? false;
+  const sessionLeft = done?.sessionLeft ?? false;
+  const [switchFailure, setSwitchFailure] = useState<string>();
 
   useEffect(() => {
+    setSwitchFailure(undefined);
     if (!account) return undefined;
     let alive = true;
     const open = () => {
       if (!alive) return;
       backend.lastActive = account;
-      backend.client.request('accounts.setActive', { account }).catch(() => undefined);
       const afterLoginRedirectUrl = getAfterLoginRedirectPath();
       deleteAfterLoginRedirectPath();
       navigate(afterLoginRedirectUrl ?? getHomePath(), { replace: true });
-      if (switched) tellAlreadySignedIn(account);
     };
-    if (switched) open();
-    else waitForAccount(backend, account).then(open);
+    if (switched) {
+      backend.client.request('accounts.setActive', { account }).then(
+        () => {
+          open();
+          if (alive) tellAlreadySignedIn({ account, sessionLeft });
+        },
+        (error: unknown) => {
+          if (!alive) return;
+          const why = error instanceof Error ? error.message : String(error);
+          setSwitchFailure(
+            `${account} is already signed in on this device, but Dirac could not switch to it: ${why}`
+          );
+        }
+      );
+    } else {
+      waitForAccount(backend, account).then(() => {
+        backend.client.request('accounts.setActive', { account }).catch(() => undefined);
+        open();
+      });
+    }
     return () => {
       alive = false;
     };
-  }, [account, switched, backend, navigate]);
+  }, [account, switched, sessionLeft, backend, navigate]);
+  return switchFailure;
 };

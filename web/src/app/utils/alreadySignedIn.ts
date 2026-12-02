@@ -1,16 +1,22 @@
 // A login of an account this device has signed in already goes to that
 // account instead (`LoggedIn.switched`); the app says so once it is there.
 
-const listeners = new Set<(account: string) => void>();
+export type AlreadySignedIn = {
+  account: string;
+  /** The extra session the login made could not be signed out yet. */
+  sessionLeft: boolean;
+};
+
+const listeners = new Set<(switched: AlreadySignedIn) => void>();
 
 /** Hears of each login that switched to an account signed in already. */
-export const onAlreadySignedIn = (listener: (account: string) => void): (() => void) => {
+export const onAlreadySignedIn = (listener: (switched: AlreadySignedIn) => void): (() => void) => {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
   };
 };
 
-export const tellAlreadySignedIn = (account: string) => {
-  listeners.forEach((listener) => listener(account));
+export const tellAlreadySignedIn = (switched: AlreadySignedIn) => {
+  listeners.forEach((listener) => listener(switched));
 };

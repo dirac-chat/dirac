@@ -598,7 +598,12 @@ fn start_account(host: Arc<dyn Host>, slot: &str, build: &str) -> Role {
 
 impl Hub {
     async fn start(host: Arc<dyn Host>, build: &str) -> Result<Rc<Self>, BackendError> {
-        let (app, _slots, abandoned) = AppBackend::load(host.clone()).await?;
+        let dirac_core::app::Loaded {
+            app,
+            abandoned,
+            removing,
+            ..
+        } = AppBackend::load(host.clone()).await?;
         app.end_unended_later();
         for slot in abandoned {
             // A login that was never finished left at most empty stores.
@@ -674,6 +679,15 @@ impl Hub {
         });
         channel.post(&Bus::Hello);
         *hub.channel.borrow_mut() = Some(channel);
+        for slot in removing {
+            // A removal that stopped part way is finished.
+            let hub = hub.clone();
+            spawn(async move {
+                if let Err(error) = hub.wipe(&slot).await {
+                    tracing::warn!(%error, %slot, "could not finish removing an account");
+                }
+            });
+        }
         Ok(hub)
     }
 
@@ -687,8 +701,15 @@ impl Hub {
     /// worker runs it. The account stays listed until its data is gone, so
     /// a removal that fails can be tried again.
     async fn remove(&self, slot: &str) -> Result<bool, BackendError> {
-        // A login of the account's user no longer switches to it.
-        self.app.removing(slot);
+        // Recorded before anything goes: a login of its user no longer
+        // switches to it, and a removal that stops part way is finished.
+        self.app.mark_removing(slot).await?;
+        self.wipe(slot).await
+    }
+
+    /// Wipes an account whose removal has been recorded, and drops it from
+    /// the registry once its data is gone.
+    async fn wipe(&self, slot: &str) -> Result<bool, BackendError> {
         let (taken, was_taken) = oneshot::channel();
         let (done, finished) = oneshot::channel();
         self.wiping.borrow_mut().insert(

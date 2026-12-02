@@ -62,7 +62,12 @@ fn reply<C: Command>(result: C::Result) -> Result<Value> {
 impl Backend {
     /// Loads the registry and starts every account in it.
     pub async fn start(host: Arc<dyn Host>) -> Result<Self> {
-        let (app, slots, abandoned) = AppBackend::load(host.clone()).await?;
+        let app::Loaded {
+            app,
+            slots,
+            abandoned,
+            removing,
+        } = AppBackend::load(host.clone()).await?;
         let backend = Self {
             inner: Arc::new(Inner {
                 host: host.clone(),
@@ -77,6 +82,16 @@ impl Backend {
         }
         for slot in slots {
             backend.inner.start_account(&slot);
+        }
+        for slot in removing {
+            // A removal that stopped part way: its account does not start
+            // again, and what is left of it goes.
+            let inner = backend.inner.clone();
+            spawn(async move {
+                if let Err(error) = inner.finish_removal(&slot).await {
+                    tracing::warn!(%error, %slot, "could not finish removing an account");
+                }
+            });
         }
         backend.inner.app.end_unended_later();
         Ok(backend)
@@ -220,6 +235,21 @@ impl Backend {
 }
 
 impl Inner {
+    /// Wipes an account whose removal has been recorded and drops it from
+    /// the registry. The entry stays until everything stored for it is
+    /// gone. Says whether the homeserver took the end of its session.
+    async fn finish_removal(&self, slot: &str) -> Result<bool> {
+        let account = self.accounts.lock().unwrap().get(slot).cloned();
+        let session_ended = match account {
+            Some(account) => account.wipe().await?,
+            // Not running: what it stored is all that is left.
+            None => account::wipe_stored(self.host.as_ref(), slot).await?,
+        };
+        self.app.remove(slot).await?;
+        self.accounts.lock().unwrap().remove(slot);
+        Ok(session_ended)
+    }
+
     /// Creates the account for a slot and forwards what it reports about
     /// itself to the registry.
     fn start_account(self: &Arc<Self>, slot: &str) -> AccountBackend {
@@ -280,17 +310,11 @@ impl Inner {
                     .app
                     .slot_of(&p.account)
                     .ok_or_else(|| BackendError::not_found(format!("no account {}", p.account)))?;
-                // The account stays until it is wiped: a removal that stops
-                // part way is finished by the next. A login of its user no
-                // longer switches to it.
-                self.app.removing(&slot);
-                let account = self.accounts.lock().unwrap().get(&slot).cloned();
-                let session_ended = match account {
-                    Some(account) => account.wipe().await?,
-                    None => true,
-                };
-                self.app.remove(&slot).await?;
-                self.accounts.lock().unwrap().remove(&slot);
+                // Recorded before anything goes: a login of its user no
+                // longer switches to it, and a removal that stops part way
+                // is finished, by the next or at the next start.
+                self.app.mark_removing(&slot).await?;
+                let session_ended = self.finish_removal(&slot).await?;
                 reply::<AccountsRemove>(Removed { session_ended })
             }
             Request::AccountsReorder(p) => {

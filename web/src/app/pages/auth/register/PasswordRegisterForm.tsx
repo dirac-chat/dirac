@@ -142,13 +142,13 @@ export function PasswordRegisterForm({
   );
   const registerError =
     registerState.status === AsyncStatus.Error ? registerState.error : undefined;
-  const generalFailure = registerError && registerFailureMessage(registerError);
   const registered = registerState.status === AsyncStatus.Success ? registerState.data : undefined;
-  useLoginComplete(
+  const switchFailure = useLoginComplete(
     registered?.signedIn
       ? { account: registered.account, switched: registered.switched }
       : undefined
   );
+  const generalFailure = (registerError && registerFailureMessage(registerError)) || switchFailure;
   // The homeserver made the account without logging in to it: the user logs
   // in to it next, with the username filled in.
   const navigate = useNavigate();
