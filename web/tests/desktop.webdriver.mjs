@@ -423,7 +423,8 @@ const run = async () => {
 
   // The window stays on the app. A page that sets its address to another
   // site is kept where it is, and the address is offered to the browser with
-  // the usual confirmation.
+  // the usual confirmation; so is a link clicked with a modifier key or the
+  // middle button, which would otherwise open a window of its own.
   const offered = async (what) => {
     await eventually(() => js("return document.body.innerText.includes('Open Link in Browser?')"), {
       what: `the offer to open ${what} in the browser`,
@@ -441,6 +442,45 @@ const run = async () => {
   const onTheApp = await js('return location.href');
   await js("location.href = 'https://example.org/dirac-navigation'");
   await offered('a page that left the app');
+  assert.equal(await js('return location.href'), onTheApp);
+  await js(`const link = document.createElement('a');
+    link.id = 'dirac-probe-link';
+    link.href = 'https://example.org/dirac-link';
+    link.target = '_blank';
+    link.textContent = 'a link';
+    document.body.append(link);`);
+  // eslint-disable-next-line no-restricted-syntax
+  for (const [what, event] of [
+    ['a link clicked with Ctrl', "new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true })"],
+    ['a link clicked with Shift', "new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })"],
+    [
+      'a link clicked with the middle button',
+      "new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })",
+    ],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    await js(`document.getElementById('dirac-probe-link').dispatchEvent(${event})`);
+    // eslint-disable-next-line no-await-in-loop
+    await offered(what);
+  }
+  // A link of the app's own clicked with Ctrl gets the plain click instead,
+  // which the app handles as it handles any click on it.
+  const plain = await js(`const link = document.getElementById('dirac-probe-link');
+    link.removeAttribute('target');
+    link.href = '#/dirac-probe/';
+    const seen = [];
+    link.addEventListener('click', (event) => {
+      seen.push(event.ctrlKey ? 'ctrl' : 'plain');
+      event.preventDefault();
+    });
+    link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }));
+    link.remove();
+    return seen.join(' ');`);
+  assert.equal(plain, 'plain', 'what the app link got');
+  assert.ok(
+    !(await js("return document.body.innerText.includes('Open Link in Browser?')")),
+    'an app link was offered to the browser'
+  );
   assert.equal(await js('return location.href'), onTheApp);
 
   // Opening a room shows its history.

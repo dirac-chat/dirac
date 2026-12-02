@@ -68,6 +68,34 @@ export const useDesktopExternalLinks = (): void => {
       openOutside(url);
     };
 
+    // A link clicked with a modifier key or the middle button would open in a
+    // window of the webview's own (on Windows), without the app's
+    // confirmation or an address bar. Such a click on a web address offers it
+    // to the browser instead, as a plain click does, and on any other link it
+    // does what a plain click does.
+    const handleModifiedClick = (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
+      const middle = event.type === 'auxclick' && event.button === 1;
+      const modified =
+        event.type === 'click' &&
+        event.button === 0 &&
+        (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey);
+      if (!middle && !modified) return;
+
+      const anchor = getAnchor(event.target);
+      if (!anchor) return;
+      // The page sees the plain click alone, not this one as well.
+      event.preventDefault();
+      event.stopPropagation();
+
+      const url = anchor.dataset.internalMention === 'true' ? undefined : openableUrl(anchor.href);
+      if (url && url.origin !== window.location.origin) {
+        openOutside(url);
+        return;
+      }
+      anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    };
+
     // The shell kept the window from leaving the app (a link without a
     // target, or a page that set its address): offer the address to the
     // browser, with the same confirmation as a link.
@@ -85,10 +113,14 @@ export const useDesktopExternalLinks = (): void => {
     );
 
     document.addEventListener('click', handleClick, true);
+    document.addEventListener('click', handleModifiedClick, true);
+    document.addEventListener('auxclick', handleModifiedClick, true);
     return () => {
       disposed = true;
       unlisten();
       document.removeEventListener('click', handleClick, true);
+      document.removeEventListener('click', handleModifiedClick, true);
+      document.removeEventListener('auxclick', handleModifiedClick, true);
     };
   }, []);
 };
