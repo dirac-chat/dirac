@@ -66,6 +66,13 @@ const run = async (page) => {
   await friend.send(cargo, 'crates stacked');
   await me.setState(fleet, 'm.space.child', cargo, { via: [friend.server] });
   await friend.join(fleet);
+  // A public space of someone else's that this account is not in.
+  const harbor = await friend.createRoom({
+    name: 'Harbor',
+    topic: 'Berths for visitors',
+    preset: 'public_chat',
+    creation_content: SPACE,
+  });
 
   await page.goto(loginUrl);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
@@ -204,8 +211,23 @@ const run = async (page) => {
   await page.locator('input[name="userIdInput"]').waitFor(PATIENCE);
   await page.keyboard.press('Escape');
 
+  // A space the account is not in opens on what it is, and is joined from
+  // there onto its lobby.
+  await page.goto(`${base}/#/${enc(harbor)}/`);
+  await page.getByText('Berths for visitors').waitFor(PATIENCE);
+  await page.getByText('Harbor', { exact: true }).first().waitFor(PATIENCE);
+  await button('Join').click();
+  await page.locator(`button[data-id="${harbor}"]`).waitFor(PATIENCE);
+  await eventually(
+    async () => (await stateOf(harbor, 'm.room.member', me.userId))?.membership === 'join',
+    PATIENCE
+  );
+  await lobby.waitFor(PATIENCE);
+  await card(harbor).waitFor(PATIENCE);
+  await lobby.getByText('Berths for visitors').waitFor(PATIENCE);
+
   assert.deepEqual(errors, []);
-  return { lobby: true };
+  return { lobby: true, unjoined: true };
 };
 
 try {
