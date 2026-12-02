@@ -13,5 +13,12 @@
 	-->
 	<key>LSMinimumSystemVersion</key>
 	<string>13.3</string>
+	<!--
+	  What macOS shows when Dirac first asks for the camera, which it does
+	  only to scan another device's QR code during verification. Without
+	  this key, macOS ends the app the moment it asks.
+	-->
+	<key>NSCameraUsageDescription</key>
+	<string>Dirac uses the camera to scan the QR code another device shows when you verify it.</string>
 </dict>
 </plist>
