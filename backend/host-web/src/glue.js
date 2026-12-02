@@ -142,3 +142,31 @@ export function closeBus(channel) {
 export function storeUpgraded(name) {
   globalThis.dispatchEvent(new CustomEvent('dirac-store-upgraded', { detail: name }));
 }
+
+// Waits for a Web Lock and calls `granted` once this worker holds it.
+// Returns a function that lets the lock go, or stops the wait, or null
+// where the browser has no Web Locks. Each worker holds the lock named after
+// it for as long as it runs (see `web/src/backend/worker.ts`), so holding a
+// worker's lock proves that no worker of that name runs.
+export function waitForLock(name, granted) {
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return null;
+  const stop = new AbortController();
+  let stopped = false;
+  let release;
+  locks
+    .request(name, { signal: stop.signal }, () => {
+      // Granted just as the wait was stopped: let go at once.
+      if (stopped) return undefined;
+      return new Promise((resolve) => {
+        release = resolve;
+        granted();
+      });
+    })
+    .catch(() => undefined);
+  return () => {
+    stopped = true;
+    if (release) release();
+    else stop.abort();
+  };
+}

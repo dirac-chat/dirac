@@ -63,6 +63,53 @@ extern "C" {
     fn close_bus(channel: &JsValue);
     #[wasm_bindgen(js_name = storeUpgraded)]
     fn store_upgraded(name: &str);
+    #[wasm_bindgen(js_name = waitForLock)]
+    fn wait_for_lock(name: &str, granted: &js_sys::Function) -> JsValue;
+}
+
+/// A wait for the Web Lock a worker holds for as long as it runs, and then
+/// the lock itself. Dropping it lets the lock go, or stops the wait.
+struct WorkerLock {
+    stop: js_sys::Function,
+    granted: Option<oneshot::Receiver<()>>,
+    _on_granted: Closure<dyn FnMut()>,
+}
+
+impl WorkerLock {
+    /// Starts waiting for the lock of the worker that runs `name`. None
+    /// where the browser has no Web Locks.
+    fn wait(name: &str) -> Option<Self> {
+        let (tx, granted) = oneshot::channel();
+        let mut tx = Some(tx);
+        let on_granted = Closure::<dyn FnMut()>::new(move || {
+            if let Some(tx) = tx.take() {
+                let _ = tx.send(());
+            }
+        });
+        let stop = wait_for_lock(
+            &format!("dirac-worker:{name}"),
+            on_granted.as_ref().unchecked_ref(),
+        );
+        Some(Self {
+            stop: stop.dyn_into().ok()?,
+            granted: Some(granted),
+            _on_granted: on_granted,
+        })
+    }
+
+    /// Resolves once the lock is held.
+    async fn granted(&mut self) {
+        if let Some(granted) = self.granted.take() {
+            // The sender lives as long as `self`.
+            let _ = granted.await;
+        }
+    }
+}
+
+impl Drop for WorkerLock {
+    fn drop(&mut self) {
+        let _ = self.stop.call0(&JsValue::NULL);
+    }
 }
 
 /// The bus of one build of the app. Workers of another build, which tabs
@@ -75,12 +122,13 @@ fn bus_name(build: &str) -> String {
 /// and their slot.
 const HUB: &str = "dirac-hub";
 const ACCOUNT_PREFIX: &str = "dirac-account-";
-/// How long the hub waits for an account's worker to say it is wiping
-/// itself, before it takes it that no worker runs the account and deletes
-/// the account's data directly.
+/// Where the browser has no Web Locks: how long the hub waits for an
+/// account's worker to say it is wiping itself, before it takes it that no
+/// worker runs the account and deletes the account's data directly.
 const WIPE_PATIENCE: Duration = Duration::from_secs(5);
 /// How long a worker that is wiping its account may take: ending the
-/// session on a slow homeserver, and deleting the stores.
+/// session on a slow homeserver, and deleting the stores. Also how long the
+/// hub waits for an account's worker to take the wipe up, or to stop.
 const WIPING_PATIENCE: Duration = Duration::from_secs(180);
 
 fn js_error(error: JsValue) -> String {
@@ -356,6 +404,9 @@ struct Hub {
 struct Wiping {
     taken: Option<oneshot::Sender<()>>,
     done: Option<oneshot::Sender<Result<bool, BackendError>>>,
+    /// Removals of the account asked for while this one runs: they get its
+    /// outcome.
+    joined: Vec<oneshot::Sender<Result<bool, BackendError>>>,
 }
 
 enum Role {
@@ -521,6 +572,7 @@ fn start_account(host: Arc<dyn Host>, slot: &str, build: &str) -> Role {
     });
     let account = AccountBackend::new(host, slot, claims.clone());
 
+    let wiping = Rc::new(std::cell::Cell::new(false));
     let channel = Rc::new_cyclic(|channel: &std::rc::Weak<Channel>| {
         let channel = channel.clone();
         let account = account.clone();
@@ -537,7 +589,11 @@ fn start_account(host: Arc<dyn Host>, slot: &str, build: &str) -> Role {
                 if let Some(channel) = channel.upgrade() {
                     channel.post(&Bus::Wiping { slot: slot.clone() });
                 }
-                let (channel, account) = (channel.clone(), account.clone());
+                // Asked again while it runs, by a hub that has not heard yet.
+                if wiping.replace(true) {
+                    return;
+                }
+                let (channel, account, wiping) = (channel.clone(), account.clone(), wiping.clone());
                 spawn(async move {
                     let (error, session_ended) = match account.wipe().await {
                         Ok(ended) => (None, ended),
@@ -546,6 +602,7 @@ fn start_account(host: Arc<dyn Host>, slot: &str, build: &str) -> Role {
                             (Some(error), false)
                         }
                     };
+                    wiping.set(false);
                     if let Some(channel) = channel.upgrade() {
                         channel.post(&Bus::Wiped {
                             slot,
@@ -624,6 +681,18 @@ impl Hub {
             };
             match message {
                 Bus::Summary { summary } => {
+                    // An account's worker that started after it was asked
+                    // to wipe itself: it is asked again.
+                    let untaken = hub
+                        .wiping
+                        .borrow()
+                        .get(&summary.slot)
+                        .is_some_and(|wiping| wiping.taken.is_some());
+                    if untaken {
+                        hub.post(&Bus::Wipe {
+                            slot: summary.slot.clone(),
+                        });
+                    }
                     spawn(async move {
                         if let Err(error) = hub.app.update_summary(summary).await {
                             tracing::error!(%error, "could not record an account");
@@ -683,7 +752,7 @@ impl Hub {
             // A removal that stopped part way is finished.
             let hub = hub.clone();
             spawn(async move {
-                if let Err(error) = hub.wipe(&slot).await {
+                if let Err(error) = hub.removal(&slot, false).await {
                     tracing::warn!(%error, %slot, "could not finish removing an account");
                 }
             });
@@ -699,49 +768,121 @@ impl Hub {
 
     /// Removes an account: its worker wipes it, or the hub does when no
     /// worker runs it. The account stays listed until its data is gone, so
-    /// a removal that fails can be tried again.
+    /// a removal that fails can be tried again. A removal asked for while
+    /// one runs gets that one's outcome.
     async fn remove(&self, slot: &str) -> Result<bool, BackendError> {
-        // Recorded before anything goes: a login of its user no longer
-        // switches to it, and a removal that stops part way is finished.
-        self.app.mark_removing(slot).await?;
-        self.wipe(slot).await
+        self.removal(slot, true).await
     }
 
-    /// Wipes an account whose removal has been recorded, and drops it from
-    /// the registry once its data is gone.
-    async fn wipe(&self, slot: &str) -> Result<bool, BackendError> {
+    /// Wipes an account whose removal was recorded, after `mark`ing it if
+    /// it was not, and drops it from the registry once its data is gone.
+    async fn removal(&self, slot: &str, mark: bool) -> Result<bool, BackendError> {
         let (taken, was_taken) = oneshot::channel();
         let (done, finished) = oneshot::channel();
-        self.wiping.borrow_mut().insert(
-            slot.to_owned(),
-            Wiping {
-                taken: Some(taken),
-                done: Some(done),
-            },
-        );
+        let joined = {
+            let mut wiping = self.wiping.borrow_mut();
+            match wiping.get_mut(slot) {
+                Some(running) => {
+                    let (joined, outcome) = oneshot::channel();
+                    running.joined.push(joined);
+                    Some(outcome)
+                }
+                None => {
+                    wiping.insert(
+                        slot.to_owned(),
+                        Wiping {
+                            taken: Some(taken),
+                            done: Some(done),
+                            joined: Vec::new(),
+                        },
+                    );
+                    None
+                }
+            }
+        };
+        if let Some(outcome) = joined {
+            return outcome
+                .await
+                .unwrap_or_else(|_| Err(BackendError::internal("the removal stopped part way")));
+        }
+        let outcome = self.wipe(slot, mark, was_taken, finished).await;
+        if let Some(wiping) = self.wiping.borrow_mut().remove(slot) {
+            for joined in wiping.joined {
+                let _ = joined.send(outcome.clone());
+            }
+        }
+        outcome
+    }
+
+    async fn wipe(
+        &self,
+        slot: &str,
+        mark: bool,
+        was_taken: oneshot::Receiver<()>,
+        finished: oneshot::Receiver<Result<bool, BackendError>>,
+    ) -> Result<bool, BackendError> {
+        if mark {
+            // Recorded before anything goes: a login of its user no longer
+            // switches to it, and a removal that stops part way is
+            // finished.
+            self.app.mark_removing(slot).await?;
+        }
         self.post(&Bus::Wipe {
             slot: slot.to_owned(),
         });
-        let wiped = async {
-            let timeout = sleep(WIPE_PATIENCE);
-            pin_mut!(was_taken, timeout);
-            if let Either::Right(_) = select(was_taken, timeout).await {
-                // No worker runs this account. Should one still have its
-                // stores open, their deletion fails rather than waits.
-                return wipe_stored(self.host.as_ref(), slot).await;
-            }
-            let timeout = sleep(WIPING_PATIENCE);
-            pin_mut!(finished, timeout);
-            match select(finished, timeout).await {
-                Either::Left((Ok(result), _)) => result,
-                Either::Left((Err(_), _)) | Either::Right(_) => Err(BackendError::internal(
-                    "the account's worker did not finish removing it",
-                )),
-            }
+        // Either the account's worker takes the wipe up, or the hub gets the
+        // lock that worker holds while it runs, which proves that none does.
+        // Silence proves nothing: a worker may still be starting.
+        let mut lock = WorkerLock::wait(&format!("{ACCOUNT_PREFIX}{slot}"));
+        enum Next {
+            Unrun,
+            Taken,
+            Stuck,
         }
-        .await;
-        self.wiping.borrow_mut().remove(slot);
-        let session_ended = wiped?;
+        let next = {
+            let unrun = async {
+                match lock.as_mut() {
+                    Some(lock) => lock.granted().await,
+                    None => sleep(WIPE_PATIENCE).await,
+                }
+            };
+            let patience = sleep(WIPING_PATIENCE);
+            pin_mut!(was_taken, unrun, patience);
+            match select(select(was_taken, unrun), patience).await {
+                Either::Left((Either::Left(_), _)) => Next::Taken,
+                Either::Left((Either::Right(_), _)) => Next::Unrun,
+                Either::Right(_) => Next::Stuck,
+            }
+        };
+        let session_ended = match next {
+            Next::Unrun => {
+                // No worker runs this account, nor can one start until the
+                // lock goes, which is after its entry is gone.
+                let session_ended = wipe_stored(self.host.as_ref(), slot).await?;
+                self.app.remove(slot).await?;
+                drop(lock);
+                return Ok(session_ended);
+            }
+            Next::Taken => {
+                // The worker took it up: the wait for its lock stops.
+                drop(lock);
+                let patience = sleep(WIPING_PATIENCE);
+                pin_mut!(finished, patience);
+                match select(finished, patience).await {
+                    Either::Left((Ok(result), _)) => result?,
+                    Either::Left((Err(_), _)) | Either::Right(_) => {
+                        return Err(BackendError::internal(
+                            "the account's worker did not finish removing it",
+                        ));
+                    }
+                }
+            }
+            Next::Stuck => {
+                return Err(BackendError::internal(
+                    "the account is still open in a version of Dirac that does not let go of it",
+                ));
+            }
+        };
         self.app.remove(slot).await?;
         Ok(session_ended)
     }

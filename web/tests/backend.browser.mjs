@@ -359,10 +359,80 @@ try {
     (s) => s.items.length === 1 && s.items[0].phase === 'ready'
   );
   assert.equal(one.items[0].account, won[0].value.account);
-  await request(second, 'accounts.remove', { account: won[0].value.account });
-  await until(second, reloaded, 'no account left', (s) => s.items.length === 0);
 
-  const fatal = await second.evaluate(() => window.backendHarness.fatal);
+  // A removal while the account's worker is still starting, as a slow
+  // device starts it: the hub does not take its silence for absence and
+  // delete the account's data under it, but waits until it takes the wipe
+  // up. Two removals at once both get the one outcome.
+  const lateAccount = won[0].value.account;
+  const lateSlot = one.items[0].slot;
+  const workerLock = `dirac-worker:dirac-account-${lateSlot}`;
+  await second.close();
+  // With its last tab gone the account's worker stops, and a page that runs
+  // no backend takes the lock it runs under.
+  const holder = await context.newPage();
+  await holder.goto(`${base}/manifest.json`);
+  await holder.evaluate(
+    (name) =>
+      new Promise((granted, failed) => {
+        setTimeout(() => failed(new Error(`${name} was not let go`)), 30_000);
+        navigator.locks.request(
+          name,
+          () =>
+            new Promise((release) => {
+              window.releaseWorkerLock = release;
+              granted();
+            })
+        );
+      }),
+    workerLock
+  );
+  const third = await openTab(context, errors);
+  const thirdAccounts = await open(third, 'accounts', {});
+  await until(
+    third,
+    thirdAccounts,
+    'the account in a new tab',
+    (s) => s.status === 'ready' && s.items.length === 1
+  );
+  // The new tab starts the account's worker, which waits for the lock.
+  const lockWaitDeadline = Date.now() + 10_000;
+  while (
+    !(await holder.evaluate(
+      async (name) => (await navigator.locks.query()).pending.some((l) => l.name === name),
+      workerLock
+    ))
+  ) {
+    if (Date.now() > lockWaitDeadline)
+      throw new Error('the account worker never asked for its lock');
+    await holder.waitForTimeout(100);
+  }
+  await third.evaluate((account) => {
+    window.removals = Promise.allSettled(
+      [0, 1].map(() => window.backendHarness.request('accounts.remove', { account }))
+    ).then((all) =>
+      all.map((r) => (r.status === 'fulfilled' ? { ok: r.value } : { error: r.reason.message }))
+    );
+    window.removals.then((all) => {
+      window.removed = all;
+    });
+  }, lateAccount);
+  await third.waitForTimeout(6_000);
+  assert.equal(await third.evaluate(() => window.removed), undefined, 'the removal waits');
+  const lateStores = await third.evaluate(
+    async (prefix) => (await indexedDB.databases()).filter((d) => d.name.startsWith(prefix)).length,
+    `dirac-${lateSlot}::`
+  );
+  assert.ok(lateStores > 0, 'the stores of a starting worker are left alone');
+  await holder.evaluate(() => window.releaseWorkerLock());
+  const removals = await third.evaluate(() => window.removals);
+  assert.deepEqual(removals[0], removals[1], `two removals: ${JSON.stringify(removals)}`);
+  assert.equal(removals[0].ok?.sessionEnded, true, JSON.stringify(removals));
+  await until(third, thirdAccounts, 'no account left', (s) => s.items.length === 0);
+  await storesGone(third, lateSlot);
+  await holder.close();
+
+  const fatal = await third.evaluate(() => window.backendHarness.fatal);
   assert.deepEqual(fatal, []);
   assert.deepEqual(errors, []);
   console.log(
@@ -378,6 +448,8 @@ try {
       removeMs,
       unfinishedRemoval: true,
       twoLoginsAtOnce: outcomes,
+      removalWhileStarting: true,
+      twoRemovalsAtOnce: true,
     })
   );
   await context.close();
