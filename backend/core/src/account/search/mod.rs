@@ -50,10 +50,7 @@ use tokio::sync::oneshot;
 use tokio::sync::{Notify, broadcast, watch};
 
 use self::extract::{ENCRYPTED, change_of, sealed_of};
-use super::{
-    Active,
-    feed::{device_creation, is_history},
-};
+use super::Active;
 use crate::{conn::Emitter, error::Result, host::Host, util::raw_value};
 
 /// The file of the index, among the account's stores.
@@ -841,9 +838,33 @@ async fn keys(active: Arc<Active>) {
     }
 }
 
+/// When this device came to be, as the crypto store recorded it, in
+/// milliseconds since the epoch.
+async fn device_creation(client: &matrix_sdk::Client) -> Option<u64> {
+    let device = client.encryption().get_own_device().await.ok()??;
+    Some(device.first_time_seen_ts().get().into())
+}
+
+/// Whether an event sent at `ts` was sent before this device existed: a new
+/// device's first sync hands over each room's newest events, which are the
+/// room's history, not news. While either is unknown it is taken as new.
+fn is_history(ts: Option<u64>, created: Option<u64>) -> bool {
+    matches!((ts, created), (Some(ts), Some(created)) if ts < created)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_sent_before_the_device_existed_is_history() {
+        assert!(is_history(Some(999), Some(1000)));
+        assert!(!is_history(Some(1000), Some(1000)));
+        assert!(!is_history(Some(1001), Some(1000)));
+        // Unknown either way: taken as new.
+        assert!(!is_history(None, Some(1000)));
+        assert!(!is_history(Some(999), None));
+    }
 
     #[test]
     fn retries_back_off_up_to_an_hour() {

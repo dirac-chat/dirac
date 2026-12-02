@@ -98,31 +98,7 @@ try {
       assert.equal(await pageOverflow(page), 0);
 
       // Rows keep their page as their message counts change.
-      await page.evaluate(() =>
-        window.searchHarness.client.indexEvents(
-          Array.from({ length: 30 }, (_, i) => ({
-            eventId: `$grow-${i}`,
-            roomId: '!e-indexed:test',
-            sender: '@other:test',
-            originServerTs: 100 + i,
-            type: 'm.room.message',
-            contentKind: 'message',
-            msgtype: 'm.text',
-            body: 'grow',
-            searchText: 'grow',
-            effectiveContent: { body: 'grow' },
-            mentionsRoom: false,
-            mentionsUser: false,
-            mentions: [],
-            hasUrl: false,
-            hasMedia: false,
-            hasAttachment: false,
-            hasPoll: false,
-            hasSticker: false,
-            urls: [],
-          }))
-        )
-      );
+      await page.evaluate(() => window.searchHarness.grow('!e-indexed:test', 30));
       await page.getByText('35 indexed messages').waitFor({ timeout: 5000 });
       assert.deepEqual(await rowNames(page), ['!e-indexed:test', '!o-stale:test']);
 
@@ -157,8 +133,8 @@ try {
       await page.getByText('!m-pick:test', { exact: true }).waitFor();
       assert.deepEqual(await rowNames(page), ['!e-indexed:test', '!m-pick:test', '!o-stale:test']);
       const roomStatus = (roomId) =>
-        page.evaluate((id) => window.searchHarness.client.getRoomStatus(id), roomId);
-      assert.equal((await roomStatus('!m-pick:test')).backfetchEnabled, true);
+        page.evaluate((id) => window.searchHarness.roomStatus(id), roomId);
+      assert.equal((await roomStatus('!m-pick:test')).picked, true);
       assert.equal(await page.getByText('0 indexed messages', { exact: true }).count(), 1);
 
       // A toggle error replaces the count line instead of growing the row.
@@ -170,11 +146,10 @@ try {
 
       // Switching backfetch off again keeps a picked room with no messages listed.
       await activate(rowSwitch(page, '!m-pick:test'));
-      await page.waitForFunction(async () => {
-        const status = await window.searchHarness.client.getRoomStatus('!m-pick:test');
-        return status && !status.backfetchEnabled;
+      await page.waitForFunction(() => {
+        const status = window.searchHarness.roomStatus('!m-pick:test');
+        return status && !status.picked;
       });
-      await page.waitForTimeout(3500); // One polling interval.
       assert.deepEqual(await rowNames(page), ['!e-indexed:test', '!m-pick:test', '!o-stale:test']);
       assert.equal(await rowSwitch(page, '!m-pick:test').getAttribute('aria-checked'), 'false');
       await page.getByText('5-7 of 7', { exact: true }).waitFor();
@@ -186,7 +161,7 @@ try {
       await search.waitFor({ state: 'detached' });
       await page.getByText('!a-indexed:test', { exact: true }).waitFor();
       assert.equal((await rowNames(page))[0], '!a-indexed:test');
-      assert.equal((await roomStatus('!a-indexed:test')).backfetchEnabled, true);
+      assert.equal((await roomStatus('!a-indexed:test')).picked, true);
 
       // A room whose timeline never loads reports the error in the picker, even
       // when the picker was dismissed while the pick was still running.

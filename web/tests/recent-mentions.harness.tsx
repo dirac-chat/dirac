@@ -8,8 +8,6 @@ import { Provider, createStore } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { configClass, varsClass, OverlayContainerProvider } from 'folds';
 import parse from 'html-dom-parser';
-import { getMessageIndexClient } from '../src/app/features/message-index/MessageIndexClient';
-import { buildIndexableEvent } from '../src/app/features/message-index/eventIndexUtils';
 import { settingsAtom } from '../src/app/state/settings';
 import { getNotificationText, walkNotificationText } from '../src/app/notifications/matching';
 import { matchesRecentMention } from '../src/app/notifications/mentions';
@@ -41,15 +39,13 @@ const mx = createClient({ baseUrl: 'https://example.invalid', userId: '@me:test'
 const room = new Room('!mentions:test', mx, '@me:test');
 mx.store.storeRoom(room);
 const params = new URLSearchParams(window.location.search);
-const indexed = params.has('indexed');
 const roomName = params.has('roomname');
 const store = createStore();
 store.set(settingsAtom, {
   ...store.get(settingsAtom),
   encryptedSearchIndex: true,
-  recentMentionsIncludeNames: indexed || roomName,
+  recentMentionsIncludeNames: roomName,
 });
-const client = getMessageIndexClient();
 const user = new User('@me:test');
 if (params.has('symbols')) user.displayName = '🦊';
 if (roomName) user.displayName = 'GlobalAlias';
@@ -78,21 +74,8 @@ mx.fetchRoomEvent = async (_roomId, id) => {
   return event.event;
 };
 async function prepare() {
-  if (!indexed && !roomName) return;
-  if (indexed)
-    room.currentState.setStateEvents([
-      new MatrixEvent({
-        type: 'm.room.encryption',
-        state_key: '',
-        room_id: room.roomId,
-        content: { algorithm: 'm.megolm.v1.aes-sha2' },
-      }),
-    ]);
-  if (indexed) {
-    await client.init('@me:test');
-    if (!client.isPersistentStorageAvailable()) throw new Error('OPFS unavailable');
-  }
-  const seed = Array.from({ length: indexed ? 1500 : 10 }, (_, i) => {
+  if (!roomName) return;
+  Array.from({ length: 10 }, (_, i) => {
     const id = `$${String(i).padStart(4, '0')}`;
     const content = {
       msgtype: 'm.text',
@@ -109,27 +92,11 @@ async function prepare() {
         content,
       })
     );
-    return buildIndexableEvent({
-      eventId: id,
-      roomId: room.roomId,
-      sender: '@other:test',
-      originServerTs: i,
-      type: 'm.room.message',
-      content,
-      myUserId: '@me:test',
-    })!;
+    return id;
   });
-  if (indexed) {
-    // Seed sequential batches through the production worker.
-    // eslint-disable-next-line no-await-in-loop
-    for (let i = 0; i < seed.length; i += 100) await client.indexEvents(seed.slice(i, i + 100));
-    await client.setBackfetchEnabled(room.roomId, true, '$1499');
-  } else {
-    room.addLiveEvents([...events.values()], { addToState: false });
-  }
+  room.addLiveEvents([...events.values()], { addToState: false });
   Object.assign(window, {
     mentionHarness: {
-      client,
       rename,
       events,
       matchesRecentMention,

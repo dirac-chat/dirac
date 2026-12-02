@@ -40,6 +40,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message you send while files of the same room are still being prepared waits behind them, so it never arrives before them. A message that is still being prepared when Dirac closes is prepared and sent at the next start; if it could not be saved on this device, Dirac asks before the page or the desktop app closes.
 - A file too large to keep on this device until it is uploaded (in a browser, over 100 MB) is uploaded straight away, with its progress and a Cancel button above the composer; if Dirac closes before it is up, the upload starts over at the next start, or is lost if the file could not be saved either.
 - A file larger than your homeserver accepts says "Too large for your homeserver" instead of a generic failure.
+- The search index of encrypted rooms is kept by the new engine, the same way on the web, the desktop and Android. In Chinese, Japanese, Korean and Thai, search finds a word inside a longer run of text. A message that arrives before its key is added to the index when the key comes, even hours later, and a room picked for indexing whose history could not be fetched keeps trying, less often each time. The index of earlier versions is not carried over: search starts again with new messages, and rooms whose whole history you want searchable are picked again in the search settings. If you had turned indexing off, it stays off.
 
 ### Fixed
 

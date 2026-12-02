@@ -43,17 +43,15 @@ import {
 } from './useMessageSearch';
 import {
   ENCRYPTED_SEARCH_DISABLED_REASON,
+  ReactionKind,
+  ReactionSearchFilter,
+  ReactionSearchPredicate,
   useEncryptedSearchAvailability,
-} from '../message-index/useEncryptedSearchAvailability';
+} from './searchIndex';
 import { SearchResultGroup } from './SearchResultGroup';
 import { SearchInput } from './SearchInput';
 import { SearchFilters } from './SearchFilters';
 import { VirtualTile } from '../../components/virtualizer';
-import type {
-  ReactionKind,
-  ReactionSearchFilter,
-  ReactionSearchPredicate,
-} from '../message-index/types';
 
 const SEARCH_MODE_STORAGE_KEY = 'message_search_mode';
 const ENCRYPTED_COUNT_STORAGE_KEY = 'message_search_encrypted_show_count';
@@ -293,8 +291,8 @@ export function MessageSearch({
   const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
-  const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
   const {
+    encryptedSearchEnabled: encryptedSearchIndex,
     loading: encryptedSearchAvailabilityLoading,
     unavailableReason: encryptedSearchUnavailableReason,
   } = useEncryptedSearchAvailability();

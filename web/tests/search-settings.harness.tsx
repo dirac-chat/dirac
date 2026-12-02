@@ -1,4 +1,5 @@
-// Real Search settings page, room picker and message-index worker; synthetic rooms, no account.
+// Real Search settings page and room picker over a backend that keeps a
+// synthetic search index in memory; synthetic rooms, no account.
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createClient, Room, MatrixEvent } from 'matrix-js-sdk';
@@ -8,11 +9,14 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { configClass, varsClass, OverlayContainerProvider } from 'folds';
 import 'folds/dist/style.css';
 import '../src/index.css';
-import { getMessageIndexClient } from '../src/app/features/message-index/MessageIndexClient';
-import { buildIndexableEvent } from '../src/app/features/message-index/eventIndexUtils';
+import { BackendClient, Transport } from '../src/backend/client';
+import { AccountProvider, BackendProvider, useStreamSize } from '../src/backend/hooks';
+import { Replica } from '../src/backend/replica';
+import type { Down, IndexState, IndexedRoom, RoomSummary, Up } from '../src/backend/protocol.gen';
 import { settingsAtom } from '../src/app/state/settings';
 import { allRoomsAtom } from '../src/app/state/room-list/roomList';
 import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
+import { MediaClientProvider } from '../src/app/hooks/useMediaClient';
 import { SpecVersionsProvider } from '../src/app/hooks/useSpecVersions';
 import { ThemeContextProvider, LightTheme } from '../src/app/hooks/useTheme';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
@@ -89,35 +93,155 @@ const store = createStore();
 store.set(settingsAtom, { ...store.get(settingsAtom), encryptedSearchIndex: true });
 store.set(allRoomsAtom, { type: 'INITIALIZE', rooms: fixtures.map((f) => f.id) });
 
-const client = getMessageIndexClient();
+/**
+ * The backend of the page: the rooms of the fixtures, and an index that keeps
+ * counts only. Picking a room that has no timeline fails, a while later.
+ */
+/* eslint-disable class-methods-use-this */
+class FakeBackend implements Transport {
+  onMessage: (down: Down) => void = () => undefined;
 
-async function prepare() {
-  await client.init(me);
-  if (!client.isPersistentStorageAvailable()) throw new Error('OPFS unavailable');
-  if (empty) return;
-  const seed = fixtures.flatMap((fixture) =>
-    Array.from(
-      { length: fixture.indexed ?? 0 },
-      (_, i) =>
-        buildIndexableEvent({
-          eventId: `$seed-${fixture.id}-${i}`,
-          roomId: fixture.id,
-          sender: '@other:test',
-          originServerTs: i,
-          type: 'm.room.message',
-          content: { msgtype: 'm.text', body: `seed ${i}` },
-          myUserId: me,
-        })!
-    )
-  );
-  await client.indexEvents(seed);
+  private subs = new Map<number, { stream: string; seq: number }>();
+
+  readonly index = new Map<string, IndexedRoom>();
+
+  private enabled = true;
+
+  constructor() {
+    if (empty) return;
+    fixtures.forEach((fixture) => {
+      if (fixture.indexed) this.index.set(fixture.id, this.row(fixture.id, fixture.indexed));
+    });
+  }
+
+  private row = (roomId: string, messages: number, picked = false): IndexedRoom => ({
+    roomId,
+    messages,
+    picked,
+    history: picked ? 'fetching' : 'notPicked',
+    waitingForKeys: 0,
+  });
+
+  state(): IndexState {
+    return { enabled: this.enabled, rooms: [...this.index.values()] };
+  }
+
+  private snapshot(stream: string): unknown {
+    if (stream === 'searchIndex') return this.state();
+    if (stream === 'rooms') {
+      return fixtures.map(
+        (fixture) =>
+          ({
+            roomId: fixture.id,
+            name: fixture.name,
+            encrypted: fixture.encrypted !== false && !fixture.space,
+            isSpace: !!fixture.space,
+            membership: 'joined',
+          } as unknown as RoomSummary)
+      );
+    }
+    return undefined;
+  }
+
+  /** Sends the index's state again to whoever watches it. */
+  changed() {
+    this.subs.forEach((sub, id) => {
+      if (sub.stream !== 'searchIndex') return;
+      const seq = sub.seq + 1;
+      this.subs.set(id, { ...sub, seq });
+      this.onMessage({ t: 'snap', sub: id, seq, data: this.state() });
+    });
+  }
+
+  private async handle(method: string, args: Record<string, unknown>): Promise<unknown> {
+    const roomId = args.roomId as string;
+    switch (method) {
+      case 'search.pickRoom': {
+        const fixture = fixtures.find((f) => f.id === roomId);
+        if (fixture?.liveEvent === false) {
+          await new Promise((resolve) => {
+            setTimeout(resolve, 1500);
+          });
+          throw new Error('the room timeline is not ready');
+        }
+        const known = this.index.get(roomId);
+        this.index.set(roomId, this.row(roomId, known?.messages ?? 0, !!args.picked));
+        return null;
+      }
+      case 'search.forgetRoom':
+        this.index.delete(roomId);
+        return null;
+      case 'search.reset':
+        [...this.index.values()].forEach((room) => {
+          if (args.keepPicks && room.picked)
+            this.index.set(room.roomId, this.row(room.roomId, 0, true));
+          else this.index.delete(room.roomId);
+        });
+        return null;
+      case 'search.setIndexing':
+        this.enabled = !!args.enabled;
+        return null;
+      default:
+        throw new Error(`the harness does not answer ${method}`);
+    }
+  }
+
+  send(up: Up) {
+    if (up.t === 'sub') {
+      this.subs.set(up.id, { stream: up.stream, seq: 0 });
+      const data = this.snapshot(up.stream);
+      if (data !== undefined) this.onMessage({ t: 'snap', sub: up.id, seq: 0, data });
+      return;
+    }
+    if (up.t === 'unsub') {
+      this.subs.delete(up.id);
+      return;
+    }
+    if (up.t !== 'req') return;
+    this.handle(up.method, up.params as Record<string, unknown>).then(
+      (result) => {
+        this.onMessage({ t: 'res', id: up.id, ok: true, result });
+        if (up.method.startsWith('search.')) this.changed();
+      },
+      (error: Error) =>
+        this.onMessage({
+          t: 'res',
+          id: up.id,
+          ok: false,
+          error: { code: 'bad_request', message: error.message },
+        })
+    );
+  }
+
+  async stage(): Promise<never> {
+    throw new Error('the harness takes no files');
+  }
 }
 
+const backend = new FakeBackend();
+const replica = new Replica(new BackendClient(backend), { linger: 0 });
+
+/** Adds messages to a room's index, as the backend would while indexing. */
+const grow = (roomId: string, count: number) => {
+  const room = backend.index.get(roomId);
+  if (!room) return;
+  backend.index.set(roomId, { ...room, messages: room.messages + count });
+  backend.changed();
+};
+
 document.body.classList.add(configClass, varsClass, ...LightTheme.classNames);
-Object.assign(window, { searchHarness: { client, longName: LONG_NAME } });
+Object.assign(window, {
+  searchHarness: {
+    grow,
+    roomStatus: (roomId: string) => backend.index.get(roomId) ?? null,
+    longName: LONG_NAME,
+  },
+});
 
 function Harness() {
   const [open, setOpen] = useState(true);
+  // The client root keeps the room list open; the settings only look rooms up.
+  useStreamSize('rooms', {}, me);
   return (
     <>
       <output data-testid="settings-state">{open ? 'open' : 'closed'}</output>
@@ -130,24 +254,28 @@ function Harness() {
   );
 }
 
-prepare().then(() =>
-  createRoot(document.getElementById('root')!).render(
-    <Provider store={store}>
-      <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter>
-          <MatrixClientProvider value={mx}>
-            <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
-              <ThemeContextProvider value={LightTheme}>
-                <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
-                  <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
-                    <Harness />
-                  </OverlayContainerProvider>
-                </ScreenSizeProvider>
-              </ThemeContextProvider>
-            </SpecVersionsProvider>
-          </MatrixClientProvider>
-        </MemoryRouter>
-      </QueryClientProvider>
-    </Provider>
-  )
+createRoot(document.getElementById('root')!).render(
+  <BackendProvider replica={replica}>
+    <AccountProvider account={me}>
+      <Provider store={store}>
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter>
+            <MatrixClientProvider value={mx}>
+              <MediaClientProvider value={mx}>
+                <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
+                  <ThemeContextProvider value={LightTheme}>
+                    <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
+                      <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
+                        <Harness />
+                      </OverlayContainerProvider>
+                    </ScreenSizeProvider>
+                  </ThemeContextProvider>
+                </SpecVersionsProvider>
+              </MediaClientProvider>
+            </MatrixClientProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </Provider>
+    </AccountProvider>
+  </BackendProvider>
 );

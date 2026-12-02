@@ -3,26 +3,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Direction, EventType, MatrixEvent, Room } from 'matrix-js-sdk';
 import type { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
 import { useMatrixClient } from './useMatrixClient';
-import { extractIndexableEvent } from '../features/message-index/eventExtractor';
-import { getMessageIndexClient } from '../features/message-index/MessageIndexClient';
-import type { RoomIndexStatus, MentionCursor } from '../features/message-index/types';
-import { useSetting } from '../state/hooks/settings';
-import { settingsAtom } from '../state/settings';
 import { getMxIdLocalPart } from '../utils/matrix';
 import { matchesRecentMention } from '../notifications/mentions';
-import {
-  advanceIndexedMentions,
-  reopenIndexedMentions,
-  emptyIndexedMentionProgress,
-  IndexedMentionProgress,
-} from '../features/message-index/indexedMentionScanner';
-
-import { canSearchMentionNames } from '../features/message-index/nameMentionsQuery';
 import { getNotificationDisplayName } from '../notifications/displayName';
 
-const indexedScanCache = new Map<string, IndexedMentionProgress>();
-
-const PAGE_SIZE = 20;
 const HISTORY_BATCH_SIZE = 100;
 // Adaptive auto-scan bounds: the batch grows through empty stretches but never
 // exceeds SCAN_MAX_BATCH (large pages get slow/flaky server-side), and backs off
@@ -44,7 +28,6 @@ type RoomMentionsState = {
   error?: string;
   unavailableReason?: string;
   incomplete: boolean;
-  roomIndexStatus: RoomIndexStatus | null;
   scannedMessageCount: number;
   /** True when an encrypted room is being scanned live because its index is unavailable. */
   fallbackActive: boolean;
@@ -79,37 +62,33 @@ const liveScanCache = new Map<string, LiveScanCacheEntry>();
 const liveCacheKey = (userId: string, roomId: string, names: string[]) =>
   JSON.stringify([userId, roomId, names]);
 
+const POLL_START_TYPES = new Set(['m.poll.start', 'org.matrix.msc3381.poll.start']);
+
+const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
 const getMentionFromEvent = (
   event: MatrixEvent,
   myUserId: string,
   names: string[]
 ): RoomMentionItem | null => {
-  const indexable = extractIndexableEvent(
-    {
-      event_id: event.getId(),
-      sender: event.getSender(),
-      origin_server_ts: event.getTs(),
-      type: event.getType(),
-      content: event.getContent() as Record<string, unknown>,
-      unsigned: event.isRedacted() ? { redacted_because: true } : undefined,
-    },
-    event.getRoomId() ?? '',
-    myUserId
-  );
+  const type = event.getType();
+  const eventId = event.getId();
   if (
-    !indexable ||
-    !matchesRecentMention(indexable.effectiveContent, myUserId, names) ||
-    indexable.sender === myUserId
+    !eventId ||
+    event.isRedacted() ||
+    event.getSender() === myUserId ||
+    (type !== EventType.RoomMessage && type !== EventType.Sticker && !POLL_START_TYPES.has(type))
   )
     return null;
-
-  return {
-    eventId: indexable.eventId,
-    originServerTs: indexable.originServerTs,
-  };
+  // An edit counts as what it says now.
+  const content = event.getContent() as Record<string, unknown>;
+  const effectiveContent = asRecord(content['m.new_content']) ?? content;
+  if (!matchesRecentMention(effectiveContent, myUserId, names)) return null;
+  return { eventId, originServerTs: event.getTs() };
 };
-
-type ScanMode = 'unknown' | 'index' | 'live';
 
 type RoomMentionsControls = {
   loadMore: (count?: number, extend?: boolean) => Promise<void>;
@@ -124,7 +103,6 @@ export function useRoomMentions(
   includeNames = false
 ): RoomMentionsState & RoomMentionsControls {
   const mx = useMatrixClient();
-  const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
   const userId = mx.getUserId();
   const isEncrypted = room.hasEncryptionStateEvent();
   const displayName = getNotificationDisplayName(mx, room);
@@ -154,7 +132,6 @@ export function useRoomMentions(
     loadingMore: false,
     hasMore: true,
     incomplete: false,
-    roomIndexStatus: null,
     scannedMessageCount: 0,
     fallbackActive: false,
     decryptionFailures: 0,
@@ -175,11 +152,7 @@ export function useRoomMentions(
   const decryptionFailuresRef = useRef(0);
   // Oldest origin_server_ts seen across all scanned events; how far back we reached.
   const oldestScannedTsRef = useRef<number | undefined>(undefined);
-  // Chronological result cursor, independent of fallback scan progress.
-  const resultCursorRef = useRef<MentionCursor>(undefined);
-  const indexedProgressRef = useRef<IndexedMentionProgress>(undefined);
   const scanProgressRef = useRef(0);
-  const modeRef = useRef<ScanMode>('unknown');
   const hydratedRef = useRef(false);
   const loadingRef = useRef(false);
   // Mirrors `state.hasMore` so the auto-scan loop can read it synchronously
@@ -198,10 +171,7 @@ export function useRoomMentions(
     pendingTopRef.current = undefined;
     decryptionFailuresRef.current = 0;
     oldestScannedTsRef.current = undefined;
-    resultCursorRef.current = undefined;
-    indexedProgressRef.current = undefined;
     scanProgressRef.current = 0;
-    modeRef.current = 'unknown';
     hydratedRef.current = false;
     hasMoreRef.current = true;
     autoScanRef.current = false;
@@ -213,7 +183,6 @@ export function useRoomMentions(
       loadingMore: false,
       hasMore: true,
       incomplete: false,
-      roomIndexStatus: null,
       scannedMessageCount: 0,
       fallbackActive: false,
       decryptionFailures: 0,
@@ -233,32 +202,6 @@ export function useRoomMentions(
     });
   }, []);
 
-  // Decide once per menu session whether to read the local index or scan live.
-  // Encrypted rooms only use the index when indexing is enabled, persistent
-  // storage works, and continuous backfetching is on for this room; otherwise
-  // we fall back to a live scan (also the path for users whose SQLite/OPFS
-  // backend cannot initialize at all).
-  const resolveMode = useCallback(async (): Promise<'index' | 'live'> => {
-    if (modeRef.current !== 'unknown') return modeRef.current;
-
-    let mode: 'index' | 'live' = 'live';
-    if (isEncrypted && encryptedSearchIndex && userId) {
-      try {
-        const client = getMessageIndexClient();
-        await client.init(userId);
-        if (client.isPersistentStorageAvailable()) {
-          const status = await client.getRoomStatus(room.roomId);
-          if (status?.backfetchEnabled) mode = 'index';
-        }
-      } catch {
-        mode = 'live';
-      }
-    }
-
-    modeRef.current = mode;
-    return mode;
-  }, [isEncrypted, encryptedSearchIndex, userId, room.roomId]);
-
   const loadMore = useCallback(
     async (count: number = HISTORY_BATCH_SIZE, extend = true) => {
       if (!userId || loadingRef.current) return;
@@ -273,89 +216,6 @@ export function useRoomMentions(
       }));
 
       try {
-        const mode = await resolveMode();
-        if (!activeRef.current) return;
-
-        if (mode === 'index') {
-          // A stale fallback cache from a previous session is never read here, but
-          // drop it so it cannot grow unbounded once the room is indexed.
-          liveScanCache.delete(liveCacheKey(userId, room.roomId, names));
-
-          const client = getMessageIndexClient();
-          await client.init(userId);
-          if (!activeRef.current) return;
-
-          if (includeNames && !canSearchMentionNames(names)) {
-            const key = liveCacheKey(userId, room.roomId, names);
-            if (!indexedProgressRef.current) {
-              const cached = indexedScanCache.get(key);
-              // Resume a partially refreshed head, or revalidate new messages on reopen.
-              indexedProgressRef.current = cached
-                ? reopenIndexedMentions(cached)
-                : emptyIndexedMentionProgress();
-            }
-            const progress = await advanceIndexedMentions(
-              indexedProgressRef.current,
-              (cursor, newerThan, version, scannedFrom) =>
-                client.scanMentions(room.roomId, count, cursor, newerThan, version, scannedFrom),
-              (content) => matchesRecentMention(content, userId, names),
-              userId,
-              () => activeRef.current
-            );
-            if (!progress || !activeRef.current) return;
-            const status = await client.getRoomStatus(room.roomId);
-            if (!activeRef.current) return;
-            indexedProgressRef.current = progress;
-            indexedScanCache.set(key, progress);
-            // Keep the cache bounded across rooms/name changes.
-            if (indexedScanCache.size > 32)
-              indexedScanCache.delete(indexedScanCache.keys().next().value!);
-            mentionsRef.current = progress.mentions;
-            scanProgressRef.current += 1;
-            hasMoreRef.current = progress.refreshing || progress.hasOlder;
-            setState((current) => ({
-              ...current,
-              loading: false,
-              loadingMore: false,
-              hasMore: hasMoreRef.current,
-              incomplete: !(status?.isBackwardComplete ?? false),
-              roomIndexStatus: status,
-              mentions: progress.mentions,
-              scannedMessageCount: progress.scanned,
-              oldestScannedTs: progress.oldestTs,
-              fallbackActive: false,
-            }));
-            return;
-          }
-
-          const [status, result] = await Promise.all([
-            client.getRoomStatus(room.roomId),
-            client.mentionPage(
-              room.roomId,
-              names,
-              PAGE_SIZE,
-              resultCursorRef.current,
-              controller.signal
-            ),
-          ]);
-          if (!activeRef.current) return;
-          commitMentions(result.mentions);
-          resultCursorRef.current = result.cursor ?? resultCursorRef.current;
-          hasMoreRef.current = result.hasMore;
-          setState((current) => ({
-            ...current,
-            indexedResults: true,
-            loading: false,
-            loadingMore: false,
-            hasMore: result.hasMore,
-            incomplete: !(status?.isBackwardComplete ?? false),
-            roomIndexStatus: status,
-            mentions: mentionsRef.current,
-            fallbackActive: false,
-          }));
-          return;
-        }
-
         // Live scan: unencrypted rooms, and encrypted rooms with no usable index.
         //
         // The scanned history is modeled as ONE contiguous interval: `topEventId`
@@ -569,7 +429,6 @@ export function useRoomMentions(
           loadingMore: false,
           hasMore,
           incomplete: false,
-          roomIndexStatus: null,
           mentions: mentionsRef.current,
           scannedMessageCount: scannedIdsRef.current.size,
           fallbackActive: isEncrypted,
@@ -589,7 +448,7 @@ export function useRoomMentions(
         loadingRef.current = false;
       }
     },
-    [commitMentions, isEncrypted, mx, resolveMode, room, userId, names, includeNames]
+    [commitMentions, isEncrypted, mx, room, userId, names]
   );
 
   const stopAutoScan = useCallback(() => {
@@ -653,7 +512,6 @@ export function useRoomMentions(
         hasMore: false,
         incomplete: false,
         unavailableReason: 'You must be signed in to load mentions.',
-        roomIndexStatus: null,
         scannedMessageCount: 0,
         fallbackActive: false,
         decryptionFailures: 0,

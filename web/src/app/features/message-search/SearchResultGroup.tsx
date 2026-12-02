@@ -57,19 +57,14 @@ import { useRoomDetails } from '../../hooks/useRoomDetails';
 import { PowerIcon } from '../../components/power';
 import { copyToClipboard } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
-import { getMessageIndexClient } from '../message-index/MessageIndexClient';
-import { SearchEvent } from '../message-index/storedEventMapper';
-import type {
-  StoredMessage,
-  StoredMessageDebug,
-  StoredReactionSummary,
-} from '../message-index/types';
+import type { ReactionCount, SearchHit } from '../../../backend/protocol.gen';
+import { SearchEvent } from './searchIndex';
 import { useSetting } from '../../state/hooks/settings';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
 import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
 import { IImageContent } from '../../../types/matrix/common';
-import { useAccount } from '../../../backend/hooks';
+import { useAccount, useCommand } from '../../../backend/hooks';
 import { RoomSummary } from '../../../backend/protocol.gen';
 
 const POLL_START_TYPES = ['m.poll.start', 'org.matrix.msc3381.poll.start'];
@@ -96,24 +91,24 @@ type DebugSelection = {
   openThreadRootId?: string;
 };
 
-function SearchResultReactions({ reactions }: { reactions: StoredReactionSummary[] }) {
+function SearchResultReactions({ reactions }: { reactions: ReactionCount[] }) {
   const media = useMediaClient();
 
   return (
     <Box gap="100" wrap="Wrap" style={{ marginTop: config.space.S100 }}>
       {reactions.map((reaction) => (
-        <Chip key={reaction.reactionCanonicalKey} variant="Surface" radii="Pill">
+        <Chip key={reaction.key} variant="Surface" radii="Pill">
           <Box alignItems="Center" gap="100">
-            {reaction.reactionKind === 'custom' && reaction.reactionMxcUrl ? (
+            {reaction.key.startsWith('mxc://') ? (
               <img
-                src={media.mxcUrlToHttp(reaction.reactionMxcUrl) ?? reaction.reactionMxcUrl}
-                alt={reaction.shortcode ?? reaction.reactionMxcUrl}
+                src={media.mxcUrlToHttp(reaction.key) ?? reaction.key}
+                alt={reaction.shortcode ?? reaction.key}
                 style={{ width: 16, height: 16, objectFit: 'contain' }}
               />
             ) : (
-              <Text size="T200">{reaction.reactionUnicode}</Text>
+              <Text size="T200">{reaction.key}</Text>
             )}
-            {reaction.reactionKind === 'custom' && (
+            {reaction.key.startsWith('mxc://') && (
               <Text size="T200">{`:${reaction.shortcode ?? 'custom'}:`}</Text>
             )}
             <Text size="T200">{reaction.count}</Text>
@@ -198,6 +193,7 @@ export function SearchResultGroup({
   dateFormatString,
 }: SearchResultGroupProps) {
   const account = useAccount();
+  const command = useCommand();
   const rooms = useRooms();
   const media = useMediaClient();
   const mediaUrl = useMediaUrl();
@@ -361,36 +357,11 @@ export function SearchResultGroup({
     if (!debugSelection) return;
 
     const { event, item, mainEventId, openThreadRootId, roomId, roomName } = debugSelection;
-    const { storedMessage: cachedStoredMessage } = item;
-    let storedMessage: StoredMessage | null | undefined = cachedStoredMessage;
-    let storedMessageDebug: StoredMessageDebug | undefined;
-    let searchMatchDebug:
-      | {
-          query: string;
-          matches: boolean;
-        }
-      | undefined;
+    let indexed: SearchHit | null | undefined;
     try {
-      const client = getMessageIndexClient();
-      if (!client.isInitialized()) {
-        await client.init(account);
-      }
-      if (client.isInitialized() && client.isPersistentStorageAvailable()) {
-        storedMessageDebug = await client.getStoredMessageDebug(roomId, event.event_id);
-        storedMessage = storedMessageDebug.message;
-        const sanitizedQuery = searchTerm
-          ? searchTerm
-              .split(/\s+/)
-              .filter((w) => w.length > 0)
-              .map((w) => `"${w.replace(/"/g, '""')}"`)
-              .join(' ')
-          : '';
-        if (sanitizedQuery) {
-          searchMatchDebug = await client.debugSearchMatch(roomId, event.event_id, sanitizedQuery);
-        }
-      }
+      indexed = await command('search.message', { roomId, eventId: event.event_id });
     } catch {
-      // Preserve the rest of the debug payload if the worker lookup fails.
+      // Preserve the rest of the debug payload if the index cannot answer.
     }
 
     copyToClipboard(
@@ -414,22 +385,15 @@ export function SearchResultGroup({
             type: event.type,
             content: event.content,
           },
-          storedMessage: storedMessage ?? null,
-          ftsDebug: storedMessageDebug
-            ? {
-                rowId: storedMessageDebug.message?.row_id ?? null,
-                searchText: storedMessageDebug.message?.search_text ?? null,
-                ftsSearchText: storedMessageDebug.fts_search_text,
-              }
-            : null,
-          queryDebug: searchMatchDebug ?? null,
+          searchTerm: searchTerm ?? null,
+          indexed: indexed ?? null,
         },
         null,
         2
       )
     );
     closeDebugMenu();
-  }, [account, closeDebugMenu, debugSelection, highlights, searchTerm]);
+  }, [command, closeDebugMenu, debugSelection, highlights, searchTerm]);
 
   return (
     <Box direction="Column" gap="200" data-testid="search-result-group" data-room-id={room.roomId}>
@@ -546,9 +510,8 @@ export function SearchResultGroup({
                   </Box>
                 </Box>
                 {renderBody(event, displayName)}
-                {item.storedMessage?.reaction_summaries &&
-                  item.storedMessage.reaction_summaries.length > 0 && (
-                    <SearchResultReactions reactions={item.storedMessage.reaction_summaries} />
+                {item.indexed && item.indexed.reactions.length > 0 && (
+                    <SearchResultReactions reactions={item.indexed.reactions} />
                   )}
               </ModernLayout>
             </SequenceCard>

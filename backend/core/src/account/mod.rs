@@ -12,7 +12,6 @@ mod download;
 pub use download::{MediaDownload, Session, Within};
 #[cfg(test)]
 mod fake;
-mod feed;
 #[cfg(not(target_family = "wasm"))]
 mod loopback;
 mod matching;
@@ -43,14 +42,14 @@ use dirac_protocol::{
     CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
     HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
     NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite,
-    RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia,
-    RoomWarm, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages,
-    SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel,
-    TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
-    TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore,
-    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
-    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
+    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomInvite, RoomJoin,
+    RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm,
+    SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom,
+    SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit,
+    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
+    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -736,7 +735,6 @@ impl Inner {
                 reply::<RoomMarkRead>(self.active().await?.mark_room_read(p).await?)
             }
             Request::RoomWarm(p) => reply::<RoomWarm>(self.active().await?.warm(p).await?),
-            Request::RoomHistory(p) => reply::<RoomHistory>(self.active().await?.history(p).await?),
             Request::SearchMessages(p) => {
                 reply::<SearchMessages>(self.active().await?.search_messages(p).await?)
             }
@@ -903,7 +901,6 @@ impl Inner {
                 Subscribe::Typing(p) => active.typing_stream(p, emitter).await,
                 Subscribe::Notifications(_) => active.notifications_stream(emitter).await,
                 Subscribe::Devices(_) => active.devices_stream(emitter).await,
-                Subscribe::RoomEventsStream(_) => active.room_events_stream(emitter).await,
                 Subscribe::SearchIndexStream(_) => active.search_index_stream(emitter).await,
                 Subscribe::VerificationStream(_) => active.verification_stream(emitter).await,
                 Subscribe::UserVerificationStream(p) => {

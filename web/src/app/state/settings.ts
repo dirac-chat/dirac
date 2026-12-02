@@ -102,6 +102,11 @@ export interface Settings {
   notificationSettings: GlobalNotificationSettings;
   confirmExternalLinks: boolean;
 
+  /**
+   * Whether messages were indexed for search, from before the backend kept
+   * the index. Read once, to carry a choice not to index over to it
+   * (`OldSearchIndex`); the backend's `searchIndex` stream says now.
+   */
   encryptedSearchIndex: boolean;
   recentMentionsIncludeNames: boolean;
 

@@ -6,9 +6,8 @@ use serde_json::Value;
 use ts_rs::{TS, TypeVisitor};
 
 use crate::{
-    accounts::*, auth::*, common::*, crypto::*, devices::*, events::*, media::*, notifications::*,
-    profile::*, rooms::*, search::*, session::Session, timeline::*, typescript::Collector,
-    verification::*,
+    accounts::*, auth::*, common::*, crypto::*, devices::*, media::*, notifications::*, profile::*,
+    rooms::*, search::*, session::Session, timeline::*, typescript::Collector, verification::*,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -310,10 +309,6 @@ commands! {
     /// that matches it and does nothing. Unmuting deletes that rule, and
     /// leaves a rule of the same name that is not a mute alone.
     "notifications.muteRoom" => NotificationsMuteRoom(MuteRoomParams) -> (), Account;
-    /// A page of a room's history, going back from its newest event or from
-    /// where the page before ended. It comes straight from the homeserver and
-    /// touches no timeline: it is for indexing, not for showing.
-    "room.history" => RoomHistory(HistoryParams) -> History, Account;
     /// Gets a room ready before it is opened: its live timeline is built and
     /// holds a screenful of events, so that opening it shows them at once.
     /// The UI asks when the pointer or the keyboard focus reaches a room; the
@@ -506,9 +501,6 @@ streams! {
     /// it, again whenever the user's identity or the account's own changes,
     /// and when a verification is done.
     "userVerification" => UserVerificationStream(UserParams) -> Shape::Value, UserVerification, Account;
-    /// What the latest sync brought for an encrypted room, decrypted; `null`
-    /// before the first. Not a state to look at: each snapshot is a delivery.
-    "roomEvents" => RoomEventsStream(Empty) -> Shape::Value, Option<RoomEvents>, Account;
     /// The state of the search index: whether it runs, and its rooms.
     "searchIndex" => SearchIndexStream(Empty) -> Shape::Value, IndexState, Account;
     /// The latest event to notify about, once one arrived after the first

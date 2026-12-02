@@ -394,32 +394,6 @@ export type HelloParams = {
 protocolVersion: number, };
 
 /**
- * A page of a room's history, going back in time.
- */
-export type History = { 
-/**
- * The events, newest first, each as the full event: decrypted where
- * this device has the key, and as it was sent (`m.room.encrypted`)
- * where it has not.
- */
-events: Array<JsonValue>, 
-/**
- * Where the next page goes on from; absent at the start of the room.
- */
-end?: string, };
-
-export type HistoryParams = { roomId: string, 
-/**
- * Where to go on from: the `end` of the page before. Without it the
- * page starts at the room's newest event.
- */
-from?: string, 
-/**
- * How many events to ask the homeserver for, 100 at most.
- */
-limit: number, };
-
-/**
  * How far a room's history is indexed.
  */
 export type HistoryState = "notPicked" | "fetching" | "retrying" | "complete";
@@ -1080,29 +1054,6 @@ powerLevels: JsonValue,
  * unlimited power.
  */
 ownPowerLevel?: number, pinnedEventIds: Array<string>, fullyReadEventId?: string, membersLoaded: boolean, };
-
-/**
- * What a sync brought for one encrypted room. The `roomEvents` stream
- * carries one of these at a time; a consumer that must not miss any takes
- * each snapshot as it comes.
- */
-export type RoomEvents = { roomId: string, 
-/**
- * The events, oldest first, each as the full decrypted event. One this
- * device cannot decrypt (yet) is left out, and so is one sent before
- * this device existed: that is the room's history.
- */
-events: Array<JsonValue>, 
-/**
- * The sync skipped events before these: what came before the first of
- * them is not what was last delivered.
- */
-limited: boolean, 
-/**
- * These were delivered earlier without being readable, and are now:
- * their place in the room is where they were then, not at its end.
- */
-late: boolean, };
 
 export type RoomIdResult = { roomId: string, };
 
@@ -1912,7 +1863,6 @@ export interface Commands {
   'notifications.local': { params: Empty; result: Array<ListedNotification> };
   'notifications.setRules': { params: UnreadRules; result: null };
   'notifications.muteRoom': { params: MuteRoomParams; result: null };
-  'room.history': { params: HistoryParams; result: History };
   'room.warm': { params: WarmParams; result: null };
   'search.messages': { params: SearchParams; result: SearchPage };
   'search.count': { params: SearchFilter; result: number };
@@ -1977,7 +1927,6 @@ export interface Streams {
   'devices': { params: Empty; shape: 'keyed'; item: Device; snapshot: Array<Device>; op: KeyedOp<Device> };
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'userVerification': { params: UserParams; shape: 'value'; item: UserVerification; snapshot: UserVerification; op: never };
-  'roomEvents': { params: Empty; shape: 'value'; item: RoomEvents | null; snapshot: RoomEvents | null; op: never };
   'searchIndex': { params: Empty; shape: 'value'; item: IndexState; snapshot: IndexState; op: never };
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
@@ -2028,7 +1977,6 @@ export const COMMANDS = {
   'notifications.local': { scope: 'account' },
   'notifications.setRules': { scope: 'account' },
   'notifications.muteRoom': { scope: 'account' },
-  'room.history': { scope: 'account' },
   'room.warm': { scope: 'account' },
   'search.messages': { scope: 'account' },
   'search.count': { scope: 'account' },
@@ -2087,7 +2035,6 @@ export const STREAMS = {
   'devices': { scope: 'account', shape: 'keyed', key: 'deviceId' },
   'verification': { scope: 'account', shape: 'value' },
   'userVerification': { scope: 'account', shape: 'value' },
-  'roomEvents': { scope: 'account', shape: 'value' },
   'searchIndex': { scope: 'account', shape: 'value' },
   'notifications': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
