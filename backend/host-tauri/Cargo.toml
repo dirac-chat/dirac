@@ -26,6 +26,11 @@ percent-encoding = "2"
 base64 = "0.23"
 infer = { version = "0.22", default-features = false }
 
+[target.'cfg(unix)'.dependencies]
+# Startup removes a part file an unfinished save left only through a handle
+# on its folder (`unfinished.rs`), so no link is followed on the way.
+libc = "0.2.191"
+
 [target.'cfg(target_os = "android")'.dependencies]
 # Not called directly: media.rs answers a range with the range alone, which
 # is right on Android only since wry 0.57.1 keeps the webview's own skip to

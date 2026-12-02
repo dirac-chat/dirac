@@ -1,0 +1,466 @@
+//! The journal of the temporary files saves make beside a place the user
+//! picked, so that one a crash or an end of the app left behind is removed
+//! at the next start, and nothing else ever is.
+//!
+//! Each run of the app keeps its notes in a folder of its own, named by a
+//! token made up at its start, and holds a lock on `<token>.lock` beside it
+//! for as long as it runs. A start removes only what the runs that ended
+//! left, so two instances that share the cache never touch each other's
+//! saves.
+//!
+//! A note is written before its temporary file is made, and names the
+//! file's folder (as the system resolves it) and the file's name, which
+//! carries a random token. Once the file is made, the note gains the file's
+//! identity: its device and inode on Unix. At the next start a noted file is
+//! removed only when it is a regular file (a link is never followed), of the
+//! noted name, in a folder that still resolves to the noted one, and either
+//! of the noted identity or, for a note that gained none (a crash between
+//! the two writes, or a system without inodes), empty. Anything else is left
+//! alone, and the note dropped.
+
+use std::{
+    fs::File,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+use serde::{Deserialize, Serialize};
+
+/// What a note says about a temporary file.
+#[derive(Serialize, Deserialize)]
+struct Note {
+    /// The folder, as `canonicalize` gave it when the note was written, in
+    /// the platform's encoding, as hex.
+    dir: String,
+    /// The folder's device and inode (Unix).
+    #[serde(default)]
+    dir_identity: Option<(u64, u64)>,
+    /// The file's name in that folder.
+    name: String,
+    /// The file's device and inode, once it is made (Unix).
+    #[serde(default)]
+    identity: Option<(u64, u64)>,
+}
+
+/// The journal of this run, in `base`.
+pub(crate) struct Journal {
+    base: PathBuf,
+    run: String,
+    /// The lock that says this run is alive, once its folder is made.
+    lock: Mutex<Option<File>>,
+}
+
+impl Journal {
+    pub(crate) fn new(base: PathBuf, run: String) -> Self {
+        Self {
+            base,
+            run,
+            lock: Mutex::new(None),
+        }
+    }
+
+    /// The folder of this run's notes, made (and locked) the first time.
+    fn own(&self) -> std::io::Result<PathBuf> {
+        let dir = self.base.join(&self.run);
+        let mut lock = self.lock.lock().unwrap();
+        if lock.is_none() {
+            let made = !self.base.exists();
+            crate::save::private_dir(&self.base)?;
+            if made && let Some(parent) = self.base.parent() {
+                crate::save::sync_dir(parent)?;
+            }
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(self.base.join(format!("{}.lock", self.run)))?;
+            file.try_lock().map_err(std::io::Error::other)?;
+            crate::save::private_dir(&dir)?;
+            crate::save::sync_dir(&self.base)?;
+            *lock = Some(file);
+        }
+        Ok(dir)
+    }
+
+    /// This run's own folder, private to the user.
+    pub(crate) fn folder(&self) -> std::io::Result<PathBuf> {
+        self.own()
+    }
+
+    /// Notes, durably, that the save of `handle` is about to make the file
+    /// `name` in `dir`, and answers with the note to [`Self::made`] and
+    /// [`Self::done`].
+    pub(crate) fn begin(&self, handle: &str, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+        let own = self.own()?;
+        let note = own.join(handle);
+        let dir = dir.canonicalize()?;
+        let content = Note {
+            dir: hex(dir.as_os_str().as_encoded_bytes()),
+            dir_identity: identity(&std::fs::metadata(&dir)?),
+            name: name.to_owned(),
+            identity: None,
+        };
+        write_note(&note, &content)?;
+        crate::save::sync_dir(&own)?;
+        Ok(note)
+    }
+
+    /// Adds the identity of the file the save made to its note.
+    pub(crate) fn made(&self, note: &Path, file: &File) -> std::io::Result<()> {
+        let Some(identity) = identity(&file.metadata()?) else {
+            return Ok(());
+        };
+        let mut content: Note = serde_json::from_slice(&std::fs::read(note)?)?;
+        content.identity = Some(identity);
+        // Written beside it and moved over it: a note is whole or as it was.
+        let next = note.with_extension("next");
+        let _ = std::fs::remove_file(&next);
+        write_note(&next, &content)?;
+        std::fs::rename(&next, note)?;
+        crate::save::sync_dir(note.parent().unwrap_or(Path::new(".")))
+    }
+
+    /// Drops the note of a save whose file is in place or gone.
+    pub(crate) fn done(&self, note: &Path) {
+        let _ = std::fs::remove_file(note);
+    }
+
+    /// Removes what the runs that ended left, and their notes. Runs that are
+    /// still going (another instance) are left alone.
+    pub(crate) fn clean(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.base) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == self.run || name.starts_with(&format!("{}.", self.run)) {
+                continue;
+            }
+            if !kind.is_dir() {
+                // A lock is removed with its run's folder; one without a
+                // folder may be a run between making the two, and stays.
+                if !name.ends_with(".lock") {
+                    let _ = std::fs::remove_file(&path);
+                }
+                continue;
+            }
+            let lock_path = self.base.join(format!("{name}.lock"));
+            let lock = match File::open(&lock_path) {
+                Ok(lock) => Some(lock),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => continue,
+            };
+            if let Some(lock) = &lock
+                && lock.try_lock().is_err()
+            {
+                // Another instance, still running.
+                continue;
+            }
+            remove_noted(&path);
+            let _ = std::fs::remove_dir_all(&path);
+            let _ = std::fs::remove_file(&lock_path);
+        }
+    }
+}
+
+/// Removes what the notes in `run` name, where each may be removed.
+fn remove_noted(run: &Path) {
+    let Ok(notes) = std::fs::read_dir(run) else {
+        return;
+    };
+    for note in notes.filter_map(Result::ok) {
+        let Ok(bytes) = std::fs::read(note.path()) else {
+            continue;
+        };
+        let Ok(content) = serde_json::from_slice::<Note>(&bytes) else {
+            continue;
+        };
+        let handle = note.file_name().to_string_lossy().into_owned();
+        if content.name != crate::save::temporary_name(&handle) {
+            continue;
+        }
+        let Some(dir) = unhex(&content.dir) else {
+            continue;
+        };
+        // SAFETY: written from an `OsStr`'s encoded bytes by `begin`, on
+        // this platform.
+        let dir = PathBuf::from(unsafe { std::ffi::OsString::from_encoded_bytes_unchecked(dir) });
+        // The folder still resolves to the noted one: no link in its path
+        // now leads elsewhere.
+        if dir.canonicalize().ok().as_ref() != Some(&dir) {
+            continue;
+        }
+        match remove_if_ours(&dir, &content) {
+            Ok(true) => {
+                tracing::info!(path = %dir.join(&content.name).display(), "removed what an unfinished save left");
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!("leaving what an unfinished save left: {e}"),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+/// Whether a noted file is the one its save made: a regular file, of the
+/// noted identity, or empty when none was noted.
+fn ours(found: &std::fs::Metadata, note: &Note) -> bool {
+    found.file_type().is_file()
+        && match note.identity {
+            Some(noted) => identity(found) == Some(noted),
+            None => found.len() == 0,
+        }
+}
+
+/// Removes the noted file when it is the one its save made, looking it up
+/// and removing it through a handle on its folder, which is opened without
+/// following a link and must be the noted folder: nothing found through a
+/// link is ever looked at or removed.
+#[cfg(unix)]
+fn remove_if_ours(dir: &Path, note: &Note) -> std::io::Result<bool> {
+    use std::os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::ffi::OsStrExt,
+    };
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
+    let name = std::ffi::CString::new(note.name.as_bytes())?;
+    // SAFETY: a valid, terminated path; the descriptor is owned below.
+    let fd = unsafe {
+        libc::open(
+            path.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: just opened, and owned by nothing else.
+    let folder = unsafe { OwnedFd::from_raw_fd(fd) };
+    let folder = File::from(folder);
+    if note.dir_identity.is_none() || identity(&folder.metadata()?) != note.dir_identity {
+        return Ok(false);
+    }
+    let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: a valid descriptor and name, and room for the answer.
+    if unsafe {
+        libc::fstatat(
+            folder.as_raw_fd(),
+            name.as_ptr(),
+            found.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        let e = std::io::Error::last_os_error();
+        return if e.kind() == std::io::ErrorKind::NotFound {
+            Ok(false)
+        } else {
+            Err(e)
+        };
+    }
+    // SAFETY: filled by a successful `fstatat`.
+    let found = unsafe { found.assume_init() };
+    let regular = found.st_mode & libc::S_IFMT == libc::S_IFREG;
+    #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+    let found_identity = (found.st_dev as u64, found.st_ino as u64);
+    let is_ours = regular
+        && match note.identity {
+            Some(noted) => found_identity == noted,
+            None => found.st_size == 0,
+        };
+    if !is_ours {
+        return Ok(false);
+    }
+    // SAFETY: a valid descriptor and name.
+    if unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
+/// Removes the noted file when it is the one its save made. Without a
+/// file's identity here (Windows), only an empty file of the noted name
+/// goes: one a crash left with content in it stays.
+#[cfg(not(unix))]
+fn remove_if_ours(dir: &Path, note: &Note) -> std::io::Result<bool> {
+    let path = dir.join(&note.name);
+    let found = match std::fs::symlink_metadata(&path) {
+        Ok(found) => found,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if !ours(&found, note) {
+        return Ok(false);
+    }
+    std::fs::remove_file(&path)?;
+    Ok(true)
+}
+
+/// A file's device and inode, where the platform has them.
+fn identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
+}
+
+fn write_note(path: &Path, note: &Note) -> std::io::Result<()> {
+    let mut file = crate::save::private_file(path)?;
+    file.write_all(&serde_json::to_vec(note)?)?;
+    file.sync_all()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dirac-unfinished-{}",
+            dirac_core::util::random_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A save that began in `journal`, made its file in `picked` and wrote
+    /// `content`, and whose run then ended.
+    fn crashed(journal: &Journal, picked: &Path, content: &[u8], with_identity: bool) -> PathBuf {
+        let handle = crate::save::new_handle();
+        let name = crate::save::temporary_name(&handle);
+        let note = journal.begin(&handle, picked, &name).unwrap();
+        let path = picked.join(&name);
+        let mut file = crate::save::private_file(&path).unwrap();
+        file.write_all(content).unwrap();
+        if with_identity {
+            journal.made(&note, &file).unwrap();
+        }
+        path
+    }
+
+    fn ended(journal: Journal) {
+        drop(journal);
+    }
+
+    #[test]
+    fn a_file_the_ended_run_made_goes_and_nothing_else() {
+        let root = dir();
+        let picked = root.join("picked");
+        std::fs::create_dir_all(&picked).unwrap();
+        let base = root.join("unfinished-saves");
+        let old = Journal::new(base.clone(), "old".to_owned());
+        let made = crashed(&old, &picked, b"half", true);
+        // A note without the file's identity: only an empty file goes.
+        let empty = crashed(&old, &picked, b"", false);
+        let full = crashed(&old, &picked, b"someone's", false);
+        ended(old);
+        Journal::new(base.clone(), "new".to_owned()).clean();
+        assert!(!made.exists());
+        assert!(!empty.exists());
+        assert_eq!(std::fs::read(&full).unwrap(), b"someone's");
+        assert!(!base.join("old").exists());
+        assert!(!base.join("old.lock").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_file_that_took_the_noted_place_later_stays() {
+        let root = dir();
+        let picked = root.join("picked");
+        std::fs::create_dir_all(&picked).unwrap();
+        let base = root.join("unfinished-saves");
+        let old = Journal::new(base.clone(), "old".to_owned());
+        let made = crashed(&old, &picked, b"half", true);
+        // The file went, and another one came under its name.
+        std::fs::remove_file(&made).unwrap();
+        std::fs::write(&made, b"not the save's").unwrap();
+        ended(old);
+        Journal::new(base, "new".to_owned()).clean();
+        assert_eq!(std::fs::read(&made).unwrap(), b"not the save's");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_never_followed() {
+        let root = dir();
+        let picked = root.join("picked");
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(&picked).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let base = root.join("unfinished-saves");
+        let old = Journal::new(base.clone(), "old".to_owned());
+        // A link at the noted name: neither it nor what it leads to goes.
+        let at_link = crashed(&old, &picked, b"", false);
+        std::fs::remove_file(&at_link).unwrap();
+        let target = elsewhere.join("precious");
+        std::fs::write(&target, b"").unwrap();
+        std::os::unix::fs::symlink(&target, &at_link).unwrap();
+        ended(old);
+        Journal::new(base.clone(), "new".to_owned()).clean();
+        assert!(
+            std::fs::symlink_metadata(&at_link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(target.exists());
+
+        // The noted folder became a link to another folder that holds a
+        // file of the noted name: it stays.
+        let old = Journal::new(base.clone(), "older".to_owned());
+        let moved = root.join("moved");
+        std::fs::create_dir_all(&moved).unwrap();
+        let made = crashed(&old, &moved, b"", false);
+        let name = made.file_name().unwrap().to_owned();
+        std::fs::remove_dir_all(&moved).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &moved).unwrap();
+        std::fs::write(elsewhere.join(&name), b"").unwrap();
+        ended(old);
+        Journal::new(base, "newer".to_owned()).clean();
+        assert!(elsewhere.join(&name).exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_saves_of_a_run_still_going_are_left_alone() {
+        let root = dir();
+        let picked = root.join("picked");
+        std::fs::create_dir_all(&picked).unwrap();
+        let base = root.join("unfinished-saves");
+        let running = Journal::new(base.clone(), "running".to_owned());
+        let made = crashed(&running, &picked, b"half", true);
+        // Another instance starts while this one runs.
+        Journal::new(base.clone(), "other".to_owned()).clean();
+        assert!(made.exists());
+        assert!(base.join("running").exists());
+        ended(running);
+        Journal::new(base, "later".to_owned()).clean();
+        assert!(!made.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

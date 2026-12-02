@@ -88,6 +88,8 @@ pub(crate) struct Saves {
     /// Where downloads wait (in the app's cache).
     dir: PathBuf,
     ops: Mutex<HashMap<String, Op>>,
+    /// The temporary files this run's saves make beside a picked place.
+    journal: crate::unfinished::Journal,
 }
 
 struct Op {
@@ -165,9 +167,12 @@ const CANCELLED: &str = "cancelled";
 
 impl Saves {
     pub(crate) fn new(dir: PathBuf) -> Arc<Self> {
+        let journal =
+            crate::unfinished::Journal::new(dir.with_file_name("unfinished-saves"), new_handle());
         Arc::new(Self {
             dir,
             ops: Mutex::new(HashMap::new()),
+            journal,
         })
     }
 
@@ -176,14 +181,7 @@ impl Saves {
     /// left (see [`Content::replace_at`]).
     pub(crate) fn clean(&self) {
         let _ = std::fs::remove_dir_all(&self.dir);
-        remove_unfinished(&self.unfinished());
-    }
-
-    /// Where a save notes the temporary file it makes beside a picked place
-    /// until that file is in place or gone (in the app's cache, beside the
-    /// downloads, which [`Self::clean`] removes whole).
-    pub(crate) fn unfinished(&self) -> PathBuf {
-        self.dir.with_file_name("unfinished-saves")
+        self.journal.clean();
     }
 
     /// Ends every operation of a window: a reload or its end.
@@ -415,7 +413,7 @@ impl Saves {
 }
 
 /// A handle no page can guess: 128 random bits.
-fn new_handle() -> String {
+pub(crate) fn new_handle() -> String {
     format!(
         "{}{}",
         dirac_core::util::random_id(),
@@ -430,7 +428,7 @@ fn end(op: Op) {
 }
 
 /// Makes `dir`, readable by the user alone.
-fn private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -445,7 +443,7 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Makes a new file at `path`, readable and writable by the user alone.
-fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -754,13 +752,13 @@ impl Content {
     /// place, anything else is written to a new file beside `dest` first.
     /// A failure leaves `dest` as it was. Once this answers, the file is on
     /// disk under its name. A temporary file beside `dest` is noted in
-    /// `unfinished` until it is in place or gone, so that one an end of the
+    /// `journal` until it is in place or gone, so that one an end of the
     /// app left behind goes when the app next starts.
     fn replace_at(
         self,
         dest: &Path,
         stopped: &watch::Receiver<bool>,
-        unfinished: Option<&Path>,
+        journal: Option<&crate::unfinished::Journal>,
     ) -> std::io::Result<()> {
         let interrupted = || std::io::Error::new(std::io::ErrorKind::Interrupted, CANCELLED);
         let secret = self.is_secret();
@@ -789,25 +787,50 @@ impl Content {
             .parent()
             .ok_or_else(|| std::io::Error::other("no folder to save in"))?;
         let handle = new_handle();
-        let temporary = dir.join(temporary_name(&handle));
-        let note = unfinished
-            .map(|unfinished| note_unfinished(unfinished, &handle, &temporary))
+        let name = temporary_name(&handle);
+        let temporary = dir.join(&name);
+        let note = journal
+            .map(|journal| {
+                journal
+                    .begin(&handle, dir, &name)
+                    .map(|note| (journal, note))
+            })
             .transpose()?;
+        let forget = |note: Option<(&crate::unfinished::Journal, PathBuf)>| {
+            if let Some((journal, note)) = note {
+                journal.done(&note);
+            }
+        };
         // The user's alone until it is complete and in place.
         let mut file = match new_file(&temporary, true) {
             Ok(file) => file,
             Err(e) => {
-                note.map(std::fs::remove_file);
+                forget(note);
                 return Err(e);
             }
         };
+        if let Some((journal, note_path)) = &note
+            && let Err(e) = journal.made(note_path, &file)
+        {
+            drop(file);
+            let _ = std::fs::remove_file(&temporary);
+            journal.done(note_path);
+            return Err(e);
+        }
         // Then the access of the file it replaces, or of a new file of the
         // user's.
         #[cfg(unix)]
         let published = |file: &std::fs::File| match keep {
             _ if secret => Ok(()),
             Some(mode) => set_mode(file, mode),
-            None => set_mode(file, usual_mode(unfinished.unwrap_or(dir))?),
+            // Found in the journal's own folder, never in the user's.
+            None => set_mode(
+                file,
+                usual_mode(&match journal {
+                    Some(journal) => journal.folder()?,
+                    None => dir.to_owned(),
+                })?,
+            ),
         };
         #[cfg(not(unix))]
         let published = |_: &std::fs::File| Ok(());
@@ -827,60 +850,20 @@ impl Content {
             let _ = std::fs::remove_file(&temporary);
         }
         // Renamed or removed: nothing to clean up after.
-        if let Some(note) = note {
-            let _ = std::fs::remove_file(note);
-        }
+        forget(note);
         written
     }
 }
 
 /// The name of the temporary file a save of `handle` makes beside the
 /// place the user picked.
-fn temporary_name(handle: &str) -> String {
+pub(crate) fn temporary_name(handle: &str) -> String {
     format!(".{handle}.dirac-part")
-}
-
-/// Notes, durably, the temporary file of the save of `handle` in
-/// `unfinished`, and answers with the note.
-fn note_unfinished(unfinished: &Path, handle: &str, temporary: &Path) -> std::io::Result<PathBuf> {
-    private_dir(unfinished)?;
-    let note = unfinished.join(handle);
-    let mut file = private_file(&note)?;
-    file.write_all(temporary.as_os_str().as_encoded_bytes())?;
-    file.sync_all()?;
-    sync_dir(unfinished)?;
-    Ok(note)
-}
-
-/// Removes the temporary files noted in `unfinished` by saves that never
-/// finished, and the notes. Only a file of the name such a save gives it is
-/// removed.
-fn remove_unfinished(unfinished: &Path) {
-    let Ok(notes) = std::fs::read_dir(unfinished) else {
-        return;
-    };
-    for note in notes.filter_map(Result::ok) {
-        let handle = note.file_name().to_string_lossy().into_owned();
-        if let Ok(bytes) = std::fs::read(note.path()) {
-            // SAFETY: the bytes were written from an `OsStr` by
-            // `note_unfinished`, on this platform.
-            let temporary =
-                PathBuf::from(unsafe { std::ffi::OsString::from_encoded_bytes_unchecked(bytes) });
-            if temporary
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy() == temporary_name(&handle))
-            {
-                tracing::info!(path = %temporary.display(), "removing what an unfinished save left");
-                let _ = std::fs::remove_file(&temporary);
-            }
-        }
-        let _ = std::fs::remove_file(note.path());
-    }
 }
 
 /// Makes what was put in `dir` (a new name, a rename) last through a crash
 /// of the system: a file's own sync does not cover its name.
-fn sync_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
     #[cfg(not(unix))]
@@ -1004,7 +987,11 @@ fn write_picked<R: Runtime>(
 ) -> Result<(), String> {
     match picked {
         tauri_plugin_dialog::FilePath::Path(path) => content
-            .replace_at(&path, stopped, Some(&unfinished(app)))
+            .replace_at(
+                &path,
+                stopped,
+                Some(&app.state::<crate::HostState>().saves.journal),
+            )
             .map_err(|e| failure("saving the file", e)),
         // A document provider replaces nothing atomically: the document the
         // user picked is written in place, and a failure along the way
@@ -1031,15 +1018,14 @@ fn write_picked<R: Runtime>(
                 .to_file_path()
                 .map_err(|_| format!("cannot write to {url}"))?;
             content
-                .replace_at(&path, stopped, Some(&unfinished(app)))
+                .replace_at(
+                    &path,
+                    stopped,
+                    Some(&app.state::<crate::HostState>().saves.journal),
+                )
                 .map_err(|e| failure("saving the file", e))
         }
     }
-}
-
-/// Where saves note the temporary files they make beside a picked place.
-fn unfinished<R: Runtime>(app: &tauri::AppHandle<R>) -> PathBuf {
-    app.state::<crate::HostState>().saves.unfinished()
 }
 
 /// Whether `stem` names a Windows device, which Windows opens instead of a
@@ -1291,33 +1277,31 @@ mod tests {
     }
 
     #[test]
-    fn what_an_unfinished_save_left_beside_the_picked_place_goes_at_the_next_start() {
+    fn a_save_that_finishes_leaves_no_note_and_survives_the_next_start() {
         let dir = dir();
         let saves = Saves::new(dir.join("cache").join("downloads"));
         let picked = dir.join("picked");
         std::fs::create_dir_all(&picked).unwrap();
         let dest = picked.join("out.bin");
-        // A save noted, made its temporary file, and the app ended there.
-        let handle = new_handle();
-        let temporary = picked.join(temporary_name(&handle));
-        note_unfinished(&saves.unfinished(), &handle, &temporary).unwrap();
-        std::fs::write(&temporary, b"half").unwrap();
-        // A note whose file is not of a save's name: the file stays.
-        let other = picked.join("the user's own file");
-        std::fs::write(&other, b"mine").unwrap();
-        note_unfinished(&saves.unfinished(), &new_handle(), &other).unwrap();
-        // A save that finishes leaves no note.
         Content::Bytes(b"done".to_vec())
-            .replace_at(&dest, &go(), Some(&saves.unfinished()))
+            .replace_at(&dest, &go(), Some(&saves.journal))
             .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"done");
-        assert_eq!(std::fs::read_dir(saves.unfinished()).unwrap().count(), 2);
-        // The next start.
-        saves.clean();
-        assert!(!temporary.exists());
-        assert_eq!(std::fs::read(&other).unwrap(), b"mine");
+        let names = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+        assert_eq!(names(&picked), 1);
+        let journal = dir.join("cache").join("unfinished-saves");
+        let runs: Vec<_> = std::fs::read_dir(&journal)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().is_dir())
+            .collect();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(names(&runs[0].path()), 0);
+        // The next start, while this one runs, and after it ended.
+        Saves::new(dir.join("cache").join("downloads")).clean();
+        drop(saves);
+        Saves::new(dir.join("cache").join("downloads")).clean();
         assert_eq!(std::fs::read(&dest).unwrap(), b"done");
-        assert_eq!(std::fs::read_dir(saves.unfinished()).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 
