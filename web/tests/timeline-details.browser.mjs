@@ -1,7 +1,7 @@
 // What the timeline shows around messages, in the real app against a real
-// homeserver: the order of reactions, who has read a message, the people in
-// those lists, and the messages a pin names. Needs three accounts; see the
-// README.
+// homeserver: the room's beginning, the order of reactions, who has read a
+// message, the people in those lists, and the messages a pin names. Needs
+// three accounts; see the README.
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
@@ -67,12 +67,10 @@ const run = async (page) => {
   const timeline = page.getByTestId('timeline');
   const message = (text) => timeline.locator('[data-item-id]').filter({ hasText: text });
   const profile = page.getByTestId('user-profile');
-  // Closes the profile and the list under it, one Escape at a time.
-  const dismiss = () =>
+  // Closes the profile and the overlay under it, one Escape at a time.
+  const dismiss = (overlay) =>
     eventually(async () => {
-      const open =
-        (await profile.count()) +
-        (await page.locator('#portalContainer').evaluate((portal) => portal.childElementCount));
+      const open = (await profile.count()) + (await overlay.count());
       if (open > 0) await page.keyboard.press('Escape');
       return open === 0;
     }, PATIENCE);
@@ -92,6 +90,15 @@ const run = async (page) => {
   const reacted = message('first of three');
   await reacted.waitFor(PATIENCE);
 
+  // The room's beginning says who created it and when, and invites from there.
+  await timeline.getByText(/^Created by @.+ on \d{1,2} \w+ \d{4} /).waitFor(PATIENCE);
+  await timeline.getByRole('button', { name: 'Invite Member', exact: true }).click();
+  const inviteInput = page.getByPlaceholder('@username:server');
+  await inviteInput.waitFor(PATIENCE);
+  // A click outside the dialog closes it.
+  await page.mouse.click(4, 4);
+  await inviteInput.waitFor({ state: 'detached', ...PATIENCE });
+
   // The reaction more people gave comes first.
   await reacted.locator('[data-reaction-key="🎉"]').getByText('2').waitFor(PATIENCE);
   const keys = await reacted
@@ -106,7 +113,7 @@ const run = async (page) => {
   await reactor.waitFor(PATIENCE);
   await reactor.click();
   await profile.waitFor(PATIENCE);
-  await dismiss();
+  await dismiss(reactor);
 
   // A message was seen by everyone who read it or anything after it.
   await openMenu(reacted, 'Read Receipts');
@@ -117,14 +124,13 @@ const run = async (page) => {
   await inList(other).waitFor(PATIENCE);
   await friendInList.click();
   await profile.waitFor(PATIENCE);
-  await dismiss();
-  await seenBy.waitFor({ state: 'detached', ...PATIENCE });
+  await dismiss(seenBy);
 
   // The newest message only by who read that far.
   await openMenu(message('third of three'), 'Read Receipts');
   await inList(friend).waitFor(PATIENCE);
   assert.equal(await inList(other).count(), 0);
-  await dismiss();
+  await dismiss(seenBy);
 
   // A pin says which message it was about, and the preview shows it.
   await me.setState(room, 'm.room.pinned_events', '', { pinned: [second] });
@@ -173,6 +179,7 @@ try {
   console.log(
     JSON.stringify({
       browser: browserName,
+      intro: true,
       reactionOrder: true,
       readers: true,
       profiles: true,
