@@ -5915,6 +5915,8 @@ struct UploadGate {
     held: tokio::sync::watch::Sender<u32>,
     /// Bumped to cut every held upload.
     cut: tokio::sync::watch::Sender<u32>,
+    /// Held uploads that their client gave up on.
+    abandoned: tokio::sync::watch::Sender<u32>,
     /// Uploads passed to the homeserver.
     passed: Arc<std::sync::atomic::AtomicU32>,
     /// Whether sync requests wait before they are passed.
@@ -5939,6 +5941,7 @@ impl UploadGate {
             mode: Arc::new(std::sync::Mutex::new(Uploads::Pass)),
             held: tokio::sync::watch::channel(0).0,
             cut: tokio::sync::watch::channel(0).0,
+            abandoned: tokio::sync::watch::channel(0).0,
             passed: Default::default(),
             syncs_held: tokio::sync::watch::channel(false).0,
         };
@@ -5964,6 +5967,18 @@ impl UploadGate {
             .await
             .expect("timed out waiting for an upload to be held")
             .expect("the gate is there");
+    }
+
+    /// Waits until the client has given up on `count` held uploads in all.
+    async fn wait_abandoned(&self, count: u32) {
+        let mut abandoned = self.abandoned.subscribe();
+        tokio::time::timeout(
+            support::PATIENCE,
+            abandoned.wait_for(|abandoned| *abandoned >= count),
+        )
+        .await
+        .expect("timed out waiting for the client to give up an upload")
+        .expect("the gate is there");
     }
 
     /// Ends the connections of the uploads held so far.
@@ -6020,6 +6035,8 @@ impl UploadGate {
                     // Takes the file in and never answers.
                     let drain = async {
                         while client.read(&mut buffer).await.unwrap_or(0) > 0 {}
+                        // The client closed the connection.
+                        self.abandoned.send_modify(|abandoned| *abandoned += 1);
                         std::future::pending::<()>().await;
                     };
                     tokio::select! {
@@ -6564,6 +6581,11 @@ async fn attachments_go_through_the_send_queue() {
     )
     .await;
     gate.wait_held(4).await;
+    // And a file going up straight away, past the queue.
+    host.put_file("sixth", some_bytes(1024 * 1024, 6));
+    let sixth = ui.start::<p::TimelineSendAttachment>(Some(&bob), direct("sixth", "sixth.png"));
+    gate.wait_held(5).await;
+    let abandoned = *gate.abandoned.borrow();
     let fifth = ui
         .wait(timeline, "the fifth file's local echo", |r| {
             let echo = *attachments(&r.list, "fifth.png").first()?;
@@ -6578,6 +6600,13 @@ async fn attachments_go_through_the_send_queue() {
         .expect("the account's slot")
         .to_owned();
     ui.request::<p::AuthLogout>(Some(&bob), Empty {}).await;
+    // Both uploads stopped: nothing more of either leaves the device.
+    gate.wait_abandoned(abandoned + 2).await;
+    let error = ui
+        .answer::<p::TimelineSendAttachment>(sixth)
+        .await
+        .expect_err("the direct upload was stopped");
+    assert_eq!(error.code, ErrorCode::Cancelled, "{error:?}");
     let stores = matrix_sdk::Client::builder()
         .homeserver_url(&homeserver)
         .sqlite_store(dir.join("stores").join(&slot), None)

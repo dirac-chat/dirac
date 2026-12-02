@@ -1262,6 +1262,7 @@ impl Inner {
                             // What was queued must not go out when the
                             // account signs in again on these stores.
                             super::send_queue::purge(&session_client, &queue_gate).await;
+                            this.stop_uploads();
                             // The SDK may leave its sync in an error state
                             // for this: the session shows it as stopped.
                             ended.set(true);
@@ -1395,6 +1396,8 @@ impl Inner {
             super::stop_sync(&active.sync).await;
             // Before the stores go: nothing queued goes out after this.
             super::send_queue::purge(&active.client, &active.queue_gate).await;
+            // Files going up straight away, past the queue, are stopped too.
+            self.stop_uploads();
             let ended = match active.client.logout().await.context("logging out") {
                 Ok(()) => true,
                 // Signed out elsewhere, or by the homeserver.

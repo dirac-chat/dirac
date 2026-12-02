@@ -258,8 +258,8 @@ pub(crate) struct Inner {
     /// Gives up the single sign-on that is waiting for the browser.
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     sso_waiting: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    /// Stops each `media.upload` in flight that has a progress name, by
-    /// name.
+    /// Stops each upload in flight that has a progress name, by name:
+    /// `media.upload`, and `timeline.sendAttachment` with `direct`.
     uploads: Mutex<std::collections::HashMap<String, futures_util::future::AbortHandle>>,
 }
 
@@ -487,6 +487,21 @@ fn reply<C: Command>(result: C::Result) -> Result<Value> {
 }
 
 impl Inner {
+    /// Stops every upload in flight, for a session that ends: nothing of it
+    /// goes out anymore.
+    pub(super) fn stop_uploads(&self) {
+        let uploads: Vec<_> = self
+            .uploads
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, abort)| abort)
+            .collect();
+        for abort in uploads {
+            abort.abort();
+        }
+    }
+
     /// `media.upload`, or `timeline.sendAttachment` with `direct`. With a
     /// progress name, the connection that asked hears how far the upload got
     /// through `uploadProgress` events.
