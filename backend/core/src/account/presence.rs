@@ -1029,6 +1029,7 @@ async fn tell(active: &Active, state: PresenceState) {
 
     let status_read = presence.own.lock().unwrap().status_read;
     if !status_read {
+        turn(presence).await;
         match fetch(client, &active.user_id).await {
             Ok(response) => {
                 // Synapse answers a bare `offline` both when it keeps no
@@ -1100,6 +1101,7 @@ async fn tell(active: &Active, state: PresenceState) {
             }
             tracing::debug!(?state, "own presence told");
             if probe {
+                turn(presence).await;
                 self::probe(active).await;
             }
         }
@@ -1110,6 +1112,26 @@ async fn tell(active: &Active, state: PresenceState) {
                 own_failed(presence, error);
             }
         }
+    }
+}
+
+/// Waits until a check may be sent, and counts it: the account's own reads
+/// keep to the pace of the others.
+async fn turn(presence: &Presence) {
+    loop {
+        let now = Instant::now();
+        let free = {
+            let mut schedule = presence.schedule.lock().unwrap();
+            let free = schedule.fill.free_at(FILL, now);
+            if free <= now {
+                schedule.fill.record(now);
+            }
+            free
+        };
+        if free <= now {
+            return;
+        }
+        sleep(free.saturating_duration_since(now)).await;
     }
 }
 

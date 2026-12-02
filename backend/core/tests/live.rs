@@ -8429,6 +8429,29 @@ async fn presence_fills_a_big_room_at_the_pace() {
             std::time::Duration::from_secs(60)
         ),
     );
+    // The busiest second, request by request.
+    let busiest = checks
+        .iter()
+        .max_by_key(|start| {
+            checks
+                .iter()
+                .filter(|t| {
+                    **t >= **start && t.duration_since(**start) < std::time::Duration::from_secs(1)
+                })
+                .count()
+        })
+        .copied();
+    if let Some(start) = busiest {
+        let lines: Vec<String> = proxy
+            .lines("/presence/")
+            .into_iter()
+            .filter(|(t, _)| {
+                *t >= start && t.duration_since(start) < std::time::Duration::from_secs(1)
+            })
+            .map(|(t, line)| format!("+{}ms {line}", t.duration_since(start).as_millis()))
+            .collect();
+        eprintln!("busiest second: {lines:#?}");
+    }
     assert!(most_within(&checks, std::time::Duration::from_secs(1)) <= 5);
 
     // Hidden for as long: once the account's state is told, nothing.
