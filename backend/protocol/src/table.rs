@@ -313,6 +313,11 @@ commands! {
     /// where the page before ended. It comes straight from the homeserver and
     /// touches no timeline: it is for indexing, not for showing.
     "room.history" => RoomHistory(HistoryParams) -> History, Account;
+    /// A page of a room's history, going back from its newest event or from
+    /// where the page before ended, looked through for messages of others
+    /// that mention the user. It comes straight from the homeserver and
+    /// touches no timeline.
+    "room.mentions" => RoomMentions(MentionsParams) -> Mentions, Account;
     /// Gets a room ready before it is opened: its live timeline is built and
     /// holds a screenful of events, so that opening it shows them at once.
     /// The UI asks when the pointer or the keyboard focus reaches a room; the

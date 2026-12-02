@@ -3362,6 +3362,401 @@ async fn a_thread_keeps_its_replies_together() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Sends a text message and waits until the sender's timeline has its event
+/// ID.
+async fn send_text(
+    ui: &mut Ui,
+    account: &str,
+    timeline: u32,
+    room_id: &str,
+    content: Value,
+    reply_to: Option<&str>,
+) -> String {
+    let body = content["body"].as_str().unwrap_or_default().to_owned();
+    ui.request::<p::TimelineSend>(
+        Some(account),
+        SendParams {
+            room_id: room_id.to_owned(),
+            focus: Focus::Live,
+            content,
+            event_type: None,
+            reply_to: reply_to.map(str::to_owned),
+            txn_id: None,
+        },
+    )
+    .await;
+    ui.wait(timeline, "the message to be sent", |r| {
+        messages(&r.list)
+            .iter()
+            .rev()
+            .find(|(_, b)| *b == body)
+            .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
+    })
+    .await
+}
+
+/// Sends an edit and waits until the sender's timeline shows it on the
+/// message it edits.
+async fn send_edit(
+    ui: &mut Ui,
+    account: &str,
+    timeline: u32,
+    room_id: &str,
+    target: &str,
+    content: Value,
+) {
+    let body = content["m.new_content"]["body"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    ui.request::<p::TimelineSend>(
+        Some(account),
+        SendParams {
+            room_id: room_id.to_owned(),
+            focus: Focus::Live,
+            content,
+            event_type: None,
+            reply_to: None,
+            txn_id: None,
+        },
+    )
+    .await;
+    ui.wait(timeline, "the edit to show", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(item, b)| item["eventId"] == target && *b == body)
+            .then_some(())
+    })
+    .await
+}
+
+/// The bodies of the mentions in a page, as they read now.
+fn mention_bodies(page: &p::timeline::Mentions) -> Vec<String> {
+    page.mentions
+        .iter()
+        .map(|item| match &item.body {
+            p::timeline::EventBody::Message { content, .. } => {
+                content["body"].as_str().unwrap_or_default().to_owned()
+            }
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recent_mentions_are_found_in_the_history() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // Accounts whose other tests count neither devices nor notifications:
+    // this one adds a device to each, and notifications to both.
+    assert!(accounts.len() >= 10, "this test needs a tenth account");
+    let dir = data_dir("mentions");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let ivan = login(&mut ui, &homeserver, &accounts[6]).await;
+    let judy = login(&mut ui, &homeserver, &accounts[9]).await;
+    let judy_local = judy
+        .trim_start_matches('@')
+        .split(':')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    // An encrypted room: what is looked through is decrypted.
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&ivan),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Signal box",
+                    "invite": [judy.as_str()],
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let judy_rooms = ui.subscribe::<p::Rooms>(Some(&judy), Empty {}).await;
+    ui.wait(judy_rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&judy),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let ivan_rooms = ui.subscribe::<p::Rooms>(Some(&ivan), Empty {}).await;
+    ui.wait(ivan_rooms, "the room on Ivan's side", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    let members = ui
+        .subscribe::<p::Members>(
+            Some(&ivan),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    membership(&mut ui, members, &judy, "joined").await;
+    let ivan_timeline = ui
+        .subscribe::<p::Timeline>(Some(&ivan), live_timeline(&room_id))
+        .await;
+    let judy_timeline = ui
+        .subscribe::<p::Timeline>(Some(&judy), live_timeline(&room_id))
+        .await;
+
+    let pill = |text: &str| {
+        json!({
+            "msgtype": "m.text",
+            "body": format!("{judy_local}: {text}"),
+            "format": "org.matrix.custom.html",
+            "formatted_body": format!(
+                "<a href=\"https://matrix.to/#/{judy}\">{judy_local}</a>: {text}"
+            ),
+            "m.mentions": { "user_ids": [judy.as_str()] },
+        })
+    };
+    let plain = |text: &str| json!({ "msgtype": "m.text", "body": text, "m.mentions": {} });
+    let edit = |target: &str, new_content: Value| {
+        let body = format!("* {}", new_content["body"].as_str().unwrap());
+        json!({
+            "msgtype": "m.text",
+            "body": body,
+            "m.new_content": new_content,
+            "m.mentions": new_content["m.mentions"].clone(),
+            "m.relates_to": { "rel_type": "m.replace", "event_id": target },
+        })
+    };
+
+    let greeting = send_text(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        plain("hello everyone"),
+        None,
+    )
+    .await;
+    let answer = send_text(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        pill("the points need oiling"),
+        Some(&greeting),
+    )
+    .await;
+    send_text(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        plain(&format!("ask {judy_local} about the levers")),
+        None,
+    )
+    .await;
+    // A message that mentions her only once it is edited, and one that no
+    // longer does after its edit.
+    let draft = send_text(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        plain("draft"),
+        None,
+    )
+    .await;
+    send_edit(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        &draft,
+        edit(&draft, pill("the signal is green")),
+    )
+    .await;
+    let retracted = send_text(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        pill("wrong person"),
+        None,
+    )
+    .await;
+    send_edit(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        &retracted,
+        edit(&retracted, plain("never mind")),
+    )
+    .await;
+    for n in 1..=8 {
+        send_text(
+            &mut ui,
+            &ivan,
+            ivan_timeline,
+            &room_id,
+            plain(&format!("filler {n}")),
+            None,
+        )
+        .await;
+    }
+    // Her own mention of herself does not count.
+    send_text(
+        &mut ui,
+        &judy,
+        judy_timeline,
+        &room_id,
+        pill("note to self"),
+        None,
+    )
+    .await;
+    ui.wait(
+        judy_timeline,
+        "the history to be readable on Judy's side",
+        |r| {
+            messages(&r.list)
+                .iter()
+                .any(|(_, body)| *body == "filler 8")
+                .then_some(())
+        },
+    )
+    .await;
+
+    let page = |names: bool, from: Option<String>, until: Option<String>, limit: u32| {
+        p::timeline::MentionsParams {
+            room_id: room_id.clone(),
+            names,
+            from,
+            until,
+            limit,
+        }
+    };
+
+    // The whole history at once: the mentions by ID, newest first, as they
+    // read now.
+    let all = ui
+        .request::<p::RoomMentions>(Some(&judy), page(false, None, None, 1000))
+        .await;
+    let signal = format!("{judy_local}: the signal is green");
+    let points = format!("{judy_local}: the points need oiling");
+    assert_eq!(mention_bodies(&all), [signal.clone(), points.clone()]);
+    assert_eq!(all.undecryptable, 0, "every message was read");
+    assert!(all.end.is_none(), "one page held the whole history");
+    assert!(!all.reached);
+    let edited = &all.mentions[0];
+    assert!(edited.edited, "the edit is shown");
+    assert_eq!(edited.event_id.as_deref(), Some(draft.as_str()));
+    assert_eq!(edited.sender, ivan);
+    // The mention that answers another message says which.
+    let replied = &all.mentions[1];
+    assert_eq!(replied.event_id.as_deref(), Some(answer.as_str()));
+    let reply = replied.in_reply_to.as_ref().expect("the answer replies");
+    assert_eq!(reply.event_id, greeting);
+    match &reply.event {
+        p::timeline::Embedded::Ready { event } => match &event.body {
+            p::timeline::EventBody::Message { content, .. } => {
+                assert_eq!(content["body"], "hello everyone")
+            }
+            other => panic!("the greeting: {other:?}"),
+        },
+        other => panic!("the replied-to message: {other:?}"),
+    }
+
+    // With names, the message that only names her counts too.
+    let named = ui
+        .request::<p::RoomMentions>(Some(&judy), page(true, None, None, 1000))
+        .await;
+    assert_eq!(
+        mention_bodies(&named),
+        [
+            signal.clone(),
+            format!("ask {judy_local} about the levers"),
+            points.clone(),
+        ]
+    );
+
+    // Page by page, the same history is looked through to its start.
+    let mut from = None;
+    let mut scanned = 0;
+    let mut found = Vec::new();
+    let mut pages = 0;
+    loop {
+        let part = ui
+            .request::<p::RoomMentions>(Some(&judy), page(false, from.clone(), None, 4))
+            .await;
+        pages += 1;
+        scanned += part.scanned;
+        found.extend(
+            part.mentions
+                .iter()
+                .filter_map(|item| item.event_id.clone()),
+        );
+        if part.end.is_none() {
+            break;
+        }
+        assert!(pages < 100, "the history ends");
+        from = part.end;
+    }
+    assert!(pages > 3, "the history took several pages");
+    assert_eq!(scanned, all.scanned, "every event was looked at once");
+    assert!(found.contains(&answer), "{found:?}");
+
+    // Looking again from the newest event stops where the last look began,
+    // and what came since is all it reads.
+    let newest = all.newest.clone().expect("the page had events");
+    let again = ui
+        .request::<p::RoomMentions>(Some(&judy), page(false, None, Some(newest.clone()), 1000))
+        .await;
+    assert!(again.reached);
+    assert_eq!(again.scanned, 0);
+    assert!(again.end.is_none());
+    let later = send_text(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        pill("one more thing"),
+        None,
+    )
+    .await;
+    ui.wait(judy_timeline, "the new mention on Judy's side", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| body.ends_with("one more thing"))
+            .then_some(())
+    })
+    .await;
+    let since = ui
+        .request::<p::RoomMentions>(Some(&judy), page(false, None, Some(newest.clone()), 1000))
+        .await;
+    assert!(since.reached);
+    assert_eq!(since.scanned, 1);
+    assert_eq!(since.newest.as_deref(), Some(later.as_str()));
+    assert_eq!(
+        mention_bodies(&since),
+        [format!("{judy_local}: one more thing")]
+    );
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn account_data_after_sync_is_never_the_stale_copy() {
     const TYPE: &str = "com.example.probe";

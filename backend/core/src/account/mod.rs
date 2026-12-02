@@ -17,6 +17,7 @@ mod feed;
 mod loopback;
 mod matching;
 mod media;
+mod mentions;
 mod notifications;
 mod profile;
 mod raw;
@@ -43,12 +44,12 @@ use dirac_protocol::{
     HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
     NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
     RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite,
-    RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia,
-    RoomWarm, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate,
-    TimelineReact, TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore,
-    UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel,
-    VerificationConfirm, VerificationRequest, VerificationRequestUser, VerificationScan,
-    VerificationStartSas,
+    RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMentions, RoomSetState, RoomSetTyping,
+    RoomUnban, RoomVia, RoomWarm, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
+    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
+    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -732,6 +733,9 @@ impl Inner {
             }
             Request::RoomWarm(p) => reply::<RoomWarm>(self.active().await?.warm(p).await?),
             Request::RoomHistory(p) => reply::<RoomHistory>(self.active().await?.history(p).await?),
+            Request::RoomMentions(p) => {
+                reply::<RoomMentions>(self.active().await?.mentions(p).await?)
+            }
             Request::NotificationsLocal(_) => {
                 reply::<NotificationsLocal>(self.active().await?.local_notifications().await)
             }

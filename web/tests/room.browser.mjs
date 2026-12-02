@@ -482,6 +482,37 @@ const run = async (page) => {
   await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click();
   await message('yes, all green').waitFor(PATIENCE);
 
+  // Recent mentions lists what others wrote to the account, as the timeline
+  // shows it, and opens it where it stands. Names count on request.
+  const localpart = me.userId.slice(1).split(':')[0];
+  const shout = await friend.sendEvent(talk, 'm.room.message', {
+    msgtype: 'm.text',
+    body: `${localpart}: the release is out`,
+    format: 'org.matrix.custom.html',
+    formatted_body: `<a href="https://matrix.to/#/${me.userId}">${localpart}</a>: the release is out`,
+    'm.mentions': { user_ids: [me.userId] },
+  });
+  const ask = await friend.sendEvent(talk, 'm.room.message', {
+    msgtype: 'm.text',
+    body: `ask ${localpart} about the keys`,
+    'm.mentions': {},
+  });
+  await message(`ask ${localpart} about the keys`).waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Recent mentions' }).click();
+  const mentions = page.getByTestId('mentions-menu');
+  const shoutCard = mentions.locator(`[data-event-id="${shout}"]`);
+  await shoutCard.getByText('the release is out', { exact: false }).waitFor(PATIENCE);
+  assert.equal(await mentions.locator(`[data-event-id="${ask}"]`).count(), 0);
+  await mentions.getByRole('tab', { name: '@mentions + names' }).click();
+  await mentions
+    .locator(`[data-event-id="${ask}"]`)
+    .getByText('about the keys', { exact: false })
+    .waitFor(PATIENCE);
+  await mentions.getByRole('tab', { name: '@mentions', exact: true }).click();
+  await shoutCard.getByRole('button', { name: 'Open', exact: true }).click();
+  await eventually(() => page.url().includes(encodeURIComponent(shout)), PATIENCE);
+  assert.equal(await mentions.count(), 0);
+
   assert.deepEqual(errors, []);
 };
 
@@ -533,6 +564,7 @@ try {
       jumps: true,
       pins: true,
       paging: true,
+      mentions: true,
     })
   );
   await context.close();

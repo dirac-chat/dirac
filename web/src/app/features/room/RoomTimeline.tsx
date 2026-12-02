@@ -47,14 +47,6 @@ import {
   EventDeveloperInfo,
   UtdContent,
 } from '../../components/message';
-import {
-  factoryRenderLinkifyWithMention,
-  getHtmlParser,
-  LINKIFY_OPTS,
-  makeMentionCustomProps,
-  MessageRenderContext,
-  renderMention,
-} from '../../plugins/react-custom-html-parser';
 import { getEventDisplayBody } from '../../utils/room';
 import { useSetting } from '../../state/hooks/settings';
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../state/settings';
@@ -76,8 +68,6 @@ import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
 import { MessageContent } from '../../components/RenderMessageContent';
 import { Image } from '../../components/media';
 import { ImageViewer } from '../../components/image-viewer';
-import { useMentionClickHandler } from '../../hooks/useMentionClickHandler';
-import { useSpoilerClickHandler } from '../../hooks/useSpoilerClickHandler';
 import { TimelineEventErrorBoundary } from '../../components/error-boundary';
 import { getPowerLevelTag, PowerLevelTags } from '../../hooks/usePowerLevelTags';
 import { SenderLook, useSenderLook } from '../../hooks/usePowerTags';
@@ -93,9 +83,7 @@ import { useAccount, useCommand, useStreamList, useStreamStatus } from '../../..
 import { OwnPermissions } from '../../hooks/useRoomDetails';
 import { memberName, useMemberLookup } from '../../hooks/useMembers';
 import { useRooms } from '../../hooks/useRooms';
-import { roomIdForAlias } from '../../state/rooms';
-import { isRoomAlias } from '../../utils/matrix';
-import { useMediaClient } from '../../hooks/useMediaClient';
+import { useMessageParsing } from './useMessageParsing';
 import { TimelineRow, buildRows, reachedStart } from './timelineRows';
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
@@ -561,7 +549,6 @@ export function RoomTimeline({
   const spaceId = useSpaceIdOptionally();
   const account = useAccount();
   const command = useCommand();
-  const media = useMediaClient();
   const rooms = useRooms();
   const memberOf = useMemberLookup(roomId);
 
@@ -632,41 +619,7 @@ export function RoomTimeline({
   // ---- names and links inside messages
 
   const nameOf = useCallback((userId: string) => memberName(memberOf(userId), userId), [memberOf]);
-  const renderContext = useMemo<MessageRenderContext>(
-    () => ({
-      userId: account,
-      room: (roomIdOrAlias) => {
-        const id = isRoomAlias(roomIdOrAlias)
-          ? roomIdForAlias(rooms, roomIdOrAlias)
-          : roomIdOrAlias;
-        const found = id ? rooms.get(id) : undefined;
-        return found ? { roomId: found.roomId, name: found.name } : undefined;
-      },
-      memberName: (userId) => memberOf(userId)?.displayName ?? undefined,
-      mediaUrl: (mxcUrl) => media.mxcUrlToHttp(mxcUrl),
-    }),
-    [account, rooms, memberOf, media]
-  );
-  const mentionClickHandler = useMentionClickHandler(roomId);
-  const spoilerClickHandler = useSpoilerClickHandler();
-  const linkifyOpts = useMemo<LinkifyOpts>(
-    () => ({
-      ...LINKIFY_OPTS,
-      render: factoryRenderLinkifyWithMention((href) =>
-        renderMention(renderContext, roomId, href, makeMentionCustomProps(mentionClickHandler))
-      ),
-    }),
-    [renderContext, roomId, mentionClickHandler]
-  );
-  const htmlReactParserOptions = useMemo<HTMLReactParserOptions>(
-    () =>
-      getHtmlParser(renderContext, roomId, {
-        linkifyOpts,
-        handleSpoilerClick: spoilerClickHandler,
-        handleMentionClick: mentionClickHandler,
-      }),
-    [renderContext, roomId, linkifyOpts, spoilerClickHandler, mentionClickHandler]
-  );
+  const { linkifyOpts, htmlReactParserOptions } = useMessageParsing(roomId, memberOf);
 
   const parseState = useMemo(
     () =>

@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -637,6 +637,68 @@ nameAmbiguous: boolean, ignored: boolean, };
 export type MemberActionParams = { roomId: string, userId: string, reason?: string, };
 
 export type Membership = "joined" | "invited" | "knocked" | "left" | "banned";
+
+/**
+ * What a page of history held for `room.mentions`.
+ */
+export type Mentions = { 
+/**
+ * The messages of others in the page that mention the user as they read
+ * now (with their latest edit), newest first, each as a timeline shows
+ * it. Edits are not listed apart from what they edit.
+ */
+mentions: Array<EventItem>, 
+/**
+ * How many events the page held, short of `until`.
+ */
+scanned: number, 
+/**
+ * How many of them this device could not decrypt.
+ */
+undecryptable: number, 
+/**
+ * The newest event of the page.
+ */
+newest?: string, 
+/**
+ * When the oldest event of the page was sent.
+ */
+oldestTs?: number, 
+/**
+ * Where the next page goes on from; absent once the page held the
+ * room's first event or nothing at all, and when it got to `until`.
+ */
+end?: string, 
+/**
+ * The page got to `until`.
+ */
+reached: boolean, };
+
+/**
+ * A page of a room's history to look through for messages that mention the
+ * user.
+ */
+export type MentionsParams = { roomId: string, 
+/**
+ * Also count the user's display name in the room and their user name
+ * where the text has them as whole words.
+ */
+names: boolean, 
+/**
+ * Where to go on from: the `end` of the page before. Without it the
+ * page starts at the room's newest event.
+ */
+from?: string, 
+/**
+ * An event an earlier page looked at: the page ends short of it, and
+ * says that it got there.
+ */
+until?: string, 
+/**
+ * How many events to ask the homeserver for, 1000 at most. It may
+ * answer with fewer.
+ */
+limit: number, };
 
 /**
  * What an ordinary message (one that does not mention the user) does.
@@ -1625,6 +1687,7 @@ export interface Commands {
   'notifications.setRules': { params: UnreadRules; result: null };
   'notifications.muteRoom': { params: MuteRoomParams; result: null };
   'room.history': { params: HistoryParams; result: History };
+  'room.mentions': { params: MentionsParams; result: Mentions };
   'room.warm': { params: WarmParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
   'crypto.recover': { params: RecoverParams; result: null };
@@ -1731,6 +1794,7 @@ export const COMMANDS = {
   'notifications.setRules': { scope: 'account' },
   'notifications.muteRoom': { scope: 'account' },
   'room.history': { scope: 'account' },
+  'room.mentions': { scope: 'account' },
   'room.warm': { scope: 'account' },
   'account.setData': { scope: 'account' },
   'crypto.recover': { scope: 'account' },

@@ -1,102 +1,51 @@
-/* eslint-disable react/destructuring-assignment */
-import React, { MouseEventHandler, ReactNode, useMemo } from 'react';
-import { MatrixEvent, Room } from 'matrix-js-sdk';
-import { M_POLL_START } from 'matrix-js-sdk/lib/@types/polls';
-import { M_TEXT } from 'matrix-js-sdk/lib/@types/extensible_events';
-import { Avatar, Box, Chip, Icon, Icons, Text, color } from 'folds';
-import { Opts as LinkifyOpts } from 'linkifyjs';
+import React, { MouseEventHandler, ReactNode, useCallback } from 'react';
 import { HTMLReactParserOptions } from 'html-react-parser';
+import { Opts as LinkifyOpts } from 'linkifyjs';
+import { Avatar, Box, Chip, Icon, Icons, Text, color } from 'folds';
 import {
   AvatarBase,
   DefaultPlaceholder,
+  EmbeddedReply,
   ImageContent,
-  MessageNotDecryptedContent,
   MessageUnsupportedContent,
   ModernLayout,
   MSticker,
   RedactedContent,
-  Reply,
   Time,
   Username,
   UsernameBold,
+  UtdContent,
 } from '../../../components/message';
 import { UserAvatar } from '../../../components/user-avatar';
-import { GetContentCallback, MessageEvent, StablePollStart } from '../../../../types/matrix/room';
-import { useRoomEvent } from '../../../hooks/useRoomEvent';
-import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import {
-  getEditedEvent,
-  getMemberAvatarMxc,
-  getMemberDisplayName,
-  isThreadFallbackRelation,
-} from '../../../utils/room';
-import { getMxIdLocalPart, mxcUrlToHttp } from '../../../utils/matrix';
-import { useMentionClickHandler } from '../../../hooks/useMentionClickHandler';
-import { useSpoilerClickHandler } from '../../../hooks/useSpoilerClickHandler';
-import {
-  factoryRenderLinkifyWithMention,
-  getReactCustomHtmlParser,
-  LINKIFY_OPTS,
-  makeMentionCustomProps,
-  renderMatrixMention,
-} from '../../../plugins/react-custom-html-parser';
-import { RenderMatrixEvent, useMatrixEventRenderer } from '../../../hooks/useMatrixEventRenderer';
-import { RenderMessageContent } from '../../../components/RenderMessageContent';
+import { MessageContent } from '../../../components/RenderMessageContent';
+import { Image } from '../../../components/media';
+import { ImageViewer } from '../../../components/image-viewer';
+import { PowerIcon } from '../../../components/power';
+import * as customHtmlCss from '../../../styles/CustomHtml.css';
+import { EventItem, PollState } from '../../../../backend/protocol.gen';
+import { IImageContent } from '../../../../types/matrix/common';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { useRoomMediaAutoLoad } from '../../../state/hooks/hiddenMedia';
-import * as customHtmlCss from '../../../styles/CustomHtml.css';
-import { EncryptedContent } from '../message';
-import { Image } from '../../../components/media';
-import { ImageViewer } from '../../../components/image-viewer';
-import { usePowerLevelTags } from '../../../hooks/usePowerLevelTags';
-import { useTheme } from '../../../hooks/useTheme';
-import { PowerIcon } from '../../../components/power';
-import colorMXID from '../../../../util/colorMXID';
-import { useIsDirectRoom } from '../../../hooks/useRoom';
-import { useRoomCreators } from '../../../hooks/useRoomCreators';
-import { usePowerLevelsContext } from '../../../hooks/usePowerLevels';
-import {
-  GetMemberPowerTag,
-  getPowerTagIconSrc,
-  useAccessiblePowerTagColors,
-  useGetMemberPowerTag,
-} from '../../../hooks/useMemberPowerTag';
-import { useRoomCreatorsTag } from '../../../hooks/useRoomCreatorsTag';
+import { SenderLook, useSenderLook } from '../../../hooks/usePowerTags';
+import { useRoomDetails } from '../../../hooks/useRoomDetails';
+import { memberName, useMember, useMemberLookup } from '../../../hooks/useMembers';
+import { useMediaUrl } from '../../../hooks/useMediaClient';
+import { useMessageParsing } from '../useMessageParsing';
 
-function getPollSummary(event: MatrixEvent): { question: string; answers: string[] } | null {
-  const content = event.getContent<Record<string, unknown>>();
-  const pollData = (content[M_POLL_START.name] ?? content[M_POLL_START.altName]) as
-    | Record<string, unknown>
-    | undefined;
-  if (!pollData) return null;
-  const q = pollData.question as Record<string, unknown> | undefined;
-  const question =
-    (q && ((q[M_TEXT.name] ?? q[M_TEXT.altName] ?? q.body) as string | undefined)) || '';
-  const answers = Array.isArray(pollData.answers)
-    ? (pollData.answers as Array<Record<string, unknown>>)
-        .map((a) => ((a[M_TEXT.name] ?? a[M_TEXT.altName] ?? a.body) as string | undefined) ?? '')
-        .filter((t) => t.length > 0)
-    : [];
-  return { question, answers };
-}
+const asObject = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
 
-function PollSummary({ event }: { event: MatrixEvent }) {
-  const poll = getPollSummary(event);
-  if (!poll) {
-    return (
-      <Text size="T400" priority="300">
-        Poll
-      </Text>
-    );
-  }
+function PollSummary({ poll }: { poll: PollState }) {
+  const answers = poll.answers.map((answer) => answer.text).filter((text) => text.length > 0);
   return (
     <Box grow="Yes" direction="Column" gap="100">
       <Text size="T400">
         <b>{`📊 ${poll.question || 'Poll'}`}</b>
       </Text>
-      {poll.answers.slice(0, 5).map((answer, i) => (
+      {answers.slice(0, 5).map((answer, i) => (
         // eslint-disable-next-line react/no-array-index-key
         <Text key={`${i}-${answer}`} size="T300" priority="300">
           {answer}
@@ -106,313 +55,170 @@ function PollSummary({ event }: { event: MatrixEvent }) {
   );
 }
 
-type UseRoomEventSummaryRendererResult = {
-  renderMatrixEvent: RenderMatrixEvent<[MatrixEvent, string, GetContentCallback]>;
-  getMemberPowerTag: GetMemberPowerTag;
-  accessibleTagColors: Map<string, string>;
-  legacyUsernameColor: boolean;
+export type RoomEventSummaryRenderer = {
+  roomId: string;
+  mediaAutoLoad: boolean;
+  urlPreview: boolean;
+  htmlReactParserOptions: HTMLReactParserOptions;
+  linkifyOpts: LinkifyOpts;
+  senderLook: (userId: string) => SenderLook;
+  senderColor: (userId: string) => string | undefined;
   hour24Clock: boolean;
   dateFormatString: string;
 };
 
-export function useRoomEventSummaryRenderer(room: Room): UseRoomEventSummaryRendererResult {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
-  const powerLevels = usePowerLevelsContext();
-  const creators = useRoomCreators(room);
-  const creatorsTag = useRoomCreatorsTag();
-  const powerLevelTags = usePowerLevelTags(room, powerLevels);
-  const getMemberPowerTag = useGetMemberPowerTag(room, creators, powerLevels);
-
-  const theme = useTheme();
-  const accessibleTagColors = useAccessiblePowerTagColors(theme.kind, creatorsTag, powerLevelTags);
-
-  const mediaAutoLoad = useRoomMediaAutoLoad(room.roomId);
+/**
+ * What the cards of a list of a room's messages share: how a message reads,
+ * as in the timeline, and how its sender is shown.
+ */
+export function useRoomEventSummaryRenderer(
+  roomId: string,
+  encrypted: boolean,
+  direct: boolean
+): RoomEventSummaryRenderer {
+  const memberOf = useMemberLookup(roomId);
+  const { linkifyOpts, htmlReactParserOptions } = useMessageParsing(roomId, memberOf);
+  const mediaAutoLoad = useRoomMediaAutoLoad(roomId);
   const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
-  const direct = useIsDirectRoom();
+  const [encUrlPreview] = useSetting(settingsAtom, 'encUrlPreview');
   const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
-
-  const mentionClickHandler = useMentionClickHandler(room.roomId);
-  const spoilerClickHandler = useSpoilerClickHandler();
-
-  const linkifyOpts = useMemo<LinkifyOpts>(
-    () => ({
-      ...LINKIFY_OPTS,
-      render: factoryRenderLinkifyWithMention((href) =>
-        renderMatrixMention(mx, room.roomId, href, makeMentionCustomProps(mentionClickHandler))
-      ),
-    }),
-    [mx, room.roomId, mentionClickHandler]
-  );
-  const htmlReactParserOptions = useMemo<HTMLReactParserOptions>(
-    () =>
-      getReactCustomHtmlParser(mx, room.roomId, {
-        linkifyOpts,
-        useAuthentication,
-        handleSpoilerClick: spoilerClickHandler,
-        handleMentionClick: mentionClickHandler,
-      }),
-    [mx, room.roomId, linkifyOpts, mentionClickHandler, spoilerClickHandler, useAuthentication]
-  );
-
-  const renderMatrixEvent = useMatrixEventRenderer<[MatrixEvent, string, GetContentCallback]>(
-    {
-      [MessageEvent.RoomMessage]: (event, displayName, getContent) => {
-        if (event.isRedacted()) {
-          return <RedactedContent reason={event.getUnsigned().redacted_because?.content.reason} />;
-        }
-
-        return (
-          <RenderMessageContent
-            roomId={room.roomId}
-            displayName={displayName}
-            senderId={event.getSender()}
-            msgType={event.getContent().msgtype ?? ''}
-            ts={event.getTs()}
-            decryptionFailureReason={event.decryptionFailureReason}
-            getContent={getContent}
-            edited={!!event.replacingEvent()}
-            mediaAutoLoad={mediaAutoLoad}
-            urlPreview={urlPreview}
-            htmlReactParserOptions={htmlReactParserOptions}
-            linkifyOpts={linkifyOpts}
-            outlineAttachment
-          />
-        );
-      },
-      [MessageEvent.RoomMessageEncrypted]: (event, displayName) => {
-        const eventId = event.getId();
-        if (!eventId) {
-          return (
-            <Box grow="Yes" direction="Column">
-              <Text size="T400" priority="300">
-                <code className={customHtmlCss.Code}>{event.getType()}</code>
-                {' event'}
-              </Text>
-            </Box>
-          );
-        }
-        const evtTimeline = room.getTimelineForEvent(eventId);
-
-        const mEvent = evtTimeline?.getEvents().find((e) => e.getId() === eventId);
-
-        if (!mEvent || !evtTimeline) {
-          return (
-            <Box grow="Yes" direction="Column">
-              <Text size="T400" priority="300">
-                <code className={customHtmlCss.Code}>{event.getType()}</code>
-                {' event'}
-              </Text>
-            </Box>
-          );
-        }
-
-        return (
-          <EncryptedContent mEvent={mEvent}>
-            {() => {
-              if (mEvent.isRedacted()) return <RedactedContent />;
-              if (mEvent.getType() === MessageEvent.Sticker)
-                return (
-                  <MSticker
-                    content={mEvent.getContent()}
-                    renderImageContent={(props) => (
-                      <ImageContent
-                        {...props}
-                        autoPlay={mediaAutoLoad}
-                        senderId={mEvent.getSender()}
-                        renderImage={(p) => <Image {...p} />}
-                        renderViewer={(p) => <ImageViewer {...p} />}
-                      />
-                    )}
-                  />
-                );
-              if (mEvent.getType() === MessageEvent.RoomMessage) {
-                const editedEvent = getEditedEvent(eventId, mEvent, evtTimeline.getTimelineSet());
-                const getContent = (() =>
-                  editedEvent?.getContent()['m.new_content'] ??
-                  mEvent.getContent()) as GetContentCallback;
-
-                return (
-                  <RenderMessageContent
-            roomId={room.roomId}
-                    displayName={displayName}
-                    senderId={mEvent.getSender()}
-                    msgType={mEvent.getContent().msgtype ?? ''}
-                    ts={mEvent.getTs()}
-                    edited={!!editedEvent || !!mEvent.replacingEvent()}
-                    decryptionFailureReason={mEvent.decryptionFailureReason}
-                    getContent={getContent}
-                    mediaAutoLoad={mediaAutoLoad}
-                    urlPreview={urlPreview}
-                    htmlReactParserOptions={htmlReactParserOptions}
-                    linkifyOpts={linkifyOpts}
-                  />
-                );
-              }
-              if (
-                mEvent.getType() === MessageEvent.PollStart ||
-                mEvent.getType() === StablePollStart
-              )
-                return <PollSummary event={mEvent} />;
-              if (mEvent.getType() === MessageEvent.RoomMessageEncrypted)
-                return (
-                  <Text>
-                    <MessageNotDecryptedContent reason={mEvent.decryptionFailureReason} />
-                  </Text>
-                );
-              return (
-                <Text>
-                  <MessageUnsupportedContent />
-                </Text>
-              );
-            }}
-          </EncryptedContent>
-        );
-      },
-      [MessageEvent.Sticker]: (event, displayName, getContent) => {
-        if (event.isRedacted()) {
-          return <RedactedContent reason={event.getUnsigned().redacted_because?.content.reason} />;
-        }
-        return (
-          <MSticker
-            content={getContent()}
-            renderImageContent={(props) => (
-              <ImageContent
-                {...props}
-                autoPlay={mediaAutoLoad}
-                senderId={event.getSender()}
-                renderImage={(p) => <Image {...p} />}
-                renderViewer={(p) => <ImageViewer {...p} />}
-              />
-            )}
-          />
-        );
-      },
-      [MessageEvent.PollStart]: (event) =>
-        event.isRedacted() ? (
-          <RedactedContent reason={event.getUnsigned().redacted_because?.content.reason} />
-        ) : (
-          <PollSummary event={event} />
-        ),
-      [StablePollStart]: (event) =>
-        event.isRedacted() ? (
-          <RedactedContent reason={event.getUnsigned().redacted_because?.content.reason} />
-        ) : (
-          <PollSummary event={event} />
-        ),
-    },
-    undefined,
-    (event) => {
-      if (event.isRedacted()) {
-        return <RedactedContent reason={event.getUnsigned().redacted_because?.content.reason} />;
-      }
-      return (
-        <Box grow="Yes" direction="Column">
-          <Text size="T400" priority="300">
-            <code className={customHtmlCss.Code}>{event.getType()}</code>
-            {' event'}
-          </Text>
-        </Box>
-      );
-    }
-  );
+  // Names in the color of their power tag, with its icon, as in the timeline.
+  const senderLook = useSenderLook(roomId, useRoomDetails(roomId), legacyUsernameColor || direct);
+  const senderColor = useCallback((userId: string) => senderLook(userId).color, [senderLook]);
 
   return {
-    renderMatrixEvent,
-    getMemberPowerTag,
-    accessibleTagColors,
-    legacyUsernameColor: legacyUsernameColor || direct,
+    roomId,
+    mediaAutoLoad,
+    urlPreview: encrypted ? encUrlPreview : urlPreview,
+    htmlReactParserOptions,
+    linkifyOpts,
+    senderLook,
+    senderColor,
     hour24Clock,
     dateFormatString,
   };
 }
 
-type RoomEventSummaryCardProps = {
-  room: Room;
-  eventId: string;
-  renderContent: RenderMatrixEvent<[MatrixEvent, string, GetContentCallback]>;
-  onOpen: (roomId: string, eventId: string, threadRootId?: string) => void;
-  action?: ReactNode;
-  getMemberPowerTag: GetMemberPowerTag;
-  accessibleTagColors: Map<string, string>;
-  legacyUsernameColor: boolean;
-  hour24Clock: boolean;
-  dateFormatString: string;
+/** What a message says, as the timeline shows it. */
+const renderContent = (item: EventItem, senderName: string, r: RoomEventSummaryRenderer) => {
+  const { body } = item;
+  if (body.t === 'redacted') return <RedactedContent reason={body.reason} />;
+  if (body.t === 'utd') {
+    return (
+      <Text>
+        <UtdContent cause={body.cause} />
+      </Text>
+    );
+  }
+  if (body.t === 'sticker') {
+    return (
+      <MSticker
+        content={asObject(body.content) as IImageContent}
+        renderImageContent={(props) => (
+          <ImageContent
+            {...props}
+            autoPlay={r.mediaAutoLoad}
+            senderId={item.sender}
+            renderImage={(p) => <Image {...p} />}
+            renderViewer={(p) => <ImageViewer {...p} />}
+          />
+        )}
+      />
+    );
+  }
+  if (body.t === 'message') {
+    const content = asObject(body.content);
+    const getContent = <T,>() => content as T;
+    return (
+      <MessageContent
+        roomId={r.roomId}
+        displayName={senderName}
+        senderId={item.sender}
+        msgType={typeof content.msgtype === 'string' ? content.msgtype : ''}
+        ts={item.ts}
+        edited={item.edited}
+        getContent={getContent}
+        mediaAutoLoad={r.mediaAutoLoad}
+        urlPreview={r.urlPreview}
+        htmlReactParserOptions={r.htmlReactParserOptions}
+        linkifyOpts={r.linkifyOpts}
+        outlineAttachment
+      />
+    );
+  }
+  if (body.t === 'poll') return <PollSummary poll={body.poll} />;
+  if (body.t === 'other' || body.t === 'failedToParse') {
+    return (
+      <Box grow="Yes" direction="Column">
+        <Text size="T400" priority="300">
+          <code className={customHtmlCss.Code}>{body.eventType}</code>
+          {' event'}
+        </Text>
+      </Box>
+    );
+  }
+  return (
+    <Text>
+      <MessageUnsupportedContent />
+    </Text>
+  );
 };
 
-export function RoomEventSummaryCard({
-  room,
-  eventId,
-  renderContent,
-  onOpen,
-  action,
-  getMemberPowerTag,
-  accessibleTagColors,
-  legacyUsernameColor,
-  hour24Clock,
-  dateFormatString,
-}: RoomEventSummaryCardProps) {
-  const summaryEvent = useRoomEvent(room, eventId);
-  const useAuthentication = useMediaAuthentication();
-  const mx = useMatrixClient();
+type RoomEventSummaryCardProps = {
+  /** The event, `undefined` while it loads, `null` when it could not be. */
+  item: EventItem | null | undefined;
+  renderer: RoomEventSummaryRenderer;
+  /** Shows the event where it stands in the room, in its thread if it has one. */
+  onOpen: (threadRootId?: string) => void;
+  action?: ReactNode;
+};
+
+/**
+ * One message of a list of a room's messages (pinned, recent mentions): its
+ * sender, when it was sent and what it says, as in the timeline, with a
+ * way to open it in the room.
+ */
+export function RoomEventSummaryCard({ item, renderer, onOpen, action }: RoomEventSummaryCardProps) {
+  const mediaUrl = useMediaUrl();
+  // The member list can arrive after the event: the card shows the
+  // sender's name and picture once it does.
+  const member = useMember(renderer.roomId, item?.sender ?? '');
 
   const handleOpenClick: MouseEventHandler = (evt) => {
     evt.stopPropagation();
-    const summaryEventId = summaryEvent?.getId();
-    const threadRootId =
-      summaryEvent?.threadRootId ??
-      (room.getThread(eventId) ? eventId : undefined) ??
-      (summaryEventId && room.getThread(summaryEventId) ? summaryEventId : undefined);
-    onOpen(room.roomId, eventId, threadRootId);
+    // A message in a thread opens in its thread; so does the message a
+    // thread starts at.
+    const threadRootId = item?.threadRoot ?? (item?.threadSummary ? item.eventId : undefined);
+    onOpen(threadRootId);
   };
 
-  if (summaryEvent === undefined) return <DefaultPlaceholder variant="Secondary" />;
-  if (summaryEvent === null)
+  const openChip = (
+    <Box shrink="No" gap="200" alignItems="Center">
+      <Chip onClick={handleOpenClick} variant="Secondary" radii="Pill">
+        <Text size="T200">Open</Text>
+      </Chip>
+      {action}
+    </Box>
+  );
+
+  if (item === undefined) return <DefaultPlaceholder variant="Secondary" />;
+  if (item === null) {
     return (
       <Box gap="300" justifyContent="SpaceBetween" alignItems="Center">
         <Box>
           <Text style={{ color: color.Critical.Main }}>Failed to load message!</Text>
         </Box>
-        <Box shrink="No" gap="200" alignItems="Center">
-          <Chip onClick={handleOpenClick} variant="Secondary" radii="Pill">
-            <Text size="T200">Open</Text>
-          </Chip>
-          {action}
-        </Box>
-      </Box>
-    );
-
-  const sender = summaryEvent.getSender();
-  if (!sender) {
-    return (
-      <Box gap="300" justifyContent="SpaceBetween" alignItems="Center">
-        <Box>
-          <Text style={{ color: color.Critical.Main }}>Failed to load message sender!</Text>
-        </Box>
-        <Box shrink="No" gap="200" alignItems="Center">
-          <Chip onClick={handleOpenClick} variant="Secondary" radii="Pill">
-            <Text size="T200">Open</Text>
-          </Chip>
-          {action}
-        </Box>
+        {openChip}
       </Box>
     );
   }
-  const displayName = getMemberDisplayName(room, sender) ?? getMxIdLocalPart(sender) ?? sender;
-  const senderAvatarMxc = getMemberAvatarMxc(room, sender);
-  const getContent = (() => summaryEvent.getContent()) as GetContentCallback;
 
-  const memberPowerTag = getMemberPowerTag(sender);
-  const tagColor = memberPowerTag?.color
-    ? accessibleTagColors?.get(memberPowerTag.color)
-    : undefined;
-  const tagIconSrc = memberPowerTag?.icon
-    ? getPowerTagIconSrc(mx, useAuthentication, memberPowerTag.icon)
-    : undefined;
-
-  const usernameColor = legacyUsernameColor ? colorMXID(sender) : tagColor;
+  const { sender } = item;
+  const displayName = memberName(member ?? item.senderProfile, sender);
+  const avatarMxc = item.senderProfile?.avatarUrl ?? member?.avatarUrl;
+  const look = renderer.senderLook(sender);
 
   return (
     <ModernLayout
@@ -421,12 +227,7 @@ export function RoomEventSummaryCard({
           <Avatar size="300">
             <UserAvatar
               userId={sender}
-              src={
-                senderAvatarMxc
-                  ? mxcUrlToHttp(mx, senderAvatarMxc, useAuthentication, 48, 48, 'crop') ??
-                    undefined
-                  : undefined
-              }
+              src={mediaUrl(avatarMxc, 48)}
               alt={displayName}
               renderFallback={() => <Icon size="200" src={Icons.User} filled />}
             />
@@ -437,38 +238,31 @@ export function RoomEventSummaryCard({
       <Box gap="300" justifyContent="SpaceBetween" alignItems="Center" grow="Yes">
         <Box gap="200" alignItems="Baseline">
           <Box alignItems="Center" gap="200">
-            <Username style={{ color: usernameColor }}>
+            <Username style={{ color: look.color }} data-user-id={sender}>
               <Text as="span" truncate>
                 <UsernameBold>{displayName}</UsernameBold>
               </Text>
             </Username>
-            {tagIconSrc && <PowerIcon size="100" iconSrc={tagIconSrc} />}
+            {look.tagIcon && <PowerIcon size="100" iconSrc={look.tagIcon} name={look.tagName} />}
           </Box>
           <Time
-            ts={summaryEvent.getTs()}
-            hour24Clock={hour24Clock}
-            dateFormatString={dateFormatString}
+            ts={item.ts}
+            hour24Clock={renderer.hour24Clock}
+            dateFormatString={renderer.dateFormatString}
           />
         </Box>
-        <Box shrink="No" gap="200" alignItems="Center">
-          <Chip onClick={handleOpenClick} variant="Secondary" radii="Pill">
-            <Text size="T200">Open</Text>
-          </Chip>
-          {action}
-        </Box>
+        {openChip}
       </Box>
-      {summaryEvent.replyEventId && !isThreadFallbackRelation(summaryEvent) && (
-        <Reply
-          room={room}
-          replyEventId={summaryEvent.replyEventId}
-          threadRootId={summaryEvent.threadRootId}
+      {item.inReplyTo && (
+        <EmbeddedReply
+          roomId={renderer.roomId}
+          reply={item.inReplyTo}
+          threadRootId={item.threadRoot}
           onClick={handleOpenClick}
-          getMemberPowerTag={getMemberPowerTag}
-          accessibleTagColors={accessibleTagColors}
-          legacyUsernameColor={legacyUsernameColor}
+          senderColor={renderer.senderColor}
         />
       )}
-      {renderContent(summaryEvent.getType(), false, summaryEvent, displayName, getContent)}
+      {renderContent(item, displayName, renderer)}
     </ModernLayout>
   );
 }

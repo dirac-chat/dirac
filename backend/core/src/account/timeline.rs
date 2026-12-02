@@ -26,6 +26,7 @@ use eyeball_im::VectorDiff;
 use futures_util::StreamExt;
 use matrix_sdk::{
     TransmissionProgress,
+    deserialized_responses::TimelineEvent,
     room::Receipts,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId,
@@ -1308,6 +1309,132 @@ impl Active {
             .await
             .context("loading the event")?;
         raw_value(event.raw()).ok_or_else(|| BackendError::internal("the event is not valid JSON"))
+    }
+
+    /// An event as a timeline shows it, for a list of events that is not a
+    /// timeline. `shown` is the content it reads with now, that of its latest
+    /// edit, when it has one (`edited`). It has no reactions or receipts, and
+    /// the message it replies to is loaded with it.
+    pub(super) async fn loose_item(
+        &self,
+        room: &matrix_sdk::Room,
+        event: TimelineEvent,
+        shown: Option<Value>,
+        edited: bool,
+    ) -> Option<EventItem> {
+        let raw = raw_value(event.raw())?;
+        let event_id = event.event_id()?.to_owned();
+        let sender = event.sender()?;
+        let ts = event
+            .timestamp()
+            .map(|ts| ts.0.into())
+            .or_else(|| raw["origin_server_ts"].as_u64())
+            .unwrap_or_default();
+        let original = raw.get("content").cloned();
+        let relation = original.as_ref().and_then(|c| c.get("m.relates_to"));
+        let threaded = relation
+            .and_then(|r| r.get("rel_type"))
+            .and_then(Value::as_str)
+            == Some("m.thread");
+        let thread_root = relation
+            .filter(|_| threaded)
+            .and_then(|r| r.get("event_id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        // In a thread, a reply to the thread's latest message that clients
+        // without threads would show is no reply of its own.
+        let reply_to = relation
+            .filter(|r| {
+                !(threaded && r.get("is_falling_back").and_then(Value::as_bool) == Some(true))
+            })
+            .and_then(|r| r.pointer("/m.in_reply_to/event_id"))
+            .and_then(Value::as_str)
+            .and_then(|id| EventId::parse(id).ok());
+        let replies = raw
+            .pointer("/unsigned/m.relations/m.thread/count")
+            .and_then(Value::as_u64)
+            .filter(|count| *count > 0);
+        let unsigned = Unsigned {
+            prev_content: None,
+            redaction_reason: raw
+                .pointer("/unsigned/redacted_because/content/reason")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        };
+        let content = TimelineItemContent::from_event(room, event).await?;
+        let sender_profile = Profile::load(room, &sender)
+            .await
+            .map(|profile| loaded_user_ref(sender.as_str(), profile));
+        let in_reply_to = match reply_to {
+            Some(reply_to) => Some(InReplyTo {
+                event_id: reply_to.to_string(),
+                event: self.loose_summary(room, &reply_to).await,
+            }),
+            None => None,
+        };
+        let content_json = shown.or(original);
+        Some(EventItem {
+            id: event_id.to_string(),
+            event_id: Some(event_id.to_string()),
+            txn_id: None,
+            is_own: sender == self.user_id,
+            sender: sender.to_string(),
+            sender_profile,
+            ts,
+            editable: false,
+            edited,
+            can_reply: false,
+            highlighted: false,
+            matched: None,
+            send_state: None,
+            body: body(&content, content_json, unsigned),
+            reactions: Vec::new(),
+            receipts: Vec::new(),
+            in_reply_to,
+            thread_root,
+            thread_summary: replies.map(|count| ThreadSummary {
+                count: clamp_u32(count),
+                latest: Embedded::Unavailable,
+            }),
+            shield: None,
+        })
+    }
+
+    /// One event of a room in brief, as a reply shows what it answers.
+    async fn loose_summary(&self, room: &matrix_sdk::Room, event_id: &EventId) -> Embedded {
+        let Ok(event) = room.load_or_fetch_event(event_id, None).await else {
+            return Embedded::Unavailable;
+        };
+        let Some(sender) = event.sender() else {
+            return Embedded::Unavailable;
+        };
+        let ts = event.timestamp().map(|ts| ts.0.into()).unwrap_or_default();
+        let raw = raw_value(event.raw()).and_then(|raw| raw.get("content").cloned());
+        let Some(content) = TimelineItemContent::from_event(room, event).await else {
+            return Embedded::Unavailable;
+        };
+        let sender_profile = Profile::load(room, &sender)
+            .await
+            .map(|profile| loaded_user_ref(sender.as_str(), profile));
+        Embedded::Ready {
+            event: Box::new(EventSummary {
+                event_id: Some(event_id.to_string()),
+                sender: sender.to_string(),
+                sender_profile,
+                ts,
+                body: body(&content, raw, Unsigned::default()),
+                local: false,
+                failed: false,
+            }),
+        }
+    }
+}
+
+fn loaded_user_ref(user_id: &str, profile: Profile) -> UserRef {
+    UserRef {
+        user_id: user_id.to_owned(),
+        display_name: profile.display_name,
+        avatar_url: profile.avatar_url.map(|u| u.to_string()),
     }
 }
 

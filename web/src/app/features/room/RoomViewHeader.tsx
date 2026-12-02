@@ -39,6 +39,7 @@ import {
   useRoomsNotificationPreferencesContext,
 } from '../../hooks/useRoomsNotificationPreferences';
 import { RoomPinMenu } from './room-pin-menu';
+import { RoomMentionsMenu } from './room-mentions-menu/RoomMentionsMenu';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -230,6 +231,7 @@ export function RoomViewHeader({
   const { navigateRoom } = useRoomNavigate();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [pinMenuAnchor, setPinMenuAnchor] = useState<RectCords>();
+  const [mentionsMenuAnchor, setMentionsMenuAnchor] = useState<RectCords>();
 
   const { name, topic } = room;
   const avatarUrl = mediaUrl(roomAvatarMxc(room, direct), 96);
@@ -332,26 +334,6 @@ export function RoomViewHeader({
             offset={4}
             tooltip={
               <Tooltip>
-                <Text>Search in {`${direct ? '@' : '#'}${name}`}</Text>
-              </Tooltip>
-            }
-          >
-            {(triggerRef) => (
-              <IconButton
-                fill="None"
-                ref={triggerRef}
-                onClick={handleSearchClick}
-                aria-label="Search in this room"
-              >
-                <Icon size="400" src={Icons.Search} />
-              </IconButton>
-            )}
-          </TooltipProvider>
-          <TooltipProvider
-            position="Bottom"
-            offset={4}
-            tooltip={
-              <Tooltip>
                 <Text>Pinned Messages</Text>
               </Tooltip>
             }
@@ -415,6 +397,73 @@ export function RoomViewHeader({
               </FocusTrap>
             }
           />
+          <TooltipProvider
+            position="Bottom"
+            offset={4}
+            tooltip={
+              <Tooltip>
+                <Text>Recent Mentions</Text>
+              </Tooltip>
+            }
+          >
+            {(triggerRef) => (
+              <IconButton
+                fill="None"
+                onClick={(evt: React.MouseEvent<HTMLButtonElement>) =>
+                  setMentionsMenuAnchor(evt.currentTarget.getBoundingClientRect())
+                }
+                ref={triggerRef}
+                aria-label="Recent mentions"
+                aria-pressed={!!mentionsMenuAnchor}
+              >
+                <Icon size="400" src={Icons.MessageUnread} filled={!!mentionsMenuAnchor} />
+              </IconButton>
+            )}
+          </TooltipProvider>
+          <PopOut
+            anchor={mentionsMenuAnchor}
+            position="Bottom"
+            content={
+              <FocusTrap
+                focusTrapOptions={{
+                  initialFocus: false,
+                  returnFocusOnDeactivate: false,
+                  onDeactivate: () => setMentionsMenuAnchor(undefined),
+                  clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                  allowOutsideClick: drawerAwareAllowOutsideClick,
+                  isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
+                  isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
+                  escapeDeactivates: stopPropagation,
+                }}
+              >
+                <RoomMentionsMenu
+                  room={room}
+                  direct={direct}
+                  requestClose={() => setMentionsMenuAnchor(undefined)}
+                />
+              </FocusTrap>
+            }
+          />
+          <TooltipProvider
+            position="Bottom"
+            offset={4}
+            tooltip={
+              <Tooltip>
+                <Text>Search in {`${direct ? '@' : '#'}${name}`}</Text>
+              </Tooltip>
+            }
+          >
+            {(triggerRef) => (
+              <IconButton
+                fill="None"
+                ref={triggerRef}
+                onClick={handleSearchClick}
+                aria-label="Search in this room"
+              >
+                <Icon size="400" src={Icons.Search} />
+              </IconButton>
+            )}
+          </TooltipProvider>
           <TooltipProvider
             position="Bottom"
             offset={4}

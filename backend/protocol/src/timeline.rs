@@ -540,3 +540,57 @@ pub struct EventParams {
     pub room_id: String,
     pub event_id: String,
 }
+
+/// A page of a room's history to look through for messages that mention the
+/// user.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MentionsParams {
+    pub room_id: String,
+    /// Also count the user's display name in the room and their user name
+    /// where the text has them as whole words.
+    #[serde(default)]
+    pub names: bool,
+    /// Where to go on from: the `end` of the page before. Without it the
+    /// page starts at the room's newest event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub from: Option<String>,
+    /// An event an earlier page looked at: the page ends short of it, and
+    /// says that it got there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub until: Option<String>,
+    /// How many events to ask the homeserver for, 1000 at most. It may
+    /// answer with fewer.
+    pub limit: u32,
+}
+
+/// What a page of history held for `room.mentions`.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Mentions {
+    /// The messages of others in the page that mention the user as they read
+    /// now (with their latest edit), newest first, each as a timeline shows
+    /// it. Edits are not listed apart from what they edit.
+    pub mentions: Vec<EventItem>,
+    /// How many events the page held, short of `until`.
+    pub scanned: u32,
+    /// How many of them this device could not decrypt.
+    pub undecryptable: u32,
+    /// The newest event of the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub newest: Option<String>,
+    /// When the oldest event of the page was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub oldest_ts: Option<u64>,
+    /// Where the next page goes on from; absent once the page held the
+    /// room's first event or nothing at all, and when it got to `until`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub end: Option<String>,
+    /// The page got to `until`.
+    pub reached: bool,
+}
