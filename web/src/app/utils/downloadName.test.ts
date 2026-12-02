@@ -88,3 +88,12 @@ test('URL-derived downloads retain the final extension after dots in the stem', 
     assert.equal(withSuffix.slice(finalDot + 5), name.slice(finalDot));
   });
 });
+
+test('a HEIC or HEIF picture without an extension keeps its kind', () => {
+  assert.equal(resolveDownloadName({ filename: 'sunset', mimeType: 'image/heic' }), 'sunset.heic');
+  assert.equal(resolveDownloadName({ filename: 'sunset', mimeType: 'image/heif' }), 'sunset.heif');
+  assert.equal(
+    resolveDownloadName({ filename: 'burst', mimeType: 'image/heic-sequence' }),
+    'burst.heics'
+  );
+});
