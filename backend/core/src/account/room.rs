@@ -1,6 +1,8 @@
 //! One room: the `room`, `members`, `typing` and `accountData` streams, and
 //! the commands that act on a room.
 
+use std::sync::Arc;
+
 use dirac_protocol::{
     BackendError, Json, RawRequestParams,
     rooms::{
@@ -34,8 +36,9 @@ use tokio::sync::{broadcast::error::RecvError, mpsc};
 
 use super::{
     Active,
+    ledger::Book,
     rooms::summarize,
-    unread::{Chases, Rules, Touch},
+    unread::{Rules, Touch},
 };
 use crate::{
     conn::Emitter,
@@ -273,7 +276,7 @@ fn state_event_of(event: &Value) -> Option<RoomStateEvent> {
     })
 }
 
-async fn details(room: &Room, rules: &Rules, chases: &Chases) -> RoomDetails {
+async fn details(room: &Room, rules: &Arc<Rules>, book: &Book) -> RoomDetails {
     let power_levels = match room
         .get_state_event(StateEventType::RoomPowerLevels, "")
         .await
@@ -295,7 +298,7 @@ async fn details(room: &Room, rules: &Rules, chases: &Chases) -> RoomDetails {
         _ => None,
     };
     RoomDetails {
-        summary: summarize(room, rules, chases).await,
+        summary: summarize(room, rules, book).await,
         alt_aliases: room.alt_aliases().iter().map(|a| a.to_string()).collect(),
         version: room.version().map(|v| v.to_string()),
         creators: room
@@ -338,7 +341,7 @@ impl Active {
         futures_util::pin_mut!(changes);
         let mut last = None;
         loop {
-            let details = details(&room, &self.rules(), &self.chases).await;
+            let details = details(&room, &self.rules(), &self.book).await;
             if last.as_ref() != Some(&details) {
                 emitter.snap(&details);
                 last = Some(details);

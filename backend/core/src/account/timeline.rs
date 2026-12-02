@@ -752,8 +752,8 @@ impl Active {
             .await?;
         let room = self.room(&params.room_id)?;
         let mut rules = self.unread_rules.subscribe();
-        let mut renamed = self.chases.matcher.renamed();
-        let mut refreshed = self.chases.matcher.refreshed();
+        let mut renamed = self.book.matcher.renamed();
+        let mut refreshed = self.book.matcher.refreshed();
         rules.mark_unchanged();
         renamed.mark_unchanged();
         refreshed.mark_unchanged();
@@ -762,8 +762,8 @@ impl Active {
                 rules: self.rules(),
                 room_id: room.room_id().to_owned(),
                 user_id: self.user_id.clone(),
-                name: self.chases.matcher.name(&room).await,
-                power: self.chases.matcher.power(&room).await,
+                name: self.book.matcher.name(&room).await,
+                power: self.book.matcher.power(&room).await,
             }
         };
         let mut marks = marks_now().await;
@@ -1288,11 +1288,6 @@ impl Active {
             }
         }
         let room = timeline.room();
-        // A thread's receipt leaves the room's own receipts where they were,
-        // and the homeserver's counts with them.
-        if !matches!(params.focus, Focus::Thread { .. }) {
-            self.chases.marked_read(room.room_id());
-        }
         if room.is_marked_unread() {
             room.set_unread_flag(false)
                 .await

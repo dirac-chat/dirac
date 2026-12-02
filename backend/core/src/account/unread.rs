@@ -43,7 +43,7 @@ use dirac_protocol::{
     notifications::{KeywordMatch, MessageLevel, RoomUnreadRule, UnreadRules},
     rooms::{ServerUnread, Unread},
 };
-use futures_util::{Stream, StreamExt, stream};
+use futures_util::{Stream, stream};
 use matrix_sdk::{
     Room,
     deserialized_responses::TimelineEvent,
@@ -1507,22 +1507,22 @@ pub(crate) async fn counts_into(
 /// the counts of its room, by the rules of each event.
 pub(crate) async fn message_counts(
     room: &Room,
-    chases: &Chases,
+    matcher: &Matcher,
     rules: &Rules,
     kind: RoomKind,
     event_type: &str,
     sender: &str,
     content: &serde_json::Value,
 ) -> Counts {
-    let name = chases.matcher.name(room).await;
+    let name = matcher.name(room).await;
     let me = Me {
         user_id: room.own_user_id(),
         display_name: name.as_deref(),
     };
     let room_id = room.room_id();
     let muted = rules.room(room_id.as_str()).is_some_and(|rule| rule.muted);
-    let power = chases.matcher.power(room).await;
-    let tally = Tally::new(rules, kind, me, room_id, &chases.matcher, muted, power);
+    let power = matcher.power(room).await;
+    let tally = Tally::new(rules, kind, me, room_id, matcher, muted, power);
     if muted || !matching::unread_type(event_type) {
         return Counts::default();
     }
@@ -2184,14 +2184,11 @@ impl Chases {
     }
 }
 
-/// Takes in the homeserver's counts that each sync brings, for as long as
-/// the account runs. `updates` is subscribed to before the sync starts, so
-/// that no sync is missed.
 /// Whether what a sync brought for a room, besides the homeserver's counts,
 /// may change what the room counts: events, state, account data, or a
 /// receipt of the account. A typing notice or another user's receipt
 /// changes nothing, and a large account gets those all the time.
-fn may_change_counts(update: &JoinedRoomUpdate, own: &UserId) -> bool {
+pub(super) fn may_change_counts(update: &JoinedRoomUpdate, own: &UserId) -> bool {
     let state = match &update.state {
         matrix_sdk::sync::State::Before(events) | matrix_sdk::sync::State::After(events) => {
             events.is_empty()
@@ -2204,45 +2201,6 @@ fn may_change_counts(update: &JoinedRoomUpdate, own: &UserId) -> bool {
             event.get_field::<String>("type").ok().flatten().as_deref() == Some("m.receipt")
                 && event.json().get().contains(own.as_str())
         })
-}
-
-pub(super) async fn sync_task(active: Arc<Active>, mut updates: broadcast::Receiver<RoomUpdates>) {
-    let chases = &active.chases;
-    loop {
-        match updates.recv().await {
-            // Syncs of the encryption, which carry no rooms, do not count.
-            Ok(updates) if updates.iter_all_room_ids().next().is_none() => {}
-            Ok(updates) => {
-                forget_renamed(&active, &updates);
-                let wanted = chases.want_receipts(&updates);
-                let receipts: HashMap<OwnedRoomId, Receipts> =
-                    futures_util::future::join_all(wanted.into_iter().filter_map(|room_id| {
-                        let room = active.client.get_room(&room_id)?;
-                        Some(async move { (room_id, Receipts::of(&room).await) })
-                    }))
-                    .await
-                    .into_iter()
-                    .collect();
-                let touched = chases.take_in(&updates, &active.user_id, receipts, |room_id| {
-                    active
-                        .client
-                        .get_room(room_id)
-                        .map(|room| server_counts(&room))
-                        .unwrap_or_default()
-                });
-                let _ = chases.synced.send(Some(touched));
-            }
-            Err(RecvError::Lagged(_)) => {
-                // What the missed syncs said is not known: the counts taken
-                // in before are no floor any more, and the events they came
-                // with are no longer the newest. The names may have changed.
-                chases.sent.lock().unwrap().clear();
-                chases.matcher.forget_names();
-                let _ = chases.synced.send(None);
-            }
-            Err(RecvError::Closed) => return,
-        }
-    }
 }
 
 /// Forgets the account's display name in the rooms where a sync brought a
@@ -2273,7 +2231,7 @@ pub(super) fn forget_renamed(active: &Active, updates: &RoomUpdates) {
             .chain(in_timeline)
             .any(|key| key.ok().flatten().as_deref() == Some(own));
         if renamed {
-            active.chases.matcher.forget_name(room_id);
+            active.book.matcher.forget_name(room_id);
         }
         // New power levels change who may notify the whole room.
         let state_types = match &update.state {
@@ -2296,7 +2254,7 @@ pub(super) fn forget_renamed(active: &Active, updates: &RoomUpdates) {
                 )
             });
         if powered {
-            active.chases.matcher.forget_power(room_id);
+            active.book.matcher.forget_power(room_id);
         }
     }
 }
@@ -2348,8 +2306,8 @@ impl Active {
     }
 
     /// Everything that may change what a room shows in the list: its info,
-    /// new events (thread replies change no room info), receipts, and the
-    /// rules.
+    /// new events (thread replies change no room info), its unread state, and
+    /// the rules.
     pub(super) fn touches(&self) -> impl Stream<Item = Touch> + use<> {
         let notable = stream::unfold(
             self.client.room_info_notable_update_receiver(),
@@ -2374,20 +2332,9 @@ impl Active {
                 }
             },
         );
-        // Receipts, threaded ones included, arrive with the sync and change
-        // nothing else the SDK reports. The rooms come once the homeserver's
-        // counts in the sync are taken in.
-        let synced = stream::unfold(self.chases.synced.subscribe(), |mut rx| async move {
-            let touches = match rx.recv().await {
-                Ok(Some(rooms)) => rooms.into_iter().map(Touch::Room).collect(),
-                Ok(None) | Err(RecvError::Lagged(_)) => vec![Touch::All],
-                Err(RecvError::Closed) => return None,
-            };
-            Some((stream::iter(touches), rx))
-        })
-        .flatten();
-        // A room that has been paged back to its receipt.
-        let caught_up = stream::unfold(self.chases.ended.subscribe(), |mut rx| async move {
+        // A room whose unread state changed: the book counts rooms as their
+        // events, receipts and the homeserver's counts come in.
+        let counted = stream::unfold(self.book.changes(), |mut rx| async move {
             match rx.recv().await {
                 Ok(room_id) => Some((Touch::Room(room_id), rx)),
                 Err(RecvError::Lagged(_)) => Some((Touch::All, rx)),
@@ -2401,7 +2348,7 @@ impl Active {
             Some((Touch::All, rx))
         });
         // A display name the rules read.
-        let mut renamed_rx = self.chases.matcher.renamed();
+        let mut renamed_rx = self.book.matcher.renamed();
         renamed_rx.mark_unchanged();
         let renamed = stream::unfold(renamed_rx, |mut rx| async move {
             rx.changed().await.ok()?;
@@ -2410,8 +2357,7 @@ impl Active {
         let all: Vec<BoxStream<Touch>> = vec![
             boxed(notable),
             boxed(events),
-            boxed(synced),
-            boxed(caught_up),
+            boxed(counted),
             boxed(rules),
             boxed(renamed),
         ];

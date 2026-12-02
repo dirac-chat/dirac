@@ -23,8 +23,8 @@ use matrix_sdk_ui::{
 };
 
 use super::{
-    Active, Inner,
-    unread::{self, RoomKind, Rules, Touch},
+    Active, Inner, ledger,
+    unread::{Rules, Touch},
 };
 use crate::{conn::Emitter, error::Result, util::boxed};
 
@@ -144,16 +144,12 @@ impl Active {
 
     /// What one room adds to the account's totals: its counts after the
     /// rules, as the room list shows them.
-    async fn room_totals(&self, room_id: &RoomId, rules: &Rules) -> Option<UnreadTotals> {
+    async fn room_totals(&self, room_id: &RoomId, rules: &Arc<Rules>) -> Option<UnreadTotals> {
         let room = self.client.get_room(room_id)?;
         if room.state() != RoomState::Joined || room.is_space() {
             return None;
         }
-        let kind = RoomKind {
-            direct: room.is_direct().await.unwrap_or(false),
-            encrypted: room.encryption_state().is_encrypted(),
-        };
-        let unread = unread::unread(&room, rules, &self.chases, kind).await;
+        let unread = ledger::as_unread(rules, &room, &self.book.get(&room, rules).await);
         Some(UnreadTotals {
             notifications: unread.notifications,
             mentions: unread.mentions,
@@ -322,7 +318,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
     // none of its own.
     let names = async {
         let mut summary = inner.summary.subscribe();
-        let matcher = &active.chases.matcher;
+        let matcher = &active.book.matcher;
         matcher.set_global_name(summary.get().display_name);
         while let Some(current) = summary.next().await {
             matcher.set_global_name(current.display_name);

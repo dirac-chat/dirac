@@ -13,8 +13,6 @@ pub use download::{MediaDownload, Session, Within};
 #[cfg(test)]
 mod fake;
 mod feed;
-// The consumers move onto it in the next step; until then only the tests use it.
-#[allow(dead_code)]
 mod ledger;
 #[cfg(not(target_family = "wasm"))]
 mod loopback;
@@ -31,6 +29,8 @@ mod session;
 mod spaces;
 mod timeline;
 mod uia;
+// The old count, left for the tests to compare with until it is removed.
+#[allow(dead_code)]
 mod unread;
 mod verification;
 mod warm;
@@ -164,8 +164,8 @@ pub(crate) struct Active {
     pub verifications: Arc<verification::Verifications>,
     /// This device's rules for unread counts.
     pub unread_rules: watch::Sender<Arc<unread::Rules>>,
-    /// Read receipts whose history is being fetched for the counts.
-    pub chases: unread::Chases,
+    /// Each room's unread state, counted in one place for every consumer.
+    pub book: ledger::Book,
     /// Held while the account's identity is reset, or recovery set up or
     /// changed.
     pub resetting: tokio::sync::Mutex<()>,

@@ -72,8 +72,9 @@ use std::{
 };
 
 use dirac_protocol::rooms::{ServerUnread, Unread};
+use futures_util::{FutureExt, StreamExt, stream};
 use matrix_sdk::{
-    Room,
+    Room, RoomState,
     event_cache::RoomEventCache,
     executor::spawn,
     ruma::{
@@ -85,10 +86,15 @@ use matrix_sdk::{
         },
     },
     sleep::sleep,
+    sync::RoomUpdates,
 };
-use tokio::sync::{Semaphore, broadcast};
+use tokio::sync::{
+    Semaphore,
+    broadcast::{self, error::RecvError},
+};
 
 use super::{
+    Active,
     matching::{Matcher, Me, same_room_notifiers},
     unread::{
         self, Counted, Counts, Edit, Revision, RoomKind, Rules, SCAN_LIMIT, Tallied, Tally,
@@ -96,7 +102,7 @@ use super::{
         thread_root, ts_of,
     },
 };
-use crate::util::clamp_u32;
+use crate::util::{BoxStream, boxed, clamp_u32};
 
 /// What a room's entries were counted by. When any of it changes, the
 /// entries count for nothing any more.
@@ -406,9 +412,13 @@ pub(crate) struct Counting {
     pub kind: RoomKind,
     /// The unread messages, oldest first.
     pub entries: Arc<Vec<Counted>>,
-    /// The room is behind and its history is being fetched.
+    /// The room is behind and its history is being fetched. Only the tests
+    /// read it: a room that is behind shows what it found so far.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub behind: bool,
     pub server: ServerUnread,
+    /// The rules it was counted by.
+    pub rules: Arc<Rules>,
 }
 
 /// Where paging a room back stops: at its receipt, at the newest event of
@@ -623,7 +633,9 @@ impl Default for Book {
             matcher: Matcher::default(),
             ledgers: Mutex::default(),
             published: Mutex::default(),
-            changed: broadcast::channel(256).0,
+            // At the start of a large account every room is counted at
+            // once; a consumer that falls behind starts over.
+            changed: broadcast::channel(1024).0,
             chases: Chases::default(),
         }
     }
@@ -652,6 +664,15 @@ impl Book {
     /// The room's state as last published.
     pub fn published(&self, room_id: &RoomId) -> Option<Counting> {
         self.published.lock().unwrap().get(room_id).cloned()
+    }
+
+    /// The room's state: as last published, or counted now when it was not
+    /// counted yet, or counted by other rules.
+    pub async fn get(&self, room: &Room, rules: &Arc<Rules>) -> Counting {
+        match self.published(room.room_id()) {
+            Some(counting) if Arc::ptr_eq(&counting.rules, rules) => counting,
+            _ => self.count(room, rules).await,
+        }
     }
 
     /// Forgets a room that is gone.
@@ -698,6 +719,7 @@ impl Book {
                 entries: Arc::default(),
                 behind: false,
                 server,
+                rules: rules.clone(),
             };
         };
         let room_id = room.room_id();
@@ -911,6 +933,7 @@ impl Book {
             entries: Arc::new(entries),
             behind,
             server,
+            rules: rules.clone(),
         }
     }
 }
@@ -933,6 +956,164 @@ async fn recount(cache: &RoomEventCache, tally: &Tally<'_>, id: &EventId) -> Opt
     match tally.event(&event, &original, revision) {
         Tallied::Counts(counts) => Some(counts),
         Tallied::Edit(_) => None,
+    }
+}
+
+/// What wakes the book's task.
+enum Wake {
+    Room(OwnedRoomId),
+    /// Updates were missed, or the rules or the account's names changed.
+    All,
+}
+
+/// How many rooms are counted at once.
+const COUNTS_AT_ONCE: usize = 8;
+
+/// Counts every room again whenever something that may change its unread
+/// state comes in, for as long as the account runs, and publishes what it
+/// finds: the one place rooms are counted from (a consumer counts a room
+/// itself only when it has never been counted). `updates` is subscribed to
+/// before the sync starts, so that no sync is missed.
+pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
+    // The syncs: the rooms whose events, state, account data, own receipts
+    // (threaded ones too, which change nothing else the SDK reports) or
+    // homeserver counts changed. The SDK takes in a sync before it sends it
+    // here, so a count started now sees it.
+    let syncing = active.clone();
+    let synced = stream::unfold(
+        (updates, HashMap::<OwnedRoomId, ServerUnread>::new()),
+        move |(mut rx, mut server)| {
+            let active = syncing.clone();
+            async move {
+                let wakes = match rx.recv().await {
+                    Ok(updates) => {
+                        unread::forget_renamed(&active, &updates);
+                        let mut wakes = Vec::new();
+                        for (room_id, update) in &updates.joined {
+                            let now = ServerUnread {
+                                notifications: clamp_u32(
+                                    update.unread_notifications.notification_count,
+                                ),
+                                highlights: clamp_u32(update.unread_notifications.highlight_count),
+                            };
+                            let moved = server.insert(room_id.clone(), now) != Some(now);
+                            if moved || unread::may_change_counts(update, &active.user_id) {
+                                wakes.push(Wake::Room(room_id.clone()));
+                            }
+                        }
+                        for room_id in updates.left.keys() {
+                            server.remove(room_id);
+                            active.book.forget(room_id);
+                        }
+                        wakes
+                    }
+                    Err(RecvError::Lagged(_)) => {
+                        // The names may have changed in what was missed.
+                        active.book.matcher.forget_names();
+                        vec![Wake::All]
+                    }
+                    Err(RecvError::Closed) => return None,
+                };
+                Some((stream::iter(wakes), (rx, server)))
+            }
+        },
+    )
+    .flatten();
+    // The room's info: its receipt, its marked-unread flag, its membership.
+    let notable = stream::unfold(
+        active.client.room_info_notable_update_receiver(),
+        |mut rx| async move {
+            match rx.recv().await {
+                Ok(update) => Some((Wake::Room(update.room_id), rx)),
+                Err(RecvError::Lagged(_)) => Some((Wake::All, rx)),
+                Err(RecvError::Closed) => None,
+            }
+        },
+    );
+    // Events: new ones, history fetched, events decrypted late or unloaded.
+    let events = stream::unfold(
+        active
+            .client
+            .event_cache()
+            .map(|cache| cache.subscribe_to_room_generic_updates()),
+        |rx| async move {
+            let mut rx = rx?;
+            match rx.recv().await {
+                Ok(update) => Some((Wake::Room(update.room_id), Some(rx))),
+                Err(RecvError::Lagged(_)) => Some((Wake::All, Some(rx))),
+                Err(RecvError::Closed) => None,
+            }
+        },
+    );
+    // A room whose history fetch ended, with the history or without.
+    let caught_up = stream::unfold(active.book.caught_up(), |mut rx| async move {
+        match rx.recv().await {
+            Ok(room_id) => Some((Wake::Room(room_id), rx)),
+            Err(RecvError::Lagged(_)) => Some((Wake::All, rx)),
+            Err(RecvError::Closed) => None,
+        }
+    });
+    let mut rules_rx = active.unread_rules.subscribe();
+    rules_rx.mark_unchanged();
+    let rules = stream::unfold(rules_rx, |mut rx| async move {
+        rx.changed().await.ok()?;
+        Some((Wake::All, rx))
+    });
+    let mut renamed_rx = active.book.matcher.renamed();
+    renamed_rx.mark_unchanged();
+    let renamed = stream::unfold(renamed_rx, |mut rx| async move {
+        rx.changed().await.ok()?;
+        Some((Wake::All, rx))
+    });
+    let wakes: Vec<BoxStream<Wake>> = vec![
+        boxed(synced),
+        boxed(notable),
+        boxed(events),
+        boxed(caught_up),
+        boxed(rules),
+        boxed(renamed),
+    ];
+    let wakes = stream::select_all(wakes);
+    futures_util::pin_mut!(wakes);
+    while let Some(first) = wakes.next().await {
+        // A sync touches many rooms at once, and each of them in several
+        // ways: each room is counted once for all that is waiting.
+        let mut rooms = HashSet::new();
+        let mut all = false;
+        for wake in std::iter::once(first)
+            .chain(std::iter::from_fn(|| wakes.next().now_or_never().flatten()))
+        {
+            match wake {
+                Wake::Room(room_id) => {
+                    rooms.insert(room_id);
+                }
+                Wake::All => all = true,
+            }
+        }
+        if all {
+            rooms = active
+                .client
+                .rooms()
+                .iter()
+                .map(|room| room.room_id().to_owned())
+                .collect();
+        }
+        let rules = active.rules();
+        stream::iter(rooms)
+            .for_each_concurrent(COUNTS_AT_ONCE, |room_id| {
+                let active = &active;
+                let rules = &rules;
+                async move {
+                    match active.client.get_room(&room_id) {
+                        Some(room) if room.state() == RoomState::Joined => {
+                            active.book.count(&room, rules).await;
+                        }
+                        // Left, or never joined: nothing is unread.
+                        _ => active.book.forget(&room_id),
+                    }
+                }
+            })
+            .await;
     }
 }
 

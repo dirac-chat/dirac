@@ -208,7 +208,7 @@ async fn notice(active: &Active, room: &Room, event: &TimelineEvent) -> Option<N
         return None;
     }
     let rules = active.rules();
-    let name = active.chases.matcher.name(room).await;
+    let name = active.book.matcher.name(room).await;
     let me = Me {
         user_id: &active.user_id,
         display_name: name.as_deref(),
@@ -240,7 +240,7 @@ async fn notice(active: &Active, room: &Room, event: &TimelineEvent) -> Option<N
         &me,
         &rules,
     )?;
-    let power = active.chases.matcher.power(room).await;
+    let power = active.book.matcher.power(room).await;
     let traits = matching::from_sender(traits, parsed.sender.as_str(), power.as_deref());
     let kind = RoomKind {
         direct: room.is_direct().await.unwrap_or(false),
@@ -374,26 +374,17 @@ impl Active {
     /// the room, the newest `LOCAL_LISTED` of them.
     pub(super) async fn local_notifications(&self) -> Vec<ListedNotification> {
         let rules = self.rules();
-        let shown = self.chases.shown.lock().unwrap().clone();
         let mut found = Vec::new();
         for room in self.client.joined_rooms() {
             let room_id = room.room_id();
             if room.is_space() || rules.room(room_id.as_str()).is_some_and(|rule| rule.muted) {
                 continue;
             }
-            // A room whose count shows nothing has nothing to list; one not
-            // counted yet is looked at.
-            if shown.get(room_id) == Some(&0) {
-                continue;
-            }
-            let kind = RoomKind {
-                direct: room.is_direct().await.unwrap_or(false),
-                encrypted: room.encryption_state().is_encrypted(),
-            };
-            let mut counted = Vec::new();
-            super::unread::counts_into(&room, &self.chases, &rules, kind, false, &mut counted)
-                .await;
-            for counted in counted {
+            // The messages the room's count is made of, as the room list
+            // shows it.
+            let counting = self.book.get(&room, &rules).await;
+            let kind = counting.kind;
+            for counted in counting.entries.iter().cloned() {
                 let shows =
                     super::unread::apply(&rules, room_id.as_str(), kind, counted.counts, false);
                 if shows.notifications > 0 {
@@ -535,7 +526,7 @@ impl Active {
                 event = self.as_it_reads(&room, event, ts).await;
                 super::unread::message_counts(
                     &room,
-                    &self.chases,
+                    &self.book.matcher,
                     &rules,
                     kind,
                     event["type"].as_str().unwrap_or_default(),
