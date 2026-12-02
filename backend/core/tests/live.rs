@@ -5903,9 +5903,10 @@ enum Uploads {
 }
 
 /// A reverse proxy in front of the homeserver that passes everything but
-/// uploads, which it holds, answers or passes as it is told. Like
-/// `KeyQueryHold`, it has the homeserver close each connection after one
-/// request, and no well-known file.
+/// uploads, which it holds, answers or passes as it is told, and sync
+/// requests, which it can hold back. Like `KeyQueryHold`, it has the
+/// homeserver close each connection after one request, and no well-known
+/// file.
 #[derive(Clone)]
 struct UploadGate {
     url: String,
@@ -5916,6 +5917,8 @@ struct UploadGate {
     cut: tokio::sync::watch::Sender<u32>,
     /// Uploads passed to the homeserver.
     passed: Arc<std::sync::atomic::AtomicU32>,
+    /// Whether sync requests wait before they are passed.
+    syncs_held: tokio::sync::watch::Sender<bool>,
 }
 
 impl UploadGate {
@@ -5937,6 +5940,7 @@ impl UploadGate {
             held: tokio::sync::watch::channel(0).0,
             cut: tokio::sync::watch::channel(0).0,
             passed: Default::default(),
+            syncs_held: tokio::sync::watch::channel(false).0,
         };
         let relay = gate.clone();
         tokio::spawn(async move {
@@ -5965,6 +5969,11 @@ impl UploadGate {
     /// Ends the connections of the uploads held so far.
     fn cut_held(&self) {
         self.cut.send_modify(|cut| *cut += 1);
+    }
+
+    /// Holds sync requests back, or lets them and the held ones through.
+    fn hold_syncs(&self, held: bool) {
+        self.syncs_held.send_replace(held);
     }
 
     fn passed(&self) -> u32 {
@@ -6032,6 +6041,12 @@ impl UploadGate {
                     };
                     return answer(&mut client, status, body).await;
                 }
+            }
+        }
+        if has(b"/sync") {
+            let mut held = self.syncs_held.subscribe();
+            if held.wait_for(|held| !*held).await.is_err() {
+                return Ok(());
             }
         }
         let mut server = tokio::net::TcpStream::connect(upstream).await?;
@@ -6447,6 +6462,96 @@ async fn attachments_go_through_the_send_queue() {
         !history.contains("dropped.png"),
         "the cancelled direct file is not in the room"
     );
+
+    // A room that turned encryption on while the app was closed, though this
+    // device last saw it in the clear: a file that goes up straight away
+    // waits for the next start's first sync, which tells, and goes up
+    // encrypted. Until then nothing of it leaves the device.
+    let plain_room = ui
+        .request::<p::RoomCreate>(
+            Some(&bob),
+            CreateRoomParams {
+                request: json!({ "name": "Contact sheet" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&bob), Empty {}).await;
+    ui.wait(rooms, "the plain room", |r| {
+        r.keyed.get(&plain_room).map(|_| ())
+    })
+    .await;
+    let plain_timeline = ui
+        .subscribe::<p::Timeline>(Some(&bob), live_timeline(&plain_room))
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(&bob),
+        SendParams {
+            room_id: plain_room.clone(),
+            ..text("in the clear")
+        },
+    )
+    .await;
+    ui.wait(plain_timeline, "the message in the clear", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, body)| *body == "in the clear" && item["eventId"].is_string())
+            .map(|_| ())
+    })
+    .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    gate.hold_syncs(true);
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    ui.request::<p::RawRequest>(
+        Some(&bob),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: format!("/_matrix/client/v3/rooms/{plain_room}/state/m.room.encryption/"),
+            query: None,
+            body: Some(json!({ "algorithm": "m.megolm.v1.aes-sha2" })),
+        },
+    )
+    .await;
+    let passed = gate.passed();
+    host.put_file("late", some_bytes(256 * 1024, 9));
+    let late = ui.start::<p::TimelineSendAttachment>(
+        Some(&bob),
+        SendAttachmentParams {
+            direct: Some("direct-late".to_owned()),
+            ..attachment(&plain_room, Focus::Live, "late", "late.png", extra.clone())
+        },
+    );
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert_eq!(
+        gate.passed(),
+        passed,
+        "nothing goes up before the first sync"
+    );
+    gate.hold_syncs(false);
+    ui.answer::<p::TimelineSendAttachment>(late)
+        .await
+        .expect("the late file is sent");
+    let plain_timeline = ui
+        .subscribe::<p::Timeline>(Some(&bob), live_timeline(&plain_room))
+        .await;
+    let sent = ui
+        .wait(plain_timeline, "the late file to be sent", |r| {
+            let sent = *attachments(&r.list, "late.png").first()?;
+            sent["eventId"].is_string().then(|| sent.clone())
+        })
+        .await;
+    assert!(
+        sent["body"]["content"]["file"]["url"].is_string()
+            && sent["body"]["content"]["url"].is_null(),
+        "an encrypted file: {sent}"
+    );
+    assert_eq!(gate.passed(), passed + 1, "the file went up once");
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
+        .await;
 
     // A session that ends while the account stays takes what it queued
     // with it: signing in again on the same stores sends none of it, and

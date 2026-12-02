@@ -917,12 +917,13 @@ impl Active {
         Ok(Sent { txn_id })
     }
 
-    /// `timeline.sendAttachment` with `direct`: the file is uploaded now,
-    /// encrypted in an encrypted room, and only the event goes through the
-    /// send queue, under the transaction ID the caller chose. Once the file
-    /// is uploaded, `claim` takes the upload away from `media.cancelUpload`:
-    /// when a cancel came first it answers false and nothing is queued, so
-    /// the answer is either "cancelled" or the queued event, never both.
+    /// `timeline.sendAttachment` with `direct`: the file is uploaded now (once
+    /// the run's first sync is in), encrypted in an encrypted room, and only
+    /// the event goes through the send queue, under the transaction ID the
+    /// caller chose. Once the file is uploaded, `claim` takes the upload away
+    /// from `media.cancelUpload`: when a cancel came first it answers false
+    /// and nothing is queued, so the answer is either "cancelled" or the
+    /// queued event, never both.
     pub(super) async fn send_attachment_direct(
         &self,
         params: SendAttachmentParams,
@@ -931,9 +932,11 @@ impl Active {
         progress: SharedObservable<TransmissionProgress>,
         claim: impl FnOnce() -> bool,
     ) -> Result<Sent> {
-        // Fails at once when the session is ending; not held during the
-        // upload, which the purge must not wait for.
-        drop(self.queue_gate.queueing().await?);
+        // Nothing goes up before the run's first sync, which tells whether
+        // the room is encrypted now (see `Gate::released`). Fails at once
+        // when the session is ending; not held during the upload, which the
+        // purge must not wait for.
+        self.queue_gate.released().await?;
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let chosen = self
             .chosen_txn_id(timeline.room(), params.txn_id.as_deref())

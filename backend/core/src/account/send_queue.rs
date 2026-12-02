@@ -47,6 +47,8 @@ pub(crate) struct Gate {
     /// Held for reading while something is being queued, so that a purge
     /// waits for it and then finds it.
     queueing: tokio::sync::RwLock<()>,
+    /// Wakes whoever waits for the queue to be released.
+    changed: tokio::sync::Notify,
 }
 
 impl Gate {
@@ -65,6 +67,29 @@ impl Gate {
             ));
         }
         Ok(guard)
+    }
+
+    /// Waits until the queue is released, for what goes out without the
+    /// queue: a file uploaded straight away must wait for the run's first
+    /// sync just as the queue does, or it could go up in plaintext to a room
+    /// that turned encryption on while this device was away. Fails once the
+    /// session is ending.
+    pub(crate) async fn released(&self) -> Result<()> {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(BackendError::new(
+                    ErrorCode::Cancelled,
+                    "the session is ending",
+                ));
+            }
+            if self.released.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            changed.await;
+        }
     }
 }
 
@@ -154,6 +179,7 @@ pub(super) async fn release(active: Arc<Active>) {
         return;
     }
     active.queue_gate.released.store(true, Ordering::SeqCst);
+    active.queue_gate.changed.notify_waiters();
     active.client.send_queue().set_enabled(true).await;
 }
 
@@ -248,6 +274,7 @@ pub(super) fn resume(gate: &Gate, room: &Room) {
 /// called back: it goes out, and nothing queued after it does.
 pub(super) async fn purge(client: &Client, gate: &Gate) {
     gate.closed.store(true, Ordering::SeqCst);
+    gate.changed.notify_waiters();
     let _queueing = gate.queueing.write().await;
     match client.send_queue().clear().await {
         Ok(0) => {}
