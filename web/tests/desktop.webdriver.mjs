@@ -4,7 +4,11 @@
 // media served by the backend's `dirac-media` scheme (encrypted media decrypted
 // there), and files taken from the composer's file input and handed to the
 // backend a part at a time. WebKit answers the file input itself under
-// WebDriver, so the GTK file dialog is not involved.
+// WebDriver, so the GTK file dialog is not involved. With
+// DIRAC_TEST_RTC_FOCUS, the address of a JWT service, it also starts a call
+// with WebKit's fake camera and microphone (`DIRAC_TEST_MOCK_MEDIA` set for
+// the app) and signs in through a proxy that offers that service as the
+// homeserver's call transport.
 //
 // Linux only. It needs a debug or release build of the app (`DIRAC_APP`),
 // tauri-driver on `WEBDRIVER_URL` with WebKitWebDriver behind it, an X
@@ -28,6 +32,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { device, png } from './support/homeserver.mjs';
+import { startRtcProxy } from './support/rtcProxy.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 
 const app = process.env.DIRAC_APP;
@@ -38,6 +43,12 @@ if (!app || !homeserver || accounts.length < 2) {
   process.exit(0);
 }
 const shots = process.env.DESKTOP_TEST_SCREENSHOTS;
+const focus = process.env.DIRAC_TEST_RTC_FOCUS;
+const proxyPort = Number(process.env.CALL_TEST_PROXY_PORT ?? 8301);
+const proxy = focus ? await startRtcProxy({ homeserver, focus, port: proxyPort }) : undefined;
+// The address the app signs in to.
+const appHomeserver = proxy ? `http://127.0.0.1:${proxyPort}` : homeserver;
+const MEMBER = 'org.matrix.msc3401.call.member';
 const files = mkdtempSync(join(tmpdir(), 'dirac-desktop-'));
 
 const wd = webdriver(process.env.WEBDRIVER_URL ?? 'http://127.0.0.1:4444');
@@ -353,7 +364,7 @@ const run = async () => {
   // The app opens on the default homeserver's page first; the form must be
   // the one of the homeserver under test before anything is typed.
   await eventually(() => exists('input[name="usernameInput"]'), { what: 'the first login page' });
-  await js('location.hash = arguments[0]', `#/login/${encodeURIComponent(homeserver)}/`);
+  await js('location.hash = arguments[0]', `#/login/${encodeURIComponent(appHomeserver)}/`);
   await eventually(
     () =>
       js(
@@ -361,7 +372,7 @@ const run = async () => {
          const server = Array.from(document.querySelectorAll('input'))
            .some((input) => input.value === arguments[0]);
          return !!user && server && !document.body.innerText.includes('Looking for homeserver');`,
-        homeserver
+        appHomeserver
       ),
     { what: "the homeserver's login form" }
   );
@@ -862,6 +873,115 @@ const run = async () => {
     what: 'the room list after a reload',
   });
   await shot('6-reloaded');
+
+  // A call in a room: Element Call in the app's own webview, with media.
+  await js('location.hash = arguments[0]', `#/home/${encodeURIComponent(talk)}/`);
+  await waitFor('[data-testid="room-call"]');
+  // What the webview offers a call, for when it fails.
+  const support = await session.executeAsync(`
+    const done = arguments[arguments.length - 1];
+    const out = {
+      webrtc: typeof RTCPeerConnection === 'function',
+      getUserMedia: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
+    };
+    if (!out.getUserMedia) return done(out);
+    navigator.mediaDevices.getUserMedia({ audio: true, video: true }).then(
+      (stream) => {
+        out.tracks = stream.getTracks().map((track) => track.kind);
+        stream.getTracks().forEach((track) => track.stop());
+        done(out);
+      },
+      (error) => {
+        out.error = String(error);
+        done(out);
+      }
+    );
+  `);
+  console.log(`call support: ${JSON.stringify(support)}`);
+  // With WebKit's fake devices, the microphone and the camera are granted
+  // without a prompt and give live tracks.
+  if (process.env.DIRAC_TEST_MOCK_MEDIA) {
+    assert.deepEqual([...(support.tracks ?? [])].sort(), ['audio', 'video'], support.error);
+  }
+  const callDisabled = () =>
+    js(`return document.querySelector('[data-testid="room-call"]').disabled`);
+  if (!support.webrtc) {
+    // A WebKitGTK built without WebRTC, as Ubuntu's: the button says so.
+    assert.ok(await callDisabled(), 'a call button without WebRTC');
+    console.log('call: this WebKitGTK has no WebRTC; the call button says so');
+  } else if (!focus) {
+    assert.ok(await callDisabled(), 'a call button without a call transport');
+    console.log('call: no transport');
+  } else {
+    const memberships = async () =>
+      (await me.get(`/rooms/${encodeURIComponent(talk)}/state`)).filter(
+        (each) =>
+          each.type === MEMBER &&
+          each.state_key.includes(me.userId) &&
+          Object.keys(each.content ?? {}).length > 0
+      ).length;
+    await click('[data-testid="room-call"]');
+    await waitFor('iframe[title="Call Embed"]');
+    // Element Call's own errors, kept from inside its frame.
+    await eventually(() =>
+      js(`
+        const frame = document.querySelector('iframe[title="Call Embed"]');
+        const win = frame && frame.contentWindow;
+        if (!win || !win.console) return null;
+        if (!win.__diracLog) {
+          win.__diracLog = [];
+          ['error', 'warn'].forEach((level) => {
+            const original = win.console[level].bind(win.console);
+            win.console[level] = (...args) => {
+              win.__diracLog.push(level + ': ' + args.map(String).join(' ').slice(0, 400));
+              original(...args);
+            };
+          });
+          win.addEventListener('error', (event) => win.__diracLog.push('onerror: ' + event.message));
+        }
+        return true;
+      `)
+    );
+    await eventually(async () => ((await memberships()) === 1 ? true : undefined), {
+      ...PATIENCE,
+      what: 'the call membership on the homeserver',
+    }).catch(async (error) => {
+      const said = await js(`
+        const frame = document.querySelector('iframe[title="Call Embed"]');
+        return (frame && frame.contentWindow && frame.contentWindow.__diracLog) || [];
+      `).catch(() => []);
+      console.error(`Element Call said: ${JSON.stringify(said.slice(-30))}`);
+      throw error;
+    });
+    // The fake camera plays in the call, and the microphone is live.
+    const media = await eventually(
+      async () => {
+        const found = await js(`
+          const frame = document.querySelector('iframe[title="Call Embed"]');
+          const doc = frame && frame.contentDocument;
+          if (!doc) return null;
+          const live = (el) => el.srcObject instanceof MediaStream &&
+            el.srcObject.getTracks().some((track) => track.readyState === 'live');
+          const videos = Array.from(doc.querySelectorAll('video'))
+            .filter((video) => live(video) && video.videoWidth > 0).length;
+          return videos > 0 ? { videos } : null;
+        `);
+        return found ?? undefined;
+      },
+      { ...PATIENCE, what: 'the camera playing in the call' }
+    );
+    await shot('7-call');
+    console.log(`call: ${JSON.stringify(media)}`);
+    await clickText('button', 'End');
+    await eventually(async () => ((await memberships()) === 0 ? true : undefined), {
+      ...PATIENCE,
+      what: 'the call membership gone',
+    });
+    await eventually(
+      () => js(`return document.querySelector('iframe[title="Call Embed"]') ? null : true`),
+      { ...PATIENCE, what: 'the call to close' }
+    );
+  }
 };
 
 try {
@@ -881,4 +1001,5 @@ try {
   throw error;
 } finally {
   await session.end().catch(() => undefined);
+  proxy?.close();
 }

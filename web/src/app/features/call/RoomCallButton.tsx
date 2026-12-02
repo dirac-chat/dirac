@@ -5,7 +5,7 @@ import { useRoomCall } from '../../hooks/useCall';
 import { useLivekitSupport } from '../../hooks/useLivekitSupport';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { useCallPreferences } from '../../state/hooks/callPreferences';
-import { areCallsDisabled } from '../../utils/desktop';
+import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
 
 type RoomCallButtonProps = {
   roomId: string;
@@ -34,6 +34,7 @@ export function RoomCallButton({ roomId, direct, canCall }: RoomCallButtonProps)
 
   let reason: string | undefined;
   if (callsDisabled) reason = 'Calls are disabled in Desktop settings';
+  else if (webrtcMissing()) reason = "This system's web engine cannot make calls";
   else if (!canCall) reason = "You don't have permission to call here";
   else if (inOtherCall) reason = 'End the current call to call here';
   else if (!ongoing && !livekitSupported) reason = 'Your homeserver does not support calling';

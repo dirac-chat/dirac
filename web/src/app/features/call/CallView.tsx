@@ -21,7 +21,7 @@ import * as css from './styles.css';
 import { CallControls } from './CallControls';
 import { useLivekitSupport } from '../../hooks/useLivekitSupport';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
-import { areCallsDisabled } from '../../utils/desktop';
+import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
 
 // Warning, not a block: joining stays the user's choice, but the proxy setting
 // promises to hide their IP and WebRTC media does not go through an HTTP/SOCKS
@@ -91,6 +91,14 @@ function AlreadyInCallMessage() {
   );
 }
 
+function NoWebrtcMessage() {
+  return (
+    <Text style={{ margin: 'auto', color: color.Warning.Main }} size="L400" align="Center">
+      This system&#39;s web engine cannot make calls: it was built without WebRTC.
+    </Text>
+  );
+}
+
 function InOtherWindowMessage() {
   return (
     <Text style={{ margin: 'auto', color: color.Warning.Main }} size="L400" align="Center">
@@ -125,7 +133,9 @@ function CallPrescreen({ details, direct }: CallViewProps) {
   // briefly enabled on a calls-disabled build.
   const callsDisabled = desktopSettings ? desktopSettings.callsDisabled : areCallsDisabled();
 
-  const canJoin = !callsDisabled && hasPermission && (livekitSupported || hasParticipant);
+  const noWebrtc = webrtcMissing();
+  const canJoin =
+    !callsDisabled && !noWebrtc && hasPermission && (livekitSupported || hasParticipant);
 
   return (
     <Scroll variant="Surface" hideTrack>
@@ -156,9 +166,11 @@ function CallPrescreen({ details, direct }: CallViewProps) {
           />
           {desktopSettings?.callsDisabled ? <CallsDisabledMessage /> : <ProxyCallWarning />}
           <Box className={css.PrescreenMessage} alignItems="Center">
-            {refused && <InOtherWindowMessage />}
+            {noWebrtc && <NoWebrtcMessage />}
+            {!noWebrtc && refused && <InOtherWindowMessage />}
             {!inOtherCall &&
               !refused &&
+              !noWebrtc &&
               (hasPermission ? (
                 <JoinMessage hasParticipant={hasParticipant} livekitSupported={livekitSupported} />
               ) : (

@@ -65,7 +65,8 @@ fn main() {
         ])
         .on_menu_event(desktop::handle_menu_event)
         .on_tray_icon_event(desktop::handle_tray_icon_event)
-        .on_window_event(desktop::handle_window_event);
+        .on_window_event(desktop::handle_window_event)
+        .on_permission_request(desktop::permission_request);
 
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu::menu);

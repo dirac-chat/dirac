@@ -15,7 +15,7 @@ import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { claimNotification } from '../../notifications/backend';
 import { notificationPermission } from '../../utils/dom';
-import { areCallsDisabled } from '../../utils/desktop';
+import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { startRingtone } from './ringtone';
 import * as css from './IncomingCalls.css';
@@ -89,6 +89,7 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
 
   let reason: string | undefined;
   if (callsDisabled) reason = 'Calls are disabled in Desktop settings.';
+  else if (webrtcMissing()) reason = "This system's web engine cannot make calls.";
   else if (inOtherCall) reason = 'End the current call to answer.';
 
   return (

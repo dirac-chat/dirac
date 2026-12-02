@@ -73,7 +73,7 @@ import { useCallPreferencesAtom } from '../../state/hooks/callPreferences';
 import { callChatAtom } from '../../state/callEmbed';
 import { useLivekitSupport } from '../../hooks/useLivekitSupport';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
-import { areCallsDisabled } from '../../utils/desktop';
+import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
 import * as css from './styles.css';
 
 type RoomNavItemMenuProps = {
@@ -385,7 +385,7 @@ function RoomNavRow({
   const handleStartCall: MouseEventHandler<HTMLAnchorElement> = (evt) => {
     // Falls through to plain navigation; the call view then says why there
     // is no call instead of silently doing nothing.
-    if (callsDisabled) return;
+    if (callsDisabled || webrtcMissing()) return;
     if (!livekitSupported && participants.length === 0) return;
     if (callEmbed) return;
     if (selected) {
