@@ -396,14 +396,14 @@ commands! {
     /// Fetches every room key the homeserver's current backup holds, also of
     /// rooms the account is no longer in, and imports those this device
     /// lacks; the `keyBackup` stream shows how far it has come, by room key.
-    /// Fails `badRequest` when there is no backup, or when this device holds
+    /// Fails `bad_request` when there is no backup, or when this device holds
     /// no backup key or one that does not open it. Keys are otherwise
     /// fetched when a message cannot be read.
     "crypto.restoreBackup" => CryptoRestoreBackup(Empty) -> RestoredBackup, Account;
     /// Writes the room keys this device holds to a key export file protected
     /// by a passphrase, which any Matrix client can import.
     "crypto.exportKeys" => CryptoExportKeys(ExportKeysParams) -> ExportedKeys, Account;
-    /// Imports the room keys of a key export file. Fails `badRequest` when the
+    /// Imports the room keys of a key export file. Fails `bad_request` when the
     /// passphrase is wrong or the file is not a key export.
     "crypto.importKeys" => CryptoImportKeys(ImportKeysParams) -> ImportedKeys, Account;
     /// Changes the name a device shows in the list of the account's devices.
