@@ -428,6 +428,58 @@ const run = async (first) => {
       });
       assert.equal(await journalHas('revived.bin'), false, 'the cancelled file is kept');
       assert.deepEqual(await withBody('not to come back'), []);
+
+      // What the app had not handed over when it closed goes first at the
+      // next start: a message sent before the app has taken that up waits
+      // for it. Here the takeover is held at its question.
+      gate.mode = 'hold';
+      await sendBig('recovered.bin', 'from before the restart');
+      await card('from before the restart')
+        .locator('[data-outbox-state="uploading"]')
+        .waitFor(PATIENCE);
+      await eventually(() => journalHas('recovered.bin'));
+      await eventually(() => gate.holding === 1);
+      await context.close();
+      gate.drain();
+      gate.mode = 'stand-in';
+      ({ context, page } = await start());
+      await context.addInitScript(() => {
+        const { locks } = navigator;
+        const query = locks.query.bind(locks);
+        window.takeoverAsked = new Promise((asked) => {
+          locks.query = () =>
+            new Promise((answer) => {
+              asked();
+              window.answerTakeover = () => {
+                locks.query = query;
+                answer(query());
+              };
+            });
+        });
+      });
+      await page.goto(base);
+      await openRoom();
+      await page.evaluate(() => window.takeoverAsked);
+      await composer.click();
+      await page.keyboard.type('typed before the recovery');
+      await page.keyboard.press('Enter');
+      await new Promise((resolve) => {
+        setTimeout(resolve, 3000);
+      });
+      assert.deepEqual(
+        await withBody('typed before the recovery'),
+        [],
+        'a message overtook what the app took up at the start'
+      );
+      await page.evaluate(() => window.answerTakeover());
+      await eventually(async () => (await withBody('typed before the recovery')).length === 1, {
+        timeout: 120_000,
+      });
+      const recoveredOrder = await order();
+      assert.ok(
+        isBefore(recoveredOrder, 'from before the restart', 'typed before the recovery'),
+        JSON.stringify(recoveredOrder)
+      );
     } finally {
       gate.mode = 'pass';
       rmSync(bigFiles, { recursive: true, force: true });
@@ -484,6 +536,7 @@ try {
       secondAccountPreview: true,
       filesThenTextInOrder: true,
       directUploadCancelAndOrder: true,
+      recoveredBeforeNewSends: true,
       uploadsSeen: gate.seen,
     })
   );

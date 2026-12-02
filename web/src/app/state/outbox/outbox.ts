@@ -134,9 +134,15 @@ export const roomOutboxAtomFamily = atomFamily<string, Atom<OutboxEntry[]>>((roo
   atom((get) => get(baseOutboxAtom).filter((entry) => entry.roomId === roomId))
 );
 
+/**
+ * Whether the outbox has taken up what an earlier run of the session left on
+ * its way. Until it has, nothing is sent, so that nothing overtakes those.
+ */
+export const outboxRecoveredAtom = atom(false);
+
 /** Whether something of the room is still on its way to the send queue. */
 export const roomHasOutboxEntries = (store: JotaiStore, roomId: string): boolean =>
-  store.get(outboxAtom).some((entry) => entry.roomId === roomId);
+  !store.get(outboxRecoveredAtom) || store.get(outboxAtom).some((entry) => entry.roomId === roomId);
 
 export type OutboxEntryInput = Pick<
   MediaOutboxEntry,

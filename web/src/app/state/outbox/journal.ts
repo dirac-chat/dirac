@@ -126,6 +126,8 @@ const transact = <T>(
  */
 export const TAB_ID = window.crypto.randomUUID();
 const tabLockName = (tabId: string) => `dirac-outbox-tab ${tabId}`;
+/** Held while a tab takes up or lets go of an account's records. */
+const takeLockName = (account: string) => `dirac-outbox-take ${account}`;
 const locks = (): LockManager | undefined =>
   typeof navigator !== 'undefined' && 'locks' in navigator ? navigator.locks : undefined;
 
@@ -261,7 +263,35 @@ export const takeJournalRecords = async (
   };
   // One tab at a time looks, so two tabs never take the same record.
   if (!manager) return take();
-  return manager.request(`dirac-outbox-take ${account}`, take);
+  return manager.request(takeLockName(account), take);
+};
+
+/**
+ * Lets go of the account's records this tab works on, as it no longer shows
+ * the account, so that a tab that does takes them up. Nothing is let go when
+ * `keep` answers true by then: the tab shows the account again.
+ */
+export const releaseJournalRecords = async (
+  account: string,
+  keep: () => boolean
+): Promise<void> => {
+  const manager = locks();
+  const release = async () => {
+    if (keep()) return;
+    await transact('readwrite', (store) => {
+      const request = store.index(ACCOUNT_INDEX).openCursor(IDBKeyRange.only(account));
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const record = cursor.value as JournalRecord;
+        // No tab has this ID.
+        if (record.tabId === TAB_ID) cursor.update({ ...record, tabId: '' });
+        cursor.continue();
+      };
+    });
+  };
+  if (!manager) return release();
+  return manager.request(takeLockName(account), release);
 };
 
 /** Deletes every record of the account. */

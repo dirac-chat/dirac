@@ -16,6 +16,7 @@ import {
   dropOutboxThumbnailClient,
   getOutboxThumbnailClient,
   outboxAtom,
+  outboxRecoveredAtom,
 } from '../../state/outbox';
 import {
   JournalRecord,
@@ -26,6 +27,7 @@ import {
   markJournalIssued,
   newJournalRecord,
   putJournalRecord,
+  releaseJournalRecords,
   takeJournalRecords,
 } from '../../state/outbox/journal';
 import { MsgContent, buildOutboxSendContents } from '../../state/outbox/sends';
@@ -141,6 +143,9 @@ const entryOf = (record: JournalRecord): MediaOutboxEntry => ({
  * retried or removed. Each entry is written down when it is submitted and
  * taken up again at the next start (see `journal.ts`).
  */
+/** How many managers of this tab work for each account. */
+const working = new Map<string, number>();
+
 export function OutboxManager() {
   const command = useCommand();
   const backend = useBackend();
@@ -155,6 +160,9 @@ export function OutboxManager() {
     // or taken up, and entries wait.
     if (!deviceId) return undefined;
     let disposed = false;
+    working.set(account, (working.get(account) ?? 0) + 1);
+    // Nothing is handed over before what an earlier run left is taken up.
+    let recovered = false;
     // Entries being worked on, by ID.
     const running = new Set<string>();
     // The item IDs of every entry seen, for releasing their animated-thumbnail
@@ -284,6 +292,10 @@ export function OutboxManager() {
     ): Promise<boolean> => {
       const focus: Focus = entry.threadId ? { t: 'thread', rootId: entry.threadId } : { t: 'live' };
       const wanted = () => !disposed && !!current(entry.id);
+      // The user withdrew it. A manager that went (another account shown, a
+      // logout) leaves what the backend has: the record stays for the next
+      // start, which hands it over again under the same ID.
+      const withdrawn = () => !disposed && !current(entry.id);
       const txnId = entry.txnIds[index];
       const { content: body, replyTo } = splitReply(content);
       const item = entry.items[index];
@@ -296,8 +308,8 @@ export function OutboxManager() {
           replyTo,
           txnId,
         });
-        if (!wanted()) callBack(entry, focus, txnId);
-        return true;
+        if (withdrawn()) callBack(entry, focus, txnId);
+        return wanted();
       }
       const { file } = item;
       const mimeType = file.type || 'application/octet-stream';
@@ -336,6 +348,7 @@ export function OutboxManager() {
             // The backend took the staged files; they are staged again.
             if (!wanted()) return false;
             const again = await backend.stage(file, account);
+            if (!wanted()) return false;
             const againThumbnail = thumbnail && (await backend.stage(thumbnail.blob, account));
             if (!wanted()) return false;
             await sendDirect(entry, index, {
@@ -353,11 +366,8 @@ export function OutboxManager() {
         if (isCancelled(error) && !wanted()) return false;
         throw error;
       }
-      if (!wanted()) {
-        callBack(entry, focus, txnId);
-        return false;
-      }
-      return true;
+      if (withdrawn()) callBack(entry, focus, txnId);
+      return wanted();
     };
 
     const run = async (entry: MediaOutboxEntry) => {
@@ -439,7 +449,7 @@ export function OutboxManager() {
           entry.id,
           entry.items.map((item) => item.id)
         );
-        if (entry.status !== 'preparing' || running.has(entry.id)) return;
+        if (!recovered || entry.status !== 'preparing' || running.has(entry.id)) return;
         // One entry of a room at a time, in submission order. A failed one
         // holds the ones after it: nothing overtakes what was sent first.
         const blocked = entries.some(
@@ -474,7 +484,13 @@ export function OutboxManager() {
             store.set(outboxAtom, { type: 'RESTORE', entries: left.map(entryOf) });
           }
         })
-        .catch(journalError);
+        .catch(journalError)
+        .finally(() => {
+          if (disposed || recovered) return;
+          recovered = true;
+          store.set(outboxRecoveredAtom, true);
+          tick();
+        });
     takeUp();
     // A tab that closed meanwhile left its messages to the others.
     const onVisible = () => {
@@ -505,6 +521,13 @@ export function OutboxManager() {
         command('media.cancelUpload', { progress }).catch(() => undefined);
       });
       store.set(outboxAtom, { type: 'CLEAR' });
+      store.set(outboxRecoveredAtom, false);
+      // Another tab showing the account takes up what is left, unless this
+      // one shows it again; once the last journal writes are done.
+      working.set(account, (working.get(account) ?? 1) - 1);
+      Promise.all(Array.from(writes.values()))
+        .then(() => releaseJournalRecords(account, () => (working.get(account) ?? 0) > 0))
+        .catch(journalError);
     };
   }, [command, backend, account, deviceId, ownUserId, store, pushNotice]);
 
