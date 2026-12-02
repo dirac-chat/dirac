@@ -20,7 +20,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     executor::spawn,
     room::MessagesOptions,
-    ruma::{MilliSecondsSinceUnixEpoch, events::AnySyncTimelineEvent, serde::Raw},
+    ruma::{events::AnySyncTimelineEvent, serde::Raw},
     sleep::sleep,
 };
 use serde_json::Value;
@@ -52,21 +52,29 @@ fn readable(event: &TimelineEvent) -> Option<Value> {
     raw_value(event.raw()).filter(|event| !is_sealed(event))
 }
 
-/// When this device came to be, as the crypto store recorded it.
-async fn device_creation(client: &Client) -> Option<MilliSecondsSinceUnixEpoch> {
+/// When this device came to be, as the crypto store recorded it, in
+/// milliseconds since the epoch.
+async fn device_creation(client: &Client) -> Option<u64> {
     let device = client.encryption().get_own_device().await.ok()??;
-    Some(device.first_time_seen_ts())
+    Some(device.first_time_seen_ts().get().into())
 }
 
-/// Whether an event was sent before this device existed. One without a
-/// readable timestamp is taken as new.
-fn sent_before(event: &TimelineEvent, created: MilliSecondsSinceUnixEpoch) -> bool {
-    event
-        .raw()
-        .get_field::<MilliSecondsSinceUnixEpoch>("origin_server_ts")
-        .ok()
-        .flatten()
-        .is_some_and(|ts| ts < created)
+/// Whether an event sent at `ts` was sent before this device existed. While
+/// either is unknown it is taken as new.
+fn is_history(ts: Option<u64>, created: Option<u64>) -> bool {
+    matches!((ts, created), (Some(ts), Some(created)) if ts < created)
+}
+
+fn sent_at(raw: &Raw<AnySyncTimelineEvent>) -> Option<u64> {
+    raw.get_field::<u64>("origin_server_ts").ok().flatten()
+}
+
+/// Leaves out of readable events those sent before this device existed.
+fn leave_out_history(events: Vec<Value>, created: Option<u64>) -> Vec<Value> {
+    events
+        .into_iter()
+        .filter(|event| !is_history(event["origin_server_ts"].as_u64(), created))
+        .collect()
 }
 
 /// Tries for a while to read events that arrived before their keys, and
@@ -102,8 +110,9 @@ impl Active {
         let (late_tx, mut late_rx) = mpsc::unbounded_channel::<RoomEvents>();
         emitter.snap(&None::<RoomEvents>);
         // Unknown until the crypto store has this device: nothing is left out
-        // until then.
-        let mut created = None;
+        // until then, and events that become readable late are checked again
+        // when they are handed over.
+        let mut created = device_creation(&self.client).await;
 
         loop {
             let updates = tokio::select! {
@@ -114,8 +123,14 @@ impl Active {
                     Err(RecvError::Lagged(_)) => continue,
                     Err(RecvError::Closed) => return Ok(()),
                 },
-                Some(late) = late_rx.recv() => {
-                    emitter.snap(&Some(late));
+                Some(mut late) = late_rx.recv() => {
+                    if created.is_none() {
+                        created = device_creation(&self.client).await;
+                    }
+                    late.events = leave_out_history(late.events, created);
+                    if !late.events.is_empty() {
+                        emitter.snap(&Some(late));
+                    }
                     continue;
                 }
             };
@@ -133,7 +148,7 @@ impl Active {
                 let mut events = Vec::new();
                 let mut sealed = Vec::new();
                 for event in &update.timeline.events {
-                    if created.is_some_and(|created| sent_before(event, created)) {
+                    if is_history(sent_at(event.raw()), created) {
                         continue;
                     }
                     match readable(event) {
@@ -208,5 +223,54 @@ impl Active {
             events: events.into_iter().map(|(event, _)| event).collect(),
             end: messages.end,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn what_was_sent_before_the_device_existed_is_history() {
+        assert!(is_history(Some(999), Some(1000)));
+        assert!(!is_history(Some(1000), Some(1000)));
+        assert!(!is_history(Some(1001), Some(1000)));
+        // Unknown either way: taken as new.
+        assert!(!is_history(None, Some(1000)));
+        assert!(!is_history(Some(999), None));
+    }
+
+    #[test]
+    fn late_events_are_checked_against_the_creation_time() {
+        let events = vec![
+            json!({ "event_id": "$old", "origin_server_ts": 500 }),
+            json!({ "event_id": "$new", "origin_server_ts": 1500 }),
+            json!({ "event_id": "$untimed" }),
+        ];
+        let ids = |events: Vec<Value>| -> Vec<String> {
+            events
+                .iter()
+                .map(|e| e["event_id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            ids(leave_out_history(events.clone(), Some(1000))),
+            ["$new", "$untimed"]
+        );
+        assert_eq!(
+            ids(leave_out_history(events, None)),
+            ["$old", "$new", "$untimed"]
+        );
+    }
+
+    #[test]
+    fn the_timestamp_is_read_from_the_raw_event() {
+        let raw = Raw::<AnySyncTimelineEvent>::from_json_string(
+            json!({ "type": "m.room.encrypted", "origin_server_ts": 1234 }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(sent_at(&raw), Some(1234));
     }
 }
