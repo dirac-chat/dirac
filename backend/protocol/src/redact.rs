@@ -12,6 +12,7 @@ use crate::{
         RecoveryKey, ResetIdentityParams,
     },
     envelope::{Down, Up},
+    verification::{QrCode, ScanVerificationParams},
 };
 
 const HIDDEN: &str = "<redacted>";
@@ -143,6 +144,24 @@ impl fmt::Debug for ImportKeysParams {
         f.debug_struct("ImportKeysParams")
             .field("passphrase", &HIDDEN)
             .field("file", &self.file)
+            .finish()
+    }
+}
+
+impl fmt::Debug for QrCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QrCode")
+            .field("width", &self.width)
+            .field("modules", &HIDDEN)
+            .finish()
+    }
+}
+
+impl fmt::Debug for ScanVerificationParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScanVerificationParams")
+            .field("flow_id", &self.flow_id)
+            .field("data", &HIDDEN)
             .finish()
     }
 }
@@ -362,6 +381,20 @@ mod tests {
                 }
             ),
             format!("{:?}", Down::ok(3, json!({ "recoveryKey": secret }))),
+            format!(
+                "{:?}",
+                QrCode {
+                    width: 25,
+                    modules: secret.into(),
+                }
+            ),
+            format!(
+                "{:?}",
+                ScanVerificationParams {
+                    flow_id: "flow".into(),
+                    data: secret.into(),
+                }
+            ),
         ];
         for shown in shown {
             assert!(!shown.contains(secret), "{shown}");

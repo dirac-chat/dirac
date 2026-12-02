@@ -48,8 +48,9 @@ pub struct VerificationEmoji {
     pub description: String,
 }
 
-/// A QR code, module by module.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// A QR code, module by module. It holds the verification's shared secret:
+/// its `Debug` is in `redact.rs`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct QrCode {
     /// The number of modules on each side.
@@ -170,8 +171,9 @@ pub struct AcceptVerificationParams {
     pub can_scan: bool,
 }
 
-/// The QR code the other side shows, as the camera read it.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+/// The QR code the other side shows, as the camera read it. It holds the
+/// verification's shared secret: its `Debug` is in `redact.rs`.
+#[derive(Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanVerificationParams {
     pub flow_id: String,

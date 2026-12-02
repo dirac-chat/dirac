@@ -722,7 +722,8 @@ export type PollVotes = { answerId: string, voters: Array<string>, };
 export type Progress = { current: number, total: number, };
 
 /**
- * A QR code, module by module.
+ * A QR code, module by module. It holds the verification's shared secret:
+ * its `Debug` is in `redact.rs`.
  */
 export type QrCode = { 
 /**
@@ -1066,7 +1067,8 @@ suppressAtRoom: boolean,
 muted: boolean, };
 
 /**
- * The QR code the other side shows, as the camera read it.
+ * The QR code the other side shows, as the camera read it. It holds the
+ * verification's shared secret: its `Debug` is in `redact.rs`.
  */
 export type ScanVerificationParams = { flowId: string, 
 /**
