@@ -9,6 +9,7 @@ import { rateLimited } from '../utils/rateLimited';
 import { useAccount, useCommand } from '../../backend/hooks';
 import { JsonValue } from '../../backend/protocol.gen';
 import { useAccountDataContent, useRooms } from './useRooms';
+import { MemberStateEvent, directChatPartner } from '../utils/directChat';
 
 export const SHRUG = '¯\\_(ツ)_/¯';
 export const TABLEFLIP = '(╯°□°)╯︵ ┻━┻';
@@ -144,10 +145,7 @@ export type CommandContent = {
 
 export type CommandRecord = Record<Command, CommandContent>;
 
-type MemberEvent = {
-  state_key?: string;
-  content?: Record<string, unknown> & { membership?: string };
-};
+type MemberEvent = MemberStateEvent;
 
 type DirectContent = Record<string, string[]>;
 
@@ -437,15 +435,21 @@ export const useCommands = (roomId: string): CommandRecord => {
         name: Command.ConvertToDm,
         description: 'Convert room to direct message',
         exe: async () => {
-          // The chat is with whoever else the room is named after.
-          const room = rooms.get(roomId);
-          const other =
-            room?.directTargets[0] ??
-            room?.heroes.find((hero) => hero.userId !== account)?.userId ??
-            account;
+          const members = (await command('room.getState', {
+            roomId,
+            type: StateEvent.RoomMember,
+          })) as MemberEvent[];
+          const other = directChatPartner(members, account);
+          // A room is a direct chat with one person only.
           const content = directContent();
-          if (content[other]?.includes(roomId)) return;
-          content[other] = [...(content[other] ?? []), roomId];
+          Object.keys(content).forEach((userId) => {
+            if (userId === other) return;
+            content[userId] = content[userId].filter((id) => id !== roomId);
+            if (content[userId].length === 0) delete content[userId];
+          });
+          if (!content[other]?.includes(roomId)) {
+            content[other] = [...(content[other] ?? []), roomId];
+          }
           await command('account.setData', { type: DIRECT, content });
         },
       },

@@ -1,7 +1,8 @@
 // Drives what the app does about people and rooms beyond the member list:
-// the notice of a room that was replaced, with the text its upgrade left,
-// and blocking a user, whose messages then leave the open room. It needs
-// what the `app` suite needs, and two accounts.
+// the notice of a room that was replaced, with the text its upgrade left;
+// turning a room into a direct chat with the right person; and blocking a
+// user, whose messages then leave the open room. It needs what the `app`
+// suite needs, and three accounts.
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
@@ -10,8 +11,8 @@ import { device, eventually } from './support/homeserver.mjs';
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
-if (!homeserver || accounts.length < 2) {
-  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set');
+if (!homeserver || accounts.length < 3) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and three DIRAC_TEST_ACCOUNTS are not set');
   process.exit(0);
 }
 
@@ -23,6 +24,10 @@ const browser = engines[browserName]
 
 const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
+const pause = (ms) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 
 const errors = [];
 const consoleLines = [];
@@ -30,6 +35,7 @@ const consoleLines = [];
 const run = async (page) => {
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
+  const stranger = await device(homeserver, accounts[2]);
 
   // A room that was replaced, with the text its upgrade left behind.
   const oldHall = await me.createRoom({ name: 'Old hall', preset: 'private_chat' });
@@ -39,6 +45,19 @@ const run = async (page) => {
     body: 'We moved next door.',
     replacement_room: newHall,
   });
+
+  // A room the friend joined before the stranger, which this account's list
+  // of direct chats wrongly has as one with the stranger.
+  const parlor = await me.createRoom({
+    name: 'Parlor',
+    preset: 'private_chat',
+    invite: [friend.userId, stranger.userId],
+  });
+  await friend.join(parlor);
+  await pause(1500);
+  await stranger.join(parlor);
+  const direct = await me.getAccountData('m.direct').catch(() => ({}));
+  await me.setAccountData('m.direct', { ...direct, [stranger.userId]: [parlor] });
 
   // A room where the friend has something to say.
   const yard = await me.createRoom({
@@ -62,7 +81,27 @@ const run = async (page) => {
   await page.getByRole('button', { name: 'Open New Room' }).click(PATIENCE);
   await page.getByTestId('room-title').getByText('New hall').waitFor(PATIENCE);
 
+  // /converttodm makes the room a direct chat with whoever has been in it
+  // longest, and with nobody else.
+  // The account's list has it as a direct chat, so it is opened by address.
+  await page.evaluate((roomId) => {
+    window.location.hash = `#/direct/${encodeURIComponent(roomId)}/`;
+  }, parlor);
+  await page.getByTestId('room-title').getByText('Parlor').waitFor(PATIENCE);
+  const composer = page.locator('[data-editable-name="RoomInput"]');
+  await composer.click();
+  await page.keyboard.type('/converttodm');
+  await page.locator('button').getByText('/converttodm', { exact: true }).click(PATIENCE);
+  await page.keyboard.press('Enter');
+  await eventually(async () => {
+    const content = await me.getAccountData('m.direct');
+    return content[friend.userId]?.includes(parlor) && !content[stranger.userId]?.includes(parlor);
+  }, PATIENCE);
+
   // A blocked user's messages leave the room that is open.
+  await page.evaluate(() => {
+    window.location.hash = '#/home/';
+  });
   await page.locator(`[data-room-id="${yard}"]`).getByText('Yard').click(PATIENCE);
   const noise = timeline.getByText('noise from over the fence');
   await noise.waitFor(PATIENCE);
@@ -118,7 +157,9 @@ try {
     }
     throw error;
   }
-  console.log(JSON.stringify({ browser: browserName, tombstone: true, block: true }));
+  console.log(
+    JSON.stringify({ browser: browserName, tombstone: true, convertToDm: true, block: true })
+  );
   await context.close();
 } finally {
   await browser.close();
