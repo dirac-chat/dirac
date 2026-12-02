@@ -118,7 +118,7 @@ const run = async (first) => {
     const b = list.indexOf(later);
     return a >= 0 && b >= 0 && a < b;
   };
-  const card = (text) => page.locator('[data-outbox-entry]').filter({ hasText: text });
+  const card = (text, tab = page) => tab.locator('[data-outbox-entry]').filter({ hasText: text });
   /** Waits for a cancelled message's text in the composer, and clears it. */
   const clearComposer = async (text) => {
     await composer.getByText(text).waitFor(PATIENCE);
@@ -131,11 +131,11 @@ const run = async (first) => {
     }
     await eventually(async () => !(await composer.innerText()).includes(text));
   };
-  /** Sends a text from the composer. */
-  const sendText = async (text) => {
-    await composer.click();
-    await page.keyboard.type(text);
-    await page.keyboard.press('Enter');
+  /** Sends a text from the composer of a tab of the app. */
+  const sendText = async (text, tab = page) => {
+    await tab.locator('[data-editable-name="RoomInput"]').click();
+    await tab.keyboard.type(text);
+    await tab.keyboard.press('Enter');
   };
   /**
    * Holds the page's preparation of attachments where a step says: the
@@ -143,8 +143,8 @@ const run = async (first) => {
    * file's bytes to the backend. Every file and blob handed over is listed,
    * by name, or by type and size for a thumbnail.
    */
-  const barrier = async () => {
-    await page.evaluate(() => {
+  const barrier = async (tab = page) => {
+    await tab.evaluate(() => {
       const w = /** @type {any} */ (window);
       if (w.preparation) return;
       const b = {
@@ -183,7 +183,7 @@ const run = async (first) => {
       };
     });
     const state = () =>
-      page.evaluate(() => {
+      tab.evaluate(() => {
         const b = /** @type {any} */ (window).preparation;
         return {
           thumbnails: b.heldThumbnails.length,
@@ -194,23 +194,45 @@ const run = async (first) => {
     return {
       state,
       holdThumbnails: () =>
-        page.evaluate(() => {
+        tab.evaluate(() => {
           /** @type {any} */ (window).preparation.thumbnails = true;
         }),
       holdStage: (/** @type {string} */ name) =>
-        page.evaluate((n) => {
+        tab.evaluate((n) => {
           /** @type {any} */ (window).preparation.stageFile = n;
         }, name),
-      release: () => page.evaluate(() => /** @type {any} */ (window).preparation.release()),
+      release: () => tab.evaluate(() => /** @type {any} */ (window).preparation.release()),
     };
   };
+  /** Whether a submission written down on this device mentions `text`. */
+  const journalHas = (text) =>
+    page.evaluate(
+      (t) =>
+        new Promise((resolve, reject) => {
+          const open = indexedDB.open('dirac-submissions');
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const db = open.result;
+            const all = db
+              .transaction('submissions', 'readonly')
+              .objectStore('submissions')
+              .getAll();
+            all.onerror = () => reject(all.error);
+            all.onsuccess = () => {
+              db.close();
+              resolve(all.result.some((record) => JSON.stringify(record).includes(t)));
+            };
+          };
+        }),
+      text
+    );
   /** Attaches files and sends them with a caption. */
-  const sendFiles = async (files, caption) => {
-    const chooser = page.waitForEvent('filechooser');
-    await page.getByRole('button', { name: 'Attach' }).click();
+  const sendFiles = async (files, caption, tab = page) => {
+    const chooser = tab.waitForEvent('filechooser');
+    await tab.getByRole('button', { name: 'Attach' }).click();
     await (await chooser).setFiles(files);
-    await page.getByText(files.at(-1).name).first().waitFor(PATIENCE);
-    await sendText(caption);
+    await tab.getByText(files.at(-1).name).first().waitFor(PATIENCE);
+    await sendText(caption, tab);
   };
 
   // A file shows in the timeline at once, from the device, while its upload
@@ -425,6 +447,83 @@ const run = async (first) => {
     );
   }
 
+  // Two tabs of the account keep a room's order between them: a text sent
+  // from one tab waits behind a file the other tab still prepares, while a
+  // text to another room goes at once. A tab that is closed holds nothing
+  // back: what it left goes from the tab that waits, and then the text.
+  {
+    const elsewhere = await me.createRoom({ name: 'Elsewhere', preset: 'public_chat' });
+    await friend.join(elsewhere);
+    const bodiesIn = async (roomId) =>
+      (await friend.latest(roomId, 20))
+        .filter((event) => event.sender === me.userId && event.type === 'm.room.message')
+        .map((event) => event.content?.body);
+    /** Opens the app in another tab, on a room. */
+    const openTab = async () => {
+      const tab = await context.newPage();
+      await tab.goto(base);
+      return tab;
+    };
+    const showRoom = async (tab, roomId, name) => {
+      await tab
+        .locator(`[data-room-id="${roomId}"]`)
+        .getByText(name, { exact: true })
+        .click(PATIENCE);
+      await tab.getByTestId('room-title').getByText(name, { exact: true }).waitFor(PATIENCE);
+    };
+
+    const preparation = await barrier();
+    await preparation.holdThumbnails();
+    await sendFiles(
+      [{ name: 'first.png', mimeType: 'image/png', buffer: png(36, [10, 200, 200]) }],
+      'from the first tab'
+    );
+    await eventually(async () => (await preparation.state()).thumbnails === 1);
+    await eventually(() => journalHas('first.png'));
+
+    const second = await openTab();
+    await showRoom(second, room, 'Uploads');
+    await sendText('from the second tab', second);
+    await card('from the second tab', second)
+      .getByText('Waiting for a message sent in another tab')
+      .waitFor(PATIENCE);
+    await showRoom(second, elsewhere, 'Elsewhere');
+    await sendText('to another room', second);
+    await eventually(async () => (await bodiesIn(elsewhere)).includes('to another room'));
+    assert.deepEqual(await withBody('from the second tab'), [], 'the text overtook the file');
+    await preparation.release();
+    await eventually(async () => (await withBody('from the second tab')).length === 1, PATIENCE);
+    const twoTabs = await order();
+    assert.ok(
+      isBefore(twoTabs, 'from the first tab', 'from the second tab'),
+      JSON.stringify(twoTabs)
+    );
+
+    // Now the second tab holds a file, and is closed while this tab's text
+    // waits behind it.
+    const held = await barrier(second);
+    await showRoom(second, room, 'Uploads');
+    await held.holdThumbnails();
+    await sendFiles(
+      [{ name: 'left.png', mimeType: 'image/png', buffer: png(37, [200, 10, 200]) }],
+      'left by a closed tab',
+      second
+    );
+    await eventually(async () => (await held.state()).thumbnails === 1);
+    await eventually(() => journalHas('left.png'));
+    await sendText('after a closed tab');
+    await card('after a closed tab')
+      .getByText('Waiting for a message sent in another tab')
+      .waitFor(PATIENCE);
+    await second.close();
+    await eventually(async () => (await withBody('after a closed tab')).length === 1, PATIENCE);
+    const afterClose = await order();
+    assert.ok(
+      isBefore(afterClose, 'left by a closed tab', 'after a closed tab'),
+      JSON.stringify(afterClose)
+    );
+  }
+
   {
     // A file larger than the browser keeps until it is uploaded is uploaded
     // straight away, on the card, which can cancel it before anything
@@ -552,27 +651,6 @@ const run = async (first) => {
       // cancelled submission back. The app once read the records, asked which
       // tabs are open, and wrote what it read: here the question is held, the
       // file cancelled meanwhile, and then the question answered.
-      const journalHas = (text) =>
-        page.evaluate(
-          (t) =>
-            new Promise((resolve, reject) => {
-              const open = indexedDB.open('dirac-submissions');
-              open.onerror = () => reject(open.error);
-              open.onsuccess = () => {
-                const db = open.result;
-                const all = db
-                  .transaction('submissions', 'readonly')
-                  .objectStore('submissions')
-                  .getAll();
-                all.onerror = () => reject(all.error);
-                all.onsuccess = () => {
-                  db.close();
-                  resolve(all.result.some((record) => JSON.stringify(record).includes(t)));
-                };
-              };
-            }),
-          text
-        );
       gate.mode = 'hold';
       await sendBig('revived.bin', 'not to come back');
       await card('not to come back').locator('[data-outbox-state="uploading"]').waitFor(PATIENCE);
@@ -748,6 +826,7 @@ try {
       secondAccountPreview: true,
       filesThenTextInOrder: true,
       directUploadCancelAndOrder: true,
+      twoTabsInOrder: true,
       recoveredBeforeNewSends: true,
       uploadsSeen: gate.seen,
     })
