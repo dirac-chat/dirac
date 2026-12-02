@@ -4,16 +4,23 @@
 //! UI keeps an index of its own, and this is where its content comes from:
 //! what each sync brings, and the history of a room page by page. Neither
 //! opens a timeline.
+//!
+//! What a sync brings that was sent before this device existed is the
+//! room's history, not news: a new device's first sync hands over each
+//! room's newest events, and the keys of those come from the backup once
+//! the device is verified. The index takes a room's history only from
+//! `room.history`, for a room the user picked, so the sync's part leaves
+//! such events out.
 
 use std::time::Duration;
 
 use dirac_protocol::events::{History, HistoryParams, RoomEvents};
 use matrix_sdk::{
-    Room,
+    Client, Room,
     deserialized_responses::TimelineEvent,
     executor::spawn,
     room::MessagesOptions,
-    ruma::{events::AnySyncTimelineEvent, serde::Raw},
+    ruma::{MilliSecondsSinceUnixEpoch, events::AnySyncTimelineEvent, serde::Raw},
     sleep::sleep,
 };
 use serde_json::Value;
@@ -43,6 +50,23 @@ fn is_sealed(event: &Value) -> bool {
 /// The full event as this device reads it, or `None` while it cannot.
 fn readable(event: &TimelineEvent) -> Option<Value> {
     raw_value(event.raw()).filter(|event| !is_sealed(event))
+}
+
+/// When this device came to be, as the crypto store recorded it.
+async fn device_creation(client: &Client) -> Option<MilliSecondsSinceUnixEpoch> {
+    let device = client.encryption().get_own_device().await.ok()??;
+    Some(device.first_time_seen_ts())
+}
+
+/// Whether an event was sent before this device existed. One without a
+/// readable timestamp is taken as new.
+fn sent_before(event: &TimelineEvent, created: MilliSecondsSinceUnixEpoch) -> bool {
+    event
+        .raw()
+        .get_field::<MilliSecondsSinceUnixEpoch>("origin_server_ts")
+        .ok()
+        .flatten()
+        .is_some_and(|ts| ts < created)
 }
 
 /// Tries for a while to read events that arrived before their keys, and
@@ -77,6 +101,9 @@ impl Active {
         // through here.
         let (late_tx, mut late_rx) = mpsc::unbounded_channel::<RoomEvents>();
         emitter.snap(&None::<RoomEvents>);
+        // Unknown until the crypto store has this device: nothing is left out
+        // until then.
+        let mut created = None;
 
         loop {
             let updates = tokio::select! {
@@ -93,6 +120,9 @@ impl Active {
                 }
             };
 
+            if created.is_none() {
+                created = device_creation(&self.client).await;
+            }
             for (room_id, update) in updates.joined {
                 let Some(room) = self.client.get_room(&room_id) else {
                     continue;
@@ -103,6 +133,9 @@ impl Active {
                 let mut events = Vec::new();
                 let mut sealed = Vec::new();
                 for event in &update.timeline.events {
+                    if created.is_some_and(|created| sent_before(event, created)) {
+                        continue;
+                    }
                     match readable(event) {
                         Some(event) => events.push(event),
                         None => sealed.push(event.raw().clone()),

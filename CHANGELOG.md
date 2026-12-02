@@ -33,6 +33,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A download with a very long name keeps its file extension when the name is shortened.
 - Resetting device verification changes nothing until your homeserver has accepted your password: if you stop at the password step, or type a wrong one, your account and this device stay as they were.
 - If you close the dialog while device verification is being reset, the reset goes on and the dialog comes back to show your new Recovery Key. A reset started in two windows at once happens only once, and the other window says so.
+- On a newly signed-in device, encrypted search indexes the messages sent before you signed in only for the rooms you pick in the search settings, as it says. Before, verifying the device within a few seconds also indexed the latest messages of every encrypted room, so what search found depended on how fast you were.
 
 ## [v1.9.3] - 2026-10-02
 

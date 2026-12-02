@@ -1082,6 +1082,11 @@ async fn a_new_device_recovers_the_encrypted_history() {
     let mut second = Ui::connect(&second_backend);
     let erin_again = login(&mut second, &homeserver, account).await;
     assert_eq!(erin_again, erin);
+    // What its syncs bring for the search index, from the start.
+    let second_feed = second
+        .subscribe::<p::RoomEventsStream>(Some(&erin), Empty {})
+        .await;
+    let feed_opened = tokio::time::Instant::now();
     let session = second
         .subscribe::<p::SessionStream>(Some(&erin), Empty {})
         .await;
@@ -1153,6 +1158,9 @@ async fn a_new_device_recovers_the_encrypted_history() {
     let feed = first
         .subscribe::<p::RoomEventsStream>(Some(&erin), Empty {})
         .await;
+    // Past the time the second device's feed gives an event that arrived
+    // before its key, so that the diary's message would have come by now.
+    tokio::time::sleep_until(feed_opened + std::time::Duration::from_secs(15)).await;
     second
         .request::<p::TimelineSend>(
             Some(&erin),
@@ -1177,6 +1185,31 @@ async fn a_new_device_recovers_the_encrypted_history() {
             .then_some(())
         })
         .await;
+    // The second device hands on what it wrote, but not the diary's message:
+    // that was sent before the device existed, and is the room's history,
+    // which the index takes from `room.history` for a room picked for it.
+    let bodies = |r: &support::Replica| -> Vec<String> {
+        r.values
+            .iter()
+            .filter(|delivery| delivery["roomId"] == room_id.as_str())
+            .flat_map(|delivery| delivery["events"].as_array().cloned().unwrap_or_default())
+            .filter_map(|event| event["content"]["body"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let handed_on = second
+        .wait(
+            second_feed,
+            "the new entry in the second device's feed",
+            |r| {
+                let bodies = bodies(r);
+                bodies
+                    .iter()
+                    .any(|body| body == "second entry")
+                    .then_some(bodies)
+            },
+        )
+        .await;
+    assert_eq!(handed_on, ["second entry"]);
 
     // The account's devices are listed: this one and the other, both
     // vouched for by the account now.

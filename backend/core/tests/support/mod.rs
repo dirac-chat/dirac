@@ -64,6 +64,9 @@ pub async fn start_with_host(dir: &PathBuf) -> (Backend, Arc<DirHost>) {
 #[derive(Debug, Default)]
 pub struct Replica {
     pub value: Value,
+    /// Every snapshot of a value stream, oldest first: one whose snapshots
+    /// are deliveries of their own needs all of them.
+    pub values: Vec<Value>,
     pub list: Vec<Value>,
     pub keyed: HashMap<String, Value>,
     pub snapshots: u32,
@@ -126,7 +129,10 @@ impl Ui {
                 replica.next_seq += 1;
                 replica.snapshots += 1;
                 match shape {
-                    Shape::Value => replica.value = data,
+                    Shape::Value => {
+                        replica.values.push(data.clone());
+                        replica.value = data;
+                    }
                     Shape::List => replica.list = serde_json::from_value(data).unwrap(),
                     Shape::Keyed { key } => {
                         let items: Vec<Value> = serde_json::from_value(data).unwrap();

@@ -693,7 +693,8 @@ ownPowerLevel?: number, pinnedEventIds: Array<string>, fullyReadEventId?: string
 export type RoomEvents = { roomId: string, 
 /**
  * The events, oldest first, each as the full decrypted event. One this
- * device cannot decrypt (yet) is left out.
+ * device cannot decrypt (yet) is left out, and so is one sent before
+ * this device existed: that is the room's history.
  */
 events: Array<JsonValue>, 
 /**

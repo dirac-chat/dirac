@@ -14,7 +14,8 @@ use crate::Json;
 pub struct RoomEvents {
     pub room_id: String,
     /// The events, oldest first, each as the full decrypted event. One this
-    /// device cannot decrypt (yet) is left out.
+    /// device cannot decrypt (yet) is left out, and so is one sent before
+    /// this device existed: that is the room's history.
     pub events: Vec<Json>,
     /// The sync skipped events before these: what came before the first of
     /// them is not what was last delivered.
