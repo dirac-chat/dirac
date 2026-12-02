@@ -124,18 +124,21 @@ fn main() {
         .build(context)
         .expect("error while building tauri application");
 
-    app.run(|app, event| {
-        #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen {
-            has_visible_windows: false,
-            ..
-        } = event
-        {
-            if let Err(err) = desktop::surface_main_window(app) {
-                eprintln!("failed to surface window from macOS reopen event: {err}");
-            }
+    app.run(on_run_event);
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::Reopen {
+        has_visible_windows: false,
+        ..
+    } = event
+    {
+        if let Err(err) = desktop::surface_main_window(app) {
+            eprintln!("failed to surface window from macOS reopen event: {err}");
         }
-    });
+    }
 }
 
 #[cfg(all(desktop, not(debug_assertions)))]

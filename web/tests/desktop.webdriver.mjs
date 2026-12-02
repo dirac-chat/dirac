@@ -466,9 +466,9 @@ const run = async () => {
   const { data: appData, config: appConfig, ...probes } = probed;
   console.log(`fs probes: ${JSON.stringify(probes)}`);
   assert.ok(appData, `the probe failed: ${JSON.stringify(probed)}`);
-  for (const what of ['readKeys', 'exists', 'openDialog']) {
+  ['readKeys', 'exists', 'openDialog'].forEach((what) => {
     assert.match(probes[what], /^refused: .* not allowed\b/, `${what}: ${probes[what]}`);
-  }
+  });
   ['writeData', 'writeConfig', 'writeElsewhere', 'writeFileUrl', 'saveDialog'].forEach((what) => {
     assert.match(probes[what], /^refused: .* not allowed\b/, `${what}: ${probes[what]}`);
   });
@@ -905,6 +905,7 @@ const run = async () => {
     /^-----BEGIN MEGOLM SESSION DATA-----/
   );
   assert.equal(
+    // eslint-disable-next-line no-bitwise
     statSync(join(downloads, exported)).mode & 0o077,
     0,
     'the exported keys are readable by others'

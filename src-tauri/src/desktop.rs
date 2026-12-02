@@ -917,8 +917,7 @@ fn macos_major_version() -> Option<u32> {
 
 fn save_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::Result<()> {
     let path = settings_path(app)?;
-    let contents = serde_json::to_vec_pretty(settings)
-        .map_err(|err| io::Error::new(io::ErrorKind::Other, err))?;
+    let contents = serde_json::to_vec_pretty(settings).map_err(io::Error::other)?;
     fs::write(path, contents)?;
     Ok(())
 }
