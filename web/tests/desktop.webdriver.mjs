@@ -20,6 +20,7 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -834,7 +835,11 @@ const run = async () => {
   await waitFor('input[name="passwordInput"]');
   await typeInto('input[name="passwordInput"]', 'a passphrase for the file');
   await typeInto('input[name="confirmPasswordInput"]', 'a passphrase for the file');
+  // The export always asks where to save it, and the backend writes it
+  // there itself, readable by the user alone: the page never holds it.
   await clickText('[data-testid="local-backup"] button', 'Export');
+  await answerSaveDialog(join(downloads, 'dirac-keys.txt'));
+  await waitFor('[data-testid="keys-exported"]');
   const exported = await eventually(
     () => (downloaded().includes('dirac-keys.txt') ? 'dirac-keys.txt' : undefined),
     { ...PATIENCE, what: 'the exported keys' }
@@ -842,6 +847,11 @@ const run = async () => {
   assert.match(
     readFileSync(join(downloads, exported), 'utf8'),
     /^-----BEGIN MEGOLM SESSION DATA-----/
+  );
+  assert.equal(
+    statSync(join(downloads, exported)).mode & 0o077,
+    0,
+    'the exported keys are readable by others'
   );
 
   // A reload attaches the page again; the session and the lists are there.
