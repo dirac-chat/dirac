@@ -328,7 +328,12 @@ export class WebTransport implements Transport {
 
   private trackAccounts(message: Extract<Down, { t: 'snap' | 'diff' }>) {
     const learn = (summary: AccountSummary) => {
-      if (summary.userId) this.slots.set(summary.userId, summary.slot);
+      // By the registry's key, never by the user a worker reports: a slot
+      // whose login switched to another account may still name that user,
+      // and is not where its requests go.
+      if (!summary.account.startsWith(PENDING_PREFIX)) {
+        this.slots.set(summary.account, summary.slot);
+      }
       // Every account syncs while any tab is open, whichever one a tab shows.
       if (summary.phase !== 'pending') this.port(ACCOUNT_PREFIX + summary.slot);
     };
