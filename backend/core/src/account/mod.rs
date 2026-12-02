@@ -1393,6 +1393,7 @@ impl Inner {
             Subscribe::EventChangesStream(p) => {
                 work(move || active.event_changes_stream(p, emitter))
             }
+            Subscribe::TypingRooms(_) => work(move || active.typing_rooms_stream(emitter)),
             Subscribe::Notifications(_) => work(move || active.notifications_stream(emitter)),
             Subscribe::Devices(_) => work(move || active.devices_stream(emitter)),
             Subscribe::SearchIndexStream(_) => work(move || active.search_index_stream(emitter)),

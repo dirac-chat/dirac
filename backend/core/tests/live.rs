@@ -33,7 +33,7 @@ use dirac_core::protocol::{
     rooms::{
         AccountDataParams, CreateRoomParams, EventAtParams, GetStateParams, GetStatesParams,
         JoinParams, MarkRoomReadParams, MemberActionParams, RoomParams, RoomStateParams,
-        SetAccountDataParams, SetStateParams, UserParams, WarmParams,
+        SetAccountDataParams, SetStateParams, TypingParams, UserParams, WarmParams,
     },
     timeline::{
         Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams, ReactParams,
@@ -7819,6 +7819,76 @@ async fn a_room_lists_its_threads() {
     new_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&new_dir);
+}
+
+/// Who is typing shows for every room at once, without the account itself,
+/// and a room leaves the list when nobody types in it any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn typing_shows_for_every_room() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // The accounts of `a_thread_keeps_its_replies_together` and
+    // `a_recent_room_is_ready_before_it_is_opened`, which do not look at
+    // the rooms made here.
+    assert!(accounts.len() >= 10, "this test needs a tenth account");
+    let dir = data_dir("typing-rooms");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let lena = login(&mut ui, &homeserver, &accounts[2]).await;
+    let max = login(&mut ui, &homeserver, &accounts[9]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&lena),
+            CreateRoomParams {
+                request: json!({ "name": "Porch", "preset": "public_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.request::<p::RoomJoin>(
+        Some(&max),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&lena), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let typing = ui.subscribe::<p::TypingRooms>(Some(&lena), Empty {}).await;
+    assert!(ui.replica(typing).keyed.is_empty());
+
+    let set_typing = |typing: bool| TypingParams {
+        room_id: room_id.clone(),
+        typing,
+    };
+    // The account's own typing is left out.
+    ui.request::<p::RoomSetTyping>(Some(&lena), set_typing(true))
+        .await;
+    ui.request::<p::RoomSetTyping>(Some(&max), set_typing(true))
+        .await;
+    ui.wait(typing, "the other member typing", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["userIds"] == json!([max]))
+            .map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomSetTyping>(Some(&max), set_typing(false))
+        .await;
+    ui.wait(typing, "nobody else typing", |r| {
+        (!r.keyed.contains_key(&room_id)).then_some(())
+    })
+    .await;
+    ui.request::<p::RoomSetTyping>(Some(&lena), set_typing(false))
+        .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]

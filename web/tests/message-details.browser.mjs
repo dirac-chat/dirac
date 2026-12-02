@@ -300,6 +300,21 @@ const run = async () => {
   assert.notEqual(mine.encUrlPreviewDecided, true);
   done.previewQuestion = true;
 
+  // Someone typing in a room that is not open shows in its row, and goes
+  // when they stop. The open room's row shows nothing.
+  const row = (roomId) => page.locator(`[data-room-id="${roomId}"]`);
+  await friend.setTyping(details, true);
+  await row(details).getByTestId('room-typing').waitFor(PATIENCE);
+  await friend.setTyping(details, false);
+  await row(details)
+    .getByTestId('room-typing')
+    .waitFor({ state: 'detached', ...PATIENCE });
+  await friend.setTyping(notes, true);
+  await friendPage.waitForTimeout(3000);
+  assert.equal(await row(notes).getByTestId('room-typing').count(), 0);
+  await friend.setTyping(notes, false);
+  done.typing = true;
+
   assert.deepEqual(errors, []);
 };
 

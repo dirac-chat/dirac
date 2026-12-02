@@ -502,3 +502,11 @@ pub struct TypingParams {
     pub room_id: String,
     pub typing: bool,
 }
+
+/// The users typing in one room, without the account itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomTyping {
+    pub room_id: String,
+    pub user_ids: Vec<String>,
+}

@@ -1,15 +1,16 @@
 //! One room: the `room`, `members`, `typing` and `accountData` streams, and
-//! the commands that act on a room.
+//! the commands that act on a room. Also `typingRooms`, the typing in every
+//! room.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use dirac_protocol::{
     BackendError, ErrorCode, Json, MatrixErrorInfo, RawRequestParams,
     rooms::{
         AccountDataParams, CreateRoomParams, EventAtParams, EventIdResult, GetStateParams,
         GetStatesParams, JoinParams, Member, MemberActionParams, RoomDetails, RoomIdResult,
-        RoomParams, RoomStateEvent, RoomStateParams, RoomStates, RowRule, SetAccountDataParams,
-        SetStateParams, TypingParams, UserParams, UserRooms, UsersParams,
+        RoomParams, RoomStateEvent, RoomStateParams, RoomStates, RoomTyping, RowRule,
+        SetAccountDataParams, SetStateParams, TypingParams, UserParams, UserRooms, UsersParams,
     },
 };
 use futures_util::StreamExt;
@@ -28,6 +29,7 @@ use matrix_sdk::{
             GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType,
             fully_read::FullyReadEventContent,
             room::{member::MembershipState, power_levels::UserPowerLevel},
+            typing::SyncTypingEvent,
         },
         room_version_rules::RoomVersionRules,
         serde::Raw,
@@ -732,6 +734,44 @@ impl Active {
                 Err(RecvError::Closed) => return Ok(()),
             }
         }
+    }
+
+    pub(super) async fn typing_rooms_stream(&self, emitter: &Emitter) -> Result<()> {
+        let (sender, mut typing) = mpsc::unbounded_channel();
+        let own_user_id = self.user_id.clone();
+        let handle = self
+            .client
+            .add_event_handler(move |event: SyncTypingEvent, room: Room| {
+                let sender = sender.clone();
+                let own_user_id = own_user_id.clone();
+                async move {
+                    let user_ids: Vec<String> = event
+                        .content
+                        .user_ids
+                        .into_iter()
+                        .filter(|user_id| *user_id != own_user_id)
+                        .map(|user_id| user_id.to_string())
+                        .collect();
+                    // Fails only once the stream is gone.
+                    let _ = sender.send((room.room_id().to_string(), user_ids));
+                }
+            });
+        let _guard = self.client.event_handler_drop_guard(handle);
+        let mut rooms: HashMap<String, RoomTyping> = HashMap::new();
+        let mut differ = KeyedDiffer::new();
+        emitter.snap(&Vec::<RoomTyping>::new());
+        while let Some((room_id, user_ids)) = typing.recv().await {
+            if user_ids.is_empty() {
+                rooms.remove(&room_id);
+            } else {
+                rooms.insert(room_id.clone(), RoomTyping { room_id, user_ids });
+            }
+            let ops = differ.update(rooms.iter().map(|(id, room)| (id.clone(), room.clone())));
+            if !ops.is_empty() {
+                emitter.diff(&ops);
+            }
+        }
+        Ok(())
     }
 
     async fn account_data(&self, params: &AccountDataParams) -> Result<Option<Json>> {

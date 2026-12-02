@@ -48,6 +48,7 @@ import {
   getRoomNotificationMode,
   getRoomNotificationModeIcon,
   RoomNotificationMode,
+  shouldHideRoomActivityOutsideRoom,
   useRoomsNotificationPreferencesContext,
 } from '../../hooks/useRoomsNotificationPreferences';
 import { RoomMediaAutoLoadItem } from '../../components/RoomMediaAutoLoadItem';
@@ -57,7 +58,8 @@ import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { PopOut } from '../../components/popout';
-import { useCommand } from '../../../backend/hooks';
+import { useAccount, useCommand, useStreamItem } from '../../../backend/hooks';
+import { TypingIndicator } from '../../components/typing-indicator';
 import { useWarmRoom } from '../../hooks/useWarmRoom';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { useRoomSummary, useRooms } from '../../hooks/useRooms';
@@ -413,6 +415,9 @@ function RoomNavRow({
   };
 
   const optionsVisible = hover || !!menuAnchor;
+  const account = useAccount();
+  const typing = useStreamItem('typingRooms', {}, account, room.roomId);
+  const hideRoomActivity = shouldHideRoomActivityOutsideRoom(notificationMode);
 
   const callRoom = isCallRoom(room);
   const participants = room.call?.participants ?? [];
@@ -475,6 +480,18 @@ function RoomNavRow({
           {room.name}
         </Text>
       </Box>
+      {!optionsVisible && !hideRoomActivity && !unread && !selected && !!typing && (
+        <Badge
+          size="300"
+          variant="Secondary"
+          fill="Soft"
+          radii="Pill"
+          outlined
+          data-testid="room-typing"
+        >
+          <TypingIndicator size="300" disableAnimation />
+        </Badge>
+      )}
       {!optionsVisible && unread && (
         <UnreadBadgeCenter>
           <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />

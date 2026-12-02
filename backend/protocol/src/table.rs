@@ -616,6 +616,10 @@ streams! {
     /// The events of a room that read differently from the moment it is
     /// subscribed: deleted or edited, as sync brings it.
     "eventChanges" => EventChangesStream(RoomParams) -> Shape::Value, EventChanges, Account;
+    /// The rooms someone is typing in, with who, without the account itself;
+    /// a room nobody is typing in is not there. It knows of typing from the
+    /// moment it is opened.
+    "typingRooms" => TypingRooms(Empty) -> Shape::Keyed { key: "roomId" }, RoomTyping, Account;
     /// The devices the account is logged in on.
     "devices" => Devices(Empty) -> Shape::Keyed { key: "deviceId" }, Device, Account;
     /// The verification with another device of the account, or with another

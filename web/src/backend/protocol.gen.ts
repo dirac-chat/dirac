@@ -1662,6 +1662,11 @@ ts: number,
  */
 unread: ThreadUnread, };
 
+/**
+ * The users typing in one room, without the account itself.
+ */
+export type RoomTyping = { roomId: string, userIds: Array<string>, };
+
 export type RoomUnreadRule = { roomId: string, level?: MessageLevel,
 /**
  * One level for every kind of message that names the user in this
@@ -2690,6 +2695,7 @@ export interface Streams {
   'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'sendQueueWait': { params: RoomParams; shape: 'value'; item: SendQueueWait | null; snapshot: SendQueueWait | null; op: never };
   'eventChanges': { params: RoomParams; shape: 'value'; item: EventChanges; snapshot: EventChanges; op: never };
+  'typingRooms': { params: Empty; shape: 'keyed'; item: RoomTyping; snapshot: Array<RoomTyping>; op: KeyedOp<RoomTyping> };
   'devices': { params: Empty; shape: 'keyed'; item: Device; snapshot: Array<Device>; op: KeyedOp<Device> };
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'userVerification': { params: UserParams; shape: 'value'; item: UserVerification; snapshot: UserVerification; op: never };
@@ -2828,6 +2834,7 @@ export const STREAMS = {
   'typing': { scope: 'account', shape: 'value' },
   'sendQueueWait': { scope: 'account', shape: 'value' },
   'eventChanges': { scope: 'account', shape: 'value' },
+  'typingRooms': { scope: 'account', shape: 'keyed', key: 'roomId' },
   'devices': { scope: 'account', shape: 'keyed', key: 'deviceId' },
   'verification': { scope: 'account', shape: 'value' },
   'userVerification': { scope: 'account', shape: 'value' },
