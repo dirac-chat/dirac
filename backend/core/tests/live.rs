@@ -812,127 +812,6 @@ async fn spaces_list_their_children() {
         .expect("the media route decrypts");
     assert_eq!(opened, secret);
 
-    // A file saved to disk comes a part at a time, decrypted, straight from
-    // the homeserver, and only once its hash matched.
-    let large: Vec<u8> = (0..3 * 1024 * 1024 + 17)
-        .map(|i: u32| (i % 251) as u8)
-        .collect();
-    let mut reader = std::io::Cursor::new(large.clone());
-    let mut encryptor = matrix_sdk_base::crypto::AttachmentEncryptor::new(&mut reader);
-    let mut ciphertext = Vec::new();
-    std::io::Read::read_to_end(&mut encryptor, &mut ciphertext).unwrap();
-    let info = encryptor.finish();
-    host.put_file("large", ciphertext.clone());
-    let sealed = ui
-        .request::<p::MediaUpload>(
-            Some(&carol),
-            UploadParams {
-                file: FileRef {
-                    id: "large".to_owned(),
-                },
-                mime_type: "application/octet-stream".to_owned(),
-            },
-        )
-        .await;
-    let mut file = serde_json::to_value(&info).unwrap();
-    file["url"] = sealed.url.clone().into();
-    let source = MediaSource::Encrypted(Box::new(serde_json::from_value(file.clone()).unwrap()));
-    let mut streamed = backend
-        .download(&carol, &source, Some(large.len() as u64))
-        .await
-        .expect("a download starts");
-    // Tuwunel and Continuwuity stream media without stating its length.
-    assert!(
-        streamed.total().is_none_or(|n| n == large.len() as u64),
-        "{:?}",
-        streamed.total()
-    );
-    let (mut saved, mut parts) = (Vec::new(), 0);
-    while let Some(part) = streamed.next_part().await.expect("a part") {
-        assert!(!part.is_empty());
-        saved.extend_from_slice(&part);
-        parts += 1;
-    }
-    assert!(saved == large, "the download is the file");
-    assert!(parts > 1, "the file came in parts");
-    // The same file under another hash is refused at its end.
-    let mut tampered = file.clone();
-    tampered["hashes"]["sha256"] = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU".into();
-    let source = MediaSource::Encrypted(Box::new(serde_json::from_value(tampered).unwrap()));
-    let mut streamed = backend.download(&carol, &source, None).await.unwrap();
-    let mut failed = None;
-    loop {
-        match streamed.next_part().await {
-            Ok(Some(_)) => {}
-            Ok(None) => break,
-            Err(error) => {
-                failed = Some(error);
-                break;
-            }
-        }
-    }
-    assert!(failed.is_some(), "a file that does not match its hash");
-    // The size an event gives is the sending client's word and often wrong:
-    // a file of another size downloads all the same.
-    let source = MediaSource::Encrypted(Box::new(serde_json::from_value(file.clone()).unwrap()));
-    let mut streamed = backend
-        .download(&carol, &source, Some(large.len() as u64 - 1))
-        .await
-        .expect("a download starts");
-    let mut saved = Vec::new();
-    while let Some(part) = streamed.next_part().await.expect("a part") {
-        saved.extend_from_slice(&part);
-    }
-    assert!(saved == large, "a file of another size than its event says");
-    // Nothing comes from the media cache, which knows a file by its address
-    // alone: the plain file at the encrypted one's address is the ciphertext
-    // the homeserver has, not the plaintext the cache holds for it.
-    let shown = backend
-        .media_content(
-            &carol,
-            &MediaRequestParameters {
-                source: source.clone(),
-                format: MediaFormat::File,
-            },
-        )
-        .await
-        .expect("the file shown, and cached");
-    assert!(shown == large);
-    let mut streamed = backend
-        .download(
-            &carol,
-            &MediaSource::Plain(sealed.url.as_str().into()),
-            None,
-        )
-        .await
-        .unwrap();
-    let mut raw = Vec::new();
-    while let Some(part) = streamed.next_part().await.unwrap() {
-        raw.extend_from_slice(&part);
-    }
-    assert!(raw == ciphertext, "the homeserver's bytes");
-    // A plain file, from the homeserver or the media cache.
-    let mut streamed = backend
-        .download(&carol, &MediaSource::Plain(notes.url.as_str().into()), None)
-        .await
-        .unwrap();
-    let mut saved = Vec::new();
-    while let Some(part) = streamed.next_part().await.unwrap() {
-        saved.extend_from_slice(&part);
-    }
-    assert_eq!(saved, b"notes as they were sent");
-    let gone = backend
-        .download(&carol, &missing.source, None)
-        .await
-        .err()
-        .expect("media that was never uploaded");
-    assert!(
-        gone.matrix
-            .as_ref()
-            .is_some_and(|m| (400..500).contains(&m.status)),
-        "{gone:?}"
-    );
-
     // Media that does not exist is refused by the homeserver itself: 404 on
     // Synapse and Tuwunel, 400 M_UNKNOWN on Continuwuity. The media route
     // answers 404 for any such refusal.
@@ -997,6 +876,158 @@ async fn spaces_list_their_children() {
         },
     )
     .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_file_comes_from_the_homeserver() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 10, "this test needs a tenth account");
+    // The account only uploads and downloads: it writes nothing into a room
+    // and changes nothing of the account that tests beside it could see.
+    let dir = data_dir("saved");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[9]).await;
+    host.put_file("notes", b"notes as they were sent".to_vec());
+    let notes = ui
+        .request::<p::MediaUpload>(
+            Some(&me),
+            UploadParams {
+                file: FileRef {
+                    id: "notes".to_owned(),
+                },
+                mime_type: "text/plain".to_owned(),
+            },
+        )
+        .await;
+    let missing = MediaRequestParameters {
+        source: MediaSource::Plain(format!("{}-gone", notes.url).as_str().into()),
+        format: MediaFormat::File,
+    };
+
+    // A file saved to disk comes a part at a time, decrypted, straight from
+    // the homeserver, and only once its hash matched.
+    let large: Vec<u8> = (0..3 * 1024 * 1024 + 17)
+        .map(|i: u32| (i % 251) as u8)
+        .collect();
+    let mut reader = std::io::Cursor::new(large.clone());
+    let mut encryptor = matrix_sdk_base::crypto::AttachmentEncryptor::new(&mut reader);
+    let mut ciphertext = Vec::new();
+    std::io::Read::read_to_end(&mut encryptor, &mut ciphertext).unwrap();
+    let info = encryptor.finish();
+    host.put_file("large", ciphertext.clone());
+    let sealed = ui
+        .request::<p::MediaUpload>(
+            Some(&me),
+            UploadParams {
+                file: FileRef {
+                    id: "large".to_owned(),
+                },
+                mime_type: "application/octet-stream".to_owned(),
+            },
+        )
+        .await;
+    let mut file = serde_json::to_value(&info).unwrap();
+    file["url"] = sealed.url.clone().into();
+    let source = MediaSource::Encrypted(Box::new(serde_json::from_value(file.clone()).unwrap()));
+    let mut streamed = backend
+        .download(&me, &source, Some(large.len() as u64))
+        .await
+        .expect("a download starts");
+    // Tuwunel and Continuwuity stream media without stating its length.
+    assert!(
+        streamed.total().is_none_or(|n| n == large.len() as u64),
+        "{:?}",
+        streamed.total()
+    );
+    let (mut saved, mut parts) = (Vec::new(), 0);
+    while let Some(part) = streamed.next_part().await.expect("a part") {
+        assert!(!part.is_empty());
+        saved.extend_from_slice(&part);
+        parts += 1;
+    }
+    assert!(saved == large, "the download is the file");
+    assert!(parts > 1, "the file came in parts");
+    // The same file under another hash is refused at its end.
+    let mut tampered = file.clone();
+    tampered["hashes"]["sha256"] = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU".into();
+    let source = MediaSource::Encrypted(Box::new(serde_json::from_value(tampered).unwrap()));
+    let mut streamed = backend.download(&me, &source, None).await.unwrap();
+    let mut failed = None;
+    loop {
+        match streamed.next_part().await {
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(error) => {
+                failed = Some(error);
+                break;
+            }
+        }
+    }
+    assert!(failed.is_some(), "a file that does not match its hash");
+    // The size an event gives is the sending client's word and often wrong:
+    // a file of another size downloads all the same.
+    let source = MediaSource::Encrypted(Box::new(serde_json::from_value(file.clone()).unwrap()));
+    let mut streamed = backend
+        .download(&me, &source, Some(large.len() as u64 - 1))
+        .await
+        .expect("a download starts");
+    let mut saved = Vec::new();
+    while let Some(part) = streamed.next_part().await.expect("a part") {
+        saved.extend_from_slice(&part);
+    }
+    assert!(saved == large, "a file of another size than its event says");
+    // Nothing comes from the media cache, which knows a file by its address
+    // alone: the plain file at the encrypted one's address is the ciphertext
+    // the homeserver has, not the plaintext the cache holds for it.
+    let shown = backend
+        .media_content(
+            &me,
+            &MediaRequestParameters {
+                source: source.clone(),
+                format: MediaFormat::File,
+            },
+        )
+        .await
+        .expect("the file shown, and cached");
+    assert!(shown == large);
+    let mut streamed = backend
+        .download(&me, &MediaSource::Plain(sealed.url.as_str().into()), None)
+        .await
+        .unwrap();
+    let mut raw = Vec::new();
+    while let Some(part) = streamed.next_part().await.unwrap() {
+        raw.extend_from_slice(&part);
+    }
+    assert!(raw == ciphertext, "the homeserver's bytes");
+    // A plain file, from the homeserver or the media cache.
+    let mut streamed = backend
+        .download(&me, &MediaSource::Plain(notes.url.as_str().into()), None)
+        .await
+        .unwrap();
+    let mut saved = Vec::new();
+    while let Some(part) = streamed.next_part().await.unwrap() {
+        saved.extend_from_slice(&part);
+    }
+    assert_eq!(saved, b"notes as they were sent");
+    let gone = backend
+        .download(&me, &missing.source, None)
+        .await
+        .err()
+        .expect("media that was never uploaded");
+    assert!(
+        gone.matrix
+            .as_ref()
+            .is_some_and(|m| (400..500).contains(&m.status)),
+        "{gone:?}"
+    );
 
     drop(ui);
     backend.shutdown().await;
