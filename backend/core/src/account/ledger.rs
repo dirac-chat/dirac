@@ -179,6 +179,7 @@ struct Entry {
     id: Option<OwnedEventId>,
     tallied: Tallied,
     revision: Option<(u64, OwnedEventId)>,
+    encrypted: bool,
 }
 
 /// A reply in a thread, as the look found it.
@@ -188,6 +189,7 @@ struct Reply {
     own: bool,
     revision: Option<(u64, OwnedEventId)>,
     counts: Counts,
+    encrypted: bool,
 }
 
 /// One look at the room; see the module's documentation.
@@ -338,6 +340,7 @@ async fn look(
                         own,
                         revision: used,
                         counts,
+                        encrypted: peek.kind == "m.room.encrypted",
                     });
                 }
                 return None;
@@ -358,6 +361,7 @@ async fn look(
                 id: id.map(ToOwned::to_owned),
                 tallied: tally.event(event, &peek, revision),
                 revision: used,
+                encrypted: peek.kind == "m.room.encrypted",
             });
             None
         })
@@ -785,12 +789,21 @@ pub(crate) struct Book {
     /// A room whose published state changed.
     changed: broadcast::Sender<OwnedRoomId>,
     chases: Chases,
+    /// The rules the account counts by now, once the driver runs: a count
+    /// by other (older) rules is handed back but not published.
+    rules: Mutex<Option<Arc<Rules>>>,
+    /// Rooms forgotten while a count held or waited for their ledger: that
+    /// ledger stays the room's only one, and is emptied under its lock.
+    forgotten: Mutex<HashSet<OwnedRoomId>>,
     /// Tests: holds the next count before its look.
     #[cfg(test)]
     pub hold: Mutex<Option<Arc<Hold>>>,
     /// Tests: every count published, in order.
     #[cfg(test)]
     pub publications: Mutex<Vec<Counts>>,
+    /// Tests: the next count panics.
+    #[cfg(test)]
+    pub panic_once: std::sync::atomic::AtomicBool,
 }
 
 /// Tests: where a held count waits, and what lets it go on.
@@ -811,10 +824,14 @@ impl Default for Book {
             // once; a consumer that falls behind starts over.
             changed: broadcast::channel(1024).0,
             chases: Chases::default(),
+            rules: Mutex::default(),
+            forgotten: Mutex::default(),
             #[cfg(test)]
             hold: Mutex::default(),
             #[cfg(test)]
             publications: Mutex::default(),
+            #[cfg(test)]
+            panic_once: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -864,8 +881,25 @@ impl Book {
 
     /// Forgets a room that is gone.
     pub fn forget(&self, room_id: &RoomId) {
-        self.ledgers.lock().unwrap().remove(room_id);
+        {
+            let mut ledgers = self.ledgers.lock().unwrap();
+            match ledgers.get(room_id) {
+                // A count holds the ledger or waits for it: a second one
+                // made now would let two counts run at once.
+                Some(ledger) if Arc::strong_count(ledger) > 1 => {
+                    self.forgotten.lock().unwrap().insert(room_id.to_owned());
+                }
+                _ => {
+                    ledgers.remove(room_id);
+                }
+            }
+        }
         self.published.lock().unwrap().remove(room_id);
+    }
+
+    /// The rules the account counts by from now on.
+    fn set_rules(&self, rules: &Arc<Rules>) {
+        *self.rules.lock().unwrap() = Some(rules.clone());
     }
 
     /// Counts the room and publishes what it found.
@@ -873,7 +907,27 @@ impl Book {
         tracing::trace!(target: "dirac::cost", "room counted");
         let ledger = self.ledger(room.room_id());
         let mut ledger = ledger.lock().await;
+        if self.forgotten.lock().unwrap().remove(room.room_id()) {
+            *ledger = Ledger::default();
+        }
+        #[cfg(test)]
+        if self
+            .panic_once
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            panic!("a count failed");
+        }
         let counting = self.count_into(room, rules, &mut ledger).await;
+        if self.forgotten.lock().unwrap().remove(room.room_id()) {
+            // Gone while it was counted.
+            *ledger = Ledger::default();
+            return counting;
+        }
+        let current = self.rules.lock().unwrap().clone();
+        if current.is_some_and(|current| !Arc::ptr_eq(&current, rules)) {
+            // Counted by rules that have since changed.
+            return counting;
+        }
         #[cfg(test)]
         self.publications.lock().unwrap().push(counting.counts);
         let changed = {
@@ -1037,6 +1091,7 @@ impl Book {
                             counts,
                             revision: entry.revision.map(|(_, id)| id),
                             edit: None,
+                            encrypted: entry.encrypted,
                         });
                     }
                 }
@@ -1158,6 +1213,7 @@ impl Book {
                         counts: reply.counts,
                         revision: reply.revision.map(|(_, id)| id),
                         edit: None,
+                        encrypted: reply.encrypted,
                     });
                 }
             }
@@ -1434,13 +1490,20 @@ pub(super) async fn drive(
                 .collect();
         }
         let rules = rules_rx.borrow().clone();
+        book.set_rules(&rules);
         stream::iter(rooms)
             .for_each_concurrent(COUNTS_AT_ONCE, |room_id| {
                 let (client, book, rules) = (&client, &book, &rules);
                 async move {
                     match client.get_room(&room_id) {
                         Some(room) if room.state() == RoomState::Joined => {
-                            book.count(&room, rules).await;
+                            // A count that fails ends only itself: the room
+                            // starts over at its next one, the others go on.
+                            let count = std::panic::AssertUnwindSafe(book.count(&room, rules));
+                            if count.catch_unwind().await.is_err() {
+                                tracing::error!(room_id = %room_id, "counting the room failed");
+                                book.forget(&room_id);
+                            }
                         }
                         // Left, or never joined: nothing is unread.
                         _ => book.forget(&room_id),
@@ -1469,6 +1532,7 @@ pub(crate) fn as_unread(rules: &Rules, room: &Room, counting: &Counting) -> Unre
             &counted.revision,
             counted.counts.notifications,
             counted.counts.mentions,
+            counted.encrypted,
         )
             .hash(&mut hasher);
     }

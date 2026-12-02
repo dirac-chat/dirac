@@ -527,6 +527,7 @@ impl<'a> Tally<'a> {
                     counts: these,
                     revision: Some(edit.id.clone()),
                     edit: Some((edit.sender.clone(), edit.content.clone())),
+                    encrypted: edit.event_type == "m.room.encrypted",
                 };
                 if settled {
                     fresh.insert(target, (key, done.clone()));
@@ -1015,6 +1016,9 @@ pub(crate) struct Counted {
     /// For edits of a message read before, the sender and the content of
     /// the latest.
     pub edit: Option<(String, serde_json::Value)>,
+    /// Still waiting to be decrypted: the list of messages shows it again
+    /// once it is, though it counts the same.
+    pub encrypted: bool,
 }
 
 /// What a message as it reads now (`content`: its latest revision) adds to

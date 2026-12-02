@@ -600,6 +600,7 @@ impl Active {
                     event["content"].clone(),
                 )
             }),
+            encrypted: event["type"] == "m.room.encrypted",
         };
         let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
             return event;

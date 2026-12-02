@@ -1053,3 +1053,33 @@ async fn whole_room_read_uses_event_order_for_kept_thread_replies() {
     assert_eq!(lab.settle().await.counts, counts(2, 0));
     lab.assert_never_back();
 }
+
+/// A count that fails (a panic) ends only itself: the driver goes on, and
+/// the room's next count publishes what it holds.
+#[tokio::test]
+async fn a_failed_count_leaves_the_driver_counting() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    let driver = lab.drive();
+    lab.book
+        .panic_once
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let two = lab.message("$two");
+    lab.sync(vec![two], (2, 0)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !lab.book
+            .panic_once
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "the driver counted the room"
+    );
+    let three = lab.message("$three");
+    lab.sync(vec![three], (3, 0)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!driver.is_finished(), "the driver ended");
+    driver.abort();
+    let room_id = lab.room_id.clone();
+    let published = lab.book.published(&room_id).map(|counting| counting.counts);
+    assert_eq!(published, Some(counts(3, 0)));
+}
