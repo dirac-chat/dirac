@@ -21,6 +21,7 @@ import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page'
 import { SettingsModal } from '../../components/SettingsModal';
 import { useRooms } from '../../hooks/useRooms';
 import { useAccount, useStreamValue } from '../../../backend/hooks';
+import { searchCountKey, searchKey } from './searchKeys';
 import { _SearchPathSearchParams } from '../../pages/paths';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -479,8 +480,8 @@ export function MessageSearch({
   const { status, data, error, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } =
     useInfiniteQuery({
       enabled: searchEnabled,
-      queryKey: [
-        'search',
+      queryKey: searchKey(
+        account,
         msgSearchParams.kind,
         msgSearchParams.term,
         msgSearchParams.order,
@@ -493,8 +494,8 @@ export function MessageSearch({
         msgSearchParams.mentionedRoom,
         msgSearchParams.hasTypes,
         msgSearchParams.afterTs,
-        msgSearchParams.beforeTs,
-      ],
+        msgSearchParams.beforeTs
+      ),
       queryFn: ({ pageParam, signal }) => searchMessages(pageParam, signal),
       initialPageParam: '',
       getNextPageParam: (lastPage) => lastPage.nextToken,
@@ -506,8 +507,8 @@ export function MessageSearch({
     refetch: refetchCount,
   } = useQuery({
     enabled: showResultCount && searchEnabled && status === 'success',
-    queryKey: [
-      'search-count',
+    queryKey: searchCountKey(
+      account,
       msgSearchParams.kind,
       msgSearchParams.term,
       msgSearchParams.rooms,
@@ -519,8 +520,8 @@ export function MessageSearch({
       msgSearchParams.mentionedRoom,
       msgSearchParams.hasTypes,
       msgSearchParams.afterTs,
-      msgSearchParams.beforeTs,
-    ],
+      msgSearchParams.beforeTs
+    ),
     queryFn: ({ signal }) => searchCount(signal),
   });
 

@@ -4,6 +4,8 @@ import { clearAvatarMediaStore } from './avatar-media-store';
 import { clearMediaCache } from './media-cache';
 import { clearPackMediaStore } from './pack-media-store';
 import { purgeJournal } from '../state/outbox/journal';
+import { queryClient } from '../state/queryClient';
+import { dropSearchCache } from '../features/message-search/searchKeys';
 
 /** A removed account whose session the homeserver did not take the end of. */
 export type SessionLeft = { account: string; userId?: string };
@@ -29,6 +31,8 @@ export const removeAccount = async (backend: AppBackend, account: string): Promi
   const removed = await backend.client.request('accounts.remove', { account });
   // Messages it had not handed to the backend yet, files included.
   await purgeJournal(account).catch(() => undefined);
+  // What its searches found must not show to the next account.
+  dropSearchCache(queryClient, account);
   if (!removed.sessionEnded) {
     sessionLeftListeners.forEach((listener) => listener({ account, userId }));
   }
