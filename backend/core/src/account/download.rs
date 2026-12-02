@@ -6,7 +6,9 @@
 //! for an address may have come from another event naming the same address
 //! with another key, or from a request for the ciphertext. Only bytes read
 //! from the homeserver in this download are checked against the event's
-//! hash and handed out.
+//! hash and handed out. The one exception is a file the send queue holds
+//! for a message not sent yet: it is on this device only, and is handed out
+//! from the account's stores, as the media route answers it.
 
 use std::{borrow::Cow, sync::Weak, time::Duration};
 
@@ -52,7 +54,7 @@ const ERROR_BODY: usize = 64 * 1024;
 /// [`MediaDownload::next_part`]. An encrypted file comes decrypted, and its
 /// last part only once its hash matched.
 pub struct MediaDownload {
-    response: Response,
+    body: Body,
     /// What the homeserver said the size is.
     length: Option<u64>,
     /// What the event said the size is.
@@ -61,6 +63,17 @@ pub struct MediaDownload {
     idle: Duration,
     decrypt: Option<Decrypt>,
 }
+
+/// Where the bytes of a download come from.
+enum Body {
+    /// The homeserver's answer.
+    Homeserver(Response),
+    /// A file the send queue holds, not uploaded yet, handed out from `at`.
+    Queued { data: Vec<u8>, at: usize },
+}
+
+/// The most of a queued file handed out at once, so that progress shows.
+const QUEUED_PART: usize = 1024 * 1024;
 
 /// A whole file, or what is known of its size when it is too large.
 pub enum Within {
@@ -167,7 +180,16 @@ impl MediaDownload {
     /// client writes it, and it is often wrong. A part is never empty.
     pub async fn next_part(&mut self) -> Result<Option<Vec<u8>>> {
         loop {
-            let part = next_chunk(&mut self.response, self.idle).await?;
+            let part = match &mut self.body {
+                Body::Homeserver(response) => next_chunk(response, self.idle).await?,
+                Body::Queued { data, at } => {
+                    let end = data.len().min(*at + QUEUED_PART);
+                    let part = (*at < end)
+                        .then(|| matrix_sdk::bytes::Bytes::copy_from_slice(&data[*at..end]));
+                    *at = end;
+                    part
+                }
+            };
             let Some(part) = part else {
                 if let Some(expected) = self.length
                     && self.received != expected
@@ -245,6 +267,21 @@ impl Active {
         source: &MediaSource,
         declared: Option<u64>,
     ) -> Result<MediaDownload> {
+        if let MediaSource::Plain(mxc) = source
+            && let Some(media_id) = super::media::local_media_id(mxc.as_str())
+        {
+            // The homeserver does not have it yet: the message is still being
+            // sent. Its file is the one this device queued.
+            let (data, _) = self.local_media(media_id).await?;
+            return Ok(MediaDownload {
+                length: Some(data.len() as u64),
+                body: Body::Queued { data, at: 0 },
+                declared,
+                received: 0,
+                idle: IDLE_WAIT,
+                decrypt: None,
+            });
+        }
         let (mxc, decrypt) = match source {
             MediaSource::Plain(mxc) => (mxc.as_ref(), None),
             MediaSource::Encrypted(file) => (
@@ -255,7 +292,7 @@ impl Active {
         let response = self.download_response(mxc).await?;
         let length = response.content_length();
         Ok(MediaDownload {
-            response,
+            body: Body::Homeserver(response),
             length,
             declared,
             received: 0,
@@ -533,7 +570,7 @@ mod tests {
         for declared in [Some(1), Some(10 * 1024), None] {
             let url = trickle(3, 1024, Duration::from_millis(10)).await;
             let mut download = MediaDownload {
-                response: answer(&url).await,
+                body: Body::Homeserver(answer(&url).await),
                 length: Some(3 * 1024),
                 declared,
                 received: 0,
@@ -547,6 +584,28 @@ mod tests {
             }
             assert_eq!(received, 3 * 1024, "{declared:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_queued_file_comes_whole_in_parts() {
+        let data: Vec<u8> = (0..QUEUED_PART * 2 + 5).map(|i| i as u8).collect();
+        let mut download = MediaDownload {
+            body: Body::Queued {
+                data: data.clone(),
+                at: 0,
+            },
+            length: Some(data.len() as u64),
+            declared: None,
+            received: 0,
+            idle: IDLE_WAIT,
+            decrypt: None,
+        };
+        let mut parts = Vec::new();
+        while let Some(part) = download.next_part().await.unwrap() {
+            parts.push(part);
+        }
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts.concat(), data);
     }
 
     #[tokio::test]
