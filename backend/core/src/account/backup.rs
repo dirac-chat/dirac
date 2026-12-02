@@ -13,7 +13,7 @@ use futures_util::{StreamExt, stream::select_all};
 use matrix_sdk::{
     encryption::{
         backups::{BackupState, UploadState},
-        recovery::RecoveryState,
+        recovery::{RecoveryError, RecoveryState},
     },
     ruma::api::{client::backup::get_latest_backup_info, error::ErrorKind},
 };
@@ -177,13 +177,69 @@ impl Active {
                 "recovery is not set up, or this device has not opened it",
             ));
         }
-        let reset = recovery.reset_key();
-        let recovery_key = match params.passphrase.as_deref() {
-            Some(passphrase) => reset.with_passphrase(passphrase).await,
-            None => reset.await,
+        // The key in use keeps working until the user kept the new one.
+        let staged = recovery
+            .stage_key(params.passphrase.as_deref())
+            .await
+            .map_err(recovery_error)?;
+        *self.new_recovery_key.lock().unwrap() = Some(staged.key_id.clone());
+        Ok(RecoveryKey {
+            recovery_key: staged.recovery_key.clone(),
+        })
+    }
+
+    /// Puts the key `change_recovery_key` made in place of the old one.
+    pub(super) async fn keep_recovery_key(&self) -> Result<()> {
+        let _resetting = self.resetting.lock().await;
+        let Some(key_id) = self.new_recovery_key.lock().unwrap().clone() else {
+            return Err(BackendError::bad_request("no new recovery key is waiting"));
+        };
+        let recovery = self.client.encryption().recovery();
+        match recovery.confirm_key(&key_id).await {
+            Ok(()) => {}
+            Err(RecoveryError::NoKeyChange) => {
+                *self.new_recovery_key.lock().unwrap() = None;
+                return Err(BackendError::bad_request("no new recovery key is waiting"));
+            }
+            Err(error) => return Err(recovery_error(error)),
         }
-        .map_err(recovery_error)?;
-        Ok(RecoveryKey { recovery_key })
+        *self.new_recovery_key.lock().unwrap() = None;
+        Ok(())
+    }
+
+    /// Drops the key `change_recovery_key` made.
+    pub(super) async fn drop_recovery_key(&self) -> Result<()> {
+        let _resetting = self.resetting.lock().await;
+        let Some(key_id) = self.new_recovery_key.lock().unwrap().clone() else {
+            return Ok(());
+        };
+        match self
+            .client
+            .encryption()
+            .recovery()
+            .abandon_key(&key_id)
+            .await
+        {
+            Ok(()) | Err(RecoveryError::NoKeyChange) => {}
+            Err(error) => return Err(recovery_error(error)),
+        }
+        *self.new_recovery_key.lock().unwrap() = None;
+        Ok(())
+    }
+
+    /// Finishes or drops a change of recovery key the last run left half
+    /// done, see `crypto.changeRecoveryKey`.
+    pub(super) async fn settle_recovery_key_change(&self) {
+        let _resetting = self.resetting.lock().await;
+        if let Err(error) = self
+            .client
+            .encryption()
+            .recovery()
+            .resume_key_change()
+            .await
+        {
+            tracing::warn!(%error, "could not settle an interrupted change of recovery key");
+        }
     }
 
     /// Turns recovery and the key backup off for the account.

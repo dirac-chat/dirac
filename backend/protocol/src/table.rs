@@ -343,10 +343,23 @@ commands! {
     /// the next one only tries recovery again. A command that waited for
     /// another one to reset the identity fails `cancelled`.
     "crypto.resetIdentity" => CryptoResetIdentity(ResetIdentityParams) -> RecoveryKey, Account;
-    /// Gives recovery a new key, or passphrase, in place of the old one,
-    /// which no longer opens it. Only on a device that holds every secret
-    /// recovery keeps (`recovery` is `enabled`); returns the new key.
+    /// Makes a new recovery key, or passphrase, and stores every secret
+    /// recovery keeps under it beside the key in use, which keeps working;
+    /// returns the new key. Only on a device that holds every secret
+    /// (`recovery` is `enabled`). `crypto.keepRecoveryKey` then puts the new
+    /// key in place of the old one, which stops working, and
+    /// `crypto.dropRecoveryKey` drops it. A new key neither kept nor dropped
+    /// when the backend stops is dropped at its next start, unless it was
+    /// being put in place: that is finished.
     "crypto.changeRecoveryKey" => CryptoChangeRecoveryKey(EnableRecoveryParams) -> RecoveryKey, Account;
+    /// Puts the key the last `crypto.changeRecoveryKey` made in place of the
+    /// old one, which stops opening recovery. Fails `bad_request` when no new
+    /// key is waiting. A failure leaves the new key waiting; the command can
+    /// be sent again.
+    "crypto.keepRecoveryKey" => CryptoKeepRecoveryKey(Empty) -> (), Account;
+    /// Drops the key the last `crypto.changeRecoveryKey` made; the key in
+    /// use stays. Does nothing when no new key is waiting.
+    "crypto.dropRecoveryKey" => CryptoDropRecoveryKey(Empty) -> (), Account;
     /// Turns recovery off: deletes the key backup on the homeserver and the
     /// secrets recovery keeps there, and records the backup as turned off,
     /// so that no client of the account makes a new one by itself. The

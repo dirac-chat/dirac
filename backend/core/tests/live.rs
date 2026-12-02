@@ -1645,35 +1645,67 @@ async fn recovery_and_backup_are_managed(
     .await;
     read_diary(ui, account, room_id).await;
 
-    // A new key opens recovery; the old one no longer does.
+    // A new key that the user did not keep is dropped, and the old one goes
+    // on working; until then the old one works and the new one does not.
+    let recover = async |ui: &mut Ui, key: &str| {
+        ui.try_request::<p::CryptoRecover>(
+            Some(account),
+            RecoverParams {
+                key: key.to_owned(),
+            },
+        )
+        .await
+    };
+    let dropped = ui
+        .request::<p::CryptoChangeRecoveryKey>(Some(account), EnableRecoveryParams::default())
+        .await
+        .recovery_key;
+    recover(ui, old_key)
+        .await
+        .expect("the old key works until the new one is kept");
+    let refused = recover(ui, &dropped)
+        .await
+        .expect_err("a new key opens nothing yet");
+    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    ui.request::<p::CryptoDropRecoveryKey>(Some(account), Empty {})
+        .await;
+    recover(ui, old_key)
+        .await
+        .expect("the old key works after a drop");
+    recover(ui, &dropped)
+        .await
+        .expect_err("a dropped key opens nothing");
+
+    // A new key that is kept opens recovery; the old one no longer does. A
+    // passphrase is taken as typed, spaces and all.
+    let passphrase = " lantern by the gate ";
     let new_key = ui
         .request::<p::CryptoChangeRecoveryKey>(
             Some(account),
             EnableRecoveryParams {
-                passphrase: Some("lantern by the gate".to_owned()),
+                passphrase: Some(passphrase.to_owned()),
             },
         )
         .await
         .recovery_key;
-    let refused = ui
-        .try_request::<p::CryptoRecover>(
-            Some(account),
-            RecoverParams {
-                key: old_key.to_owned(),
-            },
-        )
+    ui.request::<p::CryptoKeepRecoveryKey>(Some(account), Empty {})
+        .await;
+    let refused = recover(ui, old_key)
         .await
         .expect_err("the old key is refused");
     assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
-    ui.request::<p::CryptoRecover>(Some(account), RecoverParams { key: new_key })
-        .await;
-    ui.request::<p::CryptoRecover>(
-        Some(account),
-        RecoverParams {
-            key: "lantern by the gate".to_owned(),
-        },
-    )
-    .await;
+    recover(ui, &new_key).await.expect("the new key");
+    recover(ui, passphrase)
+        .await
+        .expect("the passphrase as typed");
+    recover(ui, passphrase.trim())
+        .await
+        .expect_err("the passphrase is not trimmed");
+    let refused = ui
+        .try_request::<p::CryptoKeepRecoveryKey>(Some(account), Empty {})
+        .await
+        .expect_err("no new key is waiting");
+    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
     assert_eq!(
         backup_and_recovery(ui, account).await.0,
         json!(version),

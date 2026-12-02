@@ -37,17 +37,18 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
     AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, Command,
-    CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoEnableRecovery,
-    CryptoExportKeys, CryptoImportKeys, CryptoRecover, CryptoResetIdentity, CryptoRestoreBackup,
-    DevicesDelete, DevicesRename, ErrorCode, EventRaw, HomeserverFeaturesOf, MediaCancelUpload,
-    MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
-    NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan,
-    RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave,
-    RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe,
-    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
-    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
-    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
-    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
+    CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDropRecoveryKey,
+    CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
+    CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
+    HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
+    NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
+    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite,
+    RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia,
+    RoomWarm, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate,
+    TimelineReact, TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore,
+    UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel,
+    VerificationConfirm, VerificationRequest, VerificationRequestUser, VerificationScan,
+    VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -177,6 +178,9 @@ pub(crate) struct Active {
     pub restore: SharedObservable<Option<dirac_protocol::crypto::RestoreProgress>>,
     /// Held while the keys of the backup are being restored.
     pub restoring: tokio::sync::Mutex<()>,
+    /// The ID of the recovery key `crypto.changeRecoveryKey` made, until it
+    /// is kept or dropped.
+    pub new_recovery_key: Mutex<Option<String>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -754,6 +758,12 @@ impl Inner {
             }
             Request::CryptoChangeRecoveryKey(p) => {
                 reply::<CryptoChangeRecoveryKey>(self.active().await?.change_recovery_key(p).await?)
+            }
+            Request::CryptoKeepRecoveryKey(_) => {
+                reply::<CryptoKeepRecoveryKey>(self.active().await?.keep_recovery_key().await?)
+            }
+            Request::CryptoDropRecoveryKey(_) => {
+                reply::<CryptoDropRecoveryKey>(self.active().await?.drop_recovery_key().await?)
             }
             Request::CryptoDisableRecovery(_) => {
                 reply::<CryptoDisableRecovery>(self.active().await?.disable_recovery().await?)

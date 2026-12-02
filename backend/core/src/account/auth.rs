@@ -1194,6 +1194,7 @@ impl Inner {
             queue_gate: Default::default(),
             restore: eyeball::SharedObservable::new(None),
             restoring: Default::default(),
+            new_recovery_key: Default::default(),
             tasks: Default::default(),
         });
 
@@ -1288,6 +1289,11 @@ impl Inner {
         active.keep(spawn(super::warm::warm_task(active.clone())));
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
         active.keep(spawn(super::send_queue::release(active.clone())));
+        // A change of recovery key that the last run left half done.
+        let settling = active.clone();
+        active.keep(spawn(
+            async move { settling.settle_recovery_key_change().await },
+        ));
         active.verifications.attach(&active);
 
         // Published under the lock shutdown takes to say it is closing, so

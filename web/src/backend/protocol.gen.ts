@@ -1589,6 +1589,8 @@ export interface Commands {
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.resetIdentity': { params: ResetIdentityParams; result: RecoveryKey };
   'crypto.changeRecoveryKey': { params: EnableRecoveryParams; result: RecoveryKey };
+  'crypto.keepRecoveryKey': { params: Empty; result: null };
+  'crypto.dropRecoveryKey': { params: Empty; result: null };
   'crypto.disableRecovery': { params: Empty; result: null };
   'crypto.backupInfo': { params: Empty; result: BackupInfo };
   'crypto.restoreBackup': { params: Empty; result: RestoredBackup };
@@ -1692,6 +1694,8 @@ export const COMMANDS = {
   'crypto.enableRecovery': { scope: 'account' },
   'crypto.resetIdentity': { scope: 'account' },
   'crypto.changeRecoveryKey': { scope: 'account' },
+  'crypto.keepRecoveryKey': { scope: 'account' },
+  'crypto.dropRecoveryKey': { scope: 'account' },
   'crypto.disableRecovery': { scope: 'account' },
   'crypto.backupInfo': { scope: 'account' },
   'crypto.restoreBackup': { scope: 'account' },

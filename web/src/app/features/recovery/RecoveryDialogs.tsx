@@ -160,9 +160,11 @@ export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
     evt.preventDefault();
     if (loading) return;
     const input = (evt.target as HTMLFormElement).keyInput as HTMLInputElement | undefined;
-    const key = input?.value.trim();
+    // Sent as typed: a passphrase may begin or end with a space, and the
+    // spaces in a recovery key do not matter.
+    const key = input?.value;
     // The failure is shown from the state.
-    if (key) recover(key).catch(() => undefined);
+    if (key?.trim()) recover(key).catch(() => undefined);
   };
 
   return (
@@ -198,7 +200,23 @@ export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
   );
 }
 
-function RecoveryKeyDisplay({ recoveryKey, onDone }: { recoveryKey: string; onDone: () => void }) {
+type RecoveryKeyDisplayProps = {
+  recoveryKey: string;
+  onDone: () => void;
+  /** While the key is put in place, after "I Have Saved It". */
+  saving?: boolean;
+  /** Shown under the buttons. */
+  error?: string;
+  /** Offers to keep the key in use instead. */
+  onCancel?: () => void;
+};
+function RecoveryKeyDisplay({
+  recoveryKey,
+  onDone,
+  saving,
+  error,
+  onCancel,
+}: RecoveryKeyDisplayProps) {
   const [show, setShow] = useState(false);
 
   const handleDownload = () => {
@@ -241,10 +259,26 @@ function RecoveryKeyDisplay({ recoveryKey, onDone }: { recoveryKey: string; onDo
         <Button onClick={handleDownload} fill="Soft">
           <Text size="B400">Download</Text>
         </Button>
-        <Button onClick={onDone} variant="Secondary" fill="Soft">
+        <Button
+          onClick={onDone}
+          variant="Secondary"
+          fill="Soft"
+          disabled={saving}
+          before={saving && <Spinner size="200" variant="Secondary" fill="Soft" />}
+        >
           <Text size="B400">I Have Saved It</Text>
         </Button>
+        {onCancel && (
+          <Button onClick={onCancel} variant="Secondary" fill="None" disabled={saving}>
+            <Text size="B400">Keep My Old Key</Text>
+          </Button>
+        )}
       </Box>
+      {error && (
+        <Text size="T200" style={{ color: color.Critical.Main }}>
+          <b>{error}</b>
+        </Text>
+      )}
     </Box>
   );
 }
@@ -322,6 +356,21 @@ export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
     )
   );
   const loading = state.status === AsyncStatus.Loading;
+  // The old key works until the new one is kept, after the user saved it.
+  const [keepState, keep] = useAsyncCallback(
+    useCallback(() => command('crypto.keepRecoveryKey', {}), [command])
+  );
+  const [dropState, drop] = useAsyncCallback(
+    useCallback(() => command('crypto.dropRecoveryKey', {}), [command])
+  );
+  const finishing =
+    keepState.status === AsyncStatus.Loading || dropState.status === AsyncStatus.Loading;
+
+  useEffect(() => {
+    if (keepState.status === AsyncStatus.Success || dropState.status === AsyncStatus.Success) {
+      onClose();
+    }
+  }, [keepState, dropState, onClose]);
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
@@ -331,10 +380,25 @@ export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
   };
 
   if (state.status === AsyncStatus.Success) {
-    // The old key no longer works, so only the button closes this.
+    const failed =
+      (keepState.status === AsyncStatus.Error && keepState.error) ||
+      (dropState.status === AsyncStatus.Error && dropState.error);
+    // Only the buttons close this: one keeps the new key, the other the old.
     return (
       <RecoveryDialog title="Change Recovery Key" testId="change-recovery-key">
-        <RecoveryKeyDisplay recoveryKey={state.data} onDone={onClose} />
+        <RecoveryKeyDisplay
+          recoveryKey={state.data}
+          onDone={() => keep().catch(() => undefined)}
+          onCancel={() => drop().catch(() => undefined)}
+          saving={finishing}
+          error={
+            failed
+              ? `${
+                  failed instanceof Error ? failed.message : 'Unexpected Error!'
+                } Your old Recovery Key still works; try again.`
+              : undefined
+          }
+        />
       </RecoveryDialog>
     );
   }
@@ -347,9 +411,9 @@ export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
     >
       <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
         <Text size="T300">
-          Generate a new <b>Recovery Key</b>. Your old Recovery Key and passphrase stop working;
-          your encrypted messages and your devices stay as they are. Additionally, set a passphrase
-          as a memorable alternative.
+          Generate a new <b>Recovery Key</b>. Once you have saved it, your old Recovery Key and
+          passphrase stop working; your encrypted messages and your devices stay as they are.
+          Additionally, set a passphrase as a memorable alternative.
         </Text>
         <Box direction="Column" gap="100">
           <Text size="L400">Passphrase (Optional)</Text>

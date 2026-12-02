@@ -79,7 +79,9 @@ impl Active {
         self.client
             .encryption()
             .recovery()
-            .recover(params.key.trim())
+            // As typed: a passphrase is taken verbatim, and the SDK ignores
+            // the spaces in a recovery key itself.
+            .recover(&params.key)
             .await
             .map_err(recovery_error)
     }
