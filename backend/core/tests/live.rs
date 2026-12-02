@@ -5699,7 +5699,9 @@ async fn a_poll_ends_only_by_who_may_end_it() {
         "the late vote is left out: {poll}"
     );
 
-    // Removing the end removes where it shows; the poll stays closed.
+    // Removing the end removes where it shows and opens the poll again, so
+    // Grace's vote after it counts: what a timeline built after the removal
+    // shows too, where the end no longer relates to the poll.
     ui.request::<p::TimelineRedact>(
         Some(&frank),
         RedactParams {
@@ -5710,14 +5712,63 @@ async fn a_poll_ends_only_by_who_may_end_it() {
         },
     )
     .await;
-    ui.wait(graces, "Frank's end to be removed", |r| {
-        let end_id = franks_end["eventId"].as_str()?;
-        let item = r.list.iter().find(|item| item["eventId"] == end_id)?;
-        (item["body"]["t"] == "redacted").then_some(())
+    let end_id = franks_end["eventId"].as_str().unwrap().to_owned();
+    let poll_of =
+        |list: &[Value]| poll_item(list, QUESTION).map(|item| item["body"]["poll"].clone());
+    let open = |poll: &Value| poll.get("endTs").is_none() && poll.get("endedBy").is_none();
+    let north_counted = |poll: &Value| {
+        poll["votes"].as_array().is_some_and(|votes| {
+            votes
+                .iter()
+                .any(|votes| votes["answerId"] == "north" && votes["voters"] == json!([grace]))
+        })
+    };
+    let reopened = |list: &[Value]| {
+        let poll = poll_of(list)?;
+        (open(&poll) && north_counted(&poll)).then_some(())
+    };
+    for (timeline, whose) in [(franks, "Frank's"), (graces, "Grace's")] {
+        ui.wait(
+            timeline,
+            &format!("the end removed in {whose} timeline"),
+            |r| {
+                let item = r.list.iter().find(|item| item["eventId"] == end_id)?;
+                (item["body"]["t"] == "redacted").then_some(())
+            },
+        )
+        .await;
+        ui.wait(
+            timeline,
+            &format!("the poll open again in {whose} timeline"),
+            |r| open(&poll_of(&r.list)?).then_some(()),
+        )
+        .await;
+        ui.wait(
+            timeline,
+            &format!("Grace's late vote counted in {whose} timeline"),
+            |r| north_counted(&poll_of(&r.list)?).then_some(()),
+        )
+        .await;
+    }
+
+    // After a restart, a timeline built from the store agrees.
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "both accounts restored", |r| {
+        (r.keyed.len() == 2 && r.keyed.values().all(|s| s["phase"] == "ready")).then_some(())
     })
     .await;
-    let poll = &poll_item(&ui.replica(graces).list, QUESTION).unwrap()["body"]["poll"];
-    assert_eq!(poll["endedBy"], frank.as_str(), "{poll}");
+    let graces = ui
+        .subscribe::<p::Timeline>(Some(&grace), live_timeline(&room_id))
+        .await;
+    ui.wait(graces, "the poll open after a restart", |r| {
+        reopened(&r.list)
+    })
+    .await;
 
     drop(ui);
     backend.shutdown().await;
