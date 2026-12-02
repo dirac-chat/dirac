@@ -37,6 +37,7 @@ import type { RecoveryKey } from '../../../backend/protocol.gen';
 import { hasCamera } from '../verification/qr';
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT, backupTurnedOff } from './backupChoice';
 import { keyChangeReplaced } from './keyChange';
+import { chosenPassphrase } from './passphrase';
 
 /**
  * Whether the user turned the key backup off, here or in another client.
@@ -405,7 +406,11 @@ export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
   const command = useCommand();
   const backupOff = useBackupTurnedOff();
   const [state, enable] = useAsyncCallback<RecoveryKey, unknown, [string | undefined]>(
-    useCallback((passphrase) => command('crypto.enableRecovery', { passphrase }), [command])
+    useCallback(
+      async (passphrase) =>
+        command('crypto.enableRecovery', { passphrase: chosenPassphrase(passphrase) }),
+      [command]
+    )
   );
   const loading = state.status === AsyncStatus.Loading;
 
@@ -475,7 +480,11 @@ type ChangeRecoveryKeyProps = {
 export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
   const command = useCommand();
   const [state, change] = useAsyncCallback<RecoveryKey, unknown, [string | undefined]>(
-    useCallback((passphrase) => command('crypto.changeRecoveryKey', { passphrase }), [command])
+    useCallback(
+      async (passphrase) =>
+        command('crypto.changeRecoveryKey', { passphrase: chosenPassphrase(passphrase) }),
+      [command]
+    )
   );
   const loading = state.status === AsyncStatus.Loading;
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
@@ -632,8 +641,9 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
   const [state, reset] = useAsyncCallback<RecoveryKey | undefined, unknown, [string | undefined]>(
     useCallback(
       async (passphrase) => {
+        const chosen = chosenPassphrase(passphrase);
         const result = await run((onAsk) =>
-          command('crypto.resetIdentity', { passphrase }, { onAsk })
+          command('crypto.resetIdentity', { passphrase: chosen }, { onAsk })
         );
         // Giving up leaves the account as it was, and closes the dialog.
         if (!result) onClose();
