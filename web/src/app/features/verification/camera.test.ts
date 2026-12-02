@@ -56,3 +56,38 @@ test('a second stream takes the place of the first, which is let go of', () => {
   hold.end();
   assert.equal(second.stopped(), true);
 });
+
+test('a reading step that throws lets go of the camera and reports why', () => {
+  const hold = new CameraHold();
+  const camera = fakeStream();
+  hold.take(camera.stream);
+  let read = 0;
+  hold.step(
+    () => {
+      read += 1;
+    },
+    () => assert.fail('nothing fails')
+  );
+  assert.equal(read, 1);
+  assert.equal(camera.anyStopped(), false);
+
+  const failures: unknown[] = [];
+  hold.step(
+    () => {
+      throw new Error('the frame could not be read');
+    },
+    (error) => failures.push(error)
+  );
+  assert.equal(camera.stopped(), true);
+  assert.equal(failures.length, 1);
+
+  // Nothing is read once the scanner ended.
+  hold.end();
+  hold.step(
+    () => {
+      read += 1;
+    },
+    () => assert.fail('nothing fails')
+  );
+  assert.equal(read, 1);
+});

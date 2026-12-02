@@ -39,6 +39,22 @@ export class CameraHold {
     this.stream = undefined;
   }
 
+  /**
+   * Runs one step of reading the camera, unless the scanner ended. A step
+   * that throws, as one a timer runs later can, lets go of the camera and
+   * hands the error to `failed`: nothing else would catch it, and the camera
+   * would stay on.
+   */
+  step(read: () => void, failed: (error: unknown) => void): void {
+    if (this.over) return;
+    try {
+      read();
+    } catch (error) {
+      this.release();
+      failed(error);
+    }
+  }
+
   /** Ends the scanner: the camera is let go of, now or when it arrives. */
   end(): void {
     this.over = true;

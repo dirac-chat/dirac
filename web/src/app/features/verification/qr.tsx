@@ -94,6 +94,15 @@ export function QrScanner({ onScan }: QrScannerProps) {
     // A decoder that fails to load is reported below, once the camera is open.
     decoder.catch(() => undefined);
 
+    const fail = (error: unknown) => {
+      if (hold.ended) return;
+      setFailure(
+        error instanceof DOMException && error.name === 'NotAllowedError'
+          ? 'Dirac may not use the camera. Allow it, or compare emoji instead.'
+          : 'The camera could not be opened. Compare emoji instead.'
+      );
+    };
+
     (async () => {
       try {
         const media = await navigator.mediaDevices.getUserMedia({
@@ -108,28 +117,25 @@ export function QrScanner({ onScan }: QrScannerProps) {
         video.srcObject = media;
         await video.play();
 
-        const read = () => {
-          if (hold.ended) return;
-          const { videoWidth: width, videoHeight: height } = video;
-          if (width > 0 && height > 0) {
-            canvas.width = width;
-            canvas.height = height;
-            context.drawImage(video, 0, 0, width, height);
-            const image = context.getImageData(0, 0, width, height);
-            const found = jsQR(image.data, width, height, { inversionAttempts: 'dontInvert' });
-            if (found && found.binaryData.length > 0) onScanRef.current(found.binaryData);
-          }
-          timer = window.setTimeout(read, 200);
-        };
+        // Each frame is read in a step of its own: one that throws later,
+        // from the timer, still lets go of the camera.
+        const read = () =>
+          hold.step(() => {
+            const { videoWidth: width, videoHeight: height } = video;
+            if (width > 0 && height > 0) {
+              canvas.width = width;
+              canvas.height = height;
+              context.drawImage(video, 0, 0, width, height);
+              const image = context.getImageData(0, 0, width, height);
+              const found = jsQR(image.data, width, height, { inversionAttempts: 'dontInvert' });
+              if (found && found.binaryData.length > 0) onScanRef.current(found.binaryData);
+            }
+            timer = window.setTimeout(read, 200);
+          }, fail);
         read();
       } catch (error) {
         hold.release();
-        if (hold.ended) return;
-        setFailure(
-          error instanceof DOMException && error.name === 'NotAllowedError'
-            ? 'Dirac may not use the camera. Allow it, or compare emoji instead.'
-            : 'The camera could not be opened. Compare emoji instead.'
-        );
+        fail(error);
       }
     })();
 
