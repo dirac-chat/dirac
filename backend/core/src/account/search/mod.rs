@@ -150,6 +150,45 @@ enum Transport {
     None,
 }
 
+/// Makes the folder of the index file at `path`, and the file, readable by
+/// the user alone, as the saved key exports are. SQLite gives the journals
+/// it makes the file's mode.
+#[cfg(not(target_family = "wasm"))]
+fn private_index(path: &std::path::Path) -> std::io::Result<()> {
+    let mut folder = std::fs::DirBuilder::new();
+    folder.recursive(true);
+    let Some(dir) = path.parent() else {
+        return Ok(());
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        folder.mode(0o700);
+        folder.create(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        // Journals left by a version that did not do this.
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut journal = path.as_os_str().to_owned();
+            journal.push(suffix);
+            match std::fs::set_permissions(&journal, std::fs::Permissions::from_mode(0o600)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    folder.create(dir)
+}
+
 /// Deletes the index file at `path` and its journals, where they are.
 #[cfg(not(target_family = "wasm"))]
 fn remove_index_files(path: &std::path::Path) -> std::io::Result<()> {
@@ -220,21 +259,17 @@ impl SearchIndex {
         let started = std::thread::Builder::new()
             .name("search-index".to_owned())
             .spawn(move || {
-                let opened = path
-                    .parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .and_then(|()| {
-                        if fresh {
-                            remove_index_files(&path)
-                        } else {
-                            Ok(())
-                        }
-                    })
-                    .map_err(|e| e.to_string())
-                    .and_then(|()| {
-                        dirac_index::Index::open(&path, dirac_index::Journal::Wal)
-                            .map_err(|e| e.to_string())
-                    });
+                let opened = if fresh {
+                    remove_index_files(&path)
+                } else {
+                    Ok(())
+                }
+                .and_then(|()| private_index(&path))
+                .map_err(|e| e.to_string())
+                .and_then(|()| {
+                    dirac_index::Index::open(&path, dirac_index::Journal::Wal)
+                        .map_err(|e| e.to_string())
+                });
                 match opened {
                     Ok(mut index) => {
                         for (op, reply) in received {
@@ -1297,6 +1332,25 @@ mod tests {
         assert_eq!(feed.queue.lock().unwrap().len(), 50);
         assert!(!feed.lost.load(Ordering::Relaxed));
         assert!(feed.closed.load(Ordering::Relaxed));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_index_is_the_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dirac-private-index-{}", std::process::id()));
+        let path = dir.join("slot").join(FILE);
+        private_index(&path).unwrap();
+        let mut index = dirac_index::Index::open(&path, dirac_index::Journal::Wal).unwrap();
+        index.handle(Op::SetEnabled(true)).unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+        assert_eq!(mode(&path), 0o600);
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
+        assert_eq!(mode(std::path::Path::new(&wal)), 0o600);
+        drop(index);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
