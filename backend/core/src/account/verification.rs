@@ -8,7 +8,7 @@
 //! device; another user is asked in a direct chat, and may ask either way.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     pin::pin,
     sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
@@ -34,7 +34,7 @@ use matrix_sdk::{
     executor::spawn,
     room::MessagesOptions,
     ruma::{
-        OwnedEventId, OwnedUserId,
+        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
             key::verification::{
@@ -73,6 +73,75 @@ macro_rules! other_device {
 const LOOK_BACK: u16 = 20;
 /// How long a request found that way waits at most for the next sync.
 const SETTLE: Duration = Duration::from_secs(3);
+/// How long a request can be answered, in milliseconds: the SDK refuses one
+/// sent longer ago, as the specification has it.
+const REQUEST_LIFETIME: u64 = 10 * 60 * 1000;
+/// The most joins, requests and rooms remembered for looking through.
+const REMEMBERED: usize = 256;
+
+fn now() -> u64 {
+    MilliSecondsSinceUnixEpoch::now().get().into()
+}
+
+/// When a request sent at `sent` can no longer be answered.
+fn expiry(sent: MilliSecondsSinceUnixEpoch) -> u64 {
+    u64::from(sent.get()) + REQUEST_LIFETIME
+}
+
+/// Keys remembered until a time, in milliseconds since the epoch, at most
+/// `REMEMBERED` of them: the oldest go first.
+struct Remembered<K>(HashMap<K, u64>);
+
+impl<K: std::hash::Hash + Eq + Clone> Remembered<K> {
+    fn new() -> Self {
+        Self(HashMap::new())
+    }
+
+    /// Remembers the key until `until`. False if it is remembered already.
+    fn insert(&mut self, key: K, until: u64) -> bool {
+        let now = now();
+        self.0.retain(|_, deadline| *deadline > now);
+        if self.0.contains_key(&key) {
+            return false;
+        }
+        if self.0.len() >= REMEMBERED
+            && let Some(oldest) = self
+                .0
+                .iter()
+                .min_by_key(|(_, deadline)| **deadline)
+                .map(|(key, _)| key.clone())
+        {
+            self.0.remove(&oldest);
+        }
+        self.0.insert(key, until);
+        true
+    }
+
+    fn remove(&mut self, key: &K) {
+        self.0.remove(key);
+    }
+
+    /// The keys remembered still.
+    fn current(&mut self) -> Vec<K> {
+        let now = now();
+        self.0.retain(|_, deadline| *deadline > now);
+        self.0.keys().cloned().collect()
+    }
+}
+
+/// Whether the event cancels or ends the verification the request with the
+/// given event ID started.
+fn ends(event: &AnySyncMessageLikeEvent, request: &EventId) -> bool {
+    match event {
+        AnySyncMessageLikeEvent::KeyVerificationCancel(SyncMessageLikeEvent::Original(e)) => {
+            e.content.relates_to.event_id == request
+        }
+        AnySyncMessageLikeEvent::KeyVerificationDone(SyncMessageLikeEvent::Original(e)) => {
+            e.content.relates_to.event_id == request
+        }
+        _ => false,
+    }
+}
 
 /// Whether the event is a request to verify the account, sent by another
 /// user.
@@ -157,9 +226,18 @@ pub(crate) struct Verifications {
     /// The account, once it is running, for the rooms verifications go
     /// through.
     active: OnceLock<Weak<Active>>,
-    /// The joins of the account whose room was looked through already: the
-    /// sync can bring the same join event more than once.
-    joins_looked_at: Mutex<HashSet<OwnedEventId>>,
+    /// The joins of the account whose room was looked through already, for
+    /// as long as a request found there could be answered: the sync can
+    /// bring the same join event more than once.
+    joins_looked_at: Mutex<Remembered<OwnedEventId>>,
+    /// The requests read from a room's history and handed to the SDK, until
+    /// they could no longer be answered: each is handed once, however often
+    /// the room is looked through.
+    requests_handed: Mutex<Remembered<OwnedEventId>>,
+    /// Rooms just joined whose history held a request that could not be
+    /// taken yet, or an event that could not be read yet: they are looked
+    /// through again when room keys or device keys arrive.
+    look_again: Mutex<Remembered<OwnedRoomId>>,
 }
 
 impl Verifications {
@@ -169,12 +247,65 @@ impl Verifications {
             flow: Mutex::new(None),
             done,
             active: OnceLock::new(),
-            joins_looked_at: Mutex::new(HashSet::new()),
+            joins_looked_at: Mutex::new(Remembered::new()),
+            requests_handed: Mutex::new(Remembered::new()),
+            look_again: Mutex::new(Remembered::new()),
         })
     }
 
-    pub fn attach(&self, active: &Arc<Active>) {
+    pub fn attach(self: &Arc<Self>, active: &Arc<Active>) {
         let _ = self.active.set(Arc::downgrade(active));
+        let this = self.clone();
+        let client = active.client.clone();
+        active.keep(spawn(async move { this.look_again_on_keys(&client).await }));
+        let this = self.clone();
+        let client = active.client.clone();
+        active.keep(spawn(
+            async move { this.look_again_on_devices(&client).await },
+        ));
+    }
+
+    /// Looks through the rooms in `look_again` again once keys of theirs
+    /// arrive, which may make a request there readable.
+    async fn look_again_on_keys(self: &Arc<Self>, client: &Client) {
+        let Some(keys) = client.encryption().room_keys_received_stream().await else {
+            return;
+        };
+        let mut keys = pin!(keys);
+        while let Some(received) = keys.next().await {
+            // Keys missed while lagging behind may be of any room.
+            let rooms: Option<HashSet<OwnedRoomId>> = received
+                .ok()
+                .map(|keys| keys.into_iter().map(|key| key.room_id).collect());
+            self.look_again(client, |room_id| {
+                rooms.as_ref().is_none_or(|rooms| rooms.contains(room_id))
+            });
+        }
+    }
+
+    /// Looks through the rooms in `look_again` again once new devices are
+    /// known, which may be the one a request there came from.
+    async fn look_again_on_devices(self: &Arc<Self>, client: &Client) {
+        let Ok(devices) = client.encryption().devices_stream().await else {
+            return;
+        };
+        let mut devices = pin!(devices);
+        while let Some(update) = devices.next().await {
+            if !update.new.is_empty() || !update.changed.is_empty() {
+                self.look_again(client, |_| true);
+            }
+        }
+    }
+
+    fn look_again(self: &Arc<Self>, client: &Client, which: impl Fn(&RoomId) -> bool) {
+        let rooms = self.look_again.lock().unwrap().current();
+        for room_id in rooms.into_iter().filter(|room_id| which(room_id)) {
+            if let Some(room) = client.get_room(&room_id) {
+                let this = self.clone();
+                let client = client.clone();
+                spawn(async move { this.look_back_for_requests(&client, &room).await });
+            }
+        }
     }
 
     /// Takes in the requests the account's other devices and other users
@@ -211,7 +342,7 @@ impl Verifications {
                             .joins_looked_at
                             .lock()
                             .unwrap()
-                            .insert(event.event_id.clone());
+                            .insert(event.event_id.clone(), now() + REQUEST_LIFETIME);
                     if new {
                         spawn(async move { this.look_back_for_requests(&client, &room).await });
                     }
@@ -252,12 +383,14 @@ impl Verifications {
         );
     }
 
-    /// Follows a request another user sent in a room.
+    /// Follows a request another user sent in a room. False when the SDK
+    /// does not know it: the keys of the device that sent it are not known
+    /// yet.
     async fn take_room_request(
         self: &Arc<Self>,
         client: &Client,
         event: &OriginalSyncRoomMessageEvent,
-    ) {
+    ) -> bool {
         let encryption = client.encryption();
         let mut request = encryption
             .get_verification_request(&event.sender, &event.event_id)
@@ -273,16 +406,29 @@ impl Verifications {
                 .get_verification_request(&event.sender, &event.event_id)
                 .await;
         }
+        let Some(request) = request else {
+            return false;
+        };
         // A request the sync brings again, long after it was answered or gave
         // up, is not asked anew.
-        if let Some(request) = request.filter(|r| !r.is_done() && !r.is_cancelled()) {
+        if !request.is_done() && !request.is_cancelled() {
             self.follow(request, true, false);
         }
+        true
     }
 
     /// Takes in the requests to the account among the latest events of a
-    /// room that was just joined.
+    /// room that was just joined. The SDK takes them only from a direct
+    /// chat, from its other member, with the checks of a request the sync
+    /// brings. A request that a cancel or done later in the same history
+    /// ended is not asked. A room whose history held a request that could
+    /// not be taken yet, or an event that could not be read yet, is looked
+    /// through again when keys arrive.
     async fn look_back_for_requests(self: &Arc<Self>, client: &Client, room: &Room) {
+        // Only a direct chat is read, see above.
+        if room.active_members_count() > 2 {
+            return;
+        }
         let mut options = MessagesOptions::backward();
         options.limit = LOOK_BACK.into();
         let messages = match room.messages(options).await {
@@ -292,35 +438,90 @@ impl Verifications {
                 return;
             }
         };
-        for event in messages.chunk {
-            let Ok(AnySyncTimelineEvent::MessageLike(event)) = event.raw().deserialize() else {
+        // Oldest first, so that a cancel or done comes after its request.
+        let events: Vec<AnySyncMessageLikeEvent> = messages
+            .chunk
+            .iter()
+            .rev()
+            .filter_map(|event| match event.raw().deserialize() {
+                Ok(AnySyncTimelineEvent::MessageLike(event)) => Some(event),
+                _ => None,
+            })
+            .collect();
+        let mut unfinished = false;
+        for (index, event) in events.iter().enumerate() {
+            // A request may be among the events that cannot be read yet,
+            // unless it is too old to be answered anyway.
+            if matches!(event, AnySyncMessageLikeEvent::RoomEncrypted(_)) {
+                unfinished |= expiry(event.origin_server_ts()) > now();
                 continue;
-            };
+            }
             let AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(message)) =
-                &event
+                event
             else {
                 continue;
             };
             if !is_request_to(client, message) {
                 continue;
             }
-            let mut synced = client.subscribe_to_all_room_updates();
-            let taken = client
-                .encryption()
-                .receive_room_verification_event(room.room_id(), &event)
+            let expires = expiry(message.origin_server_ts);
+            if expires <= now() {
+                continue;
+            }
+            if !self
+                .requests_handed
+                .lock()
+                .unwrap()
+                .insert(message.event_id.clone(), expires)
+            {
+                continue;
+            }
+            let mut synced = client.subscribe_to_room_updates(room.room_id());
+            let encryption = client.encryption();
+            let taken = encryption
+                .receive_room_verification_event(room.room_id(), event)
                 .await;
             if let Err(error) = taken {
                 tracing::debug!(%error, "could not take in a request");
+                self.requests_handed
+                    .lock()
+                    .unwrap()
+                    .remove(&message.event_id);
+                unfinished = true;
                 continue;
+            }
+            for later in events[index + 1..]
+                .iter()
+                .filter(|later| ends(later, &message.event_id))
+            {
+                if let Err(error) = encryption
+                    .receive_room_verification_event(room.room_id(), later)
+                    .await
+                {
+                    tracing::debug!(%error, "could not take in the end of a request");
+                }
             }
             // Answered before the sync that brought the join is through, the
             // replies wait for the account's own keys to be fetched again,
-            // five seconds each. Where the sync brings the request too, it
-            // is followed from there.
+            // five seconds each. Where the sync of this room brings the
+            // request too, it is followed from there.
             let next_sync = pin!(synced.recv());
             let at_most = pin!(sleep(SETTLE));
             future::select(next_sync, at_most).await;
-            self.take_room_request(client, message).await;
+            if !self.take_room_request(client, message).await {
+                // Handed again once the keys of its device are known.
+                self.requests_handed
+                    .lock()
+                    .unwrap()
+                    .remove(&message.event_id);
+                unfinished = true;
+            }
+        }
+        let mut look_again = self.look_again.lock().unwrap();
+        if unfinished {
+            look_again.insert(room.room_id().to_owned(), now() + REQUEST_LIFETIME);
+        } else {
+            look_again.remove(&room.room_id().to_owned());
         }
     }
 
@@ -939,5 +1140,97 @@ impl Active {
             _ => handles.request.cancel().await,
         }
         .context("cancelling the verification")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::{event_id, serde::Raw};
+    use serde_json::json;
+
+    use super::*;
+
+    fn event(value: serde_json::Value) -> AnySyncMessageLikeEvent {
+        Raw::new(&value)
+            .unwrap()
+            .cast_unchecked()
+            .deserialize()
+            .unwrap()
+    }
+
+    fn related(kind: &str, content: serde_json::Value) -> AnySyncMessageLikeEvent {
+        event(json!({
+            "type": kind,
+            "event_id": "$later",
+            "sender": "@bob:example.org",
+            "origin_server_ts": 1,
+            "content": content,
+        }))
+    }
+
+    #[test]
+    fn a_key_is_remembered_once_until_its_time() {
+        let mut remembered = Remembered::new();
+        let later = now() + 60_000;
+        assert!(remembered.insert("a", later));
+        assert!(!remembered.insert("a", later));
+        assert_eq!(remembered.current(), vec!["a"]);
+        remembered.remove(&"a");
+        assert!(remembered.insert("a", later));
+    }
+
+    #[test]
+    fn a_key_past_its_time_is_forgotten() {
+        let mut remembered = Remembered::new();
+        assert!(remembered.insert("old", now() - 1));
+        assert!(remembered.current().is_empty());
+        assert!(remembered.insert("old", now() + 60_000));
+    }
+
+    #[test]
+    fn the_oldest_key_goes_first_when_full() {
+        let mut remembered = Remembered::new();
+        let start = now() + 60_000;
+        for index in 0..REMEMBERED as u64 {
+            assert!(remembered.insert(index, start + index));
+        }
+        assert!(remembered.insert(u64::MAX, start + REMEMBERED as u64));
+        let mut keys = remembered.current();
+        keys.sort_unstable();
+        assert_eq!(keys.len(), REMEMBERED);
+        assert_eq!(keys[0], 1);
+        assert_eq!(keys.last(), Some(&u64::MAX));
+    }
+
+    #[test]
+    fn a_cancel_or_done_ends_only_its_request() {
+        let request = event_id!("$request");
+        let relates = json!({ "rel_type": "m.reference", "event_id": "$request" });
+        let cancel = related(
+            "m.key.verification.cancel",
+            json!({ "code": "m.user", "reason": "no", "m.relates_to": relates }),
+        );
+        let done = related(
+            "m.key.verification.done",
+            json!({ "m.relates_to": relates }),
+        );
+        assert!(ends(&cancel, request));
+        assert!(ends(&done, request));
+        assert!(!ends(&cancel, event_id!("$other")));
+        let ready = related(
+            "m.key.verification.ready",
+            json!({
+                "from_device": "BOBDEVICE",
+                "methods": ["m.sas.v1"],
+                "m.relates_to": relates,
+            }),
+        );
+        assert!(!ends(&ready, request));
+    }
+
+    #[test]
+    fn a_request_expires_ten_minutes_after_it_was_sent() {
+        let sent = MilliSecondsSinceUnixEpoch(1_000u32.into());
+        assert_eq!(expiry(sent), 1_000 + 10 * 60 * 1000);
     }
 }
