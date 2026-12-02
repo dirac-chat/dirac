@@ -504,8 +504,15 @@ const run = async () => {
       saveDialog: await outcome(invoke('plugin:dialog|save', { options: {} })),
       exists: await outcome(invoke('plugin:fs|exists', { path: registry })),
       openDialog: await outcome(invoke('plugin:dialog|open', { options: {} })),
+      // Both spellings: Tauri checks the name a call asks for before it
+      // maps it to the Kotlin method.
       openPicked: await outcome(
         invoke('plugin:dirac-host-tauri|openPicked', {
+          uri: 'content://com.android.externalstorage.documents/document/primary%3ADownload%2Fprobe',
+        })
+      ),
+      open_picked: await outcome(
+        invoke('plugin:dirac-host-tauri|open_picked', {
           uri: 'content://com.android.externalstorage.documents/document/primary%3ADownload%2Fprobe',
         })
       ),
@@ -513,9 +520,15 @@ const run = async () => {
   });
   console.log(`fs probes: ${JSON.stringify(probes)}`);
   // Every call is refused by the command ACL: the share target copies shared
-  // files for the backend, and the backend saves files.
+  // files for the backend, and the backend saves files. A release build
+  // words a missing plugin and a denied one alike; a debug build (with
+  // ANDROID_TEST_ORIGIN) says the fs plugin is not registered at all.
+  // scripts/app-permissions.test.mjs checks that nothing grants either.
   for (const [what, result] of Object.entries(probes)) {
-    assert.match(result, /^refused: .*not allowed by ACL/, `${what}: ${result}`);
+    assert.match(result, /^refused: .*not allowed\b/, `${what}: ${result}`);
+    if (!/by ACL/.test(result) && /^(readKeys|write|exists)/.test(what)) {
+      assert.match(result, /Plugin not found/, `${what}: ${result}`);
+    }
   }
 
   // Plain http goes only to the hosts the app's network security config

@@ -414,10 +414,19 @@ const run = async () => {
   const { data: appData, config: appConfig, ...probes } = probed;
   console.log(`fs probes: ${JSON.stringify(probes)}`);
   assert.ok(appData, `the probe failed: ${JSON.stringify(probed)}`);
-  for (const what of ['readKeys', 'exists', 'openDialog']) {
-    assert.match(probes[what], /^refused: .* not allowed\b/, `${what}: ${probes[what]}`);
-  }
-  ['writeData', 'writeConfig', 'writeElsewhere', 'writeFileUrl', 'saveDialog'].forEach((what) => {
+  // The suite runs a debug build, which says why: the fs plugin is not
+  // registered at all, so no grant to any window or origin could reach it
+  // (scripts/app-permissions.test.mjs checks that nothing grants it).
+  ['readKeys', 'exists', 'writeData', 'writeConfig', 'writeElsewhere', 'writeFileUrl'].forEach(
+    (what) => {
+      assert.match(
+        probes[what],
+        /^refused: .* not allowed\. Plugin not found/,
+        `${what}: ${probes[what]}`
+      );
+    }
+  );
+  ['openDialog', 'saveDialog'].forEach((what) => {
     assert.match(probes[what], /^refused: .* not allowed\b/, `${what}: ${probes[what]}`);
   });
   assert.ok(!existsSync(join(appData, 'backend/values/probe')), 'a probe file was written');
