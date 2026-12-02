@@ -118,6 +118,100 @@ const run = async (first) => {
     const b = list.indexOf(later);
     return a >= 0 && b >= 0 && a < b;
   };
+  const card = (text) => page.locator('[data-outbox-entry]').filter({ hasText: text });
+  /** Waits for a cancelled message's text in the composer, and clears it. */
+  const clearComposer = async (text) => {
+    await composer.getByText(text).waitFor(PATIENCE);
+    // Key by key: WebKit's editor selects nothing on Control+A.
+    await composer.click();
+    await page.keyboard.press('End');
+    for (let i = 0; i < text.length; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await page.keyboard.press('Backspace');
+    }
+    await eventually(async () => !(await composer.innerText()).includes(text));
+  };
+  /** Sends a text from the composer. */
+  const sendText = async (text) => {
+    await composer.click();
+    await page.keyboard.type(text);
+    await page.keyboard.press('Enter');
+  };
+  /**
+   * Holds the page's preparation of attachments where a step says: the
+   * thumbnails of pictures (\`canvas.toBlob\`), or the handing of one named
+   * file's bytes to the backend. Every file and blob handed over is listed,
+   * by name, or by type and size for a thumbnail.
+   */
+  const barrier = async () => {
+    await page.evaluate(() => {
+      const w = /** @type {any} */ (window);
+      if (w.preparation) return;
+      const b = {
+        thumbnails: false,
+        heldThumbnails: /** @type {(() => void)[]} */ ([]),
+        stageFile: /** @type {string | undefined} */ (undefined),
+        heldStage: /** @type {(() => void) | undefined} */ (undefined),
+        staged: /** @type {string[]} */ ([]),
+        release() {
+          b.thumbnails = false;
+          b.stageFile = undefined;
+          b.heldThumbnails.splice(0).forEach((go) => go());
+          b.heldStage?.();
+          b.heldStage = undefined;
+        },
+      };
+      w.preparation = b;
+      const { toBlob } = HTMLCanvasElement.prototype;
+      HTMLCanvasElement.prototype.toBlob = function held(callback, ...rest) {
+        if (!b.thumbnails) {
+          toBlob.call(this, callback, ...rest);
+          return;
+        }
+        b.heldThumbnails.push(() => toBlob.call(this, callback, ...rest));
+      };
+      const { arrayBuffer } = Blob.prototype;
+      Blob.prototype.arrayBuffer = function read() {
+        // The transport reads a file's bytes only to hand them over.
+        if (!/webTransport/.test(new Error().stack ?? '')) return arrayBuffer.call(this);
+        const name = this instanceof File ? this.name : `${this.type} ${this.size}`;
+        b.staged.push(name);
+        if (name !== b.stageFile) return arrayBuffer.call(this);
+        return new Promise((resolve) => {
+          b.heldStage = () => resolve(arrayBuffer.call(this));
+        });
+      };
+    });
+    const state = () =>
+      page.evaluate(() => {
+        const b = /** @type {any} */ (window).preparation;
+        return {
+          thumbnails: b.heldThumbnails.length,
+          stage: !!b.heldStage,
+          staged: /** @type {string[]} */ ([...b.staged]),
+        };
+      });
+    return {
+      state,
+      holdThumbnails: () =>
+        page.evaluate(() => {
+          /** @type {any} */ (window).preparation.thumbnails = true;
+        }),
+      holdStage: (/** @type {string} */ name) =>
+        page.evaluate((n) => {
+          /** @type {any} */ (window).preparation.stageFile = n;
+        }, name),
+      release: () => page.evaluate(() => /** @type {any} */ (window).preparation.release()),
+    };
+  };
+  /** Attaches files and sends them with a caption. */
+  const sendFiles = async (files, caption) => {
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Attach' }).click();
+    await (await chooser).setFiles(files);
+    await page.getByText(files.at(-1).name).first().waitFor(PATIENCE);
+    await sendText(caption);
+  };
 
   // A file shows in the timeline at once, from the device, while its upload
   // is held; cancelling it means the homeserver never gets the message.
@@ -246,25 +340,33 @@ const run = async (first) => {
 
   // Several files and their text go out in the order they were sent, and a
   // text sent right after them comes after them.
+  // Their preparation is held until the text is in, so the text cannot
+  // overtake them by being quicker.
   {
-    const chooser = page.waitForEvent('filechooser');
-    await page.getByRole('button', { name: 'Attach' }).click();
-    await (
-      await chooser
-    ).setFiles(
+    const preparation = await barrier();
+    await preparation.holdThumbnails();
+    await sendFiles(
       ['one.png', 'two.png', 'three.png'].map((name, index) => ({
         name,
         mimeType: 'image/png',
         buffer: png(32 + index, [60 * index, 120, 30]),
-      }))
+      })),
+      'three files'
     );
-    await page.getByText('three.png').first().waitFor(PATIENCE);
-    await composer.click();
-    await page.keyboard.type('three files');
-    await page.keyboard.press('Enter');
-    await composer.click();
-    await page.keyboard.type('right after the files');
-    await page.keyboard.press('Enter');
+    await eventually(async () => (await preparation.state()).thumbnails === 3);
+    await sendText('right after the files');
+    await card('right after the files')
+      .getByText('Waiting for the message above')
+      .waitFor(PATIENCE);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1000);
+    });
+    const early = await order();
+    assert.ok(
+      !['one.png', 'three files', 'right after the files'].some((body) => early.includes(body)),
+      `sent while held: ${early}`
+    );
+    await preparation.release();
     await eventually(async () => (await withBody('right after the files')).length === 1, {
       timeout: 60_000,
     });
@@ -280,6 +382,47 @@ const run = async (first) => {
         `${earlier} before ${later}: ${sentInOrder}`
       );
     });
+  }
+
+  // A message cancelled while it is prepared is not handed over at all, nor
+  // is a picture's thumbnail once the picture itself was cancelled while
+  // being handed over.
+  {
+    // A lossless WebP of one pixel: pictures in WebP always get a thumbnail.
+    const webp = Buffer.from('UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==', 'base64');
+    const preparation = await barrier();
+    await preparation.holdThumbnails();
+    await sendFiles(
+      [{ name: 'prepared.webp', mimeType: 'image/webp', buffer: webp }],
+      'cancelled while prepared'
+    );
+    await eventually(async () => (await preparation.state()).thumbnails === 1);
+    await card('cancelled while prepared').getByRole('button', { name: 'Cancel message' }).click();
+    await card('cancelled while prepared').waitFor({ state: 'detached', ...PATIENCE });
+    await clearComposer('cancelled while prepared');
+    await preparation.release();
+
+    await preparation.holdStage('staged.webp');
+    await sendFiles(
+      [{ name: 'staged.webp', mimeType: 'image/webp', buffer: webp }],
+      'cancelled while staged'
+    );
+    await eventually(async () => (await preparation.state()).stage);
+    await card('cancelled while staged').getByRole('button', { name: 'Cancel message' }).click();
+    await card('cancelled while staged').waitFor({ state: 'detached', ...PATIENCE });
+    await clearComposer('cancelled while staged');
+    await preparation.release();
+
+    // What comes next goes, and nothing of the two before it.
+    await sendText('after two cancelled');
+    await eventually(async () => (await withBody('after two cancelled')).length === 1, PATIENCE);
+    const { staged } = await preparation.state();
+    assert.ok(!staged.includes('prepared.webp'), `staged after its cancel: ${staged}`);
+    assert.deepEqual(staged.slice(staged.indexOf('staged.webp')), ['staged.webp'], `${staged}`);
+    const recent = await order();
+    ['prepared.webp', 'staged.webp', 'cancelled while prepared', 'cancelled while staged'].forEach(
+      (body) => assert.ok(!recent.includes(body), `${body} was sent: ${recent}`)
+    );
   }
 
   {
@@ -305,19 +448,6 @@ const run = async (first) => {
       await composer.click();
       await page.keyboard.type(caption);
       await page.keyboard.press('Enter');
-    };
-    const card = (text) => page.locator('[data-outbox-entry]').filter({ hasText: text });
-    /** Waits for a cancelled message's text in the composer, and clears it. */
-    const clearComposer = async (text) => {
-      await composer.getByText(text).waitFor(PATIENCE);
-      // Key by key: WebKit's editor selects nothing on Control+A.
-      await composer.click();
-      await page.keyboard.press('End');
-      for (let i = 0; i < text.length; i += 1) {
-        // eslint-disable-next-line no-await-in-loop
-        await page.keyboard.press('Backspace');
-      }
-      await eventually(async () => !(await composer.innerText()).includes(text));
     };
     try {
       gate.mode = 'hold';
