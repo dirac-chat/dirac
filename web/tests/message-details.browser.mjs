@@ -130,6 +130,27 @@ const run = async () => {
   await page.getByRole('button', { name: 'Copy Link' }).waitFor(PATIENCE);
   assert.equal(await page.getByRole('button', { name: 'Show Hidden Content' }).count(), 0);
   await page.keyboard.press('Escape');
+  // With "Show Redacted Content" on in the settings, the kept text shows
+  // without asking, and the menu hides it for that message only.
+  const switchRedactedContent = async () => {
+    await page.getByTestId('account-tab').click();
+    await page.getByRole('button', { name: 'Messages', exact: true }).click(PATIENCE);
+    const title = page.getByText('Show Redacted Content', { exact: true });
+    const toggle = title.locator('xpath=../..').getByRole('switch');
+    await toggle.click(PATIENCE);
+    const on = await toggle.getAttribute('aria-checked');
+    await page.keyboard.press('Escape');
+    await title.waitFor({ state: 'detached', ...PATIENCE });
+    return on;
+  };
+  assert.equal(await switchRedactedContent(), 'true');
+  await kept.waitFor(PATIENCE);
+  await openOptions(deleted);
+  await page.getByRole('button', { name: 'Hide Hidden Content' }).click();
+  await kept.waitFor({ state: 'detached', ...PATIENCE });
+  assert.equal(await switchRedactedContent(), 'false');
+  await deleted.waitFor(PATIENCE);
+  assert.equal(await kept.count(), 0);
   done.deletedText = true;
 
   // What in a message names the user, or is one of their keywords, is marked
