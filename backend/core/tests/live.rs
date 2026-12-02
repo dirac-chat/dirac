@@ -877,43 +877,10 @@ async fn spaces_list_their_children() {
     )
     .await;
 
-    drop(ui);
-    backend.shutdown().await;
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_saved_file_comes_from_the_homeserver() {
-    let Some((homeserver, accounts)) = live() else {
-        eprintln!("skipped: no test homeserver configured");
-        return;
-    };
-    assert!(accounts.len() >= 10, "this test needs a tenth account");
-    // The account only uploads and downloads: it writes nothing into a room
-    // and changes nothing of the account that tests beside it could see.
-    let dir = data_dir("saved");
-    let (backend, host) = start_with_host(&dir).await;
-    let mut ui = Ui::connect(&backend);
-    let me = login(&mut ui, &homeserver, &accounts[9]).await;
-    host.put_file("notes", b"notes as they were sent".to_vec());
-    let notes = ui
-        .request::<p::MediaUpload>(
-            Some(&me),
-            UploadParams {
-                file: FileRef {
-                    id: "notes".to_owned(),
-                },
-                mime_type: "text/plain".to_owned(),
-            },
-        )
-        .await;
-    let missing = MediaRequestParameters {
-        source: MediaSource::Plain(format!("{}-gone", notes.url).as_str().into()),
-        format: MediaFormat::File,
-    };
-
     // A file saved to disk comes a part at a time, decrypted, straight from
-    // the homeserver, and only once its hash matched.
+    // the homeserver, and only once its hash matched. This comes last: the
+    // unread test uses the same account, and a profile change that comes
+    // later writes into its rooms while it counts.
     let large: Vec<u8> = (0..3 * 1024 * 1024 + 17)
         .map(|i: u32| (i % 251) as u8)
         .collect();
@@ -925,7 +892,7 @@ async fn a_saved_file_comes_from_the_homeserver() {
     host.put_file("large", ciphertext.clone());
     let sealed = ui
         .request::<p::MediaUpload>(
-            Some(&me),
+            Some(&carol),
             UploadParams {
                 file: FileRef {
                     id: "large".to_owned(),
@@ -938,7 +905,7 @@ async fn a_saved_file_comes_from_the_homeserver() {
     file["url"] = sealed.url.clone().into();
     let source = MediaSource::Encrypted(Box::new(serde_json::from_value(file.clone()).unwrap()));
     let mut streamed = backend
-        .download(&me, &source, Some(large.len() as u64))
+        .download(&carol, &source, Some(large.len() as u64))
         .await
         .expect("a download starts");
     // Tuwunel and Continuwuity stream media without stating its length.
@@ -959,7 +926,7 @@ async fn a_saved_file_comes_from_the_homeserver() {
     let mut tampered = file.clone();
     tampered["hashes"]["sha256"] = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU".into();
     let source = MediaSource::Encrypted(Box::new(serde_json::from_value(tampered).unwrap()));
-    let mut streamed = backend.download(&me, &source, None).await.unwrap();
+    let mut streamed = backend.download(&carol, &source, None).await.unwrap();
     let mut failed = None;
     loop {
         match streamed.next_part().await {
@@ -976,7 +943,7 @@ async fn a_saved_file_comes_from_the_homeserver() {
     // a file of another size downloads all the same.
     let source = MediaSource::Encrypted(Box::new(serde_json::from_value(file.clone()).unwrap()));
     let mut streamed = backend
-        .download(&me, &source, Some(large.len() as u64 - 1))
+        .download(&carol, &source, Some(large.len() as u64 - 1))
         .await
         .expect("a download starts");
     let mut saved = Vec::new();
@@ -989,7 +956,7 @@ async fn a_saved_file_comes_from_the_homeserver() {
     // the homeserver has, not the plaintext the cache holds for it.
     let shown = backend
         .media_content(
-            &me,
+            &carol,
             &MediaRequestParameters {
                 source: source.clone(),
                 format: MediaFormat::File,
@@ -999,7 +966,11 @@ async fn a_saved_file_comes_from_the_homeserver() {
         .expect("the file shown, and cached");
     assert!(shown == large);
     let mut streamed = backend
-        .download(&me, &MediaSource::Plain(sealed.url.as_str().into()), None)
+        .download(
+            &carol,
+            &MediaSource::Plain(sealed.url.as_str().into()),
+            None,
+        )
         .await
         .unwrap();
     let mut raw = Vec::new();
@@ -1009,7 +980,7 @@ async fn a_saved_file_comes_from_the_homeserver() {
     assert!(raw == ciphertext, "the homeserver's bytes");
     // A plain file, from the homeserver or the media cache.
     let mut streamed = backend
-        .download(&me, &MediaSource::Plain(notes.url.as_str().into()), None)
+        .download(&carol, &MediaSource::Plain(notes.url.as_str().into()), None)
         .await
         .unwrap();
     let mut saved = Vec::new();
@@ -1018,7 +989,7 @@ async fn a_saved_file_comes_from_the_homeserver() {
     }
     assert_eq!(saved, b"notes as they were sent");
     let gone = backend
-        .download(&me, &missing.source, None)
+        .download(&carol, &missing.source, None)
         .await
         .err()
         .expect("media that was never uploaded");
