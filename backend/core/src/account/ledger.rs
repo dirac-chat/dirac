@@ -151,6 +151,13 @@ pub(crate) struct Ledger {
     /// The redactions the look met when `edit_memo` was made: one more may
     /// take back a revision of the chain.
     memo_redacted: u64,
+    /// The times of the events of the receipts for the room as a whole, as
+    /// found while the events were held: a receipt's own time, which stands
+    /// in for an event no longer held, differs.
+    read_at: HashMap<OwnedEventId, u64>,
+    /// The receipts for the room as a whole (sorted) when a look last met
+    /// one's event: the thread replies kept since are after it.
+    ordered_for: Option<Vec<OwnedEventId>>,
 }
 
 /// How far back the room's own timeline was looked at.
@@ -197,6 +204,9 @@ struct Look {
     /// The account's receipts for the room as a whole that the look met:
     /// (time, names a thread reply).
     found: Vec<(u64, bool)>,
+    /// The look met the event of a receipt for the room as a whole, and
+    /// everything after it: thread replies it did not meet are before it.
+    read_met: bool,
     /// Entries of the ledger whose events the look met.
     met: HashSet<OwnedEventId>,
     /// Events that the redactions the look met remove.
@@ -227,6 +237,7 @@ async fn look(
         main: Vec::new(),
         replies: BTreeMap::new(),
         found: Vec::new(),
+        read_met: false,
         met: HashSet::new(),
         redacted: HashSet::new(),
         redacted_messages: 0,
@@ -287,6 +298,7 @@ async fn look(
                 // event and everything before it is read, whatever the SDK's
                 // own receipt says yet (it can wait for its event).
                 room_read = true;
+                look.read_met = true;
                 if let Some(ts) = peeked.as_ref().and_then(|p| p.origin_server_ts) {
                     let reply = peeked.as_ref().is_some_and(|p| thread_root(p).is_some());
                     look.found.push((ts, reply));
@@ -469,9 +481,19 @@ fn redacted_message(peek: &Peek) -> bool {
         )
 }
 
-/// The account's receipts for the room as a whole, public and private:
-/// their events, and the time read up to by them (as `read_up_to` has it).
-async fn unthreaded(room: &Room, cache: &RoomEventCache) -> (Vec<OwnedEventId>, Option<u64>) {
+/// One of the account's receipts for the room as a whole, public or
+/// private.
+#[derive(Clone, PartialEq, Eq)]
+struct WholeRead {
+    event_id: OwnedEventId,
+    /// The time of its event, when the event is held.
+    event_ts: Option<u64>,
+    /// The receipt's own time.
+    receipt_ts: Option<u64>,
+}
+
+/// The account's receipts for the room as a whole.
+async fn whole_reads(room: &Room, cache: &RoomEventCache) -> Vec<WholeRead> {
     let user = room.own_user_id();
     let found = futures_util::future::join_all([ReceiptType::Read, ReceiptType::ReadPrivate].map(
         |kind| async move {
@@ -480,17 +502,23 @@ async fn unthreaded(room: &Room, cache: &RoomEventCache) -> (Vec<OwnedEventId>, 
         },
     ))
     .await;
-    let mut ids = Vec::new();
-    let mut read = None;
+    let mut reads = Vec::new();
     for (event_id, receipt) in found.into_iter().filter_map(|found| found.ok().flatten()) {
         let event_ts = match cache.find_event(&event_id).await {
             Ok(Some(event)) => ts_of(&event),
             _ => None,
         };
-        read = read.max(event_ts.or(receipt.ts.map(|ts| ts.0.into())));
-        ids.push(event_id);
+        reads.push(WholeRead {
+            event_id,
+            event_ts,
+            receipt_ts: receipt.ts.map(|ts| ts.0.into()),
+        });
     }
-    (ids, read)
+    reads
+}
+
+fn event_ids(reads: &[WholeRead]) -> Vec<OwnedEventId> {
+    reads.iter().map(|read| read.event_id.clone()).collect()
 }
 
 /// What one count of a room gives.
@@ -914,11 +942,12 @@ impl Book {
         // a sync's receipts before it hands the sync's events to the event
         // cache, so receipts unchanged after the look are those of the
         // events it saw.
-        let (mut unthreaded, _) = unthreaded(room, &cache).await;
+        let mut reads = whole_reads(room, &cache).await;
         let mut tries = 0;
-        let (look, room_read) = loop {
+        let look = loop {
             #[cfg(test)]
             self.hold_here().await;
+            let unthreaded = event_ids(&reads);
             let look = look(
                 room,
                 &cache,
@@ -928,14 +957,39 @@ impl Book {
                 ledger.exact_at.as_deref(),
             )
             .await;
-            let (after, read_after) = self::unthreaded(room, &cache).await;
+            let after = whole_reads(room, &cache).await;
             tries += 1;
-            if after == unthreaded || tries == LOOKS_PER_COUNT {
-                unthreaded = after;
-                break (look, read_after);
+            let same = event_ids(&after) == unthreaded;
+            reads = after;
+            if same || tries == LOOKS_PER_COUNT {
+                break look;
             }
-            unthreaded = after;
         };
+        let mut unthreaded = event_ids(&reads);
+        unthreaded.sort();
+        // Where the room was read as a whole, by time: the time of the
+        // event as found while it was held, else the receipt's.
+        ledger.read_at.retain(|id, _| unthreaded.contains(id));
+        for read in &reads {
+            if let Some(ts) = read.event_ts {
+                ledger.read_at.entry(read.event_id.clone()).or_insert(ts);
+            }
+        }
+        let room_read = reads
+            .iter()
+            .filter_map(|read| {
+                ledger
+                    .read_at
+                    .get(&read.event_id)
+                    .copied()
+                    .or(read.receipt_ts)
+            })
+            .max();
+        // Thread replies go by the timeline's order where it is known: after
+        // the read event when the look met it, or kept since a look met it
+        // for the same receipts.
+        let ordered = look.read_met || ledger.ordered_for.as_ref() == Some(&unthreaded);
+        ledger.ordered_for = ordered.then(|| unthreaded.clone());
         // The furthest receipt for the room as a whole, when it names a
         // thread reply: the SDK counts the room's own timeline only from
         // receipts on that timeline. Its event is held, and the history
@@ -946,11 +1000,10 @@ impl Book {
             .copied()
             .max_by_key(|&(ts, reply)| (ts, !reply))
             .and_then(|(ts, reply)| reply.then_some(ts));
-        let mut position = Position {
+        let position = Position {
             receipt: look.receipt.clone(),
-            unthreaded: unthreaded.clone(),
+            unthreaded,
         };
-        position.unthreaded.sort();
         let moved = ledger.position.as_ref() != Some(&position);
         if moved {
             // Read here or elsewhere: what was unread in the room's own
@@ -1066,6 +1119,7 @@ impl Book {
             .chain(kept.iter().filter_map(|entry| entry.root.clone()))
             .collect();
         let user = room.own_user_id();
+        // Each thread read up to its receipt and the account's own replies.
         let mut reads: HashMap<OwnedEventId, Option<u64>> = HashMap::new();
         for root in roots {
             let own_latest = look
@@ -1078,11 +1132,21 @@ impl Book {
                 .max();
             let thread_read =
                 read_up_to(room, &cache, &ReceiptThread::Thread(root.clone()), user).await;
-            reads.insert(root, own_latest.max(thread_read).max(room_read));
+            reads.insert(root, own_latest.max(thread_read));
         }
+        // And by the reads of the room as a whole: by time only where the
+        // order is not known.
+        let read_met = look.read_met;
         for (root, replies) in look.replies {
-            let read = reads.get(&root).copied().flatten();
+            let thread_read = reads.get(&root).copied().flatten();
             for reply in replies {
+                let placed =
+                    read_met || (ordered && reply.id.as_ref().is_some_and(|id| known.contains(id)));
+                let read = if placed {
+                    thread_read
+                } else {
+                    thread_read.max(room_read)
+                };
                 if reply.own || read.is_some_and(|read| reply.ts <= read) {
                     continue;
                 }
@@ -1099,8 +1163,15 @@ impl Book {
             }
         }
         kept.retain(|entry| match &entry.root {
+            // Not met by a look that met the read event: before it.
+            Some(_) if read_met => false,
             Some(root) => {
-                let read = reads.get(root).copied().flatten();
+                let thread_read = reads.get(root).copied().flatten();
+                let read = if ordered {
+                    thread_read
+                } else {
+                    thread_read.max(room_read)
+                };
                 read.is_none_or(|read| entry.ts > read)
             }
             None => true,

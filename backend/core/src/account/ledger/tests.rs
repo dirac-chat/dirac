@@ -996,3 +996,60 @@ async fn out_of_order_edits_cost_no_lookup_per_message() {
         "50 messages: {few} lookups, 200 messages: {many}"
     );
 }
+
+/// A whole-room read places thread replies by where they are in the
+/// timeline, not by their times: a reply before the read message with a
+/// clock running ahead is read; a reply after it at the same time is not,
+/// and stays unread when the cache drops the read message.
+#[tokio::test]
+async fn whole_room_read_uses_event_order_for_kept_thread_replies() {
+    let mut lab = Lab::new().await;
+    let root = lab.message("$root");
+    lab.sync(vec![root], (1, 0)).await;
+    let receipt = lab.receipt("$root", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    // A reply whose sender's clock runs ahead of what comes after it.
+    let mut early = lab.reply("$early", "$root");
+    early["origin_server_ts"] = json!(lab.ts + 1_000_000);
+    lab.sync(vec![early], (1, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(1, 0));
+    let later = lab.message("$later");
+    let later_ts = lab.ts;
+    lab.sync(vec![later.clone()], (2, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(2, 0));
+    // The room read as a whole, a while after, on the message after the
+    // reply: the reply is read too.
+    lab.ts += 5_000;
+    let receipt = lab.receipt("$later", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(
+        lab.count().await.counts,
+        counts(0, 0),
+        "a reply before the read message stays unread"
+    );
+    // A reply after the read message, at the same time as it.
+    let mut same = lab.reply("$same", "$root");
+    same["origin_server_ts"] = json!(later_ts);
+    lab.sync(vec![same.clone()], (1, 0)).await;
+    assert_eq!(
+        lab.count().await.counts,
+        counts(1, 0),
+        "a reply after the read message is taken as read"
+    );
+    // The cache drops everything; a gap's sync brings one more message,
+    // and the history fetched back to the read message.
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.history("gap", vec![same, later], Some("older")).await;
+    let next = lab.message("$next");
+    lab.sync_with(vec![next], (2, 0), Some("gap"), None).await;
+    assert_eq!(lab.settle().await.counts, counts(2, 0));
+    lab.assert_never_back();
+}
