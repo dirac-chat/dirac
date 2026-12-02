@@ -67,7 +67,8 @@ try {
     assert.equal(await editable.evaluate((element) => element === document.activeElement), true);
     await page.keyboard.insertText('hello');
     await page.waitForFunction(() => window.editorTests.snapshot().text === ' hello');
-    assert.equal(await editable.locator('[data-slate-void]').count(), 1);
+    // Slate changes its model at once and the page a render later.
+    await page.waitForFunction(() => document.querySelectorAll('[data-slate-void]').length === 1);
 
     // Keyboard users can still focus a suggestion and accept it with Enter.
     await reset('@ali');
@@ -113,7 +114,7 @@ try {
 
     await reset('Hello');
     await page.evaluate(() => window.editorTests.insertEmoji());
-    assert.equal(await editable.locator('[data-slate-void]').count(), 1);
+    await page.waitForFunction(() => document.querySelectorAll('[data-slate-void]').length === 1);
     assert.equal(
       await editable.locator('[data-slate-spacer]').evaluate((el) => el.isContentEditable),
       true
@@ -126,6 +127,7 @@ try {
       // Opening a context menu on a selected ping must preserve Copy/Cut's range.
       await reset('Hello');
       await page.evaluate(() => window.editorTests.insertMention());
+      await page.waitForFunction(() => document.querySelectorAll('[data-slate-void]').length === 1);
       await page.keyboard.press('Control+a');
       await page.waitForFunction(() => {
         const { anchor, focus } = window.editorTests.snapshot().selection;
