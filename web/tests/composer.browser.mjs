@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually } from './support/homeserver.mjs';
+import { device, eventually, png } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -131,6 +131,39 @@ const run = async (page) => {
   await page.getByRole('button', { name: 'Create poll', exact: true }).click();
   await timeline.getByTestId('poll').getByText('Which wood?').waitFor(PATIENCE);
   done.pollButton = true;
+
+  // On a tall window the board of attached files grows with the timeline
+  // instead of stopping at the height it has on a small one (450 pixels).
+  await page.setViewportSize({ width: 1280, height: 1600 });
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Attach' }).click();
+  await (
+    await chooser
+  ).setFiles(
+    Array.from({ length: 12 }, (_, index) => ({
+      name: `plank-${index + 1}.png`,
+      mimeType: 'image/png',
+      buffer: png(32, [100 + index * 10, 80, 40]),
+    }))
+  );
+  const board = page.getByTestId('upload-board');
+  await board.getByText('plank-12.png').waitFor(PATIENCE);
+  const timelineHeight = await timeline.evaluate((scroll) => scroll.getBoundingClientRect().height);
+  const boardHeight = await eventually(
+    async () => {
+      const height = await board.evaluate((element) => element.getBoundingClientRect().height);
+      return height > 460 ? height : undefined;
+    },
+    { timeout: 10_000 }
+  ).catch(async () => board.evaluate((element) => element.getBoundingClientRect().height));
+  assert.ok(
+    boardHeight > 460,
+    `the board stops at ${boardHeight} pixels beside a timeline of ${timelineHeight}`
+  );
+  await board.getByRole('button', { name: 'Remove All' }).click();
+  await board.waitFor({ state: 'detached', ...PATIENCE });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  done.uploadBoardHeight = true;
 
   assert.deepEqual(errors, []);
 };

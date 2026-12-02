@@ -12,7 +12,7 @@ type UploadBoardProps = {
 export const UploadBoard = as<'div', UploadBoardProps>(({ header, children, ...props }, ref) => (
   <Box className={css.UploadBoardBase} {...props} ref={ref}>
     <Box className={css.UploadBoardContainer} justifyContent="End">
-      <Box className={classNames(css.UploadBoard)} direction="Column">
+      <Box className={classNames(css.UploadBoard)} direction="Column" data-testid="upload-board">
         <Box grow="Yes" direction="Column">
           {children}
         </Box>

@@ -21,6 +21,7 @@ import { settingsAtom } from '../../state/settings';
 import { useSetting } from '../../state/hooks/settings';
 import { PerfProfiler } from '../../perf/PerfProbe';
 import { PanelErrorBoundary } from '../../components/error-boundary';
+import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { EventItem, Focus, RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
 import { StateEvent } from '../../../types/matrix/room';
@@ -80,6 +81,17 @@ export function RoomView({
 }) {
   const roomInputRef = useRef<HTMLDivElement>(null);
   const roomViewRef = useRef<HTMLDivElement>(null);
+  // The upload board caps its height at a share of the timeline's (see
+  // `UploadBoard.css`). Publish that height as a CSS variable on the room view
+  // so the board, a floating overlay under the composer, reads it straight
+  // from CSS, with no React round-trip per resize.
+  const timelineAreaRef = useRef<HTMLDivElement>(null);
+  useElementSizeObserver(
+    useCallback(() => timelineAreaRef.current, []),
+    useCallback((_width: number, height: number) => {
+      roomViewRef.current?.style.setProperty('--room-timeline-height', `${height}px`);
+    }, [])
+  );
 
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
 
@@ -190,7 +202,7 @@ export function RoomView({
           />
         </PanelErrorBoundary>
       )}
-      <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
+      <Box ref={timelineAreaRef} grow="Yes" direction="Column" style={{ minHeight: 0 }}>
         {threadRootId && <ThreadRootHeader roomName={room.name} onBack={handleCloseThread} />}
         <PanelErrorBoundary label="Timeline" resetKeys={[roomId, threadRootId]}>
           <PerfProfiler id="RoomTimeline">
