@@ -35,7 +35,9 @@ import {
   NotListedNotice,
   unlistedRoomsAtom,
   AdditionalCreatorInput,
+  allowCallsForMembers,
   createRoom,
+  CreatedRoom,
   CreateRoomAliasInput,
   CreateRoomData,
   CreateRoomAccess,
@@ -118,13 +120,40 @@ export function CreateRoomForm({
     selectRoomVersion(version);
   };
 
-  const [createState, create] = useAsyncCallback<string, Error | BackendError, [CreateRoomData]>(
-    useCallback((data) => createRoom(command, ownUserId, data), [command, ownUserId])
-  );
+  const [createState, create] = useAsyncCallback<
+    CreatedRoom,
+    Error | BackendError,
+    [CreateRoomData]
+  >(useCallback((data) => createRoom(command, ownUserId, data), [command, ownUserId]));
+  // The room was made, but its members could not be let into its calls.
+  const [callsFailed, setCallsFailed] = useState<{ roomId: string; message: string }>();
+  const [callsRetrying, setCallsRetrying] = useState(false);
   const loading = createState.status === AsyncStatus.Loading;
   const error = createState.status === AsyncStatus.Error ? createState.error : undefined;
   // A room created but not listed is not created again: it is listed again from the notice.
-  const disabled = createState.status === AsyncStatus.Loading || error instanceof NotListedError;
+  const disabled =
+    createState.status === AsyncStatus.Loading ||
+    error instanceof NotListedError ||
+    callsFailed !== undefined;
+
+  const retryCalls = () => {
+    if (!callsFailed) return;
+    const { roomId } = callsFailed;
+    setCallsRetrying(true);
+    allowCallsForMembers(command, roomId).then(
+      () => {
+        if (alive()) onCreate?.(roomId);
+      },
+      (retryError: unknown) => {
+        if (!alive()) return;
+        setCallsRetrying(false);
+        setCallsFailed({
+          roomId,
+          message: retryError instanceof Error ? retryError.message : String(retryError),
+        });
+      }
+    );
+  };
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
@@ -165,10 +194,10 @@ export function CreateRoomForm({
       allowFederation: federation,
       additionalCreators: allowAdditionalCreators ? additionalCreators : undefined,
     })
-      .then((roomId) => {
-        if (alive()) {
-          onCreate?.(roomId);
-        }
+      .then(({ roomId, callsError }) => {
+        if (!alive()) return;
+        if (callsError) setCallsFailed({ roomId, message: callsError.message });
+        else onCreate?.(roomId);
       })
       .catch((failure) => keepUnlisted(failure, alive(), keepForLobby));
   };
@@ -340,6 +369,44 @@ export function CreateRoomForm({
                 : error.message}
             </b>
           </Text>
+        </Box>
+      )}
+      {callsFailed && (
+        <Box direction="Column" gap="200" role="alert">
+          <Box style={{ color: color.Critical.Main }} alignItems="Center" gap="200">
+            <Icon src={Icons.Warning} filled size="100" />
+            <Text size="T300" style={{ color: color.Critical.Main }}>
+              <b>
+                The room was created, but its members cannot join its calls yet:{' '}
+                {callsFailed.message}
+              </b>
+            </Text>
+          </Box>
+          <Box gap="200">
+            <Button
+              type="button"
+              size="300"
+              variant="Primary"
+              fill="Soft"
+              radii="400"
+              disabled={callsRetrying}
+              onClick={retryCalls}
+              before={callsRetrying && <Spinner variant="Primary" fill="Soft" size="100" />}
+            >
+              <Text size="B300">Try Again</Text>
+            </Button>
+            <Button
+              type="button"
+              size="300"
+              variant="Secondary"
+              fill="Soft"
+              radii="400"
+              disabled={callsRetrying}
+              onClick={() => onCreate?.(callsFailed.roomId)}
+            >
+              <Text size="B300">Open the Room</Text>
+            </Button>
+          </Box>
         </Box>
       )}
       <Box shrink="No" direction="Column" gap="200">

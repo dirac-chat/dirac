@@ -6,6 +6,8 @@ import { IncomingCall as Ring } from '../../../backend/protocol.gen';
 import { useCallEmbed, useCallStart } from '../../hooks/useCallEmbed';
 import { useCallPreferences } from '../../state/hooks/callPreferences';
 import { useRoomSummary } from '../../hooks/useRooms';
+import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
+import { StateEvent } from '../../../types/matrix/room';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
@@ -76,6 +78,10 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
   const desktopSettings = useDesktopSettings();
   const callsDisabled = desktopSettings ? desktopSettings.callsDisabled : areCallsDisabled();
 
+  // Answering writes the account's call membership, a state event.
+  const details = useRoomDetails(roomId);
+  const canCall = useOwnPermissions(details).stateEvent(StateEvent.GroupCallMemberPrefix);
+
   const name = memberName(member, sender);
   const inOtherCall = callEmbed !== undefined && callEmbed.roomId !== roomId;
   const title = direct || !room ? name : `${name} in ${room.name}`;
@@ -101,6 +107,7 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
   let reason: string | undefined;
   if (callsDisabled) reason = 'Calls are disabled in Desktop settings.';
   else if (webrtcMissing()) reason = "This system's web engine cannot make calls.";
+  else if (details && !canCall) reason = "You don't have permission to join calls here.";
   else if (inOtherCall) reason = 'End the current call to answer.';
 
   return (

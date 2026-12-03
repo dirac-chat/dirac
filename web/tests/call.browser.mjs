@@ -164,10 +164,10 @@ const loudness = (page) =>
 
 /** Whether each one hears the other. */
 const hearEachOther = (pages) =>
-  eventually(
-    async () => (await Promise.all(pages.map(loudness))).every((level) => level > 0.005),
-    { timeout: 30_000, every: 500 }
-  );
+  eventually(async () => (await Promise.all(pages.map(loudness))).every((level) => level > 0.005), {
+    timeout: 30_000,
+    every: 500,
+  });
 
 const results = {
   server: homeserver.replace(/^https?:\/\//, ''),
@@ -222,8 +222,18 @@ const run = async (sessions) => {
     ],
   });
   await callee.join(dmId);
-  await caller.setAccountData('m.direct', { [callee.userId]: [dmId] });
-  await callee.setAccountData('m.direct', { [caller.userId]: [dmId] });
+  // A direct chat as other clients make it, where a member's level does not
+  // let it join calls: the invitee is no creator, and calls need the level
+  // of other state.
+  const lowDmId = await caller.createRoom({
+    preset: 'private_chat',
+    is_direct: true,
+    invite: [callee.userId],
+  });
+  await callee.join(lowDmId);
+  await caller.setAccountData('m.direct', { [callee.userId]: [dmId, lowDmId] });
+  await callee.setAccountData('m.direct', { [caller.userId]: [dmId, lowDmId] });
+  await caller.send(lowDmId, 'no calls for you');
   await caller.send(dmId, 'calling you');
 
   const [one, two] = await Promise.all([
@@ -304,7 +314,9 @@ const run = async (sessions) => {
   // A ring in a room that is not a direct chat with its sender does not
   // ring, though the sender is in the room's call.
   await caller.put(
-    `/rooms/${encodeURIComponent(roomId)}/send/org.matrix.msc4075.rtc.notification/ring-${Date.now()}`,
+    `/rooms/${encodeURIComponent(
+      roomId
+    )}/send/org.matrix.msc4075.rtc.notification/ring-${Date.now()}`,
     {
       notification_type: 'ring',
       sender_ts: Date.now(),
@@ -313,7 +325,11 @@ const run = async (sessions) => {
     }
   );
   await two.page.waitForTimeout(4_000);
-  assert.equal(await two.page.getByTestId('incoming-calls').count(), 0, 'a room that is not a direct chat rang');
+  assert.equal(
+    await two.page.getByTestId('incoming-calls').count(),
+    0,
+    'a room that is not a direct chat rang'
+  );
   results.groupRing = 'not rung';
 
   // The second account sees the call going on in the room, and joins it.
@@ -399,14 +415,17 @@ const run = async (sessions) => {
   // membership, which the app refuses: what the app leaves for this device
   // never comes from what a widget asked for.
   const otherKey = `_${callee.userId}_${OTHER_DEVICE}_m.call`;
-  await callee.put(`/rooms/${encodeURIComponent(roomId)}/state/${MEMBER}/${encodeURIComponent(otherKey)}`, {
-    application: 'm.call',
-    call_id: '',
-    scope: 'm.room',
-    device_id: OTHER_DEVICE,
-    focus_active: { type: 'livekit', focus_selection: 'oldest_membership' },
-    foci_preferred: [],
-  });
+  await callee.put(
+    `/rooms/${encodeURIComponent(roomId)}/state/${MEMBER}/${encodeURIComponent(otherKey)}`,
+    {
+      application: 'm.call',
+      call_id: '',
+      scope: 'm.room',
+      device_id: OTHER_DEVICE,
+      focus_active: { type: 'livekit', focus_selection: 'oldest_membership' },
+      foci_preferred: [],
+    }
+  );
   await two.page
     .frameLocator('iframe[title="Call Embed"]')
     .locator('body')
@@ -475,8 +494,8 @@ const run = async (sessions) => {
 
   // A call in a direct chat rings the other account: once it declines, and
   // once it answers.
-  const dmMembership = async (who) => {
-    const state = await caller.get(`/rooms/${encodeURIComponent(dmId)}/state`);
+  const dmMembership = async (who, room = dmId) => {
+    const state = await caller.get(`/rooms/${encodeURIComponent(room)}/state`);
     return state.filter(
       (each) =>
         each.type === MEMBER &&
@@ -523,6 +542,33 @@ const run = async (sessions) => {
     if (await end.isVisible()) await end.click();
     await eventually(async () => (await dmMembership(who)).length === 0, PATIENCE);
   };
+
+  // While the callee's level does not let it join the chat's calls, the ring
+  // offers no way to answer, and says why; once it does, it does.
+  await one.page.evaluate((id) => {
+    window.location.hash = `#/direct/${encodeURIComponent(id)}/`;
+  }, lowDmId);
+  await one.page.getByTestId('timeline').getByText('no calls for you').waitFor(PATIENCE);
+  await callButton(one.page).click(PATIENCE);
+  await eventually(async () => (await dmMembership(caller, lowDmId)).length === 1, PATIENCE);
+  await rung();
+  await ring.getByText("You don't have permission to join calls here.").waitFor(PATIENCE);
+  assert.ok(await ring.getByRole('button', { name: 'Voice' }).isDisabled());
+  assert.ok(await ring.getByRole('button', { name: 'Video' }).isDisabled());
+  const levelsPath = `/rooms/${encodeURIComponent(lowDmId)}/state/m.room.power_levels/`;
+  const lowLevels = await caller.get(levelsPath);
+  await caller.put(levelsPath, { ...lowLevels, events: { ...lowLevels.events, [MEMBER]: 0 } });
+  await eventually(async () => ring.getByRole('button', { name: 'Voice' }).isEnabled(), PATIENCE);
+  results.ringPermission = 'no answer without the level';
+  await ring.getByRole('button', { name: 'Decline' }).click();
+  await ring.waitFor({ state: 'detached', ...PATIENCE });
+  await eventually(async () => (await dmMembership(caller, lowDmId)).length === 0, PATIENCE);
+  const endLow = one.page.getByRole('button', { name: 'End', exact: true }).first();
+  if (await endLow.isVisible()) await endLow.click();
+  await one.page.evaluate((id) => {
+    window.location.hash = `#/direct/${encodeURIComponent(id)}/`;
+  }, dmId);
+  await one.page.getByTestId('timeline').getByText('calling you').waitFor(PATIENCE);
 
   await callButton(one.page).click(PATIENCE);
   await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);

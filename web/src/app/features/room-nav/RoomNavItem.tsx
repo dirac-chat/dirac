@@ -4,6 +4,7 @@ import React, {
   RefObject,
   forwardRef,
   useCallback,
+  useEffect,
   useState,
 } from 'react';
 import {
@@ -74,7 +75,25 @@ import { callChatAtom } from '../../state/callEmbed';
 import { useLivekitSupport } from '../../hooks/useLivekitSupport';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
+import { StateEvent } from '../../../types/matrix/room';
 import * as css from './styles.css';
+
+/** Tells whether the account may join the room's calls, for the open room only. */
+function CallPermission({
+  roomId,
+  onChange,
+}: {
+  roomId: string;
+  onChange: (canCall: boolean) => void;
+}) {
+  const canCall = useOwnPermissions(useRoomDetails(roomId)).stateEvent(
+    StateEvent.GroupCallMemberPrefix
+  );
+  useEffect(() => {
+    onChange(canCall);
+  }, [canCall, onChange]);
+  return null;
+}
 
 type RoomNavItemMenuProps = {
   room: RoomSummary;
@@ -381,11 +400,14 @@ function RoomNavRow({
   const livekitSupported = useLivekitSupport();
   const desktopSettings = useDesktopSettings();
   const callsDisabled = desktopSettings ? desktopSettings.callsDisabled : areCallsDisabled();
+  // Joining writes the account's call membership: only with the level for it.
+  const [canCall, setCanCall] = useState(false);
   // A call room's row, clicked again once the room is open, joins its call.
   const handleStartCall: MouseEventHandler<HTMLAnchorElement> = (evt) => {
     // Falls through to plain navigation; the call view then says why there
     // is no call instead of silently doing nothing.
     if (callsDisabled || webrtcMissing()) return;
+    if (!canCall) return;
     if (!livekitSupported && participants.length === 0) return;
     if (callEmbed) return;
     if (selected) {
@@ -492,6 +514,7 @@ function RoomNavRow({
           <NavItemContent style={navItemContentStyle}>{contentNode}</NavItemContent>
         </NavLink>
       )}
+      {callRoom && selected && <CallPermission roomId={room.roomId} onChange={setCanCall} />}
       {(itemOptions || optionsVisible) && (
         <NavItemOptions>
           {itemOptions}

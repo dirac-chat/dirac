@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { allowCallsForMembers } from './utils';
+import { allowCallsForMembers, createRoom } from './utils';
+import { CreateRoomAccess } from './types';
 import type { RunCommand } from '../../../backend/hooks';
 
 const MEMBER = 'org.matrix.msc3401.call.member';
@@ -50,4 +51,21 @@ test('nothing is sent when members can already join calls', async () => {
   const { command, sent } = homeserver({ users_default: 0, events: { [MEMBER]: 0 } });
   await allowCallsForMembers(command, '!room:example.org');
   assert.deepEqual(sent, []);
+});
+
+test('a room whose members could not be let into its calls says so', async () => {
+  const command = (async (name: string, params: { method?: string }) => {
+    if (name === 'room.create') return { roomId: '!made:example.org' };
+    if (name === 'raw.request' && params.method === 'GET') return { users_default: 0 };
+    throw new Error('the homeserver refused');
+  }) as unknown as RunCommand;
+  const made = await createRoom(command, '@me:example.org', {
+    version: '11',
+    access: CreateRoomAccess.Private,
+    name: 'Room',
+    knock: false,
+    allowFederation: true,
+  });
+  assert.equal(made.roomId, '!made:example.org');
+  assert.equal(made.callsError?.message, 'the homeserver refused');
 });

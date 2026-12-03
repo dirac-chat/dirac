@@ -100,7 +100,10 @@ export function CreateSpaceForm({ defaultAccess, spaceId: space, onCreate }: Cre
   };
 
   const [createState, create] = useAsyncCallback<string, Error | BackendError, [CreateRoomData]>(
-    useCallback((data) => createRoom(command, ownUserId, data), [command, ownUserId])
+    useCallback(
+      async (data) => (await createRoom(command, ownUserId, data)).roomId,
+      [command, ownUserId]
+    )
   );
   const loading = createState.status === AsyncStatus.Loading;
   const error = createState.status === AsyncStatus.Error ? createState.error : undefined;

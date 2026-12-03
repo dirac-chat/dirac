@@ -196,11 +196,17 @@ export type CreateRoomData = {
   allowFederation: boolean;
   additionalCreators?: string[];
 };
+export type CreatedRoom = {
+  roomId: string;
+  /** Why the room's members could not be let into its calls, if they could not. */
+  callsError?: Error;
+};
+
 export const createRoom = async (
   command: RunCommand,
   ownUserId: string,
   data: CreateRoomData
-): Promise<string> => {
+): Promise<CreatedRoom> => {
   const initialState: StateEventInit[] = [];
 
   if (data.encryption) {
@@ -246,11 +252,11 @@ export const createRoom = async (
   const { roomId } = await command('room.create', { request });
 
   // Every room can have a call, not only voice rooms. The room stands
-  // without it, so a failure leaves calls to those with the level for them.
+  // without it: a failure is reported, for the user to try again.
+  let callsError: Error | undefined;
   if (data.type !== RoomType.Space) {
-    await allowCallsForMembers(command, roomId).catch((error) => {
-      // eslint-disable-next-line no-console
-      console.warn('could not let members join calls', error);
+    await allowCallsForMembers(command, roomId).catch((error: unknown) => {
+      callsError = error instanceof Error ? error : new Error(String(error));
     });
   }
 
@@ -262,5 +268,5 @@ export const createRoom = async (
     }
   }
 
-  return roomId;
+  return { roomId, callsError };
 };
