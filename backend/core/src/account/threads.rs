@@ -281,9 +281,18 @@ async fn newest_reply(
             Some(held) if raw_value(held.raw()).is_some_and(|json| removed(&json)) => held,
             _ => &candidate,
         };
-        let Some(json) = raw_value(copy.raw()) else {
+        let Some(mut json) = raw_value(copy.raw()) else {
             continue;
         };
+        // The homeserver's list bundles a reply's newest edit with it; the
+        // device's own copy of the reply does not carry it, and the device
+        // may not hold that edit (a sync can skip it).
+        if json.pointer("/unsigned/m.relations/m.replace").is_none()
+            && let Some(bundled) = raw_value(candidate.raw())
+                .and_then(|copy| copy.pointer("/unsigned/m.relations/m.replace").cloned())
+        {
+            json["unsigned"]["m.relations"]["m.replace"] = bundled;
+        }
         if removed(&json) || thread_of(&json).as_deref() != Some(root_id) {
             continue;
         }

@@ -4972,6 +4972,153 @@ async fn a_thread_root_removed_later_reads_as_removed() {
     let _ = std::fs::remove_dir_all(&new_dir);
 }
 
+/// A thread's latest reply reads as its newest edit, also when the device
+/// holds an older edit and the newer one only came bundled with the
+/// homeserver's list of threads (a sync that skipped it).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_reads_as_its_newest_edit_held_or_bundled() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    const SKIPPED: &str = "* third take";
+    // This device's syncs and history never carry the second edit.
+    let without_edit = |events: &mut Value| {
+        if let Some(events) = events.as_array_mut() {
+            events.retain(|event| event.pointer("/content/body") != Some(&json!(SKIPPED)));
+        }
+    };
+    let bundled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let listed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (bundled_seen, listed_seen) = (bundled.clone(), listed.clone());
+    let proxy = Proxy::start(&homeserver, move |seen| {
+        if seen.path.contains("/sync") {
+            Verdict::Edit(Box::new(move |status, mut body| {
+                if let Some(rooms) = body.get_mut("rooms").and_then(Value::as_object_mut) {
+                    for room in rooms.values_mut() {
+                        if let Some(timeline) = room.get_mut("timeline") {
+                            without_edit(timeline);
+                        }
+                    }
+                }
+                (status, body)
+            }))
+        } else if seen.path.ends_with("/messages") {
+            Verdict::Edit(Box::new(move |status, mut body| {
+                if let Some(chunk) = body.get_mut("chunk") {
+                    without_edit(chunk);
+                }
+                (status, body)
+            }))
+        } else if seen.path.ends_with("/threads") {
+            let (bundled, listed) = (bundled_seen.clone(), listed_seen.clone());
+            Verdict::Edit(Box::new(move |status, body| {
+                let has_edit = body["chunk"].as_array().is_some_and(|roots| {
+                    roots.iter().any(|root| {
+                        root.pointer(
+                            "/unsigned/m.relations/m.thread/latest_event/unsigned/m.relations/m.replace/content/body",
+                        ) == Some(&json!(SKIPPED))
+                    })
+                });
+                bundled.fetch_or(has_edit, std::sync::atomic::Ordering::SeqCst);
+                listed.store(status == 200, std::sync::atomic::Ordering::SeqCst);
+                (status, body)
+            }))
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir("thread-newest-edit");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let room_id = new_room(&mut ui, &me, "Takes").await;
+    let (root, _) = say_in(&mut ui, &me, &room_id, Focus::Live, "a question of takes").await;
+    let (reply, _) = say_in(
+        &mut ui,
+        &me,
+        &room_id,
+        Focus::Thread {
+            root_id: root.clone(),
+        },
+        "first take",
+    )
+    .await;
+    let edit = |take: &str, txn: &str| RawRequestParams {
+        method: "PUT".to_owned(),
+        path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}"),
+        query: None,
+        body: Some(json!({
+            "msgtype": "m.text",
+            "body": format!("* {take}"),
+            "m.new_content": { "msgtype": "m.text", "body": take },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": reply },
+        })),
+    };
+    ui.request::<p::RawRequest>(Some(&me), edit("second take", "takes-second"))
+        .await;
+    let threads = ui
+        .subscribe::<p::Threads>(
+            Some(&me),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    ui.wait(threads, "the edit the device holds", |r| {
+        (summary_text(&r.keyed.get(&root)?["latest"]) == Some("second take")).then_some(())
+    })
+    .await;
+    ui.unsubscribe(threads);
+
+    // The newer edit, from another device; this one's syncs skip it.
+    let other_dir = data_dir("thread-newest-edit-other");
+    let other_backend = start(&other_dir).await;
+    let mut other = Ui::connect(&other_backend);
+    let me_elsewhere = login(&mut other, &homeserver, &accounts[2]).await;
+    other
+        .request::<p::RawRequest>(Some(&me_elsewhere), edit("third take", "takes-third"))
+        .await;
+
+    // The list asked again: the homeserver bundles the newer edit with the
+    // reply, and it wins over the older one the device holds. Where the
+    // homeserver bundles no edit, the device can only show what it holds.
+    listed.store(false, std::sync::atomic::Ordering::SeqCst);
+    let threads = ui
+        .subscribe::<p::Threads>(
+            Some(&me),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    let asked = std::time::Instant::now();
+    while !listed.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(asked.elapsed() < PATIENCE, "the list was never asked again");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    if bundled.load(std::sync::atomic::Ordering::SeqCst) {
+        ui.wait(threads, "the newer edit the list bundled", |r| {
+            (summary_text(&r.keyed.get(&root)?["latest"]) == Some("third take")).then_some(())
+        })
+        .await;
+    } else {
+        eprintln!("this homeserver did not bundle the newer edit with the thread's latest reply");
+        assert_eq!(
+            summary_text(&ui.replica(threads).keyed[&root]["latest"]),
+            Some("second take")
+        );
+    }
+
+    drop(ui);
+    drop(other);
+    backend.shutdown().await;
+    other_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other_dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn thread_counts_add_up_to_the_room() {
     let Some((homeserver, accounts)) = live() else {
