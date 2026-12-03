@@ -972,6 +972,17 @@ export function RoomTimeline({
 
   const tryMarkAsRead = useCallback(() => {
     if (!live || !latestEventId || !followingRef.current || !document.hasFocus()) return;
+    if (inThread) {
+      // A thread is read as soon as it shows, and again with every reply
+      // that comes while it is followed: its own receipt, whatever the
+      // room's count says.
+      if (markedRef.current === latestEventId) return;
+      markedRef.current = latestEventId;
+      command('timeline.markRead', { roomId, focus, private: hideActivity }).catch((error) => {
+        console.error('[RoomTimeline] Failed to mark the thread as read:', error);
+      });
+      return;
+    }
     if (unreadTargetRef.current) return;
     if (focus.t === 'live' && hasUnreadRef.current && !unreadLookedRef.current) return;
     if (markedRef.current === latestEventId && !hasUnreadRef.current) return;
@@ -984,14 +995,15 @@ export function RoomTimeline({
     command('timeline.markRead', { roomId, focus, private: hideActivity }).catch((error) => {
       console.error('[RoomTimeline] Failed to mark the room as read:', error);
     });
-  }, [live, command, roomId, focus, hideActivity, latestEventId]);
+  }, [live, inThread, command, roomId, focus, hideActivity, latestEventId]);
 
   useEffect(() => {
     if (status !== 'ready') return undefined;
-    // Give the view a moment: opening a room and leaving at once reads nothing.
-    const timer = window.setTimeout(tryMarkAsRead, 600);
+    // Give the view a moment: opening a room and leaving at once reads
+    // nothing. A thread is read at once.
+    const timer = window.setTimeout(tryMarkAsRead, inThread ? 0 : 600);
     return () => window.clearTimeout(timer);
-  }, [status, tryMarkAsRead, following, hasUnread, unreadTarget, unreadLooked]);
+  }, [status, inThread, tryMarkAsRead, following, hasUnread, unreadTarget, unreadLooked]);
 
   const handleMarkAsRead = () => {
     dismissUnreadTarget();

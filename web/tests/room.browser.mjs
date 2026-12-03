@@ -283,6 +283,10 @@ const run = async (page) => {
   const threadRow = page.locator(`[data-thread-id="${question}"]`);
   await threadRow.getByText('did the build finish?').waitFor(PATIENCE);
   await threadRow.getByText('then ship it').waitFor(PATIENCE);
+  // The reply that came while the thread was open was read there, though
+  // the thread was left at once: the row counts nothing.
+  await page.waitForTimeout(3000);
+  assert.equal(await threadRow.locator('[data-testid="unread-badge"]').count(), 0);
   await threadRow.click();
   await threadHeader.waitFor(PATIENCE);
   await page.locator(`[data-thread-id="${question}"][aria-selected="true"]`).waitFor(PATIENCE);
