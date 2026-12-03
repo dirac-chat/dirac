@@ -39,6 +39,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// The version of the schema this code writes.
 const SCHEMA: i64 = 5;
+/// How often a checkpoint that is kept busy is tried (`Index::scrub`).
+const CHECKPOINT_TRIES: u64 = 50;
 /// How long a sealed event waits for its key at most: milliseconds.
 const SEALED_MAX_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// How many sealed events wait at most; beyond that the oldest go.
@@ -570,6 +572,7 @@ impl Index {
             tx.prepare_cached("DELETE FROM closed WHERE room_id = ?1")?
                 .execute([room])?;
         }
+        let mut removed = false;
         for change in changes {
             // What removes text is always taken.
             if !matches!(change, Change::Redaction { .. }) && cut_since(&tx, change_room(change))? {
@@ -586,7 +589,9 @@ impl Index {
                 Change::Message(message) => add_message(&tx, message)?,
                 Change::Reaction(reaction) => add_reaction(&tx, reaction)?,
                 Change::Edit(edit) => add_edit(&tx, edit)?,
-                Change::Redaction { room_id, event_id } => redact(&tx, room_id, event_id)?,
+                Change::Redaction { room_id, event_id } => {
+                    removed |= redact(&tx, room_id, event_id)?;
+                }
                 Change::Sealed(sealed) => add_sealed(&tx, sealed)?,
                 Change::Unsealed { event_id } => {
                     tx.execute("DELETE FROM sealed WHERE event_id = ?1", [event_id])?;
@@ -640,10 +645,7 @@ impl Index {
             None => {}
         }
         tx.commit()?;
-        if changes
-            .iter()
-            .any(|change| matches!(change, Change::Redaction { .. }))
-        {
+        if removed {
             self.scrub()?;
         }
         Ok(())
@@ -738,9 +740,28 @@ impl Index {
     /// write-ahead log, which still holds the pages as they were before, is
     /// written back and emptied. The rollback journal of the web host is
     /// emptied by every commit.
+    /// A checkpoint that another connection keeps from finishing is tried
+    /// again, and the deletion is not acknowledged until one finishes.
     fn scrub(&self) -> Result<()> {
-        self.conn
-            .execute_batch("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE);")
+        self.conn.execute_batch("PRAGMA incremental_vacuum;")?;
+        for attempt in 0..CHECKPOINT_TRIES {
+            // Busy, pages in the log, pages written back; without a log,
+            // as on the web, never busy.
+            let busy: i64 = self
+                .conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+            if busy == 0 {
+                return Ok(());
+            }
+            #[cfg(not(target_family = "wasm"))]
+            std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
+            #[cfg(target_family = "wasm")]
+            let _ = attempt;
+        }
+        Err(Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("the deleted text could not be written out of the log".to_owned()),
+        ))
     }
 
     fn reset(&mut self, keep_picks: bool) -> Result<()> {
@@ -1877,11 +1898,21 @@ fn add_sealed(tx: &Transaction<'_>, sealed: &Sealed) -> Result<()> {
     Ok(())
 }
 
-fn redact(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<()> {
+/// Applies a redaction, and answers whether it removed anything: a
+/// redaction of what the index never had, or had removed already, leaves
+/// nothing to scrub (`Index::scrub`).
+fn redact(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<bool> {
     tx.prepare_cached(
         "INSERT INTO redacted (event_id, room_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
     )?
     .execute([event_id, room_id])?;
+    let before = tx.total_changes();
+    remove_redacted(tx, room_id, event_id)?;
+    Ok(tx.total_changes() > before)
+}
+
+/// What a redaction removes, its tombstone aside.
+fn remove_redacted(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<()> {
     unseal(tx, event_id)?;
     // A message: it goes with its reactions and edits.
     if let Some(message) = target(tx, room_id, event_id)? {

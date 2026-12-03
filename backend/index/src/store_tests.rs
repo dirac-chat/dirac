@@ -1391,3 +1391,43 @@ fn what_was_read_before_a_room_was_cut_stays_out() {
         "the redaction read before the cut was lost"
     );
 }
+
+#[test]
+fn only_a_redaction_that_removes_text_scrubs_the_files() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-scrub-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    let wal = dir.join("search.sqlite3-wal");
+    let log = || std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+    let mut index = Index::open(&path, Journal::Wal).unwrap();
+    let redaction = |event_id: &str| Change::Redaction {
+        room_id: ROOM.to_owned(),
+        event_id: event_id.to_owned(),
+    };
+    apply(
+        &mut index,
+        vec![Change::Message(message(
+            "$1",
+            ROOM,
+            ALICE,
+            1,
+            "scrubbed soon",
+        ))],
+    );
+    assert!(log() > 0);
+    // Nothing to remove: the log is left as it is.
+    apply(&mut index, vec![redaction("$unknown")]);
+    assert!(log() > 0, "a redaction of nothing scrubbed the files");
+    // Text removed: written out of the log at once.
+    apply(&mut index, vec![redaction("$1")]);
+    assert_eq!(log(), 0);
+    // The same redaction again removes nothing more.
+    apply(
+        &mut index,
+        vec![Change::Message(message("$2", ROOM, ALICE, 2, "kept"))],
+    );
+    apply(&mut index, vec![redaction("$1")]);
+    assert!(log() > 0, "a repeated redaction scrubbed the files");
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
