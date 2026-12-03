@@ -1,18 +1,11 @@
-import React, { useCallback } from 'react';
-import { atom, useAtom, useAtomValue } from 'jotai';
+import React from 'react';
+import { useAtomValue } from 'jotai';
 import { Box, Button, Icon, Icons, Text, config } from 'folds';
 
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
-import { settingsAtom } from '../../state/settings';
-import { useSetting, useSetSetting } from '../../state/hooks/settings';
+import { useEncUrlPreview, useEncUrlPreviewPromptDismissed } from '../../state/hooks/encUrlPreview';
 import { mediaAutoLoadPromptOpenAtom } from '../../state/firstRunPrompts';
 import { syncJoinPromptOpenAtom } from '../../state/syncAcrossDevices';
-
-// Session-only "asked already" guard. Dismissing the prompt (back / overlay tap)
-// without choosing keeps the setting undecided so it can be raised again on the
-// next launch, but this stops it re-popping every time the user switches between
-// encrypted rooms in the same session.
-const dismissedThisSessionAtom = atom(false);
 
 type EncUrlPreviewPromptProps = {
   /** Whether the room that is open is encrypted. */
@@ -25,14 +18,17 @@ type EncUrlPreviewPromptProps = {
  * `encUrlPreview` defaults off (a preview asks the homeserver to fetch the URL,
  * leaking it out of the E2E room), but that trade-off is too easy to miss —
  * users just see no previews and assume they're broken, and the setting resets
- * per device. Shown the first time an encrypted room is opened until the user
+ * per account. Shown the first time an encrypted room is opened until the user
  * makes an explicit choice (here or in Settings → Messages). Mounted in the room
  * timeline; renders nothing for unencrypted rooms or once a choice exists.
  */
 export function EncUrlPreviewPrompt({ encrypted }: EncUrlPreviewPromptProps) {
-  const setEncUrlPreview = useSetSetting(settingsAtom, 'encUrlPreview');
-  const [decided, setDecided] = useSetting(settingsAtom, 'encUrlPreviewDecided');
-  const [dismissed, setDismissed] = useAtom(dismissedThisSessionAtom);
+  const [{ decided }, choose] = useEncUrlPreview();
+  // Dismissing the prompt (back / overlay tap) without choosing keeps the
+  // account undecided so it can be asked again on the next launch, but stops
+  // it re-popping every time the user switches between its encrypted rooms in
+  // this tab. Another account is still asked.
+  const [dismissed, dismiss] = useEncUrlPreviewPromptDismissed();
   // The launch-time media auto-load prompt and the sync join prompt are the
   // other first-run questions. Two of these stacked would be a wall of dialogs
   // on a fresh install whose first action is opening an encrypted room, so this
@@ -41,16 +37,6 @@ export function EncUrlPreviewPrompt({ encrypted }: EncUrlPreviewPromptProps) {
   const syncJoinPromptOpen = useAtomValue(syncJoinPromptOpenAtom);
 
   const open = encrypted && !decided && !dismissed && !mediaPromptOpen && !syncJoinPromptOpen;
-
-  const choose = useCallback(
-    (value: boolean) => {
-      setEncUrlPreview(value);
-      setDecided(true);
-    },
-    [setEncUrlPreview, setDecided]
-  );
-
-  const dismiss = useCallback(() => setDismissed(true), [setDismissed]);
 
   if (!open) return null;
 

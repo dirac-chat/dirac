@@ -201,7 +201,7 @@ const RoomMentionsContent = forwardRef<
     stopAutoScan,
     readMention,
   } = useRoomMentions(room.roomId, room.encrypted, includeNames);
-  const renderer = useRoomEventSummaryRenderer(room.roomId, room.encrypted, direct);
+  const renderer = useRoomEventSummaryRenderer(room.roomId, direct);
 
   const handleOpenSearchSettings = useCallback(() => {
     openRoomSettings(room.roomId, spaceId ?? undefined, RoomSettingsPage.SearchIndexPage);

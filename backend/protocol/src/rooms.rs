@@ -54,6 +54,9 @@ pub struct RoomSummary {
     pub joined_count: u32,
     pub invited_count: u32,
     pub encrypted: bool,
+    /// Whether the room's encryption is known. While it is not, `encrypted`
+    /// is false, but the room may well be encrypted.
+    pub encryption_known: bool,
     pub tombstoned: bool,
     /// The room that replaces this one, when it has been upgraded.
     #[serde(default, skip_serializing_if = "Option::is_none")]

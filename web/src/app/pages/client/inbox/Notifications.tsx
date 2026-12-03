@@ -92,7 +92,6 @@ export function Notifications() {
   const screenSize = useScreenSizeContext();
   const setMobileNavOpen = useSetMobileNavOpen();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
   const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
@@ -284,7 +283,6 @@ export function Notifications() {
                       direct={mDirects.has(group.roomId)}
                       highlights={[]}
                       items={group.items}
-                      urlPreview={urlPreview}
                       onOpen={(roomId, eventId, threadRootId) =>
                         navigateRoom(roomId, eventId, undefined, threadRootId)
                       }

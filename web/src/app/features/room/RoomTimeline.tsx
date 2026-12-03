@@ -84,6 +84,7 @@ import {
 import { useAccount, useCommand, useStreamList, useStreamStatus } from '../../../backend/hooks';
 import { OwnPermissions } from '../../hooks/useRoomDetails';
 import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
+import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
 import { memberName, useMemberLookup } from '../../hooks/useMembers';
 import { useRooms } from '../../hooks/useRooms';
 import { useMessageParsing } from './useMessageParsing';
@@ -648,9 +649,7 @@ export function RoomTimeline({
   const [hideMembershipEvents] = useSetting(settingsAtom, 'hideMembershipEvents');
   const [hideNickAvatarEvents] = useSetting(settingsAtom, 'hideNickAvatarEvents');
   const mediaAutoLoad = useRoomMediaAutoLoad(roomId);
-  const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
-  const [encUrlPreview] = useSetting(settingsAtom, 'encUrlPreview');
-  const showUrlPreview = room.encrypted ? encUrlPreview : urlPreview;
+  const showUrlPreview = useLinkPreviews(room);
   const [showHiddenEvents] = useSetting(settingsAtom, 'showHiddenEvents');
   const [showRedactedContent] = useSetting(settingsAtom, 'showRedactedContent');
   const [showDeveloperTools] = useSetting(settingsAtom, 'developerTools');

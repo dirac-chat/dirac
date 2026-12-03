@@ -1628,7 +1628,12 @@ inviter?: UserRef,
 /**
  * The reason the inviter gave, for invites.
  */
-inviteReason?: string, heroes: Array<UserRef>, joinedCount: number, invitedCount: number, encrypted: boolean, tombstoned: boolean,
+inviteReason?: string, heroes: Array<UserRef>, joinedCount: number, invitedCount: number, encrypted: boolean, 
+/**
+ * Whether the room's encryption is known. While it is not, `encrypted`
+ * is false, but the room may well be encrypted.
+ */
+encryptionKnown: boolean, tombstoned: boolean, 
 /**
  * The room that replaces this one, when it has been upgraded.
  */

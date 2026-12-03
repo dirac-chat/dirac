@@ -101,6 +101,7 @@ export const roomSummary = (
   joinedCount: 2,
   invitedCount: 0,
   encrypted: false,
+  encryptionKnown: true,
   tombstoned: false,
   unread: noUnread(),
   hasActiveCall: false,

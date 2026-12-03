@@ -34,7 +34,8 @@ const newDevice = async (account, settings) => {
   const context = await browser.newContext();
   // While `window.holdRoomVia` is set, the page's requests for the servers
   // that can find a room wait in `window.heldRoomVia`, as at a backend that
-  // is busy, until `window.releaseRoomVia()` lets them go.
+  // is busy, until `window.releaseRoomVia()` lets them go. `window.previewAsks` lists
+  // the links the page asked the homeserver to preview.
   await context.addInitScript(() => {
     // Shared workers listen on a port, a tab's own worker on itself.
     [MessagePort, Worker].forEach(({ prototype }) => {
@@ -42,6 +43,14 @@ const newDevice = async (account, settings) => {
       // eslint-disable-next-line no-param-reassign
       prototype.postMessage = function postMessage(...args) {
         const [message] = args;
+        if (
+          message?.t === 'req' &&
+          message.method === 'raw.request' &&
+          String(message.params?.path).endsWith('/preview_url')
+        ) {
+          const link = message.params.query?.find(([key]) => key === 'url')?.[1];
+          window.previewAsks = [...(window.previewAsks ?? []), link];
+        }
         if (window.holdRoomVia && message?.t === 'req' && message.method === 'room.via') {
           window.heldRoomVia = [...(window.heldRoomVia ?? []), () => original.apply(this, args)];
           return undefined;
@@ -277,9 +286,7 @@ const run = async () => {
     ).find((event) => event.content?.formatted_body?.includes('once known'))
   );
   assert.ok(
-    known.content.formatted_body.includes(
-      `href="https://matrix.to/#/${details}?via=${me.server}"`
-    ),
+    known.content.formatted_body.includes(`href="https://matrix.to/#/${details}?via=${me.server}"`),
     known.content.formatted_body
   );
   done.via = true;
@@ -345,14 +352,18 @@ const run = async () => {
   await page.locator(identityReady).waitFor(PATIENCE);
   await openRoom(friendPage, notes, 'Field notes');
   // The first encrypted room open on a device asks whether to show link
-  // previews in encrypted rooms; the answer is kept on the device.
+  // previews in encrypted rooms; the answer is the account's, kept on the
+  // device.
   const question = (on) => on.getByText('Show link previews here?', { exact: true });
+  const answerOf = (on, account) =>
+    on.evaluate(
+      (key) => JSON.parse(localStorage.getItem(key) ?? 'null'),
+      `encUrlPreview${account}`
+    );
   await question(friendPage).waitFor(PATIENCE);
   await friendPage.getByRole('button', { name: 'Show previews', exact: true }).click();
   await question(friendPage).waitFor({ state: 'detached', ...PATIENCE });
-  const stored = JSON.parse(await friendPage.evaluate(() => localStorage.getItem('settings')));
-  assert.equal(stored.encUrlPreview, true);
-  assert.equal(stored.encUrlPreviewDecided, true);
+  assert.deepEqual(await answerOf(friendPage, friend.userId), { decided: true, show: true });
   const friendTimeline = friendPage.getByTestId('timeline');
   await say(friendPage, 'the creek rose overnight');
   await friendTimeline.getByText('the creek rose overnight').waitFor(PATIENCE);
@@ -406,9 +417,87 @@ const run = async () => {
   await message('bring boots').waitFor(PATIENCE);
   await page.waitForTimeout(1000);
   assert.equal(await question(page).count(), 0);
-  const mine = JSON.parse((await page.evaluate(() => localStorage.getItem('settings'))) ?? '{}');
-  assert.notEqual(mine.encUrlPreviewDecided, true);
+  // Sent away, the question leaves no answer: only that this tab is not to
+  // ask again.
+  assert.notEqual((await answerOf(page, me.userId))?.decided, true);
   done.previewQuestion = true;
+
+  // Without that answer, a link written in the encrypted room gets no
+  // preview: not in its timeline, not in the inbox, not among the results
+  // of a search. Each is checked on the message as it is shown, beside a
+  // link in a room that is not encrypted, where the ordinary setting holds
+  // and shows a preview in the same place.
+  const asked = () => page.evaluate(() => window.previewAsks ?? []);
+  // The holder of a message's link previews is there when the message shows
+  // previews, empty while the homeserver has none for an invented link.
+  const previews = (locator) => locator.getByTestId('url-previews');
+  const SHOWN = { ...PATIENCE, state: 'attached' };
+  const boardLink = 'https://board.example.invalid/plan';
+  const gaugeLink = 'https://gauge.example.invalid/creek';
+  const board = 'the plan is also at';
+  const gauge = 'the creek gauge reads high';
+  // Written while the inbox is open, so that both are unread there. Both
+  // name the account: this device lists the encrypted one only then.
+  await page.getByTestId('inbox-tab').click();
+  await inboxList.waitFor(PATIENCE);
+  await friend.send(details, `${myName}, ${board} ${boardLink}`);
+  await say(friendPage, `${myName}, ${gauge} ${gaugeLink}`);
+  await eventually(async () => {
+    await page.getByTestId('search-tab').click();
+    await page.getByTestId('inbox-tab').click();
+    return (await shows(listedIn(inboxList, board))) && shows(listedIn(inboxList, gauge));
+  }, PATIENCE);
+  await previews(listedIn(inboxList, board)).waitFor(SHOWN);
+  assert.equal(
+    await previews(listedIn(inboxList, gauge)).count(),
+    0,
+    'the inbox shows a preview of a link in the encrypted room'
+  );
+  await openRoom(page, details, 'Details');
+  await previews(message(board)).waitFor(SHOWN);
+  await openRoom(page, notes, 'Field notes');
+  await message(gauge).waitFor(PATIENCE);
+  assert.equal(
+    await previews(message(gauge)).count(),
+    0,
+    'the timeline shows a preview of a link in the encrypted room'
+  );
+  await page.getByTestId('search-tab').click();
+  const searchInput = page.locator('input[name="searchInput"]');
+  await page.getByRole('tab', { name: 'Unencrypted Channels', exact: true }).click();
+  await searchInput.fill('plan');
+  await eventually(async () => {
+    await searchInput.press('Enter');
+    return shows(listedIn(page, board));
+  }, PATIENCE);
+  await previews(listedIn(page, board)).waitFor(SHOWN);
+  await page.getByRole('tab', { name: 'Encrypted Channels', exact: true }).click();
+  await searchInput.fill('gauge');
+  await eventually(async () => {
+    await searchInput.press('Enter');
+    return shows(listedIn(page, gauge));
+  }, PATIENCE);
+  assert.equal(
+    await previews(listedIn(page, gauge)).count(),
+    0,
+    'a search result shows a preview of a link in the encrypted room'
+  );
+  // Nor was the homeserver asked for one from anywhere until now.
+  assert.equal(
+    (await asked()).includes(gaugeLink),
+    false,
+    'the encrypted link was sent for a preview'
+  );
+  done.noPreviewWithoutAnswer = true;
+  // Details was left while it offered the way back to where reading
+  // stopped, so it is still unread, and an unread row shows no typing.
+  await openRoom(page, notes, 'Field notes');
+  const detailsBadge = page.locator(`[data-room-id="${details}"]`).getByTestId('unread-badge');
+  if (await shows(detailsBadge)) {
+    await page.locator(`[data-room-id="${details}"]`).click({ button: 'right' });
+    await page.getByRole('button', { name: 'Mark as Read' }).click();
+    await detailsBadge.waitFor({ state: 'detached', ...PATIENCE });
+  }
 
   // Someone typing in a room that is not open shows in its row, and goes
   // when they stop.

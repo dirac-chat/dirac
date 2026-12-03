@@ -75,6 +75,7 @@ declare global {
     mobileSurfaceTests: any;
     preparation?: PreparationBarrier;
     releaseIndexLock: any;
+    previewAsks: any;
     releaseLocks: any;
     releaseOlderHub: any;
     releaseRoomVia: any;

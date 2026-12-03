@@ -204,6 +204,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
     assert_eq!(summary["membership"], "joined");
     assert_eq!(summary["isSpace"], false);
     assert_eq!(summary["encrypted"], false);
+    assert_eq!(summary["encryptionKnown"], true);
 
     // Alice writes before Bob is there; the event keeps a field the SDK's
     // typed content does not know.

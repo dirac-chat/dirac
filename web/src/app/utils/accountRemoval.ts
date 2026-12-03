@@ -14,6 +14,7 @@ import { queryClient } from '../state/queryClient';
 import { dropSearchCache } from '../features/message-search/searchKeys';
 import { deleteLastActivePath } from '../pages/lastActivePath';
 import { announceSessionLeft } from './sessionLeft';
+import { forgetEncUrlPreview } from '../state/encUrlPreview';
 
 export type { SessionLeft } from './sessionLeft';
 export { onSessionLeft } from './sessionLeft';
@@ -44,6 +45,8 @@ export const removeAccount = async (backend: AppBackend, account: string): Promi
   dropSearchCache(queryClient, account);
   // The texts of deleted messages it kept, which are its own.
   forgetAccountMessages(account);
+  // Its answer about link previews in encrypted rooms.
+  forgetEncUrlPreview(account);
   if (!removed.sessionEnded) {
     announceSessionLeft({ account, userId, neverReached: removed.neverReached });
   }

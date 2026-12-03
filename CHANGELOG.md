@@ -72,6 +72,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In the desktop app, the room list can show sooner after you sign in, because Dirac now skips reads on this device that only matter when another program shares its data. With about a hundred rooms on a Tuwunel homeserver it showed in 0.9 seconds instead of 1.3; on Synapse and Continuwuity it shows as fast as before.
 - When another copy of the desktop or Android app is already using the same data, Dirac waits up to 10 seconds for it to close, and then says so instead of signing your accounts in beside it. Retry starts it once the other copy has closed.
 - Inviting someone to an encrypted room whose earlier messages are open to new members sends them the keys to those messages only once the homeserver has taken the invite. If the keys cannot be sent, the invite still goes through and Dirac says so, with Try Again in the invite dialog and the user's profile. Before, the invite failed, and the keys could reach someone the homeserver then refused to invite.
+- Whether links in encrypted rooms get previews is now asked and kept for each account, and the answer holds in search results and the inbox too, which before previewed links from encrypted rooms whenever link previews were on. A room whose encryption Dirac does not know yet shows no previews until it does. Accounts that had answered on this device are asked once more.
 
 ### Fixed
 

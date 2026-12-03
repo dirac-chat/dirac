@@ -69,7 +69,6 @@ function PinnedMessageAction({ onUnpin }: PinnedMessageActionProps) {
 
 type RoomPinMenuProps = {
   roomId: string;
-  encrypted: boolean;
   /** The pinned events, the one pinned first first. */
   pinnedEventIds: string[];
   canPinEvent: boolean;
@@ -122,11 +121,11 @@ function PinnedCard({ reader, eventId, streamed, renderer, onOpen, action }: Pin
 }
 
 export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
-  ({ roomId, encrypted, pinnedEventIds, canPinEvent, direct, requestClose }, ref) => {
+  ({ roomId, pinnedEventIds, canPinEvent, direct, requestClose }, ref) => {
     const account = useAccount();
     const command = useCommand();
     const { navigateRoom } = useRoomNavigate();
-    const renderer = useRoomEventSummaryRenderer(roomId, encrypted, direct);
+    const renderer = useRoomEventSummaryRenderer(roomId, direct);
     const scrollRef = useRef<HTMLDivElement>(null);
 
     // The backend loads the pinned events themselves, wherever in the room's
