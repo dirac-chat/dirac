@@ -66,7 +66,7 @@ import { parseMembership, parseProfileChange } from './memberEventParser';
 import * as css from './RoomTimeline.css';
 import { timeDayMonthYear, today, yesterday } from '../../utils/time';
 import { createMentionElement, isEmptyEditor, moveCursor } from '../../components/editor';
-import { roomIdToReplyDraftAtomFamily } from '../../state/room/roomInputDrafts';
+import { draftKey, roomIdToReplyDraftAtomFamily } from '../../state/room/roomInputDrafts';
 import { IImageContent } from '../../../types/matrix/common';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
 import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
@@ -580,7 +580,11 @@ export function RoomTimeline({
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
 
-  const setReplyDraft = useSetAtom(roomIdToReplyDraftAtomFamily(roomId));
+  // A reply picked here goes to the draft of this timeline: the room's main
+  // timeline, or this thread.
+  const setReplyDraft = useSetAtom(
+    roomIdToReplyDraftAtomFamily(draftKey(roomId, focus.t === 'thread' ? focus.rootId : undefined))
+  );
 
   const canRedact = permissions.action('redact');
   const canDeleteOwn = permissions.event('m.room.redaction');

@@ -318,8 +318,52 @@ const run = async (page) => {
   await threadRow
     .locator('[data-testid="unread-badge"]')
     .waitFor({ state: 'detached', ...PATIENCE });
+
+  // What is written in a thread stays with the thread, and what is written in
+  // the room with the room: leaving one for the other never sends a draft to
+  // the wrong place.
+  await composer.click();
+  await page.keyboard.type('for the thread only');
+  await message('one more thing').hover();
+  await message('one more thing').getByRole('button', { name: 'Reply', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancel reply' }).waitFor();
   await page.getByRole('button', { name: 'Back to the room' }).click();
   await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
+  await eventually(async () => !(await composer.innerText()).includes('for the thread only'));
+  assert.equal(await page.getByRole('button', { name: 'Cancel reply' }).count(), 0);
+  await composer.click();
+  await page.keyboard.type('for the room only');
+  await threadRow.click();
+  await threadHeader.waitFor(PATIENCE);
+  await eventually(async () => (await composer.innerText()).includes('for the thread only'));
+  assert.ok(!(await composer.innerText()).includes('for the room only'));
+  await page.getByRole('button', { name: 'Cancel reply' }).waitFor();
+  await composer.click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await message('for the thread only').waitFor(PATIENCE);
+  /** @type {{ event_id: string } | undefined} */
+  let threadOnly;
+  await eventually(async () => {
+    threadOnly = (await friend.latest(talk, 20)).find(
+      (event) =>
+        event.content?.body === 'for the thread only' &&
+        event.content['m.relates_to']?.rel_type === 'm.thread' &&
+        event.content['m.relates_to'].event_id === question
+    );
+    return !!threadOnly;
+  });
+  assert.ok(threadOnly);
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
+  await eventually(async () => (await composer.innerText()).includes('for the room only'));
+  // Only the thread's summary on its first message names it in the room.
+  assert.equal(await timeline.locator(`[data-message-id="${threadOnly.event_id}"]`).count(), 0);
+  // The room's draft is not needed further on.
+  await composer.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Backspace');
+  await eventually(async () => !(await composer.innerText()).includes('for the room only'));
 
   // A poll is made from the composer.
   await composer.click();

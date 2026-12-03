@@ -69,6 +69,7 @@ import {
   TUploadCaption,
   TUploadItem,
   TUploadMetadata,
+  draftKey,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
   roomIdToUploadItemsAtomFamily,
@@ -193,8 +194,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const emojiBtnRef = useRef<HTMLButtonElement>(null);
     const pushNotice = usePushNotice();
 
-    const [msgDraft, setMsgDraft] = useAtom(roomIdToMsgDraftAtomFamily(roomId));
-    const [replyDraft, setReplyDraft] = useAtom(roomIdToReplyDraftAtomFamily(roomId));
+    // The draft belongs to where it is written: the room's main timeline, or
+    // the thread the composer writes into. Moving to another puts the
+    // editor's text away in the draft it was written for (see the effect
+    // that saves it) and brings the other's back, as moving to another room
+    // does.
+    const draftId = draftKey(roomId, focus.t === 'thread' ? focus.rootId : undefined);
+    const [msgDraft, setMsgDraft] = useAtom(roomIdToMsgDraftAtomFamily(draftId));
+    const [replyDraft, setReplyDraft] = useAtom(roomIdToReplyDraftAtomFamily(draftId));
     const replyUserID = replyDraft?.userId;
     const replyMember = useMember(roomId, replyUserID ?? '');
 
@@ -221,7 +228,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const sendTypingStatus = useTypingNotice(roomId);
 
     const [uploadBoard, setUploadBoard] = useState(true);
-    const [selectedFiles, setSelectedFiles] = useAtom(roomIdToUploadItemsAtomFamily(roomId));
+    const [selectedFiles, setSelectedFiles] = useAtom(roomIdToUploadItemsAtomFamily(draftId));
     const selectedFilesRef = useRef(selectedFiles);
     const animatedThumbnailClientRef = useRef<AnimatedThumbnailWorkerClient>(undefined);
     const initializedAnimatedUploadsRef = useRef(new Set<string>());
@@ -601,7 +608,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         resetEditorHistory(editor);
       },
       // eslint-disable-next-line react-hooks/exhaustive-deps
-      [roomId, editor, setMsgDraft]
+      [draftId, editor, setMsgDraft]
     );
 
     const submit = useCallback(() => {
