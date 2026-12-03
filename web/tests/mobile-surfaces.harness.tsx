@@ -67,6 +67,20 @@ backend.value('recentEmoji', {}, { reaction: [], message: [] });
 // Once the board has opened, the sweep of pack pictures reads the packs of
 // the account's rooms: this room has none.
 backend.handle('room.getState', async () => []);
+// The sweep waits for the account's room list.
+backend.value(
+  'session',
+  {},
+  {
+    userId: '@me:example.org',
+    deviceId: 'MOBILESURFACES',
+    homeserver: 'https://example.org',
+    sync: 'running',
+    roomListLoaded: true,
+    recovery: 'enabled',
+    verified: true,
+  }
+);
 const item = eventItem({
   id: 'item-1',
   eventId: '$message',

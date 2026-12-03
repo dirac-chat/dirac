@@ -12,6 +12,8 @@ const pack = (...urls: string[]) => ({
 
 type Account = {
   phase: string;
+  /** Whether the session has listed every room; listed unless said. */
+  listed?: boolean;
   userPack?: unknown;
   rooms: Array<{ roomId: string; membership: string; packs?: unknown[] }>;
 };
@@ -26,6 +28,8 @@ const backend = (accounts: Record<string, Account>, failing?: string) => {
         const snap = (data: unknown) => answer({ t: 'snap', sub: up.id, seq: 0, data });
         if (up.stream === 'accounts') {
           snap(Object.entries(accounts).map(([account, { phase }]) => ({ account, phase })));
+        } else if (up.stream === 'session') {
+          snap({ roomListLoaded: accounts[up.account!].listed ?? true });
         } else if (up.stream === 'accountData') {
           snap(accounts[up.account!].userPack ?? null);
         } else if (up.stream === 'rooms') {
@@ -128,5 +132,9 @@ test('nothing is swept while any account cannot say what it refers to', async ()
     referencedPackMedia(
       backend({ '@a:example.org': { phase: 'ready', rooms } }, '!one:example.org')
     )
+  );
+  // Rooms the session has not listed yet would count as rooms without packs.
+  await assert.rejects(
+    referencedPackMedia(backend({ '@a:example.org': { phase: 'ready', listed: false, rooms } }))
   );
 });

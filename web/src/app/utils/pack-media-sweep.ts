@@ -54,7 +54,12 @@ const readOnce = async <T>(replica: Replica, stores: StreamStore[], read: () => 
 const addAccountMedia = async (replica: Replica, account: string, into: Set<string>) => {
   const userPack = replica.store('accountData', { type: USER_PACK }, account);
   const rooms = replica.store('rooms', {}, account);
-  const joined = await readOnce(replica, [userPack, rooms], () => {
+  const session = replica.store('session', {}, account);
+  const joined = await readOnce(replica, [userPack, rooms, session], () => {
+    // Rooms not listed yet would count as rooms without packs.
+    if (session.get()?.roomListLoaded !== true) {
+      throw new Error(`the rooms of ${account} are not all listed yet`);
+    }
     addPackContentMedia(userPack.get(), into);
     return rooms
       .all()
