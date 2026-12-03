@@ -124,6 +124,19 @@ const run = async (page) => {
   await page.waitForTimeout(1500);
   assert.equal(await back(), 'about:blank', 'Back after opening the app stayed in it');
 
+  // At desktop size a space's own page leads on to its lobby. Opened from a
+  // room, the lobby comes after the room in the history: Back returns to
+  // the room, whose entry the redirect used to erase.
+  const crew = await me.createRoom({ name: 'Crew', creation_content: { type: 'm.space' } });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`${base}/`);
+  await roomRow.click(PATIENCE);
+  await page.getByTestId('timeline').getByText('a message to open').waitFor(PATIENCE);
+  const inRoom = page.url();
+  await page.locator(`button[data-id="${crew}"]`).click(PATIENCE);
+  await page.waitForURL(/\/lobby\/$/, PATIENCE);
+  assert.equal(await back(), inRoom, 'opening a space erased the room before it');
+
   assert.deepEqual(errors, []);
 };
 

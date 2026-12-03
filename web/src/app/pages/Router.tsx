@@ -5,6 +5,7 @@ import {
   createBrowserRouter,
   createHashRouter,
   createRoutesFromElements,
+  redirect,
   replace,
 } from 'react-router-dom';
 
@@ -98,6 +99,12 @@ export const createRouter = (
   // router exists, so the guards can read it synchronously.
   const activeAccount = () => pickActiveAccount(backend.accounts.all(), backend.lastActive);
   const hasSession = () => activeAccount() !== undefined;
+  // An index page that only leads on to another replaces its own history
+  // entry when the app starts on it, so that Back does not come back to it.
+  // Reached from inside the app, the page it leads to takes the place of
+  // the navigation: replacing would erase the entry of the page before it.
+  let started = false;
+  const leadOn = (path: string) => (started ? redirect(path) : replace(path));
 
   const routes = createRoutesFromElements(
     <Route errorElement={<RouteErrorScreen />}>
@@ -310,7 +317,7 @@ export const createRouter = (
               loader={({ params }) => {
                 const { spaceIdOrAlias } = params;
                 if (spaceIdOrAlias) {
-                  return replace(getSpaceLobbyPath(spaceIdOrAlias));
+                  return leadOn(getSpaceLobbyPath(spaceIdOrAlias));
                 }
                 return null;
               }}
@@ -339,7 +346,7 @@ export const createRouter = (
           {mobile ? null : (
             <Route
               index
-              loader={() => replace(getInboxNotificationsPath())}
+              loader={() => leadOn(getInboxNotificationsPath())}
               element={<WelcomePage />}
             />
           )}
@@ -363,7 +370,7 @@ export const createRouter = (
           {mobile ? null : (
             <Route
               index
-              loader={() => replace(getExploreFeaturedPath())}
+              loader={() => leadOn(getExploreFeaturedPath())}
               element={<WelcomePage />}
             />
           )}
@@ -375,10 +382,18 @@ export const createRouter = (
     </Route>
   );
 
-  if (hashRouter?.enabled) {
-    return createHashRouter(routes, { basename: hashRouter.basename });
+  const router = hashRouter?.enabled
+    ? createHashRouter(routes, { basename: hashRouter.basename })
+    : createBrowserRouter(routes, {
+        basename: import.meta.env.BASE_URL,
+      });
+  started = router.state.initialized;
+  if (!started) {
+    const stop = router.subscribe((state) => {
+      if (!state.initialized) return;
+      started = true;
+      stop();
+    });
   }
-  return createBrowserRouter(routes, {
-    basename: import.meta.env.BASE_URL,
-  });
+  return router;
 };
