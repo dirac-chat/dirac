@@ -1,45 +1,75 @@
 import { rateLimitedActions } from '../../utils/matrix';
 import { ChildContent, isListed } from './spaceChildren';
 
+type AllowEntry = { type?: unknown; room_id?: unknown; [key: string]: unknown };
+
 export type JoinRules = {
   join_rule?: string;
-  allow?: Array<{ type?: string; room_id?: string }>;
+  allow?: AllowEntry[];
   [key: string]: unknown;
 };
 
-/** What moving a room reads and writes. */
+/**
+ * What moving a room reads and writes. Every read asks the homeserver, and
+ * is made right before the write that starts from it.
+ */
 export type MoveIO = {
-  /** Every child event of a space, whole; rejects when it cannot be read. */
-  readChildren(spaceId: string): Promise<Map<string, ChildContent>>;
+  /** A space's child event for a room; `undefined` when there is none. Rejects when it cannot be read. */
+  readChild(spaceId: string, roomId: string): Promise<ChildContent | undefined>;
   writeChild(spaceId: string, roomId: string, content: ChildContent): Promise<unknown>;
+  /** The room's join rule; `undefined` when it has none. Rejects when it cannot be read. */
   readJoinRules(roomId: string): Promise<JoinRules | undefined>;
   writeJoinRules(roomId: string, content: JoinRules): Promise<unknown>;
   /** A name to tell the user. */
   name(roomId: string): string;
 };
 
+/** What the account may change, as checked at the drop. */
+export type MovePermissions = {
+  /** Change what the space the room leaves lists. */
+  from: boolean;
+  /** Change what the space the room goes into lists. */
+  to: boolean;
+  /** Change who may join the room; `undefined` when it could not be told. */
+  joinRule: boolean | undefined;
+};
+
 /** A new order key for one room of the space it goes into. */
 export type NewOrder = { roomId: string; order: string | undefined };
 
 /** Join rules whose allow list names the spaces a room is in. */
-export const followsSpaces = (joinRule: string | undefined): boolean =>
+export const followsSpaces = (joinRule: unknown): boolean =>
   joinRule === 'restricted' || joinRule === 'knock_restricted';
+
+const MEMBERSHIP = 'm.room_membership';
+const isMembershipOf = (entry: AllowEntry | undefined, roomId: string) =>
+  entry?.type === MEMBERSHIP && entry.room_id === roomId;
+
+/**
+ * The allow list after a room moves from one space to another: the old
+ * space's membership entry goes, the new one's comes, and every other entry
+ * stays as it is. Entries are told apart by type and room, not by room alone.
+ */
+export const moveAllow = (allow: unknown, from: string, to: string): AllowEntry[] => {
+  const entries = Array.isArray(allow) ? (allow as AllowEntry[]) : [];
+  const kept = entries.filter((entry) => !isMembershipOf(entry, from));
+  if (!kept.some((entry) => isMembershipOf(entry, to))) {
+    kept.push({ type: MEMBERSHIP, room_id: to });
+  }
+  return kept;
+};
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** Writes new orders into a space, from each child's stored event. */
-const writeOrders = async (
-  io: MoveIO,
-  spaceId: string,
-  contents: Map<string, ChildContent>,
-  orders: NewOrder[]
-) => {
+/** Writes new orders into a space, each from the event the homeserver has right before. */
+const writeOrders = async (io: MoveIO, spaceId: string, orders: NewOrder[]) => {
   const failures = await rateLimitedActions(
     orders,
     async ({ roomId, order }) => {
-      const stored = contents.get(roomId);
-      // Only the stored event is the whole of it, and a link someone
-      // removed since stays removed.
+      // Read again on every try: a retry after a rate limit starts from what
+      // the homeserver has then, not from a copy taken before.
+      const stored = await io.readChild(spaceId, roomId);
+      // A link someone removed stays removed.
       if (!isListed(stored)) return;
       await io.writeChild(spaceId, roomId, { ...stored, order });
     },
@@ -50,11 +80,13 @@ const writeOrders = async (
 
 /**
  * Moves a room to another place in the lobby. Within one space only the
- * orders change. Into another space, one step at a time, each only after the
- * one before succeeded: the room is listed in the new space, then the join
- * rule that names the spaces it is in follows it, and only then does the old
- * space stop listing it, so a failure never leaves it in neither. A failure
- * stops the move with a message that says what was done and what was not.
+ * orders change. Into another space, after checking from the homeserver what
+ * the room's join rule is and that the account may make every change, one
+ * step at a time, each only after the one before succeeded: the room is
+ * listed in the new space, its join rule follows it if it names the spaces
+ * whose members may join, and only then does the old space stop listing it.
+ * A failure stops the move with a message that says what was done and what
+ * was not, and the room is never left in neither space.
  */
 export const moveRoom = async (
   io: MoveIO,
@@ -62,44 +94,85 @@ export const moveRoom = async (
     roomId: string;
     from: string;
     to: string;
-    /** The room's join rule as last known, for when it cannot be read. */
+    /** The room's join rule as last synced: checked against what the homeserver says. */
     joinRule: string | undefined;
     /** The orders the space it goes into needs, the room's own among them. */
     orders: NewOrder[];
+    may: MovePermissions;
   }
 ): Promise<void> => {
-  const { roomId, from, to, joinRule, orders } = move;
+  const { roomId, from, to, joinRule, orders, may } = move;
   const room = io.name(roomId);
+  const fromName = io.name(from);
+  const toName = io.name(to);
+  const read = async <T>(what: string, reading: () => Promise<T>): Promise<T> => {
+    try {
+      return await reading();
+    } catch (error) {
+      throw new Error(`${what} could not be read, so nothing was changed. (${reason(error)})`);
+    }
+  };
+
+  if (!may.to) {
+    throw new Error(`You may not change what ${toName} lists, so nothing was changed.`);
+  }
 
   if (from === to) {
-    const contents = await io.readChildren(to);
-    if (!isListed(contents.get(roomId))) {
-      throw new Error(`${io.name(to)} no longer lists ${room}, so nothing was changed.`);
+    const own = await read(`What ${toName} says about ${room}`, () => io.readChild(to, roomId));
+    if (!isListed(own)) {
+      throw new Error(`${toName} no longer lists ${room}, so nothing was changed.`);
     }
     try {
-      await writeOrders(io, to, contents, orders);
+      await writeOrders(io, to, orders);
     } catch (error) {
       throw new Error(`The new order could not be saved in full. (${reason(error)})`);
     }
     return;
   }
 
-  const fromName = io.name(from);
-  const toName = io.name(to);
-  const source = (await io.readChildren(from)).get(roomId);
-  if (!source || !isListed(source)) {
+  // Everything that decides whether the move may go ahead is checked before
+  // the first write.
+  if (!may.from) {
+    throw new Error(`You may not change what ${fromName} lists, so ${room} was not moved.`);
+  }
+  const source = await read(`What ${fromName} says about ${room}`, () =>
+    io.readChild(from, roomId)
+  );
+  if (!isListed(source)) {
     throw new Error(`${fromName} no longer lists ${room}, so nothing was changed.`);
   }
-  const contents = await io.readChildren(to);
+  let rules: JoinRules | undefined;
+  try {
+    rules = await io.readJoinRules(roomId);
+  } catch (error) {
+    throw new Error(
+      `Who may join ${room} could not be read, so it was not moved: the move could take away the way members of a space join it. (${reason(
+        error
+      )})`
+    );
+  }
+  if (!rules && followsSpaces(joinRule)) {
+    throw new Error(
+      `Who may join ${room} could not be found, though it was last seen open to members of its spaces, so it was not moved.`
+    );
+  }
+  const restricted = followsSpaces(rules?.join_rule);
+  if (restricted && may.joinRule !== true) {
+    throw new Error(
+      may.joinRule === false
+        ? `Only members of its spaces may join ${room}, and you may not change who may join it, so it was not moved.`
+        : `Only members of its spaces may join ${room}, and whether you may change that could not be told, so it was not moved.`
+    );
+  }
 
   // 1. Listed in the new space. A space that lists it already keeps what its
   // own event says, and only the order changes.
   const own = orders.find((change) => change.roomId === roomId);
-  const there = contents.get(roomId);
-  const content: ChildContent = { ...(there && isListed(there) ? there : source) };
-  delete content.order;
-  if (own?.order !== undefined) content.order = own.order;
   try {
+    const there = await io.readChild(to, roomId);
+    const content: ChildContent = { ...(isListed(there) ? there : source) };
+    delete content.order;
+    if (own?.order !== undefined) content.order = own.order;
     await io.writeChild(to, roomId, content);
   } catch (error) {
     throw new Error(
@@ -111,7 +184,6 @@ export const moveRoom = async (
     await writeOrders(
       io,
       to,
-      contents,
       orders.filter((change) => change.roomId !== roomId)
     );
   } catch (error) {
@@ -120,39 +192,46 @@ export const moveRoom = async (
     );
   }
 
-  // 2. Who may join follows the room into the new space. The rule is read
-  // fresh; the summary's may be behind.
-  let rules: JoinRules | undefined;
-  let unread: unknown;
-  try {
-    rules = await io.readJoinRules(roomId);
-  } catch (error) {
-    unread = error;
-  }
-  if (unread !== undefined ? followsSpaces(joinRule) : followsSpaces(rules?.join_rule)) {
-    const notChanged = `${stillIn}; who may join it was not changed, so the members of ${toName} cannot join it through the space yet.`;
-    if (unread !== undefined || !rules) {
-      throw new Error(
-        `${notChanged} (${
-          unread !== undefined ? reason(unread) : 'its join rule could not be found'
-        })`
-      );
-    }
-    const allow = (rules.allow ?? []).filter((entry) => entry.room_id !== from);
-    if (!allow.some((entry) => entry.room_id === to)) {
-      allow.push({ type: 'm.room_membership', room_id: to });
-    }
+  // 2. Who may join follows the room into the new space: the rule is read
+  // again right before it is written, so a newer one is never overwritten
+  // with an older one.
+  let accessChanged = false;
+  if (restricted) {
     try {
-      await io.writeJoinRules(roomId, { ...rules, allow });
+      const now = await io.readJoinRules(roomId);
+      if (now && followsSpaces(now.join_rule)) {
+        const allow = moveAllow(now.allow, from, to);
+        const unchanged =
+          Array.isArray(now.allow) &&
+          allow.length === now.allow.length &&
+          allow.every((entry, index) => entry === now.allow?.[index]);
+        if (!unchanged) {
+          await io.writeJoinRules(roomId, { ...now, allow });
+          accessChanged = true;
+        }
+      }
     } catch (error) {
-      throw new Error(`${notChanged} (${reason(error)})`);
+      throw new Error(
+        `${stillIn}. Who may join it was not changed, so members of ${toName} cannot join it through the space yet. (${reason(
+          error
+        )})`
+      );
     }
   }
 
-  // 3. Taken out of the old space.
+  // 3. Taken out of the old space, unless someone already did.
   try {
-    await io.writeChild(from, roomId, {});
+    const still = await io.readChild(from, roomId);
+    if (isListed(still)) await io.writeChild(from, roomId, {});
   } catch (error) {
-    throw new Error(`${stillIn}: it could not be taken out of ${fromName}. (${reason(error)})`);
+    throw new Error(
+      accessChanged
+        ? `${room} was added to ${toName} but could not be taken out of ${fromName}, where it is still listed. Who may join it has already changed: members of ${toName} can join it through the space, members of ${fromName} no longer can. Use Remove in its menu in ${fromName} to finish the move. (${reason(
+            error
+          )})`
+        : `${stillIn}: it could not be taken out of ${fromName}. Use Remove in its menu there to finish the move. (${reason(
+            error
+          )})`
+    );
   }
 };

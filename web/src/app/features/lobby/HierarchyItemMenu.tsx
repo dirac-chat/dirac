@@ -98,11 +98,11 @@ function RemoveMenuItem({
   item: HierarchyItemWithParent;
   requestClose: () => void;
 }) {
-  const { setChild } = useSpaceChildState();
+  const { removeChild } = useSpaceChildState();
   const { roomId, parentId } = item;
 
   const [removeState, handleRemove] = useAsyncCallback(
-    useCallback(() => setChild(parentId, roomId, {}), [setChild, parentId, roomId])
+    useCallback(() => removeChild(parentId, roomId), [removeChild, parentId, roomId])
   );
 
   useEffect(() => {
@@ -112,23 +112,40 @@ function RemoveMenuItem({
   }, [requestClose, removeState]);
 
   return (
-    <MenuItem
-      onClick={handleRemove}
-      variant="Critical"
-      fill="None"
-      size="300"
-      radii="300"
-      before={
-        removeState.status === AsyncStatus.Loading && (
-          <Spinner variant="Critical" fill="Soft" size="100" />
-        )
-      }
-      disabled={removeState.status === AsyncStatus.Loading}
-    >
-      <Text as="span" size="T300" truncate>
-        Remove
-      </Text>
-    </MenuItem>
+    <>
+      <MenuItem
+        onClick={() => handleRemove().catch(() => undefined)}
+        variant="Critical"
+        fill="None"
+        size="300"
+        radii="300"
+        before={
+          removeState.status === AsyncStatus.Loading && (
+            <Spinner variant="Critical" fill="Soft" size="100" />
+          )
+        }
+        disabled={removeState.status === AsyncStatus.Loading}
+      >
+        <Text as="span" size="T300" truncate>
+          Remove
+        </Text>
+      </MenuItem>
+      {removeState.status === AsyncStatus.Error && (
+        <Text
+          role="alert"
+          size="T200"
+          style={{
+            color: color.Critical.Main,
+            padding: `0 ${config.space.S200}`,
+            maxWidth: toRem(200),
+          }}
+        >
+          {`It could not be removed. ${
+            removeState.error instanceof Error ? removeState.error.message : ''
+          }`.trim()}
+        </Text>
+      )}
+    </>
   );
 }
 

@@ -1,17 +1,5 @@
 import React, { MouseEventHandler, useCallback, useMemo, useRef, useState } from 'react';
-import {
-  Box,
-  Chip,
-  Icon,
-  IconButton,
-  Icons,
-  Line,
-  Scroll,
-  Spinner,
-  Text,
-  color,
-  config,
-} from 'folds';
+import { Box, Chip, Icon, IconButton, Icons, Line, Scroll, Spinner, Text, config } from 'folds';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useAtom, useAtomValue } from 'jotai';
 import { useNavigate } from 'react-router-dom';
@@ -63,7 +51,9 @@ import { useAccount, useCommand } from '../../../backend/hooks';
 import { JsonValue } from '../../../backend/protocol.gen';
 import { aliasOrRoomId } from '../../state/rooms';
 import { isListed, useSpaceChildState } from './spaceChildren';
-import { followsSpaces, JoinRules, moveRoom } from './moveRoom';
+import { followsSpaces, JoinRules, MovePermissions, moveRoom } from './moveRoom';
+import { homeserverStateReader } from '../../utils/homeserverState';
+import { DropFailure } from './DropFailure';
 
 /** What the lobby says when a new order could not be saved. */
 const orderFailure = (error: unknown): Error =>
@@ -110,6 +100,17 @@ const useCanDropLobbyItem = (
         'space' in container.item ? container.item.roomId : container.item.parentId;
 
       const draggingOutsideSpace = item.parentId !== containerSpaceId;
+      // The room leaves the space it is in: that needs the right to change
+      // what it lists, checked again here as it may have changed since the drag began.
+      if (
+        draggingOutsideSpace &&
+        !(
+          item.parentId &&
+          roomsPermissions.get(item.parentId)?.stateEvent(StateEvent.SpaceChild, userId)
+        )
+      ) {
+        return false;
+      }
       const restrictedItem = followsSpaces(getRoom(item.roomId)?.joinRule);
 
       // check and do not allow restricted room to be dragged outside
@@ -173,7 +174,8 @@ export function Lobby() {
   const allJoinedRooms = useMemo(() => new Set(allRooms), [allRooms]);
   const spaceId = useSpaceId();
   const lex = useMemo(() => new ASCIILexicalTable(' '.charCodeAt(0), '~'.charCodeAt(0), 6), []);
-  const { childContents, setChild } = useSpaceChildState();
+  const { io: childIO } = useSpaceChildState();
+  const readState = useMemo(() => homeserverStateReader(command), [command]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const heroSectionRef = useRef<HTMLDivElement>(null);
@@ -294,32 +296,34 @@ export function Lobby() {
           });
 
         if (reorders) {
-          const contents = new Map<string, Awaited<ReturnType<typeof childContents>>>();
           const failures = await rateLimitedActions(
             reorders,
             async (reorder) => {
               const { parentId } = reorder.item;
               if (!parentId) return;
-              if (!contents.has(parentId)) contents.set(parentId, await childContents(parentId));
-              const stored = contents.get(parentId)?.get(reorder.item.roomId);
-              // Only the stored event is the whole of it, and one emptied
-              // since stays empty.
+              // Read right before each write, and again on a retry: what
+              // another admin wrote meanwhile is kept, and a link removed
+              // meanwhile stays removed.
+              const stored = await childIO.read(parentId, reorder.item.roomId);
               if (!isListed(stored)) return;
-              await setChild(parentId, reorder.item.roomId, { ...stored, order: reorder.orderKey });
+              await childIO.write(parentId, reorder.item.roomId, {
+                ...stored,
+                order: reorder.orderKey,
+              });
             },
             { stopOnFailure: true }
           );
           if (failures.length > 0) throw orderFailure(failures[0].error);
         }
       },
-      [userId, hierarchy, lex, roomsPermissions, childContents, setChild]
+      [userId, hierarchy, lex, roomsPermissions, childIO]
     )
   );
   const reorderingSpace = reorderSpaceState.status === AsyncStatus.Loading;
 
   const [reorderRoomState, reorderRoom] = useAsyncCallback(
     useCallback(
-      async (item: HierarchyItem, containerItem: HierarchyItem) => {
+      async (item: HierarchyItem, containerItem: HierarchyItem, may: MovePermissions) => {
         const itemRoom = getRoom(item.roomId);
         if (!item.parentId) {
           return;
@@ -368,16 +372,10 @@ export function Lobby() {
         };
         await moveRoom(
           {
-            readChildren: (parentId) => childContents(parentId, name(parentId)),
-            writeChild: setChild,
-            readJoinRules: async (roomId) => {
-              const events = await command('room.getState', {
-                roomId,
-                type: StateEvent.RoomJoinRules,
-                stateKey: '',
-              });
-              return (events[0] as { content?: JoinRules } | undefined)?.content;
-            },
+            readChild: (parentId, roomId) => childIO.read(parentId, roomId),
+            writeChild: (parentId, roomId, content) => childIO.write(parentId, roomId, content),
+            readJoinRules: (roomId) =>
+              readState(roomId, StateEvent.RoomJoinRules, '') as Promise<JoinRules | undefined>,
             writeJoinRules: (roomId, content) =>
               command('room.setState', {
                 roomId,
@@ -396,38 +394,49 @@ export function Lobby() {
               roomId: reorder.item.roomId,
               order: reorder.orderKey,
             })),
+            may,
           }
         );
       },
-      [hierarchy, lex, getRoom, command, childContents, setChild]
+      [hierarchy, lex, getRoom, command, childIO, readState]
     )
   );
   const reorderingRoom = reorderRoomState.status === AsyncStatus.Loading;
   const reordering = reorderingRoom || reorderingSpace;
-  const failedOrder = [reorderRoomState, reorderSpaceState].find(
-    (state) => state.status === AsyncStatus.Error
-  );
-  const orderError =
-    failedOrder?.status === AsyncStatus.Error && failedOrder.error instanceof Error
-      ? failedOrder.error.message
-      : undefined;
+  // A failed change shows at the place it was dropped, where the user is looking.
+  const [dropFailure, setDropFailure] = useState<DropFailure>();
 
   useDnDMonitor(
     scrollRef,
     setDraggingItem,
     useCallback(
       (item, container) => {
+        setDropFailure(undefined);
         if (!canDrop(item, container)) {
           return;
         }
+        const at = { parentId: container.item.parentId, afterId: container.item.roomId };
+        const fail = (error: unknown) =>
+          setDropFailure({
+            ...at,
+            message: error instanceof Error ? error.message : String(error),
+          });
         if ('space' in item) {
-          // A failure shows in the lobby.
-          reorderSpace(item, container.item).catch(() => undefined);
+          reorderSpace(item, container.item).catch(fail);
         } else {
-          reorderRoom(item, container.item).catch(() => undefined);
+          // What the account may change, as it stands at the drop.
+          const containerSpaceId =
+            'space' in container.item ? container.item.roomId : container.item.parentId;
+          const can = (roomId: string | undefined, type: string) =>
+            roomId ? roomsPermissions.get(roomId)?.stateEvent(type, userId) : undefined;
+          reorderRoom(item, container.item, {
+            from: !!can(item.parentId, StateEvent.SpaceChild),
+            to: !!can(containerSpaceId, StateEvent.SpaceChild),
+            joinRule: can(item.roomId, StateEvent.RoomJoinRules),
+          }).catch(fail);
         }
       },
-      [reorderRoom, reorderSpace, canDrop]
+      [reorderRoom, reorderSpace, canDrop, roomsPermissions, userId]
     )
   );
 
@@ -510,16 +519,6 @@ export function Lobby() {
                 >
                   <PageHeroSection ref={heroSectionRef} style={{ paddingTop: 0 }}>
                     <LobbyHero />
-                    {orderError && (
-                      <Text
-                        data-testid="lobby-error"
-                        size="T300"
-                        align="Center"
-                        style={{ color: color.Critical.Main, paddingTop: config.space.S300 }}
-                      >
-                        {orderError}
-                      </Text>
-                    )}
                   </PageHeroSection>
                   {vItems.map((vItem) => {
                     const item = hierarchy[vItem.index];
@@ -560,6 +559,7 @@ export function Lobby() {
                           togglePinToSidebar={togglePinToSidebar}
                           onSpacesFound={handleSpacesFound}
                           onOpenRoom={handleOpenRoom}
+                          dropFailure={dropFailure}
                         />
                       </VirtualTile>
                     );

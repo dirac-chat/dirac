@@ -17,6 +17,7 @@ import { HierarchyItemMenu } from './HierarchyItemMenu';
 import { RoomItemCard } from './RoomItem';
 import { RoomType, StateEvent } from '../../../types/matrix/room';
 import { SequenceCard } from '../../components/sequence-card';
+import { DropFailure, DropFailureNotice, isDroppedAfter } from './DropFailure';
 
 type SpaceHierarchyProps = {
   summary: HierarchyRoom | undefined;
@@ -38,6 +39,7 @@ type SpaceHierarchyProps = {
   togglePinToSidebar: (roomId: string) => void;
   onSpacesFound: (spaceItems: HierarchyRoom[]) => void;
   onOpenRoom: MouseEventHandler<HTMLButtonElement>;
+  dropFailure?: DropFailure;
 };
 export const SpaceHierarchy = forwardRef<HTMLDivElement, SpaceHierarchyProps>(
   (
@@ -61,6 +63,7 @@ export const SpaceHierarchy = forwardRef<HTMLDivElement, SpaceHierarchyProps>(
       togglePinToSidebar,
       onOpenRoom,
       onSpacesFound,
+      dropFailure,
     },
     ref
   ) => {
@@ -142,6 +145,7 @@ export const SpaceHierarchy = forwardRef<HTMLDivElement, SpaceHierarchyProps>(
           onDragging={onDragging}
           data-dragging={draggingSpace}
         />
+        {isDroppedAfter(dropFailure, spaceItem) && <DropFailureNotice failure={dropFailure} />}
         {childItems && childItems.length > 0 ? (
           <Box direction="Column" gap="100">
             {childItems.map((roomItem, index) => {
@@ -155,38 +159,42 @@ export const SpaceHierarchy = forwardRef<HTMLDivElement, SpaceHierarchyProps>(
                 draggingItem.parentId === roomItem.parentId;
 
               return (
-                <RoomItemCard
-                  key={roomItem.roomId}
-                  data-testid="lobby-room"
-                  data-lobby-id={roomItem.roomId}
-                  item={roomItem}
-                  loading={fetching}
-                  error={error}
-                  summary={roomSummary}
-                  dm={mDirects.has(roomItem.roomId)}
-                  onOpen={onOpenRoom}
-                  getRoom={getRoom}
-                  canReorder={
-                    !!spacePermissions?.stateEvent(StateEvent.SpaceChild, userId) &&
-                    !disabledReorder
-                  }
-                  options={
-                    <HierarchyItemMenu
-                      item={roomItem}
-                      joined={allJoinedRooms.has(roomItem.roomId)}
-                      canEditChild={!!spacePermissions?.stateEvent(StateEvent.SpaceChild, userId)}
-                    />
-                  }
-                  after={
-                    <AfterItemDropTarget
-                      item={roomItem}
-                      nextRoomId={nextRoomId}
-                      canDrop={canDrop}
-                    />
-                  }
-                  data-dragging={roomDragging}
-                  onDragging={onDragging}
-                />
+                <React.Fragment key={roomItem.roomId}>
+                  <RoomItemCard
+                    data-testid="lobby-room"
+                    data-lobby-id={roomItem.roomId}
+                    item={roomItem}
+                    loading={fetching}
+                    error={error}
+                    summary={roomSummary}
+                    dm={mDirects.has(roomItem.roomId)}
+                    onOpen={onOpenRoom}
+                    getRoom={getRoom}
+                    canReorder={
+                      !!spacePermissions?.stateEvent(StateEvent.SpaceChild, userId) &&
+                      !disabledReorder
+                    }
+                    options={
+                      <HierarchyItemMenu
+                        item={roomItem}
+                        joined={allJoinedRooms.has(roomItem.roomId)}
+                        canEditChild={!!spacePermissions?.stateEvent(StateEvent.SpaceChild, userId)}
+                      />
+                    }
+                    after={
+                      <AfterItemDropTarget
+                        item={roomItem}
+                        nextRoomId={nextRoomId}
+                        canDrop={canDrop}
+                      />
+                    }
+                    data-dragging={roomDragging}
+                    onDragging={onDragging}
+                  />
+                  {isDroppedAfter(dropFailure, roomItem) && (
+                    <DropFailureNotice failure={dropFailure} />
+                  )}
+                </React.Fragment>
               );
             })}
           </Box>
