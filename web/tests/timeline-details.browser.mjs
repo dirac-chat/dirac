@@ -300,8 +300,9 @@ const run = async (page) => {
   await dismiss(seenBy);
 
   // A pin's preview follows the message: an edit shows, and so does its
-  // deletion.
-  await page.goto(linkTo());
+  // deletion. The timeline is still around the message the link opened, so
+  // it goes back to the latest, where the pin's row will arrive.
+  await page.getByText('Jump to Latest').click();
   await message('a thread starts here').waitFor(PATIENCE);
   await me.setState(room, 'm.room.pinned_events', '', { pinned: [third] });
   const thirdPreview = timeline.locator(`button[data-event-id="${third}"]`).first();
