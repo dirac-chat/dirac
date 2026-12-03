@@ -122,6 +122,9 @@ const LOAD_MORE_DISTANCE = 600;
 // How long the timeline has to be done loading before it is decided whether
 // to offer the way to where reading stopped.
 const UNREAD_LOOK_DELAY = 800;
+/** How long a thread's seek, at the thread's start, waits for the thread's
+ * root before it shows the event in the room anyway. */
+const SEEK_SETTLE_MS = 3000;
 /** How far from the bottom, in pixels, still counts as being at the bottom. */
 const BOTTOM_SLACK = 48;
 
@@ -1050,19 +1053,33 @@ export function RoomTimeline({
   // thread around it. One the thread does not hold is shown in the room.
   const [seekId, setSeekId] = useState<string>();
   useEffect(() => {
-    if (!seekId || status !== 'ready') return;
+    if (!seekId || status !== 'ready') return undefined;
     const target = findItem((item) => item.eventId === seekId);
     if (target) {
       setSeekId(undefined);
       revealItem(target as TimelineItem);
-      return;
+      return undefined;
     }
     if (atStart && hiddenRows === 0) {
-      setSeekId(undefined);
-      onJump(seekId);
-      return;
+      // A thread knows its start from what loading older events answered,
+      // which can come before those events do. Its root comes with its
+      // oldest replies, so once the root is there the thread does not hold
+      // the event. Until then each event that arrives looks again, and the
+      // jump waits a while in case the root never shows.
+      const root = focus.t === 'thread' ? focus.rootId : undefined;
+      if (!root || findItem((item) => item.eventId === root)) {
+        setSeekId(undefined);
+        onJump(seekId);
+        return undefined;
+      }
+      const timer = window.setTimeout(() => {
+        setSeekId(undefined);
+        onJump(seekId);
+      }, SEEK_SETTLE_MS);
+      return () => window.clearTimeout(timer);
     }
     if (!loadingBack) loadOlder();
+    return undefined;
   }, [
     seekId,
     status,
@@ -1070,6 +1087,7 @@ export function RoomTimeline({
     atStart,
     hiddenRows,
     loadingBack,
+    focus,
     findItem,
     revealItem,
     loadOlder,

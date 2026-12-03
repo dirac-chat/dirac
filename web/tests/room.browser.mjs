@@ -57,6 +57,7 @@ const run = async (page) => {
   // And a long thread, which opens at its newest replies.
   const debate = await me.createRoom({ name: 'Debate', preset: 'public_chat' });
   await friend.join(debate);
+  const aside = await friend.send(debate, 'an aside before the discussion');
   const motion = await friend.send(debate, 'a long discussion');
   const inMotion = (eventId) => ({
     rel_type: 'm.thread',
@@ -79,6 +80,11 @@ const run = async (page) => {
     msgtype: 'm.text',
     body: 'back to the first point',
     'm.relates_to': inMotion(points[0]),
+  });
+  await friend.sendEvent(debate, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'as the aside said',
+    'm.relates_to': inMotion(aside),
   });
 
   await page.goto(loginUrl);
@@ -793,6 +799,14 @@ const run = async (page) => {
   await inView(points[1]);
   await page.getByRole('button', { name: 'Back to the room' }).click();
   await threadView.waitFor({ state: 'detached', ...PATIENCE });
+  // A quote of a message the thread does not hold looks through the whole
+  // thread, then shows the message in the room.
+  await motionChip.click();
+  await threadView.waitFor(PATIENCE);
+  await message('as the aside said').locator(`[data-event-id="${aside}"]`).first().click();
+  await threadView.waitFor({ state: 'detached', timeout: 60_000 });
+  await page.waitForURL((url) => !url.href.includes('thread=') && names(url.href, aside));
+  await inView(aside);
 
   // A long room opens at its newest message and pages back to its first.
   await page.goto(`${base}/#/home/`);
