@@ -609,8 +609,8 @@ impl Active {
     /// Keeps what a stream learned of a room's state for the next one.
     fn remember_state(&self, room_id: &RoomId, event_type: &str, events: &[Value]) {
         let mut cache = self.state_cache.lock().unwrap();
-        if let Some((_, cached, _)) = cache.get_mut(&(room_id.to_owned(), event_type.to_owned())) {
-            *cached = events.to_vec();
+        if let Some(entry) = cache.get_mut(&(room_id.to_owned(), event_type.to_owned())) {
+            remember(entry, events);
         }
     }
 
@@ -1334,6 +1334,14 @@ impl Active {
     }
 }
 
+/// Puts what a stream knows of a room's state into its cache entry. A
+/// stream may have started from an answer that left the room out, so the
+/// entry no longer counts as complete.
+fn remember(entry: &mut (u64, Vec<Value>, bool), events: &[Value]) {
+    entry.1 = events.to_vec();
+    entry.2 = false;
+}
+
 /// What the cache holds of a room's state, if it was fetched less than
 /// `max_age_ms` ago. An answer that left the room out does not count when the
 /// state must be complete.
@@ -1514,6 +1522,15 @@ mod tests {
             None
         );
         assert_eq!(super::fresh_state(None, 2_000, 60_000, false), None);
+        // A stream's own list replaces a complete answer: it may lack what
+        // the stream never got.
+        let mut entry = answered.clone();
+        super::remember(&mut entry, &[]);
+        assert_eq!(super::fresh_state(Some(&entry), 2_000, 60_000, true), None);
+        assert_eq!(
+            super::fresh_state(Some(&entry), 2_000, 60_000, false),
+            Some(Vec::new())
+        );
     }
 
     fn state(id: &str, ts: u64, name: &str) -> Value {
