@@ -22,6 +22,8 @@ const pause = (ms: number) =>
   });
 
 const noStorage = (error: unknown) => String(error).startsWith('noStorage');
+/** In the error of an index a newer version of the app wrote (`dirac_index::NEWER`). */
+const NEWER = 'written by a newer version of the app';
 
 let slot = '';
 let db: IndexDb | undefined;
@@ -31,16 +33,28 @@ let failed = false;
 let openingSince: number | undefined;
 /** Set by a browser suite: requests are carried out and their answers lost. */
 let holding = false;
+/** Why the index's code could not be loaded here, if it could not. */
+let initFailure: unknown;
+
+const tellTab = (message: unknown) =>
+  (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage(message);
+
+/** How many phases of work are under way: they nest, as opening in a request. */
+let working = 0;
 
 /**
- * Tells the tab a request of the index starts (`on`) or ended. The worker
- * cannot answer the tab's pings while the index works, which can take a
- * while for a large room deleted, and the tab waits longer for a worker
- * that is at work.
+ * Tells the tab a phase of work on the index starts (`on`) or ended. The
+ * worker cannot answer the tab's pings while the index works, which can
+ * take a while for a large room deleted, and the tab waits longer for a
+ * worker that is at work. The tab hears of the first phase starting and
+ * the last one ending: opening the index inside a request does not end the
+ * request's phase.
  */
 const busy = (on: boolean) => {
+  working += on ? 1 : -1;
   // A worker held by a browser suite says nothing at all.
   if (holding) return;
+  if (on ? working !== 1 : working !== 0) return;
   (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
     t: 'busy',
     on,
@@ -114,6 +128,10 @@ async function answer(port: MessagePort, ask: Ask) {
   } finally {
     busy(false);
   }
+  // A request went through to its end: the tab counts the workers it
+  // replaces in a row from here (`webTransport.ts`), so that one request
+  // that hangs every worker it is asked of is not asked forever.
+  if (!holding) tellTab({ t: 'answered' });
 }
 
 /**
@@ -139,20 +157,38 @@ const endWithTheAccount = () => {
 const start = async (port: MessagePort) => {
   // One request at a time, in the order they came. The index opens with
   // the first, which comes from the account's worker once it runs: a worker
-  // that is never asked anything holds no files.
-  let queue: Promise<unknown> = init();
+  // that is never asked anything holds no files. Loading the index's code
+  // is the first phase of work, and counts as opening: a worker whose code
+  // never loads stops answering the tab's pings, and is replaced.
+  openingSince = Date.now();
+  busy(true);
+  let queue: Promise<unknown> = init()
+    .catch((error) => {
+      initFailure = error;
+      failed = true;
+    })
+    .finally(() => {
+      openingSince = undefined;
+      busy(false);
+    });
   let asked = false;
   const opened = async () => {
     if (db) return;
+    if (initFailure !== undefined) {
+      port.postMessage({ t: 'unavailable', why: 'failed', error: String(initFailure) });
+      throw initFailure;
+    }
     try {
       db = await open();
     } catch (error) {
-      if (!noStorage(error)) failed = true;
-      port.postMessage({
-        t: 'unavailable',
-        why: noStorage(error) ? 'noStorage' : 'failed',
-        error: String(error),
-      });
+      let why = 'failed';
+      if (noStorage(error)) why = 'noStorage';
+      else if (String(error).includes(NEWER)) why = 'newer';
+      // A new worker may open what this one could not, but not a file a
+      // newer version of the app wrote: this one keeps answering, and the
+      // reason stays what it is.
+      if (why === 'failed') failed = true;
+      port.postMessage({ t: 'unavailable', why, error: String(error) });
       throw error;
     }
   };
@@ -164,14 +200,20 @@ const start = async (port: MessagePort) => {
       endWithTheAccount();
     }
     queue = queue.then(async () => {
-      if (ask.t === 'op') {
-        try {
-          await opened();
-        } catch {
-          return;
+      // One phase from the open to the answer.
+      busy(true);
+      try {
+        if (ask.t === 'op') {
+          try {
+            await opened();
+          } catch {
+            return;
+          }
         }
+        await answer(port, ask);
+      } finally {
+        busy(false);
       }
-      await answer(port, ask);
     });
   };
 };
@@ -199,6 +241,8 @@ scope.onmessage = (event) => {
     (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
       t: 'pong',
       open: !!db,
+      // A phase of work under way goes on after this answer.
+      busy: working > 0,
     });
     return;
   }

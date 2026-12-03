@@ -5,6 +5,8 @@ import { WebTransport, claimBackend } from '../../backend/webTransport';
 import { TauriTransport, nativeHostAvailable } from '../../backend/tauriTransport';
 import type { Transport } from '../../backend/client';
 import { announceSessionLeft } from '../utils/sessionLeft';
+import { queryClient } from './queryClient';
+import { dropSearchesOfLoginsGone } from '../features/message-search/searchKeys';
 
 /**
  * `otherTab`: this browser cannot share the backend between tabs, and
@@ -182,6 +184,12 @@ const start = async (forget: () => void): Promise<AppBackend> => {
   ]);
   running = true;
   setStartWait(undefined);
+  // What a login's searches found goes with it, whichever tab removed it.
+  dropSearchesOfLoginsGone(
+    queryClient,
+    () => accounts.all(),
+    (listener) => accounts.subscribe(listener)
+  );
   // Removals the backend finished at its start, whose session may remain:
   // told once, then forgotten.
   if (state.sessionsLeft?.length) {

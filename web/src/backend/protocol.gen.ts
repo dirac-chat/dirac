@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -526,7 +526,7 @@ protocolVersion: number, };
 /**
  * How far a room's history is indexed.
  */
-export type HistoryState = "notPicked" | "fetching" | "retrying" | "complete";
+export type HistoryState = "notPicked" | "fetching" | "retrying" | "complete" | "incomplete";
 
 /**
  * `homeserver.features`: what the account's homeserver offers, for the
@@ -615,13 +615,25 @@ unavailable?: IndexUnavailable,
  */
 rooms: Array<IndexedRoom>,
 /**
- * Counts up whenever text left the index or a room left the search:
- * a redaction that removed something, a room left, forgotten or
- * deleted, a reset. Results shown before are then to be read again.
+ * Counts up whenever something is to leave the index or the search:
+ * a redaction, a room left, forgotten or deleted, a reset, an index
+ * made again. It never repeats for the account on this device, and is
+ * absent when it cannot be relied on (the index is unavailable, or its
+ * removals could not be written down). Results read under another
+ * generation, or none, are not to be shown.
  */
-removals: number, };
+generation?: number,
+/**
+ * Removals the index has not taken yet; reads leave out what they
+ * name meanwhile.
+ */
+waiting: number,
+/**
+ * The removals waiting could not be written down; tried again.
+ */
+unsaved: boolean, };
 
-export type IndexUnavailable = "opening" | "noStorage" | "failed";
+export type IndexUnavailable = "opening" | "noStorage" | "failed" | "newer";
 
 export type IndexedRoom = { roomId: string,
 /**
@@ -648,7 +660,13 @@ waitingForKeys: number,
 /**
  * What went wrong last while fetching, while it is retried.
  */
-error?: string, };
+error?: string,
+/**
+ * Messages this device let go unread: they waited too long for their
+ * keys. They come back only if the room's index is deleted and its
+ * history fetched again.
+ */
+missing: number, };
 
 export type ItemParams = { roomId: string, focus: Focus, itemId: string, };
 

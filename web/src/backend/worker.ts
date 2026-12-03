@@ -8,7 +8,7 @@
 // builds. The older build yields: its workers stop, let go of their stores
 // and their locks, and tell their tabs, which offer to reload.
 
-import init, { Worker as Backend, attachIndex, detachIndex } from 'dirac-host-web';
+import init, { Worker as Backend, attachIndex, detachIndex, failIndex } from 'dirac-host-web';
 import {
   BUILD,
   WAITS_FOR_CALL,
@@ -204,6 +204,10 @@ const attach = (port: TabPort) => {
       loading?.then(() => detachIndex()).catch(() => undefined);
       return;
     }
+    if (message?.t === 'index-failed') {
+      loading?.then(() => failIndex()).catch(() => undefined);
+      return;
+    }
     if (message?.t === 'index') {
       // The port to this account's search index, in a worker the tab
       // started (see `indexWorker.ts`).
@@ -253,6 +257,8 @@ const announce = () => {
 // The stores this worker had open were upgraded by a newer build.
 // They are closed already: the worker cannot wait for a call to end.
 scope.addEventListener('dirac-store-upgraded', () => supersede(true));
+// The search index was made again: the tabs start a new index worker.
+scope.addEventListener('dirac-index-wanted', () => tellTabs({ t: 'index-wanted' }));
 
 const run = async () => {
   if (failure !== undefined) return;

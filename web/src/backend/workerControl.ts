@@ -22,12 +22,14 @@ export const versionMessage = () => ({ build: BUILD });
 export type WorkerControl =
   | { t: 'fatal'; error: string }
   | { t: 'updated' }
-  | { t: 'blocked'; call?: boolean };
+  | { t: 'blocked'; call?: boolean }
+  // The account's search index was made again: a new index worker opens it.
+  | { t: 'index-wanted' };
 
 /** What an older worker tells newer ones while a call keeps it running. */
 export const WAITS_FOR_CALL = 'waitsForCall';
 
-const CONTROL = new Set(['fatal', 'updated', 'blocked']);
+const CONTROL = new Set(['fatal', 'updated', 'blocked', 'index-wanted']);
 
 export const isWorkerControl = (message: unknown): message is WorkerControl =>
   typeof message === 'object' &&
