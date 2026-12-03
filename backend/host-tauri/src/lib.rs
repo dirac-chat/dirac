@@ -60,6 +60,46 @@ pub const NAME: &str = "dirac-host-tauri";
 /// The URI scheme media loads from.
 pub const MEDIA_SCHEME: &str = "dirac-media";
 
+pub use dirac_core::protocol;
+
+/// A connection to the backend that belongs to the app itself rather than
+/// to a window, such as the desktop app's own system notifications. It
+/// speaks the protocol a window speaks; dropping it closes its streams.
+pub struct NativeConnection {
+    backend: Backend,
+    connection: Arc<Connection>,
+}
+
+impl NativeConnection {
+    /// Sends one message to the backend.
+    pub fn send(&self, up: Up) {
+        self.backend.handle(&self.connection, up);
+    }
+}
+
+impl Drop for NativeConnection {
+    fn drop(&mut self) {
+        self.connection.close();
+    }
+}
+
+/// Connects to the backend, starting it if it has not started; what the
+/// backend sends goes to `sink`.
+pub async fn connect_native<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    sink: impl Fn(Down) + Send + Sync + 'static,
+) -> Result<NativeConnection, String> {
+    let state = app
+        .try_state::<HostState>()
+        .ok_or_else(|| "the backend is not part of this app".to_owned())?;
+    let backend = state.backend().await?;
+    let connection = backend.connect(Arc::new(sink));
+    Ok(NativeConnection {
+        backend,
+        connection,
+    })
+}
+
 /// How many messages at most go to a window in one channel message.
 const BATCH: usize = 512;
 

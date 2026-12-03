@@ -316,20 +316,41 @@ const messageLength = (buffer) => {
 /**
  * Starts the server on the session bus `DBUS_SESSION_BUS_ADDRESS` names.
  * `notifications` lists what it was sent, in order: `{ id, appName, summary,
- * body, actions, replacesId }`.
+ * body, actions, hints, replacesId, sender }`; `closed` the notifications
+ * closed through `CloseNotification`; `stalled` the methods called while
+ * stalled. With `markup`, it says that it reads
+ * bodies as markup. `stall(true)` makes it take every later call and never
+ * answer, as a hung notification daemon does.
  */
-export const startNotificationServer = async (address = process.env.DBUS_SESSION_BUS_ADDRESS) => {
+export const startNotificationServer = async ({
+  address = process.env.DBUS_SESSION_BUS_ADDRESS,
+  markup = false,
+} = {}) => {
   if (!address) throw new Error('no D-Bus session bus (DBUS_SESSION_BUS_ADDRESS)');
   const socket = createConnection(socketPath(address));
   await once(socket, 'connect');
+  try {
+    // eslint-disable-next-line no-use-before-define
+    return await serve(socket, markup);
+  } catch (error) {
+    // Nothing of a server that did not start stays open.
+    socket.destroy();
+    throw error;
+  }
+};
 
+const serve = async (socket, markup) => {
   let received = Buffer.alloc(0);
   let authenticated = false;
   let authLine;
   let serial = 0;
   let lastId = 0;
+  let stalled = false;
   const calls = new Map();
   const notifications = [];
+  const closed = [];
+  // The calls taken while stalled, by method.
+  const stalledCalls = [];
 
   const nextSerial = () => {
     serial += 1;
@@ -340,6 +361,10 @@ export const startNotificationServer = async (address = process.env.DBUS_SESSION
     send(encode(SIGNAL, nextSerial(), { path: PATH, interface: NAME, member }, signature, body));
 
   const answer = (call) => {
+    if (stalled) {
+      stalledCalls.push(call.member);
+      return;
+    }
     const reply = (signature = '', body = []) => {
       if (call.flags & NO_REPLY_EXPECTED) return;
       send(
@@ -365,19 +390,21 @@ export const startNotificationServer = async (address = process.env.DBUS_SESSION
           summary,
           body,
           actions,
-          hints: Object.keys(hints),
+          hints: Object.fromEntries(Object.entries(hints).map(([key, [, value]]) => [key, value])),
           timeout,
+          sender: call.sender,
         });
         reply('u', [id]);
         return;
       }
       case 'GetCapabilities':
-        reply('as', [['actions', 'body', 'body-markup']]);
+        reply('as', [markup ? ['actions', 'body', 'body-markup'] : ['actions', 'body']]);
         return;
       case 'GetServerInformation':
         reply('ssss', ['dirac-tests', 'dirac', '1', '1.2']);
         return;
       case 'CloseNotification':
+        closed.push(call.body[0]);
         reply();
         signal('NotificationClosed', 'uu', [call.body[0], 3]);
         return;
@@ -464,10 +491,18 @@ export const startNotificationServer = async (address = process.env.DBUS_SESSION
 
   return {
     notifications,
+    closed,
+    stalled: stalledCalls,
     /** Clicks the notification `id`, as its default action. */
     click: (id) => {
+      // A server of version 1.2 hands over an activation token first.
+      signal('ActivationToken', 'us', [id, `dirac-test-token-${id}`]);
       signal('ActionInvoked', 'us', [id, 'default']);
       signal('NotificationClosed', 'uu', [id, 2]);
+    },
+    /** Stops answering calls, or answers them again. */
+    stall: (on) => {
+      stalled = on;
     },
     close: () => socket.destroy(),
   };

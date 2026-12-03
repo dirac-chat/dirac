@@ -11,8 +11,10 @@ import InviteSound from '../../../../public/sound/invite.ogg';
 import { notificationPermission, setFavicon } from '../../utils/dom';
 import {
   onShellNotificationClick,
+  setShellNotificationsEnabled,
   setUnreadBadge,
   shellNotifications,
+  showShellInviteNotification,
   showShellNotification,
 } from '../../utils/desktop';
 import { useSetting } from '../../state/hooks/settings';
@@ -140,17 +142,25 @@ const notificationFailed = (error: unknown) => {
 };
 
 /**
- * A click on a notification the desktop app showed opens what a click on the
- * page's own notification opens.
+ * The notifications the desktop app shows itself: it learns whether the user
+ * wants them, and a click on one opens what a click on the page's own
+ * notification opens, for the account the page shows.
  */
-function ShellNotificationClicks() {
+function ShellNotifications() {
   const navigate = useNavigate();
+  const account = useAccount();
+  const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
+  useEffect(() => {
+    if (!shellNotifications()) return;
+    setShellNotificationsEnabled(showNotifications).catch(notificationFailed);
+  }, [showNotifications]);
   useEffect(() => {
     if (!shellNotifications()) return undefined;
-    return onShellNotificationClick((opens) =>
-      navigate(opens === 'invites' ? getInboxInvitesPath() : getInboxNotificationsPath())
-    );
-  }, [navigate]);
+    return onShellNotificationClick((click) => {
+      if (click.account !== account) return;
+      navigate(click.opens === 'invites' ? getInboxInvitesPath() : getInboxNotificationsPath());
+    });
+  }, [navigate, account]);
   return null;
 }
 
@@ -169,11 +179,11 @@ function InviteNotifications() {
 
   const notify = useCallback(
     (count: number) => {
-      const body = `You have ${count} new invitation request.`;
       if (shellNotifications()) {
-        showShellNotification('Invitation', body, 'invites').catch(notificationFailed);
+        showShellInviteNotification(account).catch(notificationFailed);
         return;
       }
+      const body = `You have ${count} new invitation request.`;
       const noti = new window.Notification('Invitation', {
         icon: LogoSVG,
         badge: LogoSVG,
@@ -272,12 +282,12 @@ function MessageNotifications() {
 
   const notify = useCallback(
     (notification: BackendNotification, roomName: string, roomAvatar: string | undefined) => {
-      const { eventId, sender, senderName } = notification;
-      const body = `New message from ${senderName || userIdName(sender)}`;
+      const { roomId, eventId, sender, senderName } = notification;
       if (shellNotifications()) {
-        showShellNotification(roomName, body, 'notifications').catch(notificationFailed);
+        showShellNotification(account, roomId, eventId).catch(notificationFailed);
         return;
       }
+      const body = `New message from ${senderName || userIdName(sender)}`;
       const icon = avatarNotificationIcon(mediaClient, roomAvatar, true);
       const noti = new window.Notification(roomName, {
         icon: icon?.src,
@@ -305,7 +315,7 @@ function MessageNotifications() {
       releaseIconRef.current = icon?.release;
       notifRef.current = noti;
     },
-    [mediaClient]
+    [mediaClient, account]
   );
 
   const playSound = useCallback(() => {
@@ -374,7 +384,7 @@ export function ClientNonUIFeatures() {
       <FaviconUpdater />
       <InviteNotifications />
       <MessageNotifications />
-      <ShellNotificationClicks />
+      <ShellNotifications />
     </>
   );
 }

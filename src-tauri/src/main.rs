@@ -5,6 +5,8 @@
 
 #[cfg(desktop)]
 mod desktop;
+#[cfg(target_os = "linux")]
+mod linux_notifications;
 mod media_permission;
 #[cfg(target_os = "macos")]
 mod menu;
@@ -63,7 +65,9 @@ fn main() {
             desktop::get_desktop_settings,
             desktop::set_close_to_tray_enabled,
             desktop::set_unread_badge,
+            desktop::set_notifications_enabled,
             desktop::show_notification,
+            desktop::show_invite_notification,
             desktop::set_sends_in_hand,
             desktop::update_install_blocked,
             desktop::set_proxy_url,

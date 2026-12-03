@@ -420,35 +420,52 @@ export const getTauriFetch = (): Promise<typeof fetch> => {
   return tauriFetchPromise;
 };
 
-/** What a click on one of the page's notifications opens. */
-export type NotificationOpens = 'notifications' | 'invites';
+/** A click on a notification the desktop app showed. */
+export type ShellNotificationClick = {
+  /** The account the notification was for. */
+  account: string;
+  /** What the page's own notification of the kind opens. */
+  opens: 'notifications' | 'invites';
+  roomId?: string;
+};
 
 /**
- * Whether the page's notifications go through the desktop app itself: in the
- * Linux app, whose WebKitGTK shows none of the page's own. Elsewhere the page
- * shows them as in a browser.
+ * Whether notifications go through the desktop app itself: in the Linux app,
+ * whose WebKitGTK shows none of the page's own. Elsewhere the page shows them
+ * as in a browser.
  */
 export const shellNotifications = (): boolean =>
   isDesktopApp() && /Linux/.test(navigator.userAgent);
 
 /**
- * Shows a notification through the desktop app. It replaces the app's
- * previous one of the same kind; a click on it brings the window forward
- * and is reported to `onShellNotificationClick`.
+ * Tells the desktop app whether the user wants notifications. It shows
+ * none while they are off, and closes what it shows when they go off.
+ */
+export const setShellNotificationsEnabled = (enabled: boolean): Promise<void> =>
+  invoke('set_notifications_enabled', { enabled });
+
+/**
+ * Asks the desktop app to show the notification for an event the backend
+ * announced to `account`. The app checks the event and writes the
+ * notification itself; it replaces the room's previous one.
  */
 export const showShellNotification = (
-  title: string,
-  body: string,
-  opens: NotificationOpens
-): Promise<void> => invoke('show_notification', { title, body, opens });
+  account: string,
+  roomId: string,
+  eventId: string
+): Promise<void> => invoke('show_notification', { account, roomId, eventId });
+
+/** Asks the desktop app to show how many new invitations `account` has. */
+export const showShellInviteNotification = (account: string): Promise<void> =>
+  invoke('show_invite_notification', { account });
 
 /** Calls `handler` when a notification the app showed is clicked. */
 export const onShellNotificationClick = (
-  handler: (opens: NotificationOpens) => void
+  handler: (click: ShellNotificationClick) => void
 ): (() => void) => {
   let stop: (() => void) | undefined;
   let stopped = false;
-  listen<NotificationOpens>('notification-clicked', (event) => handler(event.payload)).then(
+  listen<ShellNotificationClick>('notification-clicked', (event) => handler(event.payload)).then(
     (unlisten) => {
       if (stopped) unlisten();
       else stop = unlisten;

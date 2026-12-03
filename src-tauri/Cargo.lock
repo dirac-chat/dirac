@@ -1275,6 +1275,8 @@ version = "1.9.3"
 dependencies = [
  "dirac-host-tauri",
  "dirs",
+ "futures-util",
+ "gtk",
  "notify-rust",
  "regex",
  "serde",
@@ -1289,9 +1291,11 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+ "tokio",
  "tracing-subscriber",
  "urlpattern",
  "webkit2gtk",
+ "zbus 6.6.0",
 ]
 
 [[package]]

@@ -51,6 +51,14 @@ dirs = "7"
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
 
+# The app's own notifications (src/linux_notifications.rs): one connection to
+# the session bus, the zbus that notify-rust already brings. gtk hands the
+# window the activation token a notification click comes with.
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
+tokio = { version = "1", features = ["sync", "time"] }
+futures-util = "0.3"
+gtk = "0.18"
+
 # This section must stay macOS-only additions to `tauri` features; any plugin
 # placed here silently drops out of the Windows/Linux dependency graph.
 [target.'cfg(target_os = "macos")'.dependencies]

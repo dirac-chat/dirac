@@ -66,6 +66,12 @@ const PATIENCE = { timeout: 60_000 };
 
 const me = await device(homeserver, accounts[0]);
 const friend = await device(homeserver, accounts[1]);
+// A name a notification server that reads markup would take apart, given
+// before the friend joins any room: one that does not gets it as it is.
+const friendName = 'Kit & <Co>';
+await friend.put(`/profile/${encodeURIComponent(friend.userId)}/displayname`, {
+  displayname: friendName,
+});
 
 const talk = await me.createRoom({ name: 'Talk', preset: 'public_chat' });
 await friend.join(talk);
@@ -141,10 +147,13 @@ const onePagePdf = () => {
   return body;
 };
 
-const session = await wd.session({
-  browserName: 'wry',
-  'tauri:options': { application: app },
-});
+const startSession = () =>
+  wd.session({
+    browserName: 'wry',
+    'tauri:options': { application: app },
+  });
+// A later step starts the app again.
+let session = await startSession();
 
 const js = (script, ...args) => session.execute(script, ...args);
 const exists = (css) => js('return !!document.querySelector(arguments[0])', css);
@@ -173,7 +182,7 @@ const clickText = async (css, text) => {
     () =>
       js(
         `return Array.from(document.querySelectorAll(arguments[0]))
-           .find((el) => el.innerText.trim() === arguments[1]) ?? null`,
+           .find((el) => (el.innerText ?? "").trim() === arguments[1]) ?? null`,
         css,
         text
       ),
@@ -1521,12 +1530,23 @@ const run = async () => {
   }
 
   // WebKitGTK shows none of the page's notifications: on Linux the app shows
-  // them itself. A mention while the window is hidden in the tray is one
-  // system notification under the app's name, as the page words it, and a
-  // click on it brings the window back with the inbox's notifications open.
+  // them itself, and decides itself: the page names the event, and the app
+  // writes the notification from what the backend announced, while the
+  // user's setting is on, over one connection to the notification server.
   if (notificationServer) {
-    await js("location.hash = '#/home/'");
-    await waitFor(`[data-room-id="${talk}"]`);
+    const daemon = notificationServer;
+    const invoke = (command, args) =>
+      session.executeAsync(
+        `const [command, args, done] = arguments;
+         window.__TAURI_INTERNALS__.invoke(command, args).then(
+           (value) => done({ ok: true, value }),
+           (error) => done({ ok: false, failure: String(error) }));`,
+        command,
+        args
+      );
+    const appProcess = () =>
+      Number(execFileSync('pgrep', ['-n', '-f', app], { encoding: 'utf8' }).trim());
+    const threads = () => readdirSync(`/proc/${appProcess()}/task`).length;
     const shownWindows = () => {
       try {
         return execFileSync(xdotool, ['search', '--onlyvisible', '--name', '^Dirac'], {
@@ -1539,6 +1559,29 @@ const run = async () => {
         return [];
       }
     };
+    const newNotification = (before, summary = 'Talk') =>
+      eventually(() => daemon.notifications.slice(before).find((n) => n.summary === summary), {
+        ...PATIENCE,
+        what: `a notification for ${summary}`,
+      });
+    // Only a mention is sure to notify in the room, whatever its rules.
+    const mentionMe = (text) =>
+      friend.sendEvent(talk, 'm.room.message', {
+        msgtype: 'm.text',
+        body: `${me.userId} ${text}`,
+        'm.mentions': { user_ids: [me.userId] },
+      });
+    const quietFor = (ms) =>
+      new Promise((resolve) => {
+        setTimeout(resolve, ms);
+      });
+
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${talk}"]`);
+
+    // A mention while the window is hidden in the tray is one notification,
+    // and a click on it, at once, brings the window back with the inbox's
+    // notifications open.
     const [mainWindow] = shownWindows();
     assert.ok(mainWindow, 'no window of the app is shown');
     await askWindowToClose(mainWindow);
@@ -1546,32 +1589,21 @@ const run = async () => {
       ...PATIENCE,
       what: 'the window to hide in the tray',
     });
-    const before = notificationServer.notifications.length;
-    const profile = await friend
-      .get(`/profile/${encodeURIComponent(friend.userId)}`)
-      .catch(() => ({}));
-    const friendName = profile.displayname ?? friend.userId.slice(1).split(':')[0];
-    await friend.sendEvent(talk, 'm.room.message', {
+    const threadsBefore = threads();
+    let before = daemon.notifications.length;
+    const mention = await friend.sendEvent(talk, 'm.room.message', {
       msgtype: 'm.text',
       body: `${me.userId} are you there?`,
       'm.mentions': { user_ids: [me.userId] },
     });
-    const shown = await eventually(
-      () => notificationServer.notifications.slice(before).find((n) => n.summary === 'Talk'),
-      { ...PATIENCE, what: 'the notification' }
-    );
-    // Nothing else follows it.
-    await new Promise((resolve) => {
-      setTimeout(resolve, 5000);
-    });
-    const since = notificationServer.notifications.slice(before);
-    assert.equal(since.length, 1, JSON.stringify(since));
+    const shown = await newNotification(before);
+    assert.equal(shownWindows().length, 0, 'the notification showed the window');
     assert.equal(shown.body, `New message from ${friendName}`);
     assert.match(shown.appName, /^Dirac/);
     assert.ok(shown.actions.includes('default'), JSON.stringify(shown.actions));
-    assert.equal(shownWindows().length, 0, 'the notification showed the window');
-
-    notificationServer.click(shown.id);
+    // Dirac plays its own sound, when the user wants one.
+    assert.equal(shown.hints['suppress-sound'], true, JSON.stringify(shown.hints));
+    daemon.click(shown.id);
     await eventually(() => shownWindows().length > 0 || undefined, {
       ...PATIENCE,
       what: 'the window to come back',
@@ -1581,7 +1613,163 @@ const run = async () => {
       { ...PATIENCE, what: 'the focused window to show the inbox notifications' }
     );
     await shot('7-notification-clicked');
+    await quietFor(3000);
+    assert.equal(daemon.notifications.length - before, 1, JSON.stringify(daemon.notifications));
     console.log(`notification: ${JSON.stringify(shown)}`);
+
+    // The page cannot make up a notification: the app shows none for an
+    // event the backend did not announce, and a burst of requests for one
+    // it did is one notification, over the one connection, with no thread
+    // left behind per request.
+    before = daemon.notifications.length;
+    const forged = await invoke('show_notification', {
+      account: me.userId,
+      roomId: talk,
+      eventId: '$made-up',
+    });
+    assert.equal(forged.ok, false, JSON.stringify(forged));
+    assert.equal(daemon.notifications.length, before);
+    const burst = await session.executeAsync(
+      `const [args, done] = arguments;
+       const { invoke } = window.__TAURI_INTERNALS__;
+       Promise.allSettled(Array.from({ length: 50 }, () => invoke('show_notification', args)))
+         .then((results) => done(results.map((r) => r.status)));`,
+      { account: me.userId, roomId: talk, eventId: mention }
+    );
+    assert.ok(burst.includes('fulfilled'), JSON.stringify(burst));
+    const burstShown = daemon.notifications.slice(before);
+    assert.ok(burstShown.length > 0);
+    assert.equal(new Set(burstShown.map((n) => n.id)).size, 1, JSON.stringify(burstShown));
+    assert.equal(
+      new Set(daemon.notifications.map((n) => n.sender)).size,
+      1,
+      'more than one connection to the notification server'
+    );
+    await quietFor(2000);
+    assert.ok(threads() <= threadsBefore + 2, `threads: ${threadsBefore} -> ${threads()}`);
+
+    // Reading the room closes its notification.
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${talk}"]`);
+    before = daemon.notifications.length;
+    await mentionMe('one more for the room');
+    const unread = await newNotification(before);
+    await clickText(`[data-room-id="${talk}"] *`, 'Talk');
+    await eventually(() => daemon.closed.includes(unread.id) || undefined, {
+      ...PATIENCE,
+      what: 'the notification of the room just read to close',
+    });
+
+    // Turning notifications off closes what is shown and shows nothing
+    // more until they are on again.
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${talk}"]`);
+    before = daemon.notifications.length;
+    await mentionMe('before notifications go off');
+    const beforeOff = await newNotification(before);
+    const setNotifications = async (on) => {
+      await click('[data-testid="account-tab"]');
+      await clickText('button', 'Notifications');
+      const toggled = await eventually(
+        () =>
+          js(
+            `const tile = Array.from(document.querySelectorAll('*')).find(
+               (el) => el.childElementCount === 0 && el.textContent === 'Desktop Notifications');
+             let box = tile;
+             while (box && !box.querySelector('[aria-checked]')) box = box.parentElement;
+             const toggle = box && box.querySelector('[aria-checked]');
+             if (!toggle) return null;
+             if ((toggle.getAttribute('aria-checked') === 'true') !== arguments[0]) toggle.click();
+             return true;`,
+            on
+          ),
+        { ...PATIENCE, what: 'the Desktop Notifications switch' }
+      );
+      assert.ok(toggled);
+      // The close button of the settings page's header.
+      await js(
+        `const title = Array.from(document.querySelectorAll('header *')).find(
+           (el) => el.childElementCount === 0 && el.textContent === 'Notifications');
+         const header = title && title.closest('header');
+         const buttons = header ? header.querySelectorAll('button') : [];
+         buttons[buttons.length - 1]?.click();`
+      );
+      await eventually(
+        () => js("return !document.body.innerText.includes('Desktop Notifications') || null"),
+        { ...PATIENCE, what: 'the settings to close' }
+      );
+    };
+    await setNotifications(false);
+    await eventually(() => daemon.closed.includes(beforeOff.id) || undefined, {
+      ...PATIENCE,
+      what: 'the notification to close when notifications go off',
+    });
+    before = daemon.notifications.length;
+    await mentionMe('while notifications are off');
+    await quietFor(5000);
+    assert.equal(daemon.notifications.length, before, 'a notification while they are off');
+    await setNotifications(true);
+
+    // What the app showed when it quit is closed at the next start: nothing
+    // would answer a click on it.
+    before = daemon.notifications.length;
+    await mentionMe('left on the screen');
+    const leftOver = await newNotification(before);
+    await session.end();
+    // A second start while the first is still quitting would hand over to
+    // it and leave (single instance).
+    await eventually(
+      () => {
+        try {
+          execFileSync('pgrep', ['-f', app]);
+          return undefined;
+        } catch {
+          return true;
+        }
+      },
+      { ...PATIENCE, what: 'the app to quit' }
+    );
+    session = await startSession();
+    await eventually(() => daemon.closed.includes(leftOver.id) || undefined, {
+      ...PATIENCE,
+      what: 'the notification the last run left to close',
+    });
+    await waitFor(`[data-room-id="${talk}"]`);
+
+    // A notification server that takes a call and never answers holds up
+    // neither the window nor the app's commands, and the request gives up.
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${talk}"]`);
+    // The app of this run talks to the server first.
+    before = daemon.notifications.length;
+    await mentionMe('after the restart');
+    await newNotification(before);
+    daemon.stall(true);
+    await mentionMe('to a server that never answers');
+    await eventually(() => daemon.stalled.includes('Notify') || undefined, {
+      ...PATIENCE,
+      what: 'the app to call the stalled server',
+    });
+    for (let check = 0; check < 3; check += 1) {
+      const checkedAt = Date.now();
+      // eslint-disable-next-line no-await-in-loop
+      assert.equal(await js('return 1'), 1);
+      // eslint-disable-next-line no-await-in-loop
+      const settings = await invoke('get_desktop_settings', {});
+      assert.ok(settings.ok, JSON.stringify(settings));
+      assert.ok(Date.now() - checkedAt < 2000, `the app hung for ${Date.now() - checkedAt} ms`);
+      // eslint-disable-next-line no-await-in-loop
+      await quietFor(1000);
+    }
+    const askedAt = Date.now();
+    const gaveUp = await invoke('show_notification', {
+      account: me.userId,
+      roomId: talk,
+      eventId: mention,
+    });
+    assert.equal(gaveUp.ok, false, JSON.stringify(gaveUp));
+    assert.ok(Date.now() - askedAt < 8000, `the request took ${Date.now() - askedAt} ms`);
+    daemon.stall(false);
   }
 };
 
