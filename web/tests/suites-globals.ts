@@ -54,6 +54,7 @@ declare global {
     autocompleteBlurs: any;
     avatarTests: any;
     bus: any;
+    copies: any;
     deletionWaits: any;
     done: any;
     editorTests: any;
@@ -65,7 +66,8 @@ declare global {
     pruneStore: IDBDatabase;
     heldStore: any;
     hiddenListWrites: any;
-    holdEdits: any;
+    held: any;
+    heldCount: any;
     indexLockGranted: any;
     logout: any;
     lookedUp: any;
@@ -77,7 +79,7 @@ declare global {
     releaseIndexLock: any;
     releaseLocks: any;
     refuseClipboard: any;
-    releaseEdits: any;
+    release: any;
     releaseOlderHub: any;
     releaseTake: any;
     releaseWorkerLock: any;

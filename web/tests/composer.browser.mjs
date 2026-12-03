@@ -454,8 +454,12 @@ const run = async (page) => {
   await page.keyboard.type('/pol');
   await page.locator('button').getByText('/me', { exact: true }).waitFor({ state: 'detached' });
   assert.equal(await page.locator('button').getByText('/poll', { exact: true }).count(), 0);
-  await page.keyboard.press('ControlOrMeta+A');
-  await page.keyboard.press('Backspace');
+  // The command list takes Ctrl+A for itself: the text goes key by key.
+  for (let index = 0; index < '/pol'.length; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await page.keyboard.press('Backspace');
+  }
+  await eventually(async () => !(await composer.innerText()).includes('/'));
   // Only the stable name restricted: the button is back.
   await friend.put(levelsPath, pollAt('m.poll.start', 50));
   await pollButton.waitFor(PATIENCE);
