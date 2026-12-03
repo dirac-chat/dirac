@@ -142,7 +142,12 @@ export function CreateRoomForm({
     setCallsRetrying(true);
     allowCallsForMembers(command, roomId).then(
       () => {
-        if (alive()) onCreate?.(roomId);
+        if (!alive()) return;
+        // A room still to be listed in its space stays for its own notice.
+        if (error instanceof NotListedError) {
+          setCallsRetrying(false);
+          setCallsFailed(undefined);
+        } else onCreate?.(roomId);
       },
       (retryError: unknown) => {
         if (!alive()) return;
@@ -199,7 +204,14 @@ export function CreateRoomForm({
         if (callsError) setCallsFailed({ roomId, message: callsError.message });
         else onCreate?.(roomId);
       })
-      .catch((failure) => keepUnlisted(failure, alive(), keepForLobby));
+      .catch((failure) => {
+        // Not listed in its space, and its calls not set up either: both
+        // are said, and both can be repaired.
+        if (alive() && failure instanceof NotListedError && failure.callsError) {
+          setCallsFailed({ roomId: failure.roomId, message: failure.callsError.message });
+        }
+        keepUnlisted(failure, alive(), keepForLobby);
+      });
   };
 
   return (

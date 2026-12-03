@@ -68,6 +68,8 @@ test('a room created but not listed says so, and names the room to list again', 
     assert.equal(error.roomId, '!new');
     assert.equal(error.parentId, '!guild');
     assert.match(error.message, /created, but it could not be listed in the space/);
+    // The room's calls could not be set up either: that is said too.
+    assert.ok(error.callsError);
     return true;
   });
 });

@@ -12,7 +12,13 @@ import { isListed } from '../../features/lobby/spaceChildren';
  * created in: it exists, outside the space, and listing it can be tried again.
  */
 export class NotListedError extends Error {
-  constructor(readonly roomId: string, readonly parentId: string, cause: unknown) {
+  constructor(
+    readonly roomId: string,
+    readonly parentId: string,
+    cause: unknown,
+    /** Why the room's members could not be let into its calls, if that failed too. */
+    readonly callsError?: Error
+  ) {
     super(
       `It was created, but it could not be listed in the space, so it is not in the space yet. (${
         cause instanceof Error ? cause.message : String(cause)
@@ -264,7 +270,7 @@ export const createRoom = async (
     try {
       await listInSpace(command, data.parent, roomId, ownUserId);
     } catch (error) {
-      throw new NotListedError(roomId, data.parent, error);
+      throw new NotListedError(roomId, data.parent, error, callsError);
     }
   }
 
