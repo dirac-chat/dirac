@@ -11,7 +11,13 @@ const browser = engines[browserName]
   ? await engines[browserName].launch({ headless: true })
   : await chromium.launch({ channel: browserName, headless: true });
 try {
-  for (const mobile of [false, true]) {
+  // Last, the index is still opening when the menu opens: it waits for it
+  // rather than scanning instead.
+  for (const [mobile, opening] of [
+    [false, false],
+    [true, false],
+    [false, true],
+  ]) {
     const context = await browser.newContext(
       mobile ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : {}
     );
@@ -24,7 +30,7 @@ try {
     await page.goto(
       `${
         process.env.MENTIONS_TEST_URL ?? 'http://127.0.0.1:8083'
-      }/tests/recent-mentions.html?indexed${mobile ? '&mobile' : ''}`
+      }/tests/recent-mentions.html?indexed${mobile ? '&mobile' : ''}${opening ? '&opening' : ''}`
     );
     const activate = (locator) => (mobile ? locator.tap() : locator.click());
     await activate(page.getByRole('button', { name: 'Open mentions', exact: true }));
@@ -52,7 +58,7 @@ try {
     await page.getByRole('tablist').waitFor({ state: 'detached' });
     assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ mobile, passed: true }));
+    console.log(JSON.stringify({ mobile, opening, passed: true }));
     await context.close();
   }
 } finally {

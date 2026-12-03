@@ -577,3 +577,133 @@ pub struct EventParams {
     pub room_id: String,
     pub event_id: String,
 }
+
+/// A page of a room's history to look through for messages that mention the
+/// user.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MentionsParams {
+    pub room_id: String,
+    /// Also count the user's display name in the room and their user name
+    /// where the text has them as whole words.
+    #[serde(default)]
+    pub names: bool,
+    /// Where to go on from: the `end` of the page before. Without it the
+    /// page starts at the room's newest event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub from: Option<String>,
+    /// An event an earlier page looked at: the page ends short of it, and
+    /// says that it got there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub until: Option<String>,
+    /// How many events to ask the homeserver for, 1000 at most. It may
+    /// answer with fewer.
+    pub limit: u32,
+    /// A name for this look, by which `room.stopMentions` stops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scan: Option<String>,
+}
+
+/// A look through history to stop, by its `scan` name.
+/// The events of a room that read differently since the stream started:
+/// deleted, or edited.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EventChanges {
+    /// Counts the changes since the stream started.
+    #[ts(type = "number")]
+    pub seq: u64,
+    /// The latest changes, oldest first.
+    pub recent: Vec<EventChange>,
+    /// The count at which changes were last missed: whoever follows reads
+    /// everything again when it goes up.
+    #[ts(type = "number")]
+    pub missed: u64,
+}
+
+/// One event that reads differently, with the count it was seen at.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EventChange {
+    #[ts(type = "number")]
+    pub seq: u64,
+    pub event_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct StopMentionsParams {
+    pub scan: String,
+}
+
+/// What a page of history held for `room.mentions`.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Mentions {
+    /// The messages of others that mention the user as they read now (with
+    /// their latest edit), newest first: those of the page, and those older
+    /// than it that one of its edits makes mention the user. Edits are not
+    /// listed apart from what they edit. `room.mention` reads one.
+    pub found: Vec<FoundMention>,
+    /// How many events the page held, short of `until`.
+    pub scanned: u32,
+    /// How many of them this device could not decrypt.
+    pub undecryptable: u32,
+    /// The newest event of the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub newest: Option<String>,
+    /// When the oldest event of the page was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub oldest_ts: Option<u64>,
+    /// Where the next page goes on from. Absent when the page got to
+    /// `until`, and at the start of the room's history: a page may hold
+    /// nothing and still have more behind it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub end: Option<String>,
+    /// The page got to `until`.
+    pub reached: bool,
+    /// Events the page deletes or edits that it does not hold, or that are
+    /// edits themselves: what was found before may read differently now.
+    #[serde(default)]
+    pub changed: Vec<String>,
+    /// The names that counted besides the user ID: the user's display name in
+    /// the room and their user name, with `names`; none without.
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+/// A message that mentions the user, where it is in the room.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundMention {
+    pub event_id: String,
+    #[ts(type = "number")]
+    pub ts: u64,
+}
+
+/// One message that `room.mentions` found, to read as it is now.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MentionParams {
+    pub room_id: String,
+    pub event_id: String,
+    /// As for `room.mentions`.
+    #[serde(default)]
+    pub names: bool,
+}
+
+/// The message as a timeline shows it, while it mentions the user; absent
+/// once it was deleted, edited not to, or its sender is ignored.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Mention {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub item: Option<EventItem>,
+}

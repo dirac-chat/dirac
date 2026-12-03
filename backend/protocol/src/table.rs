@@ -274,6 +274,10 @@ commands! {
     "timeline.markRead" => TimelineMarkRead(MarkReadParams) -> (), Account;
     /// The full JSON of one event, for view-source.
     "event.raw" => EventRaw(EventParams) -> Json, Account;
+    /// One event as a timeline shows it, as it reads after its latest edit
+    /// when the homeserver bundles that, without reactions or receipts: for
+    /// a list that the timeline it belongs to did not load.
+    "event.item" => EventItemGet(EventParams) -> EventItem, Account;
 
     "room.create" => RoomCreate(CreateRoomParams) -> RoomIdResult, Account;
     "room.join" => RoomJoin(JoinParams) -> RoomIdResult, Account;
@@ -290,6 +294,9 @@ commands! {
     /// The servers a link to the room should name, so that someone who is
     /// not in the room yet can reach it.
     "room.via" => RoomVia(RoomParams) -> Vec<String>, Account;
+    /// The first event of a room sent at or after a time, as the homeserver
+    /// finds it. Fails `matrix` with `M_NOT_FOUND` when there is none.
+    "room.eventAt" => RoomEventAt(EventAtParams) -> EventIdResult, Account;
     /// Marks a room as read up to its latest event, without opening it.
     "room.markRead" => RoomMarkRead(MarkRoomReadParams) -> (), Account;
     /// A page of the events the homeserver notified about, newest first, in
@@ -311,6 +318,25 @@ commands! {
     /// that matches it and does nothing. Unmuting deletes that rule, and
     /// leaves a rule of the same name that is not a mute alone.
     "notifications.muteRoom" => NotificationsMuteRoom(MuteRoomParams) -> (), Account;
+    /// A page of a room's history, going back from its newest event or from
+    /// where the page before ended, looked through for messages of others
+    /// that mention the user. It comes straight from the homeserver and
+    /// touches no timeline.
+    "room.mentions" => RoomMentions(MentionsParams) -> Mentions, Account;
+    /// One message `room.mentions` found, as it reads now.
+    "room.mention" => RoomMention(MentionParams) -> Mention, Account;
+    /// The names besides the user ID that the names tab of `room.mentions`
+    /// matches in a room, as it would match them now: for looking them up in
+    /// the search index.
+    "room.mentionNames" => RoomMentionNames(RoomParams) -> Vec<String>, Account;
+    /// The mentions among the events of a room this device already holds,
+    /// as `room.mentions` finds them in a page, without asking the
+    /// homeserver: for showing at once, also offline. Says nothing of how
+    /// far the history was looked through.
+    "room.mentionsLoaded" => RoomMentionsLoaded(MentionsParams) -> Mentions, Account;
+    /// Stops a `room.mentions` look by its `scan` name, which then fails
+    /// `cancelled`.
+    "room.stopMentions" => RoomStopMentions(StopMentionsParams) -> (), Account;
     /// Gets a room ready before it is opened: its live timeline is built and
     /// holds a screenful of events, so that opening it shows them at once.
     /// The UI asks when the pointer or the keyboard focus reaches a room; the
@@ -406,7 +432,15 @@ commands! {
     /// secrets recovery keeps there, and records the backup as turned off,
     /// so that no client of the account makes a new one by itself. The
     /// account's identity and this device's keys stay.
-    "crypto.disableRecovery" => CryptoDisableRecovery(Empty) -> (), Account;
+    /// Takes the plan the user was told, from `crypto.disableRecoveryPlan`,
+    /// and fails `bad_request` without turning anything off when the
+    /// homeserver's key backup is no longer the one it names, or it named
+    /// none and the homeserver has one now.
+    "crypto.disableRecovery" => CryptoDisableRecovery(DisableRecoveryPlan) -> (), Account;
+    /// What `crypto.disableRecovery`, sent now, would delete, read from the
+    /// homeserver: its key backup, unless it has none or recovery is turned
+    /// off already.
+    "crypto.disableRecoveryPlan" => CryptoDisableRecoveryPlan(Empty) -> DisableRecoveryPlan, Account;
     /// The homeserver's latest key backup, and whether this device's key
     /// opens it and it is trusted.
     "crypto.backupInfo" => CryptoBackupInfo(Empty) -> BackupInfo, Account;
@@ -497,6 +531,9 @@ streams! {
     "roomState" => RoomState(RoomStateParams) -> Shape::Keyed { key: "stateKey" }, RoomStateEvent, Account;
     /// The users typing in a room, without the account itself.
     "typing" => Typing(RoomParams) -> Shape::Value, Vec<String>, Account;
+    /// The events of a room that read differently from the moment it is
+    /// subscribed: deleted or edited, as sync brings it.
+    "eventChanges" => EventChangesStream(RoomParams) -> Shape::Value, EventChanges, Account;
     /// The devices the account is logged in on.
     "devices" => Devices(Empty) -> Shape::Keyed { key: "deviceId" }, Device, Account;
     /// The verification with another device of the account, or with another

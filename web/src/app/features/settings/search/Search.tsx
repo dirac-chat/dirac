@@ -23,6 +23,8 @@ import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import {
+  ENCRYPTED_SEARCH_FAILED_REASON,
+  ENCRYPTED_SEARCH_NEWER_REASON,
   ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON,
   useSearchIndexState,
 } from '../../message-search/searchIndex';
@@ -456,6 +458,7 @@ export function Search({ requestClose }: SearchProps) {
   const [togglingRoomId, setTogglingRoomId] = useState<string | null>(null);
   const [roomToggleErrors, setRoomToggleErrors] = useState<Record<string, string>>({});
   const [databaseAction, setDatabaseAction] = useState<'delete' | 'reset' | null>(null);
+  const [resetError, setResetError] = useState<string>();
   const [indexRoomPickerOpen, setIndexRoomPickerOpen] = useState(false);
   const [indexRoomPick, setIndexRoomPick] = useState<IndexRoomPick>();
 
@@ -573,10 +576,14 @@ export function Search({ requestClose }: SearchProps) {
     async (action: 'delete' | 'reset') => {
       setDatabaseAction(action);
       setRoomToggleErrors({});
+      setResetError(undefined);
       try {
         // A reset keeps the picked rooms, whose history is fetched again.
+        // An index that cannot be opened is deleted and made again.
         await command('search.reset', { keepPicks: action === 'reset' });
         setPage(0);
+      } catch (error) {
+        setResetError(error instanceof Error ? error.message : String(error));
       } finally {
         setDatabaseAction(null);
       }
@@ -593,6 +600,10 @@ export function Search({ requestClose }: SearchProps) {
   const handlePrevPage = useCallback(() => {
     setPage(Math.max(0, currentPage - 1));
   }, [currentPage]);
+
+  let unopenableReason: string | undefined;
+  if (indexState?.unavailable === 'failed') unopenableReason = ENCRYPTED_SEARCH_FAILED_REASON;
+  if (indexState?.unavailable === 'newer') unopenableReason = ENCRYPTED_SEARCH_NEWER_REASON;
 
   const description =
     opfsSupported === false
@@ -637,6 +648,46 @@ export function Search({ requestClose }: SearchProps) {
                   />
                 </SequenceCard>
               </Box>
+
+              {/* An index that cannot be opened can still be deleted and made
+                  again, without developer tools. */}
+              {(unopenableReason || resetError) && (
+                <SequenceCard
+                  className={SequenceCardStyle}
+                  variant="SurfaceVariant"
+                  direction="Column"
+                  gap="300"
+                >
+                  {unopenableReason && (
+                    <SettingTile
+                      title="The Search Index Cannot Be Opened"
+                      description={unopenableReason}
+                      after={
+                        <Button
+                          size="300"
+                          variant="Critical"
+                          fill="Soft"
+                          outlined
+                          radii="300"
+                          disabled={databaseAction !== null}
+                          onClick={handleResetIndex}
+                        >
+                          <Text size="T200">
+                            {databaseAction === 'reset'
+                              ? 'Making It Again...'
+                              : 'Delete and Make Again'}
+                          </Text>
+                        </Button>
+                      }
+                    />
+                  )}
+                  {resetError && (
+                    <Text size="T200" style={{ color: color.Critical.Main }}>
+                      {resetError}
+                    </Text>
+                  )}
+                </SequenceCard>
+              )}
 
               {/* Shown while indexing is off too, as in v1.9.3 it kept what was
                   indexed: what is kept can still be deleted. */}

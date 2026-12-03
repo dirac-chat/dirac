@@ -78,6 +78,8 @@ extern "C" {
     fn index_attach(port: JsValue);
     #[wasm_bindgen(js_name = indexDetach)]
     fn index_detach();
+    #[wasm_bindgen(js_name = indexFail)]
+    fn index_fail();
     #[wasm_bindgen(js_name = indexRequest, catch)]
     async fn index_request(op: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = indexDestroy, catch)]
@@ -89,12 +91,31 @@ extern "C" {
 #[wasm_bindgen(js_name = attachIndex)]
 pub fn attach_index(port: JsValue) {
     index_attach(port);
+    index_moved();
+}
+
+/// Counts the times this account's index came or went (`attachIndex`,
+/// `detachIndex`, `failIndex`): the index's state is read again each time.
+static INDEX_EVENTS: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+fn index_moved() {
+    INDEX_EVENTS.send_modify(|events| *events = events.wrapping_add(1));
 }
 
 /// The tab ended this account's index worker and starts another.
 #[wasm_bindgen(js_name = detachIndex)]
 pub fn detach_index() {
     index_detach();
+    index_moved();
+}
+
+/// The tab ended the third index worker in a row that never opened the
+/// index: it fails here, and every request is told so.
+#[wasm_bindgen(js_name = failIndex)]
+pub fn fail_index() {
+    index_fail();
+    index_moved();
 }
 
 /// Why the index worker could not answer, from its error message.
@@ -102,6 +123,7 @@ fn index_failure(message: String) -> IndexFailure {
     match message.strip_prefix("unavailable:") {
         Some("noStorage") => IndexFailure::Unavailable(IndexUnavailable::NoStorage),
         Some("opening") => IndexFailure::Unavailable(IndexUnavailable::Opening),
+        Some("newer") => IndexFailure::Unavailable(IndexUnavailable::Newer),
         Some(_) => IndexFailure::Unavailable(IndexUnavailable::Failed),
         None => IndexFailure::Failed(message),
     }
@@ -281,6 +303,10 @@ impl Host for WebHost {
 
     fn keeps_search_index(&self) -> bool {
         true
+    }
+
+    fn search_index_events(&self, _slot: &str) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(INDEX_EVENTS.subscribe())
     }
 
     async fn search_index(&self, _slot: &str, op: Op) -> Result<Reply, IndexFailure> {

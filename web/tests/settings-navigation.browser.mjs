@@ -12,21 +12,77 @@ try {
   page.setDefaultTimeout(10000);
   page.on('pageerror', (error) => errors.push(error.message));
   const cdp = await page.context().newCDPSession(page);
+  // What the page did, for a wait that runs out: a failure in CI that does
+  // not happen elsewhere then says where the page stood.
+  await page.addInitScript(() => {
+    const events = [];
+    const start = performance.now();
+    const note = (what) => {
+      const pageState = document.querySelector('[data-testid="page-state"]')?.textContent;
+      events.push(
+        `${Math.round(performance.now() - start)}ms ${what} ` +
+          `depth=${window.history.state?.__diracModalHistoryDepth ?? 0} state=${pageState}`
+      );
+      if (events.length > 40) events.shift();
+    };
+    ['touchstart', 'touchend', 'touchcancel'].forEach((type) =>
+      window.addEventListener(type, () => note(type), true)
+    );
+    window.addEventListener('popstate', () => note('popstate'));
+    window.addEventListener('resize', () => note('resize'));
+    const { pushState, back } = window.history;
+    window.history.pushState = (...args) => {
+      note('pushState');
+      pushState.apply(window.history, args);
+    };
+    window.history.back = () => {
+      note('back');
+      back.apply(window.history);
+    };
+    /** @type {any} */ (window).settingsNavEvents = events;
+  });
+  const explain = (wait) =>
+    wait.catch(async (error) => {
+      const seen = await page
+        .evaluate(() => {
+          const el = document.querySelector('[data-testid="page"]');
+          const layer = el?.parentElement?.parentElement;
+          return {
+            state: document.querySelector('[data-testid="page-state"]')?.textContent,
+            depth: window.history.state?.__diracModalHistoryDepth ?? 0,
+            left: el?.getBoundingClientRect().left,
+            transform: layer?.style.transform,
+            transition: layer?.style.transition,
+            rootScrollLeft: layer?.parentElement?.scrollLeft,
+            focused: document.activeElement?.outerHTML.slice(0, 80),
+            events: /** @type {any} */ (window).settingsNavEvents,
+          };
+        })
+        .catch((reason) => String(reason));
+      console.error('The page when the wait ran out:', JSON.stringify(seen, null, 1));
+      throw error;
+    });
   const state = async (expected) =>
-    page.waitForFunction(
-      (value) => document.querySelector('[data-testid="page-state"]')?.textContent === value,
-      expected
+    explain(
+      page.waitForFunction(
+        (value) => document.querySelector('[data-testid="page-state"]')?.textContent === value,
+        expected
+      )
     );
   const depth = async (expected) =>
-    page.waitForFunction(
-      (value) => (history.state?.__diracModalHistoryDepth ?? 0) === value,
-      expected
+    explain(
+      page.waitForFunction(
+        (value) => (history.state?.__diracModalHistoryDepth ?? 0) === value,
+        expected
+      )
     );
   const position = async (expected) =>
-    page.waitForFunction((x) => {
-      const el = document.querySelector('[data-testid="page"]');
-      return el && Math.abs(el.getBoundingClientRect().left - x) < 1;
-    }, expected);
+    explain(
+      page.waitForFunction((x) => {
+        const el = document.querySelector('[data-testid="page"]');
+        return el && Math.abs(el.getBoundingClientRect().left - x) < 1;
+      }, expected)
+    );
   /** @param {'touchEnd' | 'touchCancel'} [end] */
   async function swipe(x1, y1, x2, y2, duration = 250, end = 'touchEnd') {
     await cdp.send('Input.dispatchTouchEvent', {

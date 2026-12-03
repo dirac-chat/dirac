@@ -23,12 +23,12 @@ import {
 } from 'folds';
 import { useAtomValue } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page';
 import { SettingsModal } from '../../components/SettingsModal';
 import { useRooms } from '../../hooks/useRooms';
-import { useAccount, useReplica, useStreamValue } from '../../../backend/hooks';
+import { useAccount, useReplica, useStreamItem, useStreamValue } from '../../../backend/hooks';
 import { searchCountKey, searchKey } from './searchKeys';
 import { _SearchPathSearchParams } from '../../pages/paths';
 import { useSetting } from '../../state/hooks/settings';
@@ -514,20 +514,18 @@ export function MessageSearch({
 
   const searchMessages = useMessageSearch(msgSearchParams);
   const searchCount = useMessageSearchCount(msgSearchParams);
-  // Text that left the index leaves the results shown: they are read again,
-  // every page shown, when the index removes something.
-  const queryClient = useQueryClient();
-  const removals = useSearchIndexState()?.removals;
-  const removalsShown = useRef(removals);
-  useEffect(() => {
-    if (removals === undefined || removals === removalsShown.current) return;
-    const first = removalsShown.current === undefined;
-    removalsShown.current = removals;
-    if (first) return;
-    queryClient.invalidateQueries({ queryKey: searchKey(account) });
-    queryClient.invalidateQueries({ queryKey: searchCountKey(account) });
-  }, [removals, account, queryClient]);
+  // Results are kept per login, and, from this device's index, per
+  // generation of its removals, which never repeats: text that left the
+  // index is never shown from what was found before, here or after coming
+  // back. Without a generation the backend vouches for (the index is
+  // unavailable, or its removals could not be written down) nothing found
+  // before is shown and nothing is searched.
+  const slot = useStreamItem('accounts', {}, undefined, account)?.slot;
+  const indexState = useSearchIndexState();
+  const generation = searchMode === 'encrypted' ? indexState?.generation : 0;
   const searchEnabled =
+    slot !== undefined &&
+    generation !== undefined &&
     !encryptedSearchDisabled &&
     !encryptedSearchUnavailable &&
     !noRoomsInScope &&
@@ -535,29 +533,39 @@ export function MessageSearch({
       ? !!msgSearchParams.term
       : !!msgSearchParams.term || hasEncryptedFilters);
 
-  const { status, data, error, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } =
-    useInfiniteQuery({
-      enabled: searchEnabled,
-      queryKey: searchKey(
-        account,
-        msgSearchParams.kind,
-        msgSearchParams.term,
-        msgSearchParams.order,
-        msgSearchParams.rooms,
-        msgSearchParams.senders,
-        msgSearchParams.mentionedUserIds,
-        msgSearchParams.domains,
-        msgSearchParams.reactions,
-        msgSearchParams.mentionedUser,
-        msgSearchParams.mentionedRoom,
-        msgSearchParams.hasTypes,
-        msgSearchParams.afterTs,
-        msgSearchParams.beforeTs
-      ),
-      queryFn: ({ pageParam, signal }) => searchMessages(pageParam, signal),
-      initialPageParam: '',
-      getNextPageParam: (lastPage) => lastPage.nextToken,
-    });
+  const {
+    status,
+    data: found,
+    error,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isRefetchError,
+    refetch,
+  } = useInfiniteQuery({
+    enabled: searchEnabled,
+    queryKey: searchKey(
+      account,
+      slot,
+      generation,
+      msgSearchParams.kind,
+      msgSearchParams.term,
+      msgSearchParams.order,
+      msgSearchParams.rooms,
+      msgSearchParams.senders,
+      msgSearchParams.mentionedUserIds,
+      msgSearchParams.domains,
+      msgSearchParams.reactions,
+      msgSearchParams.mentionedUser,
+      msgSearchParams.mentionedRoom,
+      msgSearchParams.hasTypes,
+      msgSearchParams.afterTs,
+      msgSearchParams.beforeTs
+    ),
+    queryFn: ({ pageParam, signal }) => searchMessages(pageParam, signal),
+    initialPageParam: '',
+    getNextPageParam: (lastPage) => lastPage.nextToken,
+  });
   const {
     data: totalResultCount,
     status: totalCountStatus,
@@ -567,6 +575,8 @@ export function MessageSearch({
     enabled: showResultCount && searchEnabled && status === 'success',
     queryKey: searchCountKey(
       account,
+      slot,
+      generation,
       msgSearchParams.kind,
       msgSearchParams.term,
       msgSearchParams.rooms,
@@ -583,6 +593,9 @@ export function MessageSearch({
     queryFn: ({ signal }) => searchCount(signal),
   });
 
+  // What a refresh that failed would have replaced is not shown either, nor
+  // anything while the search cannot run.
+  const data = isRefetchError || !searchEnabled ? undefined : found;
   const groups = useMemo(() => data?.pages.flatMap((result) => result.groups) ?? [], [data]);
   const unencryptedTotalCount = data?.pages[0]?.totalCount;
   const displayedTotalCount =
@@ -810,6 +823,19 @@ export function MessageSearch({
   useEffect(() => {
     encryptedRefreshRetryKeyRef.current = undefined;
   }, [encryptedSearchRetryKey]);
+
+  // A search the index could not answer, as while it opened, is asked again
+  // by itself once the index is ready.
+  const indexReady = indexState !== undefined && !indexState.unavailable;
+  const wasIndexReady = useRef(indexReady);
+  useEffect(() => {
+    const before = wasIndexReady.current;
+    wasIndexReady.current = indexReady;
+    if (!indexReady || before || searchMode !== 'encrypted' || status !== 'error') return;
+    refetch().then((result) => {
+      if (result.isSuccess && showResultCount) refetchCount();
+    });
+  }, [indexReady, searchMode, status, refetch, refetchCount, showResultCount]);
 
   // An encrypted search that found nothing is tried once more when the sync
   // comes up: the index may have been filled in the meantime.

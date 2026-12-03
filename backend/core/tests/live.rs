@@ -19,17 +19,17 @@ use dirac_core::protocol::{
         RegistrationStatus, ResetPasswordParams, SsoAction, SsoUrlParams,
     },
     crypto::{
-        EnableRecoveryParams, ExportKeysParams, ImportKeysParams, KeyChangeParams, RecoverParams,
-        ResetIdentityParams,
+        DisableRecoveryPlan, EnableRecoveryParams, ExportKeysParams, ImportKeysParams,
+        KeyChangeParams, RecoverParams, ResetIdentityParams,
     },
     devices::{DeleteDevicesParams, RenameDeviceParams},
     media::{CancelUploadParams, FileRef, UploadParams},
     notifications::ListNotificationsParams,
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
-        AccountDataParams, CreateRoomParams, GetStateParams, JoinParams, MarkRoomReadParams,
-        MemberActionParams, RoomParams, RoomStateParams, SetAccountDataParams, SetStateParams,
-        UserParams, WarmParams,
+        AccountDataParams, CreateRoomParams, EventAtParams, GetStateParams, JoinParams,
+        MarkRoomReadParams, MemberActionParams, RoomParams, RoomStateParams, SetAccountDataParams,
+        SetStateParams, UserParams, WarmParams,
     },
     timeline::{
         Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams, ReactParams,
@@ -545,6 +545,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
     hold_the_identity(&mut ui, &bob, &accounts[1].password).await;
     an_unverified_device_verifies_a_user(&mut ui, &homeserver, &accounts[0], &alice, &bob).await;
     users_verify_each_other(&mut ui, &alice, &bob).await;
+    a_spare_device_steps_aside(&mut ui, &homeserver, &accounts[1], &alice, &bob).await;
 
     // Removing an account logs it out and deletes what it stored.
     let bob_slot = ui.replica(accounts_sub).keyed[&bob]["slot"]
@@ -664,47 +665,78 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
     let bob_flow = ui
         .subscribe::<p::VerificationStream>(Some(bob), Empty {})
         .await;
-    ui.request::<p::VerificationRequestUser>(
-        Some(alice),
-        RequestUserVerificationParams {
-            user_id: bob.to_owned(),
-            can_scan: false,
-        },
-    )
-    .await;
-    let (flow_id, room_id) = ui
-        .wait(alice_flow, "the request to be out", |r| {
-            (r.value["phase"] == "requested"
-                && r.value["incoming"] == false
-                && r.value["otherUserId"] == bob)
-                .then(|| {
-                    Some((
-                        r.value["flowId"].as_str()?.to_owned(),
-                        r.value["roomId"].as_str()?.to_owned(),
-                    ))
-                })
-                .flatten()
+    // A first request is where plaintext answers in Bob's name are tried:
+    // Bob's device takes none of them. The SDK on Alice's side, as upstream,
+    // takes a room event of a request from the user it asked by sender alone,
+    // plaintext or not, so the made-up cancel may end the request there, and
+    // nothing here counts on whether it does. Bob ends it, and the
+    // verification itself goes on with a second request.
+    let mut joined = false;
+    let (flow_id, _room_id) = loop {
+        ui.request::<p::VerificationRequestUser>(
+            Some(alice),
+            RequestUserVerificationParams {
+                user_id: bob.to_owned(),
+                can_scan: false,
+            },
+        )
+        .await;
+        let (flow_id, room_id) = ui
+            .wait(alice_flow, "the request to be out", |r| {
+                (r.value["phase"] == "requested"
+                    && r.value["incoming"] == false
+                    && r.value["otherUserId"] == bob)
+                    .then(|| {
+                        Some((
+                            r.value["flowId"].as_str()?.to_owned(),
+                            r.value["roomId"].as_str()?.to_owned(),
+                        ))
+                    })
+                    .flatten()
+            })
+            .await;
+
+        // The request waits in the direct chat Bob is invited to.
+        if !joined {
+            ui.request::<p::RoomJoin>(
+                Some(bob),
+                JoinParams {
+                    id_or_alias: room_id.clone(),
+                    via: vec![],
+                },
+            )
+            .await;
+        }
+        ui.wait(bob_flow, "the request to reach Bob", |r| {
+            (r.value["flowId"] == flow_id.as_str()
+                && r.value["phase"] == "requested"
+                && r.value["incoming"] == true
+                && r.value["otherUserId"] == alice
+                && r.value["roomId"] == room_id.as_str())
+            .then_some(())
         })
         .await;
-
-    // The request waits in the direct chat Bob is invited to.
-    ui.request::<p::RoomJoin>(
-        Some(bob),
-        JoinParams {
-            id_or_alias: room_id.clone(),
-            via: vec![],
-        },
-    )
-    .await;
-    ui.wait(bob_flow, "the request to reach Bob", |r| {
-        (r.value["flowId"] == flow_id.as_str()
-            && r.value["phase"] == "requested"
-            && r.value["incoming"] == true
-            && r.value["otherUserId"] == alice
-            && r.value["roomId"] == room_id.as_str())
-        .then_some(())
-    })
-    .await;
+        if joined {
+            break (flow_id, room_id);
+        }
+        joined = true;
+        forged_answers_end_nothing(ui, bob, &room_id, &flow_id, bob_flow).await;
+        let ended = |r: &support::Replica| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "cancelled").then_some(())
+        };
+        ui.request::<p::VerificationCancel>(
+            Some(bob),
+            CancelVerificationParams {
+                flow_id: flow_id.clone(),
+                mismatch: false,
+            },
+        )
+        .await;
+        ui.wait(bob_flow, "Bob to end the first request", ended)
+            .await;
+        ui.wait(alice_flow, "the first request to end for Alice", ended)
+            .await;
+    };
     let flow = || VerificationParams {
         flow_id: flow_id.clone(),
     };
@@ -757,6 +789,256 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
     }
     ui.unsubscribe(alice_vouches);
     ui.unsubscribe(bob_vouches);
+}
+
+/// Alice asks Bob, who has a second device: that one answers, and the first
+/// closes the request with a line that says so, sending nothing. A second
+/// request from Alice then reaches both, and the first answers it.
+async fn a_spare_device_steps_aside(
+    ui: &mut Ui,
+    homeserver: &str,
+    account: &TestAccount,
+    alice: &str,
+    bob: &str,
+) {
+    let dir = data_dir("talk-second-bob");
+    let backend = start(&dir).await;
+    let mut other = Ui::connect(&backend);
+    assert_eq!(login(&mut other, homeserver, account).await, bob);
+    let session = other
+        .subscribe::<p::SessionStream>(Some(bob), Empty {})
+        .await;
+    other
+        .wait(session, "Bob's second device to load its rooms", |r| {
+            (r.value["roomListLoaded"] == true).then_some(())
+        })
+        .await;
+    let alice_flow = ui
+        .subscribe::<p::VerificationStream>(Some(alice), Empty {})
+        .await;
+    let bob_flow = ui
+        .subscribe::<p::VerificationStream>(Some(bob), Empty {})
+        .await;
+    let second_flow = other
+        .subscribe::<p::VerificationStream>(Some(bob), Empty {})
+        .await;
+
+    // Alice's device may ask before it heard of Bob's new device, which then
+    // cannot read the request: Alice asks again.
+    let ask = async |ui: &mut Ui, other: &mut Ui, what: &str| loop {
+        ui.request::<p::VerificationRequestUser>(
+            Some(alice),
+            RequestUserVerificationParams {
+                user_id: bob.to_owned(),
+                can_scan: false,
+            },
+        )
+        .await;
+        let flow_id = ui
+            .wait(alice_flow, "Alice's request to be out", |r| {
+                (r.value["phase"] == "requested"
+                    && r.value["incoming"] == false
+                    && r.value["otherUserId"] == bob)
+                    .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                    .flatten()
+            })
+            .await;
+        let shown = |r: &support::Replica| {
+            (r.value["flowId"] == flow_id.as_str()
+                && r.value["phase"] == "requested"
+                && r.value["incoming"] == true)
+                .then_some(())
+        };
+        ui.wait(bob_flow, what, shown).await;
+        let reached = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            other.wait(second_flow, what, shown),
+        )
+        .await
+        .is_ok();
+        if reached {
+            break flow_id;
+        }
+        eprintln!("Bob's second device did not get the request, Alice asks again");
+        ui.request::<p::VerificationCancel>(
+            Some(alice),
+            CancelVerificationParams {
+                flow_id,
+                mismatch: false,
+            },
+        )
+        .await;
+    };
+
+    // The second device answers: the first says so, and Alice's request goes
+    // on with the second.
+    let flow_id = ask(ui, &mut other, "the request to reach both of Bob's devices").await;
+    other
+        .request::<p::VerificationAccept>(
+            Some(bob),
+            AcceptVerificationParams {
+                flow_id: flow_id.clone(),
+                can_scan: false,
+            },
+        )
+        .await;
+    ui.wait(bob_flow, "the first device to step aside", |r| {
+        (r.value["flowId"] == flow_id.as_str()
+            && r.value["phase"] == "cancelled"
+            && r.value["endedElsewhere"] == "answered")
+            .then_some(())
+    })
+    .await;
+    // The first device sent no cancel: the verification goes on with the
+    // second, which shows the same emoji as Alice, and she ends it herself.
+    let emojis = |flow_id: String| {
+        move |r: &support::Replica| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "compare")
+                .then(|| r.value["emojis"].clone())
+        }
+    };
+    let on_alice = ui
+        .wait(alice_flow, "emoji for Alice", emojis(flow_id.clone()))
+        .await;
+    let on_second = other
+        .wait(
+            second_flow,
+            "emoji on Bob's second device",
+            emojis(flow_id.clone()),
+        )
+        .await;
+    assert_eq!(on_alice, on_second);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < until {
+        ui.pump(std::time::Duration::from_millis(500)).await;
+    }
+    let shown = &ui.replica(alice_flow).value;
+    assert_eq!(shown["flowId"], flow_id.as_str(), "{shown}");
+    assert_eq!(shown["phase"], "compare", "{shown}");
+    ui.request::<p::VerificationCancel>(
+        Some(alice),
+        CancelVerificationParams {
+            flow_id: flow_id.clone(),
+            mismatch: false,
+        },
+    )
+    .await;
+    other
+        .wait(second_flow, "the second device to be told", |r| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "cancelled").then_some(())
+        })
+        .await;
+
+    // A second request reaches both, and the first device answers it this
+    // time: the two compare emoji, and the second steps aside.
+    let again = ask(ui, &mut other, "the second request to reach both devices").await;
+    assert_ne!(again, flow_id);
+    ui.request::<p::VerificationAccept>(
+        Some(bob),
+        AcceptVerificationParams {
+            flow_id: again.clone(),
+            can_scan: false,
+        },
+    )
+    .await;
+    other
+        .wait(second_flow, "the second device to step aside", |r| {
+            (r.value["flowId"] == again.as_str()
+                && r.value["phase"] == "cancelled"
+                && r.value["endedElsewhere"] == "answered")
+                .then_some(())
+        })
+        .await;
+    let on_alice = ui
+        .wait(alice_flow, "emoji for Alice", emojis(again.clone()))
+        .await;
+    let on_bob = ui
+        .wait(bob_flow, "emoji for Bob", emojis(again.clone()))
+        .await;
+    assert_eq!(on_alice, on_bob);
+    let flow = || VerificationParams {
+        flow_id: again.clone(),
+    };
+    ui.request::<p::VerificationConfirm>(Some(alice), flow())
+        .await;
+    ui.request::<p::VerificationConfirm>(Some(bob), flow())
+        .await;
+    let done = |r: &support::Replica| (r.value["phase"] == "done").then_some(());
+    ui.wait(alice_flow, "Alice to be done", done).await;
+    ui.wait(bob_flow, "Bob to be done", done).await;
+
+    ui.unsubscribe(alice_flow);
+    ui.unsubscribe(bob_flow);
+    drop(other);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Plaintext events in Bob's name in the encrypted direct chat, as if
+/// another of his devices took up, canceled or finished the request, which
+/// the homeserver could make up: they end nothing, and the request still
+/// waits for Bob's answer.
+async fn forged_answers_end_nothing(
+    ui: &mut Ui,
+    bob: &str,
+    room_id: &str,
+    flow_id: &str,
+    bob_flow: u32,
+) {
+    let relates = json!({ "rel_type": "m.reference", "event_id": flow_id });
+    let forged = [
+        (
+            "m.key.verification.ready",
+            json!({
+                "from_device": "FORGEDDEVICE",
+                "methods": ["m.sas.v1"],
+                "m.relates_to": relates,
+            }),
+        ),
+        (
+            "m.key.verification.cancel",
+            json!({ "code": "m.user", "reason": "forged", "m.relates_to": relates }),
+        ),
+        (
+            "m.key.verification.done",
+            json!({ "m.relates_to": relates }),
+        ),
+        (
+            "m.room.message",
+            json!({ "msgtype": "m.text", "body": "after the forged answers" }),
+        ),
+    ];
+    for (index, (kind, content)) in forged.into_iter().enumerate() {
+        ui.request::<p::RawRequest>(
+            Some(bob),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/send/{kind}/forged{index}"),
+                query: None,
+                body: Some(content),
+            },
+        )
+        .await;
+    }
+    // Once the message after them shows, the sync took them in.
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(bob), live_timeline(room_id))
+        .await;
+    ui.wait(timeline, "the message after the forged answers", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "after the forged answers")
+            .then_some(())
+    })
+    .await;
+    ui.unsubscribe(timeline);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < until {
+        ui.pump(std::time::Duration::from_millis(500)).await;
+    }
+    let shown = &ui.replica(bob_flow).value;
+    assert_eq!(shown["flowId"], flow_id, "{shown}");
+    assert_eq!(shown["phase"], "requested", "{shown}");
 }
 
 /// A new device of Alice's, not verified itself, verifies Bob, whom Alice's
@@ -1886,8 +2168,16 @@ async fn recovery_and_backup_are_managed(
         .as_str()
         .expect("the other client's backup")
         .to_owned();
+    let plan = ui
+        .request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
+        .await;
+    assert_eq!(
+        plan.backup.as_deref(),
+        Some(other_backup.as_str()),
+        "{plan:?}"
+    );
     let refused = ui
-        .try_request::<p::CryptoDisableRecovery>(Some(account), Empty {})
+        .try_request::<p::CryptoDisableRecovery>(Some(account), plan)
         .await
         .expect_err("no turning off over another device's backup");
     assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
@@ -1930,9 +2220,37 @@ async fn recovery_and_backup_are_managed(
     })
     .await;
 
+    // Turning recovery off deletes the backup the user was told it deletes,
+    // or nothing: told there was none, it turns nothing off.
+    let plan = ui
+        .request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
+        .await;
+    let (own_backup, _) = backup_and_recovery(ui, account).await;
+    assert_eq!(
+        plan.backup.as_deref(),
+        own_backup.as_str(),
+        "{plan:?} {own_backup}"
+    );
+    assert!(plan.backup.is_some(), "{plan:?}");
+    let refused = ui
+        .try_request::<p::CryptoDisableRecovery>(Some(account), DisableRecoveryPlan::default())
+        .await
+        .expect_err("no turning off a backup the user was not told of");
+    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    assert!(
+        refused.message.contains("nothing was turned off"),
+        "{refused:?}"
+    );
+    let (still, default_key) = backup_and_recovery(ui, account).await;
+    assert_eq!(still, own_backup, "the backup stays");
+    assert!(
+        default_key["key"].is_string(),
+        "recovery stays: {default_key}"
+    );
+
     // Turning recovery off deletes the backup and the secret storage, and
     // records the backup as turned off.
-    ui.request::<p::CryptoDisableRecovery>(Some(account), Empty {})
+    ui.request::<p::CryptoDisableRecovery>(Some(account), plan)
         .await;
     ui.wait(session, "recovery to be off", |r| {
         (r.value["recovery"] == "disabled").then_some(())
@@ -1976,7 +2294,11 @@ async fn recovery_and_backup_are_managed(
     let (no_backup, default_key) = backup_and_recovery(ui, account).await;
     assert!(no_backup.is_null(), "still no key backup: {no_backup}");
     assert!(default_key["key"].is_string(), "{default_key}");
-    ui.request::<p::CryptoDisableRecovery>(Some(account), Empty {})
+    let plan = ui
+        .request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
+        .await;
+    assert_eq!(plan, DisableRecoveryPlan::default(), "no backup to delete");
+    ui.request::<p::CryptoDisableRecovery>(Some(account), plan)
         .await;
     ui.wait(session, "recovery to be off again", |r| {
         (r.value["recovery"] == "disabled").then_some(())
@@ -2163,6 +2485,21 @@ async fn a_new_device_is_verified_by_another() {
         &ivan,
     )
     .await;
+    // The second device was asked too: it says that another device took
+    // the request up.
+    let third_request = third.replica(third_flow).value["flowId"].clone();
+    second
+        .wait(
+            second_flow,
+            "the second to say the request was answered",
+            |r| {
+                (r.value["flowId"] == third_request
+                    && r.value["phase"] == "cancelled"
+                    && r.value["endedElsewhere"] == "answered")
+                    .then_some(())
+            },
+        )
+        .await;
     third
         .wait(third_session, "the third device to be verified", |r| {
             ready(r, "enabled", true)
@@ -3362,6 +3699,864 @@ async fn a_thread_keeps_its_replies_together() {
             .any(|(_, body)| *body == "a boat"),
         "a thread reply does not show in the room's timeline"
     );
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sends a text message and waits until the sender's timeline has its event
+/// ID.
+async fn send_text(
+    ui: &mut Ui,
+    account: &str,
+    timeline: u32,
+    room_id: &str,
+    content: Value,
+    reply_to: Option<&str>,
+) -> String {
+    let body = content["body"].as_str().unwrap_or_default().to_owned();
+    ui.request::<p::TimelineSend>(
+        Some(account),
+        SendParams {
+            room_id: room_id.to_owned(),
+            focus: Focus::Live,
+            content,
+            event_type: None,
+            reply_to: reply_to.map(str::to_owned),
+            txn_id: None,
+        },
+    )
+    .await;
+    ui.wait(timeline, "the message to be sent", |r| {
+        messages(&r.list)
+            .iter()
+            .rev()
+            .find(|(_, b)| *b == body)
+            .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
+    })
+    .await
+}
+
+/// Sends an edit and waits until the sender's timeline shows it on the
+/// message it edits.
+async fn send_edit(
+    ui: &mut Ui,
+    account: &str,
+    timeline: u32,
+    room_id: &str,
+    target: &str,
+    content: Value,
+) {
+    let body = content["m.new_content"]["body"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    ui.request::<p::TimelineSend>(
+        Some(account),
+        SendParams {
+            room_id: room_id.to_owned(),
+            focus: Focus::Live,
+            content,
+            event_type: None,
+            reply_to: None,
+            txn_id: None,
+        },
+    )
+    .await;
+    ui.wait(timeline, "the edit to show", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(item, b)| item["eventId"] == target && *b == body)
+            .then_some(())
+    })
+    .await
+}
+
+/// The bodies of mentions, as they read now.
+fn mention_bodies(items: &[p::timeline::EventItem]) -> Vec<String> {
+    items
+        .iter()
+        .map(|item| match &item.body {
+            p::timeline::EventBody::Message { content, .. } => {
+                content["body"].as_str().unwrap_or_default().to_owned()
+            }
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+/// What a look found, read as the menu reads it: each message as it is
+/// now, and none that no longer mentions the user.
+async fn read_mentions(
+    ui: &mut Ui,
+    account: &str,
+    room_id: &str,
+    ids: impl IntoIterator<Item = String>,
+    names: bool,
+) -> Vec<p::timeline::EventItem> {
+    let mut items = Vec::new();
+    for event_id in ids {
+        let read = ui
+            .request::<p::RoomMention>(
+                Some(account),
+                p::timeline::MentionParams {
+                    room_id: room_id.to_owned(),
+                    event_id,
+                    names,
+                },
+            )
+            .await;
+        items.extend(read.item);
+    }
+    items
+}
+
+fn found_ids(page: &p::timeline::Mentions) -> Vec<String> {
+    page.found.iter().map(|f| f.event_id.clone()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recent_mentions_are_found_in_the_history() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // Accounts whose other tests count neither devices nor notifications:
+    // this one adds a device to each, and notifications to both.
+    assert!(accounts.len() >= 10, "this test needs a tenth account");
+    let dir = data_dir("mentions");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let ivan = login(&mut ui, &homeserver, &accounts[6]).await;
+    let judy = login(&mut ui, &homeserver, &accounts[9]).await;
+    let judy_local = judy
+        .trim_start_matches('@')
+        .split(':')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    // An encrypted room: what is looked through is decrypted.
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&ivan),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Signal box",
+                    "invite": [judy.as_str()],
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let judy_rooms = ui.subscribe::<p::Rooms>(Some(&judy), Empty {}).await;
+    ui.wait(judy_rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&judy),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let ivan_rooms = ui.subscribe::<p::Rooms>(Some(&ivan), Empty {}).await;
+    ui.wait(ivan_rooms, "the room on Ivan's side", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    let members = ui
+        .subscribe::<p::Members>(
+            Some(&ivan),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    membership(&mut ui, members, &judy, "joined").await;
+    let ivan_timeline = ui
+        .subscribe::<p::Timeline>(Some(&ivan), live_timeline(&room_id))
+        .await;
+    let judy_timeline = ui
+        .subscribe::<p::Timeline>(Some(&judy), live_timeline(&room_id))
+        .await;
+
+    let pill = |text: &str| {
+        json!({
+            "msgtype": "m.text",
+            "body": format!("{judy_local}: {text}"),
+            "format": "org.matrix.custom.html",
+            "formatted_body": format!(
+                "<a href=\"https://matrix.to/#/{judy}\">{judy_local}</a>: {text}"
+            ),
+            "m.mentions": { "user_ids": [judy.as_str()] },
+        })
+    };
+    let plain = |text: &str| json!({ "msgtype": "m.text", "body": text, "m.mentions": {} });
+    let edit = |target: &str, new_content: Value| {
+        let body = format!("* {}", new_content["body"].as_str().unwrap());
+        json!({
+            "msgtype": "m.text",
+            "body": body,
+            "m.new_content": new_content,
+            "m.mentions": new_content["m.mentions"].clone(),
+            "m.relates_to": { "rel_type": "m.replace", "event_id": target },
+        })
+    };
+
+    let greeting = send_text(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        plain("hello everyone"),
+        None,
+    )
+    .await;
+    let answer = send_text(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        pill("the points need oiling"),
+        Some(&greeting),
+    )
+    .await;
+    send_text(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        plain(&format!("ask {judy_local} about the levers")),
+        None,
+    )
+    .await;
+    // A message that mentions her only once it is edited, and one that no
+    // longer does after its edit.
+    let draft = send_text(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        plain("draft"),
+        None,
+    )
+    .await;
+    send_edit(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        &draft,
+        edit(&draft, pill("the signal is green")),
+    )
+    .await;
+    let retracted = send_text(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        pill("wrong person"),
+        None,
+    )
+    .await;
+    send_edit(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        &retracted,
+        edit(&retracted, plain("never mind")),
+    )
+    .await;
+    for n in 1..=8 {
+        send_text(
+            &mut ui,
+            &ivan,
+            ivan_timeline,
+            &room_id,
+            plain(&format!("filler {n}")),
+            None,
+        )
+        .await;
+    }
+    // Her own mention of herself does not count.
+    send_text(
+        &mut ui,
+        &judy,
+        judy_timeline,
+        &room_id,
+        pill("note to self"),
+        None,
+    )
+    .await;
+    ui.wait(
+        judy_timeline,
+        "the history to be readable on Judy's side",
+        |r| {
+            messages(&r.list)
+                .iter()
+                .any(|(_, body)| *body == "filler 8")
+                .then_some(())
+        },
+    )
+    .await;
+
+    let page = |names: bool, from: Option<String>, until: Option<String>, limit: u32| {
+        p::timeline::MentionsParams {
+            room_id: room_id.clone(),
+            names,
+            from,
+            until,
+            limit,
+            scan: None,
+        }
+    };
+
+    // The whole history at once: the mentions by ID, newest first, as they
+    // read now.
+    let all = ui
+        .request::<p::RoomMentions>(Some(&judy), page(false, None, None, 1000))
+        .await;
+    let signal = format!("{judy_local}: the signal is green");
+    let points = format!("{judy_local}: the points need oiling");
+    let all_read = read_mentions(&mut ui, &judy, &room_id, found_ids(&all), false).await;
+    assert_eq!(mention_bodies(&all_read), [signal.clone(), points.clone()]);
+    assert_eq!(all.undecryptable, 0, "every message was read");
+    assert!(all.end.is_none(), "one page held the whole history");
+    assert!(!all.reached);
+    let edited = &all_read[0];
+    assert!(edited.edited, "the edit is shown");
+    assert_eq!(edited.event_id.as_deref(), Some(draft.as_str()));
+    assert_eq!(edited.sender, ivan);
+    // The mention that answers another message says which.
+    let replied = &all_read[1];
+    assert_eq!(replied.event_id.as_deref(), Some(answer.as_str()));
+    let reply = replied.in_reply_to.as_ref().expect("the answer replies");
+    assert_eq!(reply.event_id, greeting);
+    match &reply.event {
+        p::timeline::Embedded::Ready { event } => match &event.body {
+            p::timeline::EventBody::Message { content, .. } => {
+                assert_eq!(content["body"], "hello everyone")
+            }
+            other => panic!("the greeting: {other:?}"),
+        },
+        other => panic!("the replied-to message: {other:?}"),
+    }
+
+    // With names, the message that only names her counts too.
+    let named = ui
+        .request::<p::RoomMentions>(Some(&judy), page(true, None, None, 1000))
+        .await;
+    let named_read = read_mentions(&mut ui, &judy, &room_id, found_ids(&named), true).await;
+    assert_eq!(
+        mention_bodies(&named_read),
+        [
+            signal.clone(),
+            format!("ask {judy_local} about the levers"),
+            points.clone(),
+        ]
+    );
+
+    // Page by page, the same history is looked through to its start.
+    let mut from = None;
+    let mut scanned = 0;
+    let mut found = Vec::new();
+    let mut pages = 0;
+    loop {
+        let part = ui
+            .request::<p::RoomMentions>(Some(&judy), page(false, from.clone(), None, 4))
+            .await;
+        pages += 1;
+        scanned += part.scanned;
+        found.extend(found_ids(&part));
+        if part.end.is_none() {
+            break;
+        }
+        assert!(pages < 100, "the history ends");
+        from = part.end;
+    }
+    assert!(pages > 3, "the history took several pages");
+    assert_eq!(scanned, all.scanned, "every event was looked at once");
+    // Read as the menu reads them, whatever order the pages came in: an
+    // edit and its message on different pages count as the message reads
+    // now.
+    let shown: Vec<String> = read_mentions(&mut ui, &judy, &room_id, found.clone(), false)
+        .await
+        .into_iter()
+        .filter_map(|item| item.event_id)
+        .collect();
+    assert!(shown.contains(&answer), "{shown:?}");
+    assert!(shown.contains(&draft), "{shown:?}");
+    assert!(!shown.contains(&retracted), "{shown:?}");
+
+    // Looking again from the newest event stops where the last look began,
+    // and what came since is all it reads.
+    let newest = all.newest.clone().expect("the page had events");
+    let again = ui
+        .request::<p::RoomMentions>(Some(&judy), page(false, None, Some(newest.clone()), 1000))
+        .await;
+    assert!(again.reached);
+    assert_eq!(again.scanned, 0);
+    assert!(again.end.is_none());
+    let later = send_text(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        pill("one more thing"),
+        None,
+    )
+    .await;
+    ui.wait(judy_timeline, "the new mention on Judy's side", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| body.ends_with("one more thing"))
+            .then_some(())
+    })
+    .await;
+    let since = ui
+        .request::<p::RoomMentions>(Some(&judy), page(false, None, Some(newest.clone()), 1000))
+        .await;
+    assert!(since.reached);
+    assert_eq!(since.scanned, 1);
+    assert_eq!(since.newest.as_deref(), Some(later.as_str()));
+    let since_read = read_mentions(&mut ui, &judy, &room_id, found_ids(&since), false).await;
+    assert_eq!(
+        mention_bodies(&since_read),
+        [format!("{judy_local}: one more thing")]
+    );
+
+    // What the events this device holds say, without asking the homeserver:
+    // the menu shows them at once when it opens.
+    let loaded = ui
+        .request::<p::RoomMentionsLoaded>(Some(&judy), page(false, None, None, 1000))
+        .await;
+    let loaded_ids = found_ids(&loaded);
+    for id in [&later, &draft, &answer] {
+        assert!(loaded_ids.contains(id), "{loaded_ids:?}");
+    }
+    assert!(!loaded_ids.contains(&retracted), "{loaded_ids:?}");
+    assert_eq!(loaded.scanned, 0, "it says nothing of how far a scan got");
+
+    // The menu follows what changes: the events deleted or edited from now
+    // on are named.
+    let changes = ui
+        .subscribe::<p::EventChangesStream>(
+            Some(&judy),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    ui.wait(changes, "the first changes snapshot", |r| {
+        (r.snapshots > 0).then_some(())
+    })
+    .await;
+
+    // After a look, a mention is deleted, another is edited not to mention
+    // her, and an older message is edited to. Looking again at what came
+    // since says so.
+    ui.try_request::<p::RawRequest>(
+        Some(&ivan),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: format!("/_matrix/client/v3/rooms/{room_id}/redact/{answer}/mentions-redact"),
+            query: None,
+            body: Some(json!({})),
+        },
+    )
+    .await
+    .expect("the mention is deleted");
+    let welcome = format!("{judy_local}: hello and welcome");
+    send_edit(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        &greeting,
+        edit(&greeting, pill("hello and welcome")),
+    )
+    .await;
+    send_edit(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        &draft,
+        edit(&draft, plain("no signal after all")),
+    )
+    .await;
+    ui.wait(judy_timeline, "the changes on Judy's side", |r| {
+        let bodies = messages(&r.list);
+        let deleted = r
+            .list
+            .iter()
+            .any(|item| item["eventId"] == answer.as_str() && item["body"]["t"] == "redacted");
+        (deleted
+            && bodies.iter().any(|(_, body)| *body == welcome)
+            && bodies
+                .iter()
+                .any(|(_, body)| *body == "no signal after all"))
+        .then_some(())
+    })
+    .await;
+    // The deletion and both edits name the messages they change.
+    let named_changes = ui
+        .wait(changes, "the changed events named", |r| {
+            let named: Vec<String> = r.value["recent"]
+                .as_array()?
+                .iter()
+                .filter_map(|change| change["eventId"].as_str().map(str::to_owned))
+                .collect();
+            [&answer, &greeting, &draft]
+                .iter()
+                .all(|id| named.contains(id))
+                .then_some(named)
+        })
+        .await;
+    assert!(!named_changes.contains(&later), "{named_changes:?}");
+    let changed = ui
+        .request::<p::RoomMentions>(Some(&judy), page(false, None, Some(later.clone()), 1000))
+        .await;
+    assert!(changed.reached);
+    assert_eq!(found_ids(&changed), std::slice::from_ref(&greeting));
+    let changed_read = read_mentions(&mut ui, &judy, &room_id, found_ids(&changed), false).await;
+    assert_eq!(
+        mention_bodies(&changed_read),
+        std::slice::from_ref(&welcome)
+    );
+    assert!(changed_read[0].edited);
+    // What was found before and reads differently now is named, and reads
+    // as no mention at all.
+    for id in [&answer, &draft, &greeting] {
+        assert!(
+            changed.changed.contains(id),
+            "{id} in {:?}",
+            changed.changed
+        );
+    }
+    assert!(
+        read_mentions(
+            &mut ui,
+            &judy,
+            &room_id,
+            [answer.clone(), draft.clone()],
+            false
+        )
+        .await
+        .is_empty()
+    );
+
+    // An edit that is deleted leaves the message as it read before it.
+    let second_edit = ui
+        .try_request::<p::RawRequest>(
+            Some(&ivan),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/mentions-second-edit"
+                ),
+                query: None,
+                body: Some(edit(&greeting, pill("hello and welcome back"))),
+            },
+        )
+        .await
+        .expect("the second edit is sent");
+    let second_edit = second_edit["event_id"].as_str().unwrap().to_owned();
+    let back = format!("{judy_local}: hello and welcome back");
+    let mut reread = Vec::new();
+    for _ in 0..60 {
+        reread = mention_bodies(
+            &read_mentions(&mut ui, &judy, &room_id, [greeting.clone()], false).await,
+        );
+        if reread == [back.clone()] {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert_eq!(reread, [back], "the second edit reached her");
+    ui.try_request::<p::RawRequest>(
+        Some(&ivan),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: format!(
+                "/_matrix/client/v3/rooms/{room_id}/redact/{second_edit}/mentions-redact-edit"
+            ),
+            query: None,
+            body: Some(json!({})),
+        },
+    )
+    .await
+    .expect("the second edit is deleted");
+    // Once the deletion reached her, the message reads as before the edit.
+    for _ in 0..60 {
+        reread = mention_bodies(
+            &read_mentions(&mut ui, &judy, &room_id, [greeting.clone()], false).await,
+        );
+        if reread == [welcome.clone()] {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert_eq!(reread, [welcome]);
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_time_finds_the_first_event_sent_from_then() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // An account whose other tests count no devices.
+    assert!(accounts.len() >= 7, "this test needs seven accounts");
+    let dir = data_dir("event-at");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let ivan = login(&mut ui, &homeserver, &accounts[6]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&ivan),
+            CreateRoomParams {
+                request: json!({ "name": "Timetable" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&ivan), Empty {}).await;
+    ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&ivan), live_timeline(&room_id))
+        .await;
+    let text = |body: &str| json!({ "msgtype": "m.text", "body": body });
+    send_text(&mut ui, &ivan, timeline, &room_id, text("early"), None).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let first = send_text(&mut ui, &ivan, timeline, &room_id, text("first"), None).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let second = send_text(&mut ui, &ivan, timeline, &room_id, text("second"), None).await;
+    // Reactions have no place of their own in the timeline: one between two
+    // messages, and one at the very end.
+    let react = |target: &str, txn: &str| RawRequestParams {
+        method: "PUT".to_owned(),
+        path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.reaction/{txn}"),
+        query: None,
+        body: Some(json!({
+            "m.relates_to": { "rel_type": "m.annotation", "event_id": target, "key": "👍" },
+        })),
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let between = ui
+        .try_request::<p::RawRequest>(Some(&ivan), react(&first, "event-at-1"))
+        .await
+        .expect("a reaction")["event_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let third = send_text(&mut ui, &ivan, timeline, &room_id, text("third"), None).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let last = ui
+        .try_request::<p::RawRequest>(Some(&ivan), react(&second, "event-at-2"))
+        .await
+        .expect("a reaction")["event_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut sent_at = async |id: &str| {
+        raw_get(
+            &mut ui,
+            &ivan,
+            format!("/_matrix/client/v3/rooms/{room_id}/event/{id}"),
+        )
+        .await["origin_server_ts"]
+            .as_u64()
+            .expect("the reaction")
+    };
+    let reacted = sent_at(&between).await;
+    let reacted_last = sent_at(&last).await;
+    // When the homeserver says it was sent: a local echo has this device's
+    // clock.
+    let sent = raw_get(
+        &mut ui,
+        &ivan,
+        format!("/_matrix/client/v3/rooms/{room_id}/event/{first}"),
+    )
+    .await["origin_server_ts"]
+        .as_u64()
+        .expect("the first message");
+    let at = |ts: u64| EventAtParams {
+        room_id: room_id.clone(),
+        ts,
+        rows: None,
+    };
+
+    // The time a message was sent finds that message.
+    let found = ui.request::<p::RoomEventAt>(Some(&ivan), at(sent)).await;
+    assert_eq!(found.event_id, first);
+
+    // The time the room was created finds its first event.
+    let create = ui
+        .request::<p::RoomGetState>(
+            Some(&ivan),
+            GetStateParams {
+                room_id: room_id.clone(),
+                event_type: "m.room.create".to_owned(),
+                state_key: Some(String::new()),
+            },
+        )
+        .await;
+    let created = create[0]["origin_server_ts"].as_u64().unwrap();
+    // The timeline shows no row for the event that created the room: the
+    // beginning is the first one it shows, Ivan joining it.
+    let beginning = ui.request::<p::RoomEventAt>(Some(&ivan), at(created)).await;
+    let joined = raw_get(
+        &mut ui,
+        &ivan,
+        format!(
+            "/_matrix/client/v3/rooms/{room_id}/event/{}",
+            beginning.event_id
+        ),
+    )
+    .await;
+    assert_eq!(joined["type"], "m.room.member", "the room's beginning");
+    assert_eq!(joined["content"]["membership"], "join");
+    // With hidden events shown, it is the event that created the room.
+    let hidden = ui
+        .request::<p::RoomEventAt>(
+            Some(&ivan),
+            EventAtParams {
+                rows: Some(p::rooms::RowRule {
+                    show_hidden: true,
+                    ..Default::default()
+                }),
+                ..at(created)
+            },
+        )
+        .await;
+    assert_eq!(
+        hidden.event_id,
+        create[0]["event_id"].as_str().unwrap(),
+        "the room's beginning, with hidden events shown"
+    );
+
+    // The time of a reaction finds the message after it. At the end, where
+    // only a reaction follows the time, nothing is found, as after the last
+    // message, rather than a place earlier than the time.
+    let after = ui.request::<p::RoomEventAt>(Some(&ivan), at(reacted)).await;
+    assert_eq!(after.event_id, third);
+
+    // A deleted message has no row either: its time finds the next one.
+    let second_sent = raw_get(
+        &mut ui,
+        &ivan,
+        format!("/_matrix/client/v3/rooms/{room_id}/event/{second}"),
+    )
+    .await["origin_server_ts"]
+        .as_u64()
+        .expect("the second message");
+    ui.try_request::<p::RawRequest>(
+        Some(&ivan),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: format!("/_matrix/client/v3/rooms/{room_id}/redact/{second}/event-at-3"),
+            query: None,
+            body: Some(json!({})),
+        },
+    )
+    .await
+    .expect("a deletion");
+    let mut redacted = false;
+    for _ in 0..50 {
+        let event = raw_get(
+            &mut ui,
+            &ivan,
+            format!("/_matrix/client/v3/rooms/{room_id}/event/{second}"),
+        )
+        .await;
+        if event.pointer("/unsigned/redacted_because").is_some() {
+            redacted = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(redacted, "the second message is deleted");
+    let past_deleted = ui
+        .request::<p::RoomEventAt>(Some(&ivan), at(second_sent))
+        .await;
+    assert_eq!(past_deleted.event_id, third, "past a deleted message");
+    let end = ui
+        .try_request::<p::RoomEventAt>(Some(&ivan), at(reacted_last))
+        .await
+        .expect_err("only a reaction after the time");
+    assert_eq!(
+        end.matrix.as_ref().map(|m| m.errcode.as_str()),
+        Some("M_NOT_FOUND"),
+        "{end}"
+    );
+
+    // After the last message there is nothing, and the homeserver says so.
+    let error = ui
+        .try_request::<p::RoomEventAt>(Some(&ivan), at(sent + 3_600_000))
+        .await
+        .expect_err("an event after the last");
+    assert_eq!(
+        error.matrix.as_ref().map(|m| m.errcode.as_str()),
+        Some("M_NOT_FOUND"),
+        "{error}"
+    );
+    assert!(!error.message.is_empty());
+
+    // One message on its own, as a list the timeline did not load shows it:
+    // as it reads after its latest edit.
+    let item_of = |event_id: &str| p::timeline::EventParams {
+        room_id: room_id.clone(),
+        event_id: event_id.to_owned(),
+    };
+    let body_of = |item: &p::timeline::EventItem| match &item.body {
+        p::timeline::EventBody::Message { content, .. } => {
+            content["body"].as_str().unwrap_or_default().to_owned()
+        }
+        other => format!("{other:?}"),
+    };
+    let alone = ui
+        .request::<p::EventItemGet>(Some(&ivan), item_of(&first))
+        .await;
+    assert_eq!(alone.event_id.as_deref(), Some(first.as_str()));
+    assert_eq!(body_of(&alone), "first");
+    assert!(!alone.edited);
+    // The first message, as the second was deleted above.
+    send_edit(
+        &mut ui,
+        &ivan,
+        timeline,
+        &room_id,
+        &first,
+        json!({
+            "msgtype": "m.text",
+            "body": "* first, revised",
+            "m.new_content": { "msgtype": "m.text", "body": "first, revised" },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": first },
+        }),
+    )
+    .await;
+    let revised = ui
+        .request::<p::EventItemGet>(Some(&ivan), item_of(&first))
+        .await;
+    assert_eq!(body_of(&revised), "first, revised");
+    assert!(revised.edited);
 
     drop(ui);
     backend.shutdown().await;
@@ -9521,4 +10716,180 @@ async fn the_search_index_keeps_what_the_rooms_say() {
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Not a test: measures a restore of a large key backup, phase by phase, to
+/// see where its time goes. Run it alone, with `--ignored`; the number of
+/// keys is `DIRAC_MEASURE_KEYS` (20000 if unset).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn measure_a_large_backup_restore() {
+    use dirac_core::protocol::crypto::ImportKeysParams;
+    use matrix_sdk_base::crypto::{
+        encrypt_room_key_export,
+        olm::ExportedRoomKey,
+        vodozemac::{
+            Curve25519SecretKey, Ed25519SecretKey,
+            megolm::{GroupSession, InboundGroupSession, SessionConfig},
+        },
+    };
+    use std::time::{Duration, Instant};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let count: usize = std::env::var("DIRAC_MEASURE_KEYS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(20_000);
+    let account = &accounts[0];
+    let first_dir = data_dir("measure-first");
+    let (first_backend, first_host) = start_with_host(&first_dir).await;
+    let mut first = Ui::connect(&first_backend);
+    let user = login(&mut first, &homeserver, account).await;
+    let session = first
+        .subscribe::<p::SessionStream>(Some(&user), Empty {})
+        .await;
+    first
+        .wait(session, "the first device to be verified", |r| {
+            (r.value["verified"] == true).then_some(())
+        })
+        .await;
+    let recovery_key = first
+        .request::<p::CryptoEnableRecovery>(Some(&user), EnableRecoveryParams::default())
+        .await
+        .recovery_key;
+
+    // Room keys of 100 rooms, as an export of another client.
+    let made = Instant::now();
+    let sender = Curve25519SecretKey::new();
+    let sender = matrix_sdk_base::crypto::vodozemac::Curve25519PublicKey::from(&sender);
+    let signing = Ed25519SecretKey::new().public_key();
+    let keys: Vec<ExportedRoomKey> = (0..count)
+        .map(|index| {
+            let outbound = GroupSession::new(SessionConfig::version_1());
+            let inbound =
+                InboundGroupSession::new(&outbound.session_key(), SessionConfig::version_1());
+            serde_json::from_value(json!({
+                "algorithm": "m.megolm.v1.aes-sha2",
+                "room_id": format!("!measure{}:example.org", index % 100),
+                "sender_key": sender.to_base64(),
+                "session_id": outbound.session_id(),
+                "session_key": inbound.export_at_first_known_index().to_base64(),
+                "sender_claimed_keys": { "ed25519": signing.to_base64() },
+                "forwarding_curve25519_key_chain": [],
+            }))
+            .expect("an exported room key")
+        })
+        .collect();
+    let export = encrypt_room_key_export(&keys, "measure", 1000).expect("the export");
+    eprintln!("MEASURE made {count} keys in {:?}", made.elapsed());
+    first_host.put_file("keys", export.into_bytes());
+    let imported = Instant::now();
+    let result = first
+        .request::<p::CryptoImportKeys>(
+            Some(&user),
+            ImportKeysParams {
+                passphrase: "measure".to_owned(),
+                file: FileRef {
+                    id: "keys".to_owned(),
+                },
+            },
+        )
+        .await;
+    eprintln!("MEASURE imported {result:?} in {:?}", imported.elapsed());
+
+    // The first device backs every key up.
+    let uploaded = Instant::now();
+    let backup = first
+        .subscribe::<p::KeyBackupStream>(Some(&user), Empty {})
+        .await;
+    loop {
+        let waiting = first.replica(backup).value["waiting"].as_u64();
+        if waiting == Some(0)
+            && first.replica(backup).value["state"] == "enabled"
+            && uploaded.elapsed() > Duration::from_secs(5)
+        {
+            break;
+        }
+        assert!(
+            first.pump(Duration::from_secs(600)).await,
+            "the upload stalled: {}",
+            first.replica(backup).value
+        );
+    }
+    eprintln!("MEASURE uploaded in {:?}", uploaded.elapsed());
+
+    // A second device fetches them all.
+    let second_dir = data_dir("measure-second");
+    let second_backend = start(&second_dir).await;
+    let mut second = Ui::connect(&second_backend);
+    login(&mut second, &homeserver, account).await;
+    second
+        .request::<p::CryptoRecover>(
+            Some(&user),
+            RecoverParams {
+                key: recovery_key.clone(),
+            },
+        )
+        .await;
+    let info = second
+        .request::<p::CryptoBackupInfo>(Some(&user), Empty {})
+        .await;
+    eprintln!("MEASURE backup {info:?}");
+    let version = info.version.clone().expect("a backup");
+    let fetched = Instant::now();
+    let all = second
+        .request::<p::RawRequest>(
+            Some(&user),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: "/_matrix/client/v3/room_keys/keys".to_owned(),
+                query: Some(vec![("version".to_owned(), version.clone())]),
+                body: None,
+            },
+        )
+        .await;
+    eprintln!(
+        "MEASURE GET of every key, as raw JSON to the UI: {:?}, {} bytes",
+        fetched.elapsed(),
+        all.to_string().len()
+    );
+    drop(all);
+    let backup = second
+        .subscribe::<p::KeyBackupStream>(Some(&user), Empty {})
+        .await;
+    let started = Instant::now();
+    let restore = second.start::<p::CryptoRestoreBackup>(Some(&user), Empty {});
+    let mut last = Value::Null;
+    let mut seen = false;
+    loop {
+        let now = second.replica(backup).value.get("restore").cloned();
+        if let Some(progress) = &now {
+            seen = true;
+            if *progress != last {
+                eprintln!("MEASURE {:?} restore {progress}", started.elapsed());
+                last = progress.clone();
+            }
+        } else if seen {
+            break;
+        }
+        if !second.pump(Duration::from_secs(1200)).await {
+            panic!("the restore stalled at {last}");
+        }
+    }
+    eprintln!("MEASURE restore over after {:?}", started.elapsed());
+    let restored = second
+        .answer::<p::CryptoRestoreBackup>(restore)
+        .await
+        .expect("the restore");
+    eprintln!("MEASURE restored {restored:?} in {:?}", started.elapsed());
+
+    drop(first);
+    drop(second);
+    first_backend.shutdown().await;
+    second_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+    let _ = std::fs::remove_dir_all(&second_dir);
 }

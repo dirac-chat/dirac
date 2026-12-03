@@ -473,9 +473,15 @@ mod tests {
         let base = root.join("unfinished-saves");
         let old = Journal::new(base.clone(), "old".to_owned());
         let made = crashed(&old, &picked, b"half", true);
-        // The file went, and another one came under its name.
-        std::fs::remove_file(&made).unwrap();
-        std::fs::write(&made, b"not the save's").unwrap();
+        // Another file took its place under its name. It is made beside it
+        // and moved over it: made after the save's file was deleted, it could
+        // get that file's inode back (ext4 gives a freed inode out again at
+        // once), and a file of the noted name and identity is taken for the
+        // save's. That needs another program to make a file of the save's
+        // random name just then, a window recorded in the port status.
+        let other = picked.join("other");
+        std::fs::write(&other, b"not the save's").unwrap();
+        std::fs::rename(&other, &made).unwrap();
         ended(old);
         Journal::new(base, "new".to_owned()).clean();
         assert_eq!(std::fs::read(&made).unwrap(), b"not the save's");

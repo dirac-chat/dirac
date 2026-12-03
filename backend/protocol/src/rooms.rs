@@ -341,6 +341,35 @@ pub struct EventIdResult {
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub struct EventAtParams {
+    pub room_id: String,
+    /// Milliseconds since the Unix epoch.
+    #[ts(type = "number")]
+    pub ts: u64,
+    /// Which events the timeline shows a row for, by the user's settings:
+    /// the event found is one of them. Without it, the settings' defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rows: Option<RowRule>,
+}
+
+/// Which events a timeline shows a row for, by the user's settings.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RowRule {
+    /// Events normally left out are shown too.
+    #[serde(default)]
+    pub show_hidden: bool,
+    /// Joins, leaves, invites, kicks and bans are left out.
+    #[serde(default)]
+    pub hide_membership: bool,
+    /// Display name and avatar changes are left out.
+    #[serde(default)]
+    pub hide_profile: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct GetStateParams {
     pub room_id: String,
     #[serde(rename = "type")]

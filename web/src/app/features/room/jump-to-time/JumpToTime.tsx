@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, useCallback, useMemo, useState } from 'react';
+import React, { MouseEventHandler, useCallback, useEffect, useState } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import {
   Dialog,
@@ -18,18 +18,15 @@ import {
   Chip,
   RectCords,
 } from 'folds';
-import { Direction, MatrixError } from 'matrix-js-sdk';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
 } from '../../../components/drawer/focusTrap';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { stopPropagation } from '../../../utils/keyboard';
 import { useAlive } from '../../../hooks/useAlive';
-import { useStateEvent } from '../../../hooks/useStateEvent';
-import { useRoom } from '../../../hooks/useRoom';
-import { StateEvent } from '../../../../types/matrix/room';
+import { useCommand } from '../../../../backend/hooks';
+import { BackendError } from '../../../../backend/client';
 import { getToday, getYesterday, timeDayMonthYear, timeHourMinute } from '../../../utils/time';
 import { DatePicker, TimePicker } from '../../../components/time-date';
 import { useSetting } from '../../../state/hooks/settings';
@@ -40,21 +37,33 @@ import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../../utils/user-agent';
 
 type JumpToTimeProps = {
+  roomId: string;
   onCancel: () => void;
   onSubmit: (eventId: string) => void;
 };
-export function JumpToTime({ onCancel, onSubmit }: JumpToTimeProps) {
-  const mx = useMatrixClient();
-  const room = useRoom();
+export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
+  const command = useCommand();
   const alive = useAlive();
-  const createStateEvent = useStateEvent(room, StateEvent.RoomCreate);
 
   const todayTs = getToday();
   const yesterdayTs = getYesterday();
-  const createTs = useMemo(() => createStateEvent?.getTs() ?? 0, [createStateEvent]);
+  // The room began when it was created.
+  const [createTs, setCreateTs] = useState(0);
+  useEffect(() => {
+    command('room.getState', { roomId, type: 'm.room.create', stateKey: '' })
+      .then(([create]) => {
+        const sent = (create as { origin_server_ts?: unknown } | undefined)?.origin_server_ts;
+        if (alive() && typeof sent === 'number') setCreateTs(sent);
+      })
+      .catch(() => undefined);
+  }, [command, roomId, alive]);
   const [ts, setTs] = useState(() => Date.now());
 
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  // The event found is one the timeline shows a row for, by these settings.
+  const [showHidden] = useSetting(settingsAtom, 'showHiddenEvents');
+  const [hideMembership] = useSetting(settingsAtom, 'hideMembershipEvents');
+  const [hideProfile] = useSetting(settingsAtom, 'hideNickAvatarEvents');
 
   const screenSize = useScreenSizeContext();
   const useDrawer = screenSize === ScreenSize.Mobile || mobileOrTablet();
@@ -77,22 +86,30 @@ export function JumpToTime({ onCancel, onSubmit }: JumpToTimeProps) {
   };
   const handleBeginning = () => setTs(createTs);
 
-  const [timestampState, timestampToEvent] = useAsyncCallback<string, MatrixError, [number]>(
+  const [timestampState, timestampToEvent] = useAsyncCallback<string, BackendError, [number]>(
     useCallback(
       async (newTs) => {
-        const result = await mx.timestampToEvent(room.roomId, newTs, Direction.Forward);
-        return result.event_id;
+        const result = await command('room.eventAt', {
+          roomId,
+          ts: newTs,
+          rows: { showHidden, hideMembership, hideProfile },
+        });
+        return result.eventId;
       },
-      [mx, room]
+      [command, roomId, showHidden, hideMembership, hideProfile]
     )
   );
 
   const handleSubmit = () => {
-    timestampToEvent(ts).then((eventId) => {
-      if (alive()) {
-        onSubmit(eventId);
-      }
-    });
+    // The dialog shows the time to the minute: it means the minute's start.
+    timestampToEvent(Math.max(createTs, ts - (ts % 60_000)))
+      .then((eventId) => {
+        if (alive()) {
+          onSubmit(eventId);
+        }
+      })
+      // The dialog says what went wrong.
+      .catch(() => undefined);
   };
 
   const content = (
