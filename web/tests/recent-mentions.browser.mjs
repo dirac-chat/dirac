@@ -54,6 +54,10 @@ try {
     }
     await activate(page.getByRole('tab', { name: '@mentions + names', exact: true }));
     await listed(withNames);
+    // A message deleted while the menu is open leaves it.
+    await page.evaluate(() => window.deleteMention(9));
+    await page.getByText(text(9), { exact: true }).waitFor({ state: 'detached' });
+    await listed(withNames.slice(1));
     // Reselecting a tab, arrow keys and normal dismissal must still work.
     await activate(page.getByRole('tab', { name: '@mentions', exact: true }));
     await page.getByRole('tab', { name: '@mentions', exact: true }).focus();
@@ -81,6 +85,23 @@ try {
     console.log(JSON.stringify({ mobile, repeatedSwitches: 6, keyboard: true, dismissal: true }));
     await context.close();
   }
+  // Offline, the menu lists at once what this device holds.
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto(
+    `${process.env.MENTIONS_TEST_URL ?? 'http://127.0.0.1:8083'}/tests/recent-mentions.html?offline`
+  );
+  await page.getByRole('button', { name: 'Open mentions', exact: true }).click();
+  await page.getByText('@me:example.org mention 8', { exact: true }).waitFor();
+  assert.deepEqual(await page.getByText(/mention \d$/).allTextContents(), [
+    '@me:example.org mention 8',
+    '@me:example.org mention 6',
+    '@me:example.org mention 4',
+    '@me:example.org mention 2',
+    '@me:example.org mention 0',
+  ]);
+  console.log(JSON.stringify({ offline: true, listed: 5 }));
+  await context.close();
 } finally {
   await browser.close();
 }

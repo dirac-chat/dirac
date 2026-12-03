@@ -329,6 +329,11 @@ commands! {
     /// matches in a room, as it would match them now: for looking them up in
     /// the search index.
     "room.mentionNames" => RoomMentionNames(RoomParams) -> Vec<String>, Account;
+    /// The mentions among the events of a room this device already holds,
+    /// as `room.mentions` finds them in a page, without asking the
+    /// homeserver: for showing at once, also offline. Says nothing of how
+    /// far the history was looked through.
+    "room.mentionsLoaded" => RoomMentionsLoaded(MentionsParams) -> Mentions, Account;
     /// Stops a `room.mentions` look by its `scan` name, which then fails
     /// `cancelled`.
     "room.stopMentions" => RoomStopMentions(StopMentionsParams) -> (), Account;
@@ -514,6 +519,9 @@ streams! {
     "roomState" => RoomState(RoomStateParams) -> Shape::Keyed { key: "stateKey" }, RoomStateEvent, Account;
     /// The users typing in a room, without the account itself.
     "typing" => Typing(RoomParams) -> Shape::Value, Vec<String>, Account;
+    /// The events of a room that read differently from the moment it is
+    /// subscribed: deleted or edited, as sync brings it.
+    "eventChanges" => EventChangesStream(RoomParams) -> Shape::Value, EventChanges, Account;
     /// The devices the account is logged in on.
     "devices" => Devices(Empty) -> Shape::Keyed { key: "deviceId" }, Device, Account;
     /// The verification with another device of the account, or with another

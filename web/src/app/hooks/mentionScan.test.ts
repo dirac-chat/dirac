@@ -11,6 +11,7 @@ import {
   runScan,
   scanUntilFound,
   takePage,
+  withLoaded,
 } from './mentionScan';
 
 /**
@@ -324,4 +325,21 @@ test('scanning until a mention is found grows its batch and stops when it gets n
     autoScan
   );
   assert.deepEqual(batches, [100, 200, 400]);
+});
+
+test('mentions found among the loaded events show with those the scan found', () => {
+  assert.deepEqual(
+    withLoaded(
+      [
+        { eventId: '$b', ts: 5 },
+        { eventId: '$d', ts: 1 },
+      ],
+      [
+        { eventId: '$a', ts: 9 },
+        { eventId: '$b', ts: 5 },
+        { eventId: '$c', ts: 3 },
+      ]
+    ).map((mention) => mention.eventId),
+    ['$a', '$b', '$c', '$d']
+  );
 });

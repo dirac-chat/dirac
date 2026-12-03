@@ -34,6 +34,9 @@ import { eventItem, member, roomDetails, roomSummary, textBody } from './support
 const params = new URLSearchParams(window.location.search);
 const mobile = params.has('mobile');
 const indexed = params.has('indexed');
+// With `?offline` the homeserver cannot be reached: the menu has only what
+// this device holds.
+const offline = params.has('offline');
 const roomId = '!mentions:example.org';
 const backend = new MockBackend({ account: '@me:example.org', displayName: 'Me' });
 const summary = roomSummary({ roomId, name: 'Mentions', encrypted: indexed });
@@ -58,7 +61,10 @@ const history = Array.from({ length: 10 }, (_, index) => {
     body: textBody(n % 2 === 0 ? `@me:example.org mention ${n}` : `Me mention ${n}`),
   }) as EventItem;
 });
-const mentionsUser = (n: number, names: boolean) => names || n % 2 === 0;
+// Messages deleted while the menu is open.
+const deleted = new Set<string>();
+const mentionsUser = (n: number, names: boolean) =>
+  !deleted.has(`$mention${n}`) && (names || n % 2 === 0);
 
 // What the index holds with `?indexed`: 1500 messages of another member, the
 // first 45 mentioning the user. None of them is in a page of `room.mentions`.
@@ -133,18 +139,21 @@ const indexedItem = (eventId: string): EventItem | undefined => {
     body: textBody(event.content.body),
   }) as EventItem;
 };
-backend.handle('room.mentions', async (params) => ({
-  found: history
-    .filter((_, index) => mentionsUser(9 - index, params.names ?? false))
-    .map((item) => ({ eventId: item.eventId ?? item.id, ts: item.ts })),
-  scanned: history.length,
-  undecryptable: 0,
-  newest: history[0].eventId,
-  oldestTs: history[history.length - 1].ts,
-  reached: params.until !== undefined,
-  changed: [],
-  names: params.names ? ['Me', 'me'] : [],
-}));
+backend.handle('room.mentions', async (params) => {
+  if (offline) throw new Error('The homeserver cannot be reached.');
+  return {
+    found: history
+      .filter((_, index) => mentionsUser(9 - index, params.names ?? false))
+      .map((item) => ({ eventId: item.eventId ?? item.id, ts: item.ts })),
+    scanned: history.length,
+    undecryptable: 0,
+    newest: history[0].eventId,
+    oldestTs: history[history.length - 1].ts,
+    reached: params.until !== undefined,
+    changed: [],
+    names: params.names ? ['Me', 'me'] : [],
+  };
+});
 backend.handle('room.mention', async (params) => {
   if (indexed) return { item: indexedItem(params.eventId) };
   const index = history.findIndex((item) => item.eventId === params.eventId);
@@ -154,6 +163,31 @@ backend.handle('room.mention', async (params) => {
   };
 });
 backend.handle('room.stopMentions', async () => null);
+// What this device holds: offline, the whole history; otherwise nothing that
+// mentions the user, so the list comes from the scan or the index.
+backend.handle('room.mentionsLoaded', async (params) => ({
+  found: offline
+    ? history
+        .filter((_, index) => mentionsUser(9 - index, params.names ?? false))
+        .map((item) => ({ eventId: item.eventId ?? item.id, ts: item.ts }))
+    : [],
+  scanned: 0,
+  undecryptable: 0,
+  reached: false,
+  changed: [],
+  names: params.names ? ['Me', 'me'] : [],
+}));
+const eventChanges = backend.value('eventChanges', { roomId }, { seq: 0, recent: [], missed: 0 });
+/** Deletes message `n` as sync would bring it: it no longer mentions anyone. */
+Object.assign(window, {
+  deleteMention: (n: number) => {
+    const eventId = `$mention${n}`;
+    deleted.add(eventId);
+    const seq = deleted.size;
+    eventChanges.set({ seq, recent: [{ seq, eventId }], missed: 0 });
+  },
+});
+backend.value('accountData', { type: 'm.ignored_user_list' }, null);
 exposeMockBackend(backend);
 
 const store = createStore();

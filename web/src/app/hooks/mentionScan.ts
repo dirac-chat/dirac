@@ -285,3 +285,15 @@ export const scanUntilFound = async (
         : Math.min(largest, batch * 2);
   }
 };
+
+/**
+ * The mentions found by the scan and those found among the events this
+ * device holds, each once, newest first. Both are where messages that
+ * mentioned the user were; each card reads its message anew.
+ */
+export const withLoaded = (found: FoundMention[], loaded: FoundMention[]): FoundMention[] => {
+  if (loaded.length === 0) return found;
+  const byId = new Map(loaded.map((mention) => [mention.eventId, mention]));
+  found.forEach((mention) => byId.set(mention.eventId, mention));
+  return Array.from(byId.values()).sort((a, b) => b.ts - a.ts);
+};

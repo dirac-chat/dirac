@@ -571,6 +571,31 @@ pub struct MentionsParams {
 }
 
 /// A look through history to stop, by its `scan` name.
+/// The events of a room that read differently since the stream started:
+/// deleted, or edited.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EventChanges {
+    /// Counts the changes since the stream started.
+    #[ts(type = "number")]
+    pub seq: u64,
+    /// The latest changes, oldest first.
+    pub recent: Vec<EventChange>,
+    /// The count at which changes were last missed: whoever follows reads
+    /// everything again when it goes up.
+    #[ts(type = "number")]
+    pub missed: u64,
+}
+
+/// One event that reads differently, with the count it was seen at.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EventChange {
+    #[ts(type = "number")]
+    pub seq: u64,
+    pub event_id: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct StopMentionsParams {

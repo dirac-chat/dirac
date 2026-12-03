@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAccount, useCommand } from '../../backend/hooks';
+import { useAccount, useCommand, useStreamValue } from '../../backend/hooks';
 import { EventItem, FoundMention } from '../../backend/protocol.gen';
 import {
   MentionScan,
@@ -9,6 +9,7 @@ import {
   runScan,
   scanUntilFound,
   takePage,
+  withLoaded,
 } from './mentionScan';
 import { useSearchIndexState } from '../features/message-search/searchIndex';
 import {
@@ -19,6 +20,7 @@ import {
   searchableName,
 } from './indexedMentions';
 import { matchesRecentMention } from '../notifications/mentions';
+import { useIgnoredUsers } from './useIgnoredUsers';
 
 const HISTORY_BATCH_SIZE = 100;
 // Adaptive auto-scan bounds: the batch grows through empty stretches but never
@@ -26,6 +28,8 @@ const HISTORY_BATCH_SIZE = 100;
 // — halving, floored at HISTORY_BATCH_SIZE — after any batch slower than SCAN_SLOW_MS.
 const SCAN_MAX_BATCH = 1500;
 const SCAN_SLOW_MS = 4000;
+// The most of the loaded events looked through when the menu opens.
+const LOADED_LIMIT = 1000;
 
 type RoomMentionsState = {
   /** Where the mentions are, newest first; each is read with `readMention`. */
@@ -108,6 +112,10 @@ const noStep: ScanStep = { moved: false, found: false, hasMore: true };
  * by their display name in the room or user name as well, as the backend
  * knows them when it looks. An encrypted room picked for indexing has them
  * read from the backend's search index instead, history included.
+ *
+ * Each card is read when it is shown, and read again when its message
+ * changes while the menu is open: deleted or edited (`eventChanges`), its
+ * sender ignored, or text removed from the index.
  */
 export function useRoomMentions(
   roomId: string,
@@ -148,6 +156,8 @@ export function useRoomMentions(
   const [state, setState] = useState<RoomMentionsState>(() => initialState(false));
 
   const scanRef = useRef<MentionScan>(undefined);
+  // The mentions among the events this device held when the menu opened.
+  const loadedRef = useRef<FoundMention[]>([]);
   // The scan in flight: a call while it runs waits for it.
   const inFlightRef = useRef<Promise<ScanStep>>(undefined);
   // Set while "scan until a new mention is found" is running.
@@ -174,7 +184,7 @@ export function useRoomMentions(
       }
       setState((current) => ({
         ...current,
-        mentions: scan.found,
+        mentions: withLoaded(scan.found, loadedRef.current),
         scannedMessageCount: scan.scanned,
         decryptionFailures: scan.decryptionFailures,
         oldestScannedTs: scan.oldestScannedTs,
@@ -304,6 +314,7 @@ export function useRoomMentions(
         ({ item }) => {
           if (item) return item;
           // No mention any more: it leaves the list, and what is kept.
+          loadedRef.current = loadedRef.current.filter((found) => found.eventId !== eventId);
           const scan = scanRef.current;
           if (scan) {
             forgetFound(scan, eventId);
@@ -322,6 +333,51 @@ export function useRoomMentions(
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [command, roomId, includeNames, key, show, readVersion]
   );
+
+  // A message found that was deleted or edited since the menu opened is
+  // read again, wherever it is in the history; all are when some changes
+  // were missed.
+  const eventChanges = useStreamValue('eventChanges', { roomId }, account);
+  const changesSeenRef = useRef<{ seq: number; missed: number } | undefined>(undefined);
+  useEffect(() => {
+    if (!eventChanges) return;
+    const seen = changesSeenRef.current;
+    changesSeenRef.current = { seq: eventChanges.seq, missed: eventChanges.missed };
+    if (!seen) return;
+    const oldestKept = eventChanges.recent[0]?.seq;
+    if (
+      eventChanges.seq < seen.seq ||
+      eventChanges.missed !== seen.missed ||
+      (oldestKept !== undefined && oldestKept > seen.seq + 1)
+    ) {
+      readAgain('all');
+      return;
+    }
+    const changed = eventChanges.recent
+      .filter((change) => change.seq > seen.seq)
+      .map((change) => change.eventId);
+    if (changed.length > 0) readAgain(changed);
+  }, [eventChanges, readAgain]);
+
+  // Someone ignored or no longer ignored: every card is read again.
+  const ignored = useIgnoredUsers();
+  const ignoredKey = ignored.join('\n');
+  const ignoredSeenRef = useRef(ignoredKey);
+  useEffect(() => {
+    if (ignoredSeenRef.current === ignoredKey) return;
+    ignoredSeenRef.current = ignoredKey;
+    readAgain('all');
+  }, [ignoredKey, readAgain]);
+
+  // Text removed from the index (a deletion, a room left): every card is
+  // read again.
+  const removals = indexState?.removals;
+  const removalsSeenRef = useRef(removals);
+  useEffect(() => {
+    if (removalsSeenRef.current === removals) return;
+    removalsSeenRef.current = removals;
+    if (useIndexRef.current) readAgain('all');
+  }, [removals, readAgain]);
 
   const stopAutoScan = useCallback(() => {
     autoScanRef.current = false;
@@ -371,6 +427,7 @@ export function useRoomMentions(
     scanRef.current = cached ? { ...cached } : undefined;
     seenChangesRef.current = cached?.changes ?? 0;
     readsRef.current.clear();
+    loadedRef.current = [];
     autoScanRef.current = false;
     setAutoScanning(false);
     let cancelled = false;
@@ -393,6 +450,20 @@ export function useRoomMentions(
             }
           : initialState(encrypted && live)
       );
+      if (live) {
+        // What the events this device holds say, at once and also offline;
+        // then the homeserver is asked.
+        const loaded = await command('room.mentionsLoaded', {
+          roomId,
+          names: includeNames,
+          limit: LOADED_LIMIT,
+        }).catch(() => undefined);
+        if (cancelled) return;
+        if (loaded && loaded.found.length > 0) {
+          loadedRef.current = loaded.found;
+          show(scanRef.current ?? emptyScan(), { loading: false });
+        }
+      }
       await loadMore(HISTORY_BATCH_SIZE, !cached);
     };
     start().catch(() => undefined);

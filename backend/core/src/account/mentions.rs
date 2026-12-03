@@ -32,19 +32,25 @@ use dirac_protocol::{
     BackendError,
     notifications::KeywordMatch,
     rooms::RoomParams,
-    timeline::{FoundMention, Mention, MentionParams, Mentions, MentionsParams},
+    timeline::{
+        EventChange, EventChanges, FoundMention, Mention, MentionParams, Mentions, MentionsParams,
+    },
 };
+use eyeball_im::VectorDiff;
 use futures_util::{StreamExt, future, stream};
 use matrix_sdk::{
     Room,
     deserialized_responses::TimelineEvent,
+    event_cache::RoomEventCacheUpdate,
     room::MessagesOptions,
     ruma::{OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId, serde::Raw},
 };
 use serde_json::Value;
+use tokio::sync::broadcast::error::RecvError;
 
 use super::{Active, matching};
 use crate::{
+    conn::Emitter,
     error::{Context, Result},
     util::{clamp_u32, raw_value},
 };
@@ -76,6 +82,18 @@ fn redacted_by(event: &Value) -> Option<&str> {
     event["content"]["redacts"]
         .as_str()
         .or_else(|| event["redacts"].as_str())
+}
+
+/// The events a change of the event cache's list adds or replaces.
+fn diff_events(diff: &VectorDiff<TimelineEvent>) -> Vec<&TimelineEvent> {
+    match diff {
+        VectorDiff::Append { values } | VectorDiff::Reset { values } => values.iter().collect(),
+        VectorDiff::PushFront { value }
+        | VectorDiff::PushBack { value }
+        | VectorDiff::Insert { value, .. }
+        | VectorDiff::Set { value, .. } => vec![value],
+        _ => Vec::new(),
+    }
 }
 
 /// Whether content mentions the user: by ID, or, among `names`, by a name
@@ -225,6 +243,73 @@ impl Active {
             .min();
         let end = next_page(params.from.as_deref(), messages.end, reached || at_start)?;
 
+        let (found, changed) = self.look_through(&room, page, &names).await;
+
+        Ok(Mentions {
+            found,
+            scanned,
+            undecryptable,
+            newest,
+            oldest_ts,
+            end,
+            reached,
+            changed,
+            names,
+        })
+    }
+
+    /// Where a message is, if it mentions the user as it reads now.
+    async fn found_now(
+        &self,
+        room: &Room,
+        event_id: String,
+        names: &[String],
+    ) -> Option<FoundMention> {
+        let id = OwnedEventId::try_from(event_id.as_str()).ok()?;
+        let (_, raw, shown) = self.with_latest_edit(room, &id).await.ok()?;
+        self.still_mentions(&raw, shown.as_ref(), names)
+            .await
+            .then(|| FoundMention {
+                ts: raw["origin_server_ts"].as_u64().unwrap_or_default(),
+                event_id,
+            })
+    }
+
+    /// Whether a message of others mentions the user as it reads now, from
+    /// a sender who is not ignored.
+    async fn still_mentions(&self, raw: &Value, shown: Option<&Value>, names: &[String]) -> bool {
+        let Some(sender) = raw["sender"].as_str() else {
+            return false;
+        };
+        let Some(content) = raw
+            .get("content")
+            .filter(|c| c.as_object().is_some_and(|c| !c.is_empty()))
+        else {
+            return false;
+        };
+        if sender == self.user_id.as_str()
+            || !matching::notifying_type(raw["type"].as_str().unwrap_or_default())
+        {
+            return false;
+        }
+        if let Ok(sender) = UserId::parse(sender)
+            && self.client.is_user_ignored(&sender).await
+        {
+            return false;
+        }
+        mentions_me(shown.unwrap_or(content), &self.user_id, names)
+    }
+
+    /// What a run of a room's events, newest first, holds for Recent
+    /// Mentions: where the messages of others that mention the user are, as
+    /// they read now, and which events its deletions and edits name, which
+    /// may read differently than when they were found.
+    async fn look_through(
+        &self,
+        room: &Room,
+        page: Vec<(Value, TimelineEvent)>,
+        names: &[String],
+    ) -> (Vec<FoundMention>, Vec<String>) {
         // Edits the page holds, by the event they edit, and what is left of
         // the events its deletions name: copies of edits for `latest_content`.
         let mut edits: HashMap<&str, Vec<Value>> = HashMap::new();
@@ -289,9 +374,9 @@ impl Active {
                 continue;
             }
             let mut copies = copies_of(event_id.as_str());
-            copies.extend(self.bundled_edit(&room, raw).await);
+            copies.extend(self.bundled_edit(room, raw).await);
             let edit = latest_content(raw, &copies);
-            if mentions_me(edit.as_ref().unwrap_or(content), &self.user_id, &names) {
+            if mentions_me(edit.as_ref().unwrap_or(content), &self.user_id, names) {
                 found.push(FoundMention {
                     event_id: event_id.to_string(),
                     ts: raw["origin_server_ts"].as_u64().unwrap_or_default(),
@@ -314,14 +399,14 @@ impl Active {
                             .any(|stub| stub["event_id"] == edit["event_id"])
                         && edit["sender"].as_str().is_some_and(|sender| {
                             new_content(edit, sender, target)
-                                .is_some_and(|new| mentions_me(new, &self.user_id, &names))
+                                .is_some_and(|new| mentions_me(new, &self.user_id, names))
                         })
                 })
             })
             .take(OUTSIDE_LOADS)
             .collect();
         let loaded: Vec<FoundMention> = stream::iter(candidates)
-            .map(|target| self.found_now(&room, target, &names))
+            .map(|target| self.found_now(room, target, names))
             .buffered(LOADS_AT_ONCE)
             .filter_map(future::ready)
             .collect()
@@ -329,60 +414,108 @@ impl Active {
         found.extend(loaded);
         found.sort_by(|a, b| b.ts.cmp(&a.ts).then_with(|| b.event_id.cmp(&a.event_id)));
         found.dedup_by(|a, b| a.event_id == b.event_id);
+        (found, changed)
+    }
 
+    /// The mentions among the events of a room this device already holds,
+    /// newest first: shown at once when the menu opens, also offline, before
+    /// the homeserver is asked. They say nothing of how far the history was
+    /// looked through.
+    pub(super) async fn mentions_loaded(&self, params: MentionsParams) -> Result<Mentions> {
+        let room = self.room(&params.room_id)?;
+        let names = self.mention_names(&room, params.names).await;
+        let events = match crate::util::room_event_cache(&room).await {
+            Some((cache, _handles)) => cache
+                .subscribe()
+                .await
+                .map(|(events, _)| events)
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let page: Vec<(Value, TimelineEvent)> = events
+            .into_iter()
+            .rev()
+            .take(params.limit.clamp(1, PAGE_LIMIT) as usize)
+            .filter_map(|event| Some((raw_value(event.raw())?, event)))
+            .collect();
+        let (found, _) = self.look_through(&room, page, &names).await;
         Ok(Mentions {
             found,
-            scanned,
-            undecryptable,
-            newest,
-            oldest_ts,
-            end,
-            reached,
-            changed,
+            scanned: 0,
+            undecryptable: 0,
+            newest: None,
+            oldest_ts: None,
+            end: None,
+            reached: false,
+            changed: Vec::new(),
             names,
         })
     }
 
-    /// Where a message is, if it mentions the user as it reads now.
-    async fn found_now(
+    /// The events of a room that read differently from the moment it is
+    /// asked: those deleted and those edited, as sync brings the deletions
+    /// and edits, with a count that goes up with each.
+    pub(super) async fn event_changes_stream(
         &self,
-        room: &Room,
-        event_id: String,
-        names: &[String],
-    ) -> Option<FoundMention> {
-        let id = OwnedEventId::try_from(event_id.as_str()).ok()?;
-        let (_, raw, shown) = self.with_latest_edit(room, &id).await.ok()?;
-        self.still_mentions(&raw, shown.as_ref(), names)
+        params: RoomParams,
+        emitter: &Emitter,
+    ) -> Result<()> {
+        /// How many of the latest changes are kept.
+        const KEPT: usize = 256;
+        let room = self.room(&params.room_id)?;
+        let mut changes = EventChanges::default();
+        let Some((cache, _handles)) = crate::util::room_event_cache(&room).await else {
+            emitter.snap(&changes);
+            return future::pending().await;
+        };
+        let (_, mut updates) = cache
+            .subscribe()
             .await
-            .then(|| FoundMention {
-                ts: raw["origin_server_ts"].as_u64().unwrap_or_default(),
-                event_id,
-            })
-    }
-
-    /// Whether a message of others mentions the user as it reads now, from
-    /// a sender who is not ignored.
-    async fn still_mentions(&self, raw: &Value, shown: Option<&Value>, names: &[String]) -> bool {
-        let Some(sender) = raw["sender"].as_str() else {
-            return false;
-        };
-        let Some(content) = raw
-            .get("content")
-            .filter(|c| c.as_object().is_some_and(|c| !c.is_empty()))
-        else {
-            return false;
-        };
-        if sender == self.user_id.as_str()
-            || !matching::notifying_type(raw["type"].as_str().unwrap_or_default())
-        {
-            return false;
+            .map_err(|e| BackendError::internal(format!("following the room's events: {e}")))?;
+        emitter.snap(&changes);
+        loop {
+            let named: Vec<String> = match updates.recv().await {
+                Ok(RoomEventCacheUpdate::UpdateTimelineEvents(update)) => update
+                    .diffs
+                    .iter()
+                    .flat_map(diff_events)
+                    .filter_map(|event| raw_value(event.raw()))
+                    .filter_map(|raw| {
+                        redacted_by(&raw).map(str::to_owned).or_else(|| {
+                            match raw.get("content").and_then(relation) {
+                                Some(("m.replace", target)) => Some(target.to_owned()),
+                                _ => None,
+                            }
+                        })
+                    })
+                    .collect(),
+                Ok(_) => continue,
+                // Some were missed: whoever follows reads everything again.
+                Err(RecvError::Lagged(_)) => {
+                    changes.seq += 1;
+                    changes.recent.clear();
+                    changes.missed = changes.seq;
+                    emitter.snap(&changes);
+                    continue;
+                }
+                Err(RecvError::Closed) => return Ok(()),
+            };
+            if named.is_empty() {
+                continue;
+            }
+            for event_id in named {
+                changes.seq += 1;
+                changes.recent.push(EventChange {
+                    seq: changes.seq,
+                    event_id,
+                });
+            }
+            if changes.recent.len() > KEPT {
+                let drop = changes.recent.len() - KEPT;
+                changes.recent.drain(..drop);
+            }
+            emitter.snap(&changes);
         }
-        if let Ok(sender) = UserId::parse(sender)
-            && self.client.is_user_ignored(&sender).await
-        {
-            return false;
-        }
-        mentions_me(shown.unwrap_or(content), &self.user_id, names)
     }
 
     /// The names the names tab matches in a room besides the user ID.

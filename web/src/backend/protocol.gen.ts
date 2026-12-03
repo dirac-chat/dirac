@@ -313,6 +313,31 @@ prevContent?: JsonValue, } | { "t": "profile", userId: string, displayName?: Cha
  */
 prevContent?: JsonValue, } | { "t": "callInvite" } | { "t": "rtcNotification", declinedBy: Array<string>, } | { "t": "other", eventType: string, content: JsonValue, } | { "t": "failedToParse", eventType: string, error: string, };
 
+/**
+ * One event that reads differently, with the count it was seen at.
+ */
+export type EventChange = { seq: number, eventId: string, };
+
+/**
+ * A look through history to stop, by its `scan` name.
+ * The events of a room that read differently since the stream started:
+ * deleted, or edited.
+ */
+export type EventChanges = {
+/**
+ * Counts the changes since the stream started.
+ */
+seq: number,
+/**
+ * The latest changes, oldest first.
+ */
+recent: Array<EventChange>,
+/**
+ * The count at which changes were last missed: whoever follows reads
+ * everything again when it goes up.
+ */
+missed: number, };
+
 export type EventIdResult = { eventId: string, };
 
 export type EventItem = {
@@ -1687,9 +1712,6 @@ redirectUrl: string, idpId?: string,
  */
 action?: SsoAction, };
 
-/**
- * A look through history to stop, by its `scan` name.
- */
 export type StopMentionsParams = { scan: string, };
 
 /**
@@ -2054,6 +2076,7 @@ export interface Commands {
   'room.mentions': { params: MentionsParams; result: Mentions };
   'room.mention': { params: MentionParams; result: Mention };
   'room.mentionNames': { params: RoomParams; result: Array<string> };
+  'room.mentionsLoaded': { params: MentionsParams; result: Mentions };
   'room.stopMentions': { params: StopMentionsParams; result: null };
   'room.warm': { params: WarmParams; result: null };
   'search.messages': { params: SearchParams; result: SearchPage };
@@ -2116,6 +2139,7 @@ export interface Streams {
   'members': { params: RoomParams; shape: 'keyed'; item: Member; snapshot: Array<Member>; op: KeyedOp<Member> };
   'roomState': { params: RoomStateParams; shape: 'keyed'; item: RoomStateEvent; snapshot: Array<RoomStateEvent>; op: KeyedOp<RoomStateEvent> };
   'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
+  'eventChanges': { params: RoomParams; shape: 'value'; item: EventChanges; snapshot: EventChanges; op: never };
   'devices': { params: Empty; shape: 'keyed'; item: Device; snapshot: Array<Device>; op: KeyedOp<Device> };
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'userVerification': { params: UserParams; shape: 'value'; item: UserVerification; snapshot: UserVerification; op: never };
@@ -2175,6 +2199,7 @@ export const COMMANDS = {
   'room.mentions': { scope: 'account' },
   'room.mention': { scope: 'account' },
   'room.mentionNames': { scope: 'account' },
+  'room.mentionsLoaded': { scope: 'account' },
   'room.stopMentions': { scope: 'account' },
   'room.warm': { scope: 'account' },
   'search.messages': { scope: 'account' },
@@ -2231,6 +2256,7 @@ export const STREAMS = {
   'members': { scope: 'account', shape: 'keyed', key: 'userId' },
   'roomState': { scope: 'account', shape: 'keyed', key: 'stateKey' },
   'typing': { scope: 'account', shape: 'value' },
+  'eventChanges': { scope: 'account', shape: 'value' },
   'devices': { scope: 'account', shape: 'keyed', key: 'deviceId' },
   'verification': { scope: 'account', shape: 'value' },
   'userVerification': { scope: 'account', shape: 'value' },

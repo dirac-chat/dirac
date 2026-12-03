@@ -3772,6 +3772,33 @@ async fn recent_mentions_are_found_in_the_history() {
         [format!("{judy_local}: one more thing")]
     );
 
+    // What the events this device holds say, without asking the homeserver:
+    // the menu shows them at once when it opens.
+    let loaded = ui
+        .request::<p::RoomMentionsLoaded>(Some(&judy), page(false, None, None, 1000))
+        .await;
+    let loaded_ids = found_ids(&loaded);
+    for id in [&later, &draft, &answer] {
+        assert!(loaded_ids.contains(id), "{loaded_ids:?}");
+    }
+    assert!(!loaded_ids.contains(&retracted), "{loaded_ids:?}");
+    assert_eq!(loaded.scanned, 0, "it says nothing of how far a scan got");
+
+    // The menu follows what changes: the events deleted or edited from now
+    // on are named.
+    let changes = ui
+        .subscribe::<p::EventChangesStream>(
+            Some(&judy),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    ui.wait(changes, "the first changes snapshot", |r| {
+        (r.snapshots > 0).then_some(())
+    })
+    .await;
+
     // After a look, a mention is deleted, another is edited not to mention
     // her, and an older message is edited to. Looking again at what came
     // since says so.
@@ -3819,6 +3846,21 @@ async fn recent_mentions_are_found_in_the_history() {
         .then_some(())
     })
     .await;
+    // The deletion and both edits name the messages they change.
+    let named_changes = ui
+        .wait(changes, "the changed events named", |r| {
+            let named: Vec<String> = r.value["recent"]
+                .as_array()?
+                .iter()
+                .filter_map(|change| change["eventId"].as_str().map(str::to_owned))
+                .collect();
+            [&answer, &greeting, &draft]
+                .iter()
+                .all(|id| named.contains(id))
+                .then_some(named)
+        })
+        .await;
+    assert!(!named_changes.contains(&later), "{named_changes:?}");
     let changed = ui
         .request::<p::RoomMentions>(Some(&judy), page(false, None, Some(later.clone()), 1000))
         .await;

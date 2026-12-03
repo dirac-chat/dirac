@@ -46,12 +46,12 @@ use dirac_protocol::{
     NotificationsList, NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules,
     ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomEventAt,
     RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMention,
-    RoomMentionNames, RoomMentions, RoomSetState, RoomSetTyping, RoomStopMentions, RoomUnban,
-    RoomVia, RoomWarm, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages,
-    SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel,
-    TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
-    TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore,
-    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping,
+    RoomStopMentions, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji, SearchForgetRoom,
+    SearchMessage, SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest,
+    Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
+    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
+    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
     VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
@@ -792,6 +792,9 @@ impl Inner {
                 reply::<RoomMentions>(self.active().await?.mentions(p).await?)
             }
             Request::RoomMention(p) => reply::<RoomMention>(self.active().await?.mention(p).await?),
+            Request::RoomMentionsLoaded(p) => {
+                reply::<RoomMentionsLoaded>(self.active().await?.mentions_loaded(p).await?)
+            }
             Request::RoomMentionNames(p) => {
                 reply::<RoomMentionNames>(self.active().await?.names_to_mention(p).await?)
             }
@@ -961,6 +964,7 @@ impl Inner {
                 Subscribe::Members(p) => active.members_stream(p, emitter).await,
                 Subscribe::RoomState(p) => active.room_state_stream(p, emitter).await,
                 Subscribe::Typing(p) => active.typing_stream(p, emitter).await,
+                Subscribe::EventChangesStream(p) => active.event_changes_stream(p, emitter).await,
                 Subscribe::Notifications(_) => active.notifications_stream(emitter).await,
                 Subscribe::Devices(_) => active.devices_stream(emitter).await,
                 Subscribe::SearchIndexStream(_) => active.search_index_stream(emitter).await,

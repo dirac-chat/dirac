@@ -137,20 +137,25 @@ type MentionCardProps = {
   renderer: ReturnType<typeof useRoomEventSummaryRenderer>;
   onOpen: (threadRootId?: string) => void;
 };
-/** A mention as it reads now: loading until read, failed when it cannot be. */
+/**
+ * A mention as it reads now: loading until read, failed when it cannot be.
+ * Read again when `readMention` changes, which it does when its message may
+ * read differently; what it showed stays until then.
+ */
 function MentionCard({ eventId, readMention, renderer, onOpen }: MentionCardProps) {
-  const [item, setItem] = useState<EventItem | null>();
+  const [read, setRead] = useState<{ eventId: string; item: EventItem | null }>();
   useEffect(() => {
     let current = true;
-    setItem(undefined);
     readMention(eventId).then(
-      (read) => current && read && setItem(read),
-      () => current && setItem(null)
+      (item) => current && item && setRead({ eventId, item }),
+      () => current && setRead({ eventId, item: null })
     );
     return () => {
       current = false;
     };
   }, [eventId, readMention]);
+  // What was read for another event is never shown for this one.
+  const item = read?.eventId === eventId ? read.item : undefined;
   return <RoomEventSummaryCard item={item} renderer={renderer} onOpen={onOpen} />;
 }
 
