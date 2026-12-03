@@ -88,7 +88,7 @@ This document describes calls in Dirac: what runs where, starting and joining a 
 
 ## Automated test coverage
 
-- `call.browser.mjs` places calls between two accounts with real media in the browser, on every test homeserver. None of the test homeservers offers a call transport, so `support/rtcProxy.mjs` stands in front of the homeserver and offers one JWT service as its only transport; on a homeserver with a transport of its own the suite uses that, and leaves out the step that needs the proxy. Without two test accounts it fails rather than pass having checked nothing. What it prints names no homeserver, account or room. The steps:
+- `call.browser.mjs` places calls between two accounts with real media in the browser, on every test homeserver. Of the test homeservers only Synapse offers a call transport, and its JWT service turns the test accounts away, so with `DIRAC_TEST_RTC_FOCUS` `support/rtcProxy.mjs` stands in front of the homeserver and offers that JWT service as its only transport; without it the suite uses the homeserver's own transport, and leaves out the step that needs the proxy. Without two test accounts it fails rather than pass having checked nothing. What it prints names no homeserver, account or room. The steps:
   - a room made in the app keeps every power level the homeserver gives a room except the call membership's;
   - a start whose first two token requests the JWT service turns down connects on a retry;
   - a ring in a room that is not a direct chat with its sender does not ring;
@@ -100,4 +100,4 @@ This document describes calls in Dirac: what runs where, starting and joining a 
   - signing out in a call leaves it within seconds, and signing in again finds no call left over.
 - The desktop suite checks local capture only, not a call between two people: with WebKit's mock capture devices standing in for a camera and a microphone (`DIRAC_TEST_MOCK_MEDIA`, debug builds only), the call shows local video and writes the membership, and the app's answers to capture requests are checked with no call open, with a call open, and with the QR scanner open. Where the system's WebKitGTK has no WebRTC, the step checks that the call button is disabled.
 - The bundles suite holds the backend from a tab as a call does, without placing one, opens a newer build, and checks that the newer tab says it waits and starts once the hold ends.
-- The Android suite's call step starts a call in the app, allows the permissions in the system's dialogs, and has the second account join from the web client in a browser, which must receive the phone's audio.
+- The Android suite's call step starts a call in the app, allows the permissions in the system's dialogs, and has the second account join from the web client in a browser, which must receive the phone's audio. Without `DIRAC_TEST_RTC_FOCUS` it starts no call, and checks that the call button is on exactly when the homeserver offers a transport itself.

@@ -71,6 +71,21 @@ export const device = async (homeserver, { user, password }) => {
         .chunk,
     invite: (roomId, invitee) =>
       call('POST', `/rooms/${room(roomId)}/invite`, { user_id: invitee }, token),
+    /**
+     * The call transports the homeserver offers itself (`/rtc/transports`,
+     * else its `.well-known`), as the app looks for them.
+     */
+    callTransports: async () => {
+      const read = (path, headers) =>
+        fetch(`${homeserver}${path}`, { headers })
+          .then((response) => (response.ok ? response.json() : {}))
+          .catch(() => ({}));
+      const offered = await read('/_matrix/client/v1/rtc/transports', {
+        Authorization: `Bearer ${token}`,
+      });
+      if (offered.transports?.length) return offered.transports;
+      return (await read('/.well-known/matrix/client'))['org.matrix.msc4143.rtc_foci'] ?? [];
+    },
     /** Reads anything else of the client-server API. */
     get: (path) => call('GET', path, undefined, token),
     /** Posts to anything else of the client-server API. */

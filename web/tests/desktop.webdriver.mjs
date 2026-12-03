@@ -947,6 +947,14 @@ const run = async () => {
     // A WebKitGTK built without WebRTC, as Ubuntu's: the button says so.
     assert.ok(await callDisabled(), 'a call button without WebRTC');
     console.log('call: this WebKitGTK has no WebRTC; the call button says so');
+  } else if (!focus && (await me.callTransports()).length) {
+    // The homeserver's own transport (Synapse on the test stacks names one
+    // whose service the suite cannot use): the button is there, no call.
+    await eventually(async () => !(await callDisabled()), {
+      ...PATIENCE,
+      what: "a call button with the homeserver's transport",
+    });
+    console.log("call: the homeserver's own transport; no call without DIRAC_TEST_RTC_FOCUS");
   } else if (!focus) {
     assert.ok(await callDisabled(), 'a call button without a call transport');
     console.log('call: no transport');

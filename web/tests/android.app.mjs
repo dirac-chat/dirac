@@ -1130,7 +1130,15 @@ const run = async () => {
   }, `#/home/${encodeURIComponent(talk)}/`);
   const callButton = page.getByTestId('room-call');
   await callButton.waitFor(PATIENCE);
-  if (!focus) {
+  // Without a JWT service of the test's own no call starts: the button is
+  // there exactly when the homeserver offers a transport itself (Synapse on
+  // the test stacks names one whose service the suite cannot use).
+  const offered = focus ? [] : await me.callTransports();
+  if (!focus && offered.length) {
+    // The button turns on once the app has found the transport.
+    await eventually(async () => !(await callButton.isDisabled()), PATIENCE);
+    console.log("call: the homeserver's own transport; no call without DIRAC_TEST_RTC_FOCUS");
+  } else if (!focus) {
     assert.ok(await callButton.isDisabled(), 'a call button without a call transport');
     console.log('call: no transport');
   } else {

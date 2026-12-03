@@ -1,6 +1,7 @@
 // A small proxy in front of a test homeserver that offers one JWT service as
-// the homeserver's only call transport, for the suites that make calls: none
-// of the test homeservers offers one itself. Everything else is passed on.
+// the homeserver's only call transport, for the suites that make calls: of
+// the test homeservers only Synapse offers one itself, and its service turns
+// the test accounts away. Everything else is passed on.
 
 import http from 'node:http';
 
