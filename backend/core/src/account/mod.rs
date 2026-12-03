@@ -12,6 +12,7 @@ mod download;
 pub use download::{MediaDownload, Session, Within};
 #[cfg(test)]
 mod fake;
+mod ledger;
 #[cfg(not(target_family = "wasm"))]
 mod loopback;
 mod matching;
@@ -162,8 +163,8 @@ pub(crate) struct Active {
     pub verifications: Arc<verification::Verifications>,
     /// This device's rules for unread counts.
     pub unread_rules: watch::Sender<Arc<unread::Rules>>,
-    /// Read receipts whose history is being fetched for the counts.
-    pub chases: unread::Chases,
+    /// Each room's unread state, counted in one place for every consumer.
+    pub book: Arc<ledger::Book>,
     /// Held while the account's identity is reset, or recovery set up or
     /// changed.
     pub resetting: tokio::sync::Mutex<()>,

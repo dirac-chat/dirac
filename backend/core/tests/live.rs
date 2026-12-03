@@ -5568,6 +5568,16 @@ async fn a_restart_announces_only_what_comes_after_it() {
         (unread_of(r, &room_id)?.0 > AWAY as u64).then_some(())
     })
     .await;
+    // Opening the room subscribes it with a longer timeline, and Synapse
+    // then sends its latest events over: they are no news either.
+    ui.request::<p::RoomWarm>(
+        Some(&me),
+        WarmParams {
+            room_id: room_id.clone(),
+            show_hidden: false,
+        },
+    )
+    .await;
     let after = say(&mut there, "after the night".to_owned()).await;
     ui.wait(notifications, "the message after the restart", |r| {
         heard(r, &after)
