@@ -6,6 +6,7 @@
 // needs; see the README.
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, say } from './support/homeserver.mjs';
 
@@ -30,6 +31,16 @@ const SECRET = 'the combination is 12-34';
 const errors = [];
 const consoleLines = [];
 const pages = [];
+
+// A recovery key is never printed, not even by a failed assertion or in what
+// the pages showed when a step failed: keys are compared by their digests,
+// and taken out of anything the suite prints.
+const KEY_SHAPE = /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/;
+const digest = (key) => createHash('sha256').update(key).digest('hex');
+const assertKeyShape = (key, what) =>
+  assert.ok(KEY_SHAPE.test(key), `${what} is groups of four letters and digits`);
+const redact = (text) =>
+  text.replace(/[A-Za-z0-9]{4}( [A-Za-z0-9]{4}){3,}/g, '[a recovery key, left out]');
 
 /** A browser of its own: to the homeserver, another device of the account. */
 const newDevice = async () => {
@@ -90,7 +101,7 @@ const run = async () => {
   assert.match(await shown.innerText(), /^[*\s]+$/);
   await dialog.getByText('Show', { exact: true }).click();
   const recoveryKey = (await shown.innerText()).trim();
-  assert.match(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/);
+  assertKeyShape(recoveryKey, 'the recovery key');
   await dialog.getByRole('button', { name: 'I Have Saved It' }).click();
   await dialog.waitFor({ state: 'detached', ...PATIENCE });
   await firstTab.waitFor({ state: 'detached', ...PATIENCE });
@@ -187,8 +198,8 @@ const run = async () => {
   await newKey.waitFor(PATIENCE);
   await change.getByText('Show', { exact: true }).click();
   const changedKey = (await newKey.innerText()).trim();
-  assert.match(changedKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/);
-  assert.notEqual(changedKey, recoveryKey);
+  assertKeyShape(changedKey, 'the new recovery key');
+  assert.notEqual(digest(changedKey), digest(recoveryKey), 'the new key is not the old one');
   await change.getByRole('button', { name: 'I Have Saved It' }).click();
   await change.waitFor({ state: 'detached', ...PATIENCE });
 
@@ -278,11 +289,15 @@ try {
     );
     pages.forEach((page, index) => {
       console.error(['URL', page.url()].join(': '));
-      console.error(['PAGE', texts[index].slice(0, 1200)].join(': '));
+      console.error(['PAGE', redact(texts[index].slice(0, 1200))].join(': '));
     });
     const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
-    console.error(['ERRORS', JSON.stringify(errors)].join(': '));
-    console.error(['CONSOLE', ...lines].join(' | '));
+    console.error(['ERRORS', redact(JSON.stringify(errors))].join(': '));
+    console.error(['CONSOLE', ...lines.map(redact)].join(' | '));
+    if (error instanceof Error) {
+      error.message = redact(error.message);
+      if (error.stack) error.stack = redact(error.stack);
+    }
     throw error;
   }
   console.log(
