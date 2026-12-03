@@ -4,6 +4,7 @@ import { PollState } from '../../../../backend/protocol.gen';
 import {
   mayHaveVotes,
   nextSelection,
+  pollEditRefusal,
   pollEnd,
   pollReferencesRequest,
   pollResponse,
@@ -90,4 +91,10 @@ test('a poll may be changed only while the homeserver knows no vote', () => {
   assert.equal(mayHaveVotes({ chunk: [], next_batch: 'next' }), true);
   assert.equal(mayHaveVotes(null), true);
   assert.equal(mayHaveVotes({}), true);
+});
+
+test('a poll that ended or may have votes is not changed', () => {
+  assert.equal(pollEditRefusal({ ended: false, mayHaveVotes: false }), undefined);
+  assert.match(pollEditRefusal({ ended: true, mayHaveVotes: false }) ?? '', /ended/);
+  assert.match(pollEditRefusal({ ended: false, mayHaveVotes: true }) ?? '', /voted/);
 });

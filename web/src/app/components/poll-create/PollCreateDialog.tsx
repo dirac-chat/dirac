@@ -43,11 +43,13 @@ import { stopPropagation } from '../../utils/keyboard';
 import { useConnected } from '../../state/hooks/connectionState';
 import { useCommand } from '../../../backend/hooks';
 import { Focus, JsonValue } from '../../../backend/protocol.gen';
+import { pollAnswerIds } from './pollAnswers';
 
 const MIN_OPTIONS = 2;
 const MAX_OPTIONS = 20;
 
-type PollOption = { id: string; text: string };
+/** An answer being written; in a change, also the answer of the poll it started as. */
+type PollOption = { id: string; text: string; answerId?: string; originalText?: string };
 
 type DragData = { optionId: string; index: number };
 
@@ -182,9 +184,14 @@ type PollCreateDialogProps = {
   onClose: () => void;
   /**
    * When set, the dialog changes this poll that was sent, showing what it
-   * asks now: the content of its latest edit.
+   * asks now: the content of its latest edit. `check`, asked before the
+   * change is sent, says why the poll may no longer be changed, if it may not.
    */
-  edit?: { eventId: string; content: Record<string, unknown> };
+  edit?: {
+    eventId: string;
+    content: Record<string, unknown>;
+    check?: () => Promise<string | undefined>;
+  };
 };
 
 export function PollCreateDialog({ roomId, focus, onClose, edit }: PollCreateDialogProps) {
@@ -202,6 +209,7 @@ export function PollCreateDialog({ roomId, focus, onClose, edit }: PollCreateDia
         return {
           question: '',
           options: [makeOption(), makeOption()],
+          answerIds: [] as string[],
           multiAnswer: false,
           maxSelections: MIN_OPTIONS,
           undisclosed: false,
@@ -216,10 +224,13 @@ export function PollCreateDialog({ roomId, focus, onClose, edit }: PollCreateDia
         question: getTextFromContent(pollData?.question as Record<string, unknown> | undefined),
         options:
           answers.length >= MIN_OPTIONS
-            ? answers.map((a) =>
-                makeOption(getTextFromContent(a as unknown as Record<string, unknown>))
-              )
+            ? answers.map((a) => {
+                const text = getTextFromContent(a as unknown as Record<string, unknown>);
+                const answerId = typeof a.id === 'string' ? a.id : undefined;
+                return { ...makeOption(text), answerId, originalText: text };
+              })
             : [makeOption(), makeOption()],
+        answerIds: answers.map((a) => a.id).filter((id) => typeof id === 'string'),
         multiAnswer: max > 1,
         maxSelections: Math.max(MIN_OPTIONS, max),
         undisclosed: !!(pollData?.kind && M_POLL_KIND_UNDISCLOSED.matches(pollData.kind)),
@@ -235,6 +246,7 @@ export function PollCreateDialog({ roomId, focus, onClose, edit }: PollCreateDia
   const [maxSelections, setMaxSelections] = useState(initial.maxSelections);
   const [undisclosed, setUndisclosed] = useState(initial.undisclosed);
   const [sending, setSending] = useState(false);
+  const [refusal, setRefusal] = useState<string>();
   const connected = useConnected();
   const modalRef = useRef<HTMLDivElement>(null);
 
@@ -279,9 +291,11 @@ export function PollCreateDialog({ roomId, focus, onClose, edit }: PollCreateDia
   const handleSubmit = async () => {
     if (!canSubmit) return;
 
-    const filledOptions = options.map((o) => o.text.trim()).filter((t) => t !== '');
+    const filled = options.filter((o) => o.text.trim() !== '');
+    const filledOptions = filled.map((o) => o.text.trim());
+    const ids = pollAnswerIds(filled, initial.answerIds);
     const answers = filledOptions.map((text, i) => ({
-      id: `${i + 1}`,
+      id: ids[i],
       [M_TEXT.name]: text,
     }));
     const fallbackText = `${question.trim()}\n${filledOptions
@@ -306,6 +320,13 @@ export function PollCreateDialog({ roomId, focus, onClose, edit }: PollCreateDia
 
     setSending(true);
     try {
+      // A vote may have arrived, or the poll ended, while the dialog was open.
+      const refused = await edit?.check?.();
+      setRefusal(refused);
+      if (refused) {
+        setSending(false);
+        return;
+      }
       // A change is a new poll start that replaces the first: clients that
       // know edits show what it holds, others the poll as it was.
       const content = edit
@@ -476,6 +497,13 @@ export function PollCreateDialog({ roomId, focus, onClose, edit }: PollCreateDia
           <Box grow="Yes">
             <Text size="T200" style={{ color: color.Warning.Main }}>
               Offline — will reconnect
+            </Text>
+          </Box>
+        )}
+        {refusal && (
+          <Box grow="Yes">
+            <Text size="T200" style={{ color: color.Critical.Main }}>
+              {refusal}
             </Text>
           </Box>
         )}

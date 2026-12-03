@@ -83,6 +83,22 @@ export const mayHaveVotes = (page: unknown): boolean => {
   );
 };
 
+/**
+ * Why a poll may no longer be changed, if it may not: once it ended, or
+ * once someone may have voted.
+ */
+export const pollEditRefusal = ({
+  ended,
+  mayHaveVotes: votes,
+}: {
+  ended: boolean;
+  mayHaveVotes: boolean;
+}): string | undefined => {
+  if (ended) return 'This poll has ended, so it can no longer be changed.';
+  if (votes) return 'Someone may have voted in this poll, so it can no longer be changed.';
+  return undefined;
+};
+
 // The Matrix Rust SDK reads polls in the dialect they were proposed in
 // (MSC3381), which is also what other clients write. Votes and the closing
 // event are written in the same dialect, or the SDK would not count them.

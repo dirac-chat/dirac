@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, color, config, toRem } from 'folds';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { PollCreateDialog } from '../../../components/poll-create/PollCreateDialog';
@@ -7,6 +7,7 @@ import { Focus, JsonValue, PollState } from '../../../../backend/protocol.gen';
 import {
   mayHaveVotes,
   nextSelection,
+  pollEditRefusal,
   pollEnd,
   pollReferencesRequest,
   pollResponse,
@@ -154,6 +155,17 @@ export function PollView({
     setNoVotesOnServer(!votes);
     if (!votes) setEditOpen(true);
   };
+  // And again when the change is saved: answers are matched to votes by
+  // their ids, so a change must not cross a vote.
+  const endedRef = useRef(ended);
+  endedRef.current = ended;
+  const votersRef = useRef(tally.voters);
+  votersRef.current = tally.voters;
+  const checkEdit = useCallback(async () => {
+    const votes = (await askForVotes()) || votersRef.current > 0;
+    if (votes) setNoVotesOnServer(false);
+    return pollEditRefusal({ ended: endedRef.current, mayHaveVotes: votes });
+  }, [askForVotes]);
 
   const voters = votersOf
     ? poll.votes.find((votes) => votes.answerId === votersOf)?.voters ?? []
@@ -316,7 +328,7 @@ export function PollView({
         <PollCreateDialog
           roomId={roomId}
           focus={focus}
-          edit={{ eventId, content }}
+          edit={{ eventId, content, check: checkEdit }}
           onClose={() => setEditOpen(false)}
         />
       )}
