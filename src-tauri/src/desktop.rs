@@ -276,7 +276,13 @@ pub fn permission_request<R: tauri::Runtime>(
     }
     let calls_disabled = webview
         .try_state::<DesktopState>()
-        .map(|state| state.settings.lock().map(|s| s.calls_disabled).unwrap_or(true))
+        .map(|state| {
+            state
+                .settings
+                .lock()
+                .map(|s| s.calls_disabled)
+                .unwrap_or(true)
+        })
         .unwrap_or(true);
     crate::media_permission::answer(&webview, kind, calls_disabled)
 }
