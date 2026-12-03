@@ -450,3 +450,43 @@ test('a picture joins its group while it is sent, and stays on its own while edi
   });
   assert.deepEqual(groupsOf(editing.rows), [sent.id, sending.id]);
 });
+
+test('a removed picture ends its group, though the timeline leaves it out', () => {
+  const first = event('@a:test', NOON, picture());
+  const middle = event('@a:test', NOON + MINUTE, picture());
+  const last = event('@a:test', NOON + 2 * MINUTE, picture());
+  const group = groupImages(buildRows([first, middle, last], SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.deepEqual(groupsOf(group.rows), [[first.id, middle.id, last.id]]);
+  // The middle one is removed; with hidden events off it has no row.
+  const removed = { ...middle, body: { t: 'redacted' } } as TimelineItem;
+  const after = groupImages(buildRows([first, removed, last], SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.deepEqual(groupsOf(after.rows), [first.id, last.id]);
+  // With hidden events on, its row stands between the two.
+  const shown = groupImages(buildRows([first, removed, last], { ...SHOW_ALL, showHidden: true }), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.deepEqual(groupsOf(shown.rows), [first.id, removed.id, last.id]);
+});
+
+test('an ignored user ends a group, and their pictures form none', () => {
+  const items = [
+    event('@a:test', NOON, picture()),
+    event('@ignored:test', NOON + MINUTE, picture()),
+    event('@ignored:test', NOON + MINUTE, picture()),
+    event('@a:test', NOON + 2 * MINUTE, picture()),
+  ];
+  const ids = items.map((item) => item.id);
+  const { rows } = groupImages(buildRows(items, SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+    ignoredUsers: new Set(['@ignored:test']),
+  });
+  assert.deepEqual(groupsOf(rows), ids);
+});

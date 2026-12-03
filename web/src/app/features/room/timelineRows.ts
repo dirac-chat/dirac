@@ -17,6 +17,11 @@ export type TimelineRow = {
    * of the group, this one first. The others have no row of their own.
    */
   images?: EventItem[];
+  /**
+   * A removed event that the timeline leaves out lies between this row and
+   * the one above: no group of pictures spans it.
+   */
+  afterRemoved?: true;
 };
 
 export type RowOptions = {
@@ -93,6 +98,7 @@ export const buildRows = (
   const rows: TimelineRow[] = [];
   let previous: EventItem | undefined;
   let markerPassed = false;
+  let removedPassed = false;
 
   // The end of a poll shows the poll's final results, once: only the end
   // that counts, after the poll and while it is loaded. Other ends (a second
@@ -121,7 +127,10 @@ export const buildRows = (
     }
     const item = entry;
     if (item.body.t === 'poll' && item.eventId) polls.set(item.eventId, item);
-    if (!isShown(item, options)) return;
+    if (!isShown(item, options)) {
+      if (item.body.t === 'redacted') removedPassed = true;
+      return;
+    }
     const poll = pollOfEnd(item);
     if (item.body.t === 'pollEnd' && !poll) return;
 
@@ -140,11 +149,12 @@ export const buildRows = (
       blockKind(previous) === blockKind(item) &&
       minuteDifference(previous.ts, item.ts) < 2;
 
-    rows.push(
-      poll
-        ? { item, collapse, dayDivider, newDivider, poll }
-        : { item, collapse, dayDivider, newDivider }
-    );
+    const row: TimelineRow = poll
+      ? { item, collapse, dayDivider, newDivider, poll }
+      : { item, collapse, dayDivider, newDivider };
+    if (removedPassed) row.afterRemoved = true;
+    removedPassed = false;
+    rows.push(row);
     previous = item;
   });
 
@@ -199,6 +209,8 @@ export type ImageGroupOptions = {
   inThread: boolean;
   /** How each picture was shown before, by item id. */
   previousRoles: ReadonlyMap<string, ImageRole>;
+  /** Users the account ignores: their events are never part of a group. */
+  ignoredUsers?: ReadonlySet<string>;
 };
 
 /** Pictures sent further apart than this do not form a group. */
@@ -223,7 +235,9 @@ const groupable = (item: EventItem, options: ImageGroupOptions): 'yes' | 'no' | 
 
 /**
  * Shows pictures that one sender sent one after another, a few minutes
- * apart at most, as one group: the first picture's row holds them all.
+ * apart at most, as one group: the first picture's row holds them all. A
+ * removed event between two pictures, or one from an ignored user, ends
+ * the group.
  *
  * A picture that was shown at the head of a group or on its own does not
  * become part of an older group that loads above it, so the view does not
@@ -252,7 +266,8 @@ export const groupImages = (
 
   rows.forEach((row) => {
     const { item } = row;
-    const kind = groupable(item, options);
+    if (row.afterRemoved) flush();
+    const kind = options.ignoredUsers?.has(item.sender) ? 'no' : groupable(item, options);
     if (kind !== 'yes') {
       flush();
       grouped.push(row);

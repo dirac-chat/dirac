@@ -87,6 +87,7 @@ import { OwnPermissions } from '../../hooks/useRoomDetails';
 import { memberName, useMemberLookup } from '../../hooks/useMembers';
 import { useRooms } from '../../hooks/useRooms';
 import { useMessageParsing } from './useMessageParsing';
+import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import {
   ImageRole,
   TimelineRow,
@@ -745,6 +746,8 @@ export function RoomTimeline({
   const atStart = atRoomStart || startReachedFor === params;
 
   const [compactImages] = useSetting(settingsAtom, 'compactImageAttachmentMessages');
+  const ignoredUserList = useIgnoredUsers();
+  const ignoredUsers = useMemo(() => new Set(ignoredUserList), [ignoredUserList]);
   const [wrapImageGroups] = useSetting(settingsAtom, 'wrapCompactImageAttachmentMessages');
   // How each picture was shown when the rows were last built: one shown on
   // its own does not join a group that loads above it.
@@ -760,6 +763,7 @@ export function RoomTimeline({
       editId,
       inThread,
       previousRoles: imageRolesRef.current,
+      ignoredUsers,
     });
   }, [
     items,
@@ -769,6 +773,7 @@ export function RoomTimeline({
     compactImages,
     editId,
     inThread,
+    ignoredUsers,
   ]);
   useEffect(() => {
     imageRolesRef.current = grouped.roles;
