@@ -122,8 +122,6 @@ const FIRST_BACKOFF: Duration = Duration::from_secs(5);
 const MOST_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// How long a 429 without a time pauses the schedule.
 const LIMITED: Duration = Duration::from_secs(30);
-/// How long a homeserver's own limit may pause it at most.
-const MOST_LIMITED: Duration = Duration::from_secs(15 * 60);
 /// How many of a room's latest events name the senders asked about first.
 const RECENT_EVENTS: usize = 100;
 /// How often an open list reads its room's members again, at most.
@@ -259,7 +257,8 @@ struct Schedule {
     fill: Window,
     /// Checks of users asked about before, also held to [`RECHECK`].
     recheck: Window,
-    /// Nothing is asked before this: the homeserver limited us, or failed.
+    /// No presence request is sent before this, the account's own
+    /// included: the homeserver limited us, or failed.
     paused_until: Option<Instant>,
     failures: u32,
     /// Since when checks have failed or waited out a limit, with no answer
@@ -462,13 +461,14 @@ impl Schedule {
             Outcome::Limited(pause) => {
                 entry.stale = entry.known.is_some();
                 self.unanswered_since.get_or_insert(now);
-                self.paused_until = Some(now + pause.min(MOST_LIMITED));
+                self.paused_until = Some(extend(self.paused_until, now + pause));
             }
             Outcome::Failed => {
                 entry.stale = entry.known.is_some();
                 self.unanswered_since.get_or_insert(now);
                 self.failures = self.failures.saturating_add(1);
-                self.paused_until = Some(now + backoff(self.failures, FIRST_BACKOFF));
+                let until = now + backoff(self.failures, FIRST_BACKOFF);
+                self.paused_until = Some(extend(self.paused_until, until));
             }
             Outcome::Disabled => unreachable!("handled above"),
         }
@@ -485,6 +485,18 @@ impl Schedule {
             _ => true,
         };
         changed.then(|| shown(user, entry)).flatten()
+    }
+
+    /// Pauses every presence request of the account until `until`, its own
+    /// included, for as long as the homeserver asked: a pause under way that
+    /// ends later stays as it is.
+    fn pause_until(&mut self, until: Instant) {
+        self.paused_until = Some(extend(self.paused_until, until));
+    }
+
+    /// When the pause under way ends, if one is.
+    fn paused(&self, now: Instant) -> Option<Instant> {
+        self.paused_until.filter(|until| *until > now)
     }
 
     /// The homeserver keeps no presence: nothing is asked again, and every
@@ -564,6 +576,11 @@ impl Schedule {
             self.entries.remove(&user);
         }
     }
+}
+
+/// A pause to `until`, or the one under way if it ends later.
+fn extend(paused: Option<Instant>, until: Instant) -> Instant {
+    paused.map_or(until, |p| p.max(until))
 }
 
 fn shown(user: &UserId, entry: &Entry) -> Option<UserPresence> {
@@ -1166,11 +1183,16 @@ pub(crate) async fn own_task(active: Arc<Active>) {
         let now = Instant::now();
         let (wanted, told, paused, disabled, sync_tells) = {
             let own = presence.own.lock().unwrap();
+            let schedule = presence.schedule.lock().unwrap();
+            let paused = own
+                .paused_until
+                .filter(|until| *until > now)
+                .max(schedule.paused(now));
             (
                 own.wanted(syncing),
                 own.told,
-                own.paused_until.filter(|until| *until > now),
-                presence.schedule.lock().unwrap().disabled,
+                paused,
+                schedule.disabled,
                 own.sync_tells,
             )
         };
@@ -1369,13 +1391,16 @@ async fn tell(active: &Active, state: PresenceState) {
 }
 
 /// Waits until a check may be sent, and counts it: the account's own reads
-/// keep to the pace of the others.
+/// keep to the pace of the others, and to the pause of a limit.
 async fn turn(presence: &Presence) {
     loop {
         let now = Instant::now();
         let free = {
             let mut schedule = presence.schedule.lock().unwrap();
-            let free = schedule.fill.free_at(FILL, now);
+            let free = schedule
+                .fill
+                .free_at(FILL, now)
+                .max(schedule.paused(now).unwrap_or(now));
             if free <= now {
                 schedule.fill.record(now);
             }
@@ -1454,20 +1479,20 @@ fn read_back(
     }
 }
 
+/// A request of the account's own failed: a limit pauses every presence
+/// request of the account for as long as the homeserver asked; anything
+/// else backs the account's own off.
 fn own_failed(presence: &Presence, error: BackendError) {
-    let mut own = presence.own.lock().unwrap();
-    let pause = match &error.matrix {
-        Some(m) if m.status == 429 => m
-            .retry_after_ms
-            .map_or(LIMITED, |ms| Duration::from_millis(ms.max(1000).into()))
-            .min(MOST_LIMITED),
-        _ => {
-            own.failures = own.failures.saturating_add(1);
-            backoff(own.failures, FIRST_BACKOFF)
-        }
-    };
-    tracing::debug!(%error, ?pause, "could not tell the own presence");
-    own.paused_until = Some(Instant::now() + pause);
+    let now = Instant::now();
+    tracing::debug!(%error, "could not tell the own presence");
+    if let Outcome::Limited(pause) = outcome_of_error(error) {
+        presence.schedule.lock().unwrap().pause_until(now + pause);
+        presence.wake.notify_one();
+    } else {
+        let mut own = presence.own.lock().unwrap();
+        own.failures = own.failures.saturating_add(1);
+        own.paused_until = Some(now + backoff(own.failures, FIRST_BACKOFF));
+    }
 }
 
 /// Whether a sync changed who is in the room.
@@ -1923,6 +1948,75 @@ mod tests {
         });
         assert_eq!(sent[0].0, Duration::ZERO);
         assert!(sent[1].0 >= Duration::from_secs(30), "{:?}", sent[1].0);
+    }
+
+    #[test]
+    fn a_limit_is_never_shortened_nor_cut_short() {
+        let mut schedule = Schedule::default();
+        demand(&mut schedule, vec![], (0..50).map(user).collect());
+        let start = Instant::now();
+        let hours = Duration::from_secs(2 * 60 * 60);
+        let first = match schedule.next(start, OwnView::default()) {
+            Next::Check(user, kind) => {
+                schedule.sent(&user, kind, start);
+                user
+            }
+            other => panic!("{other:?}"),
+        };
+        let second = match schedule.next(start + FILL.gap, OwnView::default()) {
+            Next::Check(user, kind) => {
+                schedule.sent(&user, kind, start + FILL.gap);
+                user
+            }
+            other => panic!("{other:?}"),
+        };
+        // Two hours, as long as the homeserver asks; then a shorter answer
+        // to a check that was under way.
+        schedule.answered(&first, Outcome::Limited(hours), start);
+        schedule.answered(&second, Outcome::Limited(Duration::from_secs(10)), start);
+        schedule.answered(&second, Outcome::Failed, start);
+        // Woken once on the way, to mark the answers stale (`OUTAGE`).
+        assert_eq!(
+            schedule.next(start + Duration::from_secs(60), OwnView::default()),
+            Next::Until(start + OUTAGE)
+        );
+        match schedule.next(start + OUTAGE, OwnView::default()) {
+            Next::Until(at) => assert!(at >= start + hours, "{:?}", at - start),
+            other => panic!("{other:?}"),
+        }
+        match schedule.next(start + hours, OwnView::default()) {
+            Next::Check(..) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_account_s_own_limit_pauses_every_check() {
+        let presence = Presence::default();
+        presence
+            .schedule
+            .lock()
+            .unwrap()
+            .open(vec![], vec![user(1)], Instant::now());
+        let limited = BackendError {
+            code: ErrorCode::Matrix,
+            message: "Slow down".to_owned(),
+            matrix: Some(dirac_protocol::MatrixErrorInfo {
+                errcode: "M_LIMIT_EXCEEDED".to_owned(),
+                status: 429,
+                retry_after_ms: Some(60 * 60 * 1000),
+            }),
+        };
+        let start = Instant::now();
+        own_failed(&presence, limited);
+        let mut schedule = presence.schedule.lock().unwrap();
+        match schedule.next(start + Duration::from_secs(1), OwnView::default()) {
+            Next::Until(at) => assert!(at >= start + Duration::from_secs(3599), "{:?}", at - start),
+            other => panic!("{other:?}"),
+        }
+        // The account's own requests wait for it too (`turn`).
+        assert!(schedule.paused(start).unwrap() >= start + Duration::from_secs(3599));
+        assert!(presence.own.lock().unwrap().paused_until.is_none());
     }
 
     #[test]
