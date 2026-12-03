@@ -3694,6 +3694,7 @@ async fn recent_mentions_are_found_in_the_history() {
     let mut from = None;
     let mut scanned = 0;
     let mut found = Vec::new();
+    let mut gone = std::collections::HashSet::new();
     let mut pages = 0;
     loop {
         let part = ui
@@ -3701,10 +3702,14 @@ async fn recent_mentions_are_found_in_the_history() {
             .await;
         pages += 1;
         scanned += part.scanned;
+        // As the menu does: a newer page that found a message edited not to
+        // mention her keeps an older page from bringing it back.
+        gone.extend(part.gone.iter().cloned());
         found.extend(
             part.mentions
                 .iter()
-                .filter_map(|item| item.event_id.clone()),
+                .filter_map(|item| item.event_id.clone())
+                .filter(|id| !gone.contains(id)),
         );
         if part.end.is_none() {
             break;
@@ -3715,6 +3720,9 @@ async fn recent_mentions_are_found_in_the_history() {
     assert!(pages > 3, "the history took several pages");
     assert_eq!(scanned, all.scanned, "every event was looked at once");
     assert!(found.contains(&answer), "{found:?}");
+    // An edit and its message on different pages: what it says now counts.
+    assert!(found.contains(&draft), "{found:?}");
+    assert!(!found.contains(&retracted), "{found:?}");
 
     // Looking again from the newest event stops where the last look began,
     // and what came since is all it reads.
@@ -3751,6 +3759,69 @@ async fn recent_mentions_are_found_in_the_history() {
         mention_bodies(&since),
         [format!("{judy_local}: one more thing")]
     );
+
+    // After a look, a mention is deleted, another is edited not to mention
+    // her, and an older message is edited to. Looking again at what came
+    // since says so.
+    ui.try_request::<p::RawRequest>(
+        Some(&ivan),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: format!("/_matrix/client/v3/rooms/{room_id}/redact/{answer}/mentions-redact"),
+            query: None,
+            body: Some(json!({})),
+        },
+    )
+    .await
+    .expect("the mention is deleted");
+    let welcome = format!("{judy_local}: hello and welcome");
+    send_edit(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        &greeting,
+        edit(&greeting, pill("hello and welcome")),
+    )
+    .await;
+    send_edit(
+        &mut ui,
+        &ivan,
+        ivan_timeline,
+        &room_id,
+        &draft,
+        edit(&draft, plain("no signal after all")),
+    )
+    .await;
+    ui.wait(judy_timeline, "the changes on Judy's side", |r| {
+        let bodies = messages(&r.list);
+        let deleted = r
+            .list
+            .iter()
+            .any(|item| item["eventId"] == answer.as_str() && item["body"]["t"] == "redacted");
+        (deleted
+            && bodies.iter().any(|(_, body)| *body == welcome)
+            && bodies
+                .iter()
+                .any(|(_, body)| *body == "no signal after all"))
+        .then_some(())
+    })
+    .await;
+    let changed = ui
+        .request::<p::RoomMentions>(Some(&judy), page(false, None, Some(later.clone()), 1000))
+        .await;
+    assert!(changed.reached);
+    assert_eq!(mention_bodies(&changed), [welcome]);
+    assert_eq!(
+        changed.mentions[0].event_id.as_deref(),
+        Some(greeting.as_str())
+    );
+    assert!(changed.mentions[0].edited);
+    let mut gone = changed.gone.clone();
+    gone.sort();
+    let mut expected = vec![answer.clone(), draft.clone()];
+    expected.sort();
+    assert_eq!(gone, expected);
 
     drop(ui);
     backend.shutdown().await;

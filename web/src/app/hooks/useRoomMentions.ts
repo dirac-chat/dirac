@@ -47,6 +47,12 @@ type LiveScanCacheEntry = {
   pendingTopEventId: string | undefined;
   decryptionFailures: number;
   oldestScannedTs: number | undefined;
+  /**
+   * Messages a look at newer history found deleted, or edited not to
+   * mention the user: an older page, which may hold them as they were, does
+   * not bring them back.
+   */
+  gone: Set<string>;
 };
 const liveScanCache = new Map<string, LiveScanCacheEntry>();
 const liveCacheKey = (account: string, roomId: string, names: boolean, displayName?: string) =>
@@ -56,6 +62,33 @@ const byNewest = (a: EventItem, b: EventItem): number => {
   if (a.ts !== b.ts) return b.ts - a.ts;
   if (a.id === b.id) return 0;
   return a.id < b.id ? 1 : -1;
+};
+
+/**
+ * What was found with a new page of mentions merged in, newest first. A
+ * message the page has as gone leaves the list and is remembered in `gone`,
+ * so that an older page (`deeper`), which may hold it as it was before, does
+ * not bring it back; a newer page that has it again, edited back to mention
+ * the user, does.
+ */
+export const mergeMentionPage = (
+  mentions: EventItem[],
+  gone: Set<string>,
+  page: { mentions: EventItem[]; gone: string[] },
+  deeper: boolean
+): EventItem[] => {
+  const keyOf = (m: EventItem) => m.eventId ?? m.id;
+  page.gone.forEach((id) => gone.add(id));
+  const byId = new Map(mentions.filter((m) => !gone.has(keyOf(m))).map((m) => [keyOf(m), m]));
+  page.mentions.forEach((m) => {
+    const id = keyOf(m);
+    if (gone.has(id)) {
+      if (deeper) return;
+      gone.delete(id);
+    }
+    byId.set(id, m);
+  });
+  return Array.from(byId.values()).sort(byNewest);
 };
 
 type RoomMentionsControls = {
@@ -133,16 +166,19 @@ export function useRoomMentions(
           pendingTopEventId: undefined,
           decryptionFailures: 0,
           oldestScannedTs: undefined,
+          gone: new Set(),
         };
       const persist = () => {
         entryRef.current = { ...entry };
         liveScanCache.set(key, entryRef.current);
       };
 
+      /** `deeper` when the page is older than everything looked at before. */
       const scanPage = async (
         from: string | undefined,
         until: string | undefined,
-        limit: number
+        limit: number,
+        deeper = false
       ) => {
         const page = await command('room.mentions', {
           roomId,
@@ -152,10 +188,8 @@ export function useRoomMentions(
           limit: Math.min(limit, PAGE_LIMIT),
         });
         if (!activeRef.current) throw new Error('Mention scan cancelled');
-        if (page.mentions.length > 0) {
-          const byId = new Map(entry.mentions.map((m) => [m.id, m]));
-          page.mentions.forEach((m) => byId.set(m.id, m));
-          entry.mentions = Array.from(byId.values()).sort(byNewest);
+        if (page.mentions.length > 0 || page.gone.length > 0) {
+          entry.mentions = mergeMentionPage(entry.mentions, entry.gone, page, deeper);
         }
         entry.scanned += page.scanned;
         entry.decryptionFailures += page.undecryptable;
@@ -218,7 +252,7 @@ export function useRoomMentions(
         // heal), so reopens stay fast and the scanned count does not creep up.
         while (activeRef.current && extend && budget > 0 && !entry.healToken && entry.tailToken) {
           // eslint-disable-next-line no-await-in-loop
-          const page = await scanPage(entry.tailToken, undefined, budget);
+          const page = await scanPage(entry.tailToken, undefined, budget, true);
           budget -= Math.max(page.scanned, 1);
           entry.tailToken = page.end;
           persist();

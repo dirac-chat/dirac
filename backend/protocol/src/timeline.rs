@@ -593,4 +593,9 @@ pub struct Mentions {
     pub end: Option<String>,
     /// The page got to `until`.
     pub reached: bool,
+    /// Messages that no longer mention the user because of what the page
+    /// holds: deleted, or edited so that they do not. They may be older than
+    /// the page, and found by an earlier look.
+    #[serde(default)]
+    pub gone: Vec<String>,
 }

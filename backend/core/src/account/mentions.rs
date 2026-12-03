@@ -11,8 +11,13 @@
 //! On request the user's display name in the room and their user name
 //! count as well, where the text has them as whole words. Edits are not
 //! listed apart from what they edit.
+//!
+//! An edit or a deletion in the page whose message is older than the page is
+//! applied to that message too: a message edited to mention the user is
+//! listed, and one deleted or edited not to is reported gone, so that what an
+//! earlier look found stays true.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use dirac_protocol::{
     notifications::KeywordMatch,
@@ -44,6 +49,16 @@ fn relation(content: &Value) -> Option<(&str, &str)> {
         relation.get("rel_type")?.as_str()?,
         relation.get("event_id")?.as_str()?,
     ))
+}
+
+/// The event a redaction removes.
+fn redacted_by(event: &Value) -> Option<&str> {
+    if event["type"] != "m.room.redaction" {
+        return None;
+    }
+    event["content"]["redacts"]
+        .as_str()
+        .or_else(|| event["redacts"].as_str())
 }
 
 /// Whether content mentions the user: by ID, or, among `names`, by a name
@@ -154,6 +169,28 @@ impl Active {
             }
         }
 
+        let in_page: HashSet<String> = page
+            .iter()
+            .filter_map(|(_, event)| event.event_id().map(|id| id.to_string()))
+            .collect();
+        let mut gone: Vec<String> = page
+            .iter()
+            .filter_map(|(raw, _)| redacted_by(raw))
+            .filter(|target| !in_page.contains(*target))
+            .map(str::to_owned)
+            .collect();
+        // Messages older than the page that one of its edits changes.
+        let mut outside: Vec<(OwnedEventId, Value)> = Vec::new();
+        for (target, edit) in &edits {
+            if in_page.contains(*target) || gone.iter().any(|id| id == target) {
+                continue;
+            }
+            let Ok(target_id) = OwnedEventId::try_from(*target) else {
+                continue;
+            };
+            outside.push((target_id, (*edit).clone()));
+        }
+
         let mut found: Vec<(Option<Value>, bool, OwnedEventId)> = Vec::new();
         for (raw, event) in &page {
             let Some(event_id) = event.event_id() else {
@@ -195,6 +232,45 @@ impl Active {
             }
         }
 
+        let mut loaded: Vec<(TimelineEvent, Value)> = Vec::new();
+        for (target_id, edit) in outside {
+            let Ok(event) = room.load_or_fetch_event(&target_id, None).await else {
+                continue;
+            };
+            let Some(raw) = raw_value(event.raw()) else {
+                continue;
+            };
+            let Some(sender) = raw["sender"].as_str() else {
+                continue;
+            };
+            if sender == self.user_id.as_str()
+                || !matching::notifying_type(raw["type"].as_str().unwrap_or_default())
+            {
+                continue;
+            }
+            if raw["content"].as_object().is_none_or(|c| c.is_empty()) {
+                // Deleted since.
+                gone.push(target_id.to_string());
+                continue;
+            }
+            // The latest edit, which the homeserver may bundle with it, else
+            // the one in the page.
+            let bundled = self.bundled_edit(&room, &raw).await;
+            let new = bundled
+                .as_ref()
+                .and_then(|edit| new_content(edit, sender, target_id.as_str()))
+                .or_else(|| new_content(&edit, sender, target_id.as_str()))
+                .cloned();
+            let Some(new) = new else {
+                continue;
+            };
+            if mentions_me(&new, &self.user_id, &names) {
+                loaded.push((event, new));
+            } else {
+                gone.push(target_id.to_string());
+            }
+        }
+
         let mut by_id: HashMap<OwnedEventId, TimelineEvent> = page
             .into_iter()
             .filter_map(|(_, event)| Some((event.event_id()?.to_owned(), event)))
@@ -205,6 +281,12 @@ impl Active {
                 continue;
             };
             if let Some(item) = self.loose_item(&room, event, edit, edited).await {
+                mentions.push(item);
+            }
+        }
+
+        for (event, new) in loaded {
+            if let Some(item) = self.loose_item(&room, event, Some(new), true).await {
                 mentions.push(item);
             }
         }
@@ -221,6 +303,7 @@ impl Active {
                 messages.end
             },
             reached,
+            gone,
         })
     }
 }
@@ -260,6 +343,16 @@ mod tests {
         // Not in the quote of the message replied to.
         let quoted = json!({ "body": "> <@bob:example.org> ann said so\n\nright" });
         assert!(!mentions_me(&quoted, me, &names));
+    }
+
+    #[test]
+    fn a_redaction_names_what_it_removes() {
+        let new = json!({ "type": "m.room.redaction", "content": { "redacts": "$a" } });
+        assert_eq!(redacted_by(&new), Some("$a"));
+        let old = json!({ "type": "m.room.redaction", "redacts": "$b", "content": {} });
+        assert_eq!(redacted_by(&old), Some("$b"));
+        let message = json!({ "type": "m.room.message", "content": { "redacts": "$c" } });
+        assert_eq!(redacted_by(&message), None);
     }
 
     #[test]

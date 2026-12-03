@@ -678,7 +678,13 @@ end?: string,
 /**
  * The page got to `until`.
  */
-reached: boolean, };
+reached: boolean, 
+/**
+ * Messages that no longer mention the user because of what the page
+ * holds: deleted, or edited so that they do not. They may be older than
+ * the page, and found by an earlier look.
+ */
+gone: Array<string>, };
 
 /**
  * A page of a room's history to look through for messages that mention the
