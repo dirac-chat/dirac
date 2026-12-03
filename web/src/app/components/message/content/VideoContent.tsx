@@ -21,7 +21,12 @@ import {
   MATRIX_BLUR_HASH_PROPERTY_NAME,
 } from '../../../../types/matrix/common';
 import * as css from './style.css';
-import { nativePlayableSrc } from '../../../utils/media/mediaClient';
+import {
+  MediaTooLargeError,
+  nativePlayableSrc,
+  resumeNativePlayer,
+} from '../../../utils/media/mediaClient';
+import { loopsByRestart, notePause, notePlay, restartVideo } from '../../../utils/media/videoLoop';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { bytesToSize, millisecondsToMinutesAndSeconds } from '../../../utils/common';
@@ -38,16 +43,22 @@ import { useMediaVisibility } from '../../../state/hooks/hiddenMedia';
 import { nextVideoVolume } from '../../../state/videoVolume';
 import { useVideoVolume } from '../../../state/hooks/videoVolume';
 
+/** How often a player is loaded again after its file had to be fetched again. */
+const MAX_RESUMES = 3;
+
 type RenderVideoProps = {
   title: string;
   src: string;
   ref: React.Ref<HTMLVideoElement>;
   onLoadedMetadata: () => void;
-  onError: () => void;
+  onError: React.ReactEventHandler<HTMLVideoElement>;
   autoPlay: boolean;
   muted: boolean;
   onVolumeChange: React.ReactEventHandler<HTMLVideoElement>;
   loop: boolean;
+  onEnded?: React.ReactEventHandler<HTMLVideoElement>;
+  onPause?: React.ReactEventHandler<HTMLVideoElement>;
+  onPlay?: React.ReactEventHandler<HTMLVideoElement>;
   controls: boolean;
 };
 type VideoContentProps = {
@@ -83,6 +94,7 @@ export const VideoContent = as<'div', VideoContentProps>(
     ref
   ) => {
     const VIDEO_LOOP_LIMIT_MS = 5 * 60 * 1000;
+    const loops = typeof info.duration === 'number' ? info.duration <= VIDEO_LOOP_LIMIT_MS : true;
     const mx = useMediaClient();
     const useAuthentication = useMediaAuthentication();
     const blurHash = validBlurHash(info.thumbnail_info?.[MATRIX_BLUR_HASH_PROPERTY_NAME]);
@@ -113,16 +125,26 @@ export const VideoContent = as<'div', VideoContentProps>(
     const [autoLoadedKey, setAutoLoadedKey] = useState<string>();
     const [pendingKey, setPendingKey] = useState<string>();
     const [resolved, setResolved] = useState<{ key: string; src: string }>();
+    // The current load, aborted once nobody watches it: the apps' backend
+    // stops a fetch nobody asks for, so it does not hold memory another
+    // video waits for.
+    const loading = useRef<AbortController | undefined>(undefined);
+    const resumes = useRef(0);
+    const stopLoading = useCallback(() => loading.current?.abort(), []);
 
     const [srcState, loadSrc] = useAsyncCallback(
       useCallback(async () => {
+        loading.current?.abort();
+        const controller = new AbortController();
+        loading.current = controller;
+        resumes.current = 0;
         const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
         if (!mediaUrl) throw new Error('Invalid media URL');
         const parsedEncInfo = encInfoKey
           ? (JSON.parse(encInfoKey) as EncryptedAttachmentInfo)
           : undefined;
         // The apps' backend serves the file, decrypted.
-        const native = await nativePlayableSrc(mx, url, parsedEncInfo);
+        const native = await nativePlayableSrc(mx, url, parsedEncInfo, controller.signal);
         if (native) return native;
         const fileContent = parsedEncInfo
           ? await downloadEncryptedMedia(
@@ -161,9 +183,20 @@ export const VideoContent = as<'div', VideoContentProps>(
     const handleLoad = () => {
       setLoad(true);
     };
-    const handleError = () => {
+    const fail = () => {
       setLoad(false);
       setError(true);
+    };
+    const handleError: React.ReactEventHandler<HTMLVideoElement> = (evt) => {
+      const signal = loading.current?.signal;
+      if (resumes.current >= MAX_RESUMES || signal?.aborted) {
+        fail();
+        return;
+      }
+      resumes.current += 1;
+      resumeNativePlayer(evt.currentTarget, signal).then((resumed) => {
+        if (!resumed && !signal?.aborted) fail();
+      });
     };
 
     const handleRetry = () => {
@@ -178,9 +211,12 @@ export const VideoContent = as<'div', VideoContentProps>(
     }, [requestKey, loadSrc]);
 
     useEffect(() => {
+      stopLoading();
       setLoad(false);
       setError(false);
-    }, [requestKey]);
+    }, [requestKey, stopLoading]);
+
+    useEffect(() => stopLoading, [stopLoading]);
 
     useEffect(() => {
       if (!effectiveAutoPlay) return;
@@ -193,12 +229,13 @@ export const VideoContent = as<'div', VideoContentProps>(
     // re-gate content that only auto-load revealed; manual loads stay.
     useEffect(() => {
       if (effectiveAutoPlay || autoLoadedKey === undefined) return;
+      stopLoading();
       setAutoLoadedKey(undefined);
       setPendingKey(undefined);
       setLoad(false);
       setError(false);
       setResolved(undefined);
-    }, [effectiveAutoPlay, autoLoadedKey]);
+    }, [effectiveAutoPlay, autoLoadedKey, stopLoading]);
 
     // Hiding (Hide / Re-hide) tears the player down whether it was auto-loaded
     // or started with Watch: a blur is only a CSS filter, so a player left
@@ -207,12 +244,13 @@ export const VideoContent = as<'div', VideoContentProps>(
     useEffect(() => {
       if (!blurred) return;
       if (pendingKey === undefined && resolved === undefined) return;
+      stopLoading();
       setAutoLoadedKey(undefined);
       setPendingKey(undefined);
       setLoad(false);
       setError(false);
       setResolved(undefined);
-    }, [blurred, pendingKey, resolved]);
+    }, [blurred, pendingKey, resolved, stopLoading]);
 
     useEffect(() => {
       if (srcState.status !== AsyncStatus.Success || !pendingKey) return;
@@ -232,6 +270,7 @@ export const VideoContent = as<'div', VideoContentProps>(
         : undefined;
     const requestInFlight = pendingKey === requestKey && srcState.status === AsyncStatus.Loading;
     const requestFailed = pendingKey === requestKey && srcState.status === AsyncStatus.Error;
+    const tooLargeToPlay = requestFailed && srcState.error instanceof MediaTooLargeError;
     const srcForCurrent = successForCurrent ?? resolvedForCurrent;
 
     useEffect(() => {
@@ -300,7 +339,14 @@ export const VideoContent = as<'div', VideoContentProps>(
                 );
                 if (next !== videoVolume) setVideoVolume(next);
               },
-              loop: typeof info.duration === 'number' ? info.duration <= VIDEO_LOOP_LIMIT_MS : true,
+              // WebKitGTK can freeze on the seek that loops a video: there it
+              // is loaded again when it ends.
+              loop: loops && !loopsByRestart(),
+              onEnded:
+                loops && loopsByRestart() ? (evt) => restartVideo(evt.currentTarget) : undefined,
+              onPause:
+                loops && loopsByRestart() ? (evt) => notePause(evt.currentTarget) : undefined,
+              onPlay: loops && loopsByRestart() ? (evt) => notePlay(evt.currentTarget) : undefined,
               controls: true,
             })}
           </Box>
@@ -340,7 +386,12 @@ export const VideoContent = as<'div', VideoContentProps>(
             <Spinner variant="Secondary" />
           </Box>
         )}
-        {(error || requestFailed) && !srcForCurrent && (
+        {tooLargeToPlay && !srcForCurrent && (
+          <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
+            <Text size="T300">Too large to play here</Text>
+          </Box>
+        )}
+        {(error || requestFailed) && !tooLargeToPlay && !srcForCurrent && (
           <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
             <TooltipProvider
               tooltip={

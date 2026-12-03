@@ -874,6 +874,9 @@ struct Chases {
     /// A room whose paging back ended, to be counted again.
     ended: broadcast::Sender<OwnedRoomId>,
     pacer: Arc<Pacer>,
+    /// The runs under way. Each holds its room's event cache, and with it
+    /// the account's stores: they stop with the account.
+    tasks: super::Tasks,
 }
 
 impl Default for Chases {
@@ -885,6 +888,7 @@ impl Default for Chases {
             retry: RETRY_AFTER,
             pacer: Arc::new(Pacer::new(PAGE_EVERY, ended.clone())),
             ended,
+            tasks: super::Tasks::default(),
         }
     }
 }
@@ -936,7 +940,7 @@ impl Chases {
         let chased = self.chased.clone();
         let ended = self.ended.clone();
         let retry = self.retry;
-        drop(spawn(async move {
+        self.tasks.keep(spawn(async move {
             let mut how = How::Short { fetched: 0 };
             let mut fetched = 0;
             loop {
@@ -1223,6 +1227,19 @@ impl Default for Book {
 }
 
 impl Book {
+    /// Stops paging back for the counts, now and for good: the account
+    /// stopped (logout, shutdown). A run waiting for its turn would
+    /// otherwise hold its room's event cache, and with it the client.
+    pub(crate) fn stop(&self) {
+        self.chases.tasks.stop();
+    }
+
+    /// Tests: the runs paging back that are kept.
+    #[cfg(test)]
+    pub(crate) fn chases_watched(&self) -> Vec<tokio::task::AbortHandle> {
+        self.chases.tasks.watched()
+    }
+
     /// What lets history be fetched for the counts.
     pub fn pacer(&self) -> &Arc<Pacer> {
         &self.chases.pacer

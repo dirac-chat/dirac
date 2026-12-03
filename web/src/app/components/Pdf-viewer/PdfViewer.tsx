@@ -1,6 +1,13 @@
 /* eslint-disable no-param-reassign */
 /* eslint-disable jsx-a11y/no-noninteractive-element-interactions */
-import React, { FormEventHandler, MouseEventHandler, useEffect, useRef, useState } from 'react';
+import React, {
+  FormEventHandler,
+  MouseEventHandler,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import classNames from 'classnames';
 import {
   Box,
@@ -17,12 +24,16 @@ import {
   Spinner,
   Text,
   as,
+  color,
   config,
 } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../drawer/focusTrap';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../drawer/focusTrap';
 import * as css from './PdfViewer.css';
-import { AsyncStatus } from '../../hooks/useAsyncCallback';
+import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useZoom } from '../../hooks/useZoom';
 import { createPage, usePdfDocumentLoader, usePdfJSLoader } from '../../plugins/pdfjs-dist';
 import { stopPropagation } from '../../utils/keyboard';
@@ -78,8 +89,13 @@ export const PdfViewer = as<'div', PdfViewerProps>(
       }
     }, [docState, pageNo, zoom]);
 
+    const [saveState, save] = useAsyncCallback<boolean, Error, []>(
+      useCallback(() => saveFile(src, name), [src, name])
+    );
+
     const handleDownload = () => {
-      saveFile(src, name);
+      if (saveState.status === AsyncStatus.Loading) return;
+      save().catch(() => undefined);
     };
 
     const handleJumpSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
@@ -150,6 +166,13 @@ export const PdfViewer = as<'div', PdfViewerProps>(
             </Chip>
           </Box>
         </Header>
+        {saveState.status === AsyncStatus.Error && (
+          <Box shrink="No" justifyContent="Center" style={{ padding: config.space.S200 }}>
+            <Text size="T200" style={{ color: color.Critical.Main }} data-testid="pdf-not-saved">
+              <b>{saveState.error.message}</b> Try Download again.
+            </Text>
+          </Box>
+        )}
         <Box direction="Column" grow="Yes" alignItems="Center" justifyContent="Center" gap="200">
           {isLoading && <Spinner variant="Secondary" size="600" />}
           {isError && (

@@ -206,6 +206,35 @@ export const copyToClipboard = (text: string) => {
 };
 
 /**
+ * Copies `text` to the clipboard and says whether the clipboard took it:
+ * the browser's clipboard first, then the older copy command.
+ */
+export const copyText = async (text: string): Promise<boolean> => {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // The older way below may still work.
+    }
+  }
+  const copyInput = document.createElement('input');
+  copyInput.style.position = 'fixed';
+  copyInput.style.opacity = '0';
+  copyInput.value = text;
+  document.body.append(copyInput);
+  try {
+    copyInput.select();
+    copyInput.setSelectionRange(0, text.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    copyInput.remove();
+  }
+};
+
+/**
  * Changes the tab's icon. `state` names what the icon says: a build inlines
  * the icons, so their addresses do not tell them apart.
  */

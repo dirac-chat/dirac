@@ -1,5 +1,5 @@
 /* eslint-disable jsx-a11y/media-has-caption */
-import React, { ReactNode, useCallback, useRef, useState } from 'react';
+import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Badge, Chip, Icon, IconButton, Icons, ProgressBar, Spinner, Text, toRem } from 'folds';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { Range } from 'react-range';
@@ -53,10 +53,17 @@ export function AudioContent({
   const mx = useMediaClient();
   const useAuthentication = useMediaAuthentication();
 
+  // The current load, aborted once nobody listens: the apps' backend stops
+  // a fetch nobody asks for.
+  const loadingRef = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => loadingRef.current?.abort(), []);
   const [srcState, loadSrc] = useAsyncCallback(
     useCallback(async () => {
+      loadingRef.current?.abort();
+      const controller = new AbortController();
+      loadingRef.current = controller;
       // The apps' backend serves the file, decrypted.
-      const native = await nativePlayableSrc(mx, url, encInfo);
+      const native = await nativePlayableSrc(mx, url, encInfo, controller.signal);
       if (native) return native;
       const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
       if (!mediaUrl) throw new Error('Invalid media URL');

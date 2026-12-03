@@ -1272,6 +1272,7 @@ dependencies = [
  "dirac-protocol",
  "infer",
  "jni 0.22.4",
+ "libc",
  "matrix-sdk",
  "ndk-context",
  "percent-encoding",

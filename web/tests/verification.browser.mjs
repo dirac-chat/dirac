@@ -177,6 +177,8 @@ const run = async () => {
   await first.getByTestId('recovery-tab').click();
   const setup = first.getByTestId('recovery-dialog');
   await setup.getByRole('button', { name: 'Continue' }).click();
+  // The dialog goes on once the key is saved or copied.
+  await setup.getByRole('button', { name: 'Download', exact: true }).click();
   await setup.getByRole('button', { name: 'I Have Saved It' }).click(PATIENCE);
   await setup.waitFor({ state: 'detached', ...PATIENCE });
   await openVault(first);

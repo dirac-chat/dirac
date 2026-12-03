@@ -17,6 +17,7 @@
 
 import assert from 'node:assert/strict';
 import {
+  chmodSync,
   closeSync,
   existsSync,
   ftruncateSync,
@@ -31,6 +32,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { HIDE_SECRETS, captureFailure, sameSecret } from './support/secrets.mjs';
 import { device, png } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 import { scrubber } from './support/scrub.mjs';
@@ -82,7 +84,29 @@ if (process.env.XDG_CONFIG_HOME) {
     `XDG_DOWNLOAD_DIR="${downloads}"\n`
   );
 }
+// A 64 by 64 blue square, encoded as HEVC in a HEIF container.
+const SKY_HEIC =
+  'AAAAGGZ0eXBoZWljAAAAAG1pZjFoZWljAAABKm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAAAAAAAAAAAAAAAAAADnBpdG0AAAAAAAEAAAAeaWxvYwAAAABEAAABAAEAAAABAAABSgAAABYAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAK5pcHJwAAAAkWlwY28AAAB1aHZjQwEBYAAAAJAAAAAAAB7wAPz9+PgAAA8DoAABABhAAQwB//8BYAAAAwCQAAADAAADAB6VmAmhAAEAKEIBAQFgAAADAJAAAAMAAAMAHqAggQWWVmkkyvAWgIAAAAMAgAAADISiAAEAB0QBwXK0IkAAAAAUaXNwZQAAAAAAAABAAAAAQAAAABVpcG1hAAAAAAAAAAEAAQKBAgAAAB5tZGF0AAAAEigBrx2A98+A/8nOjT1H1M2vHw==';
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+/** A PDF of one empty page, with its cross-reference table worked out. */
+const onePagePdf = () => {
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>',
+  ];
+  let body = '%PDF-1.4\n';
+  const offsets = objects.map((object, i) => {
+    const offset = body.length;
+    body += `${i + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  body += offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return body;
+};
 
 const session = await wd.session({
   browserName: 'wry',
@@ -426,10 +450,19 @@ const run = async () => {
   const { data: appData, config: appConfig, ...probes } = probed;
   console.log(`fs probes: ${JSON.stringify(probes)}`);
   assert.ok(appData, `the probe failed: ${JSON.stringify(probed)}`);
-  for (const what of ['readKeys', 'exists', 'openDialog']) {
-    assert.match(probes[what], /^refused: .* not allowed\b/, `${what}: ${probes[what]}`);
-  }
-  ['writeData', 'writeConfig', 'writeElsewhere', 'writeFileUrl', 'saveDialog'].forEach((what) => {
+  // The suite runs a debug build, which says why: the fs plugin is not
+  // registered at all, so no grant to any window or origin could reach it
+  // (scripts/app-permissions.test.mjs checks that nothing grants it).
+  ['readKeys', 'exists', 'writeData', 'writeConfig', 'writeElsewhere', 'writeFileUrl'].forEach(
+    (what) => {
+      assert.match(
+        probes[what],
+        /^refused: .* not allowed\. Plugin not found/,
+        `${what}: ${probes[what]}`
+      );
+    }
+  );
+  ['openDialog', 'saveDialog'].forEach((what) => {
     assert.match(probes[what], /^refused: .* not allowed\b/, `${what}: ${probes[what]}`);
   });
   assert.ok(!existsSync(join(appData, 'backend/values/probe')), 'a probe file was written');
@@ -599,7 +632,7 @@ const run = async () => {
   // Closing the dialog saves nothing, and leaves nothing in the cache.
   await clickDownload('field-notes.txt');
   await answerSaveDialog(undefined);
-  await downloadSays('Cancelled field-notes.txt');
+  await downloadSays('Canceled field-notes.txt');
   assert.deepEqual(readdirSync(saveDir), ['picked-notes.txt']);
   const cacheDir = join(process.env.XDG_CACHE_HOME ?? '', 'chat.dirac.dev', 'downloads');
   if (process.env.XDG_CACHE_HOME && existsSync(cacheDir)) {
@@ -682,30 +715,34 @@ const run = async () => {
   // is an icon on narrow windows and a chip beside the gallery toggle on wide
   // ones; the toggle exists only in the viewer. The click is repeated until
   // the viewer is open, since the picture may still be loading.
-  const viewerDownload = await eventually(
-    () =>
-      js(
-        `const icon = document.querySelector('button[aria-label="Download image"]');
-         if (icon) return icon;
-         const toggle = Array.from(document.querySelectorAll('button')).find((b) =>
-           /^(Hide|Show) Gallery$/.test(b.innerText.trim())
-         );
-         for (let box = toggle?.parentElement; box; box = box.parentElement) {
-           const chip = Array.from(box.querySelectorAll('button')).find(
-             (b) => b.innerText.trim() === 'Download'
+  const saveFromViewer = async (alt) => {
+    const viewerDownload = await eventually(
+      () =>
+        js(
+          `const icon = document.querySelector('button[aria-label="Download image"]');
+           if (icon) return icon;
+           const toggle = Array.from(document.querySelectorAll('button')).find((b) =>
+             /^(Hide|Show) Gallery$/.test(b.innerText.trim())
            );
-           if (chip) return chip;
-         }
-         const img = Array.from(document.querySelectorAll('[data-testid="timeline"] img[alt="sunset.png"]')).pop();
-         if (img) {
-           img.scrollIntoView({ block: 'center' });
-           img.click();
-         }
-         return null;`
-      ),
-    { ...PATIENCE, what: "the viewer's Download control" }
-  );
-  await session.click(elementId(viewerDownload));
+           for (let box = toggle?.parentElement; box; box = box.parentElement) {
+             const chip = Array.from(box.querySelectorAll('button')).find(
+               (b) => b.innerText.trim() === 'Download'
+             );
+             if (chip) return chip;
+           }
+           const img = Array.from(document.querySelectorAll('[data-testid="timeline"] img[alt="' + arguments[0] + '"]')).pop();
+           if (img) {
+             img.scrollIntoView({ block: 'center' });
+             img.click();
+           }
+           return null;`,
+          alt
+        ),
+      { ...PATIENCE, what: "the viewer's Download control" }
+    );
+    await session.click(elementId(viewerDownload));
+  };
+  await saveFromViewer('sunset.png');
   const sunsetSaved = await eventually(
     () => downloaded().find((name) => name.startsWith('sunset')),
     { ...PATIENCE, what: 'the picture saved from the viewer' }
@@ -714,6 +751,93 @@ const run = async () => {
     sha256(readFileSync(join(downloads, sunsetSaved))),
     sha256(sunsetPng),
     'the picture saved from the viewer'
+  );
+
+  // A HEIC picture shows as a JPEG the page makes from it, as the web view
+  // cannot draw HEIC; the viewer saves the picture that was sent, not that
+  // JPEG. The fixture is a 64 by 64 blue square.
+  await reload();
+  await waitFor(`[data-room-id="${talk}"]`);
+  await clickText(`[data-room-id="${talk}"] *`, 'Talk');
+  const skyHeic = Buffer.from(SKY_HEIC, 'base64');
+  const sky = await friend.upload(skyHeic, 'image/heic');
+  await friend.sendEvent(talk, 'm.room.message', {
+    msgtype: 'm.image',
+    body: 'sky.heic',
+    url: sky,
+    info: { w: 64, h: 64, mimetype: 'image/heic', size: skyHeic.length },
+  });
+  await eventually(() => loaded('sky.heic'), { ...PATIENCE, what: 'the HEIC picture' });
+  await saveFromViewer('sky.heic');
+  const skySaved = await eventually(() => downloaded().find((name) => name.startsWith('sky')), {
+    ...PATIENCE,
+    what: 'the HEIC picture saved from the viewer',
+  });
+  assert.equal(
+    sha256(readFileSync(join(downloads, skySaved))),
+    sha256(skyHeic),
+    `the HEIC picture saved from the viewer (${skySaved})`
+  );
+
+  // The PDF viewer's Download says when the file could not be written, and
+  // a second try saves it.
+  await reload();
+  await waitFor(`[data-room-id="${talk}"]`);
+  await clickText(`[data-room-id="${talk}"] *`, 'Talk');
+  const pdf = Buffer.from(onePagePdf());
+  const pdfUrl = await friend.upload(pdf, 'application/pdf');
+  await friend.sendEvent(talk, 'm.room.message', {
+    msgtype: 'm.file',
+    body: 'minutes.pdf',
+    url: pdfUrl,
+    info: { mimetype: 'application/pdf', size: pdf.length },
+  });
+  await eventually(() => timelineHas('minutes.pdf'), { ...PATIENCE, what: 'the PDF' });
+  const pdfDownload = await eventually(
+    () =>
+      js(
+        `const zoom = document.querySelector('button[aria-label="Zoom In"]');
+         if (zoom) {
+           return Array.from(zoom.parentElement.querySelectorAll('button')).find(
+             (b) => b.innerText.trim() === 'Download'
+           ) ?? null;
+         }
+         const row = Array.from(document.querySelectorAll('[data-testid="timeline"] [data-item-id]'))
+           .filter((r) => r.innerText.includes('minutes.pdf')).pop();
+         const open = row && Array.from(row.querySelectorAll('button'))
+           .find((b) => b.innerText.trim() === 'Open PDF' && !b.disabled);
+         if (open) open.click();
+         return null;`
+      ),
+    { ...PATIENCE, what: "the PDF viewer's Download" }
+  );
+  const beforePdf = downloaded();
+  chmodSync(downloads, 0o555);
+  try {
+    await session.click(elementId(pdfDownload));
+    const pdfNotSaved = await eventually(
+      () =>
+        js(
+          `const shown = document.querySelector('[data-testid="pdf-not-saved"]');
+           return shown ? shown.innerText : null`
+        ),
+      { ...PATIENCE, what: 'the PDF not saved said' }
+    );
+    assert.match(pdfNotSaved, /^The file was not saved\b.*Try Download again\.$/s);
+  } finally {
+    chmodSync(downloads, 0o755);
+  }
+  assert.deepEqual(downloaded(), beforePdf, 'a failed save left a file');
+  await session.click(elementId(pdfDownload));
+  const pdfSaved = await eventually(() => downloaded().find((name) => name.startsWith('minutes')), {
+    ...PATIENCE,
+    what: 'the PDF saved on the second try',
+  });
+  assert.equal(sha256(readFileSync(join(downloads, pdfSaved))), sha256(pdf), 'the PDF saved');
+  assert.equal(
+    await js(`return document.querySelector('[data-testid="pdf-not-saved"]') === null`),
+    true,
+    'the failure is still shown after the save'
   );
   await reload();
   await waitFor(`[data-room-id="${talk}"]`);
@@ -805,21 +929,75 @@ const run = async () => {
     }
   }
   await shot('5-encrypted');
-  // The clip is short, so it plays on its own and loops. WebKitGTK 2.52 can
-  // deadlock the page when a loop's seek (HTMLMediaElement's restart at the
-  // end, on the main thread) meets the video sink waiting for the main thread
-  // to draw a frame (MediaPlayerPrivateGStreamer::triggerRepaint): the window
-  // then stops answering for good. Nothing later needs it playing.
-  await js(`document.querySelectorAll('video').forEach((v) => {
-    v.loop = false;
-    v.pause();
-  })`);
+  // The clip is short, so it plays on its own and loops, and keeps playing
+  // through the rest of the suite. WebKitGTK 2.52 can deadlock the page when
+  // a loop's seek (HTMLMediaElement's restart at the end, on the main
+  // thread) meets the video sink waiting for the main thread to draw a frame
+  // (MediaPlayerPrivateGStreamer::triggerRepaint): the window then stops
+  // answering for good. The app loops there by loading the video again when
+  // it ends, without that seek: it plays again from the start.
+  if (clip) {
+    const looping = await js(
+      `return Array.from(document.querySelectorAll('[data-testid="timeline"] video')).map((v) => v.loop)`
+    );
+    assert.ok(looping.length > 0, 'no video in the timeline');
+    assert.ok(
+      looping.every((loop) => loop === false),
+      'a video loops by seeking back'
+    );
+    await js(`window.__diracRestarts = 0;
+      document.querySelectorAll('[data-testid="timeline"] video').forEach((v) =>
+        v.addEventListener('ended', () => { window.__diracRestarts += 1; }));`);
+    await eventually(
+      () =>
+        js(`const vs = Array.from(document.querySelectorAll('[data-testid="timeline"] video'));
+            return window.__diracRestarts > 0 && vs.some((v) => !v.paused && v.currentTime < 0.9) || null;`),
+      { ...PATIENCE, what: 'a clip that ended to play again from its start' }
+    );
+  }
 
   // Recovery is set up, and its key saved with the dialog's Download
   // button.
   await click('[data-testid="recovery-tab"][data-need="setup"]');
   await clickText('[data-testid="recovery-dialog"] button', 'Continue');
   await waitFor('[data-testid="recovery-key"]');
+  // The dialog does not go on before the key is saved, copied or shown.
+  assert.equal(
+    await js(
+      `return [...document.querySelectorAll('[data-testid="recovery-dialog"] button')]
+         .find((b) => b.innerText.trim() === 'I Have Saved It').disabled`
+    ),
+    true,
+    'the dialog can go on with no copy of the key'
+  );
+  // A save that fails says so, and the dialog does not go on as if the key
+  // were kept: the download folder cannot be written for this first try.
+  const beforeFailure = downloaded();
+  chmodSync(downloads, 0o555);
+  try {
+    await clickText('[data-testid="recovery-dialog"] button', 'Download');
+    const notSaved = await eventually(
+      () =>
+        js(
+          `const shown = document.querySelector('[data-testid="recovery-key-notice"]');
+           return shown ? shown.innerText : null`
+        ),
+      { ...PATIENCE, what: 'the recovery key not saved said' }
+    );
+    assert.match(notSaved, /^The file was not saved\b.*Try again, or copy the Recovery Key\.$/s);
+    assert.equal(
+      await js(
+        `return [...document.querySelectorAll('[data-testid="recovery-dialog"] button')]
+           .find((b) => b.innerText.trim() === 'I Have Saved It').disabled`
+      ),
+      true,
+      'the dialog can go on after the key was not saved'
+    );
+  } finally {
+    chmodSync(downloads, 0o755);
+  }
+  assert.deepEqual(downloaded(), beforeFailure, 'a failed save left a file');
+  // Shown, the key can be written down: that lets the dialog go on too.
   await clickText('[data-testid="recovery-dialog"] *', 'Show');
   const recoveryKey = await eventually(
     () =>
@@ -829,6 +1007,14 @@ const run = async () => {
       ),
     { what: 'the recovery key shown' }
   );
+  assert.equal(
+    await js(
+      `return [...document.querySelectorAll('[data-testid="recovery-dialog"] button')]
+         .find((b) => b.innerText.trim() === 'I Have Saved It').disabled`
+    ),
+    false,
+    'the dialog cannot go on after the key was shown'
+  );
   const keysBefore = downloaded();
   await clickText('[data-testid="recovery-dialog"] button', 'Download');
   const recoverySaved = await eventually(
@@ -836,7 +1022,7 @@ const run = async () => {
     { ...PATIENCE, what: 'the recovery key saved' }
   );
   assert.match(recoverySaved, /^recovery-key \(\d+\)\.txt$/);
-  assert.equal(readFileSync(join(downloads, recoverySaved), 'utf8'), recoveryKey);
+  sameSecret(readFileSync(join(downloads, recoverySaved), 'utf8'), recoveryKey, 'the saved key');
   await clickText('[data-testid="recovery-dialog"] button', 'I Have Saved It');
   await eventually(
     () => js(`return document.querySelector('[data-testid="recovery-dialog"]') ? null : true`),
@@ -1062,16 +1248,21 @@ try {
   await run();
   console.log('desktop app: ok');
 } catch (error) {
-  await shot('failure').catch(() => undefined);
-  const text = await js('return document.body.innerText.slice(0, 2000)').catch(() => '');
-  const videos = await js(
-    `return Array.from(document.querySelectorAll('video')).map((v) => ({
-       src: v.currentSrc || v.src, error: v.error && v.error.code, message: v.error && v.error.message,
-       network: v.networkState, ready: v.readyState,
-       sources: Array.from(v.querySelectorAll('source')).map((s) => s.src + ' ' + s.type) }))`
-  ).catch(() => []);
-  if (videos.length > 0) console.error(scrub(JSON.stringify(videos)));
-  console.error(scrub(text));
+  await captureFailure({
+    hide: () => js(`return ${HIDE_SECRETS}`),
+    capture: async () => {
+      await shot('failure').catch(() => undefined);
+      const text = await js('return document.body.innerText.slice(0, 2000)').catch(() => '');
+      const videos = await js(
+        `return Array.from(document.querySelectorAll('video')).map((v) => ({
+           src: v.currentSrc || v.src, error: v.error && v.error.code, message: v.error && v.error.message,
+           network: v.networkState, ready: v.readyState,
+           sources: Array.from(v.querySelectorAll('source')).map((s) => s.src + ' ' + s.type) }))`
+      ).catch(() => []);
+      if (videos.length > 0) console.error(scrub(JSON.stringify(videos)));
+      console.error(scrub(text));
+    },
+  });
   const failure = error instanceof Error ? error : new Error(String(error));
   console.error(scrub(failure.stack ?? failure.message));
   process.exitCode = 1;
