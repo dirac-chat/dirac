@@ -130,8 +130,10 @@ export function useRoomMentions(
     encrypted && indexState?.enabled && indexState.unavailable === undefined
       ? indexState.rooms.find((room) => room.roomId === roomId && room.picked)
       : undefined;
-  // Whether the room is read from the index is known once the index says.
-  const indexKnown = !encrypted || indexState !== undefined;
+  // Whether the room is read from the index is known once the index says,
+  // and has opened: an index still opening is not a reason to scan.
+  const indexKnown =
+    !encrypted || (indexState !== undefined && indexState.unavailable !== 'opening');
   const indexedRoomRef = useRef(indexedRoom);
   indexedRoomRef.current = indexedRoom;
   // Decided at the first page of a menu session, and kept for it.

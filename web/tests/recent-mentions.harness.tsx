@@ -37,6 +37,9 @@ const indexed = params.has('indexed');
 // With `?offline` the homeserver cannot be reached: the menu has only what
 // this device holds.
 const offline = params.has('offline');
+// With `?opening` the index is still opening when the menu opens, and ready
+// a moment later.
+const opening = params.has('opening');
 const roomId = '!mentions:example.org';
 const backend = new MockBackend({ account: '@me:example.org', displayName: 'Me' });
 const summary = roomSummary({ roomId, name: 'Mentions', encrypted: indexed });
@@ -109,7 +112,12 @@ const indexState = (): IndexState => ({
       ]
     : [],
 });
-backend.value('searchIndex', {}, indexState());
+const searchIndex = backend.value(
+  'searchIndex',
+  {},
+  opening ? { ...indexState(), unavailable: 'opening' } : indexState()
+);
+if (opening) setTimeout(() => searchIndex.set(indexState()), 500);
 /** What the index finds: by `m.mentions`, or by a whole word, newest first. */
 backend.handle('search.messages', async (args: SearchParams): Promise<SearchPage> => {
   const term = (args.terms ?? '').toLowerCase();
