@@ -136,9 +136,22 @@ const run = async (context, page) => {
   // is picked: a room of a space inside its space.
   const finder = page.getByPlaceholder('Search in Room, DM, and Space names');
   const found = (roomId) => page.locator(`[data-focus-index][data-room-id="${roomId}"]`);
+  // A room in two spaces is listed under, and opens in, the one that shares
+  // its people (this account made both), not the one first by name: the
+  // friend's space, which this account only joined.
+  const annex = await friend.createRoom({
+    name: 'Annex',
+    preset: 'public_chat',
+    creation_content: { type: 'm.space' },
+  });
+  await friend.setState(annex, 'm.space.child', bench, { via: [friend.server] });
+  await me.join(annex);
+  await page.locator(`button[data-id="${annex}"]`).waitFor(PATIENCE);
   await page.goto(`${base}/#/home/`);
   await page.getByTestId('find-rooms-tab').click();
   await finder.fill('bench');
+  await found(bench).getByText('Workshop', { exact: true }).waitFor(PATIENCE);
+  assert.equal(await found(bench).getByText('Annex', { exact: true }).count(), 0);
   await found(bench).click();
   await page.getByTestId('room-title').getByText('Bench').waitFor(PATIENCE);
   assert.ok(page.url().includes(encodeURIComponent(space)), page.url());
