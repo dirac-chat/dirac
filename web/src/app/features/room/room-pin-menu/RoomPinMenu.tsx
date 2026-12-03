@@ -160,7 +160,17 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
 
     // Unpins one at a time, each from the list as the room has it then, less
     // what this menu already unpinned that sync has not brought back yet.
+    // Once sync shows an unpin, it is forgotten: a pin someone adds back
+    // afterwards stays.
     const unpinned = useRef(new Set<string>());
+    const syncedPins = useRef(pinnedEventIds);
+    syncedPins.current = pinnedEventIds;
+    useEffect(() => {
+      const pins = new Set(pinnedEventIds);
+      unpinned.current.forEach((id) => {
+        if (!pins.has(id)) unpinned.current.delete(id);
+      });
+    }, [pinnedEventIds]);
     const unpinQueue = useRef<Promise<unknown>>(Promise.resolve());
     const unpin = useCallback(
       (eventId: string) => {
@@ -182,7 +192,7 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
             stateKey: '',
             content: { pinned },
           });
-          unpinned.current.add(eventId);
+          if (syncedPins.current.includes(eventId)) unpinned.current.add(eventId);
         };
         const next = unpinQueue.current.then(run, run);
         unpinQueue.current = next.catch(() => undefined);
