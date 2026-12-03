@@ -65,8 +65,12 @@ function uleb128(bytes, at) {
   return { value, length };
 }
 
-/** The dex format versions Android's runtime loads, as the header writes them. */
-export const dexVersions = ['035\0', '037\0', '038\0', '039\0', '040\0', '041\0'];
+/**
+ * The dex format versions Android's runtime loads, as the header writes them.
+ * Not `041`: its header is longer than the 0x70 bytes read here, and Android
+ * documents it as experimental, so no release build writes it.
+ */
+export const dexVersions = ['035\0', '037\0', '038\0', '039\0', '040\0'];
 
 /** The Adler-32 checksum of `bytes`, which a dex header carries. */
 export function adler32(bytes) {

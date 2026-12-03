@@ -163,7 +163,7 @@ test('a dex file Android would not load is refused, not read', () => {
     damage(file);
     assert.throws(() => definedClasses(sealed(file)), /damaged dex/, `case ${i}`);
   });
-  ['999', '030', '036'].forEach((number) => {
+  ['999', '030', '036', '041'].forEach((number) => {
     const version = good();
     version.write(number, 4, 'latin1');
     assert.throws(() => definedClasses(sealed(version)), /not a dex/, number);
