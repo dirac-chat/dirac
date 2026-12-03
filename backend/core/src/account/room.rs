@@ -857,7 +857,7 @@ impl Active {
             // it is encrypted.
             let id = Self::room_id(room_id)?;
             if let Some(creating) = creating {
-                creating.created(&id);
+                creating.created(&id).await;
             }
             self.settle_encryption(&id).await;
         }
@@ -987,12 +987,10 @@ impl Active {
     pub(super) async fn set_state(&self, params: SetStateParams) -> Result<EventIdResult> {
         let room = self.room(&params.room_id)?;
         // Encryption turned on here counts at once: nothing goes out in
-        // plaintext until the homeserver confirms it.
-        let encrypting = params.event_type == "m.room.encryption"
-            && !self.client.expects_room_encryption(room.room_id());
-        if encrypting {
-            self.client.expect_room_encryption(room.room_id());
-        }
+        // plaintext until the homeserver confirms it, and a write that fails
+        // without a refusal from the homeserver may have been taken.
+        let writing = (params.event_type == "m.room.encryption")
+            .then(|| self.client.begin_encryption_write(room.room_id()));
         let response = match room
             .send_state_event_raw(
                 &params.event_type,
@@ -1001,10 +999,15 @@ impl Active {
             )
             .await
         {
-            Ok(response) => response,
+            Ok(response) => {
+                if let Some(writing) = writing {
+                    writing.succeeded().await;
+                }
+                response
+            }
             Err(error) => {
-                if encrypting {
-                    self.client.stop_expecting_room_encryption(room.room_id());
+                if let Some(writing) = writing {
+                    writing.failed(&error);
                 }
                 return Err(error).context("sending the state event");
             }
