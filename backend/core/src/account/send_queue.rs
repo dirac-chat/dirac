@@ -407,6 +407,9 @@ pub(super) async fn keep_going(active: Arc<Active>) {
     // so that none is missed between the two.
     let mut redactions: HashMap<OwnedTransactionId, OwnedEventId> = HashMap::new();
     queued_redactions(&active, &queue, &mut redactions).await;
+    // Told even when they could not be read: their redactions' syncs take
+    // them out as they come, as another device's would.
+    active.search_queue_known();
     loop {
         tokio::select! {
             error = errors.recv() => match error {

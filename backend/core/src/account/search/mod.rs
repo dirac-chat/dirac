@@ -509,7 +509,10 @@ impl SearchIndex {
 
     fn with_transport(transport: Transport, store: Option<matrix_sdk::Client>) -> Arc<Self> {
         let revision = Arc::new(Revision::new());
-        let targets: Arc<dyn TargetStore> = Arc::new(MemoryTargets::new(revision.clone()));
+        let targets: Arc<dyn TargetStore> = match &store {
+            Some(client) => Arc::new(MemoryTargets::stored(revision.clone(), client.clone())),
+            None => Arc::new(MemoryTargets::new(revision.clone())),
+        };
         Arc::new(Self {
             transport,
             changed: watch::channel(0).0,
@@ -744,6 +747,14 @@ impl SearchIndex {
             Some(choice) => Choice::Known(choice),
             None => Choice::Unknown,
         }
+    }
+
+    /// What the drainer and the send queue do at the start: the targets
+    /// kept are read and the queue's told, so reads are answered.
+    #[cfg(test)]
+    async fn known_for_tests(&self) {
+        self.targets.load().await.unwrap();
+        self.targets.queue_known();
     }
 
     /// The revision a read is stamped with (`targets::Revision`).
@@ -1375,6 +1386,12 @@ impl Active {
         self.search.changed.send_modify(|n| *n += 1);
     }
 
+    /// The redactions the send queue held at the start were told.
+    pub(crate) fn search_queue_known(&self) {
+        self.search.targets.queue_known();
+        self.search.changed.send_modify(|n| *n += 1);
+    }
+
     /// The rooms picked, and those the index has as left.
     #[cfg(test)]
     pub(crate) async fn search_picks_and_closed(&self) -> (Vec<String>, Vec<String>) {
@@ -1812,6 +1829,11 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
 async fn drainer(active: Arc<Active>) {
     let search = &active.search;
     let mut revision = search.revision.subscribe();
+    // What an earlier run kept comes first: no read is answered before.
+    while let Err(error) = search.targets.load().await {
+        tracing::warn!(%error, "could not read the redactions waiting for the search index; trying again");
+        sleep(RETRY_REMOVALS).await;
+    }
     loop {
         let done = search.drain_targets().await;
         tokio::select! {
@@ -3123,6 +3145,7 @@ mod tests {
             .join_room_by_id(&RoomId::parse(HALL).unwrap())
             .await
             .expect("joined");
+        active.search.known_for_tests().await;
         active
             .search_set_indexing(SetIndexingParams {
                 enabled: true,
@@ -3242,6 +3265,7 @@ mod tests {
             .join_room_by_id(&RoomId::parse(HALL).unwrap())
             .await
             .expect("joined");
+        active.search.known_for_tests().await;
         active
             .search_set_indexing(SetIndexingParams {
                 enabled: true,
@@ -3367,6 +3391,7 @@ mod tests {
             None,
         );
         search.change(Op::SetEnabled(true)).await.unwrap();
+        search.known_for_tests().await;
         let (one, two) = ("!one:example.org", "!two:example.org");
         assert!(
             search
@@ -3440,6 +3465,7 @@ mod tests {
             .join_room_by_id(&RoomId::parse(HALL).unwrap())
             .await
             .expect("joined");
+        active.search.known_for_tests().await;
         active
             .search_set_indexing(SetIndexingParams {
                 enabled: true,
@@ -3687,6 +3713,56 @@ mod tests {
         search.settle_old_removals().await;
         assert_eq!(count_of(&search, &["!a:x"], "zqxold").await, 1);
         search.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The targets outlast the run, in their order, and under the same
+    /// name; nothing is readable before the store and the send queue told
+    /// what waits.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn targets_outlast_the_run_and_nothing_is_read_before_they_are_known() {
+        let dir = std::env::temp_dir().join(format!("dirac-targets-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let client = stored_client(&dir.join("state")).await;
+        let ids = |list: &[&str]| list.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        let first = MemoryTargets::stored(Arc::new(Revision::new()), client.clone());
+        // Counted before the store was read: kept, after what it holds.
+        first.record("!a:x", &ids(&["$early"])).await.unwrap();
+        assert!(first.pending_rooms().is_none());
+        first.load().await.unwrap();
+        assert!(first.pending_rooms().is_none());
+        first.queue_known();
+        first.record("!b:x", &ids(&["$1", "$2"])).await.unwrap();
+        let read = first.read(10).await.unwrap();
+        assert_eq!(read.len(), 3);
+        assert_eq!(read[0].what, What::Event("$early".to_owned()));
+        first.acknowledge(read[0].seq).await.unwrap();
+        let source = first.source();
+        drop(first);
+
+        let second = MemoryTargets::stored(Arc::new(Revision::new()), client.clone());
+        second.load().await.unwrap();
+        assert!(second.pending_rooms().is_none());
+        second.queue_known();
+        assert_eq!(
+            second.pending_rooms().unwrap(),
+            HashSet::from(["!b:x".to_owned()])
+        );
+        assert_eq!(second.source(), source);
+        let again = second.read(10).await.unwrap();
+        assert_eq!(again, read[1..].to_vec());
+        second.record("!c:x", &ids(&["$3"])).await.unwrap();
+        let after = second.read(10).await.unwrap();
+        assert!(after[2].seq > read[2].seq);
+        second.acknowledge(after[2].seq).await.unwrap();
+        assert!(second.pending_rooms().unwrap().is_empty());
+        drop(second);
+
+        let third = MemoryTargets::stored(Arc::new(Revision::new()), client);
+        third.load().await.unwrap();
+        third.queue_known();
+        assert!(third.read(10).await.unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
