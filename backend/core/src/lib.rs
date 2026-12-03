@@ -68,7 +68,7 @@ impl Backend {
     pub async fn start(host: Arc<dyn Host>) -> Result<Self> {
         let app::Loaded {
             app,
-            slots,
+            mut slots,
             abandoned,
             removing,
         } = AppBackend::load(host.clone()).await?;
@@ -81,11 +81,21 @@ impl Backend {
         };
         for slot in abandoned {
             // A login that was never finished left at most empty stores.
-            // Nothing else runs this process's accounts.
+            // Nothing else runs this process's accounts. What the slot
+            // holds goes first: a login forgotten while its stores could not
+            // be deleted would leave them with nothing to delete them later.
+            // Such a slot starts instead, which tries again and keeps it
+            // from being offered to a login until they are gone.
+            if let Err(error) = host.delete_stores(&slot, None).await {
+                tracing::warn!(%error, %slot, "could not delete what an unfinished login left");
+                slots.push(slot);
+                continue;
+            }
             match backend.inner.app.prune_abandoned(&slot).await {
                 Ok(true) => {
-                    let _ = host.remove(&format!("session/{slot}")).await;
-                    let _ = host.delete_stores(&slot).await;
+                    if let Err(error) = host.remove(&format!("session/{slot}")).await {
+                        tracing::warn!(%error, %slot, "could not delete an unfinished login's session");
+                    }
                 }
                 Ok(false) => {}
                 Err(error) => tracing::warn!(%error, %slot, "could not forget an unfinished login"),

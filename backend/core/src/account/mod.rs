@@ -355,6 +355,33 @@ pub(crate) struct Inner {
     uploads: Mutex<Uploads>,
     /// Stops each `room.mentions` look that has a `scan` name, by name.
     scans: Mutex<std::collections::HashMap<String, futures_util::future::AbortHandle>>,
+    /// Stops each command in flight that works on the session, by a number
+    /// of its own: an identity reset waiting on the user, say, which would
+    /// otherwise outlive a logout and go on with the old client.
+    commands: Mutex<Commands>,
+}
+
+#[derive(Default)]
+struct Commands {
+    running: std::collections::HashMap<u64, futures_util::future::AbortHandle>,
+    next: u64,
+}
+
+/// Whether a command works on the account's session, and ends with it:
+/// all but those that log in, out, or need no session.
+fn ends_with_session(request: &Request) -> bool {
+    !matches!(
+        request,
+        Request::AuthDiscover(_)
+            | Request::AuthLoginPassword(_)
+            | Request::AuthSsoUrl(_)
+            | Request::AuthLoginToken(_)
+            | Request::AuthLoginSso(_)
+            | Request::AuthRegisterFlows(_)
+            | Request::AuthRegister(_)
+            | Request::AuthResetPassword(_)
+            | Request::AuthLogout(_)
+    )
 }
 
 /// The uploads in flight that have a progress name, each attempt with a
@@ -443,6 +470,7 @@ impl AccountBackend {
             sso_waiting: Mutex::new(None),
             uploads: Default::default(),
             scans: Default::default(),
+            commands: Default::default(),
         });
         let starting = inner.clone();
         spawn(async move {
@@ -520,9 +548,10 @@ impl AccountBackend {
             }
             spawn(async move {
                 let asker = Asker::new(conn.clone(), id);
-                // Stopping drops the look, and with it its requests.
+                // Stopping drops the look, and with it its requests. On the
+                // heap, as a command's below.
                 let result = futures_util::future::Abortable::new(
-                    inner.dispatch(request, &asker),
+                    Box::pin(inner.dispatch(request, &asker)),
                     registration,
                 )
                 .await
@@ -547,7 +576,31 @@ impl AccountBackend {
         spawn(async move {
             let asker = Asker::new(conn.clone(), id);
             let room = reconcile::room_of(&request);
-            let result = inner.dispatch(request, &asker).await;
+            let result = if ends_with_session(&request) {
+                let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+                let number = inner.keep_command(abort);
+                // Stopping drops the command where it stands, and with it
+                // the question it may be waiting on, which the UI withdraws.
+                // On the heap from the start: the future of every command is
+                // as large as the largest one's, and moved by value into
+                // `Abortable` it would be copied onto the stack (in a debug
+                // build, enough to overflow a worker thread's stack).
+                let result = futures_util::future::Abortable::new(
+                    Box::pin(inner.dispatch(request, &asker)),
+                    registration,
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    Err(BackendError::new(
+                        ErrorCode::Cancelled,
+                        "the account was signed out",
+                    ))
+                });
+                inner.commands.lock().unwrap().running.remove(&number);
+                result
+            } else {
+                inner.dispatch(request, &asker).await
+            };
             // A homeserver that never signals a kick or a ban still refuses
             // what the account then does in the room.
             if let (Some(room_id), Err(error)) = (&room, &result)
@@ -684,6 +737,30 @@ impl Inner {
     pub(super) fn stop_uploads(&self) {
         let uploads = self.uploads.lock().unwrap().drain();
         for abort in uploads {
+            abort.abort();
+        }
+    }
+
+    fn keep_command(&self, abort: futures_util::future::AbortHandle) -> u64 {
+        let mut commands = self.commands.lock().unwrap();
+        commands.next += 1;
+        let number = commands.next;
+        commands.running.insert(number, abort);
+        number
+    }
+
+    /// Stops every command in flight that works on the session, for a
+    /// session that ended: none goes on with its client.
+    pub(super) fn stop_commands(&self) {
+        let commands: Vec<_> = self
+            .commands
+            .lock()
+            .unwrap()
+            .running
+            .drain()
+            .map(|(_, abort)| abort)
+            .collect();
+        for abort in commands {
             abort.abort();
         }
     }
