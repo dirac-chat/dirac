@@ -291,3 +291,32 @@ test('a video too large to hold for playing says so, and other failures do not',
     globals.window = before;
   }
 });
+
+test('a file nobody waits for any more is not asked for again', async () => {
+  const before = globals.window;
+  globals.window = {
+    __TAURI_INTERNALS__: {
+      convertFileSrc: (path, protocol) => `http://${protocol}.localhost/${path}`,
+    },
+  };
+  try {
+    const controller = new AbortController();
+    const asked = await answering(
+      [[503, { 'Retry-After': '0.05' }], [503, { 'Retry-After': '0.05' }], [206]],
+      async () => {
+        const playable = nativePlayableSrc(
+          mx,
+          'mxc://example.org/film',
+          undefined,
+          controller.signal
+        );
+        // The viewer closes while the backend still fetches.
+        setTimeout(() => controller.abort(), 20);
+        await assert.rejects(playable);
+      }
+    );
+    assert.equal(asked.length, 1);
+  } finally {
+    globals.window = before;
+  }
+});

@@ -118,16 +118,24 @@ export const VideoContent = as<'div', VideoContentProps>(
     const [autoLoadedKey, setAutoLoadedKey] = useState<string>();
     const [pendingKey, setPendingKey] = useState<string>();
     const [resolved, setResolved] = useState<{ key: string; src: string }>();
+    // The current load, aborted once nobody watches it: the apps' backend
+    // stops a fetch nobody asks for, so it does not hold memory another
+    // video waits for.
+    const loading = useRef<AbortController | undefined>(undefined);
+    const stopLoading = useCallback(() => loading.current?.abort(), []);
 
     const [srcState, loadSrc] = useAsyncCallback(
       useCallback(async () => {
+        loading.current?.abort();
+        const controller = new AbortController();
+        loading.current = controller;
         const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
         if (!mediaUrl) throw new Error('Invalid media URL');
         const parsedEncInfo = encInfoKey
           ? (JSON.parse(encInfoKey) as EncryptedAttachmentInfo)
           : undefined;
         // The apps' backend serves the file, decrypted.
-        const native = await nativePlayableSrc(mx, url, parsedEncInfo);
+        const native = await nativePlayableSrc(mx, url, parsedEncInfo, controller.signal);
         if (native) return native;
         const fileContent = parsedEncInfo
           ? await downloadEncryptedMedia(
@@ -183,9 +191,12 @@ export const VideoContent = as<'div', VideoContentProps>(
     }, [requestKey, loadSrc]);
 
     useEffect(() => {
+      stopLoading();
       setLoad(false);
       setError(false);
-    }, [requestKey]);
+    }, [requestKey, stopLoading]);
+
+    useEffect(() => stopLoading, [stopLoading]);
 
     useEffect(() => {
       if (!effectiveAutoPlay) return;
@@ -198,12 +209,13 @@ export const VideoContent = as<'div', VideoContentProps>(
     // re-gate content that only auto-load revealed; manual loads stay.
     useEffect(() => {
       if (effectiveAutoPlay || autoLoadedKey === undefined) return;
+      stopLoading();
       setAutoLoadedKey(undefined);
       setPendingKey(undefined);
       setLoad(false);
       setError(false);
       setResolved(undefined);
-    }, [effectiveAutoPlay, autoLoadedKey]);
+    }, [effectiveAutoPlay, autoLoadedKey, stopLoading]);
 
     // Hiding (Hide / Re-hide) tears the player down whether it was auto-loaded
     // or started with Watch: a blur is only a CSS filter, so a player left
@@ -212,12 +224,13 @@ export const VideoContent = as<'div', VideoContentProps>(
     useEffect(() => {
       if (!blurred) return;
       if (pendingKey === undefined && resolved === undefined) return;
+      stopLoading();
       setAutoLoadedKey(undefined);
       setPendingKey(undefined);
       setLoad(false);
       setError(false);
       setResolved(undefined);
-    }, [blurred, pendingKey, resolved]);
+    }, [blurred, pendingKey, resolved, stopLoading]);
 
     useEffect(() => {
       if (srcState.status !== AsyncStatus.Success || !pendingKey) return;

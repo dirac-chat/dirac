@@ -243,6 +243,9 @@ export const fetchNative = async (
   await new Promise((resolve) => {
     setTimeout(resolve, retryAfter * 1000);
   });
+  // Given up meanwhile (the viewer closed): the backend stops the fetch once
+  // nobody asks for it.
+  if (init.signal?.aborted) return response;
   return fetchNative(src, init, until);
 };
 
@@ -339,26 +342,27 @@ export const nativeDecryptingSrc = (src: string, encrypted: object): string | un
  * range requests it makes to seek. WebKitGTK's player cannot load from a
  * custom scheme at all, so where the scheme is a scheme of its own (Linux,
  * and macOS until checked there) the file, decrypted by the backend, is
- * handed to the player as a blob.
+ * handed to the player as a blob. Aborting `signal` stops asking for it.
  */
 export const nativePlayableSrc = async (
   mx: Pick<MediaClient, 'getUserId'>,
   mxcUrl: string,
-  encrypted?: object
+  encrypted?: object,
+  signal?: AbortSignal
 ): Promise<string | undefined> => {
   const src = nativeMediaSrc(mx, mxcUrl, encrypted);
   if (!src) return src;
   if (/^https?:/.test(src)) {
     // The player gives up on a file the backend is still fetching, so the
     // backend has it first.
-    const ready = await fetchNative(src, { headers: { Range: 'bytes=0-0' } });
+    const ready = await fetchNative(src, { headers: { Range: 'bytes=0-0' }, signal });
     // Larger than the app may hold to play it (Android: `HELD_LIMIT` in
     // `media.rs`).
     if (ready.status === MEDIA_TOO_LARGE) throw new MediaTooLargeError();
     if (!ready.ok) throw new Error(`Media download failed: ${ready.status}`);
     return src;
   }
-  const response = await fetchNative(src);
+  const response = await fetchNative(src, { signal });
   if (!response.ok) throw new Error(`Media download failed: ${response.status}`);
   return URL.createObjectURL(await response.blob());
 };
