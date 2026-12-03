@@ -376,13 +376,14 @@ export function CompactedImageGroup({
     []
   );
 
-  // A marked picture further along the strip is scrolled into view.
+  // A marked picture further along the strip is scrolled into view, as in
+  // v1.9.3 with an animation.
   useEffect(() => {
     if (!highlightedId || wrap) return;
     const tile = tileRefs.current.get(highlightedId);
     if (!tile) return;
     requestAnimationFrame(() => {
-      tile.scrollIntoView({ block: 'nearest', inline: 'center' });
+      tile.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
     });
   }, [highlightedId, wrap]);
 
