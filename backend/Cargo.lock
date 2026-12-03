@@ -1206,6 +1206,7 @@ dependencies = [
  "matrix-sdk-base",
  "matrix-sdk-ui",
  "mime",
+ "reqwest",
  "rqrr",
  "rustls",
  "serde",

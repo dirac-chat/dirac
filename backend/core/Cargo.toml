@@ -22,6 +22,9 @@ eyeball-im = "0.9"
 url = "2"
 mime = "0.3"
 unicode-normalization = "0.1"
+# The SDK's own; streamed bodies on the web too, for a call's avatars, read
+# only up to their limit.
+reqwest = { version = "0.13.5", default-features = false, features = ["stream"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 matrix-sdk = { workspace = true, features = ["bundled-sqlite", "rustls-aws-lc-rs", "socks"] }

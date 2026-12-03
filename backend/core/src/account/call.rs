@@ -17,20 +17,33 @@
 //! - LiveKit token requests (MSC4533) that name another room are refused,
 //!   since the driver passes the room the widget names to the homeserver.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::{
+    borrow::Cow,
+    sync::{Arc, Mutex, Weak},
+};
 
 use dirac_protocol::{
     BackendError, ErrorCode,
     calls::{CallParams, CallUpdate, FromWidgetParams, RtcTransports},
 };
-use futures_util::future::{Either, select};
+use futures_util::{
+    StreamExt,
+    future::{Either, select},
+};
 use matrix_sdk::{
     executor::{JoinHandle, spawn},
-    media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
-    reqwest::Method,
+    reqwest::{self, Method},
     ruma::{
-        OwnedMxcUri, OwnedRoomId, UInt,
-        events::{MessageLikeEventType, StateEventType, ToDeviceEventType, room::MediaSource},
+        MxcUri, OwnedMxcUri, OwnedRoomId, UInt,
+        api::{
+            Metadata, OutgoingRequestExt,
+            auth_scheme::SendAccessToken,
+            client::{
+                authenticated_media::get_content_thumbnail,
+                media::get_content_thumbnail as legacy_thumbnail,
+            },
+        },
+        events::{MessageLikeEventType, StateEventType, ToDeviceEventType},
         serde::{Base64, base64::Standard},
     },
     widget::{
@@ -632,30 +645,106 @@ impl Active {
     }
 
     /// An avatar for the call, as a 400-pixel thumbnail, in base64: only a
-    /// PNG, JPEG, GIF or WebP picture of 2 MiB at most.
+    /// PNG, JPEG, GIF or WebP picture of 2 MiB at most, of which no more is
+    /// read.
     async fn avatar(&self, uri: OwnedMxcUri) -> Result<String> {
-        let request = MediaRequestParameters {
-            source: MediaSource::Plain(uri),
-            format: MediaFormat::Thumbnail(MediaThumbnailSettings::new(
-                UInt::from(AVATAR_SIZE),
-                UInt::from(AVATAR_SIZE),
-            )),
-        };
-        let data = self
-            .client
-            .media()
-            .get_media_content(&request, true)
-            .await
-            .context("fetching an avatar")?;
+        let data = self.thumbnail(&uri).await?;
         checked_avatar(&data)?;
         Ok(Base64::<Standard>::new(data).encode())
     }
+
+    /// The homeserver's 400-pixel thumbnail of `mxc`, refused as soon as it
+    /// is longer than an avatar may be.
+    async fn thumbnail(&self, mxc: &MxcUri) -> Result<Vec<u8>> {
+        let versions = self
+            .client
+            .supported_versions()
+            .await
+            .context("asking the homeserver what it supports")?;
+        let homeserver = self.client.homeserver().to_string();
+        let size = UInt::from(AVATAR_SIZE);
+        let bad = |e: &dyn std::fmt::Display| {
+            BackendError::bad_request(format!("not a valid mxc address {mxc}: {e}"))
+        };
+        let http: matrix_sdk::ruma::exports::http::Request<Vec<u8>> =
+            if get_content_thumbnail::v1::Request::PATH_BUILDER.is_supported(&versions) {
+                let token = self
+                    .client
+                    .access_token()
+                    .ok_or_else(|| BackendError::internal("no access token"))?;
+                get_content_thumbnail::v1::Request::from_uri(mxc, size, size)
+                    .map_err(|e| bad(&e))?
+                    .try_into_http_request(
+                        &homeserver,
+                        SendAccessToken::Always(&token),
+                        Cow::Borrowed(&versions),
+                    )
+                    .map_err(|e| bad(&e))?
+            } else {
+                #[allow(deprecated)]
+                let request = legacy_thumbnail::v3::Request::from_url(mxc, size, size)
+                    .map_err(|e| bad(&e))?;
+                request
+                    .try_into_http_request(
+                        &homeserver,
+                        SendAccessToken::None,
+                        Cow::Borrowed(&versions),
+                    )
+                    .map_err(|e| bad(&e))?
+            };
+        let request = reqwest::Request::try_from(http.map(reqwest::Body::from))
+            .map_err(|e| BackendError::internal(format!("making the request: {e}")))?;
+        let response = self
+            .client
+            .http_client()
+            .raw()
+            .execute(request)
+            .await
+            .map_err(|e| BackendError::new(ErrorCode::Network, e.to_string()))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(BackendError::new(
+                ErrorCode::Matrix,
+                format!("the homeserver answered {status} for an avatar"),
+            ));
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > AVATAR_MAX_BYTES as u64)
+        {
+            return Err(too_large());
+        }
+        read_capped(response.bytes_stream(), AVATAR_MAX_BYTES).await
+    }
+}
+
+fn too_large() -> BackendError {
+    BackendError::bad_request("the avatar is too large")
+}
+
+/// The whole of `body`, refused as soon as it is longer than `cap`: no more
+/// than that is ever held.
+async fn read_capped<E: std::fmt::Display>(
+    body: impl futures_util::Stream<Item = std::result::Result<impl AsRef<[u8]>, E>>,
+    cap: usize,
+) -> Result<Vec<u8>> {
+    let mut body = std::pin::pin!(body);
+    let mut read = Vec::new();
+    while let Some(part) = body.next().await {
+        let part = part.map_err(|e| BackendError::new(ErrorCode::Network, e.to_string()))?;
+        let part = part.as_ref();
+        if read.len() + part.len() > cap {
+            return Err(too_large());
+        }
+        read.extend_from_slice(part);
+    }
+    Ok(read)
 }
 
 /// Refuses anything but a raster picture of a size an avatar can have.
 fn checked_avatar(data: &[u8]) -> Result<()> {
     if data.len() > AVATAR_MAX_BYTES {
-        return Err(BackendError::bad_request("the avatar is too large"));
+        return Err(too_large());
     }
     let raster = data.starts_with(b"\x89PNG\r\n\x1a\n")
         || data.starts_with(&[0xff, 0xd8, 0xff])
@@ -908,6 +997,26 @@ mod tests {
         assert_eq!(finished.load(Ordering::SeqCst), 0);
         assert_eq!(started.load(Ordering::SeqCst), WORK_AT_ONCE);
         assert!(!work.run(job()));
+    }
+
+    #[tokio::test]
+    async fn an_avatar_is_read_no_further_than_its_limit() {
+        let part = || Ok::<_, std::convert::Infallible>(vec![7u8; 64 * 1024]);
+        // A body that never ends is given up once it passes the limit.
+        let endless = futures_util::stream::repeat_with(part);
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            read_capped(endless, AVATAR_MAX_BYTES),
+        )
+        .await
+        .expect("an endless avatar was read on");
+        assert!(read.is_err());
+        // One within the limit is read whole.
+        let small = futures_util::stream::iter([part(), part()]);
+        assert_eq!(
+            read_capped(small, AVATAR_MAX_BYTES).await.unwrap().len(),
+            128 * 1024
+        );
     }
 
     #[test]
