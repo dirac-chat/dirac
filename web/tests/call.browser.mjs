@@ -187,6 +187,15 @@ const run = async (sessions) => {
   // As Dirac makes rooms: every member may join a call.
   await allowCalls(caller, roomId);
   await callee.join(roomId);
+  // A voice room: opening it shows its call.
+  const voiceId = await caller.createRoom({
+    name: 'Voice corner',
+    preset: 'private_chat',
+    invite: [callee.userId],
+    creation_content: { type: 'org.matrix.msc3417.call' },
+  });
+  await allowCalls(caller, voiceId);
+  await callee.join(voiceId);
   await caller.send(roomId, 'ready when you are');
 
   // The call memberships someone holds in the room (an empty one is a leave),
@@ -470,6 +479,39 @@ const run = async (sessions) => {
     PATIENCE
   );
   results.call = 'start, join, media, leave';
+
+  // In a voice room's call in one tab, the account's other tab of the same
+  // browser offers no second join: neither the room's Join button nor its
+  // row, clicked again, which the backend would refuse.
+  const voiceRow = (page) => page.locator(`[data-room-id="${voiceId}"]`);
+  await voiceRow(two.page).click(PATIENCE);
+  const voiceJoin = (page) => page.getByRole('button', { name: 'Join', exact: true });
+  await voiceJoin(two.page).click(PATIENCE);
+  const voiceMembership = async () => {
+    const state = await callee.get(`/rooms/${encodeURIComponent(voiceId)}/state`);
+    return state.filter(
+      (each) =>
+        each.type === MEMBER &&
+        (each.state_key === callee.userId || each.state_key.startsWith(`_${callee.userId}_`)) &&
+        Object.keys(each.content ?? {}).length > 0
+    );
+  };
+  await eventually(async () => (await voiceMembership()).length === 1, PATIENCE);
+  const twin = await two.context.newPage();
+  twin.on('pageerror', (error) => errors.push(`${callee.userId}: ${error.message}`));
+  twin.on('console', (message) => two.lines.push(`${message.type()}: ${message.text()}`));
+  await twin.goto(`${base}/#/home/`);
+  await voiceRow(twin).click(PATIENCE);
+  await twin.getByText('You are in a call in another window').waitFor(PATIENCE);
+  assert.ok(await voiceJoin(twin).isDisabled(), 'Join is offered in the other tab');
+  await voiceRow(twin).click();
+  await twin.waitForTimeout(2_000);
+  assert.equal(await twin.locator('iframe[title="Call Embed"]').count(), 0);
+  assert.equal(await twin.getByText(/already in a call|Call failed/i).count(), 0);
+  await twin.close();
+  await two.page.getByRole('button', { name: 'End', exact: true }).first().click();
+  await eventually(async () => (await voiceMembership()).length === 0, PATIENCE);
+  results.otherWindow = 'no second join from another tab';
 
   // The second account's last tab closes in a call: nothing of the app is
   // left to leave it then, so the app leaves it when it starts again. (Where

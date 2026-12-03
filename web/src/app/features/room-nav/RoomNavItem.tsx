@@ -410,6 +410,8 @@ function RoomNavRow({
     if (!canCall) return;
     if (!livekitSupported && participants.length === 0) return;
     if (callEmbed) return;
+    // This device is in the call from another window.
+    if (room.call?.mine) return;
     if (selected) {
       evt.preventDefault();
       startCall(room.roomId, participants.length > 0, callPref);

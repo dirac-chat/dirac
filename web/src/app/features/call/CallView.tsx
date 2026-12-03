@@ -126,6 +126,9 @@ function CallPrescreen({ details, direct }: CallViewProps) {
   const callEmbed = useCallEmbed();
   const inOtherCall = callEmbed && callEmbed.roomId !== roomId;
   const refused = useAtomValue(callRefusedAtom) === roomId && !callEmbed;
+  // This device is in the room's call from another window: a second join
+  // here would be refused.
+  const inOtherWindow = !callEmbed && call?.mine === true;
 
   const desktopSettings = useDesktopSettings();
   // Fail closed while the settings are still loading (areCallsDisabled treats
@@ -135,7 +138,11 @@ function CallPrescreen({ details, direct }: CallViewProps) {
 
   const noWebrtc = webrtcMissing();
   const canJoin =
-    !callsDisabled && !noWebrtc && hasPermission && (livekitSupported || hasParticipant);
+    !callsDisabled &&
+    !noWebrtc &&
+    hasPermission &&
+    !inOtherWindow &&
+    (livekitSupported || hasParticipant);
 
   return (
     <Scroll variant="Surface" hideTrack>
@@ -167,9 +174,10 @@ function CallPrescreen({ details, direct }: CallViewProps) {
           {desktopSettings?.callsDisabled ? <CallsDisabledMessage /> : <ProxyCallWarning />}
           <Box className={css.PrescreenMessage} alignItems="Center">
             {noWebrtc && <NoWebrtcMessage />}
-            {!noWebrtc && refused && <InOtherWindowMessage />}
+            {!noWebrtc && (refused || inOtherWindow) && <InOtherWindowMessage />}
             {!inOtherCall &&
               !refused &&
+              !inOtherWindow &&
               !noWebrtc &&
               (hasPermission ? (
                 <JoinMessage hasParticipant={hasParticipant} livekitSupported={livekitSupported} />
