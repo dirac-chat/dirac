@@ -9,7 +9,7 @@
 
 mod support;
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use dirac_core::protocol::{
     self as p, Capability, Empty, ErrorCode, HelloParams, PROTOCOL_VERSION, RawRequestParams,
@@ -47,7 +47,8 @@ use matrix_sdk::{
 };
 use serde_json::{Value, json};
 use support::{
-    HeldHost, PATIENCE, Proxy, TestAccount, Ui, Verdict, data_dir, live, start, start_with_host,
+    HeldHost, PATIENCE, Proxy, Replica, TestAccount, Ui, Verdict, data_dir, live, start,
+    start_with_host,
 };
 
 /// Logs an account in on a fresh slot and returns its MXID.
@@ -3347,6 +3348,188 @@ fn summary_text(event: &Value) -> Option<&str> {
     event["body"]["content"]["body"].as_str()
 }
 
+/// The unread replies each thread shows, by root, from a `threads` replica.
+fn thread_unread(threads: &Replica) -> BTreeMap<String, u64> {
+    threads
+        .keyed
+        .iter()
+        .map(|(root, thread)| {
+            (
+                root.clone(),
+                thread["unread"]["messages"].as_u64().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn thread_counts_add_up_to_the_room() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 4, "this test needs four accounts");
+    let dir = data_dir("thread-counts");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let heidi = login(&mut ui, &homeserver, &accounts[2]).await;
+    let ivan = login(&mut ui, &homeserver, &accounts[3]).await;
+    let heidi_rooms = ui.subscribe::<p::Rooms>(Some(&heidi), Empty {}).await;
+    let ivan_rooms = ui.subscribe::<p::Rooms>(Some(&ivan), Empty {}).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&heidi),
+            CreateRoomParams {
+                request: json!({ "name": "Tally", "preset": "private_chat", "invite": [ivan] }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(ivan_rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&ivan),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    ui.wait(heidi_rooms, "Ivan in the room", |r| {
+        (r.keyed.get(&room_id)?["joinedCount"].as_u64()? >= 2).then_some(())
+    })
+    .await;
+
+    // Sends a message and waits for the homeserver to have it.
+    let say = async |ui: &mut Ui, account: &str, focus: Focus, body: &str| {
+        let timeline = ui
+            .subscribe::<p::Timeline>(
+                Some(account),
+                TimelineParams {
+                    room_id: room_id.clone(),
+                    focus: focus.clone(),
+                    show_hidden: false,
+                },
+            )
+            .await;
+        ui.request::<p::TimelineSend>(
+            Some(account),
+            SendParams {
+                room_id: room_id.clone(),
+                focus,
+                content: json!({ "msgtype": "m.text", "body": body }),
+                event_type: None,
+                reply_to: None,
+                txn_id: None,
+            },
+        )
+        .await;
+        let sent = ui
+            .wait(timeline, "the message to be sent", |r| {
+                messages(&r.list)
+                    .iter()
+                    .find(|(_, text)| *text == body)
+                    .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
+            })
+            .await;
+        ui.unsubscribe(timeline);
+        sent
+    };
+    let thread = |root_id: &str| Focus::Thread {
+        root_id: root_id.to_owned(),
+    };
+    let a = say(&mut ui, &heidi, Focus::Live, "topic a").await;
+    let b = say(&mut ui, &heidi, Focus::Live, "topic b").await;
+    let threads = ui
+        .subscribe::<p::Threads>(
+            Some(&heidi),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+
+    // After each message, the room's count and the threads' counts are the
+    // same messages: the replies of each thread, and the room's own.
+    let check = async |ui: &mut Ui, what: &str, room: u64, each: &[(&str, u64)]| {
+        let expected: BTreeMap<String, u64> = each
+            .iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(root, count)| ((*root).to_owned(), *count))
+            .collect();
+        ui.wait(heidi_rooms, what, |r| {
+            (r.keyed.get(&room_id)?["unread"]["messages"].as_u64()? == room).then_some(())
+        })
+        .await;
+        ui.wait(threads, what, |r| {
+            let shown: BTreeMap<String, u64> = thread_unread(r)
+                .into_iter()
+                .filter(|(_, count)| *count > 0)
+                .collect();
+            (shown == expected).then_some(())
+        })
+        .await;
+        // Both at once: no thread shows a reply the room does not count.
+        let room_now = ui.replica(heidi_rooms).keyed[&room_id]["unread"]["messages"]
+            .as_u64()
+            .unwrap_or_default();
+        let threads_now: u64 = thread_unread(ui.replica(threads)).values().sum();
+        assert_eq!(room_now, room, "{what}");
+        assert!(
+            threads_now <= room_now,
+            "{what}: {threads_now} > {room_now}"
+        );
+    };
+    say(&mut ui, &ivan, thread(&a), "a, one").await;
+    check(&mut ui, "a reply in a", 1, &[(&a, 1)]).await;
+    say(&mut ui, &ivan, thread(&b), "b, one").await;
+    check(&mut ui, "a reply in b", 2, &[(&a, 1), (&b, 1)]).await;
+    say(&mut ui, &ivan, Focus::Live, "in the room").await;
+    check(&mut ui, "a message in the room", 3, &[(&a, 1), (&b, 1)]).await;
+    say(&mut ui, &ivan, thread(&a), "a, two").await;
+    check(&mut ui, "a second reply in a", 4, &[(&a, 2), (&b, 1)]).await;
+
+    // Reading a thread takes its replies off both.
+    let a_timeline = ui
+        .subscribe::<p::Timeline>(
+            Some(&heidi),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: thread(&a),
+                show_hidden: false,
+            },
+        )
+        .await;
+    ui.wait(a_timeline, "thread a", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, text)| *text == "a, two")
+            .then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineMarkRead>(
+        Some(&heidi),
+        MarkReadParams {
+            room_id: room_id.clone(),
+            focus: thread(&a),
+            private: false,
+        },
+    )
+    .await;
+    check(&mut ui, "thread a read", 2, &[(&b, 1)]).await;
+    ui.unsubscribe(a_timeline);
+
+    // A reply of the account's own reads the thread before it.
+    say(&mut ui, &heidi, thread(&b), "b, answered").await;
+    check(&mut ui, "thread b answered", 1, &[]).await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_room_lists_its_threads() {
     let Some((homeserver, accounts)) = live() else {
@@ -3524,7 +3707,7 @@ async fn a_room_lists_its_threads() {
     .await;
     // Each thread counts its own unread replies: an edit or a removed reply
     // adds nothing, and reading one thread leaves the other unread.
-    let unread_in = |listed: &Value| listed["unread"]["notifications"].as_u64();
+    let unread_in = |listed: &Value| listed["unread"]["messages"].as_u64();
     ui.wait(threads, "one unread reply in each thread", |r| {
         (unread_in(r.keyed.get(&first)?) == Some(1) && unread_in(r.keyed.get(&second)?) == Some(1))
             .then_some(())
