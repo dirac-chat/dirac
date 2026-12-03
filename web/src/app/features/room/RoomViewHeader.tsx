@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, forwardRef, useState } from 'react';
+import React, { MouseEventHandler, forwardRef, useEffect, useState } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import { useNavigate } from 'react-router-dom';
 import { useAtom } from 'jotai';
@@ -65,12 +65,13 @@ import { _SearchPathSearchParams } from '../../pages/paths';
 
 type RoomMenuProps = {
   room: RoomSummary;
+  /** The servers a link to the room routes through, once known. */
+  via: string[] | undefined;
   canInvite: boolean;
   requestClose: () => void;
 };
 const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
-  ({ room, canInvite, requestClose }, ref) => {
-    const command = useCommand();
+  ({ room, via, canInvite, requestClose }, ref) => {
     const { navigateRoom } = useRoomNavigate();
     const [invitePrompt, setInvitePrompt] = useState(false);
     const openSettings = useOpenRoomSettings();
@@ -92,19 +93,17 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
     };
 
     const pushNotice = usePushNotice();
+    // The clipboard is written within the click, as in v1.9.3: a browser
+    // may refuse a write that comes later. The routing servers are looked up
+    // beforehand, when the room's header shows.
     const handleCopyLink = () => {
+      const link = room.canonicalAlias
+        ? getMatrixToRoom(room.canonicalAlias)
+        : getMatrixToRoom(room.roomId, via);
+      copyToClipboard(link).then((copied) => {
+        if (!copied) pushNotice('Could not copy the link to the room.', 'error');
+      });
       requestClose();
-      const copy = (link: string) =>
-        copyToClipboard(link).then((copied) => {
-          if (!copied) pushNotice('Could not copy the link to the room.', 'error');
-        });
-      if (room.canonicalAlias) {
-        copy(getMatrixToRoom(room.canonicalAlias));
-        return;
-      }
-      command('room.via', { roomId: room.roomId })
-        .catch(() => [] as string[])
-        .then((via) => copy(getMatrixToRoom(room.roomId, via)));
     };
 
     return (
@@ -301,6 +300,23 @@ export function RoomViewHeader({
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuAnchor(evt.currentTarget.getBoundingClientRect());
   };
+
+  // The servers a link to the room routes through, ready before Copy Link
+  // is clicked.
+  const command = useCommand();
+  const [via, setVia] = useState<{ roomId: string; servers: string[] }>();
+  useEffect(() => {
+    if (room.canonicalAlias) return undefined;
+    let current = true;
+    command('room.via', { roomId: room.roomId })
+      .catch(() => [] as string[])
+      .then((servers) => {
+        if (current) setVia({ roomId: room.roomId, servers });
+      });
+    return () => {
+      current = false;
+    };
+  }, [command, room.roomId, room.canonicalAlias]);
 
   return (
     <PageHeader balance={screenSize === ScreenSize.Mobile}>
@@ -598,6 +614,7 @@ export function RoomViewHeader({
               >
                 <RoomMenu
                   room={room}
+                  via={via?.roomId === room.roomId ? via.servers : undefined}
                   canInvite={canInvite}
                   requestClose={() => setMenuAnchor(undefined)}
                 />

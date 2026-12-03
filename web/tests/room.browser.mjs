@@ -1052,6 +1052,17 @@ const run = async (page) => {
   await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click();
   await message('yes, all green').waitFor(PATIENCE);
 
+  // Copy Link writes the room's link within the click, as v1.9.3 did, with
+  // the servers it routes through (the room has no address).
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByText('Copy Link', { exact: true }).click();
+  const [copied] = await eventually(async () => {
+    const copies = await page.evaluate(() => window.copies);
+    return copies.length > 0 ? copies : undefined;
+  });
+  assert.ok(copied.inClick, 'the link was copied after the click');
+  assert.ok(copied.text.startsWith(`https://matrix.to/#/${talk}?via=`), `copied ${copied.text}`);
+
   // Recent mentions lists what others wrote to the account, as the timeline
   // shows it, and opens it where it stands. Names count on request.
   const localpart = me.userId.slice(1).split(':')[0];
@@ -1115,15 +1126,31 @@ try {
   );
   // While `window.refuseClipboard` is set, the browser refuses every write
   // to the clipboard, as it does when a copy follows the click too late.
+  // `window.copies` records each write, and whether it was made within a
+  // click: between the click's first and last listener on the window.
   await context.addInitScript(() => {
     window.refuseClipboard = false;
+    window.copies = [];
+    let clicking = false;
+    window.addEventListener(
+      'click',
+      () => {
+        clicking = true;
+      },
+      true
+    );
+    window.addEventListener('click', () => {
+      clicking = false;
+    });
     const { clipboard } = navigator;
     if (clipboard) {
       const writeText = clipboard.writeText.bind(clipboard);
-      clipboard.writeText = (text) =>
-        window.refuseClipboard
+      clipboard.writeText = (text) => {
+        window.copies.push({ text, inClick: clicking });
+        return window.refuseClipboard
           ? Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError'))
-          : writeText(text);
+          : writeText(text).catch(() => undefined);
+      };
     }
     const execCommand = document.execCommand.bind(document);
     document.execCommand = (...args) => (window.refuseClipboard ? false : execCommand(...args));
