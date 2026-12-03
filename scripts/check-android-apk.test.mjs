@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { deflateRawSync } from 'node:zlib';
 import {
+  adler32,
   definedClasses,
   loadedDexNames,
   missingClasses,
@@ -61,7 +62,11 @@ const dexFile = ({ defined = [], referenced = [] }) => {
     // A one-byte length (in UTF-16 units) is enough for these names.
     return Buffer.concat([Buffer.from([bytes.length]), bytes, Buffer.from([0])]);
   });
-  const file = Buffer.alloc(dataOff + data.reduce((sum, bytes) => sum + bytes.length, 0));
+  const dataSize = data.reduce((sum, bytes) => sum + bytes.length, 0);
+  // An empty map, 4-aligned, at the end.
+  const mapOff = Math.ceil((dataOff + dataSize) / 4) * 4;
+  const file = Buffer.alloc(mapOff + 4);
+  file.writeUInt32LE(mapOff, 0x34);
   file.write('dex\n035\0', 0, 'latin1');
   file.writeUInt32LE(file.length, 0x20);
   file.writeUInt32LE(header, 0x24);
@@ -80,6 +85,12 @@ const dexFile = ({ defined = [], referenced = [] }) => {
     file.writeUInt32LE(i, typeIdsOff + 4 * i);
   });
   defined.forEach((_, i) => file.writeUInt32LE(i, classDefsOff + 32 * i));
+  return sealed(file);
+};
+
+/** `file` with its checksum written again, after a change. */
+const sealed = (file) => {
+  file.writeUInt32LE(adler32(file.subarray(0x0c)), 0x08);
   return file;
 };
 
@@ -150,11 +161,26 @@ test('a dex file Android would not load is refused, not read', () => {
   damaged.forEach((damage, i) => {
     const file = good();
     damage(file);
-    assert.throws(() => definedClasses(file), /damaged dex/, `case ${i}`);
+    assert.throws(() => definedClasses(sealed(file)), /damaged dex/, `case ${i}`);
   });
-  const version = good();
-  version.write('999', 4, 'latin1');
-  assert.throws(() => definedClasses(version), /not a dex/);
+  ['999', '030', '036'].forEach((number) => {
+    const version = good();
+    version.write(number, 4, 'latin1');
+    assert.throws(() => definedClasses(sealed(version)), /not a dex/, number);
+  });
+  // Changed after it was written: its checksum no longer matches.
+  const changed = good();
+  changed[changed.length - 5] ^= 1;
+  assert.throws(() => definedClasses(changed), /checksum/);
+  // No map.
+  const unmapped = good();
+  unmapped.writeUInt32LE(0, 0x34);
+  assert.throws(() => definedClasses(sealed(unmapped)), /no map/);
+  // A map that claims more entries than fit.
+  const overfull = good();
+  overfull.writeUInt32LE(3, overfull.readUInt32LE(0x34));
+  assert.throws(() => definedClasses(sealed(overfull)), /map outside/);
+  assert.equal(adler32(Buffer.from('Wikipedia')), 0x11e60398);
 });
 
 test('only the dex files Android loads count, in order and without gaps', () => {

@@ -65,13 +65,29 @@ function uleb128(bytes, at) {
   return { value, length };
 }
 
+/** The dex format versions Android's runtime loads, as the header writes them. */
+export const dexVersions = ['035\0', '037\0', '038\0', '039\0', '040\0', '041\0'];
+
+/** The Adler-32 checksum of `bytes`, which a dex header carries. */
+export function adler32(bytes) {
+  let a = 1;
+  let b = 0;
+  for (let i = 0; i < bytes.length; i += 1) {
+    a = (a + bytes[i]) % 65521;
+    b = (b + a) % 65521;
+  }
+  return ((b << 16) | a) >>> 0;
+}
+
 /**
  * The classes a dex file defines, as type descriptors: those of its
  * `class_defs` section. A class the file only refers to (its name in the
  * string or type table, as code that calls it has) is not among them. The
  * file is checked as Android's loader checks it before it loads a class:
- * its magic and version, its byte order, its declared size and header size,
- * and that each section it reads lies whole inside the file.
+ * its magic and a version the runtime knows, its byte order, its declared
+ * size and header size, its checksum, its map, and that each section it
+ * reads lies whole inside the file. It is not the runtime's full check: the
+ * Android suite, which installs and starts the app, is.
  */
 export function definedClasses(dex) {
   const fail = (what) => {
@@ -80,7 +96,7 @@ export function definedClasses(dex) {
   if (dex.length < 0x70) fail('shorter than its header');
   if (
     dex.toString('latin1', 0, 4) !== 'dex\n' ||
-    !/^0[34]\d\0$/.test(dex.toString('latin1', 4, 8))
+    !dexVersions.includes(dex.toString('latin1', 4, 8))
   ) {
     throw new Error('not a dex file');
   }
@@ -88,6 +104,10 @@ export function definedClasses(dex) {
   const fileSize = dex.readUInt32LE(0x20);
   if (fileSize !== dex.length) fail(`declares ${fileSize} bytes but has ${dex.length}`);
   if (dex.readUInt32LE(0x24) !== 0x70) fail('an unknown header size');
+  if (dex.readUInt32LE(0x08) !== adler32(dex.subarray(0x0c))) fail('a wrong checksum');
+  const mapOff = dex.readUInt32LE(0x34);
+  if (mapOff < 0x70 || mapOff % 4 !== 0 || mapOff + 4 > fileSize) fail('no map');
+  if (mapOff + 4 + 12 * dex.readUInt32LE(mapOff) > fileSize) fail('a map outside it');
   const section = (sizeAt, name, stride) => {
     const size = dex.readUInt32LE(sizeAt);
     const off = dex.readUInt32LE(sizeAt + 4);
