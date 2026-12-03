@@ -837,6 +837,9 @@ impl Active {
                     event.get("type").and_then(Value::as_str) == Some("m.room.encryption")
                 })
             });
+        // A send into the room while it is being made waits until it is
+        // made: the homeserver may list it before its encryption.
+        let creating = encrypted.then(|| self.client.begin_encrypted_create());
         let response = self
             .raw_request(RawRequestParams {
                 method: "POST".to_owned(),
@@ -850,9 +853,11 @@ impl Active {
             .and_then(Value::as_str)
             .ok_or_else(|| BackendError::internal("the homeserver returned no room ID"))?;
         if encrypted {
+            // Nothing goes out in plaintext to it until the homeserver says
+            // it is encrypted.
             let id = Self::room_id(room_id)?;
-            if let Ok(mut created) = self.created_encrypted.lock() {
-                created.insert(id.clone());
+            if let Some(creating) = creating {
+                creating.created(&id);
             }
             self.settle_encryption(&id).await;
         }
@@ -870,8 +875,8 @@ impl Active {
     /// Waits until a room this backend created encrypted is known as
     /// encrypted, asking the homeserver: a sync can list a new room before
     /// its encryption event, which reads as "not encrypted". Gives up after a
-    /// few seconds; what is sent to the room waits again then (see
-    /// `sealed_if_created_so`).
+    /// few seconds; the SDK holds back what is sent to the room until then
+    /// (`Client::expect_room_encryption`).
     async fn settle_encryption(&self, room_id: &RoomId) {
         let settled = async {
             let room = self.client.await_room_remote_echo(room_id).await;

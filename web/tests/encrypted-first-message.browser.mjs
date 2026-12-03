@@ -1,10 +1,13 @@
-// Writes in new encrypted rooms at once in the real app: no first message
-// may reach the homeserver unencrypted. A sync can list a new room before
-// its encryption event, which reads as "not encrypted" until a later sync
-// brings it; here every sync leaves that event out, so the app knows the
-// room is encrypted only by asking the homeserver. Rooms are made in the app
-// and by another client of the account. Needs a homeserver and an account;
-// see the README. ROUNDS sets how many rooms of each kind (2 by default).
+// Writes in encrypted rooms at once in the real app: no message may reach the
+// homeserver unencrypted. A sync can list a new room before its encryption
+// event, which reads as "not encrypted" until a later sync brings it; here
+// every sync leaves that event out, so the app knows a room is encrypted only
+// by asking the homeserver. Rooms are made encrypted in the app and by another
+// client of the account; one is made in the app while the homeserver's answer
+// to the creation is held back and the homeserver still calls the room
+// unencrypted; one is turned encrypted in its settings after a message went
+// out unencrypted. Needs a homeserver and an account; see the README. ROUNDS
+// sets how many rooms of the first two kinds (2 by default).
 
 /* eslint-disable no-await-in-loop, no-restricted-syntax -- one room after another, as a user makes them */
 
@@ -31,20 +34,21 @@ const PATIENCE = { timeout: 60_000 };
 const errors = [];
 const consoleLines = [];
 const ENCRYPTION = 'm.room.encryption';
+const ALGORITHM = 'm.megolm.v1.aes-sha2';
 
-/** A sliding sync response without any room's encryption event. */
-const withoutEncryption = (body) => {
-  let removed = 0;
-  Object.values(body.rooms ?? {}).forEach((room) => {
+/** Takes each room's encryption event out of a sliding sync response, and
+ * counts them by room. */
+const withoutEncryption = (body, stripped) => {
+  Object.entries(body.rooms ?? {}).forEach(([roomId, room]) => {
     ['required_state', 'timeline'].forEach((field) => {
       if (!Array.isArray(room[field])) return;
       const kept = room[field].filter((event) => event?.type !== ENCRYPTION);
-      removed += room[field].length - kept.length;
+      const removed = room[field].length - kept.length;
+      if (removed) stripped.set(roomId, (stripped.get(roomId) ?? 0) + removed);
       // eslint-disable-next-line no-param-reassign
       room[field] = kept;
     });
   });
-  return removed;
 };
 
 const run = async (context, page) => {
@@ -64,7 +68,8 @@ const run = async (context, page) => {
       },
     })
   );
-  let stripped = 0;
+  // Encryption events left out of the sync, by room.
+  const stripped = new Map();
   await context.route(
     (url) => url.pathname.endsWith('/sync') && url.pathname.includes('/_matrix/client/'),
     async (route) => {
@@ -80,10 +85,48 @@ const run = async (context, page) => {
         await route.fulfill({ response });
         return;
       }
-      stripped += withoutEncryption(body);
+      withoutEncryption(body, stripped);
       await route.fulfill({ response, json: body });
     }
   );
+  // Every event the app sends, as it went over the wire.
+  const sends = [];
+  await context.route(
+    (url) => /\/_matrix\/client\/v3\/rooms\/[^/]+\/send\/[^/]+\/[^/]+$/.test(url.pathname),
+    async (route) => {
+      const [, roomId, type] = new URL(route.request().url()).pathname.match(
+        /\/rooms\/([^/]+)\/send\/([^/]+)\//
+      );
+      const response = await route.fetch();
+      const json = await response.json().catch(() => ({}));
+      sends.push({
+        roomId: decodeURIComponent(roomId),
+        type: decodeURIComponent(type),
+        body: route.request().postData() ?? '',
+        eventId: json.event_id,
+      });
+      await route.fulfill({ response, json });
+    }
+  );
+  // Rooms the homeserver is made to call unencrypted for a while.
+  const calledPlain = new Set();
+  await context.route(
+    (url) => url.pathname.includes(`/state/${ENCRYPTION}`),
+    async (route) => {
+      const roomId = decodeURIComponent(
+        new URL(route.request().url()).pathname.match(/\/rooms\/([^/]+)\/state\//)[1]
+      );
+      if (!calledPlain.has(roomId)) {
+        await route.fallback();
+        return;
+      }
+      await route.fulfill({
+        status: 404,
+        json: { errcode: 'M_NOT_FOUND', error: 'Event not found.' },
+      });
+    }
+  );
+
   await page.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
@@ -92,11 +135,19 @@ const run = async (context, page) => {
 
   const composer = page.locator('[data-editable-name="RoomInput"]');
   const title = page.getByTestId('room-title');
-  const made = [];
-  for (let round = 0; round < rounds; round += 1) {
-    // Made in the app: it opens, and the first words go as soon as there is
-    // a composer.
-    const name = `Sealed ${Date.now().toString(36)}-${round}`;
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const tile = (name) => page.getByText(name, { exact: true }).locator('xpath=../..');
+  // Each message checked: its room, its words, and how many sends there
+  // were before it.
+  const written = [];
+  // Rooms written in before their creation returned.
+  const early = [];
+  const write = async (roomId, words) => {
+    written.push({ roomId, words, after: sends.length });
+    await say(page, words);
+  };
+  /** Opens the form for a new room, named, with encryption on or off. */
+  const createForm = async (name, encrypted) => {
     await page.getByTestId('home-tab').click(PATIENCE);
     await page.getByText('Create Room', { exact: true }).first().click(PATIENCE);
     await page.locator('input[name="nameInput"]').fill(name);
@@ -104,13 +155,22 @@ const run = async (context, page) => {
       .getByText('End-to-End Encryption', { exact: true })
       .locator('xpath=../..')
       .getByRole('switch');
-    await encryption.click();
-    assert.equal(await encryption.getAttribute('aria-checked'), 'true');
-    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    if ((await encryption.getAttribute('aria-checked')) !== String(encrypted)) {
+      await encryption.click();
+    }
+    assert.equal(await encryption.getAttribute('aria-checked'), String(encrypted));
+  };
+  const openedRoom = () => decodeURIComponent(page.url().match(/(![^/]+)/)[1]);
+
+  for (let round = 0; round < rounds; round += 1) {
+    // Made in the app: it opens, and the first words go as soon as there is
+    // a composer.
+    const name = `Sealed ${Date.now().toString(36)}-${round}`;
+    await createForm(name, true);
+    await button('Create').click();
     await title.getByText(name, { exact: true }).waitFor(PATIENCE);
     await composer.waitFor(PATIENCE);
-    await say(page, `first words ${round}`);
-    made.push(decodeURIComponent(page.url().match(/(![^/]+)/)[1]));
+    await write(openedRoom(), `first words ${round}`);
 
     // Made by another client of the account: opened from the list as soon
     // as it shows.
@@ -118,9 +178,7 @@ const run = async (context, page) => {
     const roomId = await me.createRoom({
       name: elsewhere,
       preset: 'private_chat',
-      initial_state: [
-        { type: ENCRYPTION, state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
-      ],
+      initial_state: [{ type: ENCRYPTION, state_key: '', content: { algorithm: ALGORITHM } }],
     });
     await page.getByTestId('home-tab').click(PATIENCE);
     await page
@@ -129,29 +187,128 @@ const run = async (context, page) => {
       .click(PATIENCE);
     await title.getByText(elsewhere, { exact: true }).waitFor(PATIENCE);
     await composer.waitFor(PATIENCE);
-    await say(page, `first words elsewhere ${round}`);
-    made.push(roomId);
+    await write(roomId, `first words elsewhere ${round}`);
   }
-  // The sync did leave the events out.
-  assert.ok(stripped >= made.length, `only ${stripped} encryption events left out`);
 
-  // What the homeserver holds of each first message.
-  const inClear = [];
-  for (const roomId of made) {
-    const sent = await eventually(
-      async () =>
-        (await me.latest(roomId, 30)).find(
-          (event) =>
-            event.state_key === undefined &&
-            (event.type === 'm.room.message' || event.type === 'm.room.encrypted')
-        ),
-      { timeout: 60_000 }
+  // Made in the app while the homeserver's answer to the creation is held
+  // back: the room is listed, the homeserver still calls it unencrypted, and
+  // it is written in from the list. The message waits for the creation.
+  {
+    const name = `Sealed held ${Date.now().toString(36)}`;
+    /** @type {(value?: unknown) => void} */
+    let release;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    let made;
+    const created = new Promise((resolve) => {
+      made = resolve;
+    });
+    await context.route(
+      (url) => url.pathname.endsWith('/createRoom'),
+      async (route) => {
+        const response = await route.fetch();
+        const json = await response.json();
+        calledPlain.add(json.room_id);
+        made(json.room_id);
+        await held;
+        calledPlain.delete(json.room_id);
+        await route.fulfill({ response, json });
+      },
+      { times: 1 }
     );
-    if (sent.type !== 'm.room.encrypted') inClear.push(roomId);
+    await createForm(name, true);
+    await button('Create').click();
+    const roomId = await created;
+    await page
+      .locator(`[data-room-id="${roomId}"]`)
+      .getByText(name, { exact: true })
+      .click(PATIENCE);
+    await title.getByText(name, { exact: true }).waitFor(PATIENCE);
+    await composer.waitFor(PATIENCE);
+    await write(roomId, 'held words');
+    await new Promise((resolve) => {
+      setTimeout(resolve, 3000);
+    });
+    // Checked at the end, so that the steps after it run as well.
+    if (sends.some((sent) => sent.roomId === roomId)) early.push(roomId);
+    release();
   }
-  console.log(JSON.stringify({ browser: browserName, rooms: made.length, inClear: inClear.length }));
-  assert.deepEqual(inClear, [], `${inClear.length} of ${made.length} first messages went out in clear`);
-  for (const roomId of made) await me.post(`/rooms/${encodeURIComponent(roomId)}/leave`, {});
+
+  // Turned encrypted in its settings after a message went out unencrypted,
+  // and written in at once.
+  {
+    const name = `Sealed later ${Date.now().toString(36)}`;
+    await createForm(name, false);
+    await button('Create').click();
+    await title.getByText(name, { exact: true }).waitFor(PATIENCE);
+    await composer.waitFor(PATIENCE);
+    const roomId = openedRoom();
+    await say(page, 'still open words');
+    await eventually(
+      () => sends.some((sent) => sent.roomId === roomId && sent.type === 'm.room.message'),
+      PATIENCE
+    );
+    await button('More options').click();
+    await button('Room Settings').click();
+    await tile('Room Encryption').getByRole('button', { name: 'Enable' }).click();
+    await button('Enable E2E Encryption').click();
+    await eventually(
+      async () =>
+        (
+          await me
+            .get(`/rooms/${encodeURIComponent(roomId)}/state/${ENCRYPTION}/`)
+            .catch(() => ({}))
+        ).algorithm === ALGORITHM,
+      PATIENCE
+    );
+    await page.keyboard.press('Escape');
+    await tile('Room Encryption').waitFor({ state: 'hidden', ...PATIENCE });
+    await write(roomId, 'later words');
+  }
+
+  // What went over the wire and what the homeserver holds of each message.
+  const inClear = [];
+  for (const { roomId, words, after } of written) {
+    const sent = await eventually(
+      () =>
+        sends
+          .slice(after)
+          .find(
+            (each) =>
+              each.roomId === roomId &&
+              (each.type === 'm.room.encrypted' || each.body.includes(words))
+          ),
+      PATIENCE
+    );
+    assert.ok(sent.eventId, `the homeserver took no event for "${words}"`);
+    const held = await me.get(
+      `/rooms/${encodeURIComponent(roomId)}/event/${encodeURIComponent(sent.eventId)}`
+    );
+    if (sent.type !== 'm.room.encrypted' || held.type !== 'm.room.encrypted') inClear.push(words);
+    else assert.ok(!sent.body.includes(words), `"${words}" in clear in an encrypted event`);
+    // The sync did leave the room's encryption out.
+    await eventually(() => (stripped.get(roomId) ?? 0) > 0, PATIENCE).catch(() => {
+      throw new Error(`no encryption event was left out for ${roomId}`);
+    });
+  }
+  console.log(
+    JSON.stringify({
+      browser: browserName,
+      messages: written.length,
+      inClear: inClear.length,
+      early: early.length,
+    })
+  );
+  assert.deepEqual(
+    inClear,
+    [],
+    `${inClear.length} of ${written.length} messages went out in clear`
+  );
+  assert.deepEqual(early, [], 'a message went out before its room was created');
+  for (const roomId of new Set(written.map((each) => each.roomId))) {
+    await me.post(`/rooms/${encodeURIComponent(roomId)}/leave`, {});
+  }
 };
 
 const context = await browser.newContext();

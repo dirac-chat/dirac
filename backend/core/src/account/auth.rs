@@ -1322,7 +1322,6 @@ impl Inner {
             ended: eyeball::SharedObservable::new(false),
             unreachable: eyeball::SharedObservable::new(None),
             queue_gate: Default::default(),
-            created_encrypted: Default::default(),
             restore: eyeball::SharedObservable::new(None),
             restoring: Default::default(),
             presence: Default::default(),
