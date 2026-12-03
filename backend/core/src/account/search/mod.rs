@@ -899,9 +899,7 @@ impl Active {
     /// is to go by.
     async fn still_true(&self, hits: Vec<SearchHit>) -> Vec<SearchHit> {
         let hidden = self.search.hidden();
-        let mut caches = HashMap::new();
-        let mut kept = Vec::with_capacity(hits.len());
-        let mut noticed = Vec::new();
+        let mut checked = Vec::with_capacity(hits.len());
         for hit in hits {
             let ids = |key| {
                 hit.event
@@ -917,24 +915,12 @@ impl Active {
             {
                 continue;
             }
-            if !caches.contains_key(&room_id) {
-                let cache = match self.client.get_room(&update_room_id(&room_id)) {
-                    Some(room) => crate::util::room_event_cache(&room).await,
-                    None => None,
-                };
-                caches.insert(room_id.clone(), cache);
-            }
-            let redacted = match (&caches[&room_id], OwnedEventId::try_from(event_id.as_str())) {
-                (Some((cache, _)), Ok(id)) => match cache.find_event(&id).await {
-                    Ok(Some(event)) => raw_value(event.raw()).is_some_and(|e| {
-                        e.get("unsigned")
-                            .and_then(|u| u.get("redacted_because"))
-                            .is_some_and(|r| !r.is_null())
-                    }),
-                    _ => false,
-                },
-                _ => false,
-            };
+            checked.push((hit, room_id, event_id));
+        }
+        let redacted = self.redacted_in_sdk(&checked).await;
+        let mut kept = Vec::with_capacity(checked.len());
+        let mut noticed = Vec::new();
+        for ((hit, room_id, event_id), redacted) in checked.into_iter().zip(redacted) {
             if redacted {
                 noticed.push(Removal::Redaction { room_id, event_id });
             } else {
@@ -949,6 +935,45 @@ impl Active {
             self.search.remove(noticed).await;
         }
         kept
+    }
+
+    /// Whether the SDK's event store holds each of these events redacted.
+    /// It is read directly, without loading the rooms' event caches, which
+    /// write what they apply to it: a page of hits from many rooms costs a
+    /// look-up per hit. An event it does not hold is taken as it is.
+    async fn redacted_in_sdk<T>(&self, events: &[(T, String, String)]) -> Vec<bool> {
+        use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
+        let none = || vec![false; events.len()];
+        if events.is_empty() {
+            return none();
+        }
+        let store = match self.client.event_cache_store().lock().await {
+            Ok(EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store)) => {
+                store
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not read the event store to check search results");
+                return none();
+            }
+        };
+        let store = &store;
+        futures_util::future::join_all(events.iter().map(|(_, room_id, event_id)| async move {
+            let (Ok(room_id), Ok(event_id)) = (
+                matrix_sdk::ruma::RoomId::parse(room_id.as_str()),
+                OwnedEventId::try_from(event_id.as_str()),
+            ) else {
+                return false;
+            };
+            match store.find_event(&room_id, &event_id).await {
+                Ok(Some(event)) => raw_value(event.raw()).is_some_and(|e| {
+                    e.get("unsigned")
+                        .and_then(|u| u.get("redacted_because"))
+                        .is_some_and(|r| !r.is_null())
+                }),
+                _ => false,
+            }
+        }))
+        .await
     }
 
     pub(crate) async fn search_messages(&self, mut params: SearchParams) -> Result<SearchPage> {
