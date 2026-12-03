@@ -260,9 +260,15 @@ scope.addEventListener('dirac-store-upgraded', () => supersede(true));
 // The search index was made again: the tabs start a new index worker.
 scope.addEventListener('dirac-index-wanted', () => tellTabs({ t: 'index-wanted' }));
 
-const run = async () => {
+/**
+ * Runs the backend. `alone` when no other worker can run the same account
+ * meanwhile: this one holds the account's Web Lock, or is the one shared
+ * worker of its name. Only then does the backend delete stores of the
+ * account that it cannot tell are a login's it ran itself.
+ */
+const run = async (alone: boolean) => {
   if (failure !== undefined) return;
-  const ready = await Backend.start(scope.name, String(BUILD));
+  const ready = await Backend.start(scope.name, String(BUILD), alone);
   if (failure !== undefined) {
     // Superseded while it started: it lets go of its stores before the
     // lock goes to the newer build.
@@ -287,8 +293,9 @@ const { locks } = scope.navigator;
 /** Takes the worker's lock, and runs the backend while it holds it. */
 const takeOver = () => {
   if (!locks) {
-    // Without Web Locks nothing tells two builds apart; the old way.
-    run().then(started, failed).finally(started);
+    // Without Web Locks nothing tells two builds apart; the old way. Nor
+    // two tabs' dedicated workers of the same account.
+    run('onconnect' in scope).then(started, failed).finally(started);
     return;
   }
   const blocked = setTimeout(() => {
@@ -299,7 +306,7 @@ const takeOver = () => {
   locks
     .request(`dirac-worker:${scope.name}`, { signal: giveUpLock.signal }, async () => {
       clearTimeout(blocked);
-      await run().then(started, (error) => {
+      await run(true).then(started, (error) => {
         failed(error);
         started();
       });

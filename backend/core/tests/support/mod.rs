@@ -158,6 +158,14 @@ impl Host for HeldHost {
         self.dir.delete_stores(slot, keep).await
     }
 
+    async fn delete_login_stores(
+        &self,
+        slot: &str,
+        stores: dirac_core::host::Stores<'_>,
+    ) -> Result<(), String> {
+        self.dir.delete_login_stores(slot, stores).await
+    }
+
     async fn load(&self, key: &str) -> Result<Option<String>, String> {
         let value = self.dir.load(key).await;
         if key.starts_with(&self.prefix) && !*self.reached.borrow() {

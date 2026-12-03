@@ -66,6 +66,23 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
     /// search index the host keeps among them.
     async fn delete_stores(&self, slot: &str, keep: Option<Stores<'_>>) -> Result<(), String>;
 
+    /// Deletes the stores of one login of the account in `slot` and
+    /// nothing else of the slot's, but for a search index the host keeps
+    /// for the slot rather than the login, which goes with them.
+    async fn delete_login_stores(&self, slot: &str, stores: Stores<'_>) -> Result<(), String>;
+
+    /// Whether this backend provably runs the accounts it runs alone: no
+    /// other backend can be opening stores in their slots meanwhile. Only
+    /// such a backend deletes stores of a slot that it cannot name as a
+    /// login's it ran (`delete_stores`); any other deletes only those
+    /// (`delete_login_stores`). The apps run one backend for all their
+    /// windows; a browser's tabs share a worker per account, or take turns
+    /// through Web Locks, and where they can do neither, two may run one
+    /// account at once.
+    fn runs_slots_alone(&self) -> bool {
+        true
+    }
+
     async fn load(&self, key: &str) -> Result<Option<String>, String>;
 
     async fn save(&self, key: &str, value: &str) -> Result<(), String>;
@@ -312,25 +329,27 @@ pub mod native {
         }
 
         async fn delete_stores(&self, slot: &str, keep: Option<Stores<'_>>) -> Result<(), String> {
-            // Windows does not delete a file that is open, and the SDK
-            // closes the last of a client's store files a moment after the
-            // client goes: a deletion that fails is tried again for a
-            // while. Elsewhere an open file goes at once; a store closed
-            // late then touches only its own, deleted files, since no login
-            // opens stores where another's were (`Stores`).
-            const PATIENCE: Duration = Duration::from_secs(5);
-            const NAP: Duration = Duration::from_millis(100);
             // Both from the location, the one spelling of a path.
             let dir = PathBuf::from(self.store_location(slot, Stores::Legacy));
             let kept = keep.map(|keep| PathBuf::from(self.store_location(slot, keep)));
-            let started = Instant::now();
-            loop {
-                match remove_stores(&dir, kept.as_deref()) {
-                    Ok(()) => return Ok(()),
-                    Err(e) if started.elapsed() >= PATIENCE => return Err(e.to_string()),
-                    Err(_) => tokio::time::sleep(NAP).await,
-                }
-            }
+            patiently(|| match kept.as_deref() {
+                None => remove_dir(&dir),
+                // A session from before logins had their own: the logins'
+                // directories go.
+                Some(kept) if kept == dir => remove_entries(&dir, is_login),
+                Some(kept) => remove_entries(&dir, |path| path != kept),
+            })
+            .await
+        }
+
+        async fn delete_login_stores(&self, slot: &str, stores: Stores<'_>) -> Result<(), String> {
+            let dir = PathBuf::from(self.store_location(slot, stores));
+            patiently(|| match stores {
+                // The slot's directory itself, but for the logins' in it.
+                Stores::Legacy => remove_entries(&dir, |path| !is_login(path)),
+                Stores::Login(_) => remove_dir(&dir),
+            })
+            .await
         }
 
         async fn load(&self, key: &str) -> Result<Option<String>, String> {
@@ -403,17 +422,42 @@ pub mod native {
         }
     }
 
-    /// Deletes what the directory of a slot's stores holds but `kept`: all
-    /// of it when `kept` is None, the directories of logins only when it is
-    /// the slot's directory itself (stores of a session from before logins
-    /// had their own).
-    fn remove_stores(dir: &Path, kept: Option<&Path>) -> std::io::Result<()> {
-        let Some(kept) = kept else {
-            return match std::fs::remove_dir_all(dir) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                other => other,
-            };
-        };
+    /// Runs a deletion of stores until it succeeds, for a while. Windows
+    /// does not delete a file that is open, and the SDK closes the last of
+    /// a client's store files a moment after the client goes: a deletion
+    /// that fails is tried again. Elsewhere an open file goes at once; a
+    /// store closed late then touches only its own, deleted files, since no
+    /// login opens stores where another's were (`Stores`).
+    async fn patiently(delete: impl Fn() -> std::io::Result<()>) -> Result<(), String> {
+        const PATIENCE: Duration = Duration::from_secs(5);
+        const NAP: Duration = Duration::from_millis(100);
+        let started = Instant::now();
+        loop {
+            match delete() {
+                Ok(()) => return Ok(()),
+                Err(e) if started.elapsed() >= PATIENCE => return Err(e.to_string()),
+                Err(_) => tokio::time::sleep(NAP).await,
+            }
+        }
+    }
+
+    /// Whether `path` is the directory of a login's stores.
+    fn is_login(path: &Path) -> bool {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(Stores::PREFIX))
+    }
+
+    /// Deletes a directory with all it holds, if it is there.
+    fn remove_dir(dir: &Path) -> std::io::Result<()> {
+        match std::fs::remove_dir_all(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    }
+
+    /// Deletes what in `dir` is `garbage`, files and directories alike.
+    fn remove_entries(dir: &Path, garbage: impl Fn(&Path) -> bool) -> std::io::Result<()> {
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -423,15 +467,7 @@ pub mod native {
         for entry in entries {
             let entry = entry?;
             let path = entry.path();
-            let garbage = if kept == dir {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.starts_with(Stores::PREFIX))
-            } else {
-                path != kept
-            };
-            if !garbage {
+            if !garbage(&path) {
                 continue;
             }
             let removed = if entry.file_type()?.is_dir() {
@@ -540,6 +576,21 @@ pub mod native {
             assert!(!fs::exists(format!("{legacy}/store.sqlite3")).unwrap());
             assert_eq!(fs::read_dir(&legacy).unwrap().count(), 1);
 
+            // One login's alone, then those of a session from before alone.
+            fs::create_dir_all(&old_dir).unwrap();
+            fs::write(format!("{legacy}/store.sqlite3"), b"x").unwrap();
+            host.delete_login_stores("slot", Stores::Login(&old))
+                .await
+                .unwrap();
+            assert!(!fs::exists(&old_dir).unwrap());
+            assert!(fs::exists(format!("{new_dir}/store.sqlite3")).unwrap());
+            assert!(fs::exists(format!("{legacy}/store.sqlite3")).unwrap());
+            host.delete_login_stores("slot", Stores::Legacy)
+                .await
+                .unwrap();
+            assert!(!fs::exists(format!("{legacy}/store.sqlite3")).unwrap());
+            assert!(fs::exists(format!("{new_dir}/store.sqlite3")).unwrap());
+
             host.delete_stores("slot", None).await.unwrap();
             assert!(!fs::exists(&legacy).unwrap());
             assert!(fs::exists(&other).unwrap());
@@ -600,6 +651,8 @@ pub(crate) mod flaky {
         pub fail_delete: AtomicBool,
         /// Deleting the stores never finishes, as a browser's can hang.
         pub hang_delete: AtomicBool,
+        /// Acts as a backend that cannot prove it runs its slots alone.
+        pub shared: AtomicBool,
     }
 
     impl FlakyHost {
@@ -609,6 +662,7 @@ pub(crate) mod flaky {
                 fail_save: Default::default(),
                 fail_delete: AtomicBool::new(false),
                 hang_delete: AtomicBool::new(false),
+                shared: AtomicBool::new(false),
             })
         }
 
@@ -622,6 +676,10 @@ pub(crate) mod flaky {
 
         pub fn hang_deleting(&self, hang: bool) {
             self.hang_delete.store(hang, Ordering::SeqCst);
+        }
+
+        pub fn share_slots(&self, shared: bool) {
+            self.shared.store(shared, Ordering::SeqCst);
         }
     }
 
@@ -654,6 +712,18 @@ pub(crate) mod flaky {
                 std::future::pending::<()>().await;
             }
             self.inner.delete_stores(slot, keep).await
+        }
+
+        async fn delete_login_stores(&self, slot: &str, stores: Stores<'_>) -> Result<(), String> {
+            let held = std::path::Path::new(&self.inner.store_location(slot, stores)).exists();
+            if held && self.fail_delete.load(Ordering::SeqCst) {
+                return Err("the stores are still open".to_owned());
+            }
+            self.inner.delete_login_stores(slot, stores).await
+        }
+
+        fn runs_slots_alone(&self) -> bool {
+            !self.shared.load(Ordering::SeqCst)
         }
 
         async fn load(&self, key: &str) -> Result<Option<String>, String> {

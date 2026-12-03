@@ -705,6 +705,13 @@ mod tests {
         ) -> std::result::Result<(), String> {
             Ok(())
         }
+        async fn delete_login_stores(
+            &self,
+            _: &str,
+            _: crate::host::Stores<'_>,
+        ) -> std::result::Result<(), String> {
+            Ok(())
+        }
         async fn load(&self, key: &str) -> std::result::Result<Option<String>, String> {
             Ok(self.0.lock().unwrap().get(key).cloned())
         }

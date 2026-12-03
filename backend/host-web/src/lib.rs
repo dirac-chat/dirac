@@ -49,7 +49,7 @@ extern "C" {
     #[wasm_bindgen(js_name = kvRemove, catch)]
     async fn kv_remove(key: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = deleteDatabases, catch)]
-    async fn delete_databases(base: &str, keep: Option<String>) -> Result<(), JsValue>;
+    async fn delete_databases(base: &str, keep: Option<String>, only: bool) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = mediaSessionSet, catch)]
     async fn media_session_set(
         slot: &str,
@@ -229,6 +229,9 @@ struct WebHost {
     /// it lets go of its lock.
     writing: std::cell::Cell<u32>,
     idle: tokio::sync::Notify,
+    /// Whether this worker provably runs its account alone
+    /// (`Host::runs_slots_alone`).
+    alone: bool,
 }
 
 /// Counts one write under way for as long as it lives, even one whose
@@ -266,6 +269,17 @@ impl WebHost {
         self.writing.set(self.writing.get() + 1);
         let _writing = Writing(self);
         write.await.map_err(js_error)
+    }
+
+    /// Deletes the search index of a slot, in the origin's private file
+    /// system. Where the browser has none there is none to delete. A login
+    /// on the slot deletes what may be left anyway, and an index that is
+    /// not its account's is never opened (`Op::Claim`).
+    async fn delete_search_index(&self, slot: &str) -> Result<(), String> {
+        match self.write(index_destroy(&index_directory(slot))).await {
+            Err(error) if error.starts_with("unavailable:noStorage") => Ok(()),
+            other => other,
+        }
     }
 
     /// Lets no write start from here on, and waits for those under way,
@@ -328,7 +342,7 @@ impl Host for WebHost {
 
     async fn delete_stores(&self, slot: &str, keep: Option<Stores<'_>>) -> Result<(), String> {
         let kept = keep.map(|keep| self.store_location(slot, keep));
-        self.write(delete_databases(&Self::store_prefix(slot), kept))
+        self.write(delete_databases(&Self::store_prefix(slot), kept, false))
             .await?;
         if keep.is_some() {
             // The search index is the slot's, not a login's, and is kept
@@ -336,14 +350,22 @@ impl Host for WebHost {
             // account's).
             return Ok(());
         }
-        // The search index, in the origin's private file system. Where the
-        // browser has none there is none to delete. A login on the slot
-        // deletes what may be left anyway, and an index that is not its
-        // account's is never opened (`Op::Claim`).
-        match self.write(index_destroy(&index_directory(slot))).await {
-            Err(error) if error.starts_with("unavailable:noStorage") => Ok(()),
-            other => other,
-        }
+        self.delete_search_index(slot).await
+    }
+
+    async fn delete_login_stores(&self, slot: &str, stores: Stores<'_>) -> Result<(), String> {
+        self.write(delete_databases(
+            &self.store_location(slot, stores),
+            None,
+            true,
+        ))
+        .await?;
+        // The slot's, and so the one this login used.
+        self.delete_search_index(slot).await
+    }
+
+    fn runs_slots_alone(&self) -> bool {
+        self.alone
     }
 
     async fn clear_search_index(&self, slot: &str) -> Result<(), IndexFailure> {
@@ -690,13 +712,20 @@ fn reply<C: Command>(result: C::Result) -> Result<Value, BackendError> {
 #[wasm_bindgen]
 impl Worker {
     /// Starts the backend this worker is for, decided by its name. `build`
-    /// names the build of the app the worker belongs to.
-    pub async fn start(name: String, build: String) -> Result<Worker, JsValue> {
+    /// names the build of the app the worker belongs to. `alone` says that
+    /// no other worker can run the same account meanwhile: it holds the
+    /// account's Web Lock, or is the one shared worker of its name.
+    pub async fn start(name: String, build: String, alone: bool) -> Result<Worker, JsValue> {
         console_error_panic_hook::set_once();
         // A newer version of the app, in another tab, upgraded the stores
         // this worker has open: they closed, and the worker stops.
         matrix_sdk_indexeddb::set_upgrade_listener(store_upgraded);
-        let web_host = Arc::new(WebHost::default());
+        let web_host = Arc::new(WebHost {
+            // The hub deletes a slot's stores only while it holds that
+            // slot's worker lock (`Hub::start`, `Hub::remove`).
+            alone: alone || name == HUB,
+            ..WebHost::default()
+        });
         let host: Arc<dyn Host> = web_host.clone();
         let role = if name == HUB {
             Role::Hub(
