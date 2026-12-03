@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { allowCalls, device, eventually } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
+import { scrubber } from './support/scrub.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -28,15 +29,10 @@ if (!homeserver || accounts.length < 2) {
   process.exit(1);
 }
 
-// What the suite prints names no homeserver, account or room, whichever
-// homeserver it runs against.
-const homeserverHost = new URL(homeserver).host;
-const scrub = (text) =>
-  String(text)
-    .replaceAll(homeserverHost, '<homeserver>')
-    .replaceAll(encodeURIComponent(homeserverHost), '<homeserver>')
-    .replace(/(@|%40)[\w.=/+-]+(:|%3A)[\w.:%[\]-]+/gi, '<user>')
-    .replace(/(!|%21)[\w-]{6,}((:|%3A)[\w.:%[\]-]+)?/gi, '<room>');
+// What the suite prints names no homeserver, call transport, account, room
+// or token, whichever servers it runs against.
+const { scrub, learn } = scrubber(homeserver);
+if (focus) learn(focus);
 
 const PATIENCE = { timeout: 60_000 };
 const MEMBER = 'org.matrix.msc3401.call.member';
@@ -192,6 +188,9 @@ const results = {
 const run = async (sessions) => {
   const caller = await device(homeserver, accounts[0]);
   const callee = await device(homeserver, accounts[1]);
+  (await caller.callTransports()).forEach((transport) =>
+    learn(transport.livekit_service_url ?? transport.url)
+  );
 
   const roomId = await caller.createRoom({
     name: 'Call corner',

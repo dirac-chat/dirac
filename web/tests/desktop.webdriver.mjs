@@ -33,6 +33,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { device, png } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
+import { scrubber } from './support/scrub.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 
 const app = process.env.DIRAC_APP;
@@ -44,6 +45,9 @@ if (!app || !homeserver || accounts.length < 2) {
 }
 const shots = process.env.DESKTOP_TEST_SCREENSHOTS;
 const focus = process.env.DIRAC_TEST_RTC_FOCUS;
+// Failure output names no homeserver, call transport, account, room or token.
+const { scrub, learn } = scrubber(homeserver);
+if (focus) learn(focus);
 const proxyPort = Number(process.env.CALL_TEST_PROXY_PORT ?? 8301);
 const proxy = focus ? await startRtcProxy({ homeserver, focus, port: proxyPort }) : undefined;
 // The address the app signs in to.
@@ -943,11 +947,13 @@ const run = async () => {
   }
   const callDisabled = () =>
     js(`return document.querySelector('[data-testid="room-call"]').disabled`);
+  const offered = focus ? [] : await me.callTransports();
+  offered.forEach((transport) => learn(transport.livekit_service_url ?? transport.url));
   if (!support.webrtc) {
     // A WebKitGTK built without WebRTC, as Ubuntu's: the button says so.
     assert.ok(await callDisabled(), 'a call button without WebRTC');
     console.log('call: this WebKitGTK has no WebRTC; the call button says so');
-  } else if (!focus && (await me.callTransports()).length) {
+  } else if (!focus && offered.length) {
     // The homeserver's own transport (Synapse on the test stacks names one
     // whose service the suite cannot use): the button is there, no call.
     await eventually(async () => !(await callDisabled()), {
@@ -996,7 +1002,7 @@ const run = async () => {
         const frame = document.querySelector('iframe[title="Call Embed"]');
         return (frame && frame.contentWindow && frame.contentWindow.__diracLog) || [];
       `).catch(() => []);
-      console.error(`Element Call said: ${JSON.stringify(said.slice(-30))}`);
+      console.error(scrub(`Element Call said: ${JSON.stringify(said.slice(-30))}`));
       throw error;
     });
     // The fake camera plays in the call, and the microphone is live.
@@ -1042,9 +1048,11 @@ try {
        network: v.networkState, ready: v.readyState,
        sources: Array.from(v.querySelectorAll('source')).map((s) => s.src + ' ' + s.type) }))`
   ).catch(() => []);
-  if (videos.length > 0) console.error(JSON.stringify(videos));
-  console.error(text);
-  throw error;
+  if (videos.length > 0) console.error(scrub(JSON.stringify(videos)));
+  console.error(scrub(text));
+  const failure = error instanceof Error ? error : new Error(String(error));
+  console.error(scrub(failure.stack ?? failure.message));
+  process.exitCode = 1;
 } finally {
   await session.end().catch(() => undefined);
   proxy?.close();

@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { _android as android, chromium } from 'playwright-core';
 import { allowCalls, device, eventually, png } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
+import { scrubber } from './support/scrub.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -40,6 +41,9 @@ const pkg = process.env.ANDROID_TEST_PACKAGE ?? 'chat.dirac.dev';
 const origin = process.env.ANDROID_TEST_ORIGIN ?? 'http://tauri.localhost';
 const shots = process.env.ANDROID_TEST_SCREENSHOTS;
 const focus = process.env.DIRAC_TEST_RTC_FOCUS;
+// Failure output names no homeserver, call transport, account, room or token.
+const { scrub, learn } = scrubber(homeserver);
+if (focus) learn(focus);
 const proxyPort = Number(process.env.CALL_TEST_PROXY_PORT ?? 8301);
 const proxy = focus ? await startRtcProxy({ homeserver, focus, port: proxyPort }) : undefined;
 // The address the app signs in to.
@@ -1186,6 +1190,7 @@ const run = async () => {
   // there exactly when the homeserver offers a transport itself (Synapse on
   // the test stacks names one whose service the suite cannot use).
   const offered = focus ? [] : await me.callTransports();
+  offered.forEach((transport) => learn(transport.livekit_service_url ?? transport.url));
   if (!focus && offered.length) {
     // The button turns on once the app has found the transport.
     await eventually(async () => !(await callButton.isDisabled()), PATIENCE);
@@ -1362,8 +1367,12 @@ try {
   );
 } catch (error) {
   await shot('failure').catch(() => undefined);
-  console.error(await page.evaluate(() => document.body.innerText.slice(0, 1500)).catch(() => ''));
-  throw error;
+  console.error(
+    scrub(await page.evaluate(() => document.body.innerText.slice(0, 1500)).catch(() => ''))
+  );
+  const failure = error instanceof Error ? error : new Error(String(error));
+  console.error(scrub(failure.stack ?? failure.message));
+  process.exitCode = 1;
 } finally {
   await phone.close().catch(() => undefined);
   await removeAuthority().catch((error) => {
