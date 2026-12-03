@@ -73,11 +73,14 @@ function RoomUpgradeDialog({ requestClose }: { requestClose: () => void }) {
   const handleUpgradeRoom = () => {
     const version = selectedRoomVersion;
 
-    upgrade(version, allowAdditionalCreators ? additionalCreators : undefined).then(() => {
-      if (alive()) {
-        requestClose();
-      }
-    });
+    upgrade(version, allowAdditionalCreators ? additionalCreators : undefined)
+      .then(() => {
+        if (alive()) {
+          requestClose();
+        }
+      })
+      // The dialog stays open and shows the homeserver's answer.
+      .catch(() => undefined);
   };
 
   return (

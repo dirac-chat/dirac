@@ -35,6 +35,9 @@ const run = async (page) => {
     name: 'Guild',
     preset: 'private_chat',
     creation_content: { type: 'm.space' },
+    // Before version 12, where a creator may always upgrade: the refused
+    // upgrade below takes that right away.
+    room_version: '10',
   });
   const state = (roomId, type) =>
     me.get(`/rooms/${encodeURIComponent(roomId)}/state/${type}/`).catch(() => ({}));
@@ -228,6 +231,24 @@ const run = async (page) => {
   await page.locator('input[name="nameInput"]').fill('Guildhall');
   await button('Save').click();
   await eventually(async () => (await state(guild, 'm.room.name')).name === 'Guildhall', PATIENCE);
+
+  // An upgrade the homeserver refuses leaves the dialog open with its
+  // answer, as it did before. Here the user gives up the right to upgrade
+  // after the dialog opened.
+  await button('Upgrade').click();
+  await page.getByText('Space Upgrade', { exact: true }).waitFor(PATIENCE);
+  const levels = await state(guild, 'm.room.power_levels');
+  await me.put(`/rooms/${encodeURIComponent(guild)}/state/m.room.power_levels/`, {
+    ...levels,
+    users: { ...levels.users, [me.userId]: 50 },
+  });
+  const upgradeSpace = button('Upgrade Space');
+  await upgradeSpace.click();
+  await eventually(async () => !(await upgradeSpace.isDisabled()), PATIENCE);
+  await page.waitForTimeout(500);
+  assert.ok(await page.getByText('Space Upgrade', { exact: true }).isVisible());
+  assert.equal((await state(guild, 'm.room.tombstone')).replacement_room, undefined);
+  await page.keyboard.press('Escape');
 
   assert.deepEqual(errors, []);
 };
