@@ -18,13 +18,13 @@
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use dirac_core::{
-    Backend, Within,
+    Backend, Budget, Within,
     protocol::{BackendError, ErrorCode},
 };
 use matrix_sdk::{
@@ -85,27 +85,190 @@ const WHOLE_LIMIT: Option<usize> = if cfg!(target_os = "android") {
 };
 /// The status of that refusal.
 const WHOLE_REFUSED: u16 = 413;
+/// The most of a file the page puts together from ranges where whole
+/// answers must stay small (`ASSEMBLE_LIMIT` in `mediaClient.ts`): a
+/// request for a file whole reads no more of it than that, and one that
+/// is larger is refused as larger, whether or not the homeserver says how
+/// large it is.
+const ASSEMBLED_LIMIT: u64 = 64 * 1024 * 1024;
+/// The most of a file held in memory to answer ranges of it where memory is
+/// short (Android): a video or sound plays from ranges of a body held whole,
+/// and an encrypted one cannot be decrypted from the middle. A 525 MB video
+/// ended the app on a phone with 1.5 GB; a larger file is refused as too
+/// large, and the user saves it instead.
+const HELD_LIMIT: Option<u64> = if cfg!(target_os = "android") {
+    Some(256 * 1024 * 1024)
+} else {
+    None
+};
+/// The most of a thumbnail read where answers must stay small: what the
+/// page puts together of a file asked for whole ([`ASSEMBLED_LIMIT`]). A
+/// homeserver that cannot make a thumbnail may send the picture itself, and
+/// the thumbnail of an encrypted file is the file.
+fn thumbnail_limit(whole_limit: Option<usize>) -> Option<u64> {
+    whole_limit.map(|_| ASSEMBLED_LIMIT)
+}
+/// How long a fetch goes on once no request waits for it. Where answers
+/// must come quickly (Android), the page asks again a second after it was
+/// told to; a fetch nobody asked for again within this long was given up
+/// (the viewer was closed), and stops, giving its share of the budget back.
+const ABANDONED_AFTER: Duration = Duration::from_secs(5);
+/// The most a fetch of a file held whole may take where memory is short:
+/// as long as the page goes on asking (`NATIVE_PATIENCE_MS` in
+/// `mediaClient.ts`). One that takes longer stops, so it never holds the
+/// budget that the next video waits for.
+const READ_DEADLINE: Option<Duration> = if cfg!(target_os = "android") {
+    Some(Duration::from_secs(10 * 60))
+} else {
+    None
+};
+/// What every file read whole into memory may take together where memory
+/// is short: one held file's worth. A video opened while another still
+/// comes (a gallery of large videos) waits for it, instead of both being
+/// held at once beside the latest one kept ([`Cache`]).
+static HELD_BUDGET: LazyLock<Option<Budget>> = LazyLock::new(|| HELD_LIMIT.map(Budget::new));
 
 type Body = Arc<Vec<u8>>;
 
-/// A body, or the status and message to fail with.
-type Fetched = Result<Body, (u16, String)>;
+/// A body, or why there is none.
+type Fetched = Result<Body, Failed>;
+
+/// Why a body was not fetched.
+#[derive(Clone, Debug, PartialEq)]
+enum Failed {
+    /// The status and message to fail with.
+    Status(u16, String),
+    /// Larger than may be held (at least this many bytes).
+    TooLarge(u64),
+    /// Stopped because no request waited for it: a request that comes now
+    /// is told to ask again, and starts a new fetch.
+    Abandoned,
+}
+
+impl Failed {
+    fn response(&self) -> Response<Vec<u8>> {
+        match self {
+            Failed::Status(status, message) => failure(*status, message),
+            Failed::TooLarge(size) => too_large(Some(*size)),
+            Failed::Abandoned => ask_again(),
+        }
+    }
+}
 
 /// The last few bodies served, by URL, and the fetches under way.
 ///
 /// A body larger than [`LARGE_BODY`] is kept on its own, the latest one
 /// only: a long video asks for one range after another while it plays, and
 /// each would otherwise download the whole file again.
-#[derive(Default)]
-pub(crate) struct Cache {
+///
+/// Each fetch runs on its own, not in the request that started it: a request
+/// that must be answered before the fetch is done is answered "ask again",
+/// and the fetch goes on for the request that comes next. It stops once no
+/// request has waited for it for [`ABANDONED_AFTER`], or after the deadline.
+#[derive(Clone, Default)]
+pub(crate) struct Cache(Arc<Kept>);
+
+impl std::ops::Deref for Cache {
+    type Target = Kept;
+
+    fn deref(&self) -> &Kept {
+        &self.0
+    }
+}
+
+pub(crate) struct Kept {
     entries: Mutex<VecDeque<(String, Body)>>,
     large: Mutex<Option<(String, Body)>>,
     /// Requests for a file that is already being fetched wait for that
     /// fetch instead of starting their own.
-    pending: Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Fetched>>>>,
+    pending: Mutex<HashMap<String, Arc<Pending>>>,
+    abandoned_after: Duration,
+    deadline: Option<Duration>,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self {
+            entries: Default::default(),
+            large: Default::default(),
+            pending: Default::default(),
+            abandoned_after: ABANDONED_AFTER,
+            deadline: READ_DEADLINE,
+        }
+    }
+}
+
+/// A fetch under way: its answer once it comes, and who waits for it.
+struct Pending {
+    answer: tokio::sync::watch::Sender<Option<Fetched>>,
+    interest: tokio::sync::watch::Sender<Interest>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Interest {
+    /// The requests waiting now.
+    waiting: usize,
+    /// Every request that ever waited.
+    came: u64,
+}
+
+/// A request waiting for a fetch, for as long as it lives.
+struct Waiting<'a>(&'a Pending);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0
+            .interest
+            .send_modify(|interest| interest.waiting -= 1);
+    }
+}
+
+impl Pending {
+    fn new() -> Self {
+        Self {
+            answer: tokio::sync::watch::Sender::new(None),
+            interest: tokio::sync::watch::Sender::new(Interest::default()),
+        }
+    }
+
+    fn wait(&self) -> Waiting<'_> {
+        self.interest.send_modify(|interest| {
+            interest.waiting += 1;
+            interest.came += 1;
+        });
+        Waiting(self)
+    }
+
+    /// Resolves once no request has waited for the fetch for `after`.
+    async fn abandoned(&self, after: Duration) {
+        let mut interest = self.interest.subscribe();
+        loop {
+            let Ok(came) = interest
+                .wait_for(|interest| interest.waiting == 0)
+                .await
+                .map(|interest| interest.came)
+            else {
+                return std::future::pending().await;
+            };
+            tokio::time::sleep(after).await;
+            let now = *interest.borrow();
+            if now.waiting == 0 && now.came == came {
+                return;
+            }
+        }
+    }
 }
 
 impl Cache {
+    #[cfg(test)]
+    fn with_limits(abandoned_after: Duration, deadline: Option<Duration>) -> Self {
+        Self(Arc::new(Kept {
+            abandoned_after,
+            deadline,
+            ..Kept::default()
+        }))
+    }
+
     pub(crate) fn get(&self, key: &str) -> Option<Body> {
         if let Some((k, body)) = &*self.large.lock().unwrap()
             && k == key
@@ -121,36 +284,92 @@ impl Cache {
     }
 
     /// The body at `key`: kept, being fetched, or fetched now with `fetch`.
+    #[cfg(test)]
     async fn get_or_fetch<F, Fut>(&self, key: &str, fetch: F) -> Fetched
     where
         F: FnOnce() -> Fut,
-        Fut: Future<Output = Fetched>,
+        Fut: Future<Output = Fetched> + Send + 'static,
+    {
+        self.get_or_fetch_as(key, key, fetch).await
+    }
+
+    /// [`Self::get_or_fetch`], where requests share a fetch under `fetch_key`
+    /// alone: a fetch that reads up to one limit does not answer a request
+    /// that may read up to another.
+    async fn get_or_fetch_as<F, Fut>(&self, key: &str, fetch_key: &str, fetch: F) -> Fetched
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Fetched> + Send + 'static,
     {
         if let Some(body) = self.get(key) {
             return Ok(body);
         }
-        let cell = self
-            .pending
-            .lock()
-            .unwrap()
-            .entry(key.to_owned())
-            .or_default()
-            .clone();
-        let fetched = cell.get_or_init(fetch).await.clone();
-        {
-            // Whoever gets here first puts the body away; a request that
-            // comes later finds it kept, or fetches again after a failure.
+        let pending = {
             let mut pending = self.pending.lock().unwrap();
-            if pending.get(key).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
-                pending.remove(key);
-                if let Ok(body) = &fetched {
-                    self.put(key.to_owned(), body.clone());
+            match pending.get(fetch_key) {
+                Some(under_way) => under_way.clone(),
+                None => {
+                    // Put away while this lock was waited for.
+                    if let Some(body) = self.get(key) {
+                        return Ok(body);
+                    }
+                    let started = Arc::new(Pending::new());
+                    pending.insert(fetch_key.to_owned(), started.clone());
+                    self.start(key, fetch_key, started.clone(), fetch());
+                    started
                 }
             }
-        }
-        fetched
+        };
+        let _waiting = pending.wait();
+        let mut answer = pending.answer.subscribe();
+        let fetched = answer
+            .wait_for(Option::is_some)
+            .await
+            .ok()
+            .and_then(|answer| answer.clone());
+        fetched.unwrap_or(Err(Failed::Abandoned))
     }
 
+    /// Runs `fetch` on its own until it is done, abandoned or out of time,
+    /// and puts its body away.
+    fn start<Fut>(&self, key: &str, fetch_key: &str, pending: Arc<Pending>, fetch: Fut)
+    where
+        Fut: Future<Output = Fetched> + Send + 'static,
+    {
+        let cache = self.clone();
+        let (key, fetch_key) = (key.to_owned(), fetch_key.to_owned());
+        tokio::spawn(async move {
+            let deadline = async {
+                match cache.deadline {
+                    Some(deadline) => tokio::time::sleep(deadline).await,
+                    None => std::future::pending().await,
+                }
+            };
+            // Whichever ends first drops the others: a fetch stopped here
+            // gives back its share of the budget.
+            let fetched = tokio::select! {
+                fetched = fetch => fetched,
+                () = pending.abandoned(cache.abandoned_after) => Err(Failed::Abandoned),
+                () = deadline => Err(Failed::Status(504, "the file took too long to come".to_owned())),
+            };
+            {
+                let mut under_way = cache.pending.lock().unwrap();
+                if under_way
+                    .get(&fetch_key)
+                    .is_some_and(|p| Arc::ptr_eq(p, &pending))
+                {
+                    under_way.remove(&fetch_key);
+                    if let Ok(body) = &fetched {
+                        cache.put(key, body.clone());
+                    }
+                }
+            }
+            pending.answer.send_replace(Some(fetched));
+        });
+    }
+}
+
+impl Kept {
     /// Forgets the bodies of an account (named as in a media address).
     fn forget_account(&self, account: &str) {
         let of = |key: &str| {
@@ -671,28 +890,30 @@ pub(crate) fn shared_file(
 }
 
 /// Waits for `work` to answer, at most `within`. An answer that is not ready
-/// by then is a 503 that says when to ask again; the work goes on, and keeps
-/// the body it fetches for that next request.
+/// by then is a 503 that says when to ask again. The request stops waiting
+/// then; the fetch it waited for goes on in [`Cache`] for the next request,
+/// for as long as requests come.
 pub(crate) async fn in_time<F>(work: F, within: Option<Duration>) -> Response<Vec<u8>>
 where
-    F: Future<Output = Response<Vec<u8>>> + Send + 'static,
+    F: Future<Output = Response<Vec<u8>>>,
 {
     let Some(within) = within else {
         return work.await;
     };
-    let mut work = tokio::spawn(work);
-    match tokio::time::timeout(within, &mut work).await {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => failure(500, &format!("serving media failed: {error}")),
-        Err(_) => {
-            let mut response = failure(503, "still fetching; ask again");
-            response.headers_mut().insert(
-                header::RETRY_AFTER,
-                header::HeaderValue::from(RETRY_AFTER_SECONDS),
-            );
-            response
-        }
+    match tokio::time::timeout(within, work).await {
+        Ok(response) => response,
+        Err(_) => ask_again(),
     }
+}
+
+/// The answer to a request that came before its file: ask again shortly.
+fn ask_again() -> Response<Vec<u8>> {
+    let mut response = failure(503, "still fetching; ask again");
+    response.headers_mut().insert(
+        header::RETRY_AFTER,
+        header::HeaderValue::from(RETRY_AFTER_SECONDS),
+    );
+    response
 }
 
 /// The answer to a `HEAD` carries no body, except a range answer where the
@@ -773,39 +994,32 @@ pub(crate) async fn respond(
     // or cancelled: it is neither kept in the shared cache nor by the
     // webview's.
     let queued = queued_media(&media.request.source);
-    // Where a whole answer must stay small, a whole file is fetched only if
-    // it is small enough to be answered, and not read past that otherwise.
-    if let Some(limit) = WHOLE_LIMIT
-        && !head
-        && !queued
-        && range.is_none()
-        && matches!(media.request.format, MediaFormat::File)
-        && cache.get(key).is_none()
-    {
-        match backend
-            .media_content_within(&media.account, &media.request, limit as u64)
-            .await
-        {
-            Ok(Within::Body(body)) => cache.put(key.to_owned(), Arc::new(body)),
-            Ok(Within::TooLarge(size)) => return too_large(size),
-            Err(error) => return failure(failure_status(&error), &error.message),
-        }
-    }
-    let fetch = || async {
-        backend
-            .media_content(&media.account, &media.request)
-            .await
-            .map(Arc::new)
-            .map_err(|error| (failure_status(&error), error.message))
+    // Where memory is short, a file is read only up to what may be held of
+    // it, and refused as too large beyond that.
+    let cap = cap_for(
+        queued,
+        &media.request.format,
+        held_limit(head, range, WHOLE_LIMIT, HELD_LIMIT),
+        thumbnail_limit(WHOLE_LIMIT),
+    );
+    let fetch = || {
+        let backend = backend.clone();
+        let account = media.account.clone();
+        let request = media.request.clone();
+        async move { fetch_body(&backend, &account, &request, cap).await }
     };
     let fetched = if queued {
         fetch().await
     } else {
-        cache.get_or_fetch(key, fetch).await
+        let fetch_key = match cap {
+            Some(cap) => format!("{key} within {cap}"),
+            None => key.to_owned(),
+        };
+        cache.get_or_fetch_as(key, &fetch_key, fetch).await
     };
     let body = match fetched {
         Ok(body) => body,
-        Err((status, message)) => return failure(status, &message),
+        Err(failed) => return failed.response(),
     };
     let response = if refuses_whole(head, range, body.len(), WHOLE_LIMIT) {
         too_large(Some(body.len() as u64))
@@ -828,6 +1042,31 @@ pub(crate) async fn respond(
     response
 }
 
+/// Fetches a body for the scheme, reading no more than `cap` of it.
+async fn fetch_body(
+    backend: &Backend,
+    account: &str,
+    request: &MediaRequestParameters,
+    cap: Option<u64>,
+) -> Fetched {
+    let failed = |error: BackendError| Failed::Status(failure_status(&error), error.message);
+    match cap {
+        Some(cap) => match backend
+            .media_content_within(account, request, cap, HELD_BUDGET.as_ref())
+            .await
+        {
+            Ok(Within::Body(body)) => Ok(Arc::new(body)),
+            Ok(Within::TooLarge(size)) => Err(Failed::TooLarge(size.unwrap_or(cap + 1))),
+            Err(error) => Err(failed(error)),
+        },
+        None => backend
+            .media_content(account, request)
+            .await
+            .map(Arc::new)
+            .map_err(failed),
+    }
+}
+
 /// The refusal of a whole file too large to answer at once, with its size
 /// when known (`Dirac-Size`), so the page can tell whether to ask for it in
 /// ranges at all.
@@ -840,6 +1079,39 @@ fn too_large(size: Option<u64>) -> Response<Vec<u8>> {
         );
     }
     response
+}
+
+/// The most of a file read to answer a request where memory is short:
+/// what the page puts together at most for a request for the file whole,
+/// and what may be held of it for ranges or `HEAD`. None where nothing
+/// limits it.
+fn held_limit(
+    head: bool,
+    range: Option<&str>,
+    whole_limit: Option<usize>,
+    held_limit: Option<u64>,
+) -> Option<u64> {
+    if !head && range.is_none() && whole_limit.is_some() {
+        Some(ASSEMBLED_LIMIT)
+    } else {
+        held_limit
+    }
+}
+
+/// The most of a body read for a request: `file` (from [`held_limit`]) for
+/// a file, `thumbnail` for a thumbnail, and nothing for a file the send
+/// queue holds, which is on this device already.
+fn cap_for(
+    queued: bool,
+    format: &MediaFormat,
+    file: Option<u64>,
+    thumbnail: Option<u64>,
+) -> Option<u64> {
+    match format {
+        _ if queued => None,
+        MediaFormat::File => file,
+        MediaFormat::Thumbnail(_) => thumbnail,
+    }
 }
 
 /// Whether a request for a body of `len` bytes is refused for asking for it
@@ -926,6 +1198,59 @@ mod tests {
         assert!(!refuses_whole(true, None, 1001, limit));
         assert!(!refuses_whole(false, None, usize::MAX, None));
         assert_eq!(WHOLE_LIMIT.is_some(), cfg!(target_os = "android"));
+    }
+
+    #[test]
+    fn where_memory_is_short_a_file_is_read_only_as_far_as_it_may_be_held() {
+        let (whole, held) = (Some(32), Some(256));
+        // Asked for whole: no further than the page puts together, which a
+        // homeserver that gives no length used to have read to the end.
+        assert_eq!(held_limit(false, None, whole, held), Some(ASSEMBLED_LIMIT));
+        // Ranges and HEAD, as a player asks: no further than may be held.
+        assert_eq!(held_limit(false, Some("bytes=0-"), whole, held), Some(256));
+        assert_eq!(held_limit(true, None, whole, held), Some(256));
+        // Elsewhere nothing limits it.
+        assert_eq!(held_limit(false, None, None, None), None);
+        assert_eq!(held_limit(false, Some("bytes=0-"), None, None), None);
+        assert_eq!(HELD_LIMIT.is_some(), cfg!(target_os = "android"));
+        assert_eq!(READ_DEADLINE.is_some(), HELD_LIMIT.is_some());
+        assert_eq!(HELD_BUDGET.is_some(), HELD_LIMIT.is_some());
+        assert!(HELD_LIMIT.is_none_or(|held| held > ASSEMBLED_LIMIT));
+    }
+
+    #[test]
+    fn a_thumbnail_is_read_no_further_than_its_own_limit() {
+        let thumbnail = MediaFormat::Thumbnail(MediaThumbnailSettings::new(
+            UInt::from(96u32),
+            UInt::from(96u32),
+        ));
+        assert_eq!(cap_for(false, &thumbnail, Some(256), Some(16)), Some(16));
+        assert_eq!(
+            cap_for(false, &MediaFormat::File, Some(256), Some(16)),
+            Some(256)
+        );
+        // The send queue's file is on this device.
+        assert_eq!(cap_for(true, &thumbnail, Some(256), Some(16)), None);
+        assert_eq!(cap_for(true, &MediaFormat::File, Some(256), Some(16)), None);
+        // Elsewhere nothing limits either.
+        assert_eq!(cap_for(false, &thumbnail, None, None), None);
+    }
+
+    #[test]
+    fn a_thumbnail_may_be_as_large_as_a_file_the_page_puts_together() {
+        assert_eq!(thumbnail_limit(Some(32)), Some(64 * 1024 * 1024));
+        assert_eq!(thumbnail_limit(None), None);
+    }
+
+    #[test]
+    fn a_file_larger_than_may_be_held_is_refused_with_its_size() {
+        let refused = Failed::TooLarge(ASSEMBLED_LIMIT + 1).response();
+        assert_eq!(refused.status(), WHOLE_REFUSED);
+        assert_eq!(
+            refused.headers()["dirac-size"],
+            (ASSEMBLED_LIMIT + 1).to_string().as_str()
+        );
+        assert_eq!(refused.headers()[header::CACHE_CONTROL], "no-store");
     }
 
     #[test]
@@ -1355,7 +1680,7 @@ mod tests {
         assert!(
             cache
                 .get_or_fetch("/video", || async {
-                    Err((500, "fetched again".to_owned()))
+                    Err(Failed::Status(500, "fetched again".to_owned()))
                 })
                 .await
                 .is_ok()
@@ -1367,9 +1692,11 @@ mod tests {
     async fn a_failure_is_not_kept() {
         let cache = Cache::default();
         let failed = cache
-            .get_or_fetch("/flaky", || async { Err((502, "down".to_owned())) })
+            .get_or_fetch("/flaky", || async {
+                Err(Failed::Status(502, "down".to_owned()))
+            })
             .await;
-        assert_eq!(failed.unwrap_err().0, 502);
+        assert_eq!(failed.unwrap_err(), Failed::Status(502, "down".to_owned()));
         let later = cache
             .get_or_fetch("/flaky", || async { Ok(Arc::new(b"up".to_vec())) })
             .await;
@@ -1405,7 +1732,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let kept = cache
             .get_or_fetch("/large", || async {
-                Err((500, "fetched again".to_owned()))
+                Err(Failed::Status(500, "fetched again".to_owned()))
             })
             .await;
         assert_eq!(kept.unwrap().as_slice(), b"at last");
@@ -1419,6 +1746,102 @@ mod tests {
         )
         .await;
         assert_eq!(waited.status(), 200);
+    }
+
+    /// A request as the scheme answers it where answers must come quickly:
+    /// the body, or a 503 after `within`.
+    async fn asked(
+        cache: &Cache,
+        key: &'static str,
+        fetch: impl Future<Output = Fetched> + Send + 'static,
+    ) -> u16 {
+        let cache = cache.clone();
+        in_time(
+            async move {
+                match cache.get_or_fetch(key, || fetch).await {
+                    Ok(body) => body_response(&body, None, false),
+                    Err(failed) => failed.response(),
+                }
+            },
+            Some(Duration::from_millis(50)),
+        )
+        .await
+        .status()
+        .as_u16()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_read_nobody_waits_for_stops_and_the_next_video_gets_its_share() {
+        let cache = Cache::with_limits(Duration::from_millis(300), None);
+        let budget = Arc::new(tokio::sync::Semaphore::new(1));
+        // The first video takes the whole budget and comes slowly; its
+        // viewer is closed after the first answer.
+        let share = budget.clone().acquire_owned().await.unwrap();
+        let first = asked(&cache, "/first", async move {
+            let _share = share;
+            std::future::pending::<Fetched>().await
+        });
+        assert_eq!(first.await, 503);
+        // The second waits for the budget, asking again as the page does.
+        let second = || {
+            let budget = budget.clone();
+            async move {
+                let _share = budget.acquire_owned().await.unwrap();
+                Ok(Arc::new(b"second".to_vec()))
+            }
+        };
+        let mut status = 0;
+        for _ in 0..40 {
+            status = asked(&cache, "/second", second()).await;
+            if status == 200 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            status, 200,
+            "the second video waited for a read nobody watched"
+        );
+        assert_eq!(budget.available_permits(), 1);
+        assert!(!cache.pending.lock().unwrap().contains_key("/first"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_read_asked_for_again_and_again_goes_on() {
+        let cache = Cache::with_limits(Duration::from_millis(200), None);
+        let slow = || async {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            Ok(Arc::new(b"at last".to_vec()))
+        };
+        let mut status = 0;
+        for _ in 0..40 {
+            // A fetch started again would take 700 ms from the start.
+            status = asked(&cache, "/slow", slow()).await;
+            if status == 200 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(status, 200);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_read_stops_at_its_deadline() {
+        let cache = Cache::with_limits(Duration::from_secs(60), Some(Duration::from_millis(200)));
+        let budget = Arc::new(tokio::sync::Semaphore::new(1));
+        let share = budget.clone().acquire_owned().await.unwrap();
+        // One request waits all along, as on the desktop.
+        let answer = tokio::time::timeout(
+            Duration::from_secs(5),
+            cache.get_or_fetch("/stuck", move || async move {
+                let _share = share;
+                std::future::pending::<Fetched>().await
+            }),
+        )
+        .await
+        .expect("the read went on past its deadline");
+        assert!(matches!(answer, Err(Failed::Status(504, _))));
+        assert_eq!(budget.available_permits(), 1);
     }
 
     #[test]

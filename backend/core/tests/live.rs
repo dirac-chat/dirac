@@ -586,6 +586,8 @@ async fn two_accounts_talk_and_survive_a_restart() {
 
     drop(ui);
     backend.shutdown().await;
+    drop(backend);
+    support::assert_closed(&dir, "both accounts shut down").await;
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2217,10 +2219,33 @@ async fn a_new_device_is_verified_by_another() {
         })
         .await;
 
+    // A request still waiting for its answer when its device logs out goes
+    // with the account: what follows it holds the client.
+    second
+        .request::<p::VerificationRequest>(Some(&ivan), RequestVerificationParams::default())
+        .await;
+    first
+        .wait(first_flow, "the last request to arrive", |r| {
+            (r.value["phase"] == "requested"
+                && r.value["incoming"] == true
+                && r.value["flowId"] != again.as_str())
+            .then_some(())
+        })
+        .await;
+
+    // A device that verified another lets go of its stores when it logs
+    // out, and so do both once their backends are gone: the client the
+    // verification held stayed alive, its stores open, until the process
+    // ended.
+    second.request::<p::AuthLogout>(Some(&ivan), Empty {}).await;
+    support::assert_closed(&second_dir, "the second device logged out").await;
     drop(first);
     drop(second);
     first_backend.shutdown().await;
     second_backend.shutdown().await;
+    drop(first_backend);
+    drop(second_backend);
+    support::assert_closed(&first_dir, "the first device shut down").await;
     let _ = std::fs::remove_dir_all(&first_dir);
     let _ = std::fs::remove_dir_all(&second_dir);
 }
@@ -5567,6 +5592,16 @@ async fn a_restart_announces_only_what_comes_after_it() {
         // The message from before the restart is unread too.
         (unread_of(r, &room_id)?.0 > AWAY as u64).then_some(())
     })
+    .await;
+    // Opening the room subscribes it with a longer timeline, and Synapse
+    // then sends its latest events over: they are no news either.
+    ui.request::<p::RoomWarm>(
+        Some(&me),
+        WarmParams {
+            room_id: room_id.clone(),
+            show_hidden: false,
+        },
+    )
     .await;
     let after = say(&mut there, "after the night".to_owned()).await;
     ui.wait(notifications, "the message after the restart", |r| {

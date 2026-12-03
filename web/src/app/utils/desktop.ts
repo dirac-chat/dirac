@@ -80,18 +80,29 @@ export const nativeDestinationFor = (mode: DownloadSaveMode): NativeDestination 
  * browser FileSaver hands them to the browser's own download.
  *
  * `data` may be a Blob or an object/blob: URL. Resolves once written, or when
- * the user cancels the OS picker. Never rejects: a failure in the apps is
- * logged and reported as not saved.
- *
- * Returns whether the file was actually written. `false` means the user
- * dismissed the Save dialog (so callers can treat it as a cancel), or saving
- * failed.
+ * the user cancels the OS picker, with whether the file was written: `false`
+ * means the user dismissed the Save dialog, which callers treat as a cancel.
+ * Rejects with a `SaveFailedError` when the apps could not write the file, so
+ * the caller can tell the user and let them try again.
  */
 export type SaveFileOptions = {
   mode?: DownloadSaveMode;
-  /** A secret (a recovery key, exported keys): saved readable by the user alone. */
+  /**
+   * A secret (a recovery key, exported keys): saved readable by the user
+   * alone on Linux and macOS. On Windows, and through Android's document
+   * picker, it takes the access of the place it is saved in.
+   */
   secret?: boolean;
 };
+
+/** Saving a file failed; its message says so in words for the user. */
+export class SaveFailedError extends Error {
+  constructor(cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause ?? '');
+    super(reason ? `The file was not saved: ${reason}` : 'The file was not saved.');
+    this.name = 'SaveFailedError';
+  }
+}
 
 export const saveFile = async (
   data: Blob | string,
@@ -114,7 +125,7 @@ export const saveFile = async (
     } catch (error) {
       // eslint-disable-next-line no-console
       console.error('saving a file failed:', error);
-      return false;
+      throw new SaveFailedError(error);
     }
   }
 

@@ -46,6 +46,9 @@ matrix-sdk = { workspace = true, features = ["js", "indexeddb"] }
 matrix-sdk-ui = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
+# Sync responses and pages of history in the order a test chooses, against a
+# mocked homeserver (`account/ledger/tests.rs`).
+matrix-sdk = { workspace = true, features = ["testing"] }
 # Reads the QR codes verifications show back, as a camera would.
 rqrr = { version = "0.11", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }

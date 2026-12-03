@@ -258,6 +258,7 @@ export function MImage({ content, renderImageContent, outlined }: MImageProps) {
       >
         {renderImageContent({
           body: content.body || 'Image',
+          filename: typeof content.filename === 'string' ? content.filename : undefined,
           info: imgInfo,
           mimeType: imgInfo?.mimetype,
           url: mxcUrl,

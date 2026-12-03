@@ -16,7 +16,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     executor::spawn,
     ruma::{
-        OwnedRoomId, OwnedUserId, RoomId,
+        OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
         api::client::push::{delete_pushrule, set_pushrule, set_pushrule_enabled},
         events::{AnySyncTimelineEvent, GlobalAccountDataEventType},
         push::{
@@ -90,6 +90,12 @@ struct Event {
 /// have nothing to announce) belong to the first sync exactly when the room
 /// list had not synced yet. Rooms waiting in a channel and a state watched
 /// apart could be taken in either order.
+///
+/// A sync can also bring a room's events again: Synapse sends a room's
+/// latest events over once the room is subscribed with a longer timeline
+/// than its list asks for, as when a room is opened or readied. What a sync
+/// of this run brought already is no news, so a room's events up to the
+/// newest one an earlier sync brought are left out.
 pub(super) fn live_updates(
     client: &matrix_sdk::Client,
     states: eyeball::Subscriber<matrix_sdk_ui::room_list_service::State>,
@@ -101,28 +107,59 @@ pub(super) fn live_updates(
         client.subscribe_to_all_room_updates(),
     ));
     let states = Arc::new(states);
+    let newest = Arc::new(std::sync::Mutex::new(Newest::new()));
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     let handle = client.add_event_handler(move |_: Raw<AnySyncTimelineEvent>| {
         let live = super::session::has_synced(&states.get());
-        take_sent(&mut updates.lock().unwrap(), live, &sender);
+        take_sent(
+            &mut updates.lock().unwrap(),
+            live,
+            &mut newest.lock().unwrap(),
+            &sender,
+        );
         std::future::ready(())
     });
     (receiver, handle)
 }
 
-/// Takes the rooms sent so far, and hands on those with timeline events when
-/// `live`.
+/// The newest event of each room that a sync of this run brought.
+type Newest = HashMap<OwnedRoomId, OwnedEventId>;
+
+/// Takes the rooms sent so far, leaves out of each the events up to the
+/// newest one an earlier sync brought (`newest`), and hands on those with
+/// timeline events left when `live`.
 fn take_sent(
     updates: &mut broadcast::Receiver<RoomUpdates>,
     live: bool,
+    newest: &mut Newest,
     sender: &tokio::sync::mpsc::UnboundedSender<RoomUpdates>,
 ) {
     loop {
         match updates.try_recv() {
-            Ok(rooms) if live && rooms.joined.values().any(|u| !u.timeline.events.is_empty()) => {
-                let _ = sender.send(rooms);
+            Ok(mut rooms) => {
+                for (room_id, update) in &mut rooms.joined {
+                    let events = &mut update.timeline.events;
+                    let last = events
+                        .last()
+                        .and_then(TimelineEvent::event_id)
+                        .map(ToOwned::to_owned);
+                    let known = newest.get(room_id).and_then(|known| {
+                        events
+                            .iter()
+                            .position(|event| event.event_id() == Some(&**known))
+                    });
+                    if let Some(known) = known {
+                        events.drain(..=known);
+                    }
+                    if let Some(last) = last {
+                        newest.insert(room_id.clone(), last);
+                    }
+                }
+                if live && rooms.joined.values().any(|u| !u.timeline.events.is_empty()) {
+                    let _ = sender.send(rooms);
+                }
             }
-            Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(broadcast::error::TryRecvError::Lagged(_)) => {}
             Err(_) => return,
         }
     }
@@ -208,7 +245,7 @@ async fn notice(active: &Active, room: &Room, event: &TimelineEvent) -> Option<N
         return None;
     }
     let rules = active.rules();
-    let name = active.chases.matcher.name(room).await;
+    let name = active.book.matcher.name(room).await;
     let me = Me {
         user_id: &active.user_id,
         display_name: name.as_deref(),
@@ -240,7 +277,7 @@ async fn notice(active: &Active, room: &Room, event: &TimelineEvent) -> Option<N
         &me,
         &rules,
     )?;
-    let power = active.chases.matcher.power(room).await;
+    let power = active.book.matcher.power(room).await;
     let traits = matching::from_sender(traits, parsed.sender.as_str(), power.as_deref());
     let kind = RoomKind {
         direct: room.is_direct().await.unwrap_or(false),
@@ -374,26 +411,17 @@ impl Active {
     /// the room, the newest `LOCAL_LISTED` of them.
     pub(super) async fn local_notifications(&self) -> Vec<ListedNotification> {
         let rules = self.rules();
-        let shown = self.chases.shown.lock().unwrap().clone();
         let mut found = Vec::new();
         for room in self.client.joined_rooms() {
             let room_id = room.room_id();
             if room.is_space() || rules.room(room_id.as_str()).is_some_and(|rule| rule.muted) {
                 continue;
             }
-            // A room whose count shows nothing has nothing to list; one not
-            // counted yet is looked at.
-            if shown.get(room_id) == Some(&0) {
-                continue;
-            }
-            let kind = RoomKind {
-                direct: room.is_direct().await.unwrap_or(false),
-                encrypted: room.encryption_state().is_encrypted(),
-            };
-            let mut counted = Vec::new();
-            super::unread::counts_into(&room, &self.chases, &rules, kind, false, &mut counted)
-                .await;
-            for counted in counted {
+            // The messages the room's count is made of, as the room list
+            // shows it.
+            let counting = self.book.get(&room, &rules).await;
+            let kind = counting.kind;
+            for counted in counting.entries.iter().cloned() {
                 let shows =
                     super::unread::apply(&rules, room_id.as_str(), kind, counted.counts, false);
                 if shows.notifications > 0 {
@@ -535,7 +563,7 @@ impl Active {
                 event = self.as_it_reads(&room, event, ts).await;
                 super::unread::message_counts(
                     &room,
-                    &self.chases,
+                    &self.book.matcher,
                     &rules,
                     kind,
                     event["type"].as_str().unwrap_or_default(),
@@ -599,6 +627,7 @@ impl Active {
         };
         let counted = super::unread::Counted {
             id,
+            root: None,
             ts,
             counts: super::unread::Counts::default(),
             revision: None,
@@ -608,6 +637,7 @@ impl Active {
                     event["content"].clone(),
                 )
             }),
+            encrypted: event["type"] == "m.room.encrypted",
         };
         let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
             return event;
@@ -644,18 +674,26 @@ mod tests {
     };
     use serde_json::json;
 
-    use super::{is_mute, take_sent};
+    use super::{Newest, is_mute, take_sent};
 
     fn rooms(body: &str) -> RoomUpdates {
-        let event = json!({
-            "type": "m.room.message", "event_id": format!("${body}:example.org"),
-            "sender": "@writer:example.org", "origin_server_ts": 1,
-            "content": { "msgtype": "m.text", "body": body },
-        });
+        timeline(&[body])
+    }
+
+    /// A sync that brings the room these messages, oldest first.
+    fn timeline(bodies: &[&str]) -> RoomUpdates {
         let mut update = JoinedRoomUpdate::default();
-        update.timeline.events = vec![TimelineEvent::from_plaintext(
-            Raw::from_json_string(event.to_string()).unwrap(),
-        )];
+        update.timeline.events = bodies
+            .iter()
+            .map(|body| {
+                let event = json!({
+                    "type": "m.room.message", "event_id": format!("${body}:example.org"),
+                    "sender": "@writer:example.org", "origin_server_ts": 1,
+                    "content": { "msgtype": "m.text", "body": body },
+                });
+                TimelineEvent::from_plaintext(Raw::from_json_string(event.to_string()).unwrap())
+            })
+            .collect();
         let mut rooms = RoomUpdates::default();
         rooms
             .joined
@@ -667,22 +705,65 @@ mod tests {
     fn only_the_syncs_after_the_first_are_handed_on() {
         let (updates, mut receiver) = tokio::sync::broadcast::channel(8);
         let (sender, mut live) = tokio::sync::mpsc::unbounded_channel();
+        let newest = &mut Newest::new();
         // The first sync's rooms, then its handlers, while the room list has
         // not synced: nothing is handed on, however late the rest comes.
         updates.send(rooms("while away")).unwrap();
         updates.send(RoomUpdates::default()).unwrap();
-        take_sent(&mut receiver, false, &sender);
+        take_sent(&mut receiver, false, newest, &sender);
         // The second sync's handlers see the room list synced.
         updates.send(rooms("news")).unwrap();
-        take_sent(&mut receiver, true, &sender);
+        take_sent(&mut receiver, true, newest, &sender);
         let handed = live.try_recv().unwrap();
         let event = &handed.joined.values().next().unwrap().timeline.events[0];
         assert_eq!(event.event_id().unwrap().as_str(), "$news:example.org");
         assert!(live.try_recv().is_err());
         // Rooms without timeline events have nothing to announce.
         updates.send(RoomUpdates::default()).unwrap();
-        take_sent(&mut receiver, true, &sender);
+        take_sent(&mut receiver, true, newest, &sender);
         assert!(live.try_recv().is_err());
+    }
+
+    #[test]
+    fn events_a_sync_brings_again_are_no_news() {
+        let (updates, mut receiver) = tokio::sync::broadcast::channel(8);
+        let (sender, mut live) = tokio::sync::mpsc::unbounded_channel();
+        let newest = &mut Newest::new();
+        // The first sync brings the newest message only.
+        updates.send(timeline(&["last night"])).unwrap();
+        take_sent(&mut receiver, false, newest, &sender);
+        // The room is opened, and the homeserver sends its latest messages
+        // over: only the one after what the first sync brought is news.
+        updates
+            .send(timeline(&["evening", "last night", "morning"]))
+            .unwrap();
+        take_sent(&mut receiver, true, newest, &sender);
+        let handed = live.try_recv().unwrap();
+        let ids: Vec<_> = handed
+            .joined
+            .values()
+            .next()
+            .unwrap()
+            .timeline
+            .events
+            .iter()
+            .map(|event| event.event_id().unwrap().to_string())
+            .collect();
+        assert_eq!(ids, ["$morning:example.org"]);
+        // Brought over again with nothing after it, nothing is handed on.
+        updates
+            .send(timeline(&["evening", "last night", "morning"]))
+            .unwrap();
+        take_sent(&mut receiver, true, newest, &sender);
+        assert!(live.try_recv().is_err());
+        // A sync that skipped past what came before is news throughout.
+        updates.send(timeline(&["noon", "afternoon"])).unwrap();
+        take_sent(&mut receiver, true, newest, &sender);
+        let handed = live.try_recv().unwrap();
+        assert_eq!(
+            handed.joined.values().next().unwrap().timeline.events.len(),
+            2
+        );
     }
 
     #[test]

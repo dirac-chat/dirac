@@ -1272,7 +1272,7 @@ impl Inner {
                 self.load_unread_rules().await,
             )))
             .0,
-            chases: Default::default(),
+            book: Default::default(),
             resetting: Default::default(),
             reset_unfinished: eyeball::SharedObservable::new(false),
             resets_done: Default::default(),
@@ -1311,9 +1311,9 @@ impl Inner {
         });
 
         self.publish_media_session(&client).await;
-        // The homeserver's counts are taken in from the first sync on, and
-        // what comes after it is announced.
-        active.keep(spawn(super::unread::sync_task(
+        // Rooms are counted from the first sync on, and what comes after it
+        // is announced.
+        active.keep(spawn(super::ledger::book_task(
             active.clone(),
             client.subscribe_to_all_room_updates(),
         )));
