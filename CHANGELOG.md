@@ -74,6 +74,11 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When another copy of the desktop or Android app is already using the same data, Dirac waits up to 10 seconds for it to close, and then says so instead of signing your accounts in beside it. Retry starts it once the other copy has closed.
 - On a phone, a message deleted while you edit it ends the edit and says so, and an edit you have saved can no longer be cancelled while it is on its way, since it would arrive anyway.
 - The composer offers to create a poll only in rooms that let you start one.
+- On a phone, a message deleted while you edit it ends the edit and says so.
+- An edit is saved as it was when you pressed Save. Until it is handed over for sending, Cancel, Escape or leaving the message stops it and nothing is sent; once it is on its way, Cancel waits until it is saved, on the phone and on the desktop.
+- Editing a reply whose original message is not loaded asks the homeserver for that message, so that the reply keeps mentioning its author.
+- The composer offers to create a poll, from its button, the add menu and /poll, only in rooms that let you start one, and the poll's Create button turns off when that right is taken away while you write it.
+- While you type, the others are told again every 3.5 seconds, for 4 seconds each time (earlier versions announced 5 seconds, every 5 seconds), and when you stop they are told so also where the homeserver would keep showing you as typing.
 
 ### Fixed
 
@@ -169,7 +174,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Android, system Back dismisses Find Rooms on wide screens.
 - On Android, Dirac stops syncing half a minute after it goes to the background. It catches up when you open it again, even if it is still finishing the stop.
 - The Linux desktop app shows notifications for new messages and invitations, also while its window is hidden in the tray, and follows Dirac's notification setting and sound. Clicking one shows Dirac's window again and opens the corresponding Inbox filter, switching to the account that received it if needed. Whether the window also comes to the front is up to your desktop. A room's notification goes away once you read the room. When the system notification service restarts, Dirac leaves notifications from other apps alone.
-- Copying a room's link from its menu says so when the browser refuses to put it on the clipboard, instead of failing silently.
+- Copying a room's link from its menu tries the browser's older way of copying when the newer one is refused, and says so if neither works, instead of failing silently.
 
 ## [v1.9.3] - 2026-10-02
 
