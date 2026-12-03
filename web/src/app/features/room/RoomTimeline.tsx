@@ -1278,10 +1278,23 @@ export function RoomTimeline({
 
   // A message deleted while it is being edited can no longer be changed: the
   // edit ends, and the user is told why.
+  // The message is followed by its event ID too: the timeline may give the
+  // removed message a new item.
   const pushNotice = usePushNotice();
+  const editEventIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!editId) return;
-    const edited = items.find((entry) => entry.kind === 'event' && entry.id === editId);
+    if (!editId) {
+      editEventIdRef.current = undefined;
+      return;
+    }
+    const byId = items.find((entry) => entry.kind === 'event' && entry.id === editId);
+    if (byId?.kind === 'event' && byId.eventId) editEventIdRef.current = byId.eventId;
+    const editEventId = editEventIdRef.current;
+    const edited =
+      byId ??
+      (editEventId
+        ? items.find((entry) => entry.kind === 'event' && entry.eventId === editEventId)
+        : undefined);
     if (edited?.kind !== 'event' || edited.body.t !== 'redacted') return;
     onEdit(undefined);
     pushNotice('The message was deleted while you were editing it.');
