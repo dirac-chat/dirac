@@ -1,3 +1,4 @@
+use crate::model::SealedRef;
 use dirac_protocol::search::{ReactionPredicate, SearchFilter};
 use serde_json::json;
 
@@ -893,14 +894,76 @@ fn sealed_events_wait_for_their_keys() {
     assert_eq!(index.sealed_to_retry(10).unwrap().len(), 1);
     index
         .handle(Op::SealedTried {
-            event_ids: vec!["$2".to_owned()],
+            events: vec![SealedRef {
+                room_id: ROOM.to_owned(),
+                event_id: "$2".to_owned(),
+            }],
             at: 0,
         })
         .unwrap();
     apply(
         &mut index,
         vec![Change::Unsealed {
+            room_id: ROOM.to_owned(),
             event_id: "$2".to_owned(),
+        }],
+    );
+    assert!(index.sealed_to_retry(10).unwrap().is_empty());
+}
+
+#[test]
+fn letting_a_sealed_event_go_names_its_room() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![Change::Sealed(Sealed {
+            event_id: "$1".to_owned(),
+            room_id: ROOM.to_owned(),
+            session_id: "s".to_owned(),
+            ts: 1,
+            raw: "{}".to_owned(),
+        })],
+    );
+    let tries = |index: &Index| -> i64 {
+        index
+            .conn
+            .query_row("SELECT tries FROM sealed", [], |r| r.get(0))
+            .unwrap()
+    };
+    // Another room's event of the same ID is not this one.
+    index
+        .handle(Op::SealedTried {
+            events: vec![SealedRef {
+                room_id: OTHER.to_owned(),
+                event_id: "$1".to_owned(),
+            }],
+            at: 5,
+        })
+        .unwrap();
+    assert_eq!(tries(&index), 0);
+    index
+        .handle(Op::Remove {
+            changes: vec![Change::Unsealed {
+                room_id: OTHER.to_owned(),
+                event_id: "$1".to_owned(),
+            }],
+        })
+        .unwrap();
+    apply(
+        &mut index,
+        vec![Change::Unsealed {
+            room_id: OTHER.to_owned(),
+            event_id: "$1".to_owned(),
+        }],
+    );
+    assert_eq!(index.sealed_to_retry(10).unwrap().len(), 1);
+    // Its own room's lets it go, even with indexing off.
+    index.handle(Op::SetEnabled(false)).unwrap();
+    apply(
+        &mut index,
+        vec![Change::Unsealed {
+            room_id: ROOM.to_owned(),
+            event_id: "$1".to_owned(),
         }],
     );
     assert!(index.sealed_to_retry(10).unwrap().is_empty());
@@ -1078,7 +1141,10 @@ fn a_request_asked_twice_counts_once() {
             token: Some("t1".to_owned()),
         },
         Op::SealedTried {
-            event_ids: vec!["$4".to_owned()],
+            events: vec![SealedRef {
+                room_id: ROOM.to_owned(),
+                event_id: "$4".to_owned(),
+            }],
             at: 1000,
         },
         Op::JobFailed {

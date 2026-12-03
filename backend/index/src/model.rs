@@ -95,6 +95,14 @@ pub struct Sealed {
     pub raw: String,
 }
 
+/// A sealed event, by its room and ID: an ID alone may name an event of
+/// another room.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedRef {
+    pub room_id: String,
+    pub event_id: String,
+}
+
 /// One thing that happened in a room.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,8 +118,9 @@ pub enum Change {
     },
     Sealed(Sealed),
     /// A sealed event that will never be read: its room is gone, or it
-    /// turned out to be nothing the index takes.
+    /// turned out to be nothing the index takes. Only that room's goes.
     Unsealed {
+        room_id: String,
         event_id: String,
     },
 }
@@ -281,7 +290,7 @@ pub enum Op {
     /// Says the sealed events were tried once more, at `at`, and still
     /// cannot be read. The same report twice counts once.
     SealedTried {
-        event_ids: Vec<String>,
+        events: Vec<SealedRef>,
         #[serde(default)]
         at: u64,
     },

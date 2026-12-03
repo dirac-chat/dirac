@@ -28,7 +28,7 @@ use std::{
     time::Duration,
 };
 
-use dirac_index::model::{Change, Head, Job, Op, Progress, Reply, Sealed};
+use dirac_index::model::{Change, Head, Job, Op, Progress, Reply, Sealed, SealedRef};
 use dirac_protocol::{
     BackendError, ErrorCode,
     search::{
@@ -1669,18 +1669,21 @@ async fn unseal(active: &Active, sealed: Vec<Sealed>, seen: u64) {
         // picked room, however late it can be read.
         if !active.search.is_picked(&event.room_id) && is_history(Some(event.ts), cutoff) {
             changes.push(Change::Unsealed {
+                room_id: event.room_id,
                 event_id: event.event_id,
             });
             continue;
         }
         let Some(room) = active.client.get_room(&update_room_id(&event.room_id)) else {
             changes.push(Change::Unsealed {
+                room_id: event.room_id,
                 event_id: event.event_id,
             });
             continue;
         };
         let Ok(raw) = Raw::<AnySyncTimelineEvent>::from_json_string(event.raw.clone()) else {
             changes.push(Change::Unsealed {
+                room_id: event.room_id,
                 event_id: event.event_id,
             });
             continue;
@@ -1693,10 +1696,14 @@ async fn unseal(active: &Active, sealed: Vec<Sealed>, seen: u64) {
             Some(read) => match change_of(&event.room_id, &read, &active.user_id) {
                 Some(change) => changes.push(change),
                 None => changes.push(Change::Unsealed {
+                    room_id: event.room_id,
                     event_id: event.event_id,
                 }),
             },
-            None => still.push(event.event_id),
+            None => still.push(SealedRef {
+                room_id: event.room_id,
+                event_id: event.event_id,
+            }),
         }
     }
     active
@@ -1709,7 +1716,7 @@ async fn unseal(active: &Active, sealed: Vec<Sealed>, seen: u64) {
         let _ = active
             .search
             .change(Op::SealedTried {
-                event_ids: still,
+                events: still,
                 at: now_ms(),
             })
             .await;
@@ -1848,6 +1855,7 @@ mod tests {
             .map(|(id, ts)| {
                 let event = serde_json::json!({ "event_id": id, "origin_server_ts": ts });
                 let change = Change::Unsealed {
+                    room_id: "!r:example.org".to_owned(),
                     event_id: (*id).to_owned(),
                 };
                 (event, Some(change))
@@ -1860,7 +1868,7 @@ mod tests {
             .changes
             .iter()
             .map(|change| match change {
-                Change::Unsealed { event_id } => event_id.as_str(),
+                Change::Unsealed { event_id, .. } => event_id.as_str(),
                 _ => unreachable!(),
             })
             .collect()

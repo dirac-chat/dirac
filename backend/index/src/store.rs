@@ -436,17 +436,17 @@ impl Index {
                 self.prune_sealed()?;
                 Reply::Sealed(self.sealed_to_retry(limit)?)
             }
-            Op::SealedTried { event_ids, at } => {
+            Op::SealedTried { events, at } => {
                 let at = (at != 0).then_some(at as i64);
                 let tx = self.conn.transaction()?;
                 {
                     let now = now_ms();
                     let mut stmt = tx.prepare_cached(&format!(
                         "UPDATE sealed SET tried = COALESCE(?2, {now}), tries = tries + 1 \
-                         WHERE event_id = ?1 AND tried < COALESCE(?2, {now})"
+                         WHERE event_id = ?1 AND room_id = ?3 AND tried < COALESCE(?2, {now})"
                     ))?;
-                    for id in &event_ids {
-                        stmt.execute(params![id, at])?;
+                    for event in &events {
+                        stmt.execute(params![event.event_id, at, event.room_id])?;
                     }
                 }
                 tx.commit()?;
@@ -635,15 +635,14 @@ impl Index {
         }
         let mut removed = false;
         for change in changes {
-            // What removes text is always taken.
-            if !matches!(change, Change::Redaction { .. }) && cut_since(&tx, change_room(change))? {
+            // What removes text, or a sealed event, is always taken.
+            let removes = matches!(change, Change::Redaction { .. } | Change::Unsealed { .. });
+            if !removes && cut_since(&tx, change_room(change))? {
                 continue;
             }
             // While indexing is off, and in a room the account left, only
             // what removes text is taken.
-            if !matches!(change, Change::Redaction { .. })
-                && (!enabled || is_closed(&tx, change_room(change))?)
-            {
+            if !removes && (!enabled || is_closed(&tx, change_room(change))?) {
                 continue;
             }
             match change {
@@ -654,8 +653,11 @@ impl Index {
                     removed |= redact(&tx, room_id, event_id)?;
                 }
                 Change::Sealed(sealed) => add_sealed(&tx, sealed)?,
-                Change::Unsealed { event_id } => {
-                    tx.execute("DELETE FROM sealed WHERE event_id = ?1", [event_id])?;
+                Change::Unsealed { room_id, event_id } => {
+                    tx.execute(
+                        "DELETE FROM sealed WHERE event_id = ?1 AND room_id = ?2",
+                        [event_id, room_id],
+                    )?;
                 }
             }
         }
@@ -1695,7 +1697,7 @@ fn write_body(tx: &Transaction<'_>, id: i64, body: &Body, replace: bool) -> Resu
     Ok(())
 }
 
-/// The room a change is about; for a stand-alone `Unsealed`, none.
+/// The room a change is about.
 fn change_room(change: &Change) -> &str {
     match change {
         Change::Message(m) => &m.room_id,
@@ -1703,7 +1705,7 @@ fn change_room(change: &Change) -> &str {
         Change::Edit(e) => &e.room_id,
         Change::Redaction { room_id, .. } => room_id,
         Change::Sealed(s) => &s.room_id,
-        Change::Unsealed { .. } => "",
+        Change::Unsealed { room_id, .. } => room_id,
     }
 }
 
