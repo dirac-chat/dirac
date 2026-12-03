@@ -204,6 +204,12 @@ impl Kept {
             return false;
         }
         self.next = self.next.max(seq);
+        // A redaction of this account's waiting for its answer is a target
+        // now: it waits no more.
+        if let What::Event(event_id) = &what {
+            self.queued
+                .retain(|_, (room, event)| !(room == room_id && event == event_id));
+        }
         self.entries.insert(seq, (room_id.to_owned(), what));
         self.places.insert(key, seq);
         *self.counts.entry(room_id.to_owned()).or_default() += 1;

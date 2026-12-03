@@ -104,6 +104,9 @@ const RETRY_REMOVALS: Duration = Duration::from_secs(30);
 const TARGETS_BATCH: usize = 500;
 /// How many times a read is tried when what it may show changed while it
 /// ran: past them it answers busy.
+/// How long a redaction whose answer said nothing keeps its room
+/// withheld, unless something says more (`redaction_answers`).
+const UNKNOWN_ANSWER: Duration = Duration::from_secs(600);
 const GATE_TRIES: usize = 3;
 /// How long a key that arrived counts as recent: a sealed event of its
 /// session written within it is read again at once.
@@ -1794,6 +1797,15 @@ impl SearchIndex {
 /// what follows the account's memberships. `updates` is subscribed before
 /// the sync starts, so that nothing it brings is missed.
 pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
+    // Every redaction the SDK sends withholds its room from the moment it
+    // goes, whatever sent it; its answer is taken in below.
+    let (answers, answered) = tokio::sync::mpsc::unbounded_channel();
+    active
+        .client
+        .set_redaction_observer(Some(Arc::new(Redactions {
+            active: Arc::downgrade(active),
+            answers,
+        })));
     let setup = active.clone();
     // On the heap, and so is each part that runs alongside the others: a
     // join holds its parts inline, and each poll of it would otherwise
@@ -1817,11 +1829,71 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
                 Box::pin(history(setup.clone())),
                 Box::pin(keys(setup.clone())),
                 Box::pin(drainer(setup.clone())),
-                Box::pin(memberships(setup.clone()))
+                Box::pin(memberships(setup.clone())),
+                Box::pin(redaction_answers(setup.clone(), answered))
             );
         })
         .await;
     })));
+}
+
+/// What hears of the redactions the SDK sends (`RedactionObserver`).
+struct Redactions {
+    active: std::sync::Weak<Active>,
+    answers: tokio::sync::mpsc::UnboundedSender<(String, matrix_sdk::room::RedactionOutcome)>,
+}
+
+impl matrix_sdk::room::RedactionObserver for Redactions {
+    fn sending(
+        &self,
+        room_id: &matrix_sdk::ruma::RoomId,
+        event_id: &matrix_sdk::ruma::EventId,
+        txn_id: &matrix_sdk::ruma::TransactionId,
+    ) {
+        if let Some(active) = self.active.upgrade() {
+            active.search_redaction_queued(txn_id.as_str(), room_id.as_str(), event_id.as_str());
+        }
+    }
+
+    fn answered(
+        &self,
+        txn_id: &matrix_sdk::ruma::TransactionId,
+        outcome: matrix_sdk::room::RedactionOutcome,
+    ) {
+        let _ = self.answers.send((txn_id.to_string(), outcome));
+    }
+}
+
+/// Takes in how the redactions the SDK sent were answered: one taken is a
+/// target; one refused releases its room. One whose answer says neither
+/// keeps its room withheld until it is answered again (the send queue tries
+/// again), its sync brings it (`Kept::insert`), or [`UNKNOWN_ANSWER`]
+/// passed: then it is taken as applied. The send queue's own are told
+/// again when it says (`send_queue`), which changes nothing then.
+async fn redaction_answers(
+    active: Arc<Active>,
+    mut answered: tokio::sync::mpsc::UnboundedReceiver<(
+        String,
+        matrix_sdk::room::RedactionOutcome,
+    )>,
+) {
+    use futures_util::stream::FuturesUnordered;
+    use matrix_sdk::room::RedactionOutcome;
+    let mut unknown = FuturesUnordered::new();
+    loop {
+        tokio::select! {
+            answer = answered.recv() => match answer {
+                None => return,
+                Some((key, RedactionOutcome::Accepted)) => active.search_redaction_accepted(&key).await,
+                Some((key, RedactionOutcome::Refused)) => active.search_redaction_dropped(&key),
+                Some((key, RedactionOutcome::Unknown)) => unknown.push(async move {
+                    sleep(UNKNOWN_ANSWER).await;
+                    key
+                }),
+            },
+            Some(key) = unknown.next() => active.search_redaction_accepted(&key).await,
+        }
+    }
 }
 
 /// Applies the redaction targets as they come, and those the index did not
@@ -3238,6 +3310,98 @@ mod tests {
         }
         assert!(released);
         assert!(!shown().await);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A redaction the SDK sends itself, around the send queue (a
+    /// reaction's removal, a send aborted too late): taken, it leaves the
+    /// index; refused, it releases its room and leaves the message; one
+    /// whose answer said nothing waits until its sync brings it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_redaction_sent_around_the_queue_is_followed_to_its_answer() {
+        use matrix_sdk::ruma::{RoomId, event_id};
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.method == "PUT" && path.contains("/redact/") {
+                Some(if path.contains("taken") {
+                    (200, json!({ "event_id": "$redaction" }))
+                } else {
+                    (403, json!({ "errcode": "M_FORBIDDEN", "error": "no" }))
+                })
+            } else {
+                None
+            }
+        })
+        .await;
+        let room = active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        let seen = active.search.seen();
+        assert!(
+            active
+                .search
+                .apply(
+                    vec![
+                        said("$taken", HALL, "zqxaround"),
+                        said("$refused", HALL, "zqxaround")
+                    ],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    seen,
+                    None,
+                )
+                .await
+        );
+        let settled = || async {
+            for _ in 0..200 {
+                if active.search.targets.pending_rooms().unwrap().is_empty() {
+                    return true;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+            false
+        };
+        room.redact(event_id!("$taken"), None, None)
+            .await
+            .expect("taken");
+        assert!(settled().await);
+        assert_eq!(count_of(&active.search, &[HALL], "zqxaround").await, 1);
+        assert!(
+            room.redact(event_id!("$refused"), None, None)
+                .await
+                .is_err()
+        );
+        assert!(settled().await);
+        assert_eq!(count_of(&active.search, &[HALL], "zqxaround").await, 1);
+
+        // No answer that says: withheld until the sync brings it.
+        active.search_redaction_queued("lost", HALL, "$refused");
+        assert!(!active.search.targets.pending_rooms().unwrap().is_empty());
+        active
+            .search
+            .targets
+            .record(HALL, &["$refused".to_owned()])
+            .await
+            .unwrap();
+        assert!(settled().await);
+        assert_eq!(count_of(&active.search, &[HALL], "zqxaround").await, 0);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
