@@ -51,7 +51,7 @@ use matrix_sdk::{
     sleep::sleep,
 };
 use matrix_sdk_base::{OwnMembership, QueueWedgeError};
-use matrix_sdk_ui::room_list_service::RoomListLoadingState;
+use matrix_sdk_ui::{room_list_service::RoomListLoadingState, sync_service::State as SyncState};
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -65,21 +65,44 @@ const SETTLE: Duration = Duration::from_secs(20);
 /// room where the homeserver refuses what the account does, are checked on
 /// their own and at once; this catches the others.
 const INTERVAL: Duration = Duration::from_secs(5 * 60);
-/// How far apart two checks of a room must be for both of their refusals to
-/// hide it (`Checks::doubt`).
+/// How long after a check of a room the next one may start, and so how far
+/// apart two checks whose refusals hide it are (`Checks::doubt`).
 const APART: Duration = Duration::from_secs(30);
 
 /// What the checks of the account's membership keep between them, whatever
 /// started them: the UI, a refused command, or a pass.
 pub(crate) struct Checks {
-    /// Rooms being checked in the background.
+    /// Rooms being checked now.
     running: HashSet<OwnedRoomId>,
+    /// When the last check of each room began.
+    last: HashMap<OwnedRoomId, Instant>,
+    /// Until when the homeserver asked not to be asked, after it limited a
+    /// read of the account's membership.
+    limited_until: Option<Instant>,
     /// When a check first found each room refused and missing from a list
     /// fetched after the refusal, with no check since finding otherwise, and
     /// the room's own membership here at the time.
     doubted: HashMap<OwnedRoomId, Doubt>,
     /// How far apart two such findings must be to hide the room.
     pub(crate) apart: Duration,
+}
+
+/// A check of one room under way; the room may be checked again once it is
+/// dropped and `Checks::apart` has passed since it began.
+pub(crate) struct Slot<'a> {
+    checks: &'a std::sync::Mutex<Checks>,
+    room_id: OwnedRoomId,
+    began: Instant,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.checks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .running
+            .remove(&self.room_id);
+    }
 }
 
 /// A room found refused and missing from the list once.
@@ -93,6 +116,8 @@ impl Default for Checks {
     fn default() -> Self {
         Self {
             running: HashSet::new(),
+            last: HashMap::new(),
+            limited_until: None,
             doubted: HashMap::new(),
             apart: APART,
         }
@@ -100,19 +125,69 @@ impl Default for Checks {
 }
 
 impl Checks {
-    /// Notes that a check found the room refused and missing from a list
-    /// fetched after the refusal, with `own` and `actions` as the room's
-    /// membership here when the check began. Returns whether an earlier
-    /// check, at least `apart` before, found the same of the same membership
-    /// and nothing since found otherwise: one refusal can be a homeserver
-    /// restarting or a worker behind, two that far apart are taken as the
-    /// account being out of the room.
-    fn doubt(&mut self, room_id: &RoomId, own: &OwnMembership, actions: u64) -> bool {
+    /// Starts a check of a room, and returns when it began: not while the
+    /// account is offline or the homeserver limits these reads, nor while
+    /// the room is being checked or within `apart` of its last check.
+    fn begin(&mut self, room_id: &RoomId, offline: bool) -> Option<Instant> {
+        let now = Instant::now();
+        if offline
+            || self.limited_until.is_some_and(|until| now < until)
+            || self.running.contains(room_id)
+            || self
+                .last
+                .get(room_id)
+                .is_some_and(|last| now.duration_since(*last) < self.apart)
+        {
+            return None;
+        }
+        self.running.insert(room_id.to_owned());
+        self.last.insert(room_id.to_owned(), now);
+        Some(now)
+    }
+
+    /// Notes the delay a homeserver asked for after limiting a read, or
+    /// `apart` when it named none.
+    fn limited(&mut self, error: &BackendError) {
+        let Some(matrix) = &error.matrix else {
+            return;
+        };
+        if matrix.status != 429 && matrix.errcode != "M_LIMIT_EXCEEDED" {
+            return;
+        }
+        let wait = matrix
+            .retry_after_ms
+            .map_or(self.apart, |ms| Duration::from_millis(ms.into()));
+        let until = Instant::now() + wait;
+        if self.limited_until.is_none_or(|known| known < until) {
+            self.limited_until = Some(until);
+        }
+    }
+
+    /// Whether the homeserver asked, for now, not to be asked.
+    fn is_limited(&self) -> bool {
+        self.limited_until
+            .is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Notes that a check that began at `began` found the room refused and
+    /// missing from a list fetched after the refusal, with `own` and `actions`
+    /// as the room's membership here when it began. Returns whether an
+    /// earlier check, begun at least `apart` before, found the same of the
+    /// same membership and nothing since found otherwise: one refusal can be
+    /// a homeserver restarting or a worker behind, two that far apart are
+    /// taken as the account being out of the room.
+    fn doubt(
+        &mut self,
+        room_id: &RoomId,
+        began: Instant,
+        own: &OwnMembership,
+        actions: u64,
+    ) -> bool {
         let same = |first: &Doubt| {
             first.member_event_id == own.member_event_id && first.actions == actions
         };
         match self.doubted.get(room_id) {
-            Some(first) if same(first) && first.since.elapsed() >= self.apart => {
+            Some(first) if same(first) && began.duration_since(first.since) >= self.apart => {
                 self.doubted.remove(room_id);
                 true
             }
@@ -121,7 +196,7 @@ impl Checks {
                 self.doubted.insert(
                     room_id.to_owned(),
                     Doubt {
-                        since: Instant::now(),
+                        since: began,
                         member_event_id: own.member_event_id.clone(),
                         actions,
                     },
@@ -315,14 +390,18 @@ impl Active {
             {
                 Ok(Asked::Refused)
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                self.checks().limited(&error);
+                Err(error)
+            }
         }
     }
 
     async fn joined_on_server(&self) -> Result<BTreeSet<OwnedRoomId>> {
         let answer = self
             .send_raw(Method::GET, "/_matrix/client/v3/joined_rooms", None, None)
-            .await?;
+            .await
+            .inspect_err(|error| self.checks().limited(error))?;
         // One entry that is not a room ID, and the list as a whole is not
         // trusted: a room missing from it would count as left.
         let unreadable = || BackendError::internal("the list of joined rooms could not be read");
@@ -353,6 +432,22 @@ impl Active {
         self.membership_checks
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether the sync has lost the homeserver.
+    fn offline(&self) -> bool {
+        matches!(self.sync.state().get(), SyncState::Offline)
+    }
+
+    /// Starts a check of a room, if one may start now (`Checks::begin`).
+    fn begin_check(&self, room_id: &RoomId) -> Option<Slot<'_>> {
+        let offline = self.offline();
+        let began = self.checks().begin(room_id, offline)?;
+        Some(Slot {
+            checks: &self.membership_checks,
+            room_id: room_id.to_owned(),
+            began,
+        })
     }
 
     fn membership_actions(&self, room_id: &RoomId) -> u64 {
@@ -434,8 +529,13 @@ impl Active {
     ///
     /// Ends early, with the error, when the homeserver limits it, does not
     /// take the access token, or a list cannot be had or read; what it
-    /// recorded until then stays.
+    /// recorded until then stays. Does nothing while the account is offline
+    /// or the homeserver limits these reads, and leaves out a room that is
+    /// being checked or was checked a moment ago (`Checks::begin`).
     pub(crate) async fn reconcile_joined_rooms(&self) -> Result<Pass> {
+        if self.offline() || self.checks().is_limited() {
+            return Ok(Pass::default());
+        }
         // This device's rooms first: a room joined after the homeserver
         // answered would otherwise look stale. A room whose state changes
         // after this is not changed by this pass.
@@ -475,6 +575,11 @@ impl Active {
                     continue;
                 }
             };
+            // A room being checked, or checked a moment ago, waits for the
+            // next pass.
+            let Some(slot) = self.begin_check(room.room_id()) else {
+                continue;
+            };
             // Each room is confirmed on its own: the list alone can be out of
             // date by the time it is read.
             let asked = match self.ask_membership(room.room_id()).await {
@@ -492,7 +597,7 @@ impl Active {
                 (true, Asked::Said(Said::Left(event))) => Some((RoomState::Left, event)),
                 (true, Asked::Said(Said::Banned(event))) => Some((RoomState::Banned, event)),
                 (true, Asked::Refused) => {
-                    refused.push((room, own, *actions));
+                    refused.push((room, own, *actions, slot));
                     continue;
                 }
                 // Only the account's whole, valid join event brings a room
@@ -522,12 +627,15 @@ impl Active {
         if !refused.is_empty() {
             // One list, fetched after the last refusal, confirms them all.
             let confirm = self.joined_on_server().await?;
-            for (room, own, actions) in refused {
+            for (room, own, actions, slot) in refused {
                 if confirm.contains(room.room_id()) {
                     self.checks().trust(room.room_id());
                     continue;
                 }
-                if !self.checks().doubt(room.room_id(), &own, actions) {
+                if !self
+                    .checks()
+                    .doubt(room.room_id(), slot.began, &own, actions)
+                {
                     continue;
                 }
                 match self
@@ -552,7 +660,8 @@ impl Active {
     /// Nothing else changes the room, a sync or a join, leave or forget by
     /// this client since the check began keeps it as they left it, and it
     /// never brings a room back (that needs the list; the pass does it).
-    /// Returns whether it recorded a change.
+    /// Asks nothing when a check may not start (`Checks::begin`). Returns
+    /// whether it recorded a change.
     pub(crate) async fn check_room(&self, room_id: &RoomId) -> Result<bool> {
         let Some(room) = self.client.get_room(room_id) else {
             return Ok(false);
@@ -568,6 +677,9 @@ impl Active {
         if own.state != RoomState::Joined {
             return Ok(false);
         }
+        let Some(slot) = self.begin_check(room_id) else {
+            return Ok(false);
+        };
         let asked = self.ask_membership(room_id).await?;
         if asked != Asked::Refused {
             self.checks().trust(room_id);
@@ -580,7 +692,7 @@ impl Active {
                     self.checks().trust(room_id);
                     return Ok(false);
                 }
-                if !self.checks().doubt(room_id, &own, actions) {
+                if !self.checks().doubt(room_id, slot.began, &own, actions) {
                     return Ok(false);
                 }
                 (RoomState::Left, None)
@@ -592,19 +704,16 @@ impl Active {
 
     /// Checks one room in the background, after the homeserver refused
     /// something the account did in it in a way that may mean the account is
-    /// no longer in it. A room already being checked is not asked about twice.
+    /// no longer in it, as `check_room` does: the homeserver refuses the
+    /// account what it may not do too, so this asks at most once per
+    /// `Checks::apart` for a room.
     pub(crate) fn check_in_background(self: &Arc<Self>, room_id: &RoomId) {
-        let started = self.checks().running.insert(room_id.to_owned());
-        if !started {
-            return;
-        }
         let active = self.clone();
         let room_id = room_id.to_owned();
         drop(matrix_sdk::executor::spawn(async move {
             if let Err(error) = active.check_room(&room_id).await {
                 tracing::debug!(room = %room_id, %error.message, "could not check the room's membership");
             }
-            active.checks().running.remove(&room_id);
         }));
     }
 }
@@ -920,6 +1029,9 @@ mod tests {
                 .await
                 .expect("joined");
         }
+        // The sync has nothing to sync here; failing, it would take the
+        // account offline and back every moment.
+        assert!(crate::account::stop_sync(&active.sync).await);
         log.lock().unwrap().clear();
         active.membership_checks.lock().unwrap().apart = APART_HERE;
         Fixture {
@@ -931,7 +1043,7 @@ mod tests {
     }
 
     /// How far apart two refusals must be to hide a room, in these tests.
-    const APART_HERE: Duration = Duration::from_millis(300);
+    const APART_HERE: Duration = Duration::from_millis(500);
 
     /// Waits until a refusal found now may confirm one found before.
     async fn apart() {
@@ -973,8 +1085,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_refused_read_is_confirmed_by_a_list_fetched_after_it() {
         // Continuwuity lets a removed account read nothing of the room. Once
-        // can be a homeserver restarting, and so can twice in quick
-        // succession: the room stays.
+        // can be a homeserver restarting: the room stays.
         let f = account_in(&[HALL], |_| refused(404), |_| listing(&[])).await;
         let once = ["joined_rooms", "state hall", "joined_rooms"];
         assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
@@ -986,7 +1097,11 @@ mod tests {
         apart().await;
         assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(1));
         assert_eq!(f.room(HALL).state(), RoomState::Left);
-        assert_eq!(f.asked(), once.repeat(3));
+        // The pass right after the first asks nothing about the room.
+        assert_eq!(
+            f.asked(),
+            [&once[..], &["joined_rooms"], &once[..]].concat()
+        );
         assert!(f.only_reads(), "{:?}", f.log);
         f.end().await;
     }
@@ -1225,6 +1340,7 @@ mod tests {
         assert_eq!(f.room(HALL).state(), RoomState::Left);
         assert_eq!(f.own_event_id(HALL).await.as_deref(), Some("$leave"));
 
+        apart().await;
         assert_eq!(
             f.active.reconcile_joined_rooms().await.unwrap(),
             restored(1)
@@ -1396,6 +1512,7 @@ mod tests {
         };
         assert!(stopped.await, "the message was never stopped");
 
+        apart().await;
         assert_eq!(
             f.active.reconcile_joined_rooms().await.unwrap(),
             restored(1)
@@ -1612,11 +1729,10 @@ mod tests {
         let f = account_in(&[HALL], |_| refused(404), |_| listing(&[YARD])).await;
         assert!(!f.active.check_room(&hall()).await.unwrap());
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
-        assert!(!f.active.check_room(&hall()).await.unwrap());
         apart().await;
         assert!(f.active.check_room(&hall()).await.unwrap());
         assert_eq!(f.room(HALL).state(), RoomState::Left);
-        assert_eq!(f.asked(), ["state hall", "joined_rooms"].repeat(3));
+        assert_eq!(f.asked(), ["state hall", "joined_rooms"].repeat(2));
         f.end().await;
     }
 
@@ -1858,7 +1974,9 @@ mod tests {
             sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(f.asked(), ["state hall"]);
-        // Once it is done, the next refusal checks again.
+        // Once it is done, and a while after it began, the next refusal
+        // checks again.
+        apart().await;
         f.active.check_in_background(&hall());
         for _ in 0..100 {
             if f.asked().len() == 2 {
@@ -1868,6 +1986,160 @@ mod tests {
         }
         assert_eq!(f.asked(), ["state hall", "state hall"]);
         f.end().await;
+    }
+
+    /// Waits until no check of a room is under way.
+    async fn until_checked(f: &Fixture) {
+        for _ in 0..100 {
+            if f.active
+                .membership_checks
+                .lock()
+                .unwrap()
+                .running
+                .is_empty()
+            {
+                return;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        panic!("a check never ended");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_check_of_a_room_at_a_time_whatever_starts_it() {
+        let gate = Arc::new(Gate::default());
+        let held = gate.clone();
+        let f = account_in(
+            &[HALL],
+            move |_| {
+                held.hold();
+                refused(404)
+            },
+            |_| listing(&[]),
+        )
+        .await;
+        // A refused command has the room checked, and the homeserver takes
+        // longer to answer than a check is apart from the next.
+        f.active.check_in_background(&hall());
+        gate.reached().await;
+        apart().await;
+        // The UI's check, a pass and another refusal ask nothing meanwhile.
+        assert!(!f.active.check_room(&hall()).await.unwrap());
+        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
+        f.active.check_in_background(&hall());
+        sleep(Duration::from_millis(100)).await;
+        gate.open();
+        until_checked(&f).await;
+        assert_eq!(f.asked(), ["state hall", "joined_rooms", "joined_rooms"]);
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_room_is_checked_at_most_once_in_an_interval() {
+        // The homeserver refuses typing for a reason of its own: the account
+        // is in the room.
+        let f = account_in(
+            &[HALL],
+            |_| (200, member(HALL, "join", "$j")),
+            |_| listing(&[]),
+        )
+        .await;
+        let typing = || {
+            dirac_protocol::Request::RoomSetTyping(TypingParams {
+                room_id: HALL.to_owned(),
+                typing: true,
+            })
+        };
+        let asked = || {
+            f.asked()
+                .into_iter()
+                .filter(|line| !line.contains("/typing/"))
+                .collect::<Vec<_>>()
+        };
+        // The first refusal has the room checked.
+        ask(&f.account, typing()).await;
+        for _ in 0..100 {
+            if !asked().is_empty() {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        until_checked(&f).await;
+        // The next ones, soon after, do not.
+        for _ in 0..2 {
+            ask(&f.account, typing()).await;
+            sleep(Duration::from_millis(50)).await;
+        }
+        // Nor does the UI's check, nor a pass, ask so soon after.
+        assert!(!f.active.check_room(&hall()).await.unwrap());
+        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
+        assert_eq!(asked(), ["state hall", "joined_rooms"]);
+        // A while after the check began, the room may be checked again.
+        apart().await;
+        assert!(!f.active.check_room(&hall()).await.unwrap());
+        assert_eq!(asked(), ["state hall", "joined_rooms", "state hall"]);
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_limited_read_holds_back_every_check_until_the_time_given() {
+        let reads = AtomicUsize::new(0);
+        let f = account_in(
+            &[HALL, YARD],
+            move |_| {
+                if reads.fetch_add(1, SeqCst) == 0 {
+                    (
+                        429,
+                        json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "slow down", "retry_after_ms": 1500 }),
+                    )
+                } else {
+                    (200, member(YARD, "join", "$j"))
+                }
+            },
+            |_| listing(&[]),
+        )
+        .await;
+        let yard = RoomId::parse(YARD).unwrap();
+        f.active.check_room(&hall()).await.unwrap_err();
+        // Past the interval between two checks, but not the time given:
+        // neither another room nor a pass is asked about.
+        apart().await;
+        assert!(!f.active.check_room(&yard).await.unwrap());
+        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
+        assert_eq!(f.asked(), ["state hall"]);
+        sleep(Duration::from_millis(1000)).await;
+        assert!(!f.active.check_room(&yard).await.unwrap());
+        assert_eq!(f.asked(), ["state hall", "state yard"]);
+        f.end().await;
+
+        // A list limited without a time holds back checks for an interval.
+        let f = account_in(
+            &[HALL],
+            |_| (200, member(HALL, "join", "$j")),
+            |_| {
+                (
+                    429,
+                    json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "slow down" }),
+                )
+            },
+        )
+        .await;
+        f.active.reconcile_joined_rooms().await.unwrap_err();
+        assert!(!f.active.check_room(&hall()).await.unwrap());
+        assert_eq!(f.asked(), ["joined_rooms"]);
+        apart().await;
+        assert!(!f.active.check_room(&hall()).await.unwrap());
+        assert_eq!(f.asked(), ["joined_rooms", "state hall"]);
+        f.end().await;
+    }
+
+    #[test]
+    fn no_check_starts_while_the_account_is_offline() {
+        let mut checks = Checks::default();
+        assert_eq!(checks.begin(&hall(), true), None);
+        assert!(checks.running.is_empty() && checks.last.is_empty());
+        assert!(checks.begin(&hall(), false).is_some());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

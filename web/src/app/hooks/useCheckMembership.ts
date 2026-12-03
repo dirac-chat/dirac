@@ -13,34 +13,52 @@ export const CHECK_MS = 30_000;
 type Visibility = Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>;
 
 /**
- * Calls `check` every `every` ms while the page is visible, and once at once
- * when it becomes visible again. Returns what stops it.
+ * Calls `check` while the page is visible: `every` ms after the page shows
+ * and after each answer, never while an earlier call is still unanswered,
+ * and at once when the page becomes visible again. Returns what stops it.
  */
 export const watchMembership = (
-  check: () => void,
+  check: () => Promise<unknown>,
   page: Visibility,
   every: number = CHECK_MS
 ): (() => void) => {
-  let timer: ReturnType<typeof setInterval> | undefined;
-  const stop = () => {
-    if (timer !== undefined) clearInterval(timer);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let asking = false;
+  let stopped = false;
+  const visible = () => page.visibilityState === 'visible';
+  const cancel = () => {
+    if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
   };
-  const start = () => {
-    if (timer === undefined) timer = setInterval(check, every);
+  const later = (next: () => void) => {
+    if (!stopped && !asking && timer === undefined && visible()) timer = setTimeout(next, every);
+  };
+  const run = () => {
+    cancel();
+    if (stopped || asking || !visible()) return;
+    asking = true;
+    let answer: Promise<unknown>;
+    try {
+      answer = check();
+    } catch {
+      answer = Promise.resolve();
+    }
+    answer
+      .catch(() => undefined)
+      .finally(() => {
+        asking = false;
+        later(run);
+      });
   };
   const changed = () => {
-    if (page.visibilityState === 'visible') {
-      check();
-      start();
-    } else {
-      stop();
-    }
+    if (visible()) run();
+    else cancel();
   };
-  if (page.visibilityState === 'visible') start();
+  later(run);
   page.addEventListener('visibilitychange', changed);
   return () => {
-    stop();
+    stopped = true;
+    cancel();
     page.removeEventListener('visibilitychange', changed);
   };
 };
@@ -50,10 +68,8 @@ export const useCheckMembership = (roomId: string) => {
   const command = useCommand();
   useEffect(
     () =>
-      watchMembership(() => {
-        // The room stays as it is when the check fails.
-        command('room.checkMembership', { roomId }).catch(() => undefined);
-      }, document),
+      // The room stays as it is when the check fails.
+      watchMembership(() => command('room.checkMembership', { roomId }), document),
     [command, roomId]
   );
 };
