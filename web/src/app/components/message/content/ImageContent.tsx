@@ -181,6 +181,9 @@ export const ImageContent = as<'div', ImageContentProps>(
       if (typeof info.w !== 'number' || typeof info.h !== 'number') return true;
       return info.w * info.h <= ANIMATED_IMAGE_INLINE_PIXEL_LIMIT;
     }, [info?.h, info?.size, info?.w, originalImageIsAnimated]);
+    // A thumbnail the homeserver could not make (Synapse makes none of a HEIC
+    // picture, for one) gives way to the picture itself.
+    const [generatedThumbnailFailed, setGeneratedThumbnailFailed] = useState(false);
     const preferredSource = useMemo<ImageContentSource>(() => {
       const thumbnailUrl = info?.thumbnail_file?.url ?? info?.thumbnail_url;
       const hasExplicitThumbnail = typeof thumbnailUrl === 'string';
@@ -205,7 +208,11 @@ export const ImageContent = as<'div', ImageContentProps>(
               encInfo: info?.thumbnail_file,
             };
           }
-        } else if (!encInfo && !shouldUseOriginalInsteadOfGeneratedThumbnail) {
+        } else if (
+          !encInfo &&
+          !shouldUseOriginalInsteadOfGeneratedThumbnail &&
+          !generatedThumbnailFailed
+        ) {
           return {
             kind: 'thumbnail',
             url,
@@ -230,7 +237,10 @@ export const ImageContent = as<'div', ImageContentProps>(
       originalImageIsSmallEnoughToAnimate,
       thumbnailPreference,
       url,
+      generatedThumbnailFailed,
     ]);
+    const generatedThumbnail =
+      preferredSource.kind === 'thumbnail' && preferredSource.width !== undefined;
     const encInfoKey = useMemo(
       () => (preferredSource.encInfo ? JSON.stringify(preferredSource.encInfo) : ''),
       [preferredSource.encInfo]
@@ -337,6 +347,10 @@ export const ImageContent = as<'div', ImageContentProps>(
       setLoad(true);
     };
     const handleError = () => {
+      if (generatedThumbnail) {
+        setGeneratedThumbnailFailed(true);
+        return;
+      }
       setLoad(false);
       setError(true);
     };
@@ -432,6 +446,18 @@ export const ImageContent = as<'div', ImageContentProps>(
       pendingKey === requestKey &&
       srcState.status === AsyncStatus.Error &&
       srcState.error instanceof MediaTooLargeError;
+    useEffect(() => {
+      if (requestFailed && generatedThumbnail && !tooLargeToShow) {
+        setGeneratedThumbnailFailed(true);
+      }
+    }, [requestFailed, generatedThumbnail, tooLargeToShow]);
+    // The picture itself is asked for at once when its thumbnail was asked
+    // for by hand.
+    useEffect(() => {
+      if (!generatedThumbnailFailed || autoPlay) return;
+      if (pendingKey === undefined || pendingKey === requestKey) return;
+      loadCurrentSrc();
+    }, [generatedThumbnailFailed, autoPlay, pendingKey, requestKey, loadCurrentSrc]);
     const srcForCurrent = cachedPack ? packDisplay.src : successForCurrent ?? resolvedForCurrent;
     const resolvedBytesForCurrent =
       resolved?.key === requestKey && typeof resolved.bytes === 'number'
