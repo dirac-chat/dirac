@@ -50,6 +50,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Fixed
 
+- In the desktop app on Linux and in the Android app, signing in again right after signing out no longer fails now and then with a disk error.
 - The PDF viewer shows Chinese, Japanese and Korean text in PDFs that do not include their own fonts, draws symbols such as checkmarks with the right shapes, and shows the true colors of JPEG 2000 images.
 - The "Sync Across Devices" setting for hidden media now names the rooms where you chose "Block Media", which is what it shares.
 - On macOS, saving a file (a download, exported encryption keys, your Recovery Key) always opens the Save dialog. Without it, the file was not saved anywhere.
@@ -89,6 +90,17 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Changes in a space's lobby (orders, Suggested, Remove and Add Existing) start from what the homeserver has at that moment, so they keep what another admin changed meanwhile and do not bring back a room another admin removed. Remove says when it fails. Add Existing keeps the rooms it could not add selected, so you can try again, and names them.
 - When the homeserver asks the lobby to slow down while it saves orders, moves a room or adds existing rooms, it waits at most a minute each time, and no longer waits after the last change.
 - A room or space created inside a space always names a server in its link to that space. If the room is created but the space does not take it, the form says so and offers to add it to the space again, instead of leaving it outside the space; if the form was closed meanwhile, the space's lobby does.
+- On Android, another app can no longer share Dirac's own files, such as your sign-in and encryption keys, into a message: Dirac takes only files that the sharing app itself offers, and names a file it refused.
+- On Android, Dirac's data is no longer copied into the phone's backups or onto a new phone, where your sign-in and encryption keys would have made a second device with this one's keys. On a new phone, or after restoring a backup, you sign in again, and settings kept only on the phone and messages still waiting to be sent are not there.
+- In the desktop app on Linux and macOS, other users of the computer can no longer read Dirac's desktop settings, which hold your proxy and its password if you set one, also when an earlier version wrote them. The folder in which Dirac now keeps your sign-in and encryption keys can be read only by you as well, unless it is a link to another folder or on a file system that cannot keep it private: then Dirac leaves it as it is and says so in its log.
+- Another website can no longer show the Dirac web client inside its own page, where it could trick you into clicking in Dirac without knowing it.
+- On Android, sharing a long video from the gallery to Dirac works: a shared file stays on the phone's storage until you send it instead of being loaded into memory, where a video of several hundred megabytes could close the app. One share can bring up to 1 GB.
+- On Android, every file of a share that Dirac does not take is named, with the reason, before you pick a room, or instead of the room picker when nothing else is left: larger than 1 GB together, too slow to arrive (30 seconds), too little free space on the phone (Dirac always leaves 100 MB free), or not given by the app that shared it. Such files used to be left out without a word.
+- On Android, an app that shares to Dirac and then answers slowly or with an error no longer freezes or closes Dirac.
+- On Android, Dirac can no longer be inspected or controlled from a computer over USB debugging. Only test builds can.
+- In the desktop and Android apps, a link or page that would take Dirac's window to another site no longer shows that site inside Dirac, where nothing tells you which site it is: Dirac opens it in your browser instead, as it does a link you click, and on the desktop asks first while "Warn Before Opening Links" is on. An embedded video's site is shown only inside its message, never as Dirac's whole window.
+- In the desktop app on Windows, every file you save from a message is marked as downloaded from the internet, also when you choose where to save it, so Windows asks before it runs one. Your Recovery Key and exported keys are not marked.
+- In the desktop app, a link clicked with Ctrl, Shift or the middle mouse button opens in your browser as a plain click does, asking first while "Warn Before Opening Links" is on. On Windows it used to open in a window of its own, without asking and without an address bar.
 
 ## [v1.9.3] - 2026-10-02
 

@@ -1,3 +1,5 @@
+import { withType } from '../../backend/hostFile';
+
 export const IMAGE_MIME_TYPES = [
   'image/jpeg',
   'image/gif',
@@ -137,7 +139,7 @@ export const getBlobSafeMimeType = (mimeType: string) => {
 export const safeFile = (f: File) => {
   const safeType = getBlobSafeMimeType(f.type);
   if (safeType !== f.type) {
-    return new File([f], f.name, { type: safeType });
+    return withType(f, safeType);
   }
   return f;
 };

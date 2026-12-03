@@ -164,11 +164,22 @@ const REVOKE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(test)]
 const REVOKE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// `REVOKE_PATIENCE`, or in tests the patience a test gave `homeserver`.
+fn revoke_patience(homeserver: &str) -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(patience) = tests::patience_with(homeserver) {
+        return patience;
+    }
+    let _ = homeserver;
+    REVOKE_PATIENCE
+}
+
 /// Ends a session on the homeserver from a client of its own that stores
 /// nothing. A session the homeserver no longer knows counts as ended; one
 /// it does not answer for within `REVOKE_PATIENCE` does not.
 async fn end_session(host: &dyn Host, homeserver: &str, session: MatrixSession) -> Result<()> {
-    matrix_sdk::timeout::timeout(end_session_now(host, homeserver, session), REVOKE_PATIENCE)
+    let patience = revoke_patience(homeserver);
+    matrix_sdk::timeout::timeout(end_session_now(host, homeserver, session), patience)
         .await
         .unwrap_or_else(|_| {
             Err(BackendError::internal(
@@ -1772,20 +1783,99 @@ pub(super) mod tests {
         logouts: Arc<std::sync::atomic::AtomicUsize>,
         /// What a logout is answered with.
         logout_status: Arc<std::sync::atomic::AtomicU16>,
+        /// While set, a logout that arrives is held, unanswered.
+        logouts_held: Arc<std::sync::atomic::AtomicBool>,
+        /// The logouts answered.
+        logouts_answered: Arc<std::sync::atomic::AtomicUsize>,
+        /// What the homeserver did, in order: `login`, `logout answered`.
+        events: Arc<std::sync::Mutex<Vec<&'static str>>>,
     }
 
-    /// A logout takes `logout_takes`.
-    async fn counting_homeserver(logout_takes: std::time::Duration) -> Counting {
-        use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+    /// How long a step of these tests may take at most. Only a test that
+    /// fails runs it out: it bounds the steps, the tests assert an order.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// The patience the tests gave their homeservers, by address.
+    static PATIENCE: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::time::Duration>>,
+    > = std::sync::LazyLock::new(Default::default);
+
+    /// How long the app waits for `homeserver` to end a session, if a test
+    /// said so.
+    pub(super) fn patience_with(homeserver: &str) -> Option<std::time::Duration> {
+        PATIENCE
+            .lock()
+            .unwrap()
+            .get(homeserver.trim_end_matches('/'))
+            .copied()
+    }
+
+    fn give_patience(homeserver: &str, patience: std::time::Duration) {
+        PATIENCE
+            .lock()
+            .unwrap()
+            .insert(homeserver.trim_end_matches('/').to_owned(), patience);
+    }
+
+    /// Lets the held logouts go when it goes, also when a test fails part
+    /// way, so that the test's runtime is not left with a thread that never
+    /// ends.
+    struct HeldLogouts(Arc<std::sync::atomic::AtomicBool>);
+
+    impl Drop for HeldLogouts {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl Counting {
+        /// Holds every logout that arrives, unanswered, until the guard goes.
+        fn hold_logouts(&self) -> HeldLogouts {
+            self.logouts_held
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            HeldLogouts(self.logouts_held.clone())
+        }
+
+        /// Waits until a logout has arrived.
+        async fn logout_arrived(&self) {
+            tokio::time::timeout(WAIT, async {
+                while self.logouts.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the logout reaches the homeserver");
+        }
+
+        fn events(&self) -> Vec<&'static str> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+
+    /// A homeserver that counts logins and logouts and answers each at
+    /// once, unless its logouts are held. The app waits for it to end a
+    /// session as long as `WAIT`: it answers well within that.
+    async fn counting_homeserver() -> Counting {
+        use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
         let logins = Arc::new(AtomicUsize::new(0));
         let logouts = Arc::new(AtomicUsize::new(0));
         let logout_status = Arc::new(AtomicU16::new(200));
-        let (counted_logins, counted_logouts, status) =
-            (logins.clone(), logouts.clone(), logout_status.clone());
+        let logouts_held = Arc::new(AtomicBool::new(false));
+        let logouts_answered = Arc::new(AtomicUsize::new(0));
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (counted_logins, counted_logouts, status, held, answered, happened) = (
+            logins.clone(),
+            logouts.clone(),
+            logout_status.clone(),
+            logouts_held.clone(),
+            logouts_answered.clone(),
+            events.clone(),
+        );
         let url = fake::homeserver(move |received| {
             fake::basics(received).unwrap_or_else(|| {
                 match (received.method.as_str(), received.path.as_str()) {
                     ("POST", "/_matrix/client/v3/login") => {
+                        happened.lock().unwrap().push("login");
                         let n = counted_logins.fetch_add(1, Ordering::SeqCst);
                         (
                             200,
@@ -1798,8 +1888,17 @@ pub(super) mod tests {
                     }
                     ("POST", "/_matrix/client/v3/logout") => {
                         counted_logouts.fetch_add(1, Ordering::SeqCst);
-                        // Runs on a thread of the test's own runtime.
-                        std::thread::sleep(logout_takes);
+                        // Runs on a thread of the test's own runtime, which
+                        // may be the one driving its timers and sockets:
+                        // the wait hands that work to another thread, or the
+                        // test's own timeouts would never fire.
+                        tokio::task::block_in_place(|| {
+                            while held.load(Ordering::SeqCst) {
+                                std::thread::sleep(std::time::Duration::from_millis(5));
+                            }
+                        });
+                        happened.lock().unwrap().push("logout answered");
+                        answered.fetch_add(1, Ordering::SeqCst);
                         match status.load(Ordering::SeqCst) {
                             200 => (200, json!({})),
                             other => (other, json!({ "errcode": "M_UNKNOWN", "error": "not now" })),
@@ -1810,11 +1909,15 @@ pub(super) mod tests {
             })
         })
         .await;
+        give_patience(&url, WAIT);
         Counting {
             url,
             logins,
             logouts,
             logout_status,
+            logouts_held,
+            logouts_answered,
+            events,
         }
     }
 
@@ -1894,7 +1997,7 @@ pub(super) mod tests {
             logins,
             logouts,
             ..
-        } = counting_homeserver(std::time::Duration::ZERO).await;
+        } = counting_homeserver().await;
         let (account, claims, dir) = test_account(&homeserver).await;
 
         let (first, second) = tokio::join!(
@@ -1932,12 +2035,8 @@ pub(super) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_login_during_a_logout_waits_for_it() {
         use std::sync::atomic::Ordering;
-        let Counting {
-            url: homeserver,
-            logins,
-            logouts,
-            ..
-        } = counting_homeserver(std::time::Duration::from_millis(500)).await;
+        let counting = counting_homeserver().await;
+        let homeserver = counting.url.clone();
         let (account, claims, dir) = test_account(&homeserver).await;
         let first = account
             .inner
@@ -1945,30 +2044,36 @@ pub(super) mod tests {
             .await
             .expect("the first login");
 
+        // The homeserver has the logout, and holds its answer.
+        let held = counting.hold_logouts();
         let logging_out = tokio::spawn({
             let inner = account.inner.clone();
             async move { inner.logout().await }
         });
-        // The homeserver has the logout, which it is slow to answer.
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while logouts.load(Ordering::SeqCst) == 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the logout reaches the homeserver");
-        let second = account
-            .inner
-            .login_password(password(&homeserver))
+        counting.logout_arrived().await;
+        let logging_in = tokio::spawn({
+            let inner = account.inner.clone();
+            let homeserver = homeserver.clone();
+            async move { inner.login_password(password(&homeserver)).await }
+        });
+        // Time for a login that did not wait to reach the homeserver; one
+        // that waits passes whatever the time.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(counting.logins.load(Ordering::SeqCst), 1, "the login waits");
+        drop(held);
+        let second = tokio::time::timeout(WAIT, logging_in)
             .await
+            .expect("the login goes on once the logout ended")
+            .unwrap()
             .expect("the login after the logout");
         let removed = logging_out.await.unwrap().expect("the logout");
         assert!(removed.session_ended);
+        assert_eq!(counting.events(), ["login", "logout answered", "login"]);
 
         // The login started on the blank slot the logout left: a new
         // device, on new stores, claimed after the old one was given up.
         assert_ne!(first.device_id, second.device_id);
-        assert_eq!(logins.load(Ordering::SeqCst), 2);
+        assert_eq!(counting.logins.load(Ordering::SeqCst), 2);
         assert_eq!(
             *claims.0.lock().unwrap(),
             vec![
@@ -2004,7 +2109,7 @@ pub(super) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_logout_that_stops_part_way_is_finished_by_the_next() {
         use std::sync::atomic::Ordering;
-        let homeserver = counting_homeserver(std::time::Duration::ZERO).await;
+        let homeserver = counting_homeserver().await;
         let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
         let host = crate::host::flaky::FlakyHost::new(&dir);
         let (account, _claims) = account_on(&homeserver.url, host.clone()).await;
@@ -2023,7 +2128,7 @@ pub(super) mod tests {
         host.save(&teardown_key("slot"), "1").await.unwrap();
         assert_eq!(homeserver.logouts.load(Ordering::SeqCst), 0);
         let (account, claims) = account_on(&homeserver.url, host.clone()).await;
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::time::timeout(WAIT, async {
             while homeserver.logouts.load(Ordering::SeqCst) == 0
                 || has_unended(host.as_ref(), "slot").await
             {
@@ -2075,7 +2180,7 @@ pub(super) mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_removal_that_stops_part_way_is_finished_by_the_next() {
-        let homeserver = counting_homeserver(std::time::Duration::ZERO).await;
+        let homeserver = counting_homeserver().await;
         let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
         let host = crate::host::flaky::FlakyHost::new(&dir);
         let (account, _claims) = account_on(&homeserver.url, host.clone()).await;
@@ -2109,7 +2214,7 @@ pub(super) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_extra_device_of_a_second_sign_in_is_signed_out_after_a_restart() {
         use std::sync::atomic::Ordering;
-        let homeserver = counting_homeserver(std::time::Duration::ZERO).await;
+        let homeserver = counting_homeserver().await;
         let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
         let host: Arc<dyn Host> = Arc::new(DirHost::new(&dir, "Dirac test"));
         let app = crate::app::AppBackend::load(host.clone())
@@ -2163,7 +2268,7 @@ pub(super) mod tests {
         // As the hosts do once nothing uses the slot.
         assert!(loaded.app.prune_abandoned(&second_slot).await.unwrap());
         loaded.app.end_unended_later();
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::time::timeout(WAIT, async {
             while has_unended(host.as_ref(), &second_slot).await {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
@@ -2177,7 +2282,7 @@ pub(super) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_session_the_homeserver_did_not_end_is_ended_later() {
         use std::sync::atomic::Ordering;
-        let homeserver = counting_homeserver(std::time::Duration::ZERO).await;
+        let homeserver = counting_homeserver().await;
         let (account, _claims, dir) = test_account(&homeserver.url).await;
         account
             .inner
@@ -2227,24 +2332,24 @@ pub(super) mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_removal_does_not_wait_on_a_homeserver_that_never_answers() {
-        // Far longer than the patience; the fake answers on a thread of
-        // this test's runtime, which waits for it at the end.
-        let homeserver = counting_homeserver(std::time::Duration::from_secs(6)).await;
+        use std::sync::atomic::Ordering;
+        let homeserver = counting_homeserver().await;
+        // The app's own patience with it, and a logout it never answers
+        // while the test runs.
+        give_patience(&homeserver.url, REVOKE_PATIENCE);
+        let _held = homeserver.hold_logouts();
         let (host, dir) = native_host();
         let stored = stored_session(&homeserver.url, "SILENT");
         host.save("session/slot", &serde_json::to_string(&stored).unwrap())
             .await
             .unwrap();
-        let started = std::time::Instant::now();
-        let ended = tokio::time::timeout(
-            REVOKE_PATIENCE + std::time::Duration::from_secs(4),
-            wipe_stored(host.as_ref(), "slot"),
-        )
-        .await
-        .expect("the removal goes on")
-        .expect("wiped");
+        let ended = tokio::time::timeout(WAIT, wipe_stored(host.as_ref(), "slot"))
+            .await
+            .expect("the removal goes on")
+            .expect("wiped");
         assert!(!ended, "the user is told");
-        assert!(started.elapsed() < REVOKE_PATIENCE + std::time::Duration::from_secs(3));
+        // Gone on without the homeserver's answer, which never came.
+        assert_eq!(homeserver.logouts_answered.load(Ordering::SeqCst), 0);
         assert!(
             has_unended(host.as_ref(), "slot").await,
             "tried again later"
@@ -2299,7 +2404,7 @@ pub(super) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_session_recorded_while_others_are_ended_is_kept() {
         use std::sync::atomic::Ordering;
-        let homeserver = counting_homeserver(std::time::Duration::from_millis(700)).await;
+        let homeserver = counting_homeserver().await;
         let (host, dir) = native_host();
         keep_unended(
             host.as_ref(),
@@ -2308,28 +2413,39 @@ pub(super) mod tests {
         )
         .await
         .unwrap();
+        // The homeserver holds the logout until the new session is recorded,
+        // and the end of the old one waits for it as long as that takes.
+        let held = homeserver.hold_logouts();
         let ending = tokio::spawn({
             let host = host.clone();
             async move { end_unended(host.as_ref(), "slot").await }
         });
-        while homeserver.logouts.load(Ordering::SeqCst) == 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        // Recorded while the homeserver is asked: at once, and kept.
-        let started = std::time::Instant::now();
-        keep_unended(
-            host.as_ref(),
-            "slot",
-            stored_session(&homeserver.url, "NEW"),
+        homeserver.logout_arrived().await;
+        // Recorded while the homeserver is asked: at once, and kept. Had the
+        // recording waited for the homeserver's answer, it would still be
+        // waiting when `WAIT` runs out.
+        tokio::time::timeout(
+            WAIT,
+            keep_unended(
+                host.as_ref(),
+                "slot",
+                stored_session(&homeserver.url, "NEW"),
+            ),
         )
         .await
+        .expect("recorded without waiting for the homeserver")
         .unwrap();
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(300),
-            "recording waited {:?} for the homeserver",
-            started.elapsed()
+        assert_eq!(
+            homeserver.logouts_answered.load(Ordering::SeqCst),
+            0,
+            "recorded while the homeserver was asked"
         );
-        assert!(!ending.await.unwrap(), "one is left");
+        drop(held);
+        let all_ended = tokio::time::timeout(WAIT, ending)
+            .await
+            .expect("the old session is ended once the homeserver answers")
+            .unwrap();
+        assert!(!all_ended, "one is left");
         let left: Vec<StoredSession> =
             serde_json::from_str(&host.load("unended/slot").await.unwrap().unwrap()).unwrap();
         assert_eq!(
@@ -2342,21 +2458,27 @@ pub(super) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_session_given_up_is_recorded_before_the_homeserver_is_asked() {
         use std::sync::atomic::Ordering;
-        let homeserver = counting_homeserver(std::time::Duration::from_millis(500)).await;
+        let homeserver = counting_homeserver().await;
         let (account, _claims, dir) = test_account(&homeserver.url).await;
         let StoredAuth::Matrix(session) = stored_session(&homeserver.url, "EXTRA").auth;
+        let held = homeserver.hold_logouts();
         let giving_up = tokio::spawn({
             let account = account.clone();
             let url = homeserver.url.clone();
             async move { account.inner.abandon_session(&url, session).await }
         });
-        while homeserver.logouts.load(Ordering::SeqCst) == 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        // Whatever stops the app now, the session is ended later.
+        homeserver.logout_arrived().await;
+        // The homeserver has been asked and has not answered: whatever
+        // stops the app now, the session is ended later.
         let host = account.inner.host.clone();
         assert!(has_unended(host.as_ref(), "slot").await);
-        assert!(giving_up.await.unwrap(), "the homeserver took it");
+        assert_eq!(homeserver.logouts_answered.load(Ordering::SeqCst), 0);
+        drop(held);
+        let taken = tokio::time::timeout(WAIT, giving_up)
+            .await
+            .expect("given up once the homeserver answers")
+            .unwrap();
+        assert!(taken, "the homeserver took it");
         assert!(!has_unended(host.as_ref(), "slot").await);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);

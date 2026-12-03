@@ -13,11 +13,11 @@
 //! - `stage` hands the backend a file for a command to name. Its bytes come
 //!   as the raw body of one call or of several in a row, so that a large file
 //!   never has to be read into the page whole.
-//! - `shared_file` and `stage_share` take a file shared to the app on
-//!   Android, which the share target copied into the app's cache and named
-//!   by an ID: the first gives the page its bytes, for the composer to show,
-//!   and the second hands the copy itself to the backend, which deletes it
-//!   once read, so that the bytes need not come back from the page.
+//! - `stage_share` takes a file shared to the app on Android, which the
+//!   share target copied into the app's cache and named by an ID: it hands
+//!   the copy itself to the backend, which deletes it once read. The page
+//!   never holds the file: it shows it from the media scheme, which serves
+//!   the copy a range at a time (`<base>/share/<ID>`).
 //!
 //! Media loads by URL from the `dirac-media` scheme ([`media`]), which the
 //! backend answers from the account's media cache or its homeserver.
@@ -535,25 +535,90 @@ fn cancel_save<R: Runtime>(webview: tauri::Webview<R>, state: State<'_, HostStat
     }
 }
 
-/// The bytes of a file shared to the app ([`HostState::share_path`]).
-#[tauri::command]
-async fn shared_file(
-    state: State<'_, HostState>,
-    share: String,
-) -> Result<tauri::ipc::Response, String> {
-    let path = state.share_path(&share)?;
-    let data = tauri::async_runtime::spawn_blocking(move || std::fs::read(path))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| format!("the shared file could not be read: {error}"))?;
-    Ok(tauri::ipc::Response::new(data))
-}
-
 /// Hands the backend a file shared to the app, by the ID the share target
 /// gave its copy. Answers with the ID a command names it by.
 #[tauri::command]
 async fn stage_share(state: State<'_, HostState>, share: String) -> Result<FileRef, String> {
     state.stage_share(&share)
+}
+
+/// Makes the backend's folder, readable by the user alone on a desktop's
+/// Unix: it holds the accounts' sessions and keys. Only a folder that cannot
+/// be made stops the app; one that cannot be made private is logged and used.
+fn prepare_root(root: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(root)?;
+        match keep_private(root) {
+            Ok(Privacy::Private) => {}
+            Ok(Privacy::Linked) => tracing::warn!(
+                root = %root.display(),
+                "the backend's folder is a link: what it leads to is not changed, so other users of this computer may be able to read sessions and keys there"
+            ),
+            Ok(Privacy::Unenforced) => tracing::warn!(
+                root = %root.display(),
+                "the file system of the backend's folder does not keep it private: other users of this computer may be able to read sessions and keys there"
+            ),
+            Err(err) => tracing::warn!(
+                root = %root.display(),
+                %err,
+                "could not make the backend's folder private"
+            ),
+        }
+        Ok(())
+    }
+    // Android and iOS keep each app's data from the others already.
+    #[cfg(not(all(unix, not(any(target_os = "android", target_os = "ios")))))]
+    std::fs::create_dir_all(root)
+}
+
+/// What became of the backend's folder at start.
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+#[derive(Debug, PartialEq, Eq)]
+enum Privacy {
+    /// Only the user can open it.
+    Private,
+    /// It is a link, and what it leads to is left as it is: it may be a
+    /// folder the user shares on purpose.
+    Linked,
+    /// Its file system keeps no owner-only access (some network and
+    /// removable file systems): the change did not hold.
+    Unenforced,
+}
+
+/// Closes a folder an earlier version left open to other users. The folder
+/// is opened without following a link and changed through what was opened,
+/// so nothing put in its place meanwhile is changed instead. A folder that is
+/// a link is never followed: what it leads to is not changed.
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+fn keep_private(root: &std::path::Path) -> std::io::Result<Privacy> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    // Opening a link with O_NOFOLLOW fails differently from one system to
+    // another, so a link is told apart before.
+    if std::fs::symlink_metadata(root)?.file_type().is_symlink() {
+        return Ok(Privacy::Linked);
+    }
+    let folder = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(root)?;
+    let meta = folder.metadata()?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if meta.uid() != unsafe { libc::geteuid() } {
+        return Err(std::io::Error::other("the folder belongs to another user"));
+    }
+    if meta.permissions().mode() & 0o077 == 0 {
+        return Ok(Privacy::Private);
+    }
+    folder.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    if folder.metadata()?.permissions().mode() & 0o077 != 0 {
+        return Ok(Privacy::Unenforced);
+    }
+    Ok(Privacy::Private)
 }
 
 fn default_device_name() -> String {
@@ -580,7 +645,6 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             download,
             save,
             cancel_save,
-            shared_file,
             stage_share
         ])
         .register_asynchronous_uri_scheme_protocol(MEDIA_SCHEME, |ctx, request, responder| {
@@ -599,6 +663,31 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                     return;
                 }
             };
+            if let Some(share) = request.uri().path().strip_prefix("/share/") {
+                let share = share.to_owned();
+                if let Some(answer) = media::not_a_read(request.method()) {
+                    responder.respond(media::for_origin(answer, &origin));
+                    return;
+                }
+                let head = request.method() == tauri::http::Method::HEAD;
+                let range = request
+                    .headers()
+                    .get(tauri::http::header::RANGE)
+                    .map(|v| v.to_str().unwrap_or("").to_owned());
+                tauri::async_runtime::spawn(async move {
+                    let path = app.state::<HostState>().share_path(&share);
+                    let answer = match path {
+                        Ok(path) => tauri::async_runtime::spawn_blocking(move || {
+                            media::shared_file(&path, head, range.as_deref())
+                        })
+                        .await
+                        .unwrap_or_else(|error| media::failure(500, &error.to_string())),
+                        Err(why) => media::failure(404, &why),
+                    };
+                    responder.respond(media::for_origin(answer, &origin));
+                });
+                return;
+            }
             let work = async move {
                 let state = app.state::<HostState>();
                 match state.backend().await {
@@ -624,7 +713,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 Some(dir) => dir,
                 None => app.path().app_data_dir()?.join("backend"),
             };
-            std::fs::create_dir_all(&root)?;
+            prepare_root(&root)?;
             tracing::info!(root = %root.display(), "the backend keeps its data here");
             let device_name = options
                 .device_name
@@ -757,6 +846,51 @@ mod tests {
             ),
             dir,
         )
+    }
+
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    #[test]
+    fn the_backend_s_data_is_the_user_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_, dir) = state();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let open = |p: &std::path::Path| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap()
+        };
+        let fresh = dir.join("fresh").join("backend");
+        prepare_root(&fresh).unwrap();
+        assert_eq!(mode(&fresh), 0o700);
+        // A directory made before, readable by everyone, is closed too.
+        let old = dir.join("old");
+        std::fs::create_dir_all(&old).unwrap();
+        open(&old);
+        prepare_root(&old).unwrap();
+        assert_eq!(mode(&old), 0o700);
+        assert_eq!(keep_private(&old).unwrap(), Privacy::Private);
+        // A folder that is a link: what it leads to may be shared on
+        // purpose, so it is left as it is, and the app says why.
+        let target = dir.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        open(&target);
+        let linked = dir.join("linked");
+        std::os::unix::fs::symlink(&target, &linked).unwrap();
+        prepare_root(&linked).unwrap();
+        assert_eq!(mode(&target), 0o755);
+        assert_eq!(keep_private(&linked).unwrap(), Privacy::Linked);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    #[test]
+    fn a_folder_that_cannot_be_made_private_does_not_stop_the_app() {
+        use std::os::unix::fs::PermissionsExt;
+        // `/` belongs to another user: it is used as it is, and left alone.
+        let before = std::fs::metadata("/").unwrap().permissions().mode();
+        if unsafe { libc::geteuid() } != 0 {
+            prepare_root(std::path::Path::new("/")).unwrap();
+            assert!(keep_private(std::path::Path::new("/")).is_err());
+        }
+        assert_eq!(std::fs::metadata("/").unwrap().permissions().mode(), before);
     }
 
     #[tokio::test]
