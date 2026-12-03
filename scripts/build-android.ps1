@@ -196,6 +196,8 @@ try {
   })
   if ($apkPaths.Count -ne 1 -or -not (Test-Path -LiteralPath $apkPaths[0])) { throw 'Expected exactly one Dirac Dev universal release APK' }
   $apk = $apkPaths[0]
+  # Without the certificate verifier's classes every https request would fail.
+  Invoke-Native node.exe @('scripts/check-android-apk.mjs', $apk)
   # Use the same key configured above for Gradle's live/debug builds.
   Invoke-Native "$buildTools/apksigner.bat" @('sign', '--ks', $keystore, '--ks-key-alias', 'androiddebugkey', '--ks-pass', 'pass:android', '--key-pass', 'pass:android', $apk)
   Invoke-Native "$buildTools/apksigner.bat" @('verify', $apk)

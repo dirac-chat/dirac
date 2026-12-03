@@ -8,7 +8,7 @@
     "frontendDist": "../web/dist",
     "devUrl": "http://localhost:8080",
     "beforeDevCommand": "cd web && npm start",
-    "beforeBuildCommand": "cd web && npm run build"
+    "beforeBuildCommand": "node scripts/before-build.mjs"
   },
   "app": {
     "windows": [

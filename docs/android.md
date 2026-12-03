@@ -23,7 +23,7 @@ Dirac for Android is the web client in `web/` running inside the Tauri shell in 
 node scripts/prepare-android.mjs [genDir] [mode]
 ```
 
-The script is idempotent, accepts Windows and Unix line endings, and fails with a message when an expected anchor is missing. Windows, Linux and release builds all call it. A build that skips it ships without the keyboard handling, share filters and permission below.
+The script is idempotent, accepts Windows and Unix line endings, and fails with a message when an expected anchor is missing. Windows, Linux and release builds all call it, and so does Tauri's build hook (`scripts/before-build.mjs`, the `beforeBuildCommand`) before every `tauri android build`, however it is started. A build that skips it ships without the keyboard handling, share filters and permission below, and without the certificate verifier: release and local builds therefore check the built APK for the verifier's classes (`scripts/check-android-apk.mjs`) and fail without them.
 
 | Mode | Applies |
 | --- | --- |
