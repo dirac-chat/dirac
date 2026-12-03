@@ -1,7 +1,7 @@
 //! A homeserver for unit tests: a socket on the loopback address that
 //! answers each request with what a test's function says.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -10,8 +10,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub(crate) struct Received {
     pub method: String,
     pub path: String,
+    /// The path with its query string, as sent.
+    pub target: String,
     pub body: Value,
 }
+
+/// Every request a fake homeserver received, as "METHOD target", in order.
+pub(crate) type Log = Arc<Mutex<Vec<String>>>;
 
 type Answer = dyn Fn(&Received) -> (u16, Value) + Send + Sync;
 
@@ -20,16 +25,31 @@ type Answer = dyn Fn(&Received) -> (u16, Value) + Send + Sync;
 pub(crate) async fn homeserver(
     answer: impl Fn(&Received) -> (u16, Value) + Send + Sync + 'static,
 ) -> String {
+    homeserver_logged(answer).await.0
+}
+
+/// Like `homeserver`, and also returns the log of every request it received,
+/// written before the request is answered.
+pub(crate) async fn homeserver_logged(
+    answer: impl Fn(&Received) -> (u16, Value) + Send + Sync + 'static,
+) -> (String, Log) {
     let answer: Arc<Answer> = Arc::new(answer);
+    let log = Log::default();
+    let written = log.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
             let answer = answer.clone();
+            let written = written.clone();
             tokio::spawn(async move {
                 let Some(received) = read(&mut socket).await else {
                     return;
                 };
+                written
+                    .lock()
+                    .unwrap()
+                    .push(format!("{} {}", received.method, received.target));
                 let (status, body) = answer(&received);
                 let body = body.to_string();
                 let response = format!(
@@ -41,7 +61,7 @@ pub(crate) async fn homeserver(
             });
         }
     });
-    format!("http://{address}")
+    (format!("http://{address}"), log)
 }
 
 async fn read(socket: &mut tokio::net::TcpStream) -> Option<Received> {
@@ -74,10 +94,15 @@ async fn read(socket: &mut tokio::net::TcpStream) -> Option<Received> {
     }
     let mut request_line = head.lines().next()?.split_whitespace();
     let method = request_line.next()?.to_owned();
-    let target = request_line.next()?;
+    let target = request_line.next()?.to_owned();
     let path = target.split('?').next()?.to_owned();
     let body = serde_json::from_slice(&data[head_end..head_end + length]).unwrap_or(Value::Null);
-    Some(Received { method, path, body })
+    Some(Received {
+        method,
+        path,
+        target,
+        body,
+    })
 }
 
 /// What every homeserver here answers before a login: its versions, with
