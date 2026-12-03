@@ -8,7 +8,11 @@
 //! windows stop taking submissions, until the app closes, so that nothing is
 //! submitted after it (the Windows installer is checked and unpacked before
 //! it closes the app); they take them again if the update is declined or
-//! fails to install.
+//! fails to install. The main window's answer that it stopped says whether a
+//! message would be lost, as it knows at that instant, and the question goes
+//! by that answer. Without an answer nothing more is done to the app now:
+//! the windows take submissions again, and the person is told when the
+//! update comes.
 //!
 //! Declined on Windows, the downloaded update is dropped: it is only held in
 //! memory, and keeping it for a later quit would run an installer the person
@@ -23,14 +27,17 @@ pub(crate) trait Steps {
 
     /// Downloads the update and checks its signature.
     async fn download(&mut self) -> Result<Vec<u8>, Self::Error>;
-    /// Stops the windows taking submissions, and waits until they have.
-    async fn hold_submissions(&mut self);
+    /// Stops the windows taking submissions, and waits until the main window
+    /// says it has: then with whether it is still preparing a message that
+    /// closing the app would lose. `None` when it did not say so in time.
+    async fn hold_submissions(&mut self) -> Option<bool>;
     /// Lets the windows take submissions again.
     fn release_submissions(&mut self);
-    /// Whether the web client is still preparing a message.
-    fn sends_in_hand(&self) -> bool;
     /// Asks whether to go on although that message is then lost.
     fn confirm(&mut self) -> bool;
+    /// Tells the person that the update is not installed now, and when it
+    /// comes: at the next start, offered again or already installed.
+    fn postponed(&mut self, outcome: &Outcome);
     /// Installs the update. On Windows the installer closes the app.
     fn install(&mut self, bytes: Vec<u8>) -> Result<(), Self::Error>;
     fn restart(&mut self);
@@ -47,9 +54,22 @@ pub(crate) enum Outcome {
     Dropped,
 }
 
-/// Goes on only when no message would be lost, or when the person says so.
-fn may_close<S: Steps>(steps: &mut S) -> bool {
-    !steps.sends_in_hand() || steps.confirm()
+/// Holds submissions, then goes on only when the main window said it stopped
+/// them and either no message would be lost or the person says to go on
+/// anyway. When it does not go on, the windows take submissions again, and
+/// `instead` is what happens; the person is told of it when the main window
+/// did not answer.
+async fn may_close<S: Steps>(steps: &mut S, instead: &Outcome) -> bool {
+    let Some(in_hand) = steps.hold_submissions().await else {
+        steps.release_submissions();
+        steps.postponed(instead);
+        return false;
+    };
+    if in_hand && !steps.confirm() {
+        steps.release_submissions();
+        return false;
+    }
+    true
 }
 
 pub(crate) async fn install<S: Steps>(
@@ -58,9 +78,7 @@ pub(crate) async fn install<S: Steps>(
 ) -> Result<Outcome, S::Error> {
     let bytes = steps.download().await?;
     if installer_closes_app {
-        steps.hold_submissions().await;
-        if !may_close(steps) {
-            steps.release_submissions();
+        if !may_close(steps, &Outcome::Dropped).await {
             return Ok(Outcome::Dropped);
         }
         if let Err(error) = steps.install(bytes) {
@@ -70,9 +88,7 @@ pub(crate) async fn install<S: Steps>(
         return Ok(Outcome::Installing);
     }
     steps.install(bytes)?;
-    steps.hold_submissions().await;
-    if !may_close(steps) {
-        steps.release_submissions();
+    if !may_close(steps, &Outcome::InstalledForNextStart).await {
         return Ok(Outcome::InstalledForNextStart);
     }
     steps.restart();
@@ -84,15 +100,20 @@ mod tests {
     use super::*;
 
     /// Records the steps; a message is submitted during the download when
-    /// `submitted_while_downloading`.
+    /// `submitted_while_downloading`, and right before the hold when
+    /// `submitted_before_hold`. The main window does not answer the hold
+    /// when `unanswered`.
     #[derive(Default)]
     struct Recorded {
         steps: Vec<&'static str>,
         in_hand: bool,
         submitted_while_downloading: bool,
+        submitted_before_hold: bool,
+        unanswered: bool,
         answer: bool,
         download_fails: bool,
         install_fails: bool,
+        told: Option<Outcome>,
     }
 
     impl Steps for Recorded {
@@ -109,16 +130,25 @@ mod tests {
             Ok(vec![1, 2, 3])
         }
 
-        async fn hold_submissions(&mut self) {
+        async fn hold_submissions(&mut self) -> Option<bool> {
             self.steps.push("hold");
+            if self.submitted_before_hold {
+                self.in_hand = true;
+            }
+            (!self.unanswered).then_some(self.in_hand)
         }
 
         fn release_submissions(&mut self) {
             self.steps.push("release");
         }
 
-        fn sends_in_hand(&self) -> bool {
-            self.in_hand
+        fn postponed(&mut self, outcome: &Outcome) {
+            self.steps.push("tell");
+            self.told = Some(match outcome {
+                Outcome::Dropped => Outcome::Dropped,
+                Outcome::InstalledForNextStart => Outcome::InstalledForNextStart,
+                other => panic!("told of {other:?}"),
+            });
         }
 
         fn confirm(&mut self) -> bool {
@@ -175,6 +205,54 @@ mod tests {
         };
         assert_eq!(run(&mut steps, true), Err("could not unpack"));
         assert_eq!(steps.steps, ["download", "hold", "install", "release"]);
+    }
+
+    #[test]
+    fn the_question_goes_by_what_the_window_answers_to_the_hold() {
+        // Nothing was in hand until right before the hold: the window's
+        // answer says so, and the question is asked.
+        let mut steps = Recorded {
+            submitted_before_hold: true,
+            ..Default::default()
+        };
+        assert_eq!(run(&mut steps, true), Ok(Outcome::Dropped));
+        assert_eq!(steps.steps, ["download", "hold", "ask", "release"]);
+
+        let mut steps = Recorded {
+            submitted_before_hold: true,
+            ..Default::default()
+        };
+        assert_eq!(run(&mut steps, false), Ok(Outcome::InstalledForNextStart));
+        assert_eq!(
+            steps.steps,
+            ["download", "install", "hold", "ask", "release"]
+        );
+    }
+
+    #[test]
+    fn an_unanswered_hold_closes_nothing_and_says_when_the_update_comes() {
+        // On Windows the installer never runs: the update is offered again.
+        let mut steps = Recorded {
+            unanswered: true,
+            ..Default::default()
+        };
+        assert_eq!(run(&mut steps, true), Ok(Outcome::Dropped));
+        assert_eq!(steps.steps, ["download", "hold", "release", "tell"]);
+        assert_eq!(steps.told, Some(Outcome::Dropped));
+
+        // Elsewhere the app is not restarted: the update comes at the next
+        // start. Not even a message known in hand is asked about.
+        let mut steps = Recorded {
+            unanswered: true,
+            submitted_while_downloading: true,
+            ..Default::default()
+        };
+        assert_eq!(run(&mut steps, false), Ok(Outcome::InstalledForNextStart));
+        assert_eq!(
+            steps.steps,
+            ["download", "install", "hold", "release", "tell"]
+        );
+        assert_eq!(steps.told, Some(Outcome::InstalledForNextStart));
     }
 
     #[test]

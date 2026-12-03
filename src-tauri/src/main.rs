@@ -224,16 +224,19 @@ impl update::Steps for AppUpdate {
             .await
     }
 
-    fn sends_in_hand(&self) -> bool {
-        desktop::sends_in_hand(&self.app)
-    }
-
-    async fn hold_submissions(&mut self) {
-        desktop::hold_submissions(&self.app).await;
+    async fn hold_submissions(&mut self) -> Option<bool> {
+        desktop::hold_submissions(&self.app).await
     }
 
     fn release_submissions(&mut self) {
         desktop::release_submissions(&self.app);
+    }
+
+    fn postponed(&mut self, outcome: &update::Outcome) {
+        desktop::tell_update_postponed(
+            &self.app,
+            matches!(outcome, update::Outcome::InstalledForNextStart),
+        );
     }
 
     fn confirm(&mut self) -> bool {

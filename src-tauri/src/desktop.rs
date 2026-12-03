@@ -24,7 +24,7 @@ const DESKTOP_SETTINGS_EVENT: &str = "desktop-settings-changed";
 /// installation stopped (`false`).
 const UPDATE_INSTALLING_EVENT: &str = "update-installing";
 /// How long the installation waits for the main window to say it stopped
-/// taking submissions. A window that does not answer runs no web client.
+/// taking submissions. Without its answer the update is not installed now.
 const UPDATE_BLOCK_WAIT: Duration = Duration::from_secs(3);
 const DESKTOP_SETTINGS_FILE: &str = "desktop-settings.json";
 const MAIN_WINDOW_LABEL: &str = "main";
@@ -117,8 +117,9 @@ pub struct DesktopState {
     // uploading straight away.
     sends_in_hand: AtomicBool,
     // While an update is being installed: where the main window says that it
-    // stopped taking submissions.
-    update_block_ack: Mutex<Option<mpsc::Sender<()>>>,
+    // stopped taking submissions, and whether it is still preparing a
+    // message that closing the app would lose.
+    update_block_ack: Mutex<Option<mpsc::Sender<bool>>>,
     quit_prompt_open: AtomicBool,
     tray: Option<TrayState>,
     // The proxy the webview was actually created with; differs from the saved
@@ -199,27 +200,28 @@ pub fn set_sends_in_hand(state: tauri::State<'_, DesktopState>, pending: bool) {
 }
 
 /// The main window has stopped taking submissions for an update being
-/// installed (see [`hold_submissions`]).
+/// installed (see [`hold_submissions`]); `in_hand` says whether it is still
+/// preparing a message that closing the app would lose.
 #[tauri::command]
-pub fn update_install_blocked(state: tauri::State<'_, DesktopState>) {
+pub fn update_install_blocked(state: tauri::State<'_, DesktopState>, in_hand: bool) {
     let ack = state
         .update_block_ack
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     if let Some(ack) = ack.as_ref() {
-        let _ = ack.send(());
+        let _ = ack.send(in_hand);
     }
 }
 
 /// Stops the windows taking submissions while an update is installed, and
 /// waits until the main window says it has, so that nothing submitted can
 /// fall between the last question about a message being prepared and the
-/// installer closing the app.
+/// installer closing the app. Returns whether a message would be lost, as
+/// the window knew it then; `None` when it did not answer in time, or the
+/// windows could not be told.
 #[cfg_attr(debug_assertions, allow(dead_code))]
-pub async fn hold_submissions(app: &AppHandle) {
-    let Some(state) = app.try_state::<DesktopState>() else {
-        return;
-    };
+pub async fn hold_submissions(app: &AppHandle) -> Option<bool> {
+    let state = app.try_state::<DesktopState>()?;
     let (ack, acked) = mpsc::channel();
     *state
         .update_block_ack
@@ -227,15 +229,34 @@ pub async fn hold_submissions(app: &AppHandle) {
         .unwrap_or_else(PoisonError::into_inner) = Some(ack);
     if let Err(err) = app.emit(UPDATE_INSTALLING_EVENT, true) {
         eprintln!("failed to stop the windows taking submissions: {err}");
-        return;
+        return None;
     }
-    let blocked =
-        tauri::async_runtime::spawn_blocking(move || acked.recv_timeout(UPDATE_BLOCK_WAIT).is_ok())
+    let answer =
+        tauri::async_runtime::spawn_blocking(move || acked.recv_timeout(UPDATE_BLOCK_WAIT).ok())
             .await
-            .unwrap_or(false);
-    if !blocked {
+            .ok()
+            .flatten();
+    if answer.is_none() {
         eprintln!("the main window did not say it stopped taking submissions");
     }
+    answer
+}
+
+/// Tells the person that an update is not installed now, for the main
+/// window did not answer: on Windows it is offered again at the next start,
+/// elsewhere it is installed and takes effect then.
+#[cfg_attr(debug_assertions, allow(dead_code))]
+pub fn tell_update_postponed(app: &AppHandle, installed: bool) {
+    let message = if installed {
+        "The update is installed. It takes effect the next time Dirac starts."
+    } else {
+        "Dirac could not get ready to install the update now. It is offered again the next time Dirac starts."
+    };
+    app.dialog()
+        .message(message)
+        .title("Update")
+        .kind(MessageDialogKind::Info)
+        .show(|_| {});
 }
 
 /// Lets the windows take submissions again: the update is not installed
@@ -532,14 +553,6 @@ pub fn hold_exit_request(app: &AppHandle) -> bool {
     }
     request_app_leave(app, &state, Leave::Quit);
     true
-}
-
-/// Whether quitting or restarting now would lose a message the web client is
-/// still preparing.
-#[cfg_attr(debug_assertions, allow(dead_code))]
-pub fn sends_in_hand(app: &AppHandle) -> bool {
-    app.try_state::<DesktopState>()
-        .is_some_and(|state| state.sends_in_hand.load(Ordering::SeqCst))
 }
 
 /// Asks whether to quit or restart although a message being prepared is then

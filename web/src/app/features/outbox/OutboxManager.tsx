@@ -42,7 +42,7 @@ import { TUploadItem } from '../../state/room/roomInputDrafts';
 import { PreparedAttachment, prepareAttachment } from '../room/msgContent';
 import { usePushNotice } from '../../hooks/useNotice';
 import { directRetryDelay } from './directRetry';
-import { isTauriApp, setSendsInHand } from '../../utils/desktop';
+import { followSendsInHand, isTauriApp, setSendsInHand } from '../../utils/desktop';
 
 /**
  * In a browser the send queue keeps a file in IndexedDB until it is uploaded,
@@ -473,6 +473,7 @@ export function OutboxManager() {
     /** Whether closing the page now would lose a message. */
     const inHand = () =>
       store.get(outboxAtom).some((entry) => entry.journal !== 'written' || !!entry.direct);
+    const stopAnsweringInHand = followSendsInHand(inHand);
     let reported = false;
     const report = () => {
       const now = inHand();
@@ -662,6 +663,7 @@ export function OutboxManager() {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('beforeunload', onBeforeUnload);
       if (reported) setSendsInHand(false);
+      stopAnsweringInHand();
       // Client swap, logout or unmount: entries stay written down for the
       // session, which takes them up at its next start; the account's
       // removal deletes them.

@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { mobileOrTablet } from './user-agent';
 import { NativeDestination, nativeSaveBytes } from './nativeSave';
 import type { DownloadSaveMode } from '../state/downloads';
+import { followHold } from './updateHold';
 
 export type DesktopSettings = {
   closeToTrayEnabled: boolean;
@@ -202,31 +203,30 @@ export const setSendsInHand = async (pending: boolean): Promise<void> => {
 };
 
 const updateInstallingEvent = 'update-installing';
-let installingUpdate = false;
+
+export { followSendsInHand, isInstallingUpdate } from './updateHold';
 
 /**
- * Whether the desktop app is installing an update: the installer closes the
- * app, so nothing new is submitted meanwhile.
- */
-export const isInstallingUpdate = (): boolean => installingUpdate;
-
-/**
- * Follows the desktop app installing an update. Submissions stop at once, and
- * the app is told that this window has stopped them, so that nothing
- * submitted can fall between its last question about a message being
- * prepared and the installer closing the app. They start again if the update
- * is not installed after all. No-op elsewhere.
+ * Follows the desktop app installing an update (see `followHold`): the app is
+ * answered with whether a message would be lost, as the page knows it then.
+ * No-op elsewhere.
  */
 export const followUpdateInstall = (onChange: (installing: boolean) => void): (() => void) => {
   if (!isDesktopApp()) return () => undefined;
-  const unlisten = listen<boolean>(updateInstallingEvent, ({ payload }) => {
-    installingUpdate = payload;
-    onChange(payload);
-    if (payload) invoke('update_install_blocked').catch(() => undefined);
-  });
-  return () => {
-    unlisten.then((stop) => stop()).catch(() => undefined);
-  };
+  return followHold(
+    {
+      listen: (onHold) => {
+        const unlisten = listen<boolean>(updateInstallingEvent, ({ payload }) => onHold(payload));
+        return () => {
+          unlisten.then((stop) => stop()).catch(() => undefined);
+        };
+      },
+      answer: (inHand) => {
+        invoke('update_install_blocked', { inHand }).catch(() => undefined);
+      },
+    },
+    onChange
+  );
 };
 
 export const getDesktopSettings = async (): Promise<DesktopSettings> =>
