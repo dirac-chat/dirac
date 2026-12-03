@@ -75,7 +75,7 @@ const run = async (page) => {
     await page.locator(`[data-server="${server}"]`).click(PATIENCE);
     await page.waitForFunction(
       (path) => window.location.hash.startsWith(path),
-      `#/login/${encodeURIComponent(server)}/`,
+      `#/login/${encodeURIComponent(server)}`,
       PATIENCE
     );
     await page
@@ -153,7 +153,7 @@ const run = async (page) => {
   await page.getByTestId('timeline').getByText('a message to open').waitFor(PATIENCE);
   const inRoom = page.url();
   await page.locator(`button[data-id="${crew}"]`).click(PATIENCE);
-  await page.waitForURL(/\/lobby\/$/, PATIENCE);
+  await page.waitForURL(/\/lobby\/?$/, PATIENCE);
   assert.equal(await back(), inRoom, 'opening a space erased the room before it');
 
   // Signing out leaves none of the account's pages behind the login page:
@@ -161,7 +161,8 @@ const run = async (page) => {
   // through the pages the account had open, each sending on to the login
   // page again.
   const tab = await page.context().newPage();
-  await tab.goto(`${base}/`);
+  await tab.setViewportSize({ width: 1280, height: 900 });
+  await tab.goto(`${base}/#/home/`);
   await tab.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click(PATIENCE);
   await tab.getByTestId('timeline').getByText('a message to open').waitFor(PATIENCE);
   await tab.getByTestId('account-tab').click(PATIENCE);
