@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
-const browser = await chromium.launch({ channel: 'msedge', headless: true });
+
+const browser = await chromium.launch({
+  channel: process.env.MENTIONS_TEST_BROWSER ?? 'msedge',
+  headless: true,
+});
 try {
   for (const mobile of [false, true]) {
     const context = await browser.newContext(
@@ -21,6 +25,19 @@ try {
     await activate(page.getByRole('button', { name: 'Open mentions', exact: true }));
     const tabs = page.getByRole('tablist');
     await tabs.waitFor();
+    // Mentions by ID only, newest first; with names, those by name as well.
+    const text = (n) => (n % 2 === 0 ? `@me:example.org mention ${n}` : `Me mention ${n}`);
+    const withNames = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0].map(text);
+    const byId = withNames.filter((_, index) => index % 2 === 1);
+    const listed = async (expected) => {
+      await page.getByText(expected[0], { exact: true }).waitFor();
+      assert.deepEqual(
+        await page.getByText(/mention \d$/).allTextContents(),
+        expected,
+        `listed mentions, mobile=${mobile}`
+      );
+    };
+    await listed(byId);
     for (let i = 0; i < 6; i += 1) {
       const name = i % 2 === 0 ? '@mentions + names' : '@mentions';
       await activate(page.getByRole('tab', { name, exact: true }));
@@ -34,6 +51,8 @@ try {
         'true'
       );
     }
+    await activate(page.getByRole('tab', { name: '@mentions + names', exact: true }));
+    await listed(withNames);
     // Reselecting a tab, arrow keys and normal dismissal must still work.
     await activate(page.getByRole('tab', { name: '@mentions', exact: true }));
     await page.getByRole('tab', { name: '@mentions', exact: true }).focus();
@@ -57,6 +76,7 @@ try {
     else await page.mouse.click(1200, 700); // Desktop popout backdrop, outside the menu.
     await tabs.waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);
+    assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
     console.log(JSON.stringify({ mobile, repeatedSwitches: 6, keyboard: true, dismissal: true }));
     await context.close();
   }

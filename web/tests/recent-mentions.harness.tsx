@@ -1,24 +1,14 @@
-// Real menu, settings, focus trap and mobile drawer; synthetic room, no account/network.
+// The Recent Mentions menu on the mock backend, in its popout on desktop and
+// its drawer on mobile, with the real focus trap. `room.mentions` answers
+// from a short history in which another member mentions the user.
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import FocusTrap from 'focus-trap-react';
-import { createClient, Room, MatrixEvent, User, UserEvent } from 'matrix-js-sdk';
 import { MemoryRouter } from 'react-router-dom';
 import { Provider, createStore } from 'jotai';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { configClass, varsClass, OverlayContainerProvider } from 'folds';
-import parse from 'html-dom-parser';
-import { getMessageIndexClient } from '../src/app/features/message-index/MessageIndexClient';
-import { buildIndexableEvent } from '../src/app/features/message-index/eventIndexUtils';
-import { settingsAtom } from '../src/app/state/settings';
-import { getNotificationText, walkNotificationText } from '../src/app/notifications/matching';
-import { matchesRecentMention } from '../src/app/notifications/mentions';
-import { sanitizeCustomHtml } from '../src/app/utils/sanitize';
 import 'folds/dist/style.css';
 import '../src/index.css';
-import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
-import { SpecVersionsProvider } from '../src/app/hooks/useSpecVersions';
-import { PowerLevelsContextProvider } from '../src/app/hooks/usePowerLevels';
 import { ThemeContextProvider, LightTheme } from '../src/app/hooks/useTheme';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { PopOut } from '../src/app/components/popout/PopOut';
@@ -27,145 +17,61 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../src/app/components/drawer/focusTrap';
 import { RoomMentionsMenu } from '../src/app/features/room/room-mentions-menu/RoomMentionsMenu';
-import { NotificationText, NotificationTextProvider } from '../src/app/components/NotificationText';
-
 import { HiddenMediaProvider } from '../src/app/state/hooks/hiddenMedia';
 import { makeHiddenMediaAtom } from '../src/app/state/hiddenMedia';
-import { RoomNotificationOverridesProvider } from '../src/app/state/hooks/roomNotificationOverrides';
-import { makeRoomNotificationOverridesAtom } from '../src/app/state/roomNotificationOverrides';
+import { StateEvent } from '../src/types/matrix/room';
+import type { EventItem } from '../src/backend/protocol.gen';
+import {
+  MockBackend,
+  MockBackendProvider,
+  exposeMockBackend,
+  fixtureMediaClient,
+} from './support/mockBackend';
+import { eventItem, member, roomDetails, roomSummary, textBody } from './support/fixtures';
 
-const overrides = makeRoomNotificationOverridesAtom('@me:test');
-const hiddenMedia = makeHiddenMediaAtom('@me:test');
 const mobile = new URLSearchParams(window.location.search).has('mobile');
-const mx = createClient({ baseUrl: 'https://example.invalid', userId: '@me:test' });
-const room = new Room('!mentions:test', mx, '@me:test');
-mx.store.storeRoom(room);
-const params = new URLSearchParams(window.location.search);
-const indexed = params.has('indexed');
-const roomName = params.has('roomname');
-const store = createStore();
-store.set(settingsAtom, {
-  ...store.get(settingsAtom),
-  encryptedSearchIndex: true,
-  recentMentionsIncludeNames: indexed || roomName,
+const roomId = '!mentions:example.org';
+const backend = new MockBackend({ account: '@me:example.org', displayName: 'Me' });
+const summary = roomSummary({ roomId, name: 'Mentions' });
+backend.keyed('rooms', {}, [summary]);
+backend.value('room', { roomId }, roomDetails(summary));
+// The room sets no power level tags: senders show without one.
+backend.keyed('roomState', { roomId, type: StateEvent.PowerLevelTags }, []);
+backend.keyed('members', { roomId }, [
+  member({ userId: backend.account, displayName: 'Me' }),
+  member({ userId: '@other:example.org', displayName: 'Other' }),
+]);
+
+// Ten messages from another member, newest first; the even ones mention the
+// user by ID, the odd ones by name only.
+const history = Array.from({ length: 10 }, (_, index) => {
+  const n = 9 - index;
+  return eventItem({
+    id: `item-${n}`,
+    eventId: `$mention${n}`,
+    sender: '@other:example.org',
+    ts: 1_700_000_000_000 + n * 60_000,
+    body: textBody(n % 2 === 0 ? `@me:example.org mention ${n}` : `Me mention ${n}`),
+  }) as EventItem;
 });
-const client = getMessageIndexClient();
-const user = new User('@me:test');
-if (params.has('symbols')) user.displayName = '🦊';
-if (roomName) user.displayName = 'GlobalAlias';
-mx.store.storeUser(user);
-const rename = (displayname: string) => {
-  room.currentState.setStateEvents([
-    new MatrixEvent({
-      type: 'm.room.member',
-      state_key: '@me:test',
-      room_id: room.roomId,
-      content: { membership: 'join', displayname },
-    }),
-  ]);
-  // The SDK store also learns global User names from membership events. Model
-  // a separate profile/presence update so this fixture keeps the names distinct.
-  if (roomName) {
-    user.setDisplayName('GlobalAlias');
-    mx.emit(UserEvent.DisplayName, new MatrixEvent({}), user);
-  }
-};
-if (roomName) rename('ChannelAlias');
-const events = new Map<string, MatrixEvent>();
-mx.fetchRoomEvent = async (_roomId, id) => {
-  const event = events.get(id);
-  if (!event) throw new Error('Unknown fixture event');
-  return event.event;
-};
-async function prepare() {
-  if (!indexed && !roomName) return;
-  if (indexed)
-    room.currentState.setStateEvents([
-      new MatrixEvent({
-        type: 'm.room.encryption',
-        state_key: '',
-        room_id: room.roomId,
-        content: { algorithm: 'm.megolm.v1.aes-sha2' },
-      }),
-    ]);
-  if (indexed) {
-    await client.init('@me:test');
-    if (!client.isPersistentStorageAvailable()) throw new Error('OPFS unavailable');
-  }
-  const seed = Array.from({ length: indexed ? 1500 : 10 }, (_, i) => {
-    const id = `$${String(i).padStart(4, '0')}`;
-    const content = {
-      msgtype: 'm.text',
-      body: i < 45 ? `${roomName ? 'ChannelAlias' : 'me 🦊'} mention ${i}` : `unrelated ${i}`,
-    };
-    events.set(
-      id,
-      new MatrixEvent({
-        event_id: id,
-        room_id: room.roomId,
-        sender: '@other:test',
-        origin_server_ts: i,
-        type: 'm.room.message',
-        content,
-      })
-    );
-    return buildIndexableEvent({
-      eventId: id,
-      roomId: room.roomId,
-      sender: '@other:test',
-      originServerTs: i,
-      type: 'm.room.message',
-      content,
-      myUserId: '@me:test',
-    })!;
-  });
-  if (indexed) {
-    // Seed sequential batches through the production worker.
-    // eslint-disable-next-line no-await-in-loop
-    for (let i = 0; i < seed.length; i += 100) await client.indexEvents(seed.slice(i, i + 100));
-    await client.setBackfetchEnabled(room.roomId, true, '$1499');
-  } else {
-    room.addLiveEvents([...events.values()], { addToState: false });
-  }
-  Object.assign(window, {
-    mentionHarness: {
-      client,
-      rename,
-      events,
-      matchesRecentMention,
-      notificationTextParity: (html: string) => {
-        let rendered = '';
-        parse(sanitizeCustomHtml(html)).forEach((node) =>
-          walkNotificationText(node, (value) => {
-            rendered += value;
-          })
-        );
-        return {
-          rendered: rendered.normalize('NFC').replace(/\s+/gu, ' ').trim().toLowerCase(),
-          canonical: getNotificationText({
-            format: 'org.matrix.custom.html',
-            formatted_body: html,
-          }),
-        };
-      },
-    },
-  });
-}
+backend.handle('room.mentions', async (params) => ({
+  mentions: history.filter((item, index) => params.names || (9 - index) % 2 === 0),
+  scanned: history.length,
+  undecryptable: 0,
+  newest: history[0].eventId,
+  oldestTs: history[history.length - 1].ts,
+  reached: params.until !== undefined,
+  gone: [],
+}));
+exposeMockBackend(backend);
+
+const store = createStore();
 document.body.classList.add(configClass, varsClass, ...LightTheme.classNames);
+
 function Harness() {
   const [anchor, setAnchor] = useState<DOMRect>();
   return (
     <>
-      {roomName && (
-        <div data-testid="room-name-highlights">
-          <NotificationTextProvider roomId={room.roomId} senderId="@other:test">
-            <NotificationText
-              text="ChannelAlias GlobalAlias me RenamedAlias"
-              render={(text) => text}
-            />
-          </NotificationTextProvider>
-        </div>
-      )}
       <button
         type="button"
         onClick={(event) => setAnchor(event.currentTarget.getBoundingClientRect())}
@@ -190,37 +96,32 @@ function Harness() {
               isKeyBackward: (event: KeyboardEvent) => event.key === 'ArrowUp',
             }}
           >
-            <RoomMentionsMenu room={room} requestClose={() => setAnchor(undefined)} />
+            <RoomMentionsMenu
+              room={summary}
+              direct={false}
+              requestClose={() => setAnchor(undefined)}
+            />
           </FocusTrap>
         }
       />
     </>
   );
 }
-prepare().then(() =>
-  createRoot(document.getElementById('root')!).render(
-    <Provider store={store}>
-      <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter>
-          <MatrixClientProvider value={mx}>
-            <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
-              <PowerLevelsContextProvider value={{}}>
-                <ThemeContextProvider value={LightTheme}>
-                  <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
-                    <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
-                      <HiddenMediaProvider value={hiddenMedia}>
-                        <RoomNotificationOverridesProvider value={overrides}>
-                          <Harness />
-                        </RoomNotificationOverridesProvider>
-                      </HiddenMediaProvider>
-                    </OverlayContainerProvider>
-                  </ScreenSizeProvider>
-                </ThemeContextProvider>
-              </PowerLevelsContextProvider>
-            </SpecVersionsProvider>
-          </MatrixClientProvider>
-        </MemoryRouter>
-      </QueryClientProvider>
-    </Provider>
-  )
+
+createRoot(document.getElementById('root')!).render(
+  <Provider store={store}>
+    <MemoryRouter>
+      <MockBackendProvider backend={backend} media={fixtureMediaClient(backend.account)}>
+        <ThemeContextProvider value={LightTheme}>
+          <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
+            <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
+              <HiddenMediaProvider value={makeHiddenMediaAtom(backend.account)}>
+                <Harness />
+              </HiddenMediaProvider>
+            </OverlayContainerProvider>
+          </ScreenSizeProvider>
+        </ThemeContextProvider>
+      </MockBackendProvider>
+    </MemoryRouter>
+  </Provider>
 );
