@@ -14,7 +14,7 @@ pub enum IndexFailure {
 }
 
 /// The stores of one login of an account. Each login has stores of its
-/// own, under a name made for it (`Stores::new_name`) and recorded with
+/// own, under a name made from its sign-in (`Stores::name_for`) and recorded with
 /// its session, so that no store is ever opened where an earlier login's
 /// were: a file the SDK of that login closes late, after its stores were
 /// deleted, then touches nothing but its own.
@@ -28,12 +28,26 @@ pub enum Stores<'a> {
 }
 
 impl<'a> Stores<'a> {
-    /// What every name `new_name` makes starts with.
+    /// What every name `name_for` makes starts with.
     pub const PREFIX: &'static str = "login-";
+
+    /// The name of the stores of the sign-in `sign_in`, a random ID
+    /// (`util::random_id`) that no sign-in of this device had before.
+    pub fn name_for(sign_in: &str) -> String {
+        format!("{}{sign_in}", Self::PREFIX)
+    }
 
     /// A name no login of this device had before.
     pub fn new_name() -> String {
-        format!("{}{}", Self::PREFIX, crate::util::random_id())
+        Self::name_for(&crate::util::random_id())
+    }
+
+    /// Whether `name` is one `name_for` makes: a recorded name is used to
+    /// delete only once it is, so that a damaged or forged record cannot
+    /// name the slot itself, or a path outside it.
+    pub fn is_name(name: &str) -> bool {
+        name.strip_prefix(Self::PREFIX)
+            .is_some_and(crate::util::is_random_id)
     }
 
     /// The stores a session names: those of its login, or the account's
@@ -413,15 +427,27 @@ pub mod native {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
             // Write beside the target and rename, so a crash never leaves a
-            // half-written registry or session behind.
+            // half-written registry or session behind. The file reaches the
+            // disk before the rename, and the rename before this returns:
+            // what was saved is what the next run reads, also after a power
+            // loss. A failure after the rename may have stored the value all
+            // the same; the caller reads it again to know.
             let tmp = path.with_extension("tmp");
-            std::fs::write(&tmp, value).map_err(|e| e.to_string())?;
-            std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+            {
+                use std::io::Write as _;
+                let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+                file.write_all(value.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                file.sync_all().map_err(|e| e.to_string())?;
+            }
+            std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+            sync_dir(&path)
         }
 
         async fn remove(&self, key: &str) -> Result<(), String> {
-            match std::fs::remove_file(self.value_path(key)) {
-                Ok(()) => Ok(()),
+            let path = self.value_path(key);
+            match std::fs::remove_file(&path) {
+                Ok(()) => sync_dir(&path),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(e.to_string()),
             }
@@ -496,6 +522,21 @@ pub mod native {
     }
 
     /// Deletes a directory with all it holds, if it is there.
+    /// Makes a change to the directory holding `path` (a file written,
+    /// renamed or removed there) reach the disk. Windows has no such call:
+    /// its file system commits the rename itself.
+    fn sync_dir(path: &Path) -> Result<(), String> {
+        #[cfg(unix)]
+        if let Some(dir) = path.parent() {
+            std::fs::File::open(dir)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|e| e.to_string())?;
+        }
+        #[cfg(not(unix))]
+        let _ = path;
+        Ok(())
+    }
+
     fn remove_dir(dir: &Path) -> std::io::Result<()> {
         match std::fs::remove_dir_all(dir) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -796,8 +837,13 @@ pub(crate) mod flaky {
     pub(crate) struct FlakyHost {
         pub hold_next_media_session: std::sync::Mutex<Option<MediaSessionHold>>,
         pub inner: DirHost,
-        /// Saving the value of a key that starts with this fails.
+        /// Saving the value of a key that starts with this fails, but for
+        /// the first `pass_saves` such saves.
         pub fail_save: std::sync::Mutex<Option<String>>,
+        pub pass_saves: std::sync::atomic::AtomicUsize,
+        /// Saving the value of a key that starts with this stores it, and
+        /// then fails all the same: a rename or a sync that failed late.
+        pub fail_after_save: std::sync::Mutex<Option<String>>,
         /// Deleting stores that are there fails.
         pub fail_delete: AtomicBool,
         /// Deleting the stores never finishes, as a browser's can hang.
@@ -812,6 +858,8 @@ pub(crate) mod flaky {
                 hold_next_media_session: Default::default(),
                 inner: DirHost::new(dir, "Dirac test"),
                 fail_save: Default::default(),
+                pass_saves: Default::default(),
+                fail_after_save: Default::default(),
                 fail_delete: AtomicBool::new(false),
                 hang_delete: AtomicBool::new(false),
                 shared: AtomicBool::new(false),
@@ -819,7 +867,17 @@ pub(crate) mod flaky {
         }
 
         pub fn fail_saving(&self, prefix: Option<&str>) {
+            self.fail_saving_after(prefix, 0);
+        }
+
+        /// Fails the saves `fail_saving` fails once `passed` of them went.
+        pub fn fail_saving_after(&self, prefix: Option<&str>, passed: usize) {
+            self.pass_saves.store(passed, Ordering::SeqCst);
             *self.fail_save.lock().unwrap() = prefix.map(str::to_owned);
+        }
+
+        pub fn fail_after_saving(&self, prefix: Option<&str>) {
+            *self.fail_after_save.lock().unwrap() = prefix.map(str::to_owned);
         }
 
         pub fn fail_deleting(&self, fail: bool) {
@@ -884,10 +942,20 @@ pub(crate) mod flaky {
 
         async fn save(&self, key: &str, value: &str) -> Result<(), String> {
             let failing = self.fail_save.lock().unwrap().clone();
-            if failing.is_some_and(|prefix| key.starts_with(&prefix)) {
+            if failing.is_some_and(|prefix| key.starts_with(&prefix))
+                && self
+                    .pass_saves
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_err()
+            {
                 return Err("the disk is full".to_owned());
             }
-            self.inner.save(key, value).await
+            self.inner.save(key, value).await?;
+            let late = self.fail_after_save.lock().unwrap().clone();
+            if late.is_some_and(|prefix| key.starts_with(&prefix)) {
+                return Err("the directory could not be synced".to_owned());
+            }
+            Ok(())
         }
 
         async fn remove(&self, key: &str) -> Result<(), String> {

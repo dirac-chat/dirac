@@ -21,7 +21,14 @@ async function withStore(mode, run, options) {
   const database = await open();
   try {
     return await new Promise((resolve, reject) => {
-      const transaction = database.transaction(STORE, mode, options);
+      // A write is on disk before it counts as done: the registry and each
+      // sign-in's session decide what the next start does, also after a
+      // crash or a power loss.
+      const transaction = database.transaction(
+        STORE,
+        mode,
+        mode === 'readwrite' ? { durability: 'strict', ...options } : options
+      );
       const request = run(transaction.objectStore(STORE));
       transaction.oncomplete = () => resolve(request.result);
       transaction.onerror = () => reject(transaction.error);

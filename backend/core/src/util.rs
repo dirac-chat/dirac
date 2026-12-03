@@ -27,6 +27,14 @@ pub fn clamp_u32(value: impl TryInto<u32>) -> u32 {
     value.try_into().unwrap_or(u32::MAX)
 }
 
+/// Whether `id` is one `random_id` could have made.
+pub fn is_random_id(id: &str) -> bool {
+    (1..=16).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
 /// A random identifier that is safe in file names and database names.
 pub fn random_id() -> String {
     matrix_sdk::ruma::TransactionId::new()
@@ -124,5 +132,10 @@ mod tests {
         let a = random_id();
         assert!(a.len() >= 8 && a.chars().all(|c| c.is_ascii_alphanumeric()));
         assert_ne!(a, random_id());
+        assert!(is_random_id(&a));
+        assert!(!is_random_id(""));
+        assert!(!is_random_id("../x"));
+        assert!(!is_random_id("ABC"));
+        assert!(!is_random_id("abcdefghijklmnopq"));
     }
 }

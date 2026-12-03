@@ -18,7 +18,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration
 
 use dirac_core::{
     AccountBackend, AppBackend, Connection, Emitter, Host, MediaSession,
-    account::{Claim, Claims, wipe_stored},
+    account::{Claim, Claims, Cleanup, erase},
     app::pending_key,
     conn::{Beat, watched},
     host::{IndexFailure, Stores},
@@ -455,6 +455,30 @@ enum Bus {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attempt: Option<String>,
     },
+    /// An account records the cleanup of its sign-in before anything of it
+    /// changes (`Claims::begin_cleanup`).
+    BeginCleanup {
+        slot: String,
+        nonce: u32,
+        cleanup: Cleanup,
+    },
+    /// An account finished the cleanup of its sign-in
+    /// (`Claims::finish_cleanup`).
+    FinishCleanup {
+        slot: String,
+        nonce: u32,
+        cleanup: Cleanup,
+    },
+    /// The hub's answer to `BeginCleanup` (with the cleanup in force) or
+    /// `FinishCleanup`.
+    Cleaning {
+        slot: String,
+        nonce: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<BackendError>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cleanup: Option<Cleanup>,
+    },
     /// The hub's answer to `Claim` or `Release`. `existing` when another
     /// account is the user and the login switches to it: then nothing was
     /// recorded.
@@ -496,15 +520,21 @@ impl Bus {
 /// How long an account waits for the hub to answer a claim.
 const CLAIM_PATIENCE: Duration = Duration::from_secs(10);
 
+/// What the hub answered an account.
+enum Answer {
+    Claim(Claim),
+    Cleanup(Option<Cleanup>),
+}
+
 /// An account's claims, made through the hub, which keeps the registry.
 struct BusClaims {
     channel: RefCell<std::rc::Weak<Channel>>,
     next: std::cell::Cell<u32>,
-    waiting: RefCell<HashMap<u32, oneshot::Sender<Result<Claim, BackendError>>>>,
+    waiting: RefCell<HashMap<u32, oneshot::Sender<Result<Answer, BackendError>>>>,
 }
 
 impl BusClaims {
-    async fn ask(&self, message: impl FnOnce(u32) -> Bus) -> Result<Claim, BackendError> {
+    async fn ask(&self, message: impl FnOnce(u32) -> Bus) -> Result<Answer, BackendError> {
         let nonce = self.next.get();
         self.next.set(nonce.wrapping_add(1));
         let (answer, answered) = oneshot::channel();
@@ -526,7 +556,7 @@ impl BusClaims {
         }
     }
 
-    fn answered(&self, nonce: u32, answer: Result<Claim, BackendError>) {
+    fn answered(&self, nonce: u32, answer: Result<Answer, BackendError>) {
         if let Some(waiting) = self.waiting.borrow_mut().remove(&nonce) {
             let _ = waiting.send(answer);
         }
@@ -538,13 +568,18 @@ impl Claims for BusClaims {
     async fn claim(&self, slot: &str, user_id: &str, attempt: &str) -> Result<Claim, BackendError> {
         // A claim the hub records after this stopped waiting is given up by
         // the account, by its attempt (see `Inner::start_session`).
-        self.ask(|nonce| Bus::Claim {
-            slot: slot.to_owned(),
-            nonce,
-            user_id: user_id.to_owned(),
-            attempt: attempt.to_owned(),
-        })
-        .await
+        match self
+            .ask(|nonce| Bus::Claim {
+                slot: slot.to_owned(),
+                nonce,
+                user_id: user_id.to_owned(),
+                attempt: attempt.to_owned(),
+            })
+            .await?
+        {
+            Answer::Claim(claim) => Ok(claim),
+            Answer::Cleanup(_) => Err(BackendError::internal("the hub answered something else")),
+        }
     }
 
     async fn release(&self, slot: &str, attempt: Option<&str>) -> Result<(), BackendError> {
@@ -552,6 +587,30 @@ impl Claims for BusClaims {
             slot: slot.to_owned(),
             nonce,
             attempt: attempt.map(str::to_owned),
+        })
+        .await
+        .map(|_| ())
+    }
+
+    async fn begin_cleanup(&self, slot: &str, cleanup: Cleanup) -> Result<Cleanup, BackendError> {
+        match self
+            .ask(|nonce| Bus::BeginCleanup {
+                slot: slot.to_owned(),
+                nonce,
+                cleanup,
+            })
+            .await?
+        {
+            Answer::Cleanup(Some(cleanup)) => Ok(cleanup),
+            _ => Err(BackendError::internal("the hub answered something else")),
+        }
+    }
+
+    async fn finish_cleanup(&self, slot: &str, cleanup: &Cleanup) -> Result<(), BackendError> {
+        self.ask(|nonce| Bus::FinishCleanup {
+            slot: slot.to_owned(),
+            nonce,
+            cleanup: cleanup.clone(),
         })
         .await
         .map(|_| ())
@@ -919,8 +978,24 @@ fn start_account(host: Arc<dyn Host>, slot: &str, build: &str) -> Role {
                     nonce,
                     match (error, existing) {
                         (Some(error), _) => Err(error),
-                        (None, Some(Existing { device_id })) => Ok(Claim::Existing { device_id }),
-                        (None, None) => Ok(Claim::Made),
+                        (None, Some(Existing { device_id })) => {
+                            Ok(Answer::Claim(Claim::Existing { device_id }))
+                        }
+                        (None, None) => Ok(Answer::Claim(Claim::Made)),
+                    },
+                );
+            }
+            Bus::Cleaning {
+                slot,
+                nonce,
+                error,
+                cleanup,
+            } if slot == account.slot() => {
+                claims.answered(
+                    nonce,
+                    match error {
+                        Some(error) => Err(error),
+                        None => Ok(Answer::Cleanup(cleanup)),
                     },
                 );
             }
@@ -959,35 +1034,30 @@ impl Hub {
             removing,
             ..
         } = AppBackend::load(host.clone()).await?;
+        let mut removing = removing;
         for slot in abandoned {
             // A login that was never finished left at most empty stores, and
             // perhaps a session to end. Only while no worker runs the slot,
             // which holding its worker's lock proves: an older version's
             // worker may still be signing a session out there. Otherwise,
-            // or without Web Locks, it is left for the next start.
+            // or without Web Locks, it is left for the next start. Recorded
+            // as a removal before anything goes, and finished with the
+            // removals below.
             let release = try_lock(&format!("dirac-worker:{ACCOUNT_PREFIX}{slot}")).await;
             let Ok(release) = release.dyn_into::<js_sys::Function>() else {
                 continue;
             };
-            // Record the cleanup before either the stores or the slot go.
-            // Keep the session available to prune_abandoned.
+            // Recorded for the search index before the slot can go, so the
+            // index cleanup (`retry_search_cleanup`) knows the slot is
+            // abandoned. Left for the next start if that cannot be written.
             if let Err(error) = index_abandon_slot(&slot).await {
                 tracing::warn!(error = %js_error(error), %slot, "could not record search index cleanup");
                 let _ = release.call0(&JsValue::NULL);
                 continue;
             }
-            if let Err(error) = host.delete_stores(&slot, None).await {
-                tracing::warn!(%error, %slot, "could not delete what an unfinished login left");
-                let _ = release.call0(&JsValue::NULL);
-                continue;
-            }
-            match app.prune_abandoned(&slot).await {
-                Ok(true) => {
-                    if let Err(error) = host.remove(&format!("session/{slot}")).await {
-                        tracing::warn!(%error, %slot, "could not delete an unfinished login's session");
-                    }
-                }
-                Ok(false) => {}
+            match app.begin_prune(&slot).await {
+                Ok(Some(_)) => removing.push(slot),
+                Ok(None) => {}
                 Err(error) => tracing::warn!(%error, %slot, "could not forget an unfinished login"),
             }
             let _ = release.call0(&JsValue::NULL);
@@ -1070,7 +1140,41 @@ impl Hub {
                         hub.post(&Bus::claimed(slot, nonce, answer.map(|()| Claim::Made)));
                     });
                 }
-                Bus::Hello | Bus::Wipe { .. } | Bus::Claimed { .. } => {}
+                Bus::BeginCleanup {
+                    slot,
+                    nonce,
+                    cleanup,
+                } => {
+                    spawn(async move {
+                        let answer = hub.app.begin_cleanup(&slot, cleanup).await;
+                        let (error, cleanup) = match answer {
+                            Ok(cleanup) => (None, Some(cleanup)),
+                            Err(error) => (Some(error), None),
+                        };
+                        hub.post(&Bus::Cleaning {
+                            slot,
+                            nonce,
+                            error,
+                            cleanup,
+                        });
+                    });
+                }
+                Bus::FinishCleanup {
+                    slot,
+                    nonce,
+                    cleanup,
+                } => {
+                    spawn(async move {
+                        let error = hub.app.finish_cleanup(&slot, &cleanup).await.err();
+                        hub.post(&Bus::Cleaning {
+                            slot,
+                            nonce,
+                            error,
+                            cleanup: None,
+                        });
+                    });
+                }
+                Bus::Hello | Bus::Wipe { .. } | Bus::Claimed { .. } | Bus::Cleaning { .. } => {}
             }
         });
         channel.post(&Bus::Hello);
@@ -1153,7 +1257,7 @@ impl Hub {
             // Recorded before anything goes: a login of its user no longer
             // switches to it, and a removal that stops part way is
             // finished.
-            self.app.mark_removing(slot).await?;
+            self.app.begin_cleanup(slot, Cleanup::removal()).await?;
         }
         // From here a worker that starts is asked again (see `Hub::start`).
         if let Some(wiping) = self.wiping.borrow_mut().get_mut(slot) {
@@ -1198,8 +1302,9 @@ impl Hub {
             Next::Unrun => {
                 // No worker runs this account, nor can one start until the
                 // lock goes, which is after its entry is gone.
-                let session_ended = wipe_stored(self.host.as_ref(), slot).await?;
-                self.app.remove(slot).await?;
+                let cleanup = self.app.cleanup_of(slot).unwrap_or_else(Cleanup::removal);
+                let session_ended = erase(self.host.as_ref(), slot, &cleanup, true).await?;
+                self.app.finish_cleanup(slot, &cleanup).await?;
                 drop(lock);
                 return Ok(session_ended);
             }
@@ -1230,7 +1335,8 @@ impl Hub {
                 ));
             }
         };
-        self.app.remove(slot).await?;
+        let cleanup = self.app.cleanup_of(slot).unwrap_or_else(Cleanup::removal);
+        self.app.finish_cleanup(slot, &cleanup).await?;
         Ok(session_ended)
     }
 

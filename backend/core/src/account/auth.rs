@@ -43,7 +43,7 @@ use matrix_sdk_ui::sync_service::SyncService;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Active, Claim, Closing, Inner, Phase, notifications,
+    Active, Claim, Cleanup, CleanupOp, Closing, Ends, Inner, Phase, notifications,
     timeline::Timelines,
     uia::{EmailPurpose, Refusal, Uia},
     unread, verification,
@@ -74,6 +74,16 @@ struct StoredSession {
     /// stored before each login had stores of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stores: Option<String>,
+    /// The sign-in the session is (see `Active::sign_in`); none for a
+    /// session stored before sign-ins had IDs, which gets one, once, when
+    /// it is restored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sign_in: Option<String>,
+    /// Set from the moment the homeserver handed the session out until the
+    /// sign-in has started on its stores. A session found so at a start is
+    /// one a login left part way: it is ended, never used.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    staged: bool,
 }
 
 impl StoredSession {
@@ -153,8 +163,8 @@ fn unended_key(slot: &str) -> String {
 const SESSION_LEFT: &str = "Dirac could not yet sign out the extra session this sign-in made on \
      your homeserver; it tries again each time it starts.";
 
-/// Set while a slot's session is torn down: a teardown that stops part way
-/// is finished by the next logout, removal, login or start.
+/// Set by an earlier build while a slot's session was torn down; a slot
+/// that still has it is cleaned up as a sign-out at its next start.
 fn teardown_key(slot: &str) -> String {
     format!("teardown/{slot}")
 }
@@ -360,13 +370,43 @@ async fn delete_own_stores(
     .await
 }
 
-/// Deletes everything stored for a slot that no account runs: what a
-/// removal leaves to do once the account stopped, or all of it for a slot
-/// whose account never started. A stored session (one that could not be
-/// restored, a second copy of an account) is ended on the homeserver
-/// first. Says whether the homeserver took that; a session it did not is
-/// recorded to try again. Can be called again after it fails.
-pub async fn wipe_stored(host: &dyn Host, slot: &str) -> Result<bool> {
+/// Whether `stored`, the session stored for a slot, is one `cleanup` may
+/// end and delete: that of its sign-in, or any for a cleanup of the whole
+/// slot. A session of another sign-in is left alone.
+fn owned_by(stored: &StoredSession, cleanup: &Cleanup) -> bool {
+    cleanup.sign_in.is_none() || stored.sign_in == cleanup.sign_in
+}
+
+/// The stores of the sign-in a cleanup names, which a backend that does
+/// not run the slot alone may still delete (`delete_own_stores`): the
+/// recorded name, once it is one a sign-in makes, or for a cleanup of the
+/// whole slot the name its stored session gives. None when nothing may be
+/// named.
+fn cleanup_stores<'a>(
+    cleanup: &'a Cleanup,
+    stored: Option<&'a StoredSession>,
+) -> Option<Stores<'a>> {
+    let name = match (&cleanup.sign_in, stored) {
+        (None, Some(stored)) => stored.stores.as_deref(),
+        _ => cleanup.stores.as_deref(),
+    };
+    match name {
+        Some(name) if Stores::is_name(name) => Some(Stores::Login(name)),
+        Some(_) => None,
+        // A session from before each sign-in had stores of its own.
+        None => Some(Stores::Legacy),
+    }
+}
+
+/// Erases what this device stored for the sign-in a recorded `cleanup`
+/// names, or for the whole slot: its session, which is ended on the
+/// homeserver first when `revoke` (a session the homeserver did not take
+/// the end of is recorded to try again), the media route's token, the
+/// unread rules and the stores. Each step can be repeated: a cleanup that
+/// stops part way is finished by calling this again. Says whether the
+/// homeserver took the end of the session. The caller then finishes the
+/// cleanup in the registry (`Claims::finish_cleanup`).
+pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool) -> Result<bool> {
     let session_key = format!("session/{slot}");
     // A removal that stopped part way after deleting a session it could
     // never end: still not ended.
@@ -376,40 +416,83 @@ pub async fn wipe_stored(host: &dyn Host, slot: &str) -> Result<bool> {
         .await
         .context("reading the stored session")?
         .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok());
+    // A later sign-in's session, which this cleanup must not touch, nor
+    // the stores it runs on.
+    let foreign = stored.as_ref().is_some_and(|s| !owned_by(s, cleanup));
+    let stored = if foreign {
+        tracing::warn!(%slot, "the stored session is not the one being cleaned up");
+        None
+    } else {
+        stored
+    };
     if let Some(stored) = &stored {
         let StoredAuth::Matrix(session) = &stored.auth;
         if never_reached(&stored.homeserver) {
-            // Nothing to try now or later; the removal says so, also when
-            // it is finished later.
-            host.save(&never_reached_key(slot), "1")
-                .await
-                .context("recording the removal")?;
+            // Nothing to try now or later; a removal says so, also when it
+            // is finished later.
+            if cleanup.ends == Ends::Removed {
+                host.save(&never_reached_key(slot), "1")
+                    .await
+                    .context("recording the removal")?;
+            }
             ended = false;
-        } else if let Err(error) = end_session(host, &stored.homeserver, session.clone()).await {
-            tracing::warn!(%error, "could not end the account's stored session");
+        } else if revoke {
+            // Recorded before the homeserver is asked: whatever stops this
+            // part way, the device is signed out later.
             keep_unended(host, slot, stored.clone()).await?;
-            ended = false;
+            match end_session(host, &stored.homeserver, session.clone()).await {
+                Ok(()) => {
+                    if let Err(error) = forget_unended(host, slot, stored).await {
+                        tracing::warn!(%error, "could not record that the session ended");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "could not end the stored session");
+                    ended = false;
+                }
+            }
         }
     }
-    if let Err(error) = host.set_media_session(slot, None).await {
-        tracing::warn!(%error, "could not withdraw the media session from the host");
+    // The media route must not keep the token of a session that is gone.
+    host.set_media_session(slot, None)
+        .await
+        .context("withdrawing the session from the media route")?;
+    if !foreign {
+        host.remove(&session_key)
+            .await
+            .context("removing the stored session")?;
+        host.remove(&super::unread::rules_key(slot))
+            .await
+            .context("removing the unread rules")?;
     }
-    host.remove(&session_key)
-        .await
-        .context("removing the stored session")?;
-    let _ = host.remove(&super::unread::rules_key(slot)).await;
-    delete_own_stores(host, slot, stored.as_ref().map(StoredSession::stores))
-        .await
-        .context("deleting the account's stores")?;
-    host.remove(&stranded_key(slot))
-        .await
-        .context("removing the account")?;
+    // Nothing waits for an old client to let go of its files: requests the
+    // SDK still has under way keep it a while (until the homeserver answers
+    // them), and a sign-in opens stores of its own, never where these were.
+    // Windows does not delete an open file: the deletion tries again for a
+    // moment, and what is left then is finished later.
+    let own = cleanup_stores(cleanup, stored.as_ref());
+    if foreign {
+        if let Some(own @ Stores::Login(_)) = own {
+            within_limit(host.delete_login_stores(slot, own))
+                .await
+                .context("deleting the sign-in's stores")?;
+        }
+    } else {
+        delete_own_stores(host, slot, own)
+            .await
+            .context("deleting the account's stores")?;
+    }
+    if cleanup.ends == Ends::Removed {
+        host.remove(&stranded_key(slot))
+            .await
+            .context("removing the account")?;
+    }
     host.remove(&teardown_key(slot))
         .await
-        .context("removing the account")?;
+        .context("finishing the cleanup")?;
     host.remove(&never_reached_key(slot))
         .await
-        .context("removing the account")?;
+        .context("finishing the cleanup")?;
     Ok(ended)
 }
 
@@ -579,20 +662,38 @@ impl Inner {
     /// lifecycle: finishes a teardown that stopped part way, then picks up
     /// a stored session.
     pub(super) async fn restore(self: &Arc<Self>) {
-        let torn_down = self.teardown(true).await;
-        // Sessions an earlier logout could not end, the one a teardown that
-        // stopped part way left among them, are tried again in the
-        // background: nothing here waits on the homeserver for them.
-        let host = self.host.clone();
-        let slot = self.slot.clone();
-        spawn(async move {
-            end_unended(host.as_ref(), &slot).await;
-        });
-        match torn_down {
+        // Sessions an earlier logout could not end are tried again in the
+        // background, once a cleanup under way has recorded what it did not
+        // end: nothing here waits on the homeserver for them.
+        let retry_unended = || {
+            let host = self.host.clone();
+            let slot = self.slot.clone();
+            spawn(async move {
+                end_unended(host.as_ref(), &slot).await;
+            });
+        };
+        // A cleanup recorded for the slot goes on before anything else, and
+        // the session it cleans up is never used. One that cannot be read
+        // keeps the account down.
+        let pending = self.pending_cleanup().await;
+        let cleaned = match &pending {
+            Ok(Some(cleanup)) => Some(self.finish(cleanup, None).await),
+            _ => None,
+        };
+        retry_unended();
+        match pending {
             Ok(None) => {}
-            Ok(Some(_)) => {
-                self.blank_summary();
-                self.phase.send_replace(Phase::NoSession);
+            Ok(Some(cleanup)) => {
+                match cleaned.expect("cleaned up") {
+                    Ok(_) if cleanup.ends == Ends::Freed => {
+                        self.blank_summary();
+                        self.phase.send_replace(Phase::NoSession);
+                    }
+                    // A removal: whoever removes the slot finishes it.
+                    Ok(_) => self
+                        .teardown_failed(&BackendError::internal("the account is being removed")),
+                    Err(error) => self.teardown_failed(&error),
+                }
                 return;
             }
             Err(error) => {
@@ -664,12 +765,67 @@ impl Inner {
         }
     }
 
-    async fn restore_stored(self: &Arc<Self>, stored: StoredSession) -> Result<()> {
+    /// The cleanup the slot is under, if any: the one the registry records,
+    /// or one recorded now for what a start must not use, a session a login
+    /// left part way (`StoredSession::staged`) or a sign-out an earlier
+    /// build left unfinished. Fails when the registry cannot say.
+    async fn pending_cleanup(&self) -> Result<Option<Cleanup>> {
+        if let Some(cleanup) = super::stored_cleanup(self.host.as_ref(), &self.slot).await? {
+            return Ok(Some(cleanup));
+        }
+        let stored = self
+            .host
+            .load(&self.session_key())
+            .await
+            .context("reading the stored session")?
+            .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok());
+        let op = if stored.as_ref().is_some_and(|s| s.staged) {
+            CleanupOp::FailedLogin
+        } else if self
+            .host
+            .load(&teardown_key(&self.slot))
+            .await
+            .context("reading whether a sign-out is to finish")?
+            .is_some()
+        {
+            CleanupOp::SignOut
+        } else {
+            return Ok(None);
+        };
+        let cleanup = Cleanup {
+            op,
+            sign_in: stored.as_ref().and_then(|s| s.sign_in.clone()),
+            stores: stored.and_then(|s| s.stores),
+            ends: Ends::Freed,
+        };
+        self.claims
+            .begin_cleanup(&self.slot, cleanup)
+            .await
+            .map(Some)
+    }
+
+    async fn restore_stored(self: &Arc<Self>, mut stored: StoredSession) -> Result<()> {
         // Those of other logins are never opened, and go now. Should they
         // not, they are no use to anything and go at the next start.
         if let Err(error) = self.clear_leftovers(Some(&stored)).await {
             tracing::warn!(%error, "could not delete what earlier logins left");
         }
+        // A session from before sign-ins had IDs gets one, once: stored
+        // before the session is used, it is the one every later start
+        // reads.
+        let sign_in = match stored.sign_in.clone() {
+            Some(sign_in) => sign_in,
+            None => {
+                let sign_in = random_id();
+                stored.sign_in = Some(sign_in.clone());
+                let json = serde_json::to_string(&stored).context("storing the session")?;
+                self.host
+                    .save(&self.session_key(), &json)
+                    .await
+                    .context("storing the session")?;
+                sign_in
+            }
+        };
         let StoredAuth::Matrix(session) = stored.auth;
         // Shown while the stores open, which can take a moment.
         self.update_summary(|s| {
@@ -685,7 +841,7 @@ impl Inner {
             .restore_session(session)
             .await
             .context("restoring the session")?;
-        self.activate(client, stored.stores, false).await?;
+        self.activate(client, sign_in, stored.stores, false).await?;
         Ok(())
     }
 
@@ -1193,7 +1349,7 @@ impl Inner {
         if matches!(*self.phase.borrow(), Phase::Active(_)) {
             return Err(BackendError::bad_request("already logged in"));
         }
-        match self.teardown(true).await {
+        match self.sign_out().await {
             Ok(None) => {}
             Ok(Some(_)) => {
                 self.blank_summary();
@@ -1223,7 +1379,14 @@ impl Inner {
             .map(|json| serde_json::from_str::<StoredSession>(&json))
             .transpose()
             .context("reading the stored session")?;
-        if let Err(error) = self.clear_leftovers(stored.as_ref()).await {
+        if stored.is_some() {
+            // A login never replaces a session of the slot, which only a
+            // cleanup may end.
+            return Err(BackendError::bad_request(
+                "this account still has a stored session; remove the account first",
+            ));
+        }
+        if let Err(error) = self.clear_leftovers(None).await {
             self.teardown_failed(&error);
             return Err(error);
         }
@@ -1248,12 +1411,37 @@ impl Inner {
             switched: false,
             session_left: false,
         };
-        // The claim is this login's: giving it up below cannot give up one
-        // made since by anything else.
-        let attempt = random_id();
+        // The sign-in: its ID names the claim, the stores and the session
+        // record, so that nothing done for it below can touch what another
+        // sign-in of the slot made or makes.
+        let sign_in = random_id();
+        let stores = Stores::name_for(&sign_in);
+        // The session is stored before anything else, marked as not started:
+        // whatever stops this login part way, the next start finds it and
+        // ends it on the homeserver, never just forgets it.
+        let staged = StoredSession {
+            homeserver: homeserver.to_owned(),
+            auth: StoredAuth::Matrix(session.clone()),
+            stores: Some(stores.clone()),
+            sign_in: Some(sign_in.clone()),
+            staged: true,
+        };
+        let saved = match serde_json::to_string(&staged) {
+            Ok(json) => self
+                .host
+                .save(&self.session_key(), &json)
+                .await
+                .context("storing the session"),
+            Err(error) => Err(BackendError::internal(format!(
+                "storing the session: {error}"
+            ))),
+        };
+        if let Err(error) = saved {
+            return Err(self.refuse_session(homeserver, session, error).await);
+        }
         match self
             .claims
-            .claim(&self.slot, &logged_in.account, &attempt)
+            .claim(&self.slot, &logged_in.account, &sign_in)
             .await
         {
             Ok(Claim::Made) => {}
@@ -1261,6 +1449,7 @@ impl Inner {
                 // The device has the account: this slot stays a blank
                 // login, and the session made for it is not kept.
                 let ended = self.abandon_session(homeserver, session).await;
+                self.unstage().await;
                 return Ok(LoggedIn {
                     device_id: device_id.unwrap_or_default(),
                     switched: true,
@@ -1271,14 +1460,14 @@ impl Inner {
             Err(error) => {
                 // A claim the registry made but did not answer in time is
                 // given up as well.
-                if let Err(error) = self.claims.release(&self.slot, Some(&attempt)).await {
+                if let Err(error) = self.claims.release(&self.slot, Some(&sign_in)).await {
                     tracing::warn!(%error, "could not give the account's user up");
                 }
-                return Err(self.refuse_session(homeserver, session, error).await);
+                let error = self.refuse_session(homeserver, session, error).await;
+                self.unstage().await;
+                return Err(error);
             }
         }
-        // Stores of its own, which no login opened before.
-        let stores = Stores::new_name();
         let started = async {
             let client = self
                 .build_client(homeserver, Stores::Login(&stores))
@@ -1287,42 +1476,65 @@ impl Inner {
                 .restore_session(session.clone())
                 .await
                 .context("starting the session")?;
-            self.save_session(&client, Some(&stores)).await?;
-            self.activate(client, Some(stores.clone()), true).await
+            self.save_session(&client, &sign_in, Some(&stores), true)
+                .await?;
+            self.activate(client, sign_in.clone(), Some(stores.clone()), true)
+                .await
         }
         .await;
-        if let Err(error) = started {
+        if let Err(mut error) = started {
             if *self.closing.borrow() == Closing::ShutDown {
-                // Shut down as the login ended, after its session may have
-                // been stored: the next run picks it up, or gives the claim
-                // up if it was not.
+                // Shut down as the login ended: the next run ends the
+                // session if it was not stored as started, and restores it
+                // if it was.
                 return Err(error);
             }
-            // The stores the client may have made go too. Those that do not
-            // go now are deleted before the slot is used again, and keep it
-            // from being offered to a login until then.
-            let cleared = async {
-                self.host
-                    .remove(&self.session_key())
-                    .await
-                    .context("removing the stored session")?;
-                delete_own_stores(self.host.as_ref(), &self.slot, Some(Stores::Login(&stores)))
-                    .await
-                    .context("deleting what the login stored")
+            // The session is ended and what the login stored goes, as a
+            // cleanup of its own: one that stops part way is finished before
+            // the slot is used again, and keeps it from being offered to a
+            // login until then.
+            let cleanup = Cleanup {
+                op: CleanupOp::FailedLogin,
+                sign_in: Some(sign_in.clone()),
+                stores: Some(stores.clone()),
+                ends: Ends::Freed,
+            };
+            let ended = match self.claims.begin_cleanup(&self.slot, cleanup.clone()).await {
+                Ok(cleanup) => self.finish(&cleanup, None).await,
+                Err(record_error) => {
+                    // Not recorded: done here all the same, and the user
+                    // given up by this sign-in's claim.
+                    tracing::warn!(%record_error, "could not record the failed login's cleanup");
+                    let ended = erase(self.host.as_ref(), &self.slot, &cleanup, true).await;
+                    if ended.is_ok()
+                        && let Err(error) = self.claims.release(&self.slot, Some(&sign_in)).await
+                    {
+                        tracing::warn!(%error, "could not give the account's user up");
+                    }
+                    ended
+                }
+            };
+            match ended {
+                Ok(true) => {}
+                Ok(false) => error.message.push_str(&format!(" {SESSION_LEFT}")),
+                Err(cleanup_error) => {
+                    tracing::warn!(%cleanup_error, "could not clear what a failed login stored");
+                    self.teardown_failed(&cleanup_error);
+                    error.message.push_str(&format!(" {SESSION_LEFT}"));
+                }
             }
-            .await;
-            if let Err(error) = cleared {
-                tracing::warn!(%error, "could not clear what a failed login stored");
-                // The next logout, login or start finishes it.
-                let _ = self.host.save(&teardown_key(&self.slot), "1").await;
-                self.teardown_failed(&error);
-            }
-            if let Err(error) = self.claims.release(&self.slot, Some(&attempt)).await {
-                tracing::warn!(%error, "could not give the account's user up");
-            }
-            return Err(self.refuse_session(homeserver, session, error).await);
+            return Err(error);
         }
         Ok(logged_in)
+    }
+
+    /// Deletes the session record of a login that did not claim the slot,
+    /// once the session is ended or recorded to end.
+    async fn unstage(&self) {
+        if let Err(error) = self.host.remove(&self.session_key()).await {
+            // A start finds it marked as not started, and ends it again.
+            tracing::warn!(%error, "could not delete an unused session");
+        }
     }
 
     /// Ends a session on the homeserver that this device will not use, and
@@ -1336,6 +1548,8 @@ impl Inner {
             homeserver: homeserver.to_owned(),
             auth: StoredAuth::Matrix(session.clone()),
             stores: None,
+            sign_in: None,
+            staged: false,
         };
         if let Err(error) = keep_unended(self.host.as_ref(), &self.slot, stored.clone()).await {
             tracing::error!(%error, "could not record a session to end");
@@ -1376,8 +1590,33 @@ impl Inner {
         }
     }
 
-    /// Stores the session of `client`, which runs on the login's `stores`.
-    async fn save_session(&self, client: &Client, stores: Option<&str>) -> Result<()> {
+    /// Stores the session of `client`, the sign-in `sign_in` running on its
+    /// `stores`: over its own record only (`first` for the one a login
+    /// stored before it started), so that a token refreshed late never
+    /// brings back a session that was signed out, nor replaces another
+    /// sign-in's.
+    async fn save_session(
+        &self,
+        client: &Client,
+        sign_in: &str,
+        stores: Option<&str>,
+        first: bool,
+    ) -> Result<()> {
+        let current = self
+            .host
+            .load(&self.session_key())
+            .await
+            .context("storing the session")?
+            .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok());
+        let own = current
+            .as_ref()
+            .is_some_and(|c| c.sign_in.as_deref() == Some(sign_in) && c.staged == first);
+        if !own {
+            return Err(BackendError::new(
+                ErrorCode::Cancelled,
+                "the session was signed out",
+            ));
+        }
         let session = client
             .matrix_auth()
             .session()
@@ -1386,6 +1625,8 @@ impl Inner {
             homeserver: client.homeserver().to_string(),
             auth: StoredAuth::Matrix(session),
             stores: stores.map(str::to_owned),
+            sign_in: Some(sign_in.to_owned()),
+            staged: false,
         };
         let json = serde_json::to_string(&stored).context("storing the session")?;
         self.host
@@ -1400,6 +1641,7 @@ impl Inner {
     async fn activate(
         self: &Arc<Self>,
         client: Client,
+        sign_in: String,
         stores: Option<String>,
         fresh: bool,
     ) -> Result<Arc<Active>> {
@@ -1446,6 +1688,8 @@ impl Inner {
             sync: Arc::new(sync),
             room_list,
             user_id: user_id.clone(),
+            sign_in: sign_in.clone(),
+            stores: stores.clone(),
             timelines: Timelines::default(),
             notifications,
             devices_changed,
@@ -1555,7 +1799,10 @@ impl Inner {
         let queue_gate = active.queue_gate.clone();
         active.keep(spawn(async move {
             let store = async || {
-                if let Err(error) = this.save_session(&session_client, stores.as_deref()).await {
+                if let Err(error) = this
+                    .save_session(&session_client, &sign_in, stores.as_deref(), false)
+                    .await
+                {
                     tracing::error!(%error, "could not store the refreshed session");
                 }
                 this.publish_media_session(&session_client).await;
@@ -1653,14 +1900,14 @@ impl Inner {
     /// Stops the account, ends its session on the homeserver and deletes
     /// what this device stored for it. The slot is a blank login again: its
     /// MXID is free for another login, and a login on it starts on new
-    /// stores, not on the ones of a device that no longer exists. A logout
+    /// stores, not on the ones of a device that no longer exists. A cleanup
     /// that stopped part way is finished by this.
     pub(super) async fn logout(&self) -> Result<Removed> {
         let _turn = self.lifecycle.lock().await;
         if let Some(error) = self.closing.borrow().error() {
             return Err(error);
         }
-        match self.teardown(true).await {
+        match self.sign_out().await {
             Ok(None) => Ok(Removed {
                 session_ended: true,
                 never_reached: false,
@@ -1700,7 +1947,7 @@ impl Inner {
         });
     }
 
-    /// Shows a teardown that stopped part way. The account is signed out
+    /// Shows a cleanup that stopped part way. The account is signed out
     /// by then, or was never signed in; the next logout or removal, or the
     /// next start, finishes the job.
     fn teardown_failed(&self, error: &BackendError) {
@@ -1714,133 +1961,124 @@ impl Inner {
         }
     }
 
-    /// Ends the session the account runs, if it runs one, and deletes what
-    /// is stored for it; or finishes a teardown that stopped part way.
-    /// `release` gives the slot's user up as well. Says whether the
-    /// homeserver took the end of the session; None when there was nothing
-    /// to tear down. The caller holds the slot's lifecycle.
-    async fn teardown(&self, release: bool) -> Result<Option<bool>> {
+    /// Signs the session the account runs out, if it runs one, and erases
+    /// what is stored for it; or finishes a cleanup recorded for the slot.
+    /// The slot is a blank login after it. Says whether the homeserver took
+    /// the end of the session; None when there was nothing to clean up.
+    /// The caller holds the slot's lifecycle.
+    async fn sign_out(&self) -> Result<Option<bool>> {
         let phase = self.phase.borrow().clone();
-        let ended = if let Phase::Active(active) = phase {
-            // The session is recorded to end before anything is undone, and
-            // forgotten once the homeserver took its end: whatever stops
-            // this part way, the device is signed out on the homeserver
-            // later, never just forgotten here.
-            let session = active
-                .client
-                .matrix_auth()
-                .session()
-                .ok_or_else(|| BackendError::internal("no session to end"))?;
-            let stored = StoredSession {
+        if let Phase::Active(active) = phase {
+            // Recorded before anything is undone: from here on the session
+            // is never used again, whatever stops this part way. Should it
+            // not be recorded, nothing changed and the account runs on.
+            let cleanup = self
+                .claims
+                .begin_cleanup(
+                    &self.slot,
+                    Cleanup {
+                        op: CleanupOp::SignOut,
+                        sign_in: Some(active.sign_in.clone()),
+                        stores: active.stores.clone(),
+                        ends: Ends::Freed,
+                    },
+                )
+                .await?;
+            let live = self.stop_session(active).await;
+            return self.finish(&cleanup, live).await.map(Some);
+        }
+        match self.pending_cleanup().await? {
+            Some(cleanup) => self.finish(&cleanup, None).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Ends the session the account runs on the homeserver and stops
+    /// everything of it, once its cleanup is recorded. Says whether the
+    /// homeserver took the end of the session; None when it did not and
+    /// the session could not be recorded to end later either, so that the
+    /// cleanup ends it from its stored record.
+    async fn stop_session(&self, active: Arc<Active>) -> Option<bool> {
+        // The session is recorded to end before anything is undone, and
+        // forgotten once the homeserver took its end: whatever stops this
+        // part way, the device is signed out on the homeserver later, never
+        // just forgotten here.
+        let stored = active
+            .client
+            .matrix_auth()
+            .session()
+            .map(|session| StoredSession {
                 homeserver: active.client.homeserver().to_string(),
                 auth: StoredAuth::Matrix(session),
                 stores: None,
-            };
-            keep_unended(self.host.as_ref(), &self.slot, stored.clone()).await?;
-            self.host
-                .save(&teardown_key(&self.slot), "1")
+                sign_in: Some(active.sign_in.clone()),
+                staged: false,
+            });
+        let recorded = match &stored {
+            Some(stored) => keep_unended(self.host.as_ref(), &self.slot, stored.clone())
                 .await
-                .context("starting to sign out")?;
-            // The call is left while the session still works: after the
-            // logout, the others would see this device in it for hours on a
-            // homeserver without delayed leaves.
-            active.end_calls(super::LEAVE_PATIENCE).await;
-            super::stop_sync(&active.sync).await;
-            // Before the stores go: nothing queued goes out after this.
-            super::send_queue::purge(&active.client, &active.queue_gate).await;
-            // Files going up straight away, past the queue, are stopped too.
-            self.stop_uploads();
-            let ended = match active.client.logout().await.context("logging out") {
-                Ok(()) => true,
-                // Signed out elsewhere, or by the homeserver.
-                Err(error) if already_ended(&error) => true,
-                Err(error) => {
-                    // The session is gone on this device whatever the
-                    // homeserver says. Its record stays, to tell the
-                    // homeserver later; until then it lists a device nobody
-                    // uses.
-                    tracing::warn!(%error, "the homeserver did not confirm the logout");
-                    false
-                }
-            };
-            if ended
-                && let Err(error) = forget_unended(self.host.as_ref(), &self.slot, &stored).await
-            {
-                // Tried again later, and taken as ended then.
-                tracing::warn!(%error, "could not record that the session ended");
+                .inspect_err(|error| tracing::error!(%error, "could not record a session to end"))
+                .is_ok(),
+            None => false,
+        };
+        // The call is left while the session still works: after the
+        // logout, the others would see this device in it for hours on a
+        // homeserver without delayed leaves.
+        active.end_calls(super::LEAVE_PATIENCE).await;
+        super::stop_sync(&active.sync).await;
+        // Before the stores go: nothing queued goes out after this.
+        super::send_queue::purge(&active.client, &active.queue_gate).await;
+        // Files going up straight away, past the queue, are stopped too.
+        self.stop_uploads();
+        let ended = match active.client.logout().await.context("logging out") {
+            Ok(()) => true,
+            // Signed out elsewhere, or by the homeserver.
+            Err(error) if already_ended(&error) => true,
+            Err(error) => {
+                // The session is gone on this device whatever the
+                // homeserver says. Its record stays, to tell the homeserver
+                // later; until then it lists a device nobody uses.
+                tracing::warn!(%error, "the homeserver did not confirm the logout");
+                false
             }
-            active.stop_tasks_and_writes().await;
-            // Closed before its file goes with the stores.
-            active.search.close().await;
-            drop(active);
-            Some(ended)
-        } else if self
-            .host
-            .load(&teardown_key(&self.slot))
-            .await
-            .context("reading whether a sign-out is to finish")?
-            .is_some()
+        };
+        if ended
+            && recorded
+            && let Some(stored) = &stored
+            && let Err(error) = forget_unended(self.host.as_ref(), &self.slot, stored).await
         {
-            // A teardown that stopped part way, perhaps before it told the
-            // homeserver: a session still stored is recorded to end before
-            // it is deleted, and ended from that record.
-            if let Some(json) = self
-                .host
-                .load(&self.session_key())
-                .await
-                .context("reading the stored session")?
-                && let Ok(stored) = serde_json::from_str::<StoredSession>(&json)
-            {
-                keep_unended(self.host.as_ref(), &self.slot, stored).await?;
-            }
-            Some(!has_unended(self.host.as_ref(), &self.slot).await)
-        } else {
-            None
-        };
-        if ended.is_none() {
-            return Ok(None);
+            // Tried again later, and taken as ended then.
+            tracing::warn!(%error, "could not record that the session ended");
         }
-        if let Err(error) = self.host.set_media_session(&self.slot, None).await {
-            tracing::warn!(%error, "could not withdraw the media session from the host");
-        }
-        // The stores the session names, for a backend that may delete only
-        // those (`delete_own_stores`).
-        let stored = match self.host.load(&self.session_key()).await {
-            Ok(Some(json)) => serde_json::from_str::<StoredSession>(&json).ok(),
-            _ => None,
-        };
-        let removed = self.host.remove(&self.session_key()).await;
-        // Publish the sign-out once its session change has completed.
-        // Commands and streams for this login end together.
+        active.stop_tasks_and_writes().await;
+        // Closed before its file goes with the stores.
+        active.search.close().await;
+        // Streams end once they see the phase change, and commands still
+        // under way stop: an identity reset waiting on the user, say. Those
+        // that come after find no session.
         self.phase.send_replace(Phase::NoSession);
         self.stop_commands();
-        removed.context("removing the stored session")?;
-        self.forget_unread_rules().await;
-        // Nothing waits for the old client to let go of its files: requests
-        // the SDK still has under way keep it a while (until the homeserver
-        // answers them), and a login opens stores of its own, never where
-        // these were. Windows does not delete an open file: the deletion
-        // tries again for a moment, and what is left then is finished later.
-        delete_own_stores(
-            self.host.as_ref(),
-            &self.slot,
-            stored.as_ref().map(StoredSession::stores),
-        )
-        .await
-        .context("deleting the account's stores")?;
-        if release {
-            self.claims.release(&self.slot, None).await?;
+        drop(active);
+        (ended || recorded).then_some(ended)
+    }
+
+    /// Erases what a recorded `cleanup` names and, for one that frees the
+    /// slot, finishes it in the registry: a removal is finished by whoever
+    /// removes the slot. `live` says how ending the running session went,
+    /// when this account just did; otherwise the stored session is ended
+    /// here. Says whether the homeserver took the end of the session.
+    async fn finish(&self, cleanup: &Cleanup, live: Option<bool>) -> Result<bool> {
+        let ended = erase(self.host.as_ref(), &self.slot, cleanup, live.is_none()).await?;
+        if cleanup.ends == Ends::Freed {
+            self.claims.finish_cleanup(&self.slot, cleanup).await?;
         }
-        self.host
-            .remove(&teardown_key(&self.slot))
-            .await
-            .context("finishing the sign-out")?;
-        Ok(ended)
+        Ok(ended && live.unwrap_or(true))
     }
 
     /// Ends the session and deletes everything the account stored, for its
-    /// removal. Nothing starts the account after this, and a removal that
-    /// stops part way is finished by the next.
+    /// removal, which the remover recorded in the registry and finishes.
+    /// Nothing starts the account after this, and a removal that stops part
+    /// way is finished by the next.
     pub(super) async fn wipe(&self) -> Result<bool> {
         // The slot goes away after this. Shown as a blank login meanwhile,
         // it would be picked up by a login page that opens as the account
@@ -1850,9 +2088,16 @@ impl Inner {
         self.close(Closing::Removed);
         let _turn = self.lifecycle.lock().await;
         let wiped = async {
-            let ended = self.teardown(false).await?.unwrap_or(true);
+            let cleanup = super::stored_cleanup(self.host.as_ref(), &self.slot)
+                .await?
+                .unwrap_or_else(Cleanup::removal);
+            let phase = self.phase.borrow().clone();
+            let live = match phase {
+                Phase::Active(active) => self.stop_session(active).await,
+                _ => None,
+            };
             self.discovered.lock().unwrap().clear();
-            Ok(wipe_stored(self.host.as_ref(), &self.slot).await? && ended)
+            self.finish(&cleanup, live).await
         }
         .await;
         if let Err(error) = &wiped {
@@ -1876,9 +2121,16 @@ pub(super) mod tests {
         host::{Host, native::DirHost},
     };
 
-    /// The registry's side, recording what the account claimed.
+    /// The registry's side, recording what the account claimed, and keeping
+    /// its cleanups where a start reads them when it has the host.
     #[derive(Default)]
-    struct Recorded(Mutex<Vec<String>>);
+    struct Recorded(Mutex<Vec<String>>, Mutex<Option<Arc<dyn Host>>>);
+
+    impl Recorded {
+        fn host(&self) -> Option<Arc<dyn Host>> {
+            self.1.lock().unwrap().clone()
+        }
+    }
 
     #[matrix_sdk::async_trait]
     impl Claims for Recorded {
@@ -1892,6 +2144,37 @@ pub(super) mod tests {
 
         async fn release(&self, slot: &str, _attempt: Option<&str>) -> Result<()> {
             self.0.lock().unwrap().push(format!("release {slot}"));
+            Ok(())
+        }
+
+        async fn begin_cleanup(&self, slot: &str, cleanup: Cleanup) -> Result<Cleanup> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("cleanup {slot} {:?}", cleanup.op));
+            let Some(host) = self.host() else {
+                return Ok(cleanup);
+            };
+            let recorded = super::super::stored_cleanup(host.as_ref(), slot)
+                .await?
+                .unwrap_or(cleanup);
+            crate::app::store_cleanup(host.as_ref(), slot, Some(recorded.clone())).await?;
+            Ok(recorded)
+        }
+
+        /// A finished cleanup that frees the slot gives its user up.
+        async fn finish_cleanup(&self, slot: &str, cleanup: &Cleanup) -> Result<()> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("release {slot} cleaned"));
+            if let Some(host) = self.host()
+                && super::super::stored_cleanup(host.as_ref(), slot)
+                    .await?
+                    .is_some_and(|c| c.sign_in == cleanup.sign_in)
+            {
+                crate::app::store_cleanup(host.as_ref(), slot, None).await?;
+            }
             Ok(())
         }
     }
@@ -2257,6 +2540,7 @@ pub(super) mod tests {
 
     async fn account_on(homeserver: &str, host: Arc<dyn Host>) -> (AccountBackend, Arc<Recorded>) {
         let claims = Arc::new(Recorded::default());
+        *claims.1.lock().unwrap() = Some(host.clone());
         let account = AccountBackend::new(host, "slot", claims.clone());
         account
             .inner
@@ -2476,7 +2760,10 @@ pub(super) mod tests {
                 // The start, which found no session.
                 "release slot".to_owned(),
                 format!("claim slot {}", first.account),
-                "release slot".to_owned(),
+                // The logout, recorded before anything of it was undone,
+                // and finished.
+                "cleanup slot SignOut".to_owned(),
+                "release slot cleaned".to_owned(),
                 format!("claim slot {}", second.account),
             ]
         );
@@ -2525,8 +2812,11 @@ pub(super) mod tests {
         assert_eq!(homeserver.logouts.load(Ordering::SeqCst), 0);
         let (account, claims) = account_on(&homeserver.url, host.clone()).await;
         tokio::time::timeout(WAIT, async {
+            // The summary goes blank a moment after the cleanup is done.
             while homeserver.logouts.load(Ordering::SeqCst) == 0
                 || has_unended(host.as_ref(), "slot").await
+                || released(&claims) == 0
+                || account.current_summary().phase != AccountPhase::Pending
             {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
@@ -2562,7 +2852,12 @@ pub(super) mod tests {
         let removed = account.inner.logout().await.expect("finished");
         assert!(removed.session_ended);
         assert_eq!(homeserver.logouts.load(Ordering::SeqCst), 2);
-        assert_eq!(released(&claims), before + 1);
+        assert_eq!(
+            released(&claims),
+            before + 1,
+            "{:?}",
+            claims.0.lock().unwrap()
+        );
         assert_eq!(account.current_summary().phase, AccountPhase::Pending);
         assert!(!dir.join("stores").join("slot").exists());
         account
@@ -2662,7 +2957,20 @@ pub(super) mod tests {
         let loaded = crate::app::AppBackend::load(host.clone()).await.unwrap();
         assert_eq!(loaded.abandoned, vec![second_slot.clone()]);
         // As the hosts do once nothing uses the slot.
-        assert!(loaded.app.prune_abandoned(&second_slot).await.unwrap());
+        let pruning = loaded
+            .app
+            .begin_prune(&second_slot)
+            .await
+            .unwrap()
+            .expect("pruned");
+        erase(host.as_ref(), &second_slot, &pruning, true)
+            .await
+            .unwrap();
+        loaded
+            .app
+            .finish_cleanup(&second_slot, &pruning)
+            .await
+            .unwrap();
         loaded.app.end_unended_later();
         tokio::time::timeout(WAIT, async {
             while has_unended(host.as_ref(), &second_slot).await {
@@ -2719,7 +3027,14 @@ pub(super) mod tests {
                 },
             }),
             stores: None,
+            sign_in: None,
+            staged: false,
         }
+    }
+
+    /// What a removal of the whole slot erases, once nothing runs it.
+    async fn wipe_stored(host: &dyn Host, slot: &str) -> Result<bool> {
+        erase(host, slot, &Cleanup::removal(), true).await
     }
 
     fn native_host() -> (Arc<dyn Host>, std::path::PathBuf) {
@@ -3125,8 +3440,9 @@ pub(super) mod tests {
         assert_eq!(account.current_summary().phase, AccountPhase::Pending);
         assert_eq!(slot_holds(host.as_ref()), Vec::<String>::new());
 
-        // After a login that failed once its stores were made.
-        host.fail_saving(Some("session/"));
+        // After a login that failed once its stores were made: its session
+        // was stored as not started, and could not be stored as started.
+        host.fail_saving_after(Some("session/"), 1);
         host.fail_deleting(true);
         account
             .inner
@@ -3195,7 +3511,7 @@ pub(super) mod tests {
         assert!(!std::path::Path::new(&own).exists(), "its own stay");
         assert_eq!(held(), others, "the sign-out deleted another's stores");
 
-        host.fail_saving(Some("session/"));
+        host.fail_saving_after(Some("session/"), 1);
         account
             .inner
             .login_password(password(&homeserver.url))
@@ -3221,8 +3537,160 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A session stored for one sign-in, on `homeserver`.
+    fn session_of(homeserver: &str, sign_in: &str, staged: bool) -> StoredSession {
+        StoredSession {
+            stores: Some(Stores::name_for(sign_in)),
+            sign_in: Some(sign_in.to_owned()),
+            staged,
+            ..stored_session(homeserver, &sign_in.to_ascii_uppercase())
+        }
+    }
+
+    /// A login that stopped after the homeserver handed out its session and
+    /// before it started on it leaves the session stored as not started:
+    /// the next start ends it on the homeserver and deletes what it left,
+    /// and never uses it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_login_stopped_before_it_started_is_ended_at_the_next_start() {
+        use std::sync::atomic::Ordering;
+        let homeserver = counting_homeserver().await;
+        let (host, dir) = native_host();
+        let staged = session_of(&homeserver.url, "staged", true);
+        host.save("session/slot", &serde_json::to_string(&staged).unwrap())
+            .await
+            .unwrap();
+        leave_stores(host.as_ref(), Stores::Login(&Stores::name_for("staged")));
+
+        let (account, claims) = account_on(&homeserver.url, host.clone()).await;
+        drop(account.inner.lifecycle.lock().await);
+        assert_eq!(homeserver.logouts.load(Ordering::SeqCst), 1);
+        assert!(!has_unended(host.as_ref(), "slot").await);
+        assert_eq!(host.load("session/slot").await.unwrap(), None);
+        assert_eq!(slot_holds(host.as_ref()), Vec::<String>::new());
+        assert_eq!(account.current_summary().phase, AccountPhase::Pending);
+        assert!(matches!(*account.inner.phase.borrow(), Phase::NoSession));
+        assert_eq!(
+            *claims.0.lock().unwrap(),
+            ["cleanup slot FailedLogin", "release slot cleaned"]
+        );
+        assert_eq!(
+            super::super::stored_cleanup(host.as_ref(), "slot")
+                .await
+                .unwrap(),
+            None
+        );
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sign-out is recorded before anything of it is undone. One that
+    /// cannot be recorded changes nothing: the account runs on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sign_out_that_cannot_be_recorded_changes_nothing() {
+        use std::sync::atomic::Ordering;
+        let homeserver = counting_homeserver().await;
+        let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
+        let host = crate::host::flaky::FlakyHost::new(&dir);
+        let (account, _claims) = account_on(&homeserver.url, host.clone()).await;
+        account
+            .inner
+            .login_password(password(&homeserver.url))
+            .await
+            .expect("signed in");
+        let stored = host.load("session/slot").await.unwrap();
+
+        host.fail_saving(Some("registry"));
+        account.inner.logout().await.expect_err("not recorded");
+        host.fail_saving(None);
+        assert!(matches!(*account.inner.phase.borrow(), Phase::Active(_)));
+        assert_eq!(homeserver.logouts.load(Ordering::SeqCst), 0);
+        assert_eq!(host.load("session/slot").await.unwrap(), stored);
+
+        account.inner.logout().await.expect("signed out");
+        assert_eq!(homeserver.logouts.load(Ordering::SeqCst), 1);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nothing an account stores for a sign-in brings it back once it was
+    /// signed out: a token refreshed late does not store the session again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_session_signed_out_is_never_stored_again() {
+        let homeserver = counting_homeserver().await;
+        let (account, _claims, dir) = test_account(&homeserver.url).await;
+        account
+            .inner
+            .login_password(password(&homeserver.url))
+            .await
+            .expect("signed in");
+        let Phase::Active(active) = account.inner.phase.borrow().clone() else {
+            panic!("the account is not signed in");
+        };
+        let (client, sign_in, stores) = (
+            active.client.clone(),
+            active.sign_in.clone(),
+            active.stores.clone(),
+        );
+        drop(active);
+        account.inner.logout().await.expect("signed out");
+        let refused = account
+            .inner
+            .save_session(&client, &sign_in, stores.as_deref(), false)
+            .await
+            .expect_err("not stored again");
+        assert_eq!(refused.code, ErrorCode::Cancelled);
+        let host = account.inner.host.clone();
+        assert_eq!(host.load("session/slot").await.unwrap(), None);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A cleanup deletes what its own sign-in stored, and nothing of a
+    /// later one, nor anything a damaged record names.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_cleanup_touches_only_its_own_sign_in() {
+        let (host, dir) = native_host();
+        let later = session_of("https://matrix.example.org", "later", false);
+        host.save("session/slot", &serde_json::to_string(&later).unwrap())
+            .await
+            .unwrap();
+        leave_stores(host.as_ref(), Stores::Login(&Stores::name_for("earlier")));
+        leave_stores(host.as_ref(), Stores::Login(&Stores::name_for("later")));
+        let cleanup = |stores: &str| Cleanup {
+            op: CleanupOp::SignOut,
+            sign_in: Some("earlier".to_owned()),
+            stores: Some(stores.to_owned()),
+            ends: Ends::Freed,
+        };
+
+        // A name no sign-in makes names nothing.
+        for name in ["", "login-", "login-../later", "slot", "login-LATER"] {
+            erase(host.as_ref(), "slot", &cleanup(name), true)
+                .await
+                .expect("erased");
+            assert_eq!(slot_holds(host.as_ref()).len(), 2, "{name}");
+        }
+        erase(
+            host.as_ref(),
+            "slot",
+            &cleanup(&Stores::name_for("earlier")),
+            true,
+        )
+        .await
+        .expect("erased");
+        assert_eq!(slot_holds(host.as_ref()), vec![Stores::name_for("later")]);
+        assert_eq!(
+            host.load("session/slot").await.unwrap(),
+            Some(serde_json::to_string(&later).unwrap()),
+            "the later sign-in's session stays"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A login that was never finished is forgotten at the start only once
-    /// its stores are gone. Until then its slot starts, shown unfinished.
+    /// its stores are gone. Until then its slot stays, shown unfinished, and
+    /// nothing starts on it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_unfinished_login_is_forgotten_only_once_its_stores_are_gone() {
         let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
@@ -3240,26 +3708,26 @@ pub(super) mod tests {
 
         host.fail_deleting(true);
         let backend = crate::Backend::start(host.clone()).await.unwrap();
+        // Given time to try.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert_eq!(backend.inner.app.slot_of(&pending), Some(slot.clone()));
-        let account = backend
-            .inner
-            .accounts
-            .lock()
-            .unwrap()
-            .get(&slot)
-            .cloned()
-            .expect("the slot started");
-        drop(account.inner.lifecycle.lock().await);
-        assert_eq!(
-            account.current_summary().attention,
-            Some(Attention::TeardownUnfinished)
-        );
+        assert!(!backend.inner.accounts.lock().unwrap().contains_key(&slot));
+        let listed = backend.inner.app.accounts();
+        let listed = listed.iter().find(|s| s.slot == slot).unwrap();
+        assert_eq!(listed.attention, Some(Attention::TeardownUnfinished));
+        assert!(left.exists());
         backend.shutdown().await;
-        drop((account, backend));
+        drop(backend);
 
         host.fail_deleting(false);
         let backend = crate::Backend::start(host.clone()).await.unwrap();
-        assert_eq!(backend.inner.app.slot_of(&pending), None);
+        tokio::time::timeout(WAIT, async {
+            while backend.inner.app.slot_of(&pending).is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("forgotten");
         assert!(!left.exists());
         backend.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);

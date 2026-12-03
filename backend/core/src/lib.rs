@@ -51,7 +51,11 @@ pub use host::{Host, MediaSession};
 use matrix_sdk::executor::spawn;
 use serde_json::Value;
 
-use crate::{app::pending_key, conn::to_json, error::Result};
+use crate::{
+    app::{Cleanup, pending_key},
+    conn::to_json,
+    error::Result,
+};
 
 struct Inner {
     host: Arc<dyn Host>,
@@ -79,7 +83,7 @@ impl Backend {
             app,
             mut slots,
             abandoned,
-            removing,
+            mut removing,
         } = AppBackend::load(host.clone()).await?;
         let backend = Self {
             inner: Arc::new(Inner {
@@ -90,25 +94,19 @@ impl Backend {
             }),
         };
         for slot in abandoned {
-            // A login that was never finished left at most empty stores.
-            // Nothing else runs this process's accounts. What the slot
-            // holds goes first: a login forgotten while its stores could not
-            // be deleted would leave them with nothing to delete them later.
-            // Such a slot starts instead, which tries again and keeps it
-            // from being offered to a login until they are gone.
-            if let Err(error) = host.delete_stores(&slot, None).await {
-                tracing::warn!(%error, %slot, "could not delete what an unfinished login left");
-                slots.push(slot);
-                continue;
-            }
-            match backend.inner.app.prune_abandoned(&slot).await {
-                Ok(true) => {
-                    if let Err(error) = host.remove(&format!("session/{slot}")).await {
-                        tracing::warn!(%error, %slot, "could not delete an unfinished login's session");
-                    }
+            // A login that was never finished left at most empty stores and
+            // perhaps a session to end. Nothing else runs this process's
+            // accounts. Recorded as a removal before anything goes, and
+            // finished with the removals below.
+            match backend.inner.app.begin_prune(&slot).await {
+                Ok(Some(_)) => removing.push(slot),
+                Ok(None) => {}
+                Err(error) => {
+                    // Started instead, which keeps it from being offered to
+                    // a login until what it holds is gone.
+                    tracing::warn!(%error, %slot, "could not forget an unfinished login");
+                    slots.push(slot);
                 }
-                Ok(false) => {}
-                Err(error) => tracing::warn!(%error, %slot, "could not forget an unfinished login"),
             }
         }
         for slot in slots {
@@ -323,13 +321,14 @@ impl Inner {
     /// the registry. The entry stays until everything stored for it is
     /// gone. Says whether the homeserver took the end of its session.
     async fn finish_removal(&self, slot: &str) -> Result<bool> {
+        let cleanup = self.app.cleanup_of(slot).unwrap_or_else(Cleanup::removal);
         let account = self.accounts.lock().unwrap().get(slot).cloned();
         let session_ended = match account {
             Some(account) => account.wipe().await?,
             // Not running: what it stored is all that is left.
-            None => account::wipe_stored(self.host.as_ref(), slot).await?,
+            None => account::erase(self.host.as_ref(), slot, &cleanup, true).await?,
         };
-        self.app.remove(slot).await?;
+        self.app.finish_cleanup(slot, &cleanup).await?;
         self.accounts.lock().unwrap().remove(slot);
         Ok(session_ended)
     }
@@ -401,7 +400,7 @@ impl Inner {
                 // Recorded before anything goes: a login of its user no
                 // longer switches to it, and a removal that stops part way
                 // is finished, by the next or at the next start.
-                self.app.mark_removing(&slot).await?;
+                self.app.begin_cleanup(&slot, Cleanup::removal()).await?;
                 // Read before the removal deletes the session.
                 let never_reached = account::stored_never_reached(self.host.as_ref(), &slot).await;
                 let session_ended = self.finish_removal(&slot).await?;

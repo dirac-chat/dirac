@@ -1494,10 +1494,6 @@ impl Inner {
             .send_replace(Arc::new(Rules::new(rules)));
         Ok(())
     }
-
-    pub(super) async fn forget_unread_rules(&self) {
-        let _ = self.host.remove(&rules_key(&self.slot)).await;
-    }
 }
 
 impl Active {

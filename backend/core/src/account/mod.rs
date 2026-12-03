@@ -100,7 +100,8 @@ use crate::{
     host::Host,
 };
 
-pub use auth::{end_unended, has_unended, stored_never_reached, stranded_key, wipe_stored};
+pub use crate::app::{Cleanup, CleanupOp, Ends, stored_cleanup};
+pub use auth::{end_unended, erase, has_unended, stored_never_reached, stranded_key};
 
 /// What an account needs from the registry that lists it: the registry
 /// decides which slot an MXID names, and names one slot at most.
@@ -116,6 +117,15 @@ pub trait Claims: matrix_sdk::SendOutsideWasm + matrix_sdk::SyncOutsideWasm + 's
     /// Gives the slot's user up: the slot is a blank login again. With an
     /// `attempt`, only if the claim is still that login's.
     async fn release(&self, slot: &str, attempt: Option<&str>) -> Result<()>;
+
+    /// Records the cleanup of the slot's sign-in before anything of it is
+    /// changed (see `AppBackend::begin_cleanup`), and returns the cleanup in
+    /// force. On failure nothing was recorded.
+    async fn begin_cleanup(&self, slot: &str, cleanup: Cleanup) -> Result<Cleanup>;
+
+    /// Ends the slot's cleanup of `cleanup`'s sign-in, once everything of it
+    /// is gone: the slot is a blank login again, or gone.
+    async fn finish_cleanup(&self, slot: &str, cleanup: &Cleanup) -> Result<()>;
 }
 
 /// What a login's claim on its user came to.
@@ -178,6 +188,13 @@ pub(crate) struct Active {
     pub sync: Arc<SyncService>,
     pub room_list: matrix_sdk_ui::room_list_service::RoomList,
     pub user_id: OwnedUserId,
+    /// The sign-in this session is: a random ID minted when the homeserver
+    /// handed the session out, which names it in the registry and in
+    /// everything stored for it.
+    pub sign_in: String,
+    /// The name of the sign-in's stores; None for the slot's own location,
+    /// of a session from before each sign-in had stores of its own.
+    pub stores: Option<String>,
     pub timelines: timeline::Timelines,
     pub notifications: notifications::Feed,
     /// Told when a command changed the account's devices.
