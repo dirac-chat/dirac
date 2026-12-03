@@ -34,8 +34,9 @@
 //! - **Behind**: neither (the device was away, a busy room got more than a
 //!   sync brings back, or the SDK unloaded what it held). The SDK unloads the
 //!   events before a gap, but the ledger keeps the messages found before, so
-//!   what is shown is the ledger joined with what the look found. That is no
-//!   more than what is really unread (every entry was found unread, and stays
+//!   what is shown is the ledger joined with what the look found, and never
+//!   less than the homeserver's counts (see below). The ledger is no more
+//!   than what is really unread (every entry was found unread, and stays
 //!   until it is read or removed), and it never goes down while the room is
 //!   behind. The history is fetched back to the receipt meanwhile (or to the
 //!   last complete look), and the counts climb as it comes in.
@@ -52,11 +53,13 @@
 //! The homeserver's counts are in its own units (its push rules, not this
 //! device's; Tuwunel and Continuwuity count redacted messages and messages
 //! they deliver only with the next sync), so they never raise a count the
-//! events can give. They are used only while the events cannot be had: a
-//! room whose history fetch failed or did not reach its receipt yet (the
-//! fetch goes on, a run at a time, and after a failure tries again later),
-//! and not in an encrypted room, where the homeserver counts what it cannot
-//! read.
+//! events give once they are all there. Until then (a room that is behind,
+//! encrypted or not, waiting for its history or past the most one receipt
+//! may fetch, and a room not counted yet) a room shows at least the
+//! homeserver's notification and highlight counts as the SDK holds them:
+//! what earlier versions showed, so no unread room shows zero and no mention
+//! is hidden while the history is missing. When the history makes the room
+//! exact, a homeserver that counted more gives way to the exact count.
 //!
 //! # One writer per room
 //!
@@ -516,6 +519,10 @@ pub(crate) struct Counting {
     /// read it: a room that is behind shows what it found so far.
     #[cfg_attr(not(test), allow(dead_code))]
     pub behind: bool,
+    /// The homeserver's counts raised what the events gave: once the room
+    /// is exact, the count can go down to what the events give.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub floored: bool,
     pub server: ServerUnread,
     /// The rules it was counted by.
     pub rules: Arc<Rules>,
@@ -624,6 +631,12 @@ impl Pacer {
     pub fn set_open(&self, open: bool) {
         self.open.send_replace(open);
         self.changed.notify_waiters();
+    }
+
+    /// Waits until pages may go.
+    async fn opened(&self) {
+        let mut open = self.open.subscribe();
+        let _ = open.wait_for(|open| *open).await;
     }
 
     /// Keeps the room from being paged back for the counts while the
@@ -742,9 +755,6 @@ struct Chase {
     /// Pages fetched, and their events, for this receipt.
     pages: u32,
     events: usize,
-    /// The last run did not reach the target: the homeserver's counts stand
-    /// in where they can until one does.
-    stuck: bool,
 }
 
 /// Fetches the history of rooms that are behind. A room is paged back
@@ -783,15 +793,6 @@ impl Default for Chases {
 }
 
 impl Chases {
-    /// Whether paging the room back for this receipt has not reached it
-    /// yet, after a run that failed or ended short.
-    fn stuck(&self, room_id: &RoomId, receipt: &Option<OwnedEventId>) -> bool {
-        matches!(
-            self.chased.lock().unwrap().get(room_id),
-            Some((at, chase)) if at == receipt && chase.stuck
-        )
-    }
-
     /// Whether the room may be paged back now (it is not already); marks it
     /// as running and gives the failures in a row so far.
     fn begin(&self, room_id: &RoomId, receipt: &Option<OwnedEventId>) -> Option<u32> {
@@ -880,9 +881,8 @@ impl Chases {
                 };
             }
             if how.failed() {
-                // Stuck from now (the homeserver's counts stand in), but not
-                // tried again at once: the next sync would start it straight
-                // away, over and over while the network is gone.
+                // Not tried again at once: the next sync would start it
+                // straight away, over and over while the network is gone.
                 Self::finish(&chased, &room_id, &target.receipt, how, true);
                 let _ = ended.send(room_id.clone());
                 sleep(backoff(retry, failures + 1)).await;
@@ -931,7 +931,6 @@ impl Chases {
                 How::Waited | How::Yielded => {}
                 How::Reached => *chase = Chase::default(),
                 How::Short { .. } | How::Failed => {
-                    chase.stuck = true;
                     if how.failed() {
                         chase.failures += 1;
                     }
@@ -1047,14 +1046,17 @@ impl Book {
             return counting;
         }
         let unread = room.unread_notification_counts();
+        let held = sdk_counts(room);
+        let counts = held.at_least(server_counts(room));
         Counting {
-            counts: sdk_counts(room),
+            counts,
             kind: RoomKind {
                 direct: room.is_direct().await.unwrap_or(false),
                 encrypted: room.encryption_state().is_encrypted(),
             },
             entries: Arc::default(),
             behind: true,
+            floored: counts != held,
             server: ServerUnread {
                 notifications: clamp_u32(unread.notification_count),
                 highlights: clamp_u32(unread.highlight_count),
@@ -1183,11 +1185,16 @@ impl Book {
             highlights: clamp_u32(unread.highlight_count),
         };
         let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+            // Nothing to count from: what the SDK counts, and at least the
+            // homeserver's counts.
+            let held = sdk_counts(room);
+            let counts = held.at_least(server_counts(room));
             return Counting {
-                counts: sdk_counts(room),
+                counts,
                 kind,
                 entries: Arc::default(),
-                behind: false,
+                behind: true,
+                floored: counts != held,
                 server,
                 rules: rules.clone(),
             };
@@ -1476,19 +1483,20 @@ impl Book {
             .values()
             .fold(Counts::default(), |sum, entry| sum.plus(entry.counts));
         let behind = !exact;
+        let mut floored = false;
         if behind {
             let receipt = ledger.position.as_ref().and_then(|p| p.receipt.clone());
-            if !kind.encrypted && self.chases.stuck(room_id, &receipt) {
-                // The history cannot be had (a fetch failed, came back with
-                // nothing, or reached the most one receipt may fetch): the
-                // homeserver's counts are all there is, as it sends them now
-                // (it lowers them when it counted too much). Taken as they
-                // are: which redacted message it still counts (Tuwunel and
-                // Continuwuity count one until it is read, Synapse does not)
-                // cannot be told, and taking one off the wrong message could
-                // hide a mention.
-                counts = counts.at_least(look.server);
-            }
+            // Until the history is there (it is fetched, it waits for its
+            // turn, it failed, or it reached the most one receipt may
+            // fetch), at least the homeserver's counts, encrypted or not, as
+            // it sends them now (it lowers them when it counted too much).
+            // Taken as they are: which redacted message it still counts
+            // (Tuwunel and Continuwuity count one until it is read, Synapse
+            // does not) cannot be told, and taking one off the wrong message
+            // could hide a mention.
+            let held = counts;
+            counts = counts.at_least(look.server);
+            floored = counts != held;
             if !muted {
                 let target = Target {
                     receipt,
@@ -1506,6 +1514,7 @@ impl Book {
             kind,
             entries: Arc::new(entries),
             behind,
+            floored,
             server,
             rules: rules.clone(),
         }
@@ -1725,7 +1734,15 @@ pub(super) async fn drive(
         rx.changed().await.ok()?;
         Some((Wake::All, rx))
     });
+    // Every room once the room list has settled: a room the store brought
+    // back that no sync touches is counted too.
+    let pacer = book.pacer().clone();
+    let settled = stream::once(async move {
+        pacer.opened().await;
+        Wake::All
+    });
     let wakes: Vec<BoxStream<Wake>> = vec![
+        boxed(settled),
         boxed(synced),
         boxed(notable),
         boxed(events),

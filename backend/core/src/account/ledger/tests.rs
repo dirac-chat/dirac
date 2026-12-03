@@ -31,7 +31,8 @@ enum Why {
     Read,
     /// A message was redacted.
     Redacted,
-    /// The homeserver lowered its count, where it stands in.
+    /// The homeserver lowered its count, where it stands in, or the room
+    /// became exact below the homeserver's count it showed.
     Server,
 }
 
@@ -48,6 +49,8 @@ struct Lab {
     /// Every count published, with why it may be lower than the one before.
     published: Vec<(Counts, Why)>,
     why: Why,
+    /// The last count was raised to the homeserver's.
+    floored: bool,
 }
 
 impl Lab {
@@ -88,6 +91,7 @@ impl Lab {
             ts: 1_000,
             published: Vec::new(),
             why: Why::Nothing,
+            floored: false,
         };
         let me = lab.me();
         let state = vec![
@@ -282,10 +286,13 @@ impl Lab {
     async fn count(&mut self) -> Counting {
         let room = self.room();
         let counting = self.book.count(&room, &self.rules).await;
-        self.published.push((
-            counting.counts,
-            std::mem::replace(&mut self.why, Why::Nothing),
-        ));
+        let mut why = std::mem::replace(&mut self.why, Why::Nothing);
+        if why == Why::Nothing && self.floored {
+            // What the homeserver counted gives way to what the events give.
+            why = Why::Server;
+        }
+        self.floored = counting.floored;
+        self.published.push((counting.counts, why));
         counting
     }
 
@@ -714,7 +721,7 @@ async fn redacting_an_evicted_edit_clears_its_ping() {
     // A gap unloads the edit; its redaction comes with the gap's sync.
     let redaction = lab.redaction("$unsaid", "$edit");
     lab.history("gap", vec![reaction], Some("older")).await;
-    lab.sync_with(vec![redaction], (1, 1), Some("gap"), None)
+    lab.sync_with(vec![redaction], (0, 0), Some("gap"), None)
         .await;
     lab.why = Why::Redacted;
     let after = lab.count().await;
@@ -752,7 +759,8 @@ async fn the_homeservers_count_stands_in_where_history_cannot_be_had() {
     lab.endless_history().await;
     lab.sync_with(vec![two], (3, 0), Some("gap"), None).await;
     let mut caught_up = lab.book.caught_up();
-    assert_eq!(lab.count().await.counts.messages, 1);
+    // At once: the history is not there yet.
+    assert_eq!(lab.count().await.counts.messages, 3);
     let _ = tokio::time::timeout(Duration::from_secs(5), caught_up.recv()).await;
     assert_eq!(lab.count().await.counts.messages, 3);
     // The homeserver counts more, without events.
@@ -786,14 +794,12 @@ async fn the_homeservers_count_stands_in_where_history_cannot_be_had() {
     let (cache, _handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
     // The exact count is below the homeserver's, which counted the
     // redacted message: the one step down there is.
-    lab.why = Why::Server;
     let mut counting = lab.count().await;
     for _ in 0..10 {
         if !counting.behind {
             break;
         }
         cache.pagination().run_backwards_once(100).await.unwrap();
-        lab.why = Why::Server;
         counting = lab.count().await;
     }
     assert!(!counting.behind, "{:?}", lab.published);
@@ -858,8 +864,7 @@ async fn a_thread_reply_far_back_stays_counted() {
 }
 
 /// Paging a room back is never refused for good: never twice at once, but
-/// again after any number of failures; a room is stuck from its first
-/// failure until a run reaches the target.
+/// again after any number of failures.
 #[test]
 fn a_fetch_is_never_refused_for_good() {
     use super::{Chases, How};
@@ -871,10 +876,9 @@ fn a_fetch_is_never_refused_for_good() {
         assert_eq!(chases.begin(&room_id, &receipt), Some(failures));
         assert_eq!(chases.begin(&room_id, &receipt), None, "twice at once");
         Chases::finish(&chases.chased, &room_id, &receipt, How::Failed, false);
-        assert!(chases.stuck(&room_id, &receipt));
     }
-    // A run that fetched history without reaching the target is no failure,
-    // but the room stays stuck; reaching it ends both.
+    // A run that fetched history without reaching the target is no failure;
+    // reaching it starts afresh.
     assert_eq!(chases.begin(&room_id, &receipt), Some(100));
     Chases::finish(
         &chases.chased,
@@ -883,26 +887,22 @@ fn a_fetch_is_never_refused_for_good() {
         How::Short { fetched: 2000 },
         false,
     );
-    assert!(chases.stuck(&room_id, &receipt));
     assert_eq!(chases.begin(&room_id, &receipt), Some(100));
     Chases::finish(&chases.chased, &room_id, &receipt, How::Reached, false);
-    assert!(!chases.stuck(&room_id, &receipt));
+    assert_eq!(chases.begin(&room_id, &receipt), Some(0));
     // A new receipt starts afresh, and a run for the old one records
     // nothing.
     assert_eq!(chases.begin(&room_id, &other), Some(0));
     Chases::finish(&chases.chased, &room_id, &receipt, How::Failed, false);
-    assert!(!chases.stuck(&room_id, &other));
     assert_eq!(chases.begin(&room_id, &other), None);
-    // A failure makes the room stuck at once, while it waits to try again.
+    // A failure is not tried again while it waits.
     Chases::finish(&chases.chased, &room_id, &other, How::Failed, true);
-    assert!(chases.stuck(&room_id, &other));
     assert_eq!(
         chases.begin(&room_id, &other),
         None,
         "tried again while waiting"
     );
     Chases::finish(&chases.chased, &room_id, &other, How::Waited, false);
-    assert!(chases.stuck(&room_id, &other));
     assert_eq!(chases.begin(&room_id, &other), Some(1));
 }
 
@@ -1174,4 +1174,78 @@ async fn an_open_room_is_not_paged_back_for_its_count() {
     drop(viewing);
     assert_eq!(lab.settle().await.counts, counts(2, 0));
     lab.assert_never_back();
+}
+
+/// A room that is not exact yet (its history waits for its turn, or it is
+/// encrypted) shows at least the homeserver's counts, as earlier versions
+/// did: no zero for an unread room, no mention hidden.
+#[tokio::test]
+async fn a_room_not_yet_exact_shows_at_least_the_homeservers_counts() {
+    for encrypted in [false, true] {
+        let mut lab = Lab::new().await;
+        if encrypted {
+            let me = lab.me();
+            lab.apply(json!({
+                "state": { "events": [{
+                    "type": "m.room.encryption", "state_key": "", "sender": me,
+                    "event_id": "$encryption", "origin_server_ts": 6,
+                    "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                }] },
+            }))
+            .await;
+            assert!(lab.room().encryption_state().is_encrypted());
+        }
+        let one = lab.message("$one");
+        lab.sync(vec![one], (1, 0)).await;
+        let receipt = lab.receipt("$one", None);
+        lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+        lab.why = Why::Read;
+        assert_eq!(lab.count().await.counts, counts(0, 0));
+        lab.client
+            .event_cache()
+            .unwrap()
+            .clear_all_rooms()
+            .await
+            .unwrap();
+        // No history yet: the room list has not settled.
+        lab.book.pacer().set_open(false);
+        lab.endless_history().await;
+        // After a gap, one message held, and the homeserver counts three
+        // with a mention among the ones the gap skipped.
+        let two = lab.message("$two");
+        lab.sync_with(vec![two], (3, 1), Some("gap"), None).await;
+        let counting = lab.count().await;
+        assert!(counting.behind);
+        assert_eq!(
+            counting.counts,
+            counts(3, 1),
+            "encrypted: {encrypted}, {:?}",
+            lab.published
+        );
+    }
+}
+
+/// A room the store brought back that no sync touches is counted once the
+/// room list has settled, and not before.
+#[tokio::test]
+async fn every_room_is_counted_once_the_list_has_settled() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    lab.book.pacer().set_open(false);
+    let driver = lab.drive();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let room_id = lab.room_id.clone();
+    assert!(lab.book.published(&room_id).is_none(), "counted too early");
+    lab.book.pacer().set_open(true);
+    let mut published = None;
+    for _ in 0..50 {
+        published = lab.book.published(&room_id).map(|counting| counting.counts);
+        if published.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    driver.abort();
+    assert_eq!(published, Some(counts(1, 0)));
 }
