@@ -46,6 +46,8 @@ import {
   maybeDecodeHeicForDisplay,
 } from '../../../utils/media/codecs/heicCodec';
 import { AttachmentViewerOverlay } from '../../attachment-viewer';
+import { StartDownloadParams } from '../../../hooks/useMediaDownload';
+import { mediaStableId } from '../../../utils/downloadName';
 import { validBlurHash } from '../../../utils/blurHash';
 import { hiddenMediaKey, revealedMediaKey } from '../../../state/hiddenMedia';
 import { useMediaVisibility } from '../../../state/hooks/hiddenMedia';
@@ -55,6 +57,9 @@ type RenderViewerProps = {
   src: string;
   alt: string;
   requestClose: () => void;
+  // The attachment itself, which the viewer saves rather than what it shows
+  // (a thumbnail, or a JPEG made from a HEIC picture).
+  original?: StartDownloadParams;
 };
 type RenderImageProps = {
   style?: React.CSSProperties;
@@ -93,6 +98,7 @@ type ImageContentSource = {
 export type ImageContentProps = {
   packMedia?: boolean;
   body: string;
+  filename?: string;
   mimeType?: string;
   url: string;
   info?: IImageInfo & IThumbnailContent;
@@ -117,6 +123,7 @@ export const ImageContent = as<'div', ImageContentProps>(
     {
       className,
       body,
+      filename,
       mimeType,
       packMedia = false,
       url,
@@ -468,6 +475,22 @@ export const ImageContent = as<'div', ImageContentProps>(
     const revealTooltipText = visibility.tooltip;
     const hideTooltipText = mediaHideActionTooltip(visibility.hideAction, visibility.reason);
 
+    const original = useMemo<StartDownloadParams | undefined>(() => {
+      const src = mxcUrlToHttp(mx, url, useAuthentication);
+      if (!src) return undefined;
+      return {
+        src,
+        encInfo,
+        mimeType: mimeType ?? info?.mimetype,
+        filename,
+        body,
+        stableId: mediaStableId(encInfo, url),
+        nameUrl: url,
+        kind: 'image',
+        size: typeof info?.size === 'number' ? info.size : undefined,
+      };
+    }, [mx, url, useAuthentication, encInfo, mimeType, info, filename, body]);
+
     return (
       <Box
         className={classNames(css.RelativeBase, className)}
@@ -484,6 +507,7 @@ export const ImageContent = as<'div', ImageContentProps>(
               src: srcForCurrent,
               alt: body,
               requestClose: () => setViewer(false),
+              original,
             })}
           </AttachmentViewerOverlay>
         )}

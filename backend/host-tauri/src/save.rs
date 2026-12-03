@@ -88,6 +88,8 @@ pub(crate) struct Saves {
     /// Where downloads wait (in the app's cache).
     dir: PathBuf,
     ops: Mutex<HashMap<String, Op>>,
+    /// The temporary files this run's saves make beside a picked place.
+    journal: crate::unfinished::Journal,
 }
 
 struct Op {
@@ -165,15 +167,21 @@ const CANCELLED: &str = "cancelled";
 
 impl Saves {
     pub(crate) fn new(dir: PathBuf) -> Arc<Self> {
+        let journal =
+            crate::unfinished::Journal::new(dir.with_file_name("unfinished-saves"), new_handle());
         Arc::new(Self {
             dir,
             ops: Mutex::new(HashMap::new()),
+            journal,
         })
     }
 
-    /// Removes whatever an earlier run left in the cache.
+    /// Removes whatever an earlier run left in the cache, and the
+    /// temporary files beside a picked place that a save it did not finish
+    /// left (see [`Content::replace_at`]).
     pub(crate) fn clean(&self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+        self.journal.clean();
     }
 
     /// Ends every operation of a window: a reload or its end.
@@ -405,7 +413,7 @@ impl Saves {
 }
 
 /// A handle no page can guess: 128 random bits.
-fn new_handle() -> String {
+pub(crate) fn new_handle() -> String {
     format!(
         "{}{}",
         dirac_core::util::random_id(),
@@ -419,8 +427,9 @@ fn end(op: Op) {
     drop(op.step);
 }
 
-/// Makes `dir`, readable by the user alone.
-fn private_dir(dir: &Path) -> std::io::Result<()> {
+/// Makes `dir`, readable by the user alone on Unix. On Windows it takes
+/// the access its parent passes on (for the app's own data, the user's).
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -434,8 +443,9 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
-/// Makes a new file at `path`, readable and writable by the user alone.
-fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
+/// Makes a new file at `path`, readable and writable by the user alone on
+/// Unix. On Windows it takes the access its folder passes on.
+pub(crate) fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -449,7 +459,8 @@ fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
 /// Makes a new file at `path` for the user, with the access a new file of
 /// theirs gets (the usual mode less their umask), or, for a secret, readable
 /// and writable by them alone. The mode is given when the file is made, so
-/// that the umask applies and nothing is changed afterwards.
+/// that the umask applies and nothing is changed afterwards. On Windows
+/// `secret` changes nothing: the file takes the access its folder passes on.
 fn new_file(path: &Path, secret: bool) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -632,7 +643,8 @@ pub(crate) enum Content {
     /// Bytes the page staged.
     Bytes(Vec<u8>),
     /// Bytes the page staged as a secret (a recovery key, exported keys):
-    /// saved readable by the user alone.
+    /// saved readable by the user alone on Linux and macOS (see
+    /// [`new_file`]; through Android's document picker the provider decides).
     Secret(Vec<u8>),
 }
 
@@ -642,6 +654,13 @@ const COPY_PART: usize = 1024 * 1024;
 impl Content {
     fn is_secret(&self) -> bool {
         matches!(self, Content::Secret(_))
+    }
+
+    /// Whether the saved file is marked as downloaded from the internet:
+    /// everything the page saves comes from a message (an attachment, a
+    /// linked picture, a PDF) but a secret, which the app made itself.
+    fn came_from_the_internet(&self) -> bool {
+        !self.is_secret()
     }
 
     /// Writes the content to `file` and makes it durable, unless `stopped`
@@ -714,7 +733,10 @@ impl Content {
             if linking && let Content::Downloaded(part) = &self {
                 match std::fs::hard_link(&part.path, &candidate) {
                     // The cache's name goes when `self` is dropped.
-                    Ok(()) => return Ok(candidate),
+                    Ok(()) => {
+                        published_sync(dir);
+                        return Ok(candidate);
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                     // Another file system, or one without links: copied.
                     Err(_) => linking = false,
@@ -727,7 +749,10 @@ impl Content {
             };
             let written = self.copy_into(&mut file, stopped);
             return match written {
-                Ok(()) => Ok(candidate),
+                Ok(()) => {
+                    published_sync(dir);
+                    Ok(candidate)
+                }
                 Err(e) => {
                     // The file was made here a moment ago, for this.
                     drop(file);
@@ -742,8 +767,17 @@ impl Content {
     /// Puts the content at `dest`, which the user picked, replacing a file
     /// there only once the new one is complete: a download is moved into
     /// place, anything else is written to a new file beside `dest` first.
-    /// A failure leaves `dest` as it was.
-    fn replace_at(self, dest: &Path, stopped: &watch::Receiver<bool>) -> std::io::Result<()> {
+    /// A failure leaves `dest` as it was. Once this answers, the file is on
+    /// disk, and except on Windows (see [`sync_dir`]) so is its name. A
+    /// temporary file beside `dest` is noted in
+    /// `journal` until it is in place or gone, so that one an end of the
+    /// app left behind goes when the app next starts.
+    fn replace_at(
+        self,
+        dest: &Path,
+        stopped: &watch::Receiver<bool>,
+        journal: Option<&crate::unfinished::Journal>,
+    ) -> std::io::Result<()> {
         let interrupted = || std::io::Error::new(std::io::ErrorKind::Interrupted, CANCELLED);
         let secret = self.is_secret();
         // The new file keeps the access of the one it replaces; a secret is
@@ -763,6 +797,7 @@ impl Content {
                 return Err(interrupted());
             }
             if std::fs::rename(&part.path, dest).is_ok() {
+                published_sync(dest.parent().unwrap_or(Path::new(".")));
                 return Ok(());
             }
         }
@@ -770,17 +805,57 @@ impl Content {
         let dir = dest
             .parent()
             .ok_or_else(|| std::io::Error::other("no folder to save in"))?;
-        let temporary = dir.join(format!(".{}.dirac-part", new_handle()));
-        let mut file = new_file(&temporary, secret)?;
+        let handle = new_handle();
+        let name = temporary_name(&handle);
+        let temporary = dir.join(&name);
+        let note = journal
+            .map(|journal| {
+                journal
+                    .begin(&handle, dir, &name)
+                    .map(|note| (journal, note))
+            })
+            .transpose()?;
+        let forget = |note: Option<(&crate::unfinished::Journal, PathBuf)>| {
+            if let Some((journal, note)) = note {
+                journal.done(&note);
+            }
+        };
+        // The user's alone until it is complete and in place.
+        let mut file = match new_file(&temporary, true) {
+            Ok(file) => file,
+            Err(e) => {
+                forget(note);
+                return Err(e);
+            }
+        };
+        if let Some((journal, note_path)) = &note
+            && let Err(e) = journal.made(note_path, &file)
+        {
+            drop(file);
+            let _ = std::fs::remove_file(&temporary);
+            journal.done(note_path);
+            return Err(e);
+        }
+        // Then the access of the file it replaces, or of a new file of the
+        // user's.
         #[cfg(unix)]
-        let kept = match keep {
-            Some(mode) if !secret => set_mode(&file, mode),
-            _ => Ok(()),
+        let published = |file: &std::fs::File| match keep {
+            _ if secret => Ok(()),
+            Some(mode) => set_mode(file, mode),
+            // Found in the journal's own folder, never in the user's.
+            None => set_mode(
+                file,
+                usual_mode(&match journal {
+                    Some(journal) => journal.folder()?,
+                    None => dir.to_owned(),
+                })?,
+            ),
         };
         #[cfg(not(unix))]
-        let kept = Ok(());
-        let written = kept
-            .and_then(|()| self.copy_into(&mut file, stopped))
+        let published = |_: &std::fs::File| Ok(());
+        let written = self
+            .copy_into(&mut file, stopped)
+            .and_then(|()| published(&file))
             .and_then(|()| {
                 if *stopped.borrow() {
                     Err(interrupted())
@@ -791,8 +866,45 @@ impl Content {
         if written.is_err() {
             drop(file);
             let _ = std::fs::remove_file(&temporary);
+        } else {
+            published_sync(dir);
         }
+        // Renamed or removed: nothing to clean up after.
+        forget(note);
         written
+    }
+}
+
+/// The name of the temporary file a save of `handle` makes beside the
+/// place the user picked.
+pub(crate) fn temporary_name(handle: &str) -> String {
+    format!(".{handle}.dirac-part")
+}
+
+/// Makes what was put in `dir` (a new name, a rename) last through a crash
+/// of the system: a file's own sync does not cover its name.
+///
+/// On Windows this does nothing: a folder cannot be opened there to be
+/// synced without a handle std does not make, so a name put there in the
+/// moment before a crash of the system may be lost.
+pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if tests::FAIL_SYNC.get() {
+        return Err(std::io::Error::other("the folder could not be synced"));
+    }
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// Syncs `dir` after a file was put there under its name. The file is
+/// saved by then whatever this does, so a failure is logged, never
+/// reported as a failed save.
+fn published_sync(dir: &Path) {
+    if let Err(e) = sync_dir(dir) {
+        tracing::warn!(dir = %dir.display(), "the saved file's folder could not be synced: {e}");
     }
 }
 
@@ -847,9 +959,13 @@ pub(crate) async fn save<R: Runtime>(
         tauri::async_runtime::spawn_blocking(move || {
             std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("creating the download folder: {e}"))?;
-            content
+            let mark = content.came_from_the_internet();
+            let path = content
                 .put_new(&dir, &name, &stopped)
                 .map_err(|e| failure("saving the file", e))?;
+            if mark {
+                mark_from_the_internet(&path);
+            }
             Ok(Saved::Saved)
         })
         .await
@@ -872,6 +988,36 @@ pub(crate) async fn save<R: Runtime>(
         .await
         .map_err(|e| e.to_string())?
     }
+}
+
+/// What Windows reads from a file's `Zone.Identifier` stream to know that it
+/// came from the internet (zone 3), and to ask before it runs: the "Mark of
+/// the Web" the webview's own downloads carried in earlier versions.
+#[cfg_attr(not(windows), allow(dead_code))]
+const FROM_THE_INTERNET: &str = "[ZoneTransfer]\r\nZoneId=3\r\n";
+
+/// The name of the `Zone.Identifier` stream of the file at `path`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn zone_stream(path: &Path) -> std::ffi::OsString {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    stream
+}
+
+/// Marks a saved file as downloaded from the internet, on Windows. A file
+/// system without streams (FAT) keeps no mark, which is logged; the file is
+/// saved all the same.
+fn mark_from_the_internet(path: &Path) {
+    #[cfg(windows)]
+    if let Err(error) = std::fs::write(zone_stream(path), FROM_THE_INTERNET) {
+        tracing::warn!(
+            path = %path.display(),
+            %error,
+            "could not mark a saved file as downloaded from the internet"
+        );
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 /// The message of a failed save: `cancelled` for a cancel, so the page
@@ -910,15 +1056,31 @@ fn write_picked<R: Runtime>(
     content: Content,
     stopped: &watch::Receiver<bool>,
 ) -> Result<(), String> {
+    let mark = content.came_from_the_internet();
     match picked {
-        tauri_plugin_dialog::FilePath::Path(path) => content
-            .replace_at(&path, stopped)
-            .map_err(|e| failure("saving the file", e)),
+        tauri_plugin_dialog::FilePath::Path(path) => {
+            content
+                .replace_at(
+                    &path,
+                    stopped,
+                    Some(&app.state::<crate::HostState>().saves.journal),
+                )
+                .map_err(|e| failure("saving the file", e))?;
+            if mark {
+                mark_from_the_internet(&path);
+            }
+            Ok(())
+        }
         // A document provider replaces nothing atomically: the document the
         // user picked is written in place, and a failure along the way
         // leaves it incomplete, which the user is told.
         #[cfg(target_os = "android")]
         tauri_plugin_dialog::FilePath::Url(url) => {
+            // Opening the document empties it: a cancel that came while the
+            // dialog closed stops here, before anything is lost.
+            if *stopped.borrow() {
+                return Err(CANCELLED.to_owned());
+            }
             let mut file = app
                 .state::<crate::documents::Documents<R>>()
                 .open_picked(url.as_str())
@@ -930,13 +1092,20 @@ fn write_picked<R: Runtime>(
         }
         #[cfg(not(target_os = "android"))]
         tauri_plugin_dialog::FilePath::Url(url) => {
-            let _ = app;
             let path = url
                 .to_file_path()
                 .map_err(|_| format!("cannot write to {url}"))?;
             content
-                .replace_at(&path, stopped)
-                .map_err(|e| failure("saving the file", e))
+                .replace_at(
+                    &path,
+                    stopped,
+                    Some(&app.state::<crate::HostState>().saves.journal),
+                )
+                .map_err(|e| failure("saving the file", e))?;
+            if mark {
+                mark_from_the_internet(&path);
+            }
+            Ok(())
         }
     }
 }
@@ -1018,11 +1187,65 @@ pub(crate) fn file_name(name: &str) -> String {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// Makes `sync_dir` fail on this test's thread.
+        pub(super) static FAIL_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn a_saved_file_is_saved_even_when_its_folder_cannot_be_synced() {
+        let dir = dir();
+        FAIL_SYNC.set(true);
+        // Bytes, put under a new name.
+        let saved = Content::Bytes(b"one".to_vec())
+            .put_new(&dir, "one.bin", &go())
+            .unwrap();
+        assert_eq!(std::fs::read(&saved).unwrap(), b"one");
+        // A download, linked under a new name.
+        let saved = part_with(&dir, b"two")
+            .put_new(&dir, "two.bin", &go())
+            .unwrap();
+        assert_eq!(std::fs::read(&saved).unwrap(), b"two");
+        // Bytes, put in a picked place.
+        let dest = dir.join("three.bin");
+        Content::Bytes(b"three".to_vec())
+            .replace_at(&dest, &go(), None)
+            .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"three");
+        // A download, moved to a picked place.
+        let dest = dir.join("four.bin");
+        part_with(&dir, b"four")
+            .replace_at(&dest, &go(), None)
+            .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"four");
+        FAIL_SYNC.set(false);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn dir() -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("dirac-save-{}", dirac_core::util::random_id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn what_comes_from_a_message_is_marked_as_from_the_internet() {
+        // Windows reads this as the internet zone, as it read the webview's
+        // downloads before.
+        assert_eq!(FROM_THE_INTERNET, "[ZoneTransfer]\r\nZoneId=3\r\n");
+        assert_eq!(
+            zone_stream(Path::new("C:/Users/a/Downloads/photo.jpg")),
+            std::ffi::OsString::from("C:/Users/a/Downloads/photo.jpg:Zone.Identifier")
+        );
+        assert!(Content::Bytes(b"a picture".to_vec()).came_from_the_internet());
+        // A recovery key or exported keys are the app's own.
+        assert!(!Content::Secret(b"key".to_vec()).came_from_the_internet());
+        let dir = std::env::temp_dir().join(format!("dirac-mark-{}", new_handle()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (part, _) = Saves::new(dir.clone()).new_part().unwrap();
+        assert!(Content::Downloaded(part).came_from_the_internet());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn go() -> watch::Receiver<bool> {
@@ -1155,25 +1378,29 @@ mod tests {
         stop.send(true).unwrap();
         assert!(
             Content::Bytes(b"new".to_vec())
-                .replace_at(&dest, &stopped)
+                .replace_at(&dest, &stopped, None)
                 .is_err()
         );
-        assert!(part_with(&dir, b"new").replace_at(&dest, &stopped).is_err());
+        assert!(
+            part_with(&dir, b"new")
+                .replace_at(&dest, &stopped, None)
+                .is_err()
+        );
         assert_eq!(std::fs::read(&dest).unwrap(), b"the user's old file");
         // A destination that cannot be written: the old file stays.
         let gone = dir.join("no-such-folder").join("out.bin");
         assert!(
             Content::Bytes(b"new".to_vec())
-                .replace_at(&gone, &go())
+                .replace_at(&gone, &go(), None)
                 .is_err()
         );
         // Done: replaced, nothing left beside it.
         Content::Bytes(b"bytes".to_vec())
-            .replace_at(&dest, &go())
+            .replace_at(&dest, &go(), None)
             .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"bytes");
         part_with(&dir, b"downloaded")
-            .replace_at(&dest, &go())
+            .replace_at(&dest, &go(), None)
             .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"downloaded");
         let names: Vec<String> = std::fs::read_dir(&dir)
@@ -1182,6 +1409,35 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec!["out.bin".to_owned()]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_that_finishes_leaves_no_note_and_survives_the_next_start() {
+        let dir = dir();
+        let saves = Saves::new(dir.join("cache").join("downloads"));
+        let picked = dir.join("picked");
+        std::fs::create_dir_all(&picked).unwrap();
+        let dest = picked.join("out.bin");
+        Content::Bytes(b"done".to_vec())
+            .replace_at(&dest, &go(), Some(&saves.journal))
+            .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"done");
+        let names = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+        assert_eq!(names(&picked), 1);
+        let journal = dir.join("cache").join("unfinished-saves");
+        let runs: Vec<_> = std::fs::read_dir(&journal)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().is_dir())
+            .collect();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(names(&runs[0].path()), 0);
+        // The next start, while this one runs, and after it ended.
+        Saves::new(dir.join("cache").join("downloads")).clean();
+        drop(saves);
+        Saves::new(dir.join("cache").join("downloads")).clean();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"done");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1229,7 +1485,7 @@ mod tests {
             .unwrap();
         assert_eq!(mode(&saved), 0o600, "a secret");
         let picked = dir.join("picked.txt");
-        downloaded(b"d").replace_at(&picked, &go()).unwrap();
+        downloaded(b"d").replace_at(&picked, &go(), None).unwrap();
         assert_eq!(mode(&picked), usual, "a new picked file");
         // A replaced file's access is kept, but never for a secret.
         for (content, expected) in [
@@ -1239,7 +1495,7 @@ mod tests {
         ] {
             std::fs::write(&picked, b"old").unwrap();
             std::fs::set_permissions(&picked, std::fs::Permissions::from_mode(0o640)).unwrap();
-            content.replace_at(&picked, &go()).unwrap();
+            content.replace_at(&picked, &go(), None).unwrap();
             assert_eq!(mode(&picked), expected);
             assert_eq!(std::fs::read(&picked).unwrap(), b"e");
         }

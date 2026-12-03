@@ -9,7 +9,7 @@ mod devices;
 #[cfg(not(target_family = "wasm"))]
 mod download;
 #[cfg(not(target_family = "wasm"))]
-pub use download::{MediaDownload, Session, Within};
+pub use download::{Budget, MediaDownload, Session, Within};
 #[cfg(test)]
 mod fake;
 mod ledger;
@@ -193,7 +193,52 @@ pub(crate) struct Active {
     pub restoring: tokio::sync::Mutex<()>,
     /// The message search index of this device.
     pub search: Arc<search::SearchIndex>,
-    tasks: Mutex<Vec<JoinHandle<()>>>,
+    tasks: Tasks,
+}
+
+/// The background tasks of an account. Once stopped, a task handed in is
+/// stopped at once: one started while the account stopped (a verification's
+/// room, say) cannot outlive it and keep the client alive.
+#[derive(Default)]
+pub(crate) struct Tasks(Mutex<TaskList>);
+
+#[derive(Default)]
+struct TaskList {
+    running: Vec<JoinHandle<()>>,
+    stopped: bool,
+}
+
+impl Tasks {
+    pub(crate) fn keep(&self, task: JoinHandle<()>) {
+        let mut tasks = self.0.lock().unwrap();
+        if tasks.stopped {
+            task.abort();
+            return;
+        }
+        // Those that ended are let go (where the platform tells).
+        tasks.running.retain(|task| !task.is_finished());
+        tasks.running.push(task);
+    }
+
+    pub(crate) fn stop(&self) {
+        let mut tasks = self.0.lock().unwrap();
+        tasks.stopped = true;
+        for task in tasks.running.drain(..) {
+            task.abort();
+        }
+    }
+
+    /// Tests: what can watch each task still kept.
+    #[cfg(test)]
+    pub(crate) fn watched(&self) -> Vec<tokio::task::AbortHandle> {
+        self.0
+            .lock()
+            .unwrap()
+            .running
+            .iter()
+            .map(JoinHandle::abort_handle)
+            .collect()
+    }
 }
 
 impl Active {
@@ -213,13 +258,12 @@ impl Active {
     /// Registers a background task that runs for as long as the account is
     /// logged in.
     fn keep(&self, task: JoinHandle<()>) {
-        self.tasks.lock().unwrap().push(task);
+        self.tasks.keep(task);
     }
 
     fn stop_tasks(&self) {
-        for task in self.tasks.lock().unwrap().drain(..) {
-            task.abort();
-        }
+        self.tasks.stop();
+        self.book.stop();
     }
 }
 
@@ -441,11 +485,12 @@ impl AccountBackend {
         &self,
         request: &matrix_sdk::media::MediaRequestParameters,
         limit: u64,
+        budget: Option<&Budget>,
     ) -> Result<download::Within> {
         self.inner
             .active()
             .await?
-            .media_content_within(request, limit)
+            .media_content_within(request, limit, budget)
             .await
     }
 
@@ -944,7 +989,34 @@ impl Inner {
 mod tests {
     use std::time::Duration;
 
-    use super::stop_within;
+    use matrix_sdk::executor::spawn;
+
+    use super::{Tasks, stop_within};
+
+    #[tokio::test]
+    async fn a_task_handed_to_a_stopped_account_stops_at_once() {
+        let tasks = Tasks::default();
+        let (_hold, held) = tokio::sync::oneshot::channel::<()>();
+        let before = spawn(async move {
+            let _ = held.await;
+        });
+        let watched = before.abort_handle();
+        tasks.keep(before);
+        tasks.stop();
+        // A task kept after the stop, as a verification's room can be.
+        let (_hold_late, late) = tokio::sync::oneshot::channel::<()>();
+        let after = spawn(async move {
+            let _ = late.await;
+        });
+        let late_watch = after.abort_handle();
+        tasks.keep(after);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(watched.is_finished());
+        assert!(
+            late_watch.is_finished(),
+            "a task kept after the stop runs on"
+        );
+    }
 
     #[tokio::test]
     async fn a_stop_that_never_ends_is_given_up() {
