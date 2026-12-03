@@ -75,7 +75,7 @@ const mx: any = Object.assign(new EventEmitter(), {
 // Uploads go through the backend: a stand-in that takes a staged file and
 // answers with its address after a moment, unless told to fail.
 const staged = new Map<string, Blob>();
-const cancelledUploads = new Set<string>();
+const canceledUploads = new Set<string>();
 const backend = {
   stage: async (file: Blob) => {
     const id = crypto.randomUUID();
@@ -84,7 +84,7 @@ const backend = {
   },
   request: async (command: string, params: any) => {
     if (command === 'media.cancelUpload') {
-      cancelledUploads.add(params.progress);
+      canceledUploads.add(params.progress);
       return {};
     }
     if (command !== 'media.upload') throw new Error(`Unexpected command ${command}`);
@@ -93,7 +93,7 @@ const backend = {
     await new Promise((resolve) => {
       setTimeout(resolve, 100);
     });
-    if (cancelledUploads.has(params.progress)) throw new DOMException('Canceled', 'AbortError');
+    if (canceledUploads.has(params.progress)) throw new DOMException('Canceled', 'AbortError');
     if (failUpload) throw new Error('Upload fixture failed');
     const url = `mxc://server/upload-${uploads.length}`;
     uploads.push({ size: file?.size ?? 0, url });

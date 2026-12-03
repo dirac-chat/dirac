@@ -11,7 +11,7 @@ export const statusText = (task: DownloadTask): string => {
         ? `Failed to download ${task.filename}: ${task.error}`
         : `Failed to download ${task.filename}`;
     case 'cancelled':
-      return `Cancelled ${task.filename}`;
+      return `Canceled ${task.filename}`;
     default: {
       if (typeof task.total === 'number' && task.total > 0) {
         const pct = Math.min(100, Math.round((task.received / task.total) * 100));

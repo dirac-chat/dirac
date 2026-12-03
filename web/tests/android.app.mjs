@@ -1013,7 +1013,7 @@ const run = async () => {
   await clickDownload('phone-notes.txt');
   await pressSystemButton(/^save$/i, { ...PATIENCE, press: false });
   await phone.shell('input keyevent 4');
-  await downloadSays(/^Cancelled phone-notes/);
+  await downloadSays(/^Canceled phone-notes/);
   await savedOnDevice('phone-notes', notes.length, notesBefore, { timeout: 0 });
 
   /**

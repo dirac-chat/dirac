@@ -14,7 +14,7 @@ export type KeyKept = {
 
 export type KeyAttempt =
   | { kind: 'saved' }
-  | { kind: 'saveCancelled' }
+  | { kind: 'saveCanceled' }
   | { kind: 'saveFailed'; message: string }
   | { kind: 'copied' }
   | { kind: 'copyFailed' }
@@ -28,7 +28,7 @@ export const keyKeptAfter = (state: KeyKept, attempt: KeyAttempt): KeyKept => {
     case 'copied':
     case 'shown':
       return { kept: true };
-    case 'saveCancelled':
+    case 'saveCanceled':
       return {
         kept: state.kept,
         notice: state.kept

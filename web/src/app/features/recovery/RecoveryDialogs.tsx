@@ -262,7 +262,7 @@ function RecoveryKeyDisplay({
     const blob = new Blob([recoveryKey], { type: 'text/plain;charset=us-ascii' });
     saveFile(blob, 'recovery-key.txt', { secret: true })
       .then(
-        (saved) => attempt({ kind: saved ? 'saved' : 'saveCancelled' }),
+        (saved) => attempt({ kind: saved ? 'saved' : 'saveCanceled' }),
         (failure: unknown) =>
           attempt({
             kind: 'saveFailed',

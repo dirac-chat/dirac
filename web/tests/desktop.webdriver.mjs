@@ -617,7 +617,7 @@ const run = async () => {
   // Closing the dialog saves nothing, and leaves nothing in the cache.
   await clickDownload('field-notes.txt');
   await answerSaveDialog(undefined);
-  await downloadSays('Cancelled field-notes.txt');
+  await downloadSays('Canceled field-notes.txt');
   assert.deepEqual(readdirSync(saveDir), ['picked-notes.txt']);
   const cacheDir = join(process.env.XDG_CACHE_HOME ?? '', 'chat.dirac.dev', 'downloads');
   if (process.env.XDG_CACHE_HOME && existsSync(cacheDir)) {
