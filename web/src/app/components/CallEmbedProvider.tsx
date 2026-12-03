@@ -21,7 +21,6 @@ import { ThemeKind, useTheme } from '../hooks/useTheme';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { useDesktopSettings } from '../hooks/useDesktopSettings';
-import { setCaptureOpen } from '../utils/desktop';
 
 const CALL_STARTUP_TIMEOUT_MS = 15_000;
 const noop = () => undefined;
@@ -117,14 +116,6 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
     client.hold(true);
     return () => client.hold(false);
   }, [client, inCall]);
-  // The shell gives the call the microphone and camera while it is open.
-  useEffect(() => {
-    if (!inCall) return undefined;
-    setCaptureOpen('call', true);
-    return () => {
-      setCaptureOpen('call', false);
-    };
-  }, [inCall]);
 
   // A call that ends, however it ends, is no longer retried.
   useEffect(() => {

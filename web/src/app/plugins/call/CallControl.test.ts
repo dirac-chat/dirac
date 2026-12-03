@@ -120,3 +120,33 @@ test('host toggles only name their own device', async () => {
   assert.deepEqual(shown(), [true, true]);
   assert.equal(sent.length, 1);
 });
+
+test('the camera is given to the call before EC turns it on, and taken back after it is off', async () => {
+  const said: string[] = [];
+  const call = {
+    send: async (_action: string, data: Record<string, unknown>) => {
+      said.push(`ec video ${String(data.video_enabled)}`);
+      return {};
+    },
+  };
+  const doc = Object.assign(new EventTarget(), {
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  });
+  const iframe = { contentDocument: doc } as unknown as HTMLIFrameElement;
+  const control = new CallControl(
+    new CallControlState(true, false, true),
+    call,
+    iframe,
+    async (on) => {
+      said.push(`camera ${on}`);
+    }
+  );
+  await control.toggleVideo();
+  assert.deepEqual(said, ['camera true', 'ec video true']);
+  control.onMediaState({
+    detail: { data: { audio_enabled: true, video_enabled: true } },
+  } as CustomEvent<ElementMediaStateDetail>);
+  await control.toggleVideo();
+  assert.deepEqual(said, ['camera true', 'ec video true', 'ec video false', 'camera false']);
+});

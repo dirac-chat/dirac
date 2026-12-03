@@ -63,16 +63,20 @@ fn main() {
             desktop::restart_app,
             desktop::sso_in_app,
             desktop::page_in_app,
-            media_permission::set_capture_open,
+            media_permission::capture_begin,
+            media_permission::capture_end,
             desktop::capture_answer,
         ])
+        .on_page_load(desktop::page_load)
         .on_menu_event(desktop::handle_menu_event)
         .on_tray_icon_event(desktop::handle_tray_icon_event)
         .on_window_event(desktop::handle_window_event)
         .on_permission_request(desktop::permission_request);
 
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(menu::menu);
+    let builder = builder
+        .menu(menu::menu)
+        .on_web_content_process_terminate(desktop::web_content_gone);
 
     // The backend runs in this process. The UI loads from Tauri's own
     // protocol (the Vite dev server in dev mode) and media from the

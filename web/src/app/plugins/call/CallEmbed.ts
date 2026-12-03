@@ -1,4 +1,5 @@
 import { trimTrailingSlash } from '../../utils/common';
+import { CaptureGrant, captureGrant } from '../../utils/captureGrant';
 import type { BackendClient } from '../../../backend/client';
 import {
   ElementCallIntent,
@@ -93,6 +94,10 @@ export class CallEmbed {
   private errorTitleText: string | undefined;
 
   private readonly stateListeners = new Set<() => void>();
+
+  // The shell's grant of the microphone, the screen and, while the camera is wanted, the
+  // camera: held while the call runs, not while EC shows its error page.
+  private capture: CaptureGrant | undefined;
 
   /**
    * EC turns the camera on by default once it has found one, unless the intent is a voice
@@ -190,7 +195,10 @@ export class CallEmbed {
     container.append(iframe);
 
     const controlState = initialControlState ?? new CallControlState(true, false, true);
-    this.control = new CallControl(controlState, this.call, iframe);
+    this.capture = captureGrant('call', controlState.video);
+    this.control = new CallControl(controlState, this.call, iframe, (video) =>
+      this.capture ? this.capture.setVideo(video) : Promise.resolve()
+    );
 
     let initialMediaEvent = true;
     this.disposables.push(
@@ -272,6 +280,13 @@ export class CallEmbed {
   }
 
   private onErrorChange(): void {
+    // EC's error page captures nothing; a Reconnect from it takes the grant again.
+    if (this.error) {
+      this.capture?.end();
+      this.capture = undefined;
+    } else if (!this.capture && !this.disposed) {
+      this.capture = captureGrant('call', this.control.video);
+    }
     if (this.error) {
       this.leavingState = false;
       // EC's error page (ErrorView) titles the error with its only `h1`.
@@ -335,6 +350,8 @@ export class CallEmbed {
     if (this.disposed) return;
     this.disposed = true;
     this.teardown.dispose();
+    this.capture?.end();
+    this.capture = undefined;
     this.footerObserver?.disconnect();
     this.footerObserver = undefined;
     this.disposables.forEach((disposable) => {

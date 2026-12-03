@@ -927,23 +927,45 @@ const run = async () => {
       }
       return out;
     };
-    const open = async (purpose, isOpen) => {
-      const { error } = await invoke('set_capture_open', { purpose, open: isOpen });
+    const begin = async (purpose, video = false) => {
+      const { value, error } = await invoke('capture_begin', { purpose, video });
+      assert.equal(error, undefined, error);
+      return value;
+    };
+    const end = async (grant) => {
+      const { error } = await invoke('capture_end', { grant });
       assert.equal(error, undefined, error);
     };
     const none = { microphone: false, camera: false, screen: false };
-    assert.deepEqual(await given(), none, 'media given with no call open');
-    await open('call', true);
+    assert.deepEqual(await given(), none, 'media given with no call running');
+    const call = await begin('call', true);
     assert.deepEqual(await given(), { microphone: true, camera: true, screen: true }, 'in a call');
     const inCall = await probe();
     assert.deepEqual([...(inCall.tracks ?? [])].sort(), ['audio', 'video'], inCall.refused);
-    await open('call', false);
-    assert.deepEqual(await given(), none, 'media given after the call closed');
-    await open('scan', true);
+    await end(call);
+    assert.deepEqual(await given(), none, 'media given after the call ended');
+    const voice = await begin('call', false);
+    assert.deepEqual(await given(), { ...none, microphone: true, screen: true }, 'a voice call');
+    await end(voice);
+    const scan = await begin('scan');
     assert.deepEqual(await given(), { ...none, camera: true }, 'the QR scanner');
-    await open('scan', false);
+    await end(scan);
     assert.deepEqual(await given(), none, 'the camera given after the scanner closed');
-    console.log('call media: only while a call, or the QR scanner for the camera, is open');
+    // A grant ends with its page.
+    await begin('call', true);
+    await session.execute('window.location.reload()');
+    await eventually(
+      async () => {
+        const { value } = await invoke('capture_answer', { kind: 'microphone' });
+        return value === false ? true : undefined;
+      },
+      { ...PATIENCE, what: 'the grant gone with the page' }
+    );
+    await eventually(
+      () => js(`return document.querySelector('[data-testid="room-call"]') ? true : null`),
+      { ...PATIENCE, what: 'the room again after the reload' }
+    );
+    console.log('call media: only while a call runs, or the QR scanner is open for the camera');
   }
   const callDisabled = () =>
     js(`return document.querySelector('[data-testid="room-call"]').disabled`);

@@ -20,7 +20,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, Me
 
 const DESKTOP_SETTINGS_EVENT: &str = "desktop-settings-changed";
 const DESKTOP_SETTINGS_FILE: &str = "desktop-settings.json";
-const MAIN_WINDOW_LABEL: &str = "main";
+pub const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_ID: &str = "main";
 const TRAY_TOGGLE_VISIBILITY_ID: &str = "tray-toggle-visibility";
 const TRAY_CLOSE_TO_TRAY_ID: &str = "tray-close-to-tray";
@@ -279,6 +279,28 @@ pub fn permission_request<R: tauri::Runtime>(
         .map(|state| state.settings.lock().map(|s| s.calls_disabled).unwrap_or(true))
         .unwrap_or(true);
     crate::media_permission::answer(&webview, kind, calls_disabled)
+}
+
+/// The main window starts to load a page: the grants of the page before end
+/// (see `media_permission`).
+pub fn page_load<R: tauri::Runtime>(
+    webview: &tauri::Webview<R>,
+    payload: &tauri::webview::PageLoadPayload<'_>,
+) {
+    if webview.label() == MAIN_WINDOW_LABEL
+        && payload.event() == tauri::webview::PageLoadEvent::Started
+    {
+        crate::media_permission::page_started();
+    }
+}
+
+/// The main window's page is gone with its web content process (macOS): its
+/// grants end with it.
+#[cfg(target_os = "macos")]
+pub fn web_content_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
+    if webview.label() == MAIN_WINDOW_LABEL {
+        crate::media_permission::page_started();
+    }
 }
 
 /// Whether the main window's page would be given `kind` (`microphone`,

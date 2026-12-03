@@ -40,11 +40,14 @@ pub fn run() {
         })
     };
 
-    // The microphone and camera for the app's page while a call is open,
-    // and the camera while the QR scanner is (see media_permission).
+    // The microphone and camera for the app's page while a call runs, and
+    // the camera while the QR scanner is open (see media_permission).
     let builder = builder
-        .invoke_handler(tauri::generate_handler![media_permission::set_capture_open])
-        .on_page_load(|_, payload| media_permission::page_loaded(payload.url()))
+        .invoke_handler(tauri::generate_handler![
+            media_permission::capture_begin,
+            media_permission::capture_end
+        ])
+        .on_page_load(|_, payload| media_permission::page_loaded(payload))
         .on_permission_request(media_permission::on_mobile);
 
     let builder = builder
