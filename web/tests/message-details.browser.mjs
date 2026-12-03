@@ -151,6 +151,16 @@ const run = async () => {
   assert.equal(await switchRedactedContent(), 'false');
   await deleted.waitFor(PATIENCE);
   assert.equal(await kept.count(), 0);
+  // The kept text outlasts a reload.
+  await page.reload();
+  await openRoom(page, details, 'Details');
+  await deleted.waitFor(PATIENCE);
+  await openOptions(deleted);
+  await page.getByRole('button', { name: 'Show Hidden Content' }).click();
+  await kept.waitFor(PATIENCE);
+  await openOptions(deleted);
+  await page.getByRole('button', { name: 'Hide Hidden Content' }).click();
+  await kept.waitFor({ state: 'detached', ...PATIENCE });
   done.deletedText = true;
 
   // What in a message names the user, or is one of their keywords, is marked
