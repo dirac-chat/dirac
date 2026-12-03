@@ -32,6 +32,11 @@ pub struct RoomSummary {
     pub is_direct: bool,
     /// The users this room is a direct chat with.
     pub direct_targets: Vec<String>,
+    /// For a direct chat, the other person: the member who has been joined
+    /// longest, else the one who has been a member longest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dm_partner: Option<String>,
     pub is_space: bool,
     /// The `type` of the create event, for room types other than spaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]

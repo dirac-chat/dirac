@@ -3141,6 +3141,87 @@ async fn the_profile_follows_a_change_made_elsewhere() {
     let _ = std::fs::remove_dir_all(&there_dir);
 }
 
+/// A direct chat names the person it is with: the member who has been in it
+/// longest, also when `m.direct` lists somebody else for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_chat_names_the_member_it_is_with() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 5, "this test needs five accounts");
+    let friend_dir = data_dir("partner-friend");
+    let friend_backend = start(&friend_dir).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[3]).await;
+    let dir = data_dir("partner");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[2]).await;
+    let server = me.split_once(':').expect("a user ID has a server").1;
+    let invited = match accounts[4].user.strip_prefix('@') {
+        Some(_) => accounts[4].user.clone(),
+        None => format!("@{}:{server}", accounts[4].user),
+    };
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+
+    // The friend starts a chat with this account and somebody who never
+    // answers, and `m.direct` lists only that somebody for it.
+    let chat = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({
+                    "is_direct": true,
+                    "invite": [me, invited],
+                    "preset": "private_chat",
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the invitation", |r| r.keyed.get(&chat).map(|_| ()))
+        .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: chat.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    ui.request::<p::AccountSetData>(
+        Some(&me),
+        p::rooms::SetAccountDataParams {
+            event_type: "m.direct".to_owned(),
+            content: json!({ invited.clone(): [chat.clone()] }),
+            room_id: None,
+        },
+    )
+    .await;
+    let room = ui
+        .wait(rooms, "the chat to be direct and joined", |r| {
+            let room = r.keyed.get(&chat)?;
+            (room["isDirect"] == true
+                && room["membership"] == "joined"
+                && room["dmPartner"].is_string())
+            .then(|| room.clone())
+        })
+        .await;
+    // The direct list names the one who never joined (the SDK may add the
+    // inviter beside it); the partner is the friend, who is in the chat.
+    let targets = room["directTargets"].as_array().expect("a list of targets");
+    assert!(targets.contains(&json!(invited)), "{targets:?}");
+    assert_eq!(room["dmPartner"], friend.as_str());
+
+    drop(ui);
+    drop(there);
+    backend.shutdown().await;
+    friend_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&friend_dir);
+}
+
 /// State of a type the sync does not carry, such as an emoji pack, is asked
 /// of the homeserver when somebody wants it.
 #[tokio::test(flavor = "multi_thread")]

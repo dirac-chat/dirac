@@ -1441,7 +1441,12 @@ isDirect: boolean,
 /**
  * The users this room is a direct chat with.
  */
-directTargets: Array<string>, isSpace: boolean,
+directTargets: Array<string>,
+/**
+ * For a direct chat, the other person: the member who has been joined
+ * longest, else the one who has been a member longest.
+ */
+dmPartner?: string, isSpace: boolean,
 /**
  * The `type` of the create event, for room types other than spaces.
  */
