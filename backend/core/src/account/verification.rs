@@ -687,7 +687,7 @@ impl Verifications {
     }
 
     fn look_again(self: &Arc<Self>, client: &Client, which: impl Fn(&RoomId) -> bool) {
-        let rooms = self.look_again.lock().unwrap().current();
+        let rooms = self.rooms_to_look_again();
         for room_id in rooms.into_iter().filter(|room_id| which(room_id)) {
             if let Some(room) = client.get_room(&room_id) {
                 let this = self.clone();
@@ -695,6 +695,34 @@ impl Verifications {
                 spawn(async move { this.look_back_for_requests(&client, &room).await });
             }
         }
+    }
+
+    /// The rooms in `look_again`, and the room of a request shown here
+    /// unanswered, or accepted and not taken up yet: another device's answer
+    /// there may be readable only once its keys arrive, and the SDK, which
+    /// takes it then, does not pass it on.
+    fn rooms_to_look_again(&self) -> Vec<OwnedRoomId> {
+        let mut rooms = self.look_again.lock().unwrap().current();
+        let shown = self.state.borrow().as_ref().and_then(|verification| {
+            let open = verification.incoming
+                && matches!(
+                    verification.phase,
+                    VerificationPhase::Requested | VerificationPhase::Ready
+                );
+            open.then(|| {
+                verification
+                    .room_id
+                    .as_deref()
+                    .and_then(|id| RoomId::parse(id).ok())
+            })
+            .flatten()
+        });
+        if let Some(room_id) = shown
+            && !rooms.contains(&room_id)
+        {
+            rooms.push(room_id);
+        }
+        rooms
     }
 
     /// Takes in the requests the account's other devices and other users
@@ -2492,6 +2520,46 @@ mod tests {
     /// The room of a request shown here unanswered is looked through again
     /// when keys arrive, for another device's answer that could not be read
     /// before; one the verification went on with here is not.
+    #[test]
+    fn the_room_of_a_request_shown_is_looked_through_again() {
+        let shown = |phase: VerificationPhase| Verification {
+            flow_id: "$request".to_owned(),
+            incoming: true,
+            other_user_id: "@bob:example.org".to_owned(),
+            room_id: Some("!dm:example.org".to_owned()),
+            other_device_id: None,
+            other_device_name: None,
+            phase,
+            qr_code: None,
+            can_scan: false,
+            scanned: None,
+            emojis: None,
+            decimals: None,
+            cancel_reason: None,
+            cancelled_here: false,
+            keys_mismatched: false,
+            device_only: None,
+            device_verified: false,
+            ended_elsewhere: None,
+        };
+        let verifications = Verifications::new(tokio::sync::broadcast::channel(1).0);
+        assert!(verifications.rooms_to_look_again().is_empty());
+        for phase in [VerificationPhase::Requested, VerificationPhase::Ready] {
+            verifications.state.send_replace(Some(shown(phase)));
+            assert_eq!(
+                verifications.rooms_to_look_again(),
+                vec![room_id!("!dm:example.org")]
+            );
+        }
+        verifications
+            .state
+            .send_replace(Some(shown(VerificationPhase::Compare)));
+        assert!(verifications.rooms_to_look_again().is_empty());
+    }
+
+    /// A request another device of the account took up or ended before this
+    /// device could show it is remembered by room and event ID, so that it
+    /// asks nothing once the SDK hands it over.
     #[test]
     fn a_request_ended_on_another_device_before_it_shows_asks_nothing() {
         let verifications = Verifications::new(tokio::sync::broadcast::channel(1).0);
