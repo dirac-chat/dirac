@@ -31,9 +31,10 @@ const readBody = (request) =>
 
 /**
  * Starts the service on `port` and resolves once it listens, to `close`,
- * `url` (its address, with the mounted path) and `requests`: each request
- * it got, in order, as `{ method, path, device }` (`device` for an
- * `/sfu/get` POST it read).
+ * `url` (its address, with the mounted path), `requests`: each request it
+ * got, in order, as `{ method, path, device }` (`device` for an `/sfu/get`
+ * POST it read), and `participants(room)`: who LiveKit has in the service's
+ * room for a Matrix room.
  */
 export const startLegacyJwt = ({ port, homeserver, livekit, key, secret, mount = '/legacy/jwt' }) =>
   new Promise((resolve, reject) => {
@@ -116,11 +117,41 @@ export const startLegacyJwt = ({ port, homeserver, livekit, key, secret, mount =
       response.writeHead(200, { ...CORS, 'Content-Type': 'application/json' });
       response.end(JSON.stringify({ url: livekit, jwt }));
     });
+    // Who is in this service's LiveKit room of a Matrix room, as LiveKit
+    // says: `{ identity, state, tracks }` for each participant.
+    const participants = async (room) => {
+      const now = Math.floor(Date.now() / 1000);
+      const answer = await fetch(`${livekitHttp}/twirp/livekit.RoomService/ListParticipants`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${livekitToken(
+            {
+              sub: 'legacy-jwt',
+              nbf: now - 10,
+              exp: now + 60,
+              video: { roomAdmin: true, room: `legacy-${room}` },
+            },
+            key,
+            secret
+          )}`,
+        },
+        body: JSON.stringify({ room: `legacy-${room}` }),
+      });
+      if (!answer.ok) return [];
+      const { participants: found = [] } = await answer.json();
+      return found.map((each) => ({
+        identity: each.identity,
+        state: each.state,
+        tracks: (each.tracks ?? []).length,
+      }));
+    };
     server.on('error', reject);
     server.listen(port, '127.0.0.1', () =>
       resolve({
         url: `http://127.0.0.1:${port}${mount}`,
         requests,
+        participants,
         close: () => server.close(),
       })
     );

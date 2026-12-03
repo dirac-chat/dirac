@@ -62,8 +62,10 @@ const older = await startLegacyJwt({
 const olderProxy = await startRtcProxy({ homeserver, focus: older.url, port: portBase + 1 });
 
 // Where a redirected token request would go, and the service that redirects
-// it there: the second origin must receive nothing.
+// it there: the redirecting one must be reached, the second origin must
+// receive nothing.
 const elsewhere = [];
+const redirected = [];
 const elsewhereServer = http.createServer((request, response) => {
   elsewhere.push(`${request.method} ${request.url}`);
   response.writeHead(200, { 'Access-Control-Allow-Origin': '*' });
@@ -75,6 +77,7 @@ const redirecting = http.createServer((request, response) => {
     'Access-Control-Allow-Headers': 'Content-Type',
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
   };
+  redirected.push(`${request.method} ${request.url}`);
   if (request.method === 'OPTIONS') {
     response.writeHead(204, cors);
     response.end();
@@ -139,7 +142,8 @@ const frameBody = (page) => page.frameLocator('iframe[title="Call Embed"]').loca
 /**
  * The other side's media as Element Call plays it: how many remote videos
  * advance (their decoded frames go up over a second), and how loud the
- * loudest remote audio is over two seconds.
+ * loudest remote audio is over two seconds; with `ok` when the frame could
+ * be measured at all, and `local`, how many of its own camera's videos play.
  */
 const remoteMedia = (page) =>
   frameBody(page)
@@ -148,6 +152,12 @@ const remoteMedia = (page) =>
         element.srcObject instanceof MediaStream &&
         element.srcObject.getTracks().some((track) => track.readyState === 'live');
       // The local camera is Chromium's fake device, named so.
+      const own = (video) =>
+        video.srcObject instanceof MediaStream &&
+        video.srcObject.getVideoTracks().some((track) => track.label.includes('fake'));
+      const local = [...document.querySelectorAll('video')].filter(
+        (video) => live(video) && video.videoWidth > 0 && own(video)
+      ).length;
       const remote = [...document.querySelectorAll('video')].filter(
         (video) =>
           live(video) &&
@@ -193,11 +203,13 @@ const remoteMedia = (page) =>
       }
       const after = frames();
       return {
+        ok: true,
+        local,
         advancing: after.filter((count, index) => count > before[index]).length,
         loudest,
       };
     })
-    .catch(() => ({ advancing: 0, loudest: 0 }));
+    .catch((error) => ({ ok: false, local: 0, advancing: 0, loudest: 0, error: String(error) }));
 
 const results = { script: withoutScript ? 'left out' : 'loaded' };
 
@@ -266,21 +278,40 @@ const run = async (sessions) => {
   const calleeDevice = await frameDevice(two.page);
   if (withoutScript) {
     // Element Call 0.29 as it is: the second side publishes on the older
-    // service, and the first gets nothing of it.
-    await eventually(
-      () => older.requests.some((each) => each.method === 'POST' && each.device === calleeDevice),
-      PATIENCE
+    // service (LiveKit has it in that service's room, with its tracks), and
+    // the first, whose own call runs, gets nothing of it for 20 s.
+    const calleeIdentity = `${callee.userId}:${calleeDevice}`;
+    const inRoom = await eventually(
+      async () =>
+        (
+          await older.participants(roomId)
+        ).find(
+          (each) =>
+            each.identity === calleeIdentity &&
+            (each.state === 'ACTIVE' || each.state === 2) &&
+            each.tracks > 0
+        ),
+      { timeout: 90_000, every: 1_000 }
     );
-    await one.page.waitForTimeout(20_000);
-    const heard = await remoteMedia(one.page);
-    assert.equal(heard.advancing, 0, 'video came through without the script');
-    assert.ok(heard.loudest <= 0.005, 'sound came through without the script');
+    const sampled = [];
+    const until = Date.now() + 20_000;
+    while (Date.now() < until) {
+      // eslint-disable-next-line no-await-in-loop
+      const heard = await remoteMedia(one.page);
+      assert.equal(heard.ok, true, `the caller's frame could not be measured: ${heard.error}`);
+      assert.ok(heard.local >= 1, "the caller's own camera does not play: its call is not running");
+      assert.equal(heard.advancing, 0, 'video came through without the script');
+      assert.ok(heard.loudest <= 0.005, 'sound came through without the script');
+      sampled.push(heard);
+    }
+    assert.ok(sampled.length >= 5, `only ${sampled.length} samples`);
     assert.equal(
       older.requests.filter((each) => each.device === callerDevice).length,
       0,
       'the first side asked the older service at /sfu/get'
     );
-    results.media = 'none from the older service, as expected without the script';
+    results.media = `none from the older service in ${sampled.length} samples, as expected without the script`;
+    results.callee = `in the older service's room with ${inRoom.tracks} tracks`;
     return;
   }
 
@@ -318,35 +349,42 @@ const run = async (sessions) => {
   results.services = { older: asked.length, current: currentAsked.length };
 
   // A token request of the frame that the service redirects elsewhere: the
-  // redirect is refused, and the other origin receives nothing.
-  const redirected = await frameBody(one.page).evaluate(
-    async (_body, [service, room]) => {
-      const query = new URLSearchParams(window.location.search);
-      try {
-        const response = await fetch(`${service}/svc/get_token`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            room_id: room,
-            slot_id: 'm.call#ROOM',
-            openid_token: { access_token: 'redirect-check', token_type: 'Bearer' },
-            member: {
-              id: 'redirect-check',
-              claimed_user_id: query.get('userId'),
-              claimed_device_id: query.get('deviceId'),
-            },
-          }),
-        });
-        return `answered ${response.status}`;
-      } catch (error) {
-        return `failed ${error.name}`;
-      }
-    },
-    [`http://127.0.0.1:${portBase + 3}`, roomId]
-  );
-  assert.equal(redirected, 'failed TypeError');
+  // service is reached, the redirect is refused, and the other origin
+  // receives nothing. The same for a service address with a query, where
+  // the path does not end in `/get_token` (Element Call appends it as text).
+  const askRedirecting = (address) =>
+    frameBody(one.page).evaluate(
+      async (_body, [service, room]) => {
+        const query = new URLSearchParams(window.location.search);
+        try {
+          const response = await fetch(service, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              room_id: room,
+              slot_id: 'm.call#ROOM',
+              openid_token: { access_token: 'redirect-check', token_type: 'Bearer' },
+              member: {
+                id: 'redirect-check',
+                claimed_user_id: query.get('userId'),
+                claimed_device_id: query.get('deviceId'),
+              },
+            }),
+          });
+          return `answered ${response.status}`;
+        } catch (error) {
+          return `failed ${error.name}`;
+        }
+      },
+      [address, roomId]
+    );
+  const redirectingAt = `http://127.0.0.1:${portBase + 3}`;
+  assert.equal(await askRedirecting(`${redirectingAt}/svc/get_token`), 'failed TypeError');
+  assert.ok(redirected.includes('POST /svc/get_token'), `${redirected}`);
+  assert.equal(await askRedirecting(`${redirectingAt}/svc?v=1/get_token`), 'failed TypeError');
+  assert.ok(redirected.includes('POST /svc?v=1/get_token'), `${redirected}`);
   assert.deepEqual(elsewhere, [], 'the redirect reached the other origin');
-  results.redirect = 'refused, nothing reached the other origin';
+  results.redirect = `refused after ${redirected.length} requests reached the redirecting service, nothing reached the other origin`;
 
   // Both hang up.
   for (const { page } of [one, two]) {
