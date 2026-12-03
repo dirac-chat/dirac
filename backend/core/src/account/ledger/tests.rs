@@ -63,7 +63,14 @@ impl Lab {
     /// `new`; `held`: whether the device holds the account's own join,
     /// which reads what came before it.
     async fn with_join(held: bool) -> Self {
-        let server = MatrixMockServer::new().await;
+        // A server of the test's own, not one of wiremock's pool: the pool
+        // keeps each server's thread (named after the test that started
+        // it) running for the next test, after this one ended.
+        let server = MatrixMockServer::from_server(
+            matrix_sdk::test_utils::wiremock::MockServer::builder()
+                .start()
+                .await,
+        );
         let client = server
             .client_builder()
             .on_builder(|builder| {
