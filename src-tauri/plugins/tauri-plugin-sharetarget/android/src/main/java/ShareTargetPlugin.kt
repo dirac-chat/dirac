@@ -89,11 +89,12 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
     // lands after a newer one.
     private val intake = Executors.newSingleThreadExecutor()
     private val lookups = Lookups(budgetMs = 5_000)
-    // Copies run one at a time, so that shares sent in a row never copy at
-    // once; the watchdog ends the ones past their deadline.
-    private val copier = Executors.newSingleThreadExecutor()
+    // Each copy runs on a worker of its own, so that a provider that never
+    // answers holds up that copy only; the page asks for one copy at a time,
+    // and the watchdog ends the ones past their deadline.
+    private val copier = Workers(4, "share-copy")
     private val watchdog = Executors.newSingleThreadScheduledExecutor()
-    private val opener = Lookups(budgetMs = limits.deadlineMs, threads = 1)
+    private val opener = Lookups(budgetMs = limits.deadlineMs, workers = Workers(4, "share-open"))
 
     private val sharesDir: File
         get() = File(activity.cacheDir, "shares")
@@ -193,8 +194,8 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     /**
-     * Copy a shared stream into `shares/<id>` in the app's cache, one copy at
-     * a time and off the main thread, and answer with its size. A stream is
+     * Copy a shared stream into `shares/<id>` in the app's cache, off the
+     * main thread, on a worker of its own, and answer with its size. A stream is
      * copied once; its ID is forgotten as the copy starts. The copy is
      * bounded ([CopyLimits]): a share's streams past its size limit together,
      * too little free space, a deadline passed or a newer share ends it, and
@@ -221,7 +222,7 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
             } catch (_: Exception) {
             }
         }, limits.deadlineMs, TimeUnit.MILLISECONDS)
-        copier.execute {
+        val started = copier.start {
             try {
                 if (stopped.get()) throw CopyRefused("the shared file took too long to read")
                 val allowed = streams.allowance(claim) ?: throw CopyRefused("a newer share replaced this one")
@@ -247,6 +248,11 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
             } finally {
                 deadline.cancel(false)
             }
+        }
+        if (!started) {
+            deadline.cancel(false)
+            Log.w(TAG, "copyShare: refused $id: earlier shared files are still being read")
+            invoke.reject("the shared file could not be read: earlier shared files are still being read")
         }
     }
 

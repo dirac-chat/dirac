@@ -2,9 +2,10 @@ package app.tauri.sharetarget
 
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
-import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The streams of the newest share, by the IDs the page knows them by. A share
@@ -49,32 +50,59 @@ class ShareStreams<T>(private val maxBytes: Long) {
 }
 
 /**
- * Calls into the provider of the app that shares, which may throw, or never
- * answer. Each call runs on a lookup thread, and all the calls made for one
- * share get [budgetMs] together: a call that fails or runs past it answers
- * null, and once the time is spent the rest are not made.
+ * Threads for calls into the provider of the app that shares. Each call gets
+ * a thread of its own, at most [max] at once: a call that never returns, even
+ * when interrupted, keeps its own thread and holds up no other call.
  */
-class Lookups(private val budgetMs: Long, threads: Int = 2) {
-    private val pool = Executors.newFixedThreadPool(threads) { task ->
-        Thread(task, "share-lookup").apply { isDaemon = true }
-    }
+class Workers(private val max: Int, private val name: String) {
+    private val busy = AtomicInteger(0)
 
+    /** Starts [task] on a thread of its own; false when [max] are busy. */
+    fun start(task: () -> Unit): Boolean {
+        while (true) {
+            val now = busy.get()
+            if (now >= max) return false
+            if (busy.compareAndSet(now, now + 1)) break
+        }
+        val thread = Thread({
+            try {
+                task()
+            } finally {
+                busy.decrementAndGet()
+            }
+        }, name)
+        thread.isDaemon = true
+        thread.start()
+        return true
+    }
+}
+
+/**
+ * Calls into the provider of the app that shares, which may throw, or never
+ * answer. Each call runs on a worker of its own ([Workers]), and all the
+ * calls made for one share get [budgetMs] together: a call that fails or
+ * runs past it answers null, and once the time is spent the rest are not
+ * made. When every worker is held by a call that never returned, a call
+ * answers null at once.
+ */
+class Lookups(private val budgetMs: Long, private val workers: Workers = Workers(8, "share-lookup")) {
     fun session(now: () -> Long = System::currentTimeMillis): Session = Session(now() + budgetMs, now)
 
     inner class Session internal constructor(private val until: Long, private val now: () -> Long) {
         fun <R> call(block: () -> R): R? {
             val left = until - now()
             if (left <= 0) return null
-            val future = pool.submit(Callable(block))
+            val task = FutureTask(Callable(block))
+            if (!workers.start { task.run() }) return null
             return try {
-                future.get(left, TimeUnit.MILLISECONDS)
+                task.get(left, TimeUnit.MILLISECONDS)
             } catch (e: TimeoutException) {
-                future.cancel(true)
+                task.cancel(true)
                 null
             } catch (e: ExecutionException) {
                 null
             } catch (e: InterruptedException) {
-                future.cancel(true)
+                task.cancel(true)
                 Thread.currentThread().interrupt()
                 null
             }

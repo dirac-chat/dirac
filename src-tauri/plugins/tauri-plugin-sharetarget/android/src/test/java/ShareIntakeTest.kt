@@ -84,15 +84,31 @@ class ShareIntakeTest {
     }
 
     @Test(timeout = 10_000)
-    fun stalled_lookups_do_not_hold_up_the_next_share_beyond_its_own_budget() {
+    fun a_lookup_that_never_returns_does_not_stop_the_next_share() {
         val hang = CountDownLatch(1)
-        val lookups = Lookups(budgetMs = 200, threads = 2)
-        // Two shares from a provider that never answers take both threads.
+        val lookups = Lookups(budgetMs = 200, workers = Workers(4, "test"))
+        // A provider that never answers, interrupted or not, holds one worker.
+        assertNull(lookups.session().call { stubborn(hang); "never" })
+        // The next share's provider answers, and is heard.
+        assertEquals("opened", lookups.session().call { "opened" })
+        hang.countDown()
+    }
+
+    @Test(timeout = 10_000)
+    fun when_every_worker_is_held_a_call_gives_up_at_once() {
+        val hang = CountDownLatch(1)
+        val lookups = Lookups(budgetMs = 200, workers = Workers(2, "test"))
         repeat(2) { lookups.session().call { stubborn(hang) } }
         val started = System.nanoTime()
         assertNull(lookups.session().call { "queued" })
         val waited = (System.nanoTime() - started) / 1_000_000
-        assertTrue("waited $waited ms", waited < 2_000)
+        assertTrue("waited $waited ms", waited < 100)
         hang.countDown()
+        // Once the stuck calls return, their workers are free again.
+        val again = (1..50).firstNotNullOfOrNull {
+            Thread.sleep(20)
+            lookups.session().call { "freed" }
+        }
+        assertEquals("freed", again)
     }
 }

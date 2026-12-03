@@ -40,12 +40,13 @@ object ShareCopy {
     /**
      * Makes room before a copy: removes the files in [dir] older than
      * [CopyLimits.maxAgeMs], then the oldest copies until the rest weigh at
-     * most [CopyLimits.keptBytes]. A copy removed while the page still holds
-     * the share costs nothing: the page sends the bytes it read instead.
+     * most [CopyLimits.keptBytes]. A partial file still being written by
+     * another copy is left alone unless it is that old.
      */
     fun tidy(dir: File, now: Long, limits: CopyLimits) {
         val files = dir.listFiles()?.filter { it.isFile }.orEmpty()
         val (old, recent) = files.partition { now - it.lastModified() > limits.maxAgeMs }
+            .let { (old, recent) -> old to recent.filterNot { it.name.endsWith(".part") } }
         old.forEach { it.delete() }
         var total = recent.sumOf { it.length() }
         for (file in recent.sortedBy { it.lastModified() }) {

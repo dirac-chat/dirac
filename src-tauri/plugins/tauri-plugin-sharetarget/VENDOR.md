@@ -33,14 +33,15 @@ changes that are specific to dirac and that we want under our own build:
   together, since the page holds them in memory until a room is chosen,
   never leaving less than 100 MB free, ended 30 seconds after the page asked
   for it (an open that hangs is given up on, a read that hangs is ended by
-  closing the stream), one at a time, and removed whole when it fails. Only
+  closing the stream), each on a worker of its own (four at most), and removed whole when it fails. Only
   the newest share's files are copied. Old copies go first: those past 30
   minutes, then the oldest beyond 256 MB. Unit tests in `android/src/test`.
 - **Slow or failing senders.** Reading a share asks the sending app's
   provider for each file's type and name, and it may answer late, never, or
   with an exception. Shares are read off the main thread, one at a time in
   the order they came, with all of one share's lookups given 5 seconds
-  together (`ShareIntake.kt`); a share that cannot be read is dropped
+  together, each call on a worker of its own (`ShareIntake.kt`): a call that
+  never returns holds that worker only; a share that cannot be read is dropped
   instead of stopping the app. Unit tests in `android/src/test`.
 - **JS side.** We don't vendor the upstream `tauri-plugin-sharetarget-api` npm
   package; the (small) JS bridge lives in the web client at

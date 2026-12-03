@@ -164,4 +164,15 @@ class ShareCopyTest {
         val size = ShareCopy.copy(ByteArrayInputStream(picture), File(dir, "a"), CopyLimits(), never, freeSpace)
         assertEquals(picture.size.toLong(), size)
     }
+
+    @Test
+    fun a_copy_still_being_written_is_left_alone() {
+        val dir = dir()
+        val now = 10_000_000L
+        val limits = CopyLimits(keptBytes = 50, maxAgeMs = 1000)
+        File(dir, "writing.part").apply { writeBytes(ByteArray(100)); setLastModified(now - 10) }
+        File(dir, "stale.part").apply { writeBytes(ByteArray(100)); setLastModified(now - 5000) }
+        ShareCopy.tidy(dir, now, limits)
+        assertEquals(setOf("writing.part"), dir.list()!!.toSet())
+    }
 }
