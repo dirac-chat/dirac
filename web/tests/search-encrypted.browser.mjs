@@ -209,7 +209,8 @@ const run = async () => {
     .locator('[data-item-id]')
     .filter({ hasText: 'Another lantern for the pier' });
   await doomed.waitFor(PATIENCE);
-  await doomed.hover();
+  // The newest message: its lower part lies under the timeline's floating bar.
+  await doomed.hover({ position: { x: 40, y: 4 } });
   await doomed.getByRole('button', { name: 'Message options' }).click();
   await second.getByRole('button', { name: 'Delete', exact: true }).click();
   await second.locator('form').getByRole('button', { name: 'Delete', exact: true }).click();
