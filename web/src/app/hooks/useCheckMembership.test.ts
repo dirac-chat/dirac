@@ -24,7 +24,7 @@ const page = (visible: boolean) => {
   return it;
 };
 
-test('the room on screen is checked every half minute, and only while the app is in front', async () => {
+test('the room on screen is checked half a minute after each answer, and only while the app is in front', async () => {
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
     let checks = 0;

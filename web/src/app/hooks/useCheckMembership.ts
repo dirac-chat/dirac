@@ -2,11 +2,14 @@ import { useEffect } from 'react';
 import { useCommand } from '../../backend/hooks';
 
 /**
- * How often the room on screen is checked. Some homeservers never tell the
- * sync that the account was kicked or banned, so the room would go on
- * looking joined: with this, the join screen shows within half a minute.
- * One small request each time, 120 an hour, and none while the app is in
- * the background.
+ * How long after the last check of the room on screen was answered the next
+ * one starts. Some homeservers never tell the sync that the account was
+ * kicked or banned, so the room would go on looking joined. The backend
+ * hides it after a successful check that reads the account's leave or ban,
+ * or after two successful checks at least half a minute apart that both find
+ * the account out of it (refused, and missing from its list of joined rooms).
+ * One or two small requests each time, at most 120 checks an hour, and none
+ * while the app is in the background.
  */
 export const CHECK_MS = 30_000;
 

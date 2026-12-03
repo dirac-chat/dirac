@@ -341,7 +341,10 @@ commands! {
     /// asks about from time to time: some homeservers never tell the sync
     /// that the account was kicked or banned. A room command the homeserver
     /// refuses in a way that may mean the same is followed by this check
-    /// without being asked.
+    /// without being asked. Asks nothing while the room is being checked or
+    /// within half a minute of its last check, while the account is offline,
+    /// or while the homeserver limits these reads; a refusal alone hides a
+    /// room only when two checks in a row, half a minute apart, find it.
     "room.checkMembership" => RoomCheckMembership(RoomParams) -> (), Account;
 
     "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
