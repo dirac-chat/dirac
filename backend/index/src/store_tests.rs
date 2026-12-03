@@ -1001,6 +1001,36 @@ fn index_room(index: &Index) -> IndexedRoom {
         .expect("the room")
 }
 
+/// Sealed events that waited too long go whatever is asked of the index,
+/// even if no key ever comes to have them retried.
+#[test]
+fn sealed_events_are_pruned_without_key_traffic() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![Change::Sealed(Sealed {
+            event_id: "$old".to_owned(),
+            room_id: ROOM.to_owned(),
+            session_id: "s".to_owned(),
+            ts: 1,
+            raw: "{}".to_owned(),
+        })],
+    );
+    index
+        .conn
+        .execute("UPDATE sealed SET stored = 0", [])
+        .unwrap();
+    for _ in 0..PRUNE_EVERY {
+        index.handle(Op::State).unwrap();
+    }
+    let count: i64 = index
+        .conn
+        .query_row("SELECT COUNT(*) FROM sealed", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(index_room(&index).missing, 1);
+}
+
 /// Requests a worker that went away may have written are asked again of
 /// the next one: each changes nothing the second time.
 #[test]

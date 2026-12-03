@@ -192,7 +192,13 @@ pub enum Journal {
 /// The index of one account.
 pub struct Index {
     conn: Connection,
+    /// Requests since the sealed events were last pruned (`PRUNE_EVERY`).
+    since_pruned: u32,
 }
+
+/// How many requests go by between two prunings of the sealed events, which
+/// happen whatever the requests are: keys may never come.
+const PRUNE_EVERY: u32 = 1000;
 
 fn now_ms() -> String {
     "CAST(unixepoch('subsec') * 1000 AS INTEGER)".to_owned()
@@ -256,7 +262,10 @@ impl Index {
         conn.pragma_update(None, "foreign_keys", "OFF")?;
         // What is deleted is overwritten, not just let go (see `scrub`).
         conn.pragma_update(None, "secure_delete", "ON")?;
-        let mut index = Self { conn };
+        let mut index = Self {
+            conn,
+            since_pruned: 0,
+        };
         index.migrate()?;
         // Words of a deleted message leave the word index at once, instead
         // of at its next merge. The setting is kept in the table.
@@ -267,6 +276,7 @@ impl Index {
         // Deleted text an earlier run could not write out of the files is,
         // now; if it still cannot be, the next removal tries again.
         let _ = index.finish_removal(false);
+        let _ = index.prune_sealed();
         Ok(index)
     }
 
@@ -337,6 +347,12 @@ impl Index {
 
     /// Answers one request.
     pub fn handle(&mut self, op: Op) -> Result<Reply> {
+        self.since_pruned += 1;
+        if self.since_pruned >= PRUNE_EVERY {
+            self.since_pruned = 0;
+            // Tried again at the next round if it fails.
+            let _ = self.prune_sealed();
+        }
         Ok(match op {
             Op::Claim { owner } => Reply::Owned(self.claim(&owner)?),
             Op::State => Reply::State(self.state()?),
@@ -999,7 +1015,7 @@ impl Index {
         let mut stmt = self.conn.prepare(
             "SELECT room_id, picked, back_state, messages, oldest, newest, failures, error, \
              missing FROM rooms WHERE messages > 0 OR picked = 1 OR back_state > 0 \
-             OR room_id IN (SELECT room_id FROM sealed) ORDER BY room_id",
+             OR missing > 0 OR room_id IN (SELECT room_id FROM sealed) ORDER BY room_id",
         )?;
         let rooms = stmt
             .query_map([], |r| {

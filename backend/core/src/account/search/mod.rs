@@ -1125,19 +1125,44 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
     use matrix_sdk::executor::spawn;
     let setup = active.clone();
     active.keep(spawn(async move {
-        setup.search.load().await;
-        setup.search.settle_fresh(&setup.client).await;
-        setup.search.load_removals().await;
-        // The app was closed, or the index off: what came meanwhile is
-        // fetched for the picked rooms.
-        if setup.search.indexing() {
-            setup.search.fill_picked().await;
-        }
-        let live = live(setup.clone(), updates);
-        let history = history(setup.clone());
-        let keys = keys(setup);
-        futures_util::join!(live, history, keys);
+        let feed = Feed::default();
+        let search = &setup.search;
+        let seen = || {
+            let enabled = (*search.settled.borrow()).then(|| search.is_enabled());
+            (search.seen(), enabled)
+        };
+        feeding(&feed, updates, &setup.user_id, seen, async {
+            search.load().await;
+            search.settle_fresh(&setup.client).await;
+            search.load_removals().await;
+            // The app was closed, or the index off: what came meanwhile is
+            // fetched for the picked rooms.
+            if search.indexing() {
+                search.fill_picked().await;
+            }
+            futures_util::join!(
+                take_in(&setup, &feed),
+                history(setup.clone()),
+                keys(setup.clone())
+            );
+        })
+        .await;
     }));
+}
+
+/// Moves what the sync brings into `feed` from the start, while `then`
+/// runs: the broadcast lets go of what a slow reader has not read, and
+/// opening the index can take a while. A sync read before the index's
+/// cuts are known is taken as from before every cut (`Op::Apply::seen`),
+/// which leaves out more, never less.
+async fn feeding<T>(
+    feed: &Feed,
+    updates: broadcast::Receiver<RoomUpdates>,
+    me: &OwnedUserId,
+    seen: impl Fn() -> (u64, Option<bool>),
+    then: impl std::future::Future<Output = T>,
+) -> T {
+    futures_util::join!(drain(feed, updates, me, seen), then).1
 }
 
 /// Takes in what each sync brings.
@@ -1161,6 +1186,28 @@ struct Received {
     removals: Vec<Removal>,
     seen: u64,
     enabled: Option<bool>,
+    /// Holds the removals of every sync past the limit since the last one
+    /// taken whole.
+    overflow: bool,
+}
+
+/// Keeps `removals` within what may wait (`removals::HELD`): repeats go
+/// first, then, after a very long stall, the oldest, as the index would
+/// let them go.
+fn compact(removals: &mut Vec<Removal>) {
+    if removals.len() <= removals::HELD {
+        return;
+    }
+    let mut seen = HashSet::new();
+    removals.retain(|removal| seen.insert(removal.clone()));
+    if removals.len() > removals::HELD {
+        let extra = removals.len() - removals::HELD;
+        tracing::error!(
+            extra,
+            "the search index has been slow for long: removals were let go"
+        );
+        removals.drain(..extra);
+    }
 }
 
 /// Whether a sync's text is taken: only if indexing was on when it came,
@@ -1187,23 +1234,33 @@ async fn drain(
                 // Past the limit a sync keeps only what removes text and
                 // the rooms left, read as the index takes them: they are
                 // never let go.
-                let received = if queue.len() < QUEUED_UPDATES {
-                    Received {
+                if queue.len() < QUEUED_UPDATES {
+                    queue.push_back(Received {
                         updates,
                         removals: Vec::new(),
                         seen,
                         enabled,
-                    }
+                        overflow: false,
+                    });
                 } else {
                     feed.lost.store(true, Ordering::Relaxed);
-                    Received {
-                        removals: removals_of(&updates, me),
-                        updates: RoomUpdates::default(),
-                        seen,
-                        enabled,
+                    let removals = removals_of(&updates, me);
+                    // One entry gathers them, in order: the queue stays the
+                    // same length however long the index is slow.
+                    match queue.back_mut() {
+                        Some(last) if last.overflow => {
+                            last.removals.extend(removals);
+                            compact(&mut last.removals);
+                        }
+                        _ => queue.push_back(Received {
+                            removals,
+                            updates: RoomUpdates::default(),
+                            seen,
+                            enabled,
+                            overflow: true,
+                        }),
                     }
-                };
-                queue.push_back(received);
+                }
             }
             Err(broadcast::error::RecvError::Lagged(_)) => {
                 feed.lost.store(true, Ordering::Relaxed);
@@ -1216,18 +1273,6 @@ async fn drain(
         }
         feed.ready.notify_one();
     }
-}
-
-async fn live(active: Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
-    let feed = Feed::default();
-    futures_util::join!(
-        drain(&feed, updates, &active.user_id, || {
-            let search = &active.search;
-            let enabled = (*search.settled.borrow()).then(|| search.is_enabled());
-            (search.seen(), enabled)
-        }),
-        take_in(&active, &feed)
-    );
 }
 
 /// Takes in what each sync brings, from `feed`.
@@ -1264,6 +1309,7 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
             removals,
             seen,
             enabled: at_receipt,
+            ..
         }) = next
         else {
             if feed.closed.load(Ordering::Relaxed) {
@@ -1982,13 +2028,14 @@ mod tests {
         let me = owned_user_id!("@me:example.org");
         let (sender, updates) = broadcast::channel(QUEUED_UPDATES + 8);
         let feed = Feed::default();
-        for _ in 0..QUEUED_UPDATES + 1 {
+        for _ in 0..QUEUED_UPDATES + 3 {
             sender.send(sync()).unwrap();
         }
         drop(sender);
         drain(&feed, updates, &me, || (0, None)).await;
         let queue = feed.queue.lock().unwrap();
-        // Every sync is there; the one past the limit without its text.
+        // Every sync is there; the three past the limit in one entry,
+        // without their text.
         assert_eq!(queue.len(), QUEUED_UPDATES + 1);
         assert!(feed.lost.load(Ordering::Relaxed));
         assert_eq!(
@@ -2013,8 +2060,8 @@ mod tests {
             event_id: id.to_owned(),
         };
         assert_eq!(
-            last.removals,
-            vec![
+            last.removals[..5],
+            [
                 redaction("!in:example.org", "$said"),
                 redaction("!in:example.org", "$copy"),
                 redaction("!in:example.org", "$sealed"),
@@ -2024,7 +2071,36 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(last.removals, removals_of(&sync(), &me));
+        let once = removals_of(&sync(), &me);
+        assert_eq!(last.removals, [once.clone(), once.clone(), once].concat());
+    }
+
+    /// The sync is read from the start, while the index opens: the
+    /// broadcast, which keeps only a few syncs for a slow reader, lets go
+    /// of nothing.
+    #[tokio::test]
+    async fn what_the_sync_brings_while_the_index_opens_is_kept() {
+        use matrix_sdk::ruma::owned_user_id;
+        use std::sync::atomic::Ordering;
+        let me = owned_user_id!("@me:example.org");
+        let (sender, updates) = broadcast::channel(2);
+        let feed = Feed::default();
+        let (opened, opening) = oneshot::channel::<()>();
+        let syncs = async {
+            for _ in 0..10 {
+                sender.send(RoomUpdates::default()).unwrap();
+                tokio::task::yield_now().await;
+            }
+            opened.send(()).unwrap();
+            drop(sender);
+        };
+        let taken = feeding(&feed, updates, &me, || (0, None), async {
+            opening.await.unwrap();
+            feed.queue.lock().unwrap().len()
+        });
+        let ((), taken) = futures_util::join!(syncs, taken);
+        assert_eq!(taken, 10);
+        assert!(!feed.lost.load(Ordering::Relaxed));
     }
 
     /// A client of `@me` whose state store is in `dir`, as after a restart.

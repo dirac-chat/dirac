@@ -164,6 +164,22 @@ const REVOKE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(test)]
 const REVOKE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// The most deleting an account's stores may take, all of it: in a browser
+/// the list of its databases, each deletion and the search index. What is
+/// not done by then is finished later, as after a failure.
+#[cfg(not(test))]
+const STORES_DELETE_LIMIT: std::time::Duration = std::time::Duration::from_secs(40);
+#[cfg(test)]
+const STORES_DELETE_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Deletes what the account in `slot` stored, within `STORES_DELETE_LIMIT`.
+async fn delete_stores(host: &dyn Host, slot: &str) -> Result<()> {
+    matrix_sdk::timeout::timeout(host.delete_stores(slot), STORES_DELETE_LIMIT)
+        .await
+        .unwrap_or_else(|_| Err("it did not finish in time".to_owned()))
+        .context("deleting the account's stores")
+}
+
 /// Ends a session on the homeserver from a client of its own that stores
 /// nothing. A session the homeserver no longer knows counts as ended; one
 /// it does not answer for within `REVOKE_PATIENCE` does not.
@@ -335,9 +351,7 @@ pub async fn wipe_stored(host: &dyn Host, slot: &str) -> Result<bool> {
         .await
         .context("removing the stored session")?;
     let _ = host.remove(&super::unread::rules_key(slot)).await;
-    host.delete_stores(slot)
-        .await
-        .context("deleting the account's stores")?;
+    delete_stores(host, slot).await?;
     host.remove(&stranded_key(slot))
         .await
         .context("removing the account")?;
@@ -1143,10 +1157,7 @@ impl Inner {
                     .remove(&self.session_key())
                     .await
                     .context("removing the stored session")?;
-                self.host
-                    .delete_stores(&self.slot)
-                    .await
-                    .context("deleting the account's stores")
+                delete_stores(self.host.as_ref(), &self.slot).await
             }
             .await;
             if let Err(error) = cleared {
@@ -1574,10 +1585,7 @@ impl Inner {
             .await
             .context("removing the stored session")?;
         self.forget_unread_rules().await;
-        self.host
-            .delete_stores(&self.slot)
-            .await
-            .context("deleting the account's stores")?;
+        delete_stores(self.host.as_ref(), &self.slot).await?;
         if release {
             self.claims.release(&self.slot, None).await?;
         }
@@ -2227,6 +2235,28 @@ pub(super) mod tests {
     fn native_host() -> (Arc<dyn Host>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("dirac-revoke-{}", random_id()));
         (Arc::new(DirHost::new(&dir, "Dirac test")), dir)
+    }
+
+    /// Deleting the stores has one limit for all of it: a deletion that
+    /// never finishes fails in time, and the next removal finishes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_deletion_of_the_stores_that_hangs_fails_in_time() {
+        let dir = std::env::temp_dir().join(format!("dirac-hang-{}", random_id()));
+        let host = crate::host::flaky::FlakyHost::new(&dir);
+        host.inner.save("session/slot", "{}").await.unwrap();
+        host.hang_deleting(true);
+        let started = std::time::Instant::now();
+        let failed = tokio::time::timeout(
+            STORES_DELETE_LIMIT + std::time::Duration::from_secs(5),
+            wipe_stored(host.as_ref(), "slot"),
+        )
+        .await
+        .expect("the removal ends");
+        assert!(failed.is_err(), "the stores are not deleted yet");
+        assert!(started.elapsed() < STORES_DELETE_LIMIT + std::time::Duration::from_secs(3));
+        host.hang_deleting(false);
+        wipe_stored(host.as_ref(), "slot").await.expect("finished");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -447,6 +447,8 @@ pub(crate) mod flaky {
         /// Saving the value of a key that starts with this fails.
         pub fail_save: std::sync::Mutex<Option<String>>,
         pub fail_delete: AtomicBool,
+        /// Deleting the stores never finishes, as a browser's can hang.
+        pub hang_delete: AtomicBool,
     }
 
     impl FlakyHost {
@@ -455,6 +457,7 @@ pub(crate) mod flaky {
                 inner: DirHost::new(dir, "Dirac test"),
                 fail_save: Default::default(),
                 fail_delete: AtomicBool::new(false),
+                hang_delete: AtomicBool::new(false),
             })
         }
 
@@ -464,6 +467,10 @@ pub(crate) mod flaky {
 
         pub fn fail_deleting(&self, fail: bool) {
             self.fail_delete.store(fail, Ordering::SeqCst);
+        }
+
+        pub fn hang_deleting(&self, hang: bool) {
+            self.hang_delete.store(hang, Ordering::SeqCst);
         }
     }
 
@@ -488,6 +495,9 @@ pub(crate) mod flaky {
         async fn delete_stores(&self, slot: &str) -> Result<(), String> {
             if self.fail_delete.load(Ordering::SeqCst) {
                 return Err("the stores are still open".to_owned());
+            }
+            if self.hang_delete.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
             }
             self.inner.delete_stores(slot).await
         }
