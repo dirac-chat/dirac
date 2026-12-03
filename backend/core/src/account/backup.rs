@@ -340,9 +340,15 @@ impl Active {
         // A turn off that stopped half way is finished, whatever state it
         // left recovery in, unless another client set recovery up since: that
         // is turned off as any other.
-        // It deletes only the backup it recorded, and only while that is
-        // still the homeserver's: the one the plan, read since, names.
-        if recovery.resume_disable().await.map_err(recovery_error)? {
+        // Only once the homeserver's backup is checked to be the one the plan
+        // names, or none: the dialog the user confirmed said that one is
+        // deleted, or that none is. It deletes only that backup, and only
+        // while it is still the homeserver's.
+        if recovery
+            .resume_disable_expecting(plan.backup.as_deref())
+            .await
+            .map_err(recovery_error)?
+        {
             return Ok(());
         }
         match recovery.state() {
