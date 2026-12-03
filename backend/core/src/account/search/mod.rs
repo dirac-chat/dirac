@@ -141,9 +141,13 @@ enum Transport {
     Host {
         host: Arc<dyn Host>,
         slot: String,
-        /// Whether what a former account of the slot may have left is
-        /// known to be gone; nothing is asked of the index before.
-        cleared: tokio::sync::Mutex<bool>,
+        /// The account the index is for (see [`owner_of`]).
+        owner: String,
+        /// A login's: whatever the slot holds is deleted before the claim.
+        fresh: bool,
+        /// Whether the index is known to be this account's (`Op::Claim`);
+        /// nothing else is asked of it before.
+        claimed: tokio::sync::Mutex<bool>,
     },
     /// This host cannot keep one.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
@@ -191,6 +195,33 @@ fn private_index(path: &std::path::Path) -> std::io::Result<()> {
 
 /// Deletes the index file at `path` and its journals, where they are.
 #[cfg(not(target_family = "wasm"))]
+/// Opens the index at `path` for `owner`, made private to the user. One
+/// that is not `owner`'s is deleted unread and made again.
+#[cfg(not(target_family = "wasm"))]
+fn open_owned(
+    path: &std::path::Path,
+    owner: &str,
+) -> std::result::Result<dirac_index::Index, String> {
+    let open = || -> std::result::Result<dirac_index::Index, String> {
+        private_index(path).map_err(|e| e.to_string())?;
+        dirac_index::Index::open(path, dirac_index::Journal::Wal).map_err(|e| e.to_string())
+    };
+    let mut index = open()?;
+    if index.claim(owner).map_err(|e| e.to_string())? {
+        return Ok(index);
+    }
+    tracing::info!("deleting a search index another account left");
+    drop(index);
+    remove_index_files(path).map_err(|e| e.to_string())?;
+    index = open()?;
+    if index.claim(owner).map_err(|e| e.to_string())? {
+        Ok(index)
+    } else {
+        Err("the index of another account could not be deleted".to_owned())
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn remove_index_files(path: &std::path::Path) -> std::io::Result<()> {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut file = path.as_os_str().to_owned();
@@ -223,20 +254,34 @@ pub(crate) struct SearchIndex {
     picked: Mutex<HashSet<String>>,
 }
 
+/// Who an index is for: the account's user ID and this device. A login
+/// on the slot of an account that was removed, or a new login of the same
+/// user, is someone else, and the index it finds is deleted unread.
+pub(crate) fn owner_of(client: &matrix_sdk::Client) -> String {
+    format!(
+        "{} {}",
+        client.user_id().map(|id| id.as_str()).unwrap_or_default(),
+        client.device_id().map(|id| id.as_str()).unwrap_or_default()
+    )
+}
+
 impl SearchIndex {
-    /// Opens the index of the account in `slot`: on its own thread on a
-    /// native host, through the host where it keeps the index. For a
-    /// `fresh` login, whatever index the slot's former account may have
-    /// left is deleted first: it is not this account's.
-    pub(crate) fn open(host: &Arc<dyn Host>, slot: &str, fresh: bool) -> Arc<Self> {
+    /// Opens the index of the account in `slot`, for `owner`: on its own
+    /// thread on a native host, through the host where it keeps the index.
+    /// An index that is not `owner`'s, as a former account of the slot may
+    /// have left, is deleted before anything is read from it; for a `fresh`
+    /// login, whatever the slot holds is.
+    pub(crate) fn open(host: &Arc<dyn Host>, slot: &str, owner: String, fresh: bool) -> Arc<Self> {
         let transport = if host.keeps_search_index() {
             Transport::Host {
                 host: host.clone(),
                 slot: slot.to_owned(),
-                cleared: tokio::sync::Mutex::new(!fresh),
+                owner,
+                fresh,
+                claimed: tokio::sync::Mutex::new(false),
             }
         } else {
-            Self::own_transport(host.as_ref(), slot, fresh)
+            Self::own_transport(host.as_ref(), slot, owner, fresh)
         };
         Arc::new(Self {
             transport,
@@ -250,7 +295,7 @@ impl SearchIndex {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn own_transport(host: &dyn Host, slot: &str, fresh: bool) -> Transport {
+    fn own_transport(host: &dyn Host, slot: &str, owner: String, fresh: bool) -> Transport {
         let path = std::path::PathBuf::from(host.store_location(slot)).join(FILE);
         let (requests, received) = std::sync::mpsc::channel::<Pending>();
         let (closed_tx, closed) = oneshot::channel();
@@ -260,16 +305,11 @@ impl SearchIndex {
             .name("search-index".to_owned())
             .spawn(move || {
                 let opened = if fresh {
-                    remove_index_files(&path)
+                    remove_index_files(&path).map_err(|e| e.to_string())
                 } else {
                     Ok(())
                 }
-                .and_then(|()| private_index(&path))
-                .map_err(|e| e.to_string())
-                .and_then(|()| {
-                    dirac_index::Index::open(&path, dirac_index::Journal::Wal)
-                        .map_err(|e| e.to_string())
-                });
+                .and_then(|()| open_owned(&path, &owner));
                 match opened {
                     Ok(mut index) => {
                         for (op, reply) in received {
@@ -301,7 +341,7 @@ impl SearchIndex {
     }
 
     #[cfg(target_family = "wasm")]
-    fn own_transport(_host: &dyn Host, _slot: &str, _fresh: bool) -> Transport {
+    fn own_transport(_host: &dyn Host, _slot: &str, _owner: String, _fresh: bool) -> Transport {
         Transport::None
     }
 
@@ -332,17 +372,38 @@ impl SearchIndex {
             Transport::Host {
                 host,
                 slot,
-                cleared,
+                owner,
+                fresh,
+                claimed,
             } => {
                 let failure = |e| match e {
                     crate::host::IndexFailure::Unavailable(why) => IndexError::Unavailable(why),
                     crate::host::IndexFailure::Failed(message) => IndexError::Failed(message),
                 };
+                let claim = || async {
+                    let op = Op::Claim {
+                        owner: owner.clone(),
+                    };
+                    match host.search_index(slot, op).await.map_err(failure)? {
+                        Reply::Owned(owned) => Ok(owned),
+                        _ => Err(IndexError::Failed(
+                            "the index answered something else".to_owned(),
+                        )),
+                    }
+                };
                 {
-                    let mut cleared = cleared.lock().await;
-                    if !*cleared {
-                        host.clear_search_index(slot).await.map_err(failure)?;
-                        *cleared = true;
+                    let mut claimed = claimed.lock().await;
+                    if !*claimed {
+                        if *fresh || !claim().await? {
+                            tracing::info!("deleting what the slot's search index held");
+                            host.clear_search_index(slot).await.map_err(failure)?;
+                            if !claim().await? {
+                                return Err(IndexError::Failed(
+                                    "the index of another account could not be deleted".to_owned(),
+                                ));
+                            }
+                        }
+                        *claimed = true;
                     }
                 }
                 host.search_index(slot, op).await.map_err(failure)
@@ -1350,6 +1411,38 @@ mod tests {
         wal.push("-wal");
         assert_eq!(mode(std::path::Path::new(&wal)), 0o600);
         drop(index);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_index_another_account_left_is_deleted_unread() {
+        let dir = std::env::temp_dir().join(format!("dirac-owned-index-{}", std::process::id()));
+        let path = dir.join("slot").join(FILE);
+        let alice = "@alice:test DEVICEA";
+        let mut index = open_owned(&path, alice).unwrap();
+        index.handle(Op::SetEnabled(false)).unwrap();
+        index
+            .handle(Op::Pick {
+                room_id: "!r:test".to_owned(),
+                picked: true,
+            })
+            .unwrap();
+        drop(index);
+        let state = |index: &mut dirac_index::Index| match index.handle(Op::State).unwrap() {
+            Reply::State(state) => state,
+            other => panic!("{other:?}"),
+        };
+        // The same account opening it again, as after a restart, keeps it.
+        let again = open_owned(&path, alice).unwrap();
+        assert!(again.settled().unwrap());
+        drop(again);
+        // A login of another account, or a new login of the same user, on
+        // the slot finds nothing of it: not its rooms, nor its choice.
+        let mut other = open_owned(&path, "@alice:test DEVICEB").unwrap();
+        let found = state(&mut other);
+        assert!(found.rooms.is_empty(), "{found:?}");
+        assert!(!other.settled().unwrap());
+        drop(other);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1200,7 +1200,12 @@ impl Inner {
             queue_gate: Default::default(),
             restore: eyeball::SharedObservable::new(None),
             restoring: Default::default(),
-            search: super::search::SearchIndex::open(&self.host, &self.slot, fresh),
+            search: super::search::SearchIndex::open(
+                &self.host,
+                &self.slot,
+                super::search::owner_of(&client),
+                fresh,
+            ),
             tasks: Default::default(),
         });
 

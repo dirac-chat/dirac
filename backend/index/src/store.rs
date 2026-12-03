@@ -302,6 +302,7 @@ impl Index {
     /// Answers one request.
     pub fn handle(&mut self, op: Op) -> Result<Reply> {
         Ok(match op {
+            Op::Claim { owner } => Reply::Owned(self.claim(&owner)?),
             Op::State => Reply::State(self.state()?),
             Op::SetEnabled(enabled) => {
                 self.set_meta("enabled", if enabled { "1" } else { "0" })?;
@@ -412,6 +413,25 @@ impl Index {
             [key, value],
         )?;
         Ok(())
+    }
+
+    /// See [`Op::Claim`].
+    pub fn claim(&mut self, owner: &str) -> Result<bool> {
+        if let Some(current) = self.meta("owner")? {
+            return Ok(current == owner);
+        }
+        let used: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM meta) OR EXISTS (SELECT 1 FROM rooms) \
+             OR EXISTS (SELECT 1 FROM messages) OR EXISTS (SELECT 1 FROM sealed) \
+             OR EXISTS (SELECT 1 FROM redacted) OR EXISTS (SELECT 1 FROM gaps)",
+            [],
+            |r| r.get(0),
+        )?;
+        if used {
+            return Ok(false);
+        }
+        self.set_meta("owner", owner)?;
+        Ok(true)
     }
 
     /// Whether indexing is on: it is until turned off.

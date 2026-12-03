@@ -320,7 +320,7 @@ export function indexRequest(op) {
 // How long the index worker gets to close and delete the index itself.
 const INDEX_DESTROY_PATIENCE_MS = 10_000;
 // How long a directory whose files are still held is tried again.
-const INDEX_REMOVE_TRIES = 40;
+const INDEX_REMOVE_WITHIN_MS = 20_000;
 const INDEX_REMOVE_PAUSE_MS = 500;
 
 const pause = (ms) =>
@@ -328,34 +328,66 @@ const pause = (ms) =>
     setTimeout(resolve, ms);
   });
 
+// How long one call to the private file system gets.
+const STORAGE_STEP_MS = 5_000;
+
+// `promise`, or a failure once `ms` have passed without an answer.
+function withDeadline(promise, ms, what) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what} gave no answer in ${ms} ms`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+// Errors with which a browser says it gives this origin no private file
+// system at all (Firefox's private windows, for one), as opposed to one
+// that failed this time.
+const NO_STORAGE_ERRORS = new Set(['SecurityError', 'NotSupportedError']);
+
 // Removes an index directory of the origin's private file system (`dir`,
 // such as `.dirac-search/<slot>`) from this worker, without the index
 // worker: one that closed, failed to open or never ran leaves it to this.
 // The index workers close their files once the account's worker is gone,
-// so a directory still held is tried again for a while.
+// so a directory still held is tried again for a while. Every call has a
+// deadline, and only a browser without the file system counts as having
+// nothing to remove.
 async function removeIndexDirectory(dir) {
   const getDirectory = globalThis.navigator?.storage?.getDirectory;
   if (typeof getDirectory !== 'function') throw new Error('unavailable:noStorage');
-  let root;
-  try {
-    root = await navigator.storage.getDirectory();
-  } catch {
-    throw new Error('unavailable:noStorage');
-  }
   const [parentName, name] = dir.split('/');
+  const until = Date.now() + INDEX_REMOVE_WITHIN_MS;
   let last;
-  for (let attempt = 0; attempt < INDEX_REMOVE_TRIES; attempt += 1) {
+  for (let attempt = 0; attempt === 0 || Date.now() < until; attempt += 1) {
     try {
-      const parent = await root.getDirectoryHandle(parentName);
-      await parent.removeEntry(name, { recursive: true });
+      const root = await withDeadline(
+        navigator.storage.getDirectory(),
+        STORAGE_STEP_MS,
+        'the private file system'
+      );
+      const parent = await withDeadline(
+        root.getDirectoryHandle(parentName),
+        STORAGE_STEP_MS,
+        'the search index directory'
+      );
+      await withDeadline(
+        parent.removeEntry(name, { recursive: true }),
+        STORAGE_STEP_MS,
+        'removing the search index'
+      );
       return;
     } catch (error) {
       if (error?.name === 'NotFoundError') return;
+      if (attempt === 0 && NO_STORAGE_ERRORS.has(error?.name)) {
+        throw new Error('unavailable:noStorage');
+      }
       last = error;
       await pause(INDEX_REMOVE_PAUSE_MS);
     }
   }
-  throw new Error(`the search index is still in use: ${last}`);
+  throw new Error(`the search index could not be removed: ${last}`);
 }
 
 // Deletes the index of this account, closed or not, open or failed: the

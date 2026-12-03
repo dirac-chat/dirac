@@ -990,8 +990,34 @@ try {
   await holdLock('dirac-worker:dirac-hub');
   await releaseLocks();
   // The hub deletes the slot's search index itself: no account's worker
-  // runs there to do it.
+  // runs there to do it. While it cannot, the login is not forgotten, and
+  // the next start tries again: forgotten, nothing would delete it later.
   await plantIndex(holder, unfinishedSlot);
+  await holder.evaluate(async (s) => {
+    const root = await navigator.storage.getDirectory();
+    const all = await root.getDirectoryHandle('.dirac-search');
+    const dir = await all.getDirectoryHandle(s);
+    const file = await dir.getFileHandle('planted-by-the-suite');
+    window.heldIndexFile = await file.createWritable({ keepExistingData: true });
+  }, unfinishedSlot);
+  const blocked = await openTab(context, errors);
+  await until(
+    blocked,
+    await open(blocked, 'accounts', {}),
+    'the hub started',
+    (s) => s.status === 'ready'
+  );
+  assert.equal(
+    await registered(blocked),
+    true,
+    'a login whose search index could not be deleted was forgotten'
+  );
+  assert.equal(await plantedKept(blocked, unfinishedSlot), true);
+  await blocked.close();
+  await holder.evaluate(() => window.heldIndexFile.close());
+  await releaseLocks();
+  await holdLock('dirac-worker:dirac-hub');
+  await releaseLocks();
   const fifth = await openTab(context, errors);
   await until(
     fifth,

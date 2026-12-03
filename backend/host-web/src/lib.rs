@@ -289,9 +289,9 @@ impl Host for WebHost {
         self.write(delete_databases(&format!("{}::", Self::store_prefix(slot))))
             .await?;
         // The search index, in the origin's private file system. Where the
-        // browser cannot reach one there is none to delete now; a login on
-        // the slot deletes what may be left before it opens one
-        // (`clear_search_index`).
+        // browser has none there is none to delete. A login on the slot
+        // deletes what may be left anyway, and an index that is not its
+        // account's is never opened (`Op::Claim`).
         match self.write(index_destroy(&index_directory(slot))).await {
             Err(error) if error.starts_with("unavailable:noStorage") => Ok(()),
             other => other,
@@ -894,10 +894,21 @@ impl Hub {
             let Ok(release) = release.dyn_into::<js_sys::Function>() else {
                 continue;
             };
+            // What the slot holds goes first: a login forgotten while its
+            // stores or search index could not be deleted would leave them
+            // with nothing to delete them later. Until they are gone, the
+            // login stays, and the next start tries again. Its session, if
+            // any, is kept for `prune_abandoned` to move.
+            if let Err(error) = host.delete_stores(&slot).await {
+                tracing::warn!(%error, %slot, "could not delete what an unfinished login left");
+                let _ = release.call0(&JsValue::NULL);
+                continue;
+            }
             match app.prune_abandoned(&slot).await {
                 Ok(true) => {
-                    let _ = host.remove(&format!("session/{slot}")).await;
-                    let _ = host.delete_stores(&slot).await;
+                    if let Err(error) = host.remove(&format!("session/{slot}")).await {
+                        tracing::warn!(%error, %slot, "could not delete an unfinished login's session");
+                    }
                 }
                 Ok(false) => {}
                 Err(error) => tracing::warn!(%error, %slot, "could not forget an unfinished login"),

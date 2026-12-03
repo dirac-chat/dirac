@@ -181,6 +181,15 @@ pub enum Job {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Op {
+    /// Binds the index to the account it is made for (its user ID and
+    /// device) and answers whether it is that account's: `Reply::Owned`.
+    /// An index made for nobody yet and holding nothing becomes `owner`'s;
+    /// one made for another account, or holding what nobody claimed, is
+    /// not, and the caller deletes it without reading it. Asked before any
+    /// other request whenever the index is opened.
+    Claim {
+        owner: String,
+    },
     /// Whether indexing is on, and the state of the rooms.
     State,
     SetEnabled(bool),
@@ -276,6 +285,7 @@ pub enum Op {
 #[serde(rename_all = "camelCase")]
 pub enum Reply {
     Done,
+    Owned(bool),
     State(IndexState),
     Rooms(Vec<String>),
     Job(Option<Job>),
