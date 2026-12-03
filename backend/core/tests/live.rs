@@ -6005,6 +6005,63 @@ async fn an_edited_message_keeps_what_it_said_before() {
             .await;
         assert_eq!(shown["edited"], true, "{shown}");
     }
+    let edit = |body: &str| EditParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        item_id: item_id.clone(),
+        content: json!({ "msgtype": "m.text", "body": body }),
+        mentions: None,
+    };
+    let raw = |method: &str, path: String, body: Option<Value>| RawRequestParams {
+        method: method.to_owned(),
+        path,
+        query: None,
+        body,
+    };
+    let message_id = messages(&ui.replica(timeline).list)
+        .iter()
+        .find(|(item, _)| item["id"] == item_id.as_str())
+        .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
+        .expect("the message's event ID");
+
+    // An event of another type that claims to replace the message is not
+    // one of its versions.
+    ui.request::<p::RawRequest>(
+        Some(&kim),
+        raw(
+            "PUT",
+            format!("/_matrix/client/v3/rooms/{room_id}/send/org.example.note/not-an-edit"),
+            Some(json!({
+                "body": "* not an edit",
+                "m.new_content": { "msgtype": "m.text", "body": "not an edit" },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": message_id },
+            })),
+        ),
+    )
+    .await;
+    // Sent after it, a message in the timeline means the room's event cache
+    // has the other event too.
+    ui.request::<p::TimelineSend>(Some(&kim), send("one more thing"))
+        .await;
+    ui.wait(timeline, "the message after the other event", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, body)| *body == "one more thing" && item["eventId"].is_string())
+            .map(|_| ())
+    })
+    .await;
+    ui.request::<p::TimelineEdit>(Some(&kim), edit("last draft"))
+        .await;
+    ui.wait(timeline, "the versions without the other event", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, text)| {
+                *text == "last draft"
+                    && bodies(item) == ["first draft", "second draft", "final draft"]
+            })
+            .map(|_| ())
+    })
+    .await;
 
     // A room name that looks like a user ID could be anyone's.
     ui.request::<p::RoomSetState>(

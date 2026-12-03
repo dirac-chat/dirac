@@ -433,20 +433,28 @@ async fn look_up_earlier(
             _ => Vec::new(),
         };
         let sender = event.sender().as_str();
+        let original = event.original_json().and_then(raw_value);
+        let original_type = original.as_ref().map(|original| &original["type"]);
         let mut edits: Vec<(u64, Value)> = relations
             .iter()
             .filter_map(|edit| raw_value(edit.raw()))
             .filter(|edit| edit["sender"] == sender && edit["event_id"] != edit_id.as_str())
+            // Only an edit of this very message, of the message's own type.
+            .filter(|edit| {
+                edit.pointer("/content/m.relates_to/rel_type") == Some(&json!("m.replace"))
+                    && edit
+                        .pointer("/content/m.relates_to/event_id")
+                        .and_then(Value::as_str)
+                        == Some(event_id.as_str())
+                    && Some(&edit["type"]) == original_type
+            })
             .filter_map(|edit| {
                 let ts = edit["origin_server_ts"].as_u64()?;
                 Some((ts, edit.pointer("/content/m.new_content")?.clone()))
             })
             .collect();
         edits.sort_by_key(|(ts, _)| *ts);
-        let original = event
-            .original_json()
-            .and_then(raw_value)
-            .and_then(|original| original.get("content").cloned());
+        let original = original.and_then(|original| original.get("content").cloned());
         let contents = original
             .into_iter()
             .chain(edits.into_iter().map(|(_, content)| content))
