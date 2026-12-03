@@ -13,11 +13,14 @@ import {
 } from 'matrix-js-sdk';
 import {
   MEDIA_TOO_LARGE,
+  MediaTooLargeError,
   MediaClient,
   fetchNative,
   isNativeMediaSrc,
   nativeDecryptingSrc,
 } from './media/mediaClient';
+
+export { MediaTooLargeError };
 import { IImageInfo, IThumbnailContent, IVideoInfo } from '../../types/matrix/common';
 import { AccountDataEvent } from '../../types/matrix/accountData';
 import { getStateEvent } from './room';
@@ -282,17 +285,6 @@ export const tokenForSameOrigin = (
     return undefined;
   }
 };
-
-/**
- * A file too large to be read whole in the page (see `ASSEMBLE_LIMIT`): it
- * can be saved, not previewed.
- */
-export class MediaTooLargeError extends Error {
-  constructor() {
-    super('Too large to preview');
-    this.name = 'MediaTooLargeError';
-  }
-}
 
 export const downloadMedia = async (
   src: string,

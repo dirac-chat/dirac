@@ -69,7 +69,8 @@ export const nativeCancelSave = (handle: string): Promise<void> =>
 /**
  * Saves the file staged or reserved under `id` as `name`, and drops it. A
  * `secret` (a recovery key, exported keys) is saved readable by the user
- * alone.
+ * alone on Linux and macOS; on Windows, and through Android's document
+ * picker, it takes the access of the place it is saved in.
  */
 const saveStaged = (
   id: string,
@@ -96,7 +97,7 @@ export const nativeSaveBytes = async (
  * Saves what the backend makes for the user (a key export) without the page
  * ever holding it: `make` hands the backend a file the app reserved for this
  * page, which the backend fills, and which is then saved as `name`, readable
- * by the user alone. The reserved file goes with the save, and with a reload
+ * by the user alone on Linux and macOS. The reserved file goes with the save, and with a reload
  * or the window's end.
  */
 export const nativeSaveMade = async (

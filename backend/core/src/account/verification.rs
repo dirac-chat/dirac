@@ -31,7 +31,7 @@ use matrix_sdk::{
         CancelInfo, QrVerification, QrVerificationData, QrVerificationState, SasState,
         SasVerification, VerificationRequest, VerificationRequestState,
     },
-    executor::spawn,
+    executor::{JoinHandle, spawn},
     room::MessagesOptions,
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
@@ -500,12 +500,12 @@ impl Verifications {
         let mut requests = pin!(requests);
         while let Some(request) = requests.next().await {
             let this = self.clone();
-            spawn(async move {
+            self.keep(spawn(async move {
                 sleep(ANNOUNCED_SETTLE).await;
                 if !request.we_started() {
                     this.follow_announced_request(request);
                 }
-            });
+            }));
         }
     }
 
@@ -547,20 +547,28 @@ impl Verifications {
             if let Some(room) = client.get_room(&room_id) {
                 let this = self.clone();
                 let client = client.clone();
-                spawn(async move { this.look_back_for_requests(&client, &room).await });
+                self.keep(spawn(async move {
+                    this.look_back_for_requests(&client, &room).await
+                }));
             }
         }
     }
 
     /// Takes in the requests the account's other devices and other users
     /// send.
+    ///
+    /// The client holds its handlers for as long as it lives, and what is
+    /// followed here holds the client: the handlers hold this weakly, or
+    /// the client, and the stores it keeps open, would outlive the account.
     pub fn listen(self: &Arc<Self>, client: &Client) {
         // Another user asks in a room, addressed to the account.
-        let this = self.clone();
+        let this = Arc::downgrade(self);
         client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, client: Client| {
-            let this = this.clone();
+            let this = this.upgrade();
             async move {
-                if is_request_to(&client, &event) {
+                if let Some(this) = this
+                    && is_request_to(&client, &event)
+                {
                     this.take_room_request(&client, &event).await;
                 }
             }
@@ -569,11 +577,12 @@ impl Verifications {
         // The sync gives a room that was just joined only its latest event,
         // the join, so a request sent to the room before it never comes that
         // way. It is looked for among the room's latest events.
-        let this = self.clone();
+        let this = Arc::downgrade(self);
         client.add_event_handler(
             move |event: OriginalSyncRoomMemberEvent, room: Room, client: Client| {
-                let this = this.clone();
+                let this = this.upgrade();
                 async move {
+                    let Some(this) = this else { return };
                     let joined = client.user_id() == Some(&*event.state_key)
                         && matches!(
                             event.membership_change(),
@@ -588,17 +597,21 @@ impl Verifications {
                             .unwrap()
                             .insert(event.event_id.clone(), now() + REQUEST_LIFETIME);
                     if new {
-                        spawn(async move { this.look_back_for_requests(&client, &room).await });
+                        let looking = this.clone();
+                        this.keep(spawn(async move {
+                            looking.look_back_for_requests(&client, &room).await
+                        }));
                     }
                 }
             },
         );
 
-        let this = self.clone();
+        let this = Arc::downgrade(self);
         client.add_event_handler(
             move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
-                let this = this.clone();
+                let this = this.upgrade();
                 async move {
+                    let Some(this) = this else { return };
                     let request = client
                         .encryption()
                         .get_verification_request(&event.sender, &event.content.transaction_id)
@@ -610,7 +623,7 @@ impl Verifications {
                         // ask before the homeserver has said that it exists.
                         // With the account's keys fetched, asking again works.
                         None if client.user_id() == Some(&*event.sender) => {
-                            spawn(async move {
+                            this.keep(spawn(async move {
                                 if let Err(error) = client
                                     .encryption()
                                     .request_user_identity(&event.sender)
@@ -618,7 +631,7 @@ impl Verifications {
                                 {
                                     tracing::debug!(%error, "could not fetch the account's keys");
                                 }
-                            });
+                            }));
                         }
                         None => {}
                     }
@@ -856,7 +869,7 @@ impl Verifications {
         }));
 
         let this = self.clone();
-        spawn(async move {
+        self.keep(spawn(async move {
             // Subscribed before the state is read, so that no change between
             // the two is lost.
             let mut changes = request.changes();
@@ -917,7 +930,17 @@ impl Verifications {
                     None => return,
                 }
             }
-        });
+        }));
+    }
+
+    /// Has the account's end stop `task`, which holds what a verification
+    /// holds (and with it the client): a request, a code or the account. A
+    /// task started once the account is gone stops at once.
+    fn keep(&self, task: JoinHandle<()>) {
+        match self.active.get().and_then(Weak::upgrade) {
+            Some(active) => active.keep(task),
+            None => task.abort(),
+        }
     }
 
     /// Builds the live timeline of the room a verification goes through and
@@ -928,7 +951,7 @@ impl Verifications {
         };
         let this = self.clone();
         let flow_id = request.flow_id().to_owned();
-        spawn(async move {
+        self.keep(spawn(async move {
             match active.timeline(&room_id, &Focus::Live, None).await {
                 Ok(timeline) => {
                     if let Some(flow) = this.flow.lock().unwrap().as_mut()
@@ -942,7 +965,7 @@ impl Verifications {
                     tracing::debug!(%error.message, "could not subscribe to the verification's room");
                 }
             }
-        });
+        }));
     }
 
     /// Shows this device's QR code when the other side can scan it, and
@@ -991,7 +1014,7 @@ impl Verifications {
 
         let this = self.clone();
         let request = request.clone();
-        spawn(async move {
+        self.keep(spawn(async move {
             // Woken by the request too, which drops the code when the
             // verification turns to emoji, ends, or scans another code.
             let mut changes =
@@ -1060,7 +1083,7 @@ impl Verifications {
                     return;
                 }
             }
-        });
+        }));
     }
 
     /// Whether a QR code is still the one the verification goes by.

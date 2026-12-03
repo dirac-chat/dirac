@@ -6,6 +6,9 @@ import { MemoryRouter } from 'react-router-dom';
 import { Avatar } from 'folds';
 import { createStore, Provider } from 'jotai';
 import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
+import { MediaClientProvider } from '../src/app/hooks/useMediaClient';
+import { AccountProvider, BackendProvider } from '../src/backend/hooks';
+import type { Replica } from '../src/backend/replica';
 import { SpecVersionsProvider } from '../src/app/hooks/useSpecVersions';
 import { MediaConfigProvider } from '../src/app/hooks/useMediaConfig';
 import { ScreenSizeProvider, getScreenSize } from '../src/app/hooks/useScreenSize';
@@ -68,37 +71,56 @@ const mx: any = Object.assign(new EventEmitter(), {
     `${location.origin}/_matrix/${authentication ? 'client/v1/media' : 'media/v3'}/${
       width ? 'thumbnail' : 'download'
     }/${mxc.slice(6)}${width ? `?width=${width}&height=${height}&method=${method}` : ''}`,
-  uploadContent: async (file: File, options: any) => {
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(resolve, 100);
-      options.abortController.signal.addEventListener(
-        'abort',
-        () => {
-          clearTimeout(timer);
-          reject(new DOMException('Cancelled', 'AbortError'));
-        },
-        { once: true }
-      );
+});
+// Uploads go through the backend: a stand-in that takes a staged file and
+// answers with its address after a moment, unless told to fail.
+const staged = new Map<string, Blob>();
+const canceledUploads = new Set<string>();
+const backend = {
+  stage: async (file: Blob) => {
+    const id = crypto.randomUUID();
+    staged.set(id, file);
+    return { id };
+  },
+  request: async (command: string, params: any) => {
+    if (command === 'media.cancelUpload') {
+      canceledUploads.add(params.progress);
+      return {};
+    }
+    if (command !== 'media.upload') throw new Error(`Unexpected command ${command}`);
+    const file = staged.get(params.file.id);
+    staged.delete(params.file.id);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
     });
+    if (canceledUploads.has(params.progress)) throw new DOMException('Canceled', 'AbortError');
     if (failUpload) throw new Error('Upload fixture failed');
     const url = `mxc://server/upload-${uploads.length}`;
-    uploads.push({ size: file.size, url });
-    return { content_uri: url };
+    uploads.push({ size: file?.size ?? 0, url });
+    return { url };
   },
-});
+  onEvent: () => () => undefined,
+};
+const replica = { client: backend } as unknown as Replica;
 const providers = (child: React.ReactNode) => (
   <Provider store={store}>
-    <MemoryRouter>
-      <ScreenSizeProvider value={getScreenSize(window.innerWidth)}>
-        <MatrixClientProvider value={mx}>
-          <SpecVersionsProvider value={{ versions: ['v1.11'] }}>
-            <MediaConfigProvider value={{ 'm.upload.size': 50_000_000 }}>
-              {child}
-            </MediaConfigProvider>
-          </SpecVersionsProvider>
-        </MatrixClientProvider>
-      </ScreenSizeProvider>
-    </MemoryRouter>
+    <BackendProvider replica={replica}>
+      <AccountProvider account="@avatar:test">
+        <MemoryRouter>
+          <ScreenSizeProvider value={getScreenSize(window.innerWidth)}>
+            <MatrixClientProvider value={mx}>
+              <MediaClientProvider value={mx}>
+                <SpecVersionsProvider value={{ versions: ['v1.11'] }}>
+                  <MediaConfigProvider value={{ 'm.upload.size': 50_000_000 }}>
+                    {child}
+                  </MediaConfigProvider>
+                </SpecVersionsProvider>
+              </MediaClientProvider>
+            </MatrixClientProvider>
+          </ScreenSizeProvider>
+        </MemoryRouter>
+      </AccountProvider>
+    </BackendProvider>
   </Provider>
 );
 const options = { size: 64, animated: true, authentication: true };

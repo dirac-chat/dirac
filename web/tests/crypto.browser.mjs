@@ -153,6 +153,8 @@ const run = async () => {
   await setup.getByTestId('recovery-key').waitFor(PATIENCE);
   await setup.getByText('Show', { exact: true }).click();
   const oldRecoveryKey = (await setup.getByTestId('recovery-key').innerText()).trim();
+  // The dialog goes on once the key is saved or copied.
+  await setup.getByRole('button', { name: 'Download', exact: true }).click();
   await setup.getByRole('button', { name: 'I Have Saved It' }).click();
   await setup.waitFor({ state: 'detached', ...PATIENCE });
   await firstTab.waitFor({ state: 'detached', ...PATIENCE });
@@ -285,6 +287,8 @@ const run = async () => {
   await reset.getByText('Show', { exact: true }).click();
   const recoveryKey = (await shown.innerText()).trim();
   assert.match(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/);
+  // The dialog goes on once the key is saved or copied.
+  await reset.getByRole('button', { name: 'Download', exact: true }).click();
   await reset.getByRole('button', { name: 'I Have Saved It' }).click();
   await reset.waitFor({ state: 'detached', ...PATIENCE });
   const after = await recovery();
