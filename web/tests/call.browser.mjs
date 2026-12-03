@@ -696,7 +696,9 @@ try {
     await Promise.all(
       sessions.map(async (session, index) => {
         const text = await session.page.evaluate(() => document.body.innerText).catch(() => '');
-        console.error(scrub(`PAGE ${index + 1} ${session.page.url()}: ${text.slice(0, 1200)}`));
+        console.error(
+          `${scrub(`PAGE ${index + 1} ${session.page.url()}: ${text}`).slice(0, 1300)}`
+        );
         const trouble = session.lines.filter((line) => /^(error|warning)/.test(line));
         console.error(scrub(`TROUBLE ${index + 1}: ${trouble.slice(-30).join(' | ')}`));
         console.error(scrub(`CONSOLE ${index + 1}: ${session.lines.slice(-20).join(' | ')}`));

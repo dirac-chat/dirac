@@ -624,7 +624,7 @@ const run = async () => {
   await picker.waitFor(PATIENCE).catch(async (error) => {
     const log = await phone.shell('logcat -d -s ShareTarget:*');
     console.log(`share log: ${log.toString().split('\n').slice(-15).join(' | ')}`);
-    console.log(`share console: ${shareConsole.join(' | ')}`);
+    console.log(scrub(`share console: ${shareConsole.join(' | ')}`));
     throw error;
   });
   await page.getByText('Talk', { exact: true }).last().click();
@@ -960,7 +960,7 @@ const run = async () => {
     delete open.waited;
     const { middle } = open;
     delete open.middle;
-    assert.equal(middle.status, 206, JSON.stringify(middle).slice(0, 300));
+    assert.equal(middle.status, 206, scrub(JSON.stringify(middle)).slice(0, 300));
     assert.equal(middle.range, `bytes 5000000-5000099/${longSound.length}`);
     assert.deepEqual(middle.bytes, Array.from(longSound.subarray(5_000_000, 5_000_100)));
 
@@ -1570,11 +1570,11 @@ try {
       console.error(
         scrub(
           await within(
-            () => page.evaluate(() => document.body.innerText.slice(0, 1500)),
+            () => page.evaluate(() => document.body.innerText),
             DIAGNOSTIC_WAIT,
             '(the page did not answer)'
           )
-        )
+        ).slice(0, 1500)
       );
     },
   });

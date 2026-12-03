@@ -1278,7 +1278,10 @@ const run = async () => {
           ['error', 'warn'].forEach((level) => {
             const original = win.console[level].bind(win.console);
             win.console[level] = (...args) => {
-              win.__diracLog.push(level + ': ' + args.map(String).join(' ').slice(0, 400));
+              // Kept whole, and cut only once scrubbed: a cut token is not
+              // recognized as one.
+              win.__diracLog.push(level + ': ' + args.map(String).join(' '));
+              if (win.__diracLog.length > 60) win.__diracLog.shift();
               original(...args);
             };
           });
@@ -1295,7 +1298,8 @@ const run = async () => {
         const frame = document.querySelector('iframe[title="Call Embed"]');
         return (frame && frame.contentWindow && frame.contentWindow.__diracLog) || [];
       `).catch(() => []);
-      console.error(scrub(`Element Call said: ${JSON.stringify(said.slice(-30))}`));
+      const lines = said.slice(-30).map((line) => scrub(line).slice(0, 400));
+      console.error(`Element Call said: ${JSON.stringify(lines)}`);
       throw error;
     });
     // The fake camera plays in the call, and the microphone is live.
@@ -1337,7 +1341,7 @@ try {
     hide: () => js(`return ${HIDE_SECRETS}`),
     capture: async () => {
       await shot('failure').catch(() => undefined);
-      const text = await js('return document.body.innerText.slice(0, 2000)').catch(() => '');
+      const text = scrub(await js('return document.body.innerText').catch(() => '')).slice(0, 2000);
       const videos = await js(
         `return Array.from(document.querySelectorAll('video')).map((v) => ({
            src: v.currentSrc || v.src, error: v.error && v.error.code, message: v.error && v.error.message,
@@ -1345,7 +1349,7 @@ try {
            sources: Array.from(v.querySelectorAll('source')).map((s) => s.src + ' ' + s.type) }))`
       ).catch(() => []);
       if (videos.length > 0) console.error(scrub(JSON.stringify(videos)));
-      console.error(scrub(text));
+      console.error(text);
     },
   });
   const failure = error instanceof Error ? error : new Error(String(error));

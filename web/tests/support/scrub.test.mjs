@@ -31,3 +31,31 @@ test('failure output names no token, transport, homeserver, account or room', ()
   ].forEach((secret) => assert.ok(!text.includes(secret), `${secret} in ${text}`));
   assert.ok(text.includes('http://127.0.0.1:8096/#/home'), 'the app stays');
 });
+
+test('a credential is hidden by its key, whatever its value looks like', () => {
+  const { scrub } = scrubber('https://hs.example.org');
+  const text = scrub(
+    [
+      'wss://sfu.example.com:7881/rtc?access_token=opaqueQUERY&auto_subscribe=1',
+      '{"access_token":"opaqueJSON","token_type":"Bearer","expires_in":3600}',
+      '"{\\"access_token\\":\\"opaqueESCAPED\\",\\"x\\":1}"',
+      "{ access_token: 'opaqueINSPECTED', other: 1 }",
+      '{"openid_token":{"access_token":"opaqueNESTED","matrix_server_name":"hs"}}',
+      '{"jwt": 9876543210, "password": "opaquePASSWORD"}',
+      'Authorization: Bearer opaqueBEARER',
+      'body token=opaqueFORM&type=m.login.token',
+    ].join('\n')
+  );
+  [
+    'opaqueQUERY',
+    'opaqueJSON',
+    'opaqueESCAPED',
+    'opaqueINSPECTED',
+    'opaqueNESTED',
+    '9876543210',
+    'opaquePASSWORD',
+    'opaqueBEARER',
+    'opaqueFORM',
+  ].forEach((secret) => assert.ok(!text.includes(secret), `${secret} in ${text}`));
+  assert.ok(text.includes('"expires_in":3600'), 'what is not a credential stays');
+});
