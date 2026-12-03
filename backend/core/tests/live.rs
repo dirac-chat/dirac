@@ -662,48 +662,80 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
     let bob_flow = ui
         .subscribe::<p::VerificationStream>(Some(bob), Empty {})
         .await;
-    ui.request::<p::VerificationRequestUser>(
-        Some(alice),
-        RequestUserVerificationParams {
-            user_id: bob.to_owned(),
-            can_scan: false,
-        },
-    )
-    .await;
-    let (flow_id, room_id) = ui
-        .wait(alice_flow, "the request to be out", |r| {
-            (r.value["phase"] == "requested"
-                && r.value["incoming"] == false
-                && r.value["otherUserId"] == bob)
-                .then(|| {
-                    Some((
-                        r.value["flowId"].as_str()?.to_owned(),
-                        r.value["roomId"].as_str()?.to_owned(),
-                    ))
-                })
-                .flatten()
+    // A first request is where plaintext answers in Bob's name are tried:
+    // Bob's device takes none of them, while the SDK on Alice's side takes
+    // those of the user it asked by sender alone, so Bob ends it, and the
+    // verification itself goes on with a second request.
+    let mut joined = false;
+    let (flow_id, _room_id) = loop {
+        ui.request::<p::VerificationRequestUser>(
+            Some(alice),
+            RequestUserVerificationParams {
+                user_id: bob.to_owned(),
+                can_scan: false,
+            },
+        )
+        .await;
+        let (flow_id, room_id) = ui
+            .wait(alice_flow, "the request to be out", |r| {
+                (r.value["phase"] == "requested"
+                    && r.value["incoming"] == false
+                    && r.value["otherUserId"] == bob)
+                    .then(|| {
+                        Some((
+                            r.value["flowId"].as_str()?.to_owned(),
+                            r.value["roomId"].as_str()?.to_owned(),
+                        ))
+                    })
+                    .flatten()
+            })
+            .await;
+
+        // The request waits in the direct chat Bob is invited to.
+        if !joined {
+            ui.request::<p::RoomJoin>(
+                Some(bob),
+                JoinParams {
+                    id_or_alias: room_id.clone(),
+                    via: vec![],
+                },
+            )
+            .await;
+        }
+        ui.wait(bob_flow, "the request to reach Bob", |r| {
+            (r.value["flowId"] == flow_id.as_str()
+                && r.value["phase"] == "requested"
+                && r.value["incoming"] == true
+                && r.value["otherUserId"] == alice
+                && r.value["roomId"] == room_id.as_str())
+            .then_some(())
         })
         .await;
-
-    // The request waits in the direct chat Bob is invited to.
-    ui.request::<p::RoomJoin>(
-        Some(bob),
-        JoinParams {
-            id_or_alias: room_id.clone(),
-            via: vec![],
-        },
-    )
-    .await;
-    ui.wait(bob_flow, "the request to reach Bob", |r| {
-        (r.value["flowId"] == flow_id.as_str()
-            && r.value["phase"] == "requested"
-            && r.value["incoming"] == true
-            && r.value["otherUserId"] == alice
-            && r.value["roomId"] == room_id.as_str())
-        .then_some(())
-    })
-    .await;
-    forged_answers_end_nothing(ui, bob, &room_id, &flow_id, bob_flow).await;
+        if joined {
+            break (flow_id, room_id);
+        }
+        joined = true;
+        forged_answers_end_nothing(ui, bob, &room_id, &flow_id, bob_flow).await;
+        let ended = |r: &support::Replica| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "cancelled").then_some(())
+        };
+        ui.wait(
+            alice_flow,
+            "the forged cancel to end the request for Alice",
+            ended,
+        )
+        .await;
+        ui.request::<p::VerificationCancel>(
+            Some(bob),
+            CancelVerificationParams {
+                flow_id: flow_id.clone(),
+                mismatch: false,
+            },
+        )
+        .await;
+        ui.wait(bob_flow, "Bob to end the first request", ended)
+            .await;
+    };
     let flow = || VerificationParams {
         flow_id: flow_id.clone(),
     };
