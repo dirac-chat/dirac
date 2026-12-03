@@ -1191,6 +1191,13 @@ homeserver: string, sync: SyncState,
  */
 syncError?: string, 
 /**
+ * Why the homeserver cannot be reached, while `sync` is `offline` or
+ * `error` and the reason is one the user can act on: its certificate
+ * was refused (`certificate`), or it would be reached in cleartext
+ * (`insecure`).
+ */
+unreachable?: BackendError, 
+/**
  * False until the first sync response has been applied. A room list
  * rendered before that is a cached one, or empty on a first login.
  */

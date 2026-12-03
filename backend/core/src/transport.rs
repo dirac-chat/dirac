@@ -97,10 +97,8 @@ fn redirects() -> reqwest::redirect::Policy {
 }
 
 /// The HTTP client of a [`matrix_sdk::Client`], with `proxy` if there is
-/// one. Where cleartext is refused the client is built here, as the SDK
-/// builds its own (`HttpSettings::make_client`: the same agent, TLS floor,
-/// keep-alive and timeout), with redirects kept [`secure`]; elsewhere it is
-/// the SDK's.
+/// one. Where cleartext is refused the client is built here ([`client`]);
+/// elsewhere it is the SDK's.
 pub(crate) fn configure(builder: ClientBuilder, proxy: Option<String>) -> Result<ClientBuilder> {
     if !HTTPS_ONLY {
         return Ok(match proxy {
@@ -108,23 +106,48 @@ pub(crate) fn configure(builder: ClientBuilder, proxy: Option<String>) -> Result
             None => builder,
         });
     }
+    Ok(builder.http_client(client(proxy)?))
+}
+
+/// An HTTP client as the SDK builds its own (`HttpSettings::make_client`:
+/// the same agent, TLS floor, keep-alive and timeout), with `proxy` if there
+/// is one, and where cleartext is refused, redirects kept [`secure`]. For
+/// requests of the backend's own, such as asking why a homeserver cannot be
+/// reached, it is what the SDK's client would meet.
+pub(crate) fn client(proxy: Option<String>) -> Result<reqwest::Client> {
     let mut client = reqwest::Client::builder()
         .user_agent("matrix-rust-sdk")
         .min_tls_version(reqwest::tls::Version::TLS_1_2)
         .http2_keep_alive_interval(std::time::Duration::from_secs(10))
         .http2_keep_alive_timeout(std::time::Duration::from_secs(5))
         .http2_keep_alive_while_idle(true)
-        .timeout(std::time::Duration::from_secs(30))
-        .redirect(redirects());
+        .timeout(std::time::Duration::from_secs(30));
+    if HTTPS_ONLY {
+        client = client.redirect(redirects());
+    }
     if let Some(proxy) = proxy {
         let proxy = reqwest::Proxy::all(proxy.as_str())
             .map_err(|error| BackendError::internal(format!("the proxy: {error}")))?;
         client = client.proxy(proxy);
     }
-    let client = client
+    client
         .build()
-        .map_err(|error| BackendError::internal(format!("the HTTP client: {error}")))?;
-    Ok(builder.http_client(client))
+        .map_err(|error| BackendError::internal(format!("the HTTP client: {error}")))
+}
+
+/// Why the homeserver at `base` (a base URL) cannot be reached, when it is
+/// a reason the user can act on: its certificate was refused, or it would
+/// be reached in cleartext. Asks it for its versions over `client`.
+pub(crate) async fn why_unreachable(client: &reqwest::Client, base: &str) -> Option<BackendError> {
+    if let Err(refused) = check(base) {
+        return Some(refused);
+    }
+    let url = format!("{}/_matrix/client/versions", base.trim_end_matches('/'));
+    let error = client.get(url).send().await.err()?;
+    if let Some(why) = crate::error::certificate_problem(&error) {
+        return Some(BackendError::new(ErrorCode::Certificate, why));
+    }
+    refused_redirect(&error).then(not_secure)
 }
 
 #[cfg(test)]
@@ -190,6 +213,60 @@ mod tests {
         }
         assert!(refused_redirect(&Outer(InsecureRedirect)));
         assert!(!refused_redirect(&std::io::Error::other("refused")));
+    }
+
+    /// A homeserver at `localhost` that presents a self-signed certificate,
+    /// made for the test, and the port it listens on.
+    async fn untrusted_homeserver() -> u16 {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::sync::Arc;
+        let made = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let certificate = CertificateDer::from(made.cert.der().to_vec());
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(made.key_pair.serialize_der()));
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], key)
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let _ = acceptor.accept(socket).await;
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_certificate_is_why_a_homeserver_cannot_be_reached() {
+        let port = untrusted_homeserver().await;
+        let why = why_unreachable(
+            &client(None).unwrap(),
+            &format!("https://localhost:{port}/"),
+        )
+        .await
+        .expect("a reason");
+        assert_eq!(why.code, ErrorCode::Certificate);
+        assert_eq!(
+            why.message,
+            "this device does not trust the homeserver's certificate"
+        );
+        // Nothing to say about a homeserver that is simply not there.
+        let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = gone.local_addr().unwrap();
+        drop(gone);
+        assert_eq!(
+            why_unreachable(&client(None).unwrap(), &format!("http://{address}")).await,
+            None
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

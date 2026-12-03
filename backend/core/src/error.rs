@@ -102,7 +102,12 @@ pub(crate) fn certificate_problem(
                 Why::NotValidForName | Why::NotValidForNameContext { .. } => {
                     "the homeserver's certificate is for a different name"
                 }
-                Why::Revoked => "the homeserver's certificate has been revoked",
+                // Android's verifier component reports any failure of its
+                // own checks as revoked, so the word would often be wrong
+                // there.
+                Why::Revoked if !cfg!(target_os = "android") => {
+                    "the homeserver's certificate has been revoked"
+                }
                 _ => "this device does not trust the homeserver's certificate",
             });
         }
@@ -209,6 +214,15 @@ mod tests {
         assert_eq!(
             certificate_problem(&refused(rustls::CertificateError::NotValidForName)),
             Some("the homeserver's certificate is for a different name")
+        );
+        // Where the verifier tells a revocation apart from other failures.
+        assert_eq!(
+            certificate_problem(&refused(rustls::CertificateError::Revoked)),
+            Some(if cfg!(target_os = "android") {
+                "this device does not trust the homeserver's certificate"
+            } else {
+                "the homeserver's certificate has been revoked"
+            })
         );
     }
 

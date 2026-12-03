@@ -175,6 +175,10 @@ pub(crate) struct Active {
     /// out elsewhere). The sync is stopped then, whatever state the SDK left
     /// it in.
     pub ended: SharedObservable<bool>,
+    /// Why the homeserver cannot be reached, found while the sync is
+    /// offline or failing (`summary_task`), when it is a reason the user can
+    /// act on.
+    pub unreachable: SharedObservable<Option<dirac_protocol::BackendError>>,
     /// What may start the send queue, and what may add to it.
     pub queue_gate: Arc<send_queue::Gate>,
     /// How far a `crypto.restoreBackup` has come, while one runs.

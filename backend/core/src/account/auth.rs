@@ -534,20 +534,40 @@ impl Inner {
             crate::transport::check(server)?;
             crate::transport::configure(probe, self.host.proxy())?
         };
-        let probe = probe.build().await.map_err(|e| {
-            #[cfg(not(target_family = "wasm"))]
-            if let Some(why) = crate::error::certificate_problem(&e) {
-                return BackendError::new(ErrorCode::Certificate, why);
+        let probe = match probe.build().await {
+            Ok(probe) => probe,
+            Err(e) => {
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    if let Some(why) = crate::error::certificate_problem(&e) {
+                        return Err(BackendError::new(ErrorCode::Certificate, why));
+                    }
+                    if crate::transport::refused_redirect(&e) {
+                        return Err(BackendError::new(
+                            ErrorCode::Insecure,
+                            crate::transport::NOT_SECURE,
+                        ));
+                    }
+                    // The SDK keeps the error of the `.well-known` lookup, not
+                    // that of asking the address itself for its versions: a
+                    // certificate refused there would read as no homeserver.
+                    let base = if server.contains("://") {
+                        server.to_owned()
+                    } else {
+                        format!("https://{server}")
+                    };
+                    if let Ok(client) = crate::transport::client(self.host.proxy())
+                        && let Some(why) = crate::transport::why_unreachable(&client, &base).await
+                    {
+                        return Err(why);
+                    }
+                }
+                return Err(BackendError::new(
+                    ErrorCode::NotFound,
+                    format!("no homeserver at {server}: {e}"),
+                ));
             }
-            #[cfg(not(target_family = "wasm"))]
-            if crate::transport::refused_redirect(&e) {
-                return BackendError::new(ErrorCode::Insecure, crate::transport::NOT_SECURE);
-            }
-            BackendError::new(
-                ErrorCode::NotFound,
-                format!("no homeserver at {server}: {e}"),
-            )
-        })?;
+        };
         // Where discovery led, `.well-known` included.
         #[cfg(not(target_family = "wasm"))]
         crate::transport::check(probe.homeserver().as_str())?;
@@ -1204,6 +1224,7 @@ impl Inner {
             reset_unfinished: eyeball::SharedObservable::new(false),
             resets_done: Default::default(),
             ended: eyeball::SharedObservable::new(false),
+            unreachable: eyeball::SharedObservable::new(None),
             queue_gate: Default::default(),
             restore: eyeball::SharedObservable::new(None),
             restoring: Default::default(),
