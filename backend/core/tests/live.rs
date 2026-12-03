@@ -5513,6 +5513,87 @@ async fn a_thread_keeps_its_replies_together() {
     })
     .await;
 
+    // Clients without thread support show a reply sent into the thread as an
+    // answer to the thread's last message, not to a reaction or an edit that
+    // came after it.
+    let boat_event = messages(&ui.replica(thread_timeline).list)
+        .into_iter()
+        .find(|(_, body)| *body == "a boat")
+        .map(|(item, _)| item["eventId"].as_str().unwrap().to_owned())
+        .expect("the boat in the thread");
+    // Sent past the timeline, so that they come back by sync like anyone
+    // else's, not as answers to the timeline's own sends.
+    for (kind, txn, content) in [
+        (
+            "m.reaction",
+            "boat-reaction",
+            json!({ "m.relates_to": {
+                "rel_type": "m.annotation", "event_id": boat_event, "key": "👍",
+            } }),
+        ),
+        (
+            "m.room.message",
+            "boat-edit",
+            json!({
+                "msgtype": "m.text",
+                "body": "* a big boat",
+                "m.new_content": { "msgtype": "m.text", "body": "a big boat" },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": boat_event },
+            }),
+        ),
+    ] {
+        ui.request::<p::RawRequest>(
+            Some(&heidi),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/send/{kind}/{txn}"),
+                query: None,
+                body: Some(content),
+            },
+        )
+        .await;
+    }
+    ui.wait(thread_timeline, "the boat, edited and reacted to", |r| {
+        r.list
+            .iter()
+            .any(|item| {
+                item["eventId"] == boat_event.as_str()
+                    && item["edited"] == true
+                    && item["reactions"].as_array().is_some_and(|r| !r.is_empty())
+            })
+            .then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineSend>(Some(&heidi), send(thread.clone(), "with sails"))
+        .await;
+    let sails = ui
+        .wait(thread_timeline, "the sails, sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(_, body)| *body == "with sails")
+                .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
+        })
+        .await;
+    let sent = ui
+        .request::<p::RawRequest>(
+            Some(&heidi),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/event/{sails}"),
+                query: None,
+                body: None,
+            },
+        )
+        .await;
+    let relation = &sent["content"]["m.relates_to"];
+    assert_eq!(relation["rel_type"], "m.thread", "{sent}");
+    assert_eq!(relation["event_id"], root_id.as_str(), "{sent}");
+    assert_eq!(
+        relation["m.in_reply_to"]["event_id"],
+        boat_event.as_str(),
+        "the fallback answers the thread's last message: {sent}"
+    );
+
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

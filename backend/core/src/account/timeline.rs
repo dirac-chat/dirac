@@ -412,6 +412,25 @@ struct Unsigned {
     redaction_reason: Option<String>,
 }
 
+/// The newest sent event of the timeline that it shows as a message (text,
+/// media, a sticker, a poll), not removed.
+async fn last_message(timeline: &SdkTimeline) -> Option<String> {
+    timeline
+        .items()
+        .await
+        .iter()
+        .rev()
+        .filter_map(|item| item.as_event())
+        .find(|event| {
+            event.event_id().is_some()
+                && event
+                    .content()
+                    .as_msglike()
+                    .is_some_and(|_| !event.content().is_redacted())
+        })
+        .and_then(|event| event.event_id().map(ToString::to_string))
+}
+
 /// Whether the user may edit the event. The SDK leaves notices out, but the
 /// spec lets a sender replace any of their messages, and a notice sent with
 /// `/notice` is the user's own text like any other.
@@ -935,13 +954,13 @@ impl Active {
             let relation = match focus {
                 Focus::Thread { root_id } => {
                     // Clients without thread support show a thread reply as
-                    // a reply to the event before it.
+                    // a reply to the thread's last message: the newest sent
+                    // event the thread shows as a message, never a reaction
+                    // or an edit, and the root when there is none.
                     let fallback = match reply_to {
                         Some(event_id) => event_id.to_owned(),
-                        None => timeline
-                            .latest_event_id()
+                        None => last_message(timeline)
                             .await
-                            .map(|id| id.to_string())
                             .unwrap_or_else(|| root_id.clone()),
                     };
                     Some(json!({
