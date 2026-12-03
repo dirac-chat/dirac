@@ -61,25 +61,39 @@ class CopyShareArgs {
  * an ID instead, and [copyShare] copies it, once, into the app's cache as
  * `shares/<id>`, where the backend takes it from and deletes it once read.
  * Copies left behind (a share nobody sent) go when the plugin next loads.
+ *
+ * Reading a share asks the sending app's provider for each stream's type and
+ * name. That app may answer slowly, never, or with an exception, so shares
+ * are read on one intake thread, in the order they came, with bounded
+ * lookups ([Lookups]), and a share that cannot be read is dropped instead of
+ * stopping the app.
  */
 @TauriPlugin
 class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
     private val shareQueue = mutableListOf<JSObject>()
 
     // The launch intent (cold start) is consumed once, lazily, on the first
-    // drain. A warm onNewIntent supersedes it and also flips this true. Written
-    // on the main thread (onNewIntent), read on the command thread.
-    @Volatile
+    // drain. A warm onNewIntent supersedes it and also flips this true. Read
+    // and written under intentLock, which also orders the intake's work.
     private var launchIntentConsumed = false
-
-    // The streams handed to the webview and not copied yet, by ID.
-    private val streams = mutableMapOf<String, Uri>()
+    private val intentLock = Any()
 
     private val limits = CopyLimits()
+
+    // The streams of the newest share handed to the webview and not copied
+    // yet, by ID.
+    private val streams = ShareStreams<Uri>(limits.maxBytes)
+
+    // Shares are read here, one at a time and in the order they came, so a
+    // slow provider never holds up the main thread and an older share never
+    // lands after a newer one.
+    private val intake = Executors.newSingleThreadExecutor()
+    private val lookups = Lookups(budgetMs = 5_000)
     // Copies run one at a time, so that shares sent in a row never copy at
     // once; the watchdog ends the ones past their deadline.
     private val copier = Executors.newSingleThreadExecutor()
     private val watchdog = Executors.newSingleThreadScheduledExecutor()
+    private val opener = Lookups(budgetMs = limits.deadlineMs, threads = 1)
 
     private val sharesDir: File
         get() = File(activity.cacheDir, "shares")
@@ -101,11 +115,16 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
     /** Warm path: app already running, a new share is delivered. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // A new intent supersedes the launch intent for cold-start purposes.
-        launchIntentConsumed = true
-        activity.intent = intent
-        if (enqueueShareIntent(intent)) {
-            trigger("share-available", JSObject())
+        val receivedAt = System.currentTimeMillis()
+        synchronized(intentLock) {
+            // A new intent supersedes the launch intent for cold-start purposes.
+            launchIntentConsumed = true
+            activity.intent = intent
+            intake.execute {
+                if (enqueueShareIntent(intent, receivedAt)) {
+                    trigger("share-available", JSObject())
+                }
+            }
         }
     }
 
@@ -124,11 +143,15 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    /** Drain the queue: returns everything received since the last call. */
+    /**
+     * Drain the queue: returns everything received since the last call,
+     * once the intake has read every share that came before the call.
+     */
     @Command
     fun popShareQueue(invoke: Invoke) {
-        val shares = JSArray()
-        synchronized(shareQueue) {
+        var launchShare: Intent? = null
+        val receivedAt = System.currentTimeMillis()
+        synchronized(intentLock) {
             // Cold start: pull the launch intent in exactly once, now that JS is
             // ready to receive it.
             if (!launchIntentConsumed) {
@@ -145,7 +168,7 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
                     !fromHistory &&
                     (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE)
                 ) {
-                    enqueueShareIntent(launch)
+                    launchShare = launch
                 }
                 // Neutralize the sticky launch intent: nothing in this process
                 // may ever re-read (and re-deliver) a consumed share.
@@ -153,28 +176,37 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
                     activity.intent = Intent(Intent.ACTION_MAIN)
                 }
             }
-            shareQueue.forEach { shares.put(it) }
-            shareQueue.clear()
+            val launched = launchShare
+            intake.execute {
+                if (launched != null) enqueueShareIntent(launched, receivedAt)
+                val shares = JSArray()
+                synchronized(shareQueue) {
+                    shareQueue.forEach { shares.put(it) }
+                    shareQueue.clear()
+                }
+                Log.i(TAG, "popShareQueue: returning ${shares.length()} share(s)")
+                val ret = JSObject()
+                ret.put("shares", shares)
+                invoke.resolve(ret)
+            }
         }
-        Log.i(TAG, "popShareQueue: returning ${shares.length()} share(s)")
-        val ret = JSObject()
-        ret.put("shares", shares)
-        invoke.resolve(ret)
     }
 
     /**
      * Copy a shared stream into `shares/<id>` in the app's cache, one copy at
      * a time and off the main thread, and answer with its size. A stream is
      * copied once; its ID is forgotten as the copy starts. The copy is
-     * bounded ([CopyLimits]): too large a stream, too little free space or a
-     * deadline passed ends it, and nothing of it stays. The deadline counts
-     * from this call; a read that hangs is ended by closing the stream.
+     * bounded ([CopyLimits]): a share's streams past its size limit together,
+     * too little free space, a deadline passed or a newer share ends it, and
+     * nothing of it stays. The deadline counts from this call; an open that
+     * hangs is given up on, and a read that hangs is ended by closing the
+     * stream.
      */
     @Command
     fun copyShare(invoke: Invoke) {
         val id = invoke.parseArgs(CopyShareArgs::class.java).id
-        val uri = id?.let { synchronized(streams) { streams.remove(it) } }
-        if (id == null || uri == null) {
+        val claim = id?.let { streams.take(it) }
+        if (id == null || claim == null) {
             invoke.reject("no shared file by that ID")
             return
         }
@@ -192,14 +224,17 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         copier.execute {
             try {
                 if (stopped.get()) throw CopyRefused("the shared file took too long to read")
+                val allowed = streams.allowance(claim) ?: throw CopyRefused("a newer share replaced this one")
                 dir.mkdirs()
                 ShareCopy.tidy(dir, System.currentTimeMillis(), limits)
-                val opened = resolver.openInputStream(uri)
+                val opened = opener.session().call { resolver.openInputStream(claim.stream) }
                     ?: throw java.io.IOException("the provider gave no stream")
                 input.set(opened)
+                if (stopped.get()) opened.close()
                 val size = opened.use { from ->
-                    ShareCopy.copy(from, File(dir, id), limits, { stopped.get() }, { dir.usableSpace })
+                    ShareCopy.copy(from, File(dir, id), limits, { stopped.get() }, { dir.usableSpace }, allowed)
                 }
+                streams.spend(claim, size)
                 val ret = JSObject()
                 ret.put("size", size)
                 Log.i(TAG, "copyShare: copied $id ($size bytes)")
@@ -223,9 +258,20 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(ret)
     }
 
-    /** Build a payload from a share intent and enqueue it. Returns true if it
-     *  was a share (and thus enqueued). Reentrant-safe under shareQueue. */
-    private fun enqueueShareIntent(intent: Intent): Boolean {
+    /**
+     * Build a payload from a share intent and enqueue it, on the intake.
+     * Returns true if it was a share (and thus enqueued). A share that cannot
+     * be read, such as one whose extras do not unpack, is dropped.
+     */
+    private fun enqueueShareIntent(intent: Intent, receivedAt: Long): Boolean =
+        try {
+            readShare(intent, receivedAt)
+        } catch (e: Exception) {
+            Log.w(TAG, "enqueue share: dropped a share that could not be read: ${e.message}")
+            false
+        }
+
+    private fun readShare(intent: Intent, receivedAt: Long): Boolean {
         val action = intent.action
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return false
 
@@ -233,7 +279,7 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         payload.put("contentType", intent.type)
         // Enqueue time, so the JS side can expire stale/abandoned shares
         // instead of resurfacing them under a later share gesture.
-        payload.put("receivedAt", System.currentTimeMillis())
+        payload.put("receivedAt", receivedAt)
 
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)
         if (!text.isNullOrEmpty()) {
@@ -242,8 +288,15 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
 
         val items = JSArray()
         val context = activity.applicationContext
-        val (readable, refused) = ShareCheck.sort(extractStreamUris(intent)) { mayRead(context, it) }
-        for (uri in readable) items.put(uriToItem(context, uri))
+        val own = ownAuthorities(context)
+        val (readable, refused) = ShareCheck.sort(extractStreamUris(intent)) { mayRead(context, own, it) }
+        val session = lookups.session()
+        val ids = LinkedHashMap<String, Uri>()
+        for (uri in readable) {
+            val id = UUID.randomUUID().toString()
+            ids[id] = uri
+            items.put(uriToItem(context, id, uri, session))
+        }
         payload.put("items", items)
         // The page tells the user when nothing of a share could be taken.
         payload.put("refused", refused)
@@ -251,6 +304,7 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         Log.i(TAG, "enqueue share: action=$action items=${items.length()} refused=$refused hasText=${text != null}")
         if (items.length() == 0 && text.isNullOrEmpty() && refused == 0) return false
 
+        streams.replace(ids)
         synchronized(shareQueue) { shareQueue.add(payload) }
         return true
     }
@@ -278,17 +332,31 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    /** Whether a shared stream is another app's content; see [ShareCheck]. */
-    private fun mayRead(context: Context, uri: Uri): Boolean =
-        ShareCheck.mayRead(uri.scheme, uri.authority, ownAuthorities(context), context.packageName) { name ->
+    /**
+     * Whether a shared stream is another app's content; see [ShareCheck].
+     * [own] is null when the app's own providers could not be listed: then
+     * nothing is read. A provider whose owner cannot be told counts as the
+     * app's own.
+     */
+    private fun mayRead(context: Context, own: Set<String>?, uri: Uri): Boolean {
+        if (own == null) return false
+        return ShareCheck.mayRead(uri.scheme, uri.authority, own, context.packageName) { name ->
             try {
                 context.packageManager.resolveContentProvider(name, 0)?.packageName
             } catch (e: Exception) {
-                null
+                context.packageName
             }
         }
+    }
 
-    private fun ownAuthorities(context: Context): Set<String> {
+    private fun ownAuthorities(context: Context): Set<String>? = try {
+        listOwnAuthorities(context)
+    } catch (e: Exception) {
+        Log.w(TAG, "could not list the app's own providers: ${e.message}")
+        null
+    }
+
+    private fun listOwnAuthorities(context: Context): Set<String> {
         val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             context.packageManager.getPackageInfo(
                 context.packageName,
@@ -303,13 +371,11 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
             .toSet()
     }
 
-    private fun uriToItem(context: Context, uri: Uri): JSObject {
+    private fun uriToItem(context: Context, id: String, uri: Uri, session: Lookups.Session): JSObject {
         val item = JSObject()
-        val id = UUID.randomUUID().toString()
-        synchronized(streams) { streams[id] = uri }
         item.put("id", id)
-        item.put("mime", context.contentResolver.getType(uri))
-        item.put("name", getNameFromUri(context, uri))
+        item.put("mime", session.call { context.contentResolver.getType(uri) })
+        item.put("name", session.call { getNameFromUri(context, uri) } ?: uri.lastPathSegment)
         return item
     }
 

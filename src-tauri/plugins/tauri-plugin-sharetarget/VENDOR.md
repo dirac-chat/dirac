@@ -29,11 +29,19 @@ changes that are specific to dirac and that we want under our own build:
   written. The user is told when nothing of a share is left. Unit tests in
   `android/src/test`, and a step in `web/tests/android.app.mjs`.
 - **Bounded copies.** Any installed app can start a copy, so a copy is
-  bounded (`ShareCopy.kt`): at most 256 MB, never leaving less than 1 GB
-  free, ended 30 seconds after the page asked for it (a read that hangs is
-  ended by closing the stream), one at a time, and removed whole when it
-  fails. Old copies go first: those past 30 minutes, then the oldest beyond
-  256 MB. Unit tests in `android/src/test`.
+  bounded (`ShareCopy.kt`): at most 256 MB for all the files of one share
+  together, since the page holds them in memory until a room is chosen,
+  never leaving less than 1 GB free, ended 30 seconds after the page asked
+  for it (an open that hangs is given up on, a read that hangs is ended by
+  closing the stream), one at a time, and removed whole when it fails. Only
+  the newest share's files are copied. Old copies go first: those past 30
+  minutes, then the oldest beyond 256 MB. Unit tests in `android/src/test`.
+- **Slow or failing senders.** Reading a share asks the sending app's
+  provider for each file's type and name, and it may answer late, never, or
+  with an exception. Shares are read off the main thread, one at a time in
+  the order they came, with all of one share's lookups given 5 seconds
+  together (`ShareIntake.kt`); a share that cannot be read is dropped
+  instead of stopping the app. Unit tests in `android/src/test`.
 - **JS side.** We don't vendor the upstream `tauri-plugin-sharetarget-api` npm
   package; the (small) JS bridge lives in the web client at
   `web/src/app/utils/shareTarget.ts`.

@@ -64,7 +64,7 @@ class ShareCopyTest {
         val dir = dir()
         val limits = CopyLimits(keepFree = 1000)
         val message = refused {
-            ShareCopy.copy(ByteArrayInputStream(ByteArray(10_000)), File(dir, "a"), limits, never) { 5000L }
+            ShareCopy.copy(ByteArrayInputStream(ByteArray(10_000)), File(dir, "a"), limits, never, usableSpace = { 5000L })
         }
         assertTrue(message, message.contains("free space"))
         nothingLeft(dir)
@@ -143,5 +143,16 @@ class ShareCopyTest {
         assertFalse(File(dir, "stale").exists())
         assertFalse(File(dir, "oldest").exists())
         assertEquals(setOf("older", "newest"), dir.list()!!.toSet())
+    }
+
+    @Test
+    fun a_stream_stops_at_what_its_share_has_left() {
+        val dir = dir()
+        val bytes = ByteArray(300_000)
+        val message = refused {
+            ShareCopy.copy(ByteArrayInputStream(bytes), File(dir, "a"), CopyLimits(maxBytes = 1_000_000), never, plenty, allowed = 200_000)
+        }
+        assertTrue(message, message.contains("together are larger than"))
+        nothingLeft(dir)
     }
 }

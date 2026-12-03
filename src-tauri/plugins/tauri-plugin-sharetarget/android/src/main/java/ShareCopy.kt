@@ -13,7 +13,10 @@ class CopyRefused(message: String) : IOException(message)
  * nothing it sends may fill the device's storage or keep a thread busy.
  */
 class CopyLimits(
-    /** The largest stream copied. The page reads a copy whole, so a larger one could not be sent anyway. */
+    /**
+     * The most one share's streams are copied to, together. The page holds
+     * every file of a share in memory until a room is chosen.
+     */
     val maxBytes: Long = 256L * 1024 * 1024,
     /** The space a copy always leaves free on the cache's file system. */
     val keepFree: Long = 1024L * 1024 * 1024,
@@ -51,7 +54,8 @@ object ShareCopy {
     /**
      * Copies [input] into [target], through a partial file beside it, and
      * answers with its size. Refuses, and leaves nothing behind, a stream
-     * larger than [CopyLimits.maxBytes], one that would leave less than
+     * larger than [allowed] (what is left of its share's
+     * [CopyLimits.maxBytes]), one that would leave less than
      * [CopyLimits.keepFree] free, and one still going when [stopped] says so.
      * A read that never returns is ended by closing [input] from elsewhere.
      */
@@ -61,6 +65,7 @@ object ShareCopy {
         limits: CopyLimits,
         stopped: () -> Boolean,
         usableSpace: () -> Long,
+        allowed: Long = limits.maxBytes,
     ): Long {
         val partial = File(target.parentFile, "${target.name}.part")
         try {
@@ -78,8 +83,9 @@ object ShareCopy {
                     }
                     if (read < 0) break
                     total += read
-                    if (total > limits.maxBytes) {
-                        throw CopyRefused("the shared file is larger than ${limits.maxBytes / (1024 * 1024)} MB")
+                    if (total > allowed) {
+                        val what = if (allowed < limits.maxBytes) "the shared files together are" else "the shared file is"
+                        throw CopyRefused("$what larger than ${limits.maxBytes / (1024 * 1024)} MB")
                     }
                     if (total - checkedAt >= SPACE_EVERY) {
                         checkedAt = total

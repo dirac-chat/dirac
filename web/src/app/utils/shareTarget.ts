@@ -2,6 +2,7 @@ import { addPluginListener, invoke, type PluginListener } from '@tauri-apps/api/
 import { isTauriApp } from './desktop';
 import { isAndroid } from './user-agent';
 import { markSharedCopy } from '../../backend/tauriTransport';
+import { readInTurn } from './readInTurn';
 
 // Bridge to the vendored `tauri-plugin-sharetarget` (Android only). The native
 // side queues incoming ACTION_SEND(_MULTIPLE) intents and fires a payload-less
@@ -96,10 +97,14 @@ export const readSharedFile = async (item: ShareItem): Promise<File> => {
   return file;
 };
 
-/** Read every stream in a payload, dropping any that fail to read. */
-export const readSharedFiles = async (payload: SharePayload): Promise<File[]> => {
-  const results = await Promise.allSettled(payload.items.map((item) => readSharedFile(item)));
-  return results
-    .filter((r): r is PromiseFulfilledResult<File> => r.status === 'fulfilled')
-    .map((r) => r.value);
-};
+/**
+ * Read every stream in a payload, one after another, dropping any that fail
+ * to read. The share target copies one stream at a time and gives each copy
+ * its deadline from the call, so asking for all at once would run the later
+ * ones out of time while they wait.
+ */
+export const readSharedFiles = (payload: SharePayload): Promise<File[]> =>
+  readInTurn(payload.items, readSharedFile, (item, err) => {
+    // eslint-disable-next-line no-console
+    console.warn('[sharetarget] could not read shared file', item.id, err);
+  });
