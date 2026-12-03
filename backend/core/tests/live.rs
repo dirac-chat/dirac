@@ -5751,6 +5751,121 @@ async fn a_poll_ends_only_by_who_may_end_it() {
         .await;
     }
 
+    // Whether an end counts is decided once, by the power levels of the
+    // moment: Grace's end from before she was a moderator keeps not counting
+    // once she is one, and the end she sends as one keeps counting once she
+    // is no longer one, as in v1.9.3.
+    async fn set_power(ui: &mut Ui, room_id: &str, by: &str, user: &str, power: Option<u64>) {
+        let events = ui
+            .request::<p::RoomGetState>(
+                Some(by),
+                GetStateParams {
+                    room_id: room_id.to_owned(),
+                    event_type: "m.room.power_levels".to_owned(),
+                    state_key: Some(String::new()),
+                    complete: None,
+                },
+            )
+            .await;
+        let mut content = events[0]["content"].clone();
+        match power {
+            Some(power) => content["users"][user] = json!(power),
+            None => {
+                if let Some(users) = content["users"].as_object_mut() {
+                    users.remove(user);
+                }
+            }
+        }
+        ui.request::<p::RoomSetState>(
+            Some(by),
+            SetStateParams {
+                room_id: room_id.to_owned(),
+                event_type: "m.room.power_levels".to_owned(),
+                state_key: String::new(),
+                content,
+            },
+        )
+        .await;
+    }
+    // A message after each change shows that both accounts have it.
+    async fn say(ui: &mut Ui, timelines: [u32; 2], room_id: &str, by: &str, text: &str) {
+        ui.request::<p::TimelineSend>(
+            Some(by),
+            SendParams {
+                room_id: room_id.to_owned(),
+                focus: Focus::Live,
+                content: json!({ "msgtype": "m.text", "body": text }),
+                event_type: Some("m.room.message".to_owned()),
+                reply_to: None,
+                txn_id: None,
+            },
+        )
+        .await;
+        for timeline in timelines {
+            ui.wait(timeline, text, |r| {
+                r.list
+                    .iter()
+                    .any(|item| item["body"]["content"]["body"] == text)
+                    .then_some(())
+            })
+            .await;
+        }
+    }
+    set_power(&mut ui, &room_id, &frank, &grace, Some(50)).await;
+    say(
+        &mut ui,
+        [franks, graces],
+        &room_id,
+        &frank,
+        "Grace moderates now",
+    )
+    .await;
+    for (timeline, whose) in [(franks, "Frank's"), (graces, "Grace's")] {
+        let poll = poll_of(&ui.replica(timeline).list).unwrap();
+        assert!(
+            open(&poll),
+            "a promotion closes nothing, in {whose} timeline: {poll}"
+        );
+    }
+    ui.request::<p::TimelineSend>(Some(&grace), send(&format!("{POLL}.end"), end(&poll_id)))
+        .await;
+    let mut graces_end = String::new();
+    for (timeline, whose) in [(franks, "Frank's"), (graces, "Grace's")] {
+        graces_end = ui
+            .wait(
+                timeline,
+                &format!("the poll ended by Grace's new end in {whose} timeline"),
+                |r| {
+                    let poll = poll_of(&r.list)?;
+                    let ends = poll_ends(&r.list, &poll_id);
+                    let (_, newest) = ends.iter().filter(|(sender, _)| *sender == grace).nth(1)?;
+                    let newest = newest["eventId"].as_str()?;
+                    (poll["endedBy"] == grace.as_str()
+                        && poll["endEventId"] == newest
+                        && north_counted(&poll))
+                    .then(|| newest.to_owned())
+                },
+            )
+            .await;
+    }
+    set_power(&mut ui, &room_id, &frank, &grace, None).await;
+    say(
+        &mut ui,
+        [franks, graces],
+        &room_id,
+        &frank,
+        "Grace no longer moderates",
+    )
+    .await;
+    for (timeline, whose) in [(franks, "Frank's"), (graces, "Grace's")] {
+        let poll = poll_of(&ui.replica(timeline).list).unwrap();
+        assert_eq!(
+            poll["endEventId"],
+            graces_end.as_str(),
+            "a demotion opens nothing, in {whose} timeline: {poll}"
+        );
+    }
+
     // After a restart, a timeline built from the store agrees.
     drop(ui);
     backend.shutdown().await;
