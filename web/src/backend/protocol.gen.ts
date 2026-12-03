@@ -708,7 +708,7 @@ export type NotificationsPage = { notifications: Array<ListedNotification>, next
 /**
  * What the account last told its homeserver about itself.
  */
-export type OwnPresence = { presence: PresenceState, 
+export type OwnPresence = { presence: PresenceState,
 /**
  * The homeserver keeps no presence: nobody sees anyone's, and the
  * backend no longer asks.
@@ -1511,20 +1511,20 @@ export type UserParams = { userId: string, };
  * What the homeserver last said about a user. The `presence` stream is
  * keyed by `userId`.
  */
-export type UserPresence = { userId: string, presence: PresenceState, statusMsg?: string, 
+export type UserPresence = { userId: string, presence: PresenceState, statusMsg?: string,
 /**
  * The homeserver counts the user as using a client right now.
  */
-currentlyActive: boolean, 
+currentlyActive: boolean,
 /**
  * When the user was last active, in milliseconds since the epoch, as
  * far as the homeserver knows.
  */
-lastActiveTs?: number, 
+lastActiveTs?: number,
 /**
  * When the homeserver said so, in milliseconds since the epoch.
  */
-checkedTs: number, 
+checkedTs: number,
 /**
  * The last attempt to ask again failed: this may be out of date.
  */
