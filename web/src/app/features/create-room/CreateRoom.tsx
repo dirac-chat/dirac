@@ -30,6 +30,7 @@ import { useCapabilities } from '../../hooks/useCapabilities';
 import { useAlive } from '../../hooks/useAlive';
 import { ErrorCode } from '../../cs-errorcode';
 import {
+  afterRepair,
   keepUnlisted,
   NotListedError,
   NotListedNotice,
@@ -128,9 +129,12 @@ export function CreateRoomForm({
   // The room was made, but its members could not be let into its calls.
   const [callsFailed, setCallsFailed] = useState<{ roomId: string; message: string }>();
   const [callsRetrying, setCallsRetrying] = useState(false);
+  // The room was made but left out of its space, and was listed again since.
+  const [listed, setListed] = useState(false);
   const loading = createState.status === AsyncStatus.Loading;
   const error = createState.status === AsyncStatus.Error ? createState.error : undefined;
   // A room created but not listed is not created again: it is listed again from the notice.
+  const listingLeft = error instanceof NotListedError && !listed;
   const disabled =
     createState.status === AsyncStatus.Loading ||
     error instanceof NotListedError ||
@@ -144,10 +148,11 @@ export function CreateRoomForm({
       () => {
         if (!alive()) return;
         // A room still to be listed in its space stays for its own notice.
-        if (error instanceof NotListedError) {
+        if (afterRepair({ listing: listingLeft, calls: true }, 'calls').open) onCreate?.(roomId);
+        else {
           setCallsRetrying(false);
           setCallsFailed(undefined);
-        } else onCreate?.(roomId);
+        }
       },
       (retryError: unknown) => {
         if (!alive()) return;
@@ -366,8 +371,17 @@ export function CreateRoomForm({
         )}
       </Box>
 
-      {error instanceof NotListedError && (
-        <NotListedNotice error={error} onListed={(roomId) => onCreate?.(roomId)} />
+      {error instanceof NotListedError && listingLeft && (
+        <NotListedNotice
+          error={error}
+          onListed={(roomId) => {
+            setListed(true);
+            // Its calls still to be set up keep their own notice open.
+            if (afterRepair({ listing: true, calls: callsFailed !== undefined }, 'listing').open) {
+              onCreate?.(roomId);
+            }
+          }}
+        />
       )}
       {error && !(error instanceof NotListedError) && (
         <Box style={{ color: color.Critical.Main }} alignItems="Center" gap="200">

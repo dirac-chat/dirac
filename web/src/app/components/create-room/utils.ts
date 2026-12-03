@@ -67,6 +67,25 @@ export const listAgain = async (
 };
 
 /**
+ * What of a created room is left to repair: its listing in its space, and
+ * letting its members into its calls.
+ */
+export type LeftToRepair = { listing: boolean; calls: boolean };
+
+/**
+ * After one repair succeeded: what is left, and whether the room can be
+ * opened now, which closes what offers the repairs. It opens only once
+ * nothing is left, so that repairing one never discards the other.
+ */
+export const afterRepair = (
+  left: LeftToRepair,
+  done: keyof LeftToRepair
+): { left: LeftToRepair; open: boolean } => {
+  const next = { ...left, [done]: false };
+  return { left: next, open: !next.listing && !next.calls };
+};
+
+/**
  * A room created after its form was closed, but left out of its space, is
  * kept for the space's lobby to say so and offer to add it again.
  */
