@@ -4,6 +4,8 @@ import {
   IImageContent,
   MATRIX_SPOILER_PROPERTY_NAME,
 } from '../../../types/matrix/common';
+import type { StartDownloadParams } from '../../hooks/useMediaDownload';
+import { mediaStableId } from '../../utils/downloadName';
 
 /** A picture of the timeline, as the viewer shows it. */
 export type TimelineImage = {
@@ -105,3 +107,20 @@ export const galleryHolds = (
   const image = entry ? timelineImageOf(entry) : undefined;
   return !!image && !ignoredUsers.has(image.senderId);
 };
+
+/**
+ * What the viewer's Download saves of a picture: the file that was sent, not
+ * what the viewer shows (a thumbnail, or a JPEG made from a HEIC picture).
+ * `src` is the address of that file.
+ */
+export const downloadOf = (image: TimelineImage, src: string): StartDownloadParams => ({
+  src,
+  encInfo: image.encInfo,
+  mimeType: image.mimeType,
+  filename: image.filename,
+  body: image.alt,
+  stableId: mediaStableId(image.encInfo, image.url),
+  nameUrl: image.url,
+  kind: 'image',
+  size: image.size,
+});

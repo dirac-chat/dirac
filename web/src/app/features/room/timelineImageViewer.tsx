@@ -22,10 +22,11 @@ import {
 } from '../../utils/media/codecs/heicCodec';
 import { FALLBACK_MIMETYPE } from '../../utils/mimeTypes';
 import { mediaStableId } from '../../utils/downloadName';
+import { StartDownloadParams } from '../../hooks/useMediaDownload';
 import { hiddenMediaKey, hiddenUserMediaKey, revealedMediaKey } from '../../state/hiddenMedia';
 import { useHiddenMediaAtom, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
 import { resolveMediaVisibility } from '../../state/mediaVisibility';
-import { TimelineImage, galleryHolds, timelineImages } from './timelineImages';
+import { TimelineImage, downloadOf, galleryHolds, timelineImages } from './timelineImages';
 
 const metadataOf = (image: TimelineImage): ImageViewerMetadata => ({
   sourceUrl: image.url,
@@ -84,6 +85,8 @@ type OverlayProps = {
   onNavigateNext: () => void;
   onClose: () => void;
   onSelect: (eventId: string) => void;
+  /** What Download saves: the picture that was sent. */
+  original?: StartDownloadParams;
   resolveThumbnail: (
     image: TimelineImage,
     signal?: AbortSignal
@@ -103,6 +106,7 @@ function TimelineImageViewerOverlay({
   onNavigateNext,
   onClose,
   onSelect,
+  original,
   resolveThumbnail,
 }: OverlayProps) {
   const hidden = useAtomValue(useHiddenMediaAtom());
@@ -152,6 +156,7 @@ function TimelineImageViewerOverlay({
         galleryCurrentId={state.eventId}
         onGalleryItemSelect={onSelect}
         onGalleryItemReveal={handleGalleryReveal}
+        original={original}
       />
     </AttachmentViewerOverlay>
   );
@@ -424,6 +429,12 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
     if (gone) handleClose();
   }, [gone, handleClose]);
 
+  const shownImage = state && images.find((image) => image.eventId === state.eventId);
+  const original = useMemo(() => {
+    const src = shownImage && mxcUrlToHttp(mx, shownImage.url, useAuthentication);
+    return shownImage && src ? downloadOf(shownImage, src) : undefined;
+  }, [shownImage, mx, useAuthentication]);
+
   const viewer =
     state && !gone ? (
       <TimelineImageViewerOverlay
@@ -435,6 +446,7 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
         onNavigateNext={handleNext}
         onClose={handleClose}
         onSelect={handleGallerySelect}
+        original={original}
         resolveThumbnail={resolveThumbnail}
       />
     ) : null;

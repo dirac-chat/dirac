@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventBody, EventItem, TimelineItem } from '../../../backend/protocol.gen';
-import { galleryHolds, timelineImages } from './timelineImages';
+import { downloadOf, galleryHolds, timelineImages, timelineImageOf } from './timelineImages';
 
 const NOON = new Date(2026, 0, 15, 12, 0, 0).getTime();
 
@@ -56,4 +56,27 @@ test('a picture leaves the gallery when it is removed or its sender ignored', ()
   );
   assert.equal(galleryHolds(before, new Set(['@a:test']), '$two'), false);
   assert.equal(galleryHolds([picture('one')], NO_ONE, '$two'), false);
+});
+
+test("the viewer's Download saves the picture that was sent", () => {
+  const image = timelineImageOf(
+    event('sky', '@a:test', {
+      t: 'message',
+      eventType: 'm.room.message',
+      content: {
+        msgtype: 'm.image',
+        body: 'sky.heic',
+        url: 'mxc://test/sky',
+        info: { mimetype: 'image/heic', size: 1234, w: 64, h: 64 },
+      },
+    })
+  );
+  assert.ok(image);
+  const download = downloadOf(image, 'https://media.test/sky');
+  assert.equal(download.src, 'https://media.test/sky');
+  assert.equal(download.mimeType, 'image/heic');
+  assert.equal(download.nameUrl, 'mxc://test/sky');
+  assert.equal(download.body, 'sky.heic');
+  assert.equal(download.size, 1234);
+  assert.equal(download.kind, 'image');
 });
