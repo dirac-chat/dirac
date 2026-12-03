@@ -633,9 +633,10 @@ fn state_of(state: &SdkPresence) -> PresenceState {
         SdkPresence::Online => PresenceState::Online,
         SdkPresence::Unavailable => PresenceState::Unavailable,
         SdkPresence::Offline => PresenceState::Offline,
-        // Busy (MSC3026) shows as away from the keyboard, as v1.9.x showed it.
-        other if other.as_str().ends_with("busy") => PresenceState::Unavailable,
-        _ => PresenceState::Unknown,
+        // Any other state the homeserver keeps for the user, such as busy
+        // (MSC3026), shows as away from the keyboard: v1.9.x took the state
+        // as it came, and showed such a user as there, not offline.
+        _ => PresenceState::Unavailable,
     }
 }
 
@@ -2273,6 +2274,23 @@ mod tests {
         let (outcome, after) = read_back(Some(PresenceState::Online), Ok(seen));
         assert!(matches!(outcome, Outcome::Known(_)), "{outcome:?}");
         assert_eq!(after, Probe::Done);
+    }
+
+    #[test]
+    fn a_state_of_the_homeserver_s_own_shows_the_user_as_there() {
+        assert_eq!(state_of(&SdkPresence::Online), PresenceState::Online);
+        assert_eq!(state_of(&SdkPresence::Offline), PresenceState::Offline);
+        assert_eq!(
+            state_of(&SdkPresence::Unavailable),
+            PresenceState::Unavailable
+        );
+        for other in ["org.matrix.msc3026.busy", "busy", "dnd"] {
+            assert_eq!(
+                state_of(&SdkPresence::from(other)),
+                PresenceState::Unavailable,
+                "{other}"
+            );
+        }
     }
 
     #[test]
