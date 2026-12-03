@@ -168,7 +168,17 @@ const REVOKE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
 /// nothing. A session the homeserver no longer knows counts as ended; one
 /// it does not answer for within `REVOKE_PATIENCE` does not.
 async fn end_session(host: &dyn Host, homeserver: &str, session: MatrixSession) -> Result<()> {
-    matrix_sdk::timeout::timeout(end_session_now(host, homeserver, session), REVOKE_PATIENCE)
+    end_session_within(host, homeserver, session, REVOKE_PATIENCE).await
+}
+
+/// `end_session`, waiting `patience` for the homeserver.
+async fn end_session_within(
+    host: &dyn Host,
+    homeserver: &str,
+    session: MatrixSession,
+    patience: std::time::Duration,
+) -> Result<()> {
+    matrix_sdk::timeout::timeout(end_session_now(host, homeserver, session), patience)
         .await
         .unwrap_or_else(|_| {
             Err(BackendError::internal(
@@ -359,6 +369,11 @@ pub async fn has_unended(host: &dyn Host, slot: &str) -> bool {
 /// told had ended. True once none is left. The record is not held while
 /// the homeserver answers: a session recorded meanwhile is kept.
 pub async fn end_unended(host: &dyn Host, slot: &str) -> bool {
+    end_unended_within(host, slot, REVOKE_PATIENCE).await
+}
+
+/// `end_unended`, waiting `patience` for the homeserver on each session.
+async fn end_unended_within(host: &dyn Host, slot: &str, patience: std::time::Duration) -> bool {
     let key = unended_key(slot);
     let sessions: Vec<StoredSession> = {
         let _turn = UNENDED.lock().await;
@@ -379,7 +394,7 @@ pub async fn end_unended(host: &dyn Host, slot: &str) -> bool {
             ended.push(session_device(stored));
             continue;
         }
-        match end_session(host, &stored.homeserver, session.clone()).await {
+        match end_session_within(host, &stored.homeserver, session.clone(), patience).await {
             Ok(()) => ended.push(session_device(stored)),
             Err(error) => {
                 tracing::warn!(%error, "the homeserver did not take the end of a session yet");
@@ -1772,16 +1787,27 @@ pub(super) mod tests {
         logouts: Arc<std::sync::atomic::AtomicUsize>,
         /// What a logout is answered with.
         logout_status: Arc<std::sync::atomic::AtomicU16>,
+        /// While set, a logout that arrives is held, unanswered.
+        logouts_held: Arc<std::sync::atomic::AtomicBool>,
+        /// The logouts answered.
+        logouts_answered: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     /// A logout takes `logout_takes`.
     async fn counting_homeserver(logout_takes: std::time::Duration) -> Counting {
-        use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
         let logins = Arc::new(AtomicUsize::new(0));
         let logouts = Arc::new(AtomicUsize::new(0));
         let logout_status = Arc::new(AtomicU16::new(200));
-        let (counted_logins, counted_logouts, status) =
-            (logins.clone(), logouts.clone(), logout_status.clone());
+        let logouts_held = Arc::new(AtomicBool::new(false));
+        let logouts_answered = Arc::new(AtomicUsize::new(0));
+        let (counted_logins, counted_logouts, status, held, answered) = (
+            logins.clone(),
+            logouts.clone(),
+            logout_status.clone(),
+            logouts_held.clone(),
+            logouts_answered.clone(),
+        );
         let url = fake::homeserver(move |received| {
             fake::basics(received).unwrap_or_else(|| {
                 match (received.method.as_str(), received.path.as_str()) {
@@ -1798,8 +1824,17 @@ pub(super) mod tests {
                     }
                     ("POST", "/_matrix/client/v3/logout") => {
                         counted_logouts.fetch_add(1, Ordering::SeqCst);
-                        // Runs on a thread of the test's own runtime.
-                        std::thread::sleep(logout_takes);
+                        // Runs on a thread of the test's own runtime, which
+                        // may be the one driving its timers and sockets:
+                        // the wait hands that work to another thread, or the
+                        // test's own timeouts would never fire.
+                        tokio::task::block_in_place(|| {
+                            while held.load(Ordering::SeqCst) {
+                                std::thread::sleep(std::time::Duration::from_millis(5));
+                            }
+                            std::thread::sleep(logout_takes);
+                        });
+                        answered.fetch_add(1, Ordering::SeqCst);
                         match status.load(Ordering::SeqCst) {
                             200 => (200, json!({})),
                             other => (other, json!({ "errcode": "M_UNKNOWN", "error": "not now" })),
@@ -1815,6 +1850,8 @@ pub(super) mod tests {
             logins,
             logouts,
             logout_status,
+            logouts_held,
+            logouts_answered,
         }
     }
 
@@ -2299,7 +2336,11 @@ pub(super) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_session_recorded_while_others_are_ended_is_kept() {
         use std::sync::atomic::Ordering;
-        let homeserver = counting_homeserver(std::time::Duration::from_millis(700)).await;
+        // How long the end of the old session waits for the homeserver, and,
+        // well within that, how long a step below may take.
+        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+        let homeserver = counting_homeserver(std::time::Duration::ZERO).await;
         let (host, dir) = native_host();
         keep_unended(
             host.as_ref(),
@@ -2308,28 +2349,54 @@ pub(super) mod tests {
         )
         .await
         .unwrap();
+        // The homeserver holds the logout until the new session is recorded,
+        // and the end of the old one waits for it as long as that takes.
+        homeserver.logouts_held.store(true, Ordering::SeqCst);
+        // Lets the logout go also when a step below fails, so the test's
+        // runtime is not left with a thread that never ends.
+        struct Release(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let release = Release(homeserver.logouts_held.clone());
         let ending = tokio::spawn({
             let host = host.clone();
-            async move { end_unended(host.as_ref(), "slot").await }
+            async move { end_unended_within(host.as_ref(), "slot", PATIENCE).await }
         });
-        while homeserver.logouts.load(Ordering::SeqCst) == 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        // Recorded while the homeserver is asked: at once, and kept.
-        let started = std::time::Instant::now();
-        keep_unended(
-            host.as_ref(),
-            "slot",
-            stored_session(&homeserver.url, "NEW"),
+        tokio::time::timeout(WAIT, async {
+            while homeserver.logouts.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the logout reaches the homeserver");
+        // Recorded while the homeserver is asked: at once, and kept. Had the
+        // recording waited for the homeserver's answer, it would still be
+        // waiting when `WAIT` runs out.
+        tokio::time::timeout(
+            WAIT,
+            keep_unended(
+                host.as_ref(),
+                "slot",
+                stored_session(&homeserver.url, "NEW"),
+            ),
         )
         .await
+        .expect("recorded without waiting for the homeserver")
         .unwrap();
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(300),
-            "recording waited {:?} for the homeserver",
-            started.elapsed()
+        assert_eq!(
+            homeserver.logouts_answered.load(Ordering::SeqCst),
+            0,
+            "recorded while the homeserver was asked"
         );
-        assert!(!ending.await.unwrap(), "one is left");
+        drop(release);
+        let all_ended = tokio::time::timeout(WAIT, ending)
+            .await
+            .expect("the old session is ended once the homeserver answers")
+            .unwrap();
+        assert!(!all_ended, "one is left");
         let left: Vec<StoredSession> =
             serde_json::from_str(&host.load("unended/slot").await.unwrap().unwrap()).unwrap();
         assert_eq!(

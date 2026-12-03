@@ -1,3 +1,4 @@
+import { inPage, isHostFile } from '../../backend/hostFile';
 import {
   AnimatedImageInspection,
   AnimatedThumbnailPrepResult,
@@ -88,6 +89,16 @@ export class AnimatedThumbnailWorkerClient {
     });
     this.jobs.set(jobId, { promise, resolve });
 
+    if (message.type === 'start' && isHostFile(message.file)) {
+      // A worker gets a clone of the file, which holds the bytes of a file
+      // the app's host keeps only once they are read into the page.
+      const { worker } = this;
+      inPage(message.file).then(
+        (file) => worker.postMessage({ ...message, file }),
+        () => worker.postMessage({ ...message, file: new Blob([], { type: message.file.type }) })
+      );
+      return promise;
+    }
     this.worker.postMessage(message);
     return promise;
   }

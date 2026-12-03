@@ -7,7 +7,6 @@ const COMMANDS: &[&str] = &[
     "download",
     "save",
     "cancel_save",
-    "shared_file",
     "stage_share",
 ];
 

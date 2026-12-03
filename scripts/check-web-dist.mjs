@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 // Checks the web client's build output before it is deployed: every file must
-// be under the limit Cloudflare Workers puts on one file. When they all are,
-// prints the largest ones, so growth shows in the build log before it fails.
+// be under the limit Cloudflare Workers puts on one file, and the headers file
+// must keep other sites from showing the client in a frame of theirs, where a
+// page could trick the user into clicking in it, while the client may still
+// frame Element Call from its own origin. When all is well, prints the
+// largest files, so growth shows in the build log before it fails.
 //
 //   node scripts/check-web-dist.mjs [directory]
 //
 // The directory defaults to web/dist.
 
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -66,12 +69,135 @@ export function largest(files, count = 5, limit = FILE_LIMIT) {
   ].join('\n');
 }
 
+/**
+ * The rules of a Cloudflare `_headers` file, in order: each a path pattern
+ * and its lines, a header to set (`[name, value]`) or one to remove
+ * (`[name]`, written `! Name`), in the order they are written.
+ */
+export function parseHeaders(text) {
+  const rules = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    if (!/^\s/.test(line)) {
+      rules.push({ pattern: trimmed, lines: [] });
+    } else if (rules.length > 0) {
+      const { lines } = rules[rules.length - 1];
+      if (trimmed.startsWith('!')) lines.push([trimmed.slice(1).trim().toLowerCase()]);
+      else {
+        const colon = trimmed.indexOf(':');
+        if (colon > 0)
+          lines.push([
+            trimmed.slice(0, colon).trim().toLowerCase(),
+            trimmed.slice(colon + 1).trim(),
+          ]);
+      }
+    }
+  }
+  return rules;
+}
+
+/** Whether a rule's pattern matches a path: a `*` matches any characters, a `:name` one segment. */
+const matches = (pattern, path) => {
+  const source = pattern
+    .split(/(\*|:[A-Za-z]\w*)/)
+    .map((part) => {
+      if (part === '*') return '.*';
+      if (/^:[A-Za-z]\w*$/.test(part)) return '[^/]+';
+      return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    })
+    .join('');
+  return new RegExp(`^${source}$`).test(path);
+};
+
+/**
+ * The headers Cloudflare sends with a path, by lowercase name: every rule
+ * whose pattern matches applies, in file order; a header set twice is sent
+ * once with both values joined by a comma, and `! Name` removes what the
+ * rules before it set.
+ */
+export function effectiveHeaders(text, path) {
+  const headers = new Map();
+  for (const rule of parseHeaders(text)) {
+    if (!matches(rule.pattern, path)) continue;
+    for (const [name, value] of rule.lines) {
+      if (value === undefined) headers.delete(name);
+      else headers.set(name, headers.has(name) ? `${headers.get(name)}, ${value}` : value);
+    }
+  }
+  return headers;
+}
+
+/** What the deployment's pages must be sent with, by path; the first entry that matches applies. */
+export const REQUIRED_HEADERS = [
+  {
+    // Element Call, framed by the client from its own origin, by no one else.
+    what: 'Element Call',
+    paths: [
+      '/public/element-call',
+      '/public/element-call/',
+      '/public/element-call/index.html',
+      '/public/element-call/assets/index.js',
+    ],
+    headers: [
+      ['Content-Security-Policy', "frame-ancestors 'self'"],
+      ['X-Frame-Options', 'SAMEORIGIN'],
+      ['X-Content-Type-Options', 'nosniff'],
+    ],
+  },
+  {
+    // Every other page, which no page may frame.
+    what: 'the client',
+    paths: [
+      '/',
+      '/index.html',
+      '/login',
+      '/home/!room:example.org',
+      '/assets/index.js',
+      '/public/element-call-elsewhere/',
+      '/sw.js',
+    ],
+    headers: [
+      ['Content-Security-Policy', "frame-ancestors 'none'"],
+      ['X-Frame-Options', 'DENY'],
+      ['X-Content-Type-Options', 'nosniff'],
+    ],
+  },
+];
+
+/**
+ * Why a Cloudflare `_headers` file does not send each path what it must be
+ * sent with (each header exactly so, nothing joined to it), or nothing when
+ * it does.
+ */
+export function headersProblem(text) {
+  if (text === undefined) return '_headers is missing: it comes from web/public/_headers.';
+  const problems = REQUIRED_HEADERS.flatMap(({ what, paths, headers }) =>
+    paths.flatMap((path) => {
+      const sent = effectiveHeaders(text, path);
+      return headers
+        .filter(([name, value]) => sent.get(name.toLowerCase()) !== value)
+        .map(
+          ([name, value]) =>
+            `${path} (${what}) is sent ${name}: ${sent.get(name.toLowerCase()) ?? '(nothing)'}, ` +
+            `not ${value}.`
+        );
+    })
+  );
+  return problems.length === 0 ? undefined : `_headers is wrong:\n${problems.join('\n')}`;
+}
+
 export function checkWebDist(directory = join(repoRoot, 'web/dist')) {
   const files = existsSync(directory) ? filesBySize(directory) : [];
   if (files.length === 0)
     throw new Error(`${directory} is empty or missing: build the web client first`);
   const problem = sizeProblem(files);
   if (problem) throw new Error(problem);
+  const headers = join(directory, '_headers');
+  const headersError = headersProblem(
+    existsSync(headers) ? readFileSync(headers, 'utf8') : undefined
+  );
+  if (headersError) throw new Error(headersError);
   return largest(files);
 }
 
