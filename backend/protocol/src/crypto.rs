@@ -36,6 +36,19 @@ pub struct RecoveryKey {
     pub change: Option<String>,
 }
 
+/// What `crypto.disableRecovery` deletes, as `crypto.disableRecoveryPlan`
+/// reads it and the user is told, and as `crypto.disableRecovery` takes it
+/// back.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DisableRecoveryPlan {
+    /// The version of the key backup deleted from the homeserver, none when
+    /// none is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub backup: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyChangeParams {

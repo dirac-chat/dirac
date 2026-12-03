@@ -921,11 +921,18 @@ impl Inner {
             return;
         };
         let client = active.client.clone();
+        let active = Arc::downgrade(&active);
         spawn(async move {
             client
                 .encryption()
                 .wait_for_e2ee_initialization_tasks()
                 .await;
+            // A reset the user started meanwhile runs first, or this waits:
+            // the two would each make an identity.
+            let Some(active) = active.upgrade() else {
+                return;
+            };
+            let _resetting = active.resetting.lock().await;
             if let Err(error) = client
                 .encryption()
                 .bootstrap_cross_signing_if_needed(auth)

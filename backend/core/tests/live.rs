@@ -19,8 +19,8 @@ use dirac_core::protocol::{
         RegistrationStatus, ResetPasswordParams, SsoAction, SsoUrlParams,
     },
     crypto::{
-        EnableRecoveryParams, ExportKeysParams, ImportKeysParams, KeyChangeParams, RecoverParams,
-        ResetIdentityParams,
+        DisableRecoveryPlan, EnableRecoveryParams, ExportKeysParams, ImportKeysParams,
+        KeyChangeParams, RecoverParams, ResetIdentityParams,
     },
     devices::{DeleteDevicesParams, RenameDeviceParams},
     media::{CancelUploadParams, FileRef, UploadParams},
@@ -544,6 +544,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
     hold_the_identity(&mut ui, &bob, &accounts[1].password).await;
     an_unverified_device_verifies_a_user(&mut ui, &homeserver, &accounts[0], &alice, &bob).await;
     users_verify_each_other(&mut ui, &alice, &bob).await;
+    a_spare_device_steps_aside(&mut ui, &homeserver, &accounts[1], &alice, &bob).await;
 
     // Removing an account logs it out and deletes what it stored.
     let bob_slot = ui.replica(accounts_sub).keyed[&bob]["slot"]
@@ -663,47 +664,78 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
     let bob_flow = ui
         .subscribe::<p::VerificationStream>(Some(bob), Empty {})
         .await;
-    ui.request::<p::VerificationRequestUser>(
-        Some(alice),
-        RequestUserVerificationParams {
-            user_id: bob.to_owned(),
-            can_scan: false,
-        },
-    )
-    .await;
-    let (flow_id, room_id) = ui
-        .wait(alice_flow, "the request to be out", |r| {
-            (r.value["phase"] == "requested"
-                && r.value["incoming"] == false
-                && r.value["otherUserId"] == bob)
-                .then(|| {
-                    Some((
-                        r.value["flowId"].as_str()?.to_owned(),
-                        r.value["roomId"].as_str()?.to_owned(),
-                    ))
-                })
-                .flatten()
+    // A first request is where plaintext answers in Bob's name are tried:
+    // Bob's device takes none of them. The SDK on Alice's side, as upstream,
+    // takes a room event of a request from the user it asked by sender alone,
+    // plaintext or not, so the made-up cancel may end the request there, and
+    // nothing here counts on whether it does. Bob ends it, and the
+    // verification itself goes on with a second request.
+    let mut joined = false;
+    let (flow_id, _room_id) = loop {
+        ui.request::<p::VerificationRequestUser>(
+            Some(alice),
+            RequestUserVerificationParams {
+                user_id: bob.to_owned(),
+                can_scan: false,
+            },
+        )
+        .await;
+        let (flow_id, room_id) = ui
+            .wait(alice_flow, "the request to be out", |r| {
+                (r.value["phase"] == "requested"
+                    && r.value["incoming"] == false
+                    && r.value["otherUserId"] == bob)
+                    .then(|| {
+                        Some((
+                            r.value["flowId"].as_str()?.to_owned(),
+                            r.value["roomId"].as_str()?.to_owned(),
+                        ))
+                    })
+                    .flatten()
+            })
+            .await;
+
+        // The request waits in the direct chat Bob is invited to.
+        if !joined {
+            ui.request::<p::RoomJoin>(
+                Some(bob),
+                JoinParams {
+                    id_or_alias: room_id.clone(),
+                    via: vec![],
+                },
+            )
+            .await;
+        }
+        ui.wait(bob_flow, "the request to reach Bob", |r| {
+            (r.value["flowId"] == flow_id.as_str()
+                && r.value["phase"] == "requested"
+                && r.value["incoming"] == true
+                && r.value["otherUserId"] == alice
+                && r.value["roomId"] == room_id.as_str())
+            .then_some(())
         })
         .await;
-
-    // The request waits in the direct chat Bob is invited to.
-    ui.request::<p::RoomJoin>(
-        Some(bob),
-        JoinParams {
-            id_or_alias: room_id.clone(),
-            via: vec![],
-        },
-    )
-    .await;
-    ui.wait(bob_flow, "the request to reach Bob", |r| {
-        (r.value["flowId"] == flow_id.as_str()
-            && r.value["phase"] == "requested"
-            && r.value["incoming"] == true
-            && r.value["otherUserId"] == alice
-            && r.value["roomId"] == room_id.as_str())
-        .then_some(())
-    })
-    .await;
+        if joined {
+            break (flow_id, room_id);
+        }
+        joined = true;
+        forged_answers_end_nothing(ui, bob, &room_id, &flow_id, bob_flow).await;
+        let ended = |r: &support::Replica| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "cancelled").then_some(())
+        };
+        ui.request::<p::VerificationCancel>(
+            Some(bob),
+            CancelVerificationParams {
+                flow_id: flow_id.clone(),
+                mismatch: false,
+            },
+        )
+        .await;
+        ui.wait(bob_flow, "Bob to end the first request", ended)
+            .await;
+        ui.wait(alice_flow, "the first request to end for Alice", ended)
+            .await;
+    };
     let flow = || VerificationParams {
         flow_id: flow_id.clone(),
     };
@@ -756,6 +788,256 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
     }
     ui.unsubscribe(alice_vouches);
     ui.unsubscribe(bob_vouches);
+}
+
+/// Alice asks Bob, who has a second device: that one answers, and the first
+/// closes the request with a line that says so, sending nothing. A second
+/// request from Alice then reaches both, and the first answers it.
+async fn a_spare_device_steps_aside(
+    ui: &mut Ui,
+    homeserver: &str,
+    account: &TestAccount,
+    alice: &str,
+    bob: &str,
+) {
+    let dir = data_dir("talk-second-bob");
+    let backend = start(&dir).await;
+    let mut other = Ui::connect(&backend);
+    assert_eq!(login(&mut other, homeserver, account).await, bob);
+    let session = other
+        .subscribe::<p::SessionStream>(Some(bob), Empty {})
+        .await;
+    other
+        .wait(session, "Bob's second device to load its rooms", |r| {
+            (r.value["roomListLoaded"] == true).then_some(())
+        })
+        .await;
+    let alice_flow = ui
+        .subscribe::<p::VerificationStream>(Some(alice), Empty {})
+        .await;
+    let bob_flow = ui
+        .subscribe::<p::VerificationStream>(Some(bob), Empty {})
+        .await;
+    let second_flow = other
+        .subscribe::<p::VerificationStream>(Some(bob), Empty {})
+        .await;
+
+    // Alice's device may ask before it heard of Bob's new device, which then
+    // cannot read the request: Alice asks again.
+    let ask = async |ui: &mut Ui, other: &mut Ui, what: &str| loop {
+        ui.request::<p::VerificationRequestUser>(
+            Some(alice),
+            RequestUserVerificationParams {
+                user_id: bob.to_owned(),
+                can_scan: false,
+            },
+        )
+        .await;
+        let flow_id = ui
+            .wait(alice_flow, "Alice's request to be out", |r| {
+                (r.value["phase"] == "requested"
+                    && r.value["incoming"] == false
+                    && r.value["otherUserId"] == bob)
+                    .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                    .flatten()
+            })
+            .await;
+        let shown = |r: &support::Replica| {
+            (r.value["flowId"] == flow_id.as_str()
+                && r.value["phase"] == "requested"
+                && r.value["incoming"] == true)
+                .then_some(())
+        };
+        ui.wait(bob_flow, what, shown).await;
+        let reached = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            other.wait(second_flow, what, shown),
+        )
+        .await
+        .is_ok();
+        if reached {
+            break flow_id;
+        }
+        eprintln!("Bob's second device did not get the request, Alice asks again");
+        ui.request::<p::VerificationCancel>(
+            Some(alice),
+            CancelVerificationParams {
+                flow_id,
+                mismatch: false,
+            },
+        )
+        .await;
+    };
+
+    // The second device answers: the first says so, and Alice's request goes
+    // on with the second.
+    let flow_id = ask(ui, &mut other, "the request to reach both of Bob's devices").await;
+    other
+        .request::<p::VerificationAccept>(
+            Some(bob),
+            AcceptVerificationParams {
+                flow_id: flow_id.clone(),
+                can_scan: false,
+            },
+        )
+        .await;
+    ui.wait(bob_flow, "the first device to step aside", |r| {
+        (r.value["flowId"] == flow_id.as_str()
+            && r.value["phase"] == "cancelled"
+            && r.value["endedElsewhere"] == "answered")
+            .then_some(())
+    })
+    .await;
+    // The first device sent no cancel: the verification goes on with the
+    // second, which shows the same emoji as Alice, and she ends it herself.
+    let emojis = |flow_id: String| {
+        move |r: &support::Replica| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "compare")
+                .then(|| r.value["emojis"].clone())
+        }
+    };
+    let on_alice = ui
+        .wait(alice_flow, "emoji for Alice", emojis(flow_id.clone()))
+        .await;
+    let on_second = other
+        .wait(
+            second_flow,
+            "emoji on Bob's second device",
+            emojis(flow_id.clone()),
+        )
+        .await;
+    assert_eq!(on_alice, on_second);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < until {
+        ui.pump(std::time::Duration::from_millis(500)).await;
+    }
+    let shown = &ui.replica(alice_flow).value;
+    assert_eq!(shown["flowId"], flow_id.as_str(), "{shown}");
+    assert_eq!(shown["phase"], "compare", "{shown}");
+    ui.request::<p::VerificationCancel>(
+        Some(alice),
+        CancelVerificationParams {
+            flow_id: flow_id.clone(),
+            mismatch: false,
+        },
+    )
+    .await;
+    other
+        .wait(second_flow, "the second device to be told", |r| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "cancelled").then_some(())
+        })
+        .await;
+
+    // A second request reaches both, and the first device answers it this
+    // time: the two compare emoji, and the second steps aside.
+    let again = ask(ui, &mut other, "the second request to reach both devices").await;
+    assert_ne!(again, flow_id);
+    ui.request::<p::VerificationAccept>(
+        Some(bob),
+        AcceptVerificationParams {
+            flow_id: again.clone(),
+            can_scan: false,
+        },
+    )
+    .await;
+    other
+        .wait(second_flow, "the second device to step aside", |r| {
+            (r.value["flowId"] == again.as_str()
+                && r.value["phase"] == "cancelled"
+                && r.value["endedElsewhere"] == "answered")
+                .then_some(())
+        })
+        .await;
+    let on_alice = ui
+        .wait(alice_flow, "emoji for Alice", emojis(again.clone()))
+        .await;
+    let on_bob = ui
+        .wait(bob_flow, "emoji for Bob", emojis(again.clone()))
+        .await;
+    assert_eq!(on_alice, on_bob);
+    let flow = || VerificationParams {
+        flow_id: again.clone(),
+    };
+    ui.request::<p::VerificationConfirm>(Some(alice), flow())
+        .await;
+    ui.request::<p::VerificationConfirm>(Some(bob), flow())
+        .await;
+    let done = |r: &support::Replica| (r.value["phase"] == "done").then_some(());
+    ui.wait(alice_flow, "Alice to be done", done).await;
+    ui.wait(bob_flow, "Bob to be done", done).await;
+
+    ui.unsubscribe(alice_flow);
+    ui.unsubscribe(bob_flow);
+    drop(other);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Plaintext events in Bob's name in the encrypted direct chat, as if
+/// another of his devices took up, canceled or finished the request, which
+/// the homeserver could make up: they end nothing, and the request still
+/// waits for Bob's answer.
+async fn forged_answers_end_nothing(
+    ui: &mut Ui,
+    bob: &str,
+    room_id: &str,
+    flow_id: &str,
+    bob_flow: u32,
+) {
+    let relates = json!({ "rel_type": "m.reference", "event_id": flow_id });
+    let forged = [
+        (
+            "m.key.verification.ready",
+            json!({
+                "from_device": "FORGEDDEVICE",
+                "methods": ["m.sas.v1"],
+                "m.relates_to": relates,
+            }),
+        ),
+        (
+            "m.key.verification.cancel",
+            json!({ "code": "m.user", "reason": "forged", "m.relates_to": relates }),
+        ),
+        (
+            "m.key.verification.done",
+            json!({ "m.relates_to": relates }),
+        ),
+        (
+            "m.room.message",
+            json!({ "msgtype": "m.text", "body": "after the forged answers" }),
+        ),
+    ];
+    for (index, (kind, content)) in forged.into_iter().enumerate() {
+        ui.request::<p::RawRequest>(
+            Some(bob),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/send/{kind}/forged{index}"),
+                query: None,
+                body: Some(content),
+            },
+        )
+        .await;
+    }
+    // Once the message after them shows, the sync took them in.
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(bob), live_timeline(room_id))
+        .await;
+    ui.wait(timeline, "the message after the forged answers", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "after the forged answers")
+            .then_some(())
+    })
+    .await;
+    ui.unsubscribe(timeline);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < until {
+        ui.pump(std::time::Duration::from_millis(500)).await;
+    }
+    let shown = &ui.replica(bob_flow).value;
+    assert_eq!(shown["flowId"], flow_id, "{shown}");
+    assert_eq!(shown["phase"], "requested", "{shown}");
 }
 
 /// A new device of Alice's, not verified itself, verifies Bob, whom Alice's
@@ -1885,8 +2167,16 @@ async fn recovery_and_backup_are_managed(
         .as_str()
         .expect("the other client's backup")
         .to_owned();
+    let plan = ui
+        .request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
+        .await;
+    assert_eq!(
+        plan.backup.as_deref(),
+        Some(other_backup.as_str()),
+        "{plan:?}"
+    );
     let refused = ui
-        .try_request::<p::CryptoDisableRecovery>(Some(account), Empty {})
+        .try_request::<p::CryptoDisableRecovery>(Some(account), plan)
         .await
         .expect_err("no turning off over another device's backup");
     assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
@@ -1929,9 +2219,37 @@ async fn recovery_and_backup_are_managed(
     })
     .await;
 
+    // Turning recovery off deletes the backup the user was told it deletes,
+    // or nothing: told there was none, it turns nothing off.
+    let plan = ui
+        .request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
+        .await;
+    let (own_backup, _) = backup_and_recovery(ui, account).await;
+    assert_eq!(
+        plan.backup.as_deref(),
+        own_backup.as_str(),
+        "{plan:?} {own_backup}"
+    );
+    assert!(plan.backup.is_some(), "{plan:?}");
+    let refused = ui
+        .try_request::<p::CryptoDisableRecovery>(Some(account), DisableRecoveryPlan::default())
+        .await
+        .expect_err("no turning off a backup the user was not told of");
+    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    assert!(
+        refused.message.contains("nothing was turned off"),
+        "{refused:?}"
+    );
+    let (still, default_key) = backup_and_recovery(ui, account).await;
+    assert_eq!(still, own_backup, "the backup stays");
+    assert!(
+        default_key["key"].is_string(),
+        "recovery stays: {default_key}"
+    );
+
     // Turning recovery off deletes the backup and the secret storage, and
     // records the backup as turned off.
-    ui.request::<p::CryptoDisableRecovery>(Some(account), Empty {})
+    ui.request::<p::CryptoDisableRecovery>(Some(account), plan)
         .await;
     ui.wait(session, "recovery to be off", |r| {
         (r.value["recovery"] == "disabled").then_some(())
@@ -1975,7 +2293,11 @@ async fn recovery_and_backup_are_managed(
     let (no_backup, default_key) = backup_and_recovery(ui, account).await;
     assert!(no_backup.is_null(), "still no key backup: {no_backup}");
     assert!(default_key["key"].is_string(), "{default_key}");
-    ui.request::<p::CryptoDisableRecovery>(Some(account), Empty {})
+    let plan = ui
+        .request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
+        .await;
+    assert_eq!(plan, DisableRecoveryPlan::default(), "no backup to delete");
+    ui.request::<p::CryptoDisableRecovery>(Some(account), plan)
         .await;
     ui.wait(session, "recovery to be off again", |r| {
         (r.value["recovery"] == "disabled").then_some(())
@@ -2162,6 +2484,21 @@ async fn a_new_device_is_verified_by_another() {
         &ivan,
     )
     .await;
+    // The second device was asked too: it says that another device took
+    // the request up.
+    let third_request = third.replica(third_flow).value["flowId"].clone();
+    second
+        .wait(
+            second_flow,
+            "the second to say the request was answered",
+            |r| {
+                (r.value["flowId"] == third_request
+                    && r.value["phase"] == "cancelled"
+                    && r.value["endedElsewhere"] == "answered")
+                    .then_some(())
+            },
+        )
+        .await;
     third
         .wait(third_session, "the third device to be verified", |r| {
             ready(r, "enabled", true)
@@ -8482,4 +8819,180 @@ async fn the_search_index_keeps_what_the_rooms_say() {
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Not a test: measures a restore of a large key backup, phase by phase, to
+/// see where its time goes. Run it alone, with `--ignored`; the number of
+/// keys is `DIRAC_MEASURE_KEYS` (20000 if unset).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn measure_a_large_backup_restore() {
+    use dirac_core::protocol::crypto::ImportKeysParams;
+    use matrix_sdk_base::crypto::{
+        encrypt_room_key_export,
+        olm::ExportedRoomKey,
+        vodozemac::{
+            Curve25519SecretKey, Ed25519SecretKey,
+            megolm::{GroupSession, InboundGroupSession, SessionConfig},
+        },
+    };
+    use std::time::{Duration, Instant};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let count: usize = std::env::var("DIRAC_MEASURE_KEYS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(20_000);
+    let account = &accounts[0];
+    let first_dir = data_dir("measure-first");
+    let (first_backend, first_host) = start_with_host(&first_dir).await;
+    let mut first = Ui::connect(&first_backend);
+    let user = login(&mut first, &homeserver, account).await;
+    let session = first
+        .subscribe::<p::SessionStream>(Some(&user), Empty {})
+        .await;
+    first
+        .wait(session, "the first device to be verified", |r| {
+            (r.value["verified"] == true).then_some(())
+        })
+        .await;
+    let recovery_key = first
+        .request::<p::CryptoEnableRecovery>(Some(&user), EnableRecoveryParams::default())
+        .await
+        .recovery_key;
+
+    // Room keys of 100 rooms, as an export of another client.
+    let made = Instant::now();
+    let sender = Curve25519SecretKey::new();
+    let sender = matrix_sdk_base::crypto::vodozemac::Curve25519PublicKey::from(&sender);
+    let signing = Ed25519SecretKey::new().public_key();
+    let keys: Vec<ExportedRoomKey> = (0..count)
+        .map(|index| {
+            let outbound = GroupSession::new(SessionConfig::version_1());
+            let inbound =
+                InboundGroupSession::new(&outbound.session_key(), SessionConfig::version_1());
+            serde_json::from_value(json!({
+                "algorithm": "m.megolm.v1.aes-sha2",
+                "room_id": format!("!measure{}:example.org", index % 100),
+                "sender_key": sender.to_base64(),
+                "session_id": outbound.session_id(),
+                "session_key": inbound.export_at_first_known_index().to_base64(),
+                "sender_claimed_keys": { "ed25519": signing.to_base64() },
+                "forwarding_curve25519_key_chain": [],
+            }))
+            .expect("an exported room key")
+        })
+        .collect();
+    let export = encrypt_room_key_export(&keys, "measure", 1000).expect("the export");
+    eprintln!("MEASURE made {count} keys in {:?}", made.elapsed());
+    first_host.put_file("keys", export.into_bytes());
+    let imported = Instant::now();
+    let result = first
+        .request::<p::CryptoImportKeys>(
+            Some(&user),
+            ImportKeysParams {
+                passphrase: "measure".to_owned(),
+                file: FileRef {
+                    id: "keys".to_owned(),
+                },
+            },
+        )
+        .await;
+    eprintln!("MEASURE imported {result:?} in {:?}", imported.elapsed());
+
+    // The first device backs every key up.
+    let uploaded = Instant::now();
+    let backup = first
+        .subscribe::<p::KeyBackupStream>(Some(&user), Empty {})
+        .await;
+    loop {
+        let waiting = first.replica(backup).value["waiting"].as_u64();
+        if waiting == Some(0)
+            && first.replica(backup).value["state"] == "enabled"
+            && uploaded.elapsed() > Duration::from_secs(5)
+        {
+            break;
+        }
+        assert!(
+            first.pump(Duration::from_secs(600)).await,
+            "the upload stalled: {}",
+            first.replica(backup).value
+        );
+    }
+    eprintln!("MEASURE uploaded in {:?}", uploaded.elapsed());
+
+    // A second device fetches them all.
+    let second_dir = data_dir("measure-second");
+    let second_backend = start(&second_dir).await;
+    let mut second = Ui::connect(&second_backend);
+    login(&mut second, &homeserver, account).await;
+    second
+        .request::<p::CryptoRecover>(
+            Some(&user),
+            RecoverParams {
+                key: recovery_key.clone(),
+            },
+        )
+        .await;
+    let info = second
+        .request::<p::CryptoBackupInfo>(Some(&user), Empty {})
+        .await;
+    eprintln!("MEASURE backup {info:?}");
+    let version = info.version.clone().expect("a backup");
+    let fetched = Instant::now();
+    let all = second
+        .request::<p::RawRequest>(
+            Some(&user),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: "/_matrix/client/v3/room_keys/keys".to_owned(),
+                query: Some(vec![("version".to_owned(), version.clone())]),
+                body: None,
+            },
+        )
+        .await;
+    eprintln!(
+        "MEASURE GET of every key, as raw JSON to the UI: {:?}, {} bytes",
+        fetched.elapsed(),
+        all.to_string().len()
+    );
+    drop(all);
+    let backup = second
+        .subscribe::<p::KeyBackupStream>(Some(&user), Empty {})
+        .await;
+    let started = Instant::now();
+    let restore = second.start::<p::CryptoRestoreBackup>(Some(&user), Empty {});
+    let mut last = Value::Null;
+    let mut seen = false;
+    loop {
+        let now = second.replica(backup).value.get("restore").cloned();
+        if let Some(progress) = &now {
+            seen = true;
+            if *progress != last {
+                eprintln!("MEASURE {:?} restore {progress}", started.elapsed());
+                last = progress.clone();
+            }
+        } else if seen {
+            break;
+        }
+        if !second.pump(Duration::from_secs(1200)).await {
+            panic!("the restore stalled at {last}");
+        }
+    }
+    eprintln!("MEASURE restore over after {:?}", started.elapsed());
+    let restored = second
+        .answer::<p::CryptoRestoreBackup>(restore)
+        .await
+        .expect("the restore");
+    eprintln!("MEASURE restored {restored:?} in {:?}", started.elapsed());
+
+    drop(first);
+    drop(second);
+    first_backend.shutdown().await;
+    second_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+    let _ = std::fs::remove_dir_all(&second_dir);
 }
