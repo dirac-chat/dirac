@@ -1090,9 +1090,9 @@ impl Hub {
         match request {
             Request::AppHello(p) => reply::<AppHello>(self.app.hello(p)?),
             Request::AppGetState(_) => reply::<AppGetState>(self.app.app_state()),
-            Request::AppDismissSessionsLeft(_) => {
-                reply::<AppDismissSessionsLeft>(self.app.dismiss_sessions_left().await?)
-            }
+            Request::AppDismissSessionsLeft(dismiss) => reply::<AppDismissSessionsLeft>(
+                self.app.dismiss_sessions_left(&dismiss.told).await?,
+            ),
             Request::AccountsBeginLogin(_) => {
                 // The tab starts the account's worker by talking to it.
                 let slot = self.app.begin_login().await?;

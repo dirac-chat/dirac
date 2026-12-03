@@ -366,10 +366,15 @@ impl AppBackend {
         .await
     }
 
-    /// Forgets the sessions left: the UI told the user.
-    pub async fn dismiss_sessions_left(&self) -> Result<()> {
+    /// Forgets the sessions left in `told`, which the UI told the user:
+    /// each once, and none it did not receive.
+    pub async fn dismiss_sessions_left(&self, told: &[SessionLeft]) -> Result<()> {
         self.commit(|registry| {
-            registry.sessions_left.clear();
+            for left in told {
+                if let Some(at) = registry.sessions_left.iter().position(|kept| kept == left) {
+                    registry.sessions_left.remove(at);
+                }
+            }
             Ok(())
         })
         .await
@@ -949,8 +954,17 @@ mod tests {
             never_reached: true,
         };
         app.note_session_left(left.clone()).await.unwrap();
-        assert_eq!(app.app_state().sessions_left, vec![left.clone()]);
-        app.dismiss_sessions_left().await.unwrap();
+        let told = app.app_state().sessions_left;
+        assert_eq!(told, vec![left.clone()]);
+        // One noted after the UI read the state stays for the next look.
+        let later = SessionLeft {
+            user_id: Some("@later:example.org".to_owned()),
+            never_reached: false,
+        };
+        app.note_session_left(later.clone()).await.unwrap();
+        app.dismiss_sessions_left(&told).await.unwrap();
+        assert_eq!(app.app_state().sessions_left, vec![later.clone()]);
+        app.dismiss_sessions_left(&[later]).await.unwrap();
         assert!(app.app_state().sessions_left.is_empty());
 
         // Nor one whose removal has started.

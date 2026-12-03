@@ -139,6 +139,15 @@ pub struct SessionLeft {
     pub never_reached: bool,
 }
 
+/// The sessions left that the UI told the user about
+/// (`app.dismissSessionsLeft`): only these are forgotten, not one the backend
+/// noted after the UI read the state.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DismissSessionsLeft {
+    pub told: Vec<SessionLeft>,
+}
+
 /// App-level state that is not per account.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

@@ -334,9 +334,9 @@ impl Inner {
         match request {
             Request::AppHello(p) => reply::<AppHello>(self.app.hello(p)?),
             Request::AppGetState(_) => reply::<AppGetState>(self.app.app_state()),
-            Request::AppDismissSessionsLeft(_) => {
-                reply::<AppDismissSessionsLeft>(self.app.dismiss_sessions_left().await?)
-            }
+            Request::AppDismissSessionsLeft(dismiss) => reply::<AppDismissSessionsLeft>(
+                self.app.dismiss_sessions_left(&dismiss.told).await?,
+            ),
             Request::AccountsBeginLogin(_) => {
                 let slot = self.app.begin_login().await?;
                 self.start_account(&slot);

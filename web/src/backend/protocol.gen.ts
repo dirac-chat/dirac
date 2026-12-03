@@ -218,6 +218,13 @@ export type DiscoverParams = {
  */
 server: string, };
 
+/**
+ * The sessions left that the UI told the user about
+ * (`app.dismissSessionsLeft`): only these are forgotten, not one the backend
+ * noted after the UI read the state.
+ */
+export type DismissSessionsLeft = { told: Array<SessionLeft>, };
+
 export type EditParams = { roomId: string, focus: Focus,
 /**
  * The `id` of the timeline item to edit.
@@ -1613,7 +1620,7 @@ showHidden: boolean, };
 export interface Commands {
   'app.hello': { params: HelloParams; result: Hello };
   'app.state': { params: Empty; result: AppState };
-  'app.dismissSessionsLeft': { params: Empty; result: null };
+  'app.dismissSessionsLeft': { params: DismissSessionsLeft; result: null };
   'accounts.beginLogin': { params: Empty; result: BeginLogin };
   'accounts.remove': { params: AccountParams; result: Removed };
   'accounts.reorder': { params: ReorderParams; result: null };

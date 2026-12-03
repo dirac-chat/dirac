@@ -158,7 +158,7 @@ const start = async (forget: () => void): Promise<AppBackend> => {
         neverReached: left.neverReached,
       })
     );
-    client.request('app.dismissSessionsLeft', {}).catch(() => undefined);
+    client.request('app.dismissSessionsLeft', { told: state.sessionsLeft }).catch(() => undefined);
   }
   return {
     client,
