@@ -258,6 +258,9 @@ export class WebTransport implements Transport {
    */
   close(): void {
     if (this.closed) return;
+    // A tab that lets go in a call no longer keeps the workers from a newer
+    // build.
+    this.hold(false);
     [HUB, ...this.ports.keys()].forEach((each) => this.lose(each, 'the backend stopped'));
     this.closed = true;
     this.closers.splice(0).forEach((closePort) => closePort());

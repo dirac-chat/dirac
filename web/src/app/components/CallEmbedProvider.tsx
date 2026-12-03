@@ -79,7 +79,15 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
     setCallRefused(undefined);
     // The previous attempt's driver stops before the next one starts.
     setCallEmbed(undefined);
-    setCallEmbed(createCallEmbed(client, identity, params, themeKind, container));
+    // Held before the call's stream opens, so that no newer build takes over
+    // in between (released with the call, below).
+    client.hold(true);
+    try {
+      setCallEmbed(createCallEmbed(client, identity, params, themeKind, container));
+    } catch (error) {
+      client.hold(false);
+      throw error;
+    }
   };
   const [callRetry] = useState(
     () => new CallRetry<CallStartParams>((params) => launchRef.current?.(params), setCallAttempt)
