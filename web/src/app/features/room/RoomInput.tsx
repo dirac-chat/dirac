@@ -269,17 +269,33 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const mediaConfig = useMediaConfig();
     const maxUploadSize = mediaConfig['m.upload.size'] || Infinity;
 
+    // A staged file belongs to the draft it was staged in. Work on it that
+    // ends after the user moved to another destination (an inspection, an
+    // animated thumbnail) still lands on it there.
+    const draftIdRef = useRef(draftId);
+    draftIdRef.current = draftId;
+    const uploadDraftsRef = useRef(new Map<string, string>());
+    selectedFiles.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
+    const stagedUpload = useCallback(
+      (itemId: string) => {
+        const listAtom = roomIdToUploadItemsAtomFamily(
+          uploadDraftsRef.current.get(itemId) ?? draftIdRef.current
+        );
+        return { listAtom, item: jotaiStore.get(listAtom).find((item) => item.id === itemId) };
+      },
+      [jotaiStore]
+    );
     const replaceUploadItem = useCallback(
       (itemId: string, replace: (item: TUploadItem) => TUploadItem) => {
-        const current = selectedFilesRef.current.find((item) => item.id === itemId);
+        const { listAtom, item: current } = stagedUpload(itemId);
         if (!current) return;
-        setSelectedFiles({
+        jotaiStore.set(listAtom, {
           type: 'REPLACE',
           item: current,
           replacement: replace(current),
         });
       },
-      [setSelectedFiles]
+      [jotaiStore, stagedUpload]
     );
 
     const {
@@ -437,7 +453,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             };
           });
 
-          if (shouldAttempt && selectedFilesRef.current.some((item) => item.id === fileItem.id)) {
+          if (shouldAttempt && stagedUpload(fileItem.id).item) {
             animatedThumbnailClientRef.current?.start(fileItem.id, fileItem.originalFile);
           }
         })().catch((error) => {
@@ -455,7 +471,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           }));
         });
       });
-    }, [selectedFiles, replaceUploadItem]);
+    }, [selectedFiles, replaceUploadItem, stagedUpload]);
 
     const handleFileMetadata = useCallback(
       (fileItem: TUploadItem, metadata: TUploadMetadata) => {

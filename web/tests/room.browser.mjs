@@ -3,6 +3,7 @@
 // accounts; see the README.
 
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
 
@@ -410,6 +411,29 @@ const run = async (page) => {
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.press('Backspace');
   await eventually(async () => !(await composer.innerText()).includes('for the room only'));
+
+  // An animated picture staged in a thread is still made ready there while
+  // the user is in the room.
+  await threadRow.click();
+  await threadHeader.waitFor(PATIENCE);
+  const loop = await readFile(
+    new URL('./fixtures/pack-media/huge-animation.webp', import.meta.url)
+  );
+  const loopChooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Attach' }).click();
+  await (await loopChooser).setFiles({ name: 'loop.webp', mimeType: 'image/webp', buffer: loop });
+  const preparing = page.getByText('Preparing animated thumbnail...');
+  await preparing.waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
+  await threadRow.click();
+  await threadHeader.waitFor(PATIENCE);
+  await page.getByText('loop.webp').first().waitFor(PATIENCE);
+  await preparing.waitFor({ state: 'detached', timeout: 60_000 });
+  await page.getByRole('button', { name: 'Cancel Upload' }).click();
+  await page.getByText('loop.webp').waitFor({ state: 'detached', ...PATIENCE });
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
 
   // A poll is made from the composer.
   await composer.click();
