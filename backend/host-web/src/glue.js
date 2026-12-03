@@ -219,13 +219,9 @@ export function waitForLock(name, granted) {
 // the rounds off this worker's thread, so that the account's sync goes on.
 export async function pbkdf2Sha512(passphrase, salt, rounds) {
   const { subtle } = globalThis.crypto;
-  const key = await subtle.importKey(
-    'raw',
-    new TextEncoder().encode(passphrase),
-    'PBKDF2',
-    false,
-    ['deriveBits']
-  );
+  const key = await subtle.importKey('raw', new TextEncoder().encode(passphrase), 'PBKDF2', false, [
+    'deriveBits',
+  ]);
   const bits = await subtle.deriveBits(
     { name: 'PBKDF2', hash: 'SHA-512', salt, iterations: rounds },
     key,
@@ -262,7 +258,8 @@ let indexRestarting = false;
 let indexGivenUp = false;
 
 // Whether a request only reads the index (JSON of an `Op`).
-const isRead = (op) => /^("state"|"picked"|"cuts"|\{"(search|count|suggest|emoji|message)")/.test(op);
+const isRead = (op) =>
+  /^("state"|"picked"|"cuts"|\{"(search|count|suggest|emoji|message)")/.test(op);
 let indexNext = 1;
 // Requests sent and not answered yet, by ID: { message, resolve, reject,
 // timers }.
@@ -374,7 +371,7 @@ export function indexRequest(op) {
   return indexAsk({ t: 'op', op });
 }
 
-// How long the index worker gets to close and delete the index itself.
+// How long the deletion waits for an index worker to be handed over.
 const INDEX_DESTROY_PATIENCE_MS = 10_000;
 // How long a directory whose files are still held is tried again.
 const INDEX_REMOVE_WITHIN_MS = 20_000;
@@ -454,9 +451,14 @@ export async function indexDestroy(dir) {
   // An index that could not be opened is made again: a new index worker
   // opens the new one.
   const broken = indexGivenUp || indexUnavailable === 'failed' || indexUnavailable === 'newer';
+  // No deadline on the answer: the deletion is not given up on while the
+  // worker may still carry it out. The tab ends a worker that stopped
+  // (`webTransport.ts`); the next one is asked again, and once the tab
+  // gives the index up the request fails and the directory is removed from
+  // here, with no worker holding it.
   if (indexPort && !indexUnavailable) {
     try {
-      await indexAsk({ t: 'destroy' }, INDEX_DESTROY_PATIENCE_MS, INDEX_DESTROY_PATIENCE_MS);
+      await indexAsk({ t: 'destroy' }, INDEX_DESTROY_PATIENCE_MS);
     } catch {
       // Removed from here instead.
     }

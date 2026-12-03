@@ -28,7 +28,7 @@ const INDEX_STUCK_MS = 10_000;
  * undo it and start it again.
  */
 const INDEX_BUSY_MS = 120_000;
-// How many index workers in a row may be ended without one opening the index.
+// How many index workers in a row may be ended without one answering a request.
 const INDEX_RESTARTS = 3;
 
 type Port = {
@@ -65,10 +65,10 @@ export class WebTransport implements Transport {
   private readonly slots = new Map<string, string>();
 
   /**
-   * Index workers ended in a row, by slot, without any of them having had
-   * the index open: past `INDEX_RESTARTS`, the index is taken to fail here
-   * (a damaged file, say), and the last worker says so instead of being
-   * replaced again and again.
+   * Index workers ended in a row, by slot, without any of them having
+   * answered a request to its end: past `INDEX_RESTARTS`, the index is taken
+   * to fail here (a damaged file, or a request that hangs every worker), and
+   * the last worker says so instead of being replaced again and again.
    */
   private readonly indexRestarts = new Map<string, number>();
 
@@ -347,9 +347,14 @@ export class WebTransport implements Transport {
           if (event.data?.t === 'pong') {
             heard = Date.now();
             working = !!event.data.busy;
-            if (event.data.open) this.indexRestarts.delete(slot);
           }
-          if (event.data?.t === 'opened') this.indexRestarts.delete(slot);
+          // Only a request that went through to its end resets the count:
+          // a worker that opens the index and then hangs on the request
+          // asked again of it is not replaced forever.
+          if (event.data?.t === 'answered') {
+            heard = Date.now();
+            this.indexRestarts.delete(slot);
+          }
           if (event.data?.t === 'ended') release?.();
         };
         index.onerror = () => replace();

@@ -33,6 +33,11 @@ let failed = false;
 let openingSince: number | undefined;
 /** Set by a browser suite: requests are carried out and their answers lost. */
 let holding = false;
+/** Why the index's code could not be loaded here, if it could not. */
+let initFailure: unknown;
+
+const tellTab = (message: unknown) =>
+  (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage(message);
 
 /** How many phases of work are under way: they nest, as opening in a request. */
 let working = 0;
@@ -123,6 +128,10 @@ async function answer(port: MessagePort, ask: Ask) {
   } finally {
     busy(false);
   }
+  // A request went through to its end: the tab counts the workers it
+  // replaces in a row from here (`webTransport.ts`), so that one request
+  // that hangs every worker it is asked of is not asked forever.
+  if (!holding) tellTab({ t: 'answered' });
 }
 
 /**
@@ -148,22 +157,37 @@ const endWithTheAccount = () => {
 const start = async (port: MessagePort) => {
   // One request at a time, in the order they came. The index opens with
   // the first, which comes from the account's worker once it runs: a worker
-  // that is never asked anything holds no files.
-  let queue: Promise<unknown> = init();
+  // that is never asked anything holds no files. Loading the index's code
+  // is the first phase of work, and counts as opening: a worker whose code
+  // never loads stops answering the tab's pings, and is replaced.
+  openingSince = Date.now();
+  busy(true);
+  let queue: Promise<unknown> = init()
+    .catch((error) => {
+      initFailure = error;
+      failed = true;
+    })
+    .finally(() => {
+      openingSince = undefined;
+      busy(false);
+    });
   let asked = false;
   const opened = async () => {
     if (db) return;
+    if (initFailure !== undefined) {
+      port.postMessage({ t: 'unavailable', why: 'failed', error: String(initFailure) });
+      throw initFailure;
+    }
     try {
       db = await open();
-      // The tab counts the workers replaced in a row before one opened it.
-      (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
-        t: 'opened',
-      });
     } catch (error) {
-      if (!noStorage(error)) failed = true;
       let why = 'failed';
       if (noStorage(error)) why = 'noStorage';
       else if (String(error).includes(NEWER)) why = 'newer';
+      // A new worker may open what this one could not, but not a file a
+      // newer version of the app wrote: this one keeps answering, and the
+      // reason stays what it is.
+      if (why === 'failed') failed = true;
       port.postMessage({ t: 'unavailable', why, error: String(error) });
       throw error;
     }
