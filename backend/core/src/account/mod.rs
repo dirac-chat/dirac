@@ -209,7 +209,7 @@ struct TaskList {
 }
 
 impl Tasks {
-    fn keep(&self, task: JoinHandle<()>) {
+    pub(crate) fn keep(&self, task: JoinHandle<()>) {
         let mut tasks = self.0.lock().unwrap();
         if tasks.stopped {
             task.abort();
@@ -220,12 +220,24 @@ impl Tasks {
         tasks.running.push(task);
     }
 
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         let mut tasks = self.0.lock().unwrap();
         tasks.stopped = true;
         for task in tasks.running.drain(..) {
             task.abort();
         }
+    }
+
+    /// Tests: what can watch each task still kept.
+    #[cfg(test)]
+    pub(crate) fn watched(&self) -> Vec<tokio::task::AbortHandle> {
+        self.0
+            .lock()
+            .unwrap()
+            .running
+            .iter()
+            .map(JoinHandle::abort_handle)
+            .collect()
     }
 }
 
@@ -251,6 +263,7 @@ impl Active {
 
     fn stop_tasks(&self) {
         self.tasks.stop();
+        self.book.stop();
     }
 }
 
