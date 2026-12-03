@@ -9,7 +9,7 @@ mod devices;
 #[cfg(not(target_family = "wasm"))]
 mod download;
 #[cfg(not(target_family = "wasm"))]
-pub use download::{MediaDownload, Session, Within};
+pub use download::{Budget, MediaDownload, Session, Within};
 #[cfg(test)]
 mod fake;
 mod ledger;
@@ -17,6 +17,7 @@ mod ledger;
 mod loopback;
 mod matching;
 mod media;
+mod mentions;
 mod notifications;
 mod profile;
 mod raw;
@@ -38,16 +39,18 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
     AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, Command,
-    CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDropRecoveryKey,
-    CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
-    CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
-    HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
-    NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomInvite, RoomJoin,
-    RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm,
-    SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom,
-    SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit,
-    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDisableRecoveryPlan,
+    CryptoDropRecoveryKey, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
+    CryptoKeepRecoveryKey, CryptoRecover, CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete,
+    DevicesRename, ErrorCode, EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload,
+    MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
+    NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan,
+    RoomCreate, RoomEventAt, RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave,
+    RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState,
+    RoomSetTyping, RoomStopMentions, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji,
+    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
+    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
+    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
     TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
     VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
     VerificationRequestUser, VerificationScan, VerificationStartSas,
@@ -193,7 +196,52 @@ pub(crate) struct Active {
     pub restoring: tokio::sync::Mutex<()>,
     /// The message search index of this device.
     pub search: Arc<search::SearchIndex>,
-    tasks: Mutex<Vec<JoinHandle<()>>>,
+    tasks: Tasks,
+}
+
+/// The background tasks of an account. Once stopped, a task handed in is
+/// stopped at once: one started while the account stopped (a verification's
+/// room, say) cannot outlive it and keep the client alive.
+#[derive(Default)]
+pub(crate) struct Tasks(Mutex<TaskList>);
+
+#[derive(Default)]
+struct TaskList {
+    running: Vec<JoinHandle<()>>,
+    stopped: bool,
+}
+
+impl Tasks {
+    pub(crate) fn keep(&self, task: JoinHandle<()>) {
+        let mut tasks = self.0.lock().unwrap();
+        if tasks.stopped {
+            task.abort();
+            return;
+        }
+        // Those that ended are let go (where the platform tells).
+        tasks.running.retain(|task| !task.is_finished());
+        tasks.running.push(task);
+    }
+
+    pub(crate) fn stop(&self) {
+        let mut tasks = self.0.lock().unwrap();
+        tasks.stopped = true;
+        for task in tasks.running.drain(..) {
+            task.abort();
+        }
+    }
+
+    /// Tests: what can watch each task still kept.
+    #[cfg(test)]
+    pub(crate) fn watched(&self) -> Vec<tokio::task::AbortHandle> {
+        self.0
+            .lock()
+            .unwrap()
+            .running
+            .iter()
+            .map(JoinHandle::abort_handle)
+            .collect()
+    }
 }
 
 impl Active {
@@ -213,13 +261,12 @@ impl Active {
     /// Registers a background task that runs for as long as the account is
     /// logged in.
     fn keep(&self, task: JoinHandle<()>) {
-        self.tasks.lock().unwrap().push(task);
+        self.tasks.keep(task);
     }
 
     fn stop_tasks(&self) {
-        for task in self.tasks.lock().unwrap().drain(..) {
-            task.abort();
-        }
+        self.tasks.stop();
+        self.book.stop();
     }
 }
 
@@ -284,6 +331,8 @@ pub(crate) struct Inner {
     /// Stops each upload in flight that has a progress name, by name:
     /// `media.upload`, and `timeline.sendAttachment` with `direct`.
     uploads: Mutex<Uploads>,
+    /// Stops each `room.mentions` look that has a `scan` name, by name.
+    scans: Mutex<std::collections::HashMap<String, futures_util::future::AbortHandle>>,
 }
 
 /// The uploads in flight that have a progress name, each attempt with a
@@ -371,6 +420,7 @@ impl AccountBackend {
             summary: SharedObservable::new(summary),
             sso_waiting: Mutex::new(None),
             uploads: Default::default(),
+            scans: Default::default(),
         });
         let starting = inner.clone();
         spawn(async move {
@@ -432,6 +482,39 @@ impl AccountBackend {
             });
             return;
         }
+        if let Request::RoomStopMentions(params) = request {
+            if let Some(abort) = inner.scans.lock().unwrap().remove(&params.scan) {
+                abort.abort();
+            }
+            conn.respond(id, reply::<RoomStopMentions>(()));
+            return;
+        }
+        if let Request::RoomMentions(params) = &request
+            && let Some(name) = params.scan.clone()
+        {
+            let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+            if let Some(old) = inner.scans.lock().unwrap().insert(name.clone(), abort) {
+                old.abort();
+            }
+            spawn(async move {
+                let asker = Asker::new(conn.clone(), id);
+                // Stopping drops the look, and with it its requests.
+                let result = futures_util::future::Abortable::new(
+                    inner.dispatch(request, &asker),
+                    registration,
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    Err(BackendError::new(
+                        ErrorCode::Cancelled,
+                        "the look through the history was stopped",
+                    ))
+                });
+                inner.scans.lock().unwrap().remove(&name);
+                conn.respond(id, result);
+            });
+            return;
+        }
         if let Request::MediaCancelUpload(params) = request {
             if let Some(abort) = inner.uploads.lock().unwrap().cancel(&params.progress) {
                 abort.abort();
@@ -485,11 +568,12 @@ impl AccountBackend {
         &self,
         request: &matrix_sdk::media::MediaRequestParameters,
         limit: u64,
+        budget: Option<&Budget>,
     ) -> Result<download::Within> {
         self.inner
             .active()
             .await?
-            .media_content_within(request, limit)
+            .media_content_within(request, limit, budget)
             .await
     }
 
@@ -766,6 +850,9 @@ impl Inner {
                 reply::<TimelineMarkRead>(self.active().await?.mark_read(p).await?)
             }
             Request::EventRaw(p) => reply::<EventRaw>(self.active().await?.event_raw(p).await?),
+            Request::EventItemGet(p) => {
+                reply::<EventItemGet>(self.active().await?.one_event_item(p).await?)
+            }
 
             Request::RoomCreate(p) => reply::<RoomCreate>(self.active().await?.create(p).await?),
             Request::RoomJoin(p) => reply::<RoomJoin>(self.active().await?.join(p).await?),
@@ -785,10 +872,25 @@ impl Inner {
                 reply::<RoomSetTyping>(self.active().await?.set_typing(p).await?)
             }
             Request::RoomVia(p) => reply::<RoomVia>(self.active().await?.via(p).await?),
+            Request::RoomEventAt(p) => {
+                reply::<RoomEventAt>(self.active().await?.event_at(p).await?)
+            }
             Request::RoomMarkRead(p) => {
                 reply::<RoomMarkRead>(self.active().await?.mark_room_read(p).await?)
             }
             Request::RoomWarm(p) => reply::<RoomWarm>(self.active().await?.warm(p).await?),
+            Request::RoomMentions(p) => {
+                reply::<RoomMentions>(self.active().await?.mentions(p).await?)
+            }
+            Request::RoomMention(p) => reply::<RoomMention>(self.active().await?.mention(p).await?),
+            Request::RoomMentionsLoaded(p) => {
+                reply::<RoomMentionsLoaded>(self.active().await?.mentions_loaded(p).await?)
+            }
+            Request::RoomMentionNames(p) => {
+                reply::<RoomMentionNames>(self.active().await?.names_to_mention(p).await?)
+            }
+            // Answered before dispatch.
+            Request::RoomStopMentions(_) => reply::<RoomStopMentions>(()),
             Request::SearchMessages(p) => {
                 reply::<SearchMessages>(self.active().await?.search_messages(p).await?)
             }
@@ -849,9 +951,12 @@ impl Inner {
             Request::CryptoDropRecoveryKey(p) => {
                 reply::<CryptoDropRecoveryKey>(self.active().await?.drop_recovery_key(p).await?)
             }
-            Request::CryptoDisableRecovery(_) => {
-                reply::<CryptoDisableRecovery>(self.active().await?.disable_recovery().await?)
+            Request::CryptoDisableRecovery(p) => {
+                reply::<CryptoDisableRecovery>(self.active().await?.disable_recovery(p).await?)
             }
+            Request::CryptoDisableRecoveryPlan(_) => reply::<CryptoDisableRecoveryPlan>(
+                self.active().await?.disable_recovery_plan().await?,
+            ),
             Request::CryptoBackupInfo(_) => {
                 reply::<CryptoBackupInfo>(self.active().await?.backup_info().await?)
             }
@@ -956,6 +1061,7 @@ impl Inner {
                 Subscribe::SendQueueWaitStream(p) => {
                     active.send_queue_wait_stream(p, emitter).await
                 }
+                Subscribe::EventChangesStream(p) => active.event_changes_stream(p, emitter).await,
                 Subscribe::Notifications(_) => active.notifications_stream(emitter).await,
                 Subscribe::Devices(_) => active.devices_stream(emitter).await,
                 Subscribe::SearchIndexStream(_) => active.search_index_stream(emitter).await,
@@ -992,7 +1098,9 @@ impl Inner {
 mod tests {
     use std::time::Duration;
 
-    use super::{Uploads, stop_within};
+    use matrix_sdk::executor::spawn;
+
+    use super::{Tasks, Uploads, stop_within};
 
     #[test]
     fn an_upload_that_ends_leaves_a_later_one_under_its_name_alone() {
@@ -1012,6 +1120,31 @@ mod tests {
         let cancelled = uploads.start("other".into(), handle());
         assert!(uploads.cancel("other").is_some());
         assert!(!uploads.end("other", cancelled));
+    }
+
+    #[tokio::test]
+    async fn a_task_handed_to_a_stopped_account_stops_at_once() {
+        let tasks = Tasks::default();
+        let (_hold, held) = tokio::sync::oneshot::channel::<()>();
+        let before = spawn(async move {
+            let _ = held.await;
+        });
+        let watched = before.abort_handle();
+        tasks.keep(before);
+        tasks.stop();
+        // A task kept after the stop, as a verification's room can be.
+        let (_hold_late, late) = tokio::sync::oneshot::channel::<()>();
+        let after = spawn(async move {
+            let _ = late.await;
+        });
+        let late_watch = after.abort_handle();
+        tasks.keep(after);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(watched.is_finished());
+        assert!(
+            late_watch.is_finished(),
+            "a task kept after the stop runs on"
+        );
     }
 
     #[tokio::test]

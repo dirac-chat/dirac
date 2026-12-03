@@ -86,7 +86,9 @@ fn main() {
         ..Default::default()
     }));
 
+    // Every window showing the app stays on it.
     let builder = builder
+        .plugin(dirac_lib::navigation::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         // Native HTTP client so the webview can download cross-origin media

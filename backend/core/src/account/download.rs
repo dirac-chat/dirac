@@ -20,14 +20,17 @@ use dirac_protocol::{BackendError, ErrorCode, MatrixErrorInfo};
 use matrix_sdk::media::store::IgnoreMediaRetentionPolicy;
 use matrix_sdk::{
     encryption::MediaEncryptionInfo,
-    media::MediaRequestParameters,
+    media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
     reqwest::{self, Response, StatusCode},
     ruma::{
         MxcUri,
         api::{
             Metadata, OutgoingRequestExt,
             auth_scheme::SendAccessToken,
-            client::{authenticated_media::get_content, media::get_content as legacy},
+            client::{
+                authenticated_media::{get_content, get_content_thumbnail},
+                media::{get_content as legacy, get_content_thumbnail as legacy_thumbnail},
+            },
         },
         events::room::{
             EncryptedFileHash, EncryptedFileHashAlgorithm, EncryptedFileInfo, MediaSource,
@@ -97,6 +100,66 @@ const QUEUED_PART: usize = 1024 * 1024;
 pub enum Within {
     Body(Vec<u8>),
     TooLarge(Option<u64>),
+}
+
+/// The bytes that whole files being read into memory may take together,
+/// shared by the reads of every account: each read takes its share before
+/// its body comes (the size the homeserver states, else its limit) and
+/// waits until that much is free, so that two large files read at once
+/// cannot together take more than one may.
+pub struct Budget {
+    bytes: u64,
+    free: std::sync::Arc<tokio::sync::Semaphore>,
+}
+
+impl Budget {
+    pub fn new(bytes: u64) -> Self {
+        let bytes = bytes.min(u32::MAX as u64);
+        Self {
+            bytes,
+            free: std::sync::Arc::new(tokio::sync::Semaphore::new(bytes as usize)),
+        }
+    }
+
+    /// Takes `bytes` of the budget (at most all of it), waiting until they
+    /// are free; they are given back when the answer is dropped.
+    pub async fn take(&self, bytes: u64) -> tokio::sync::OwnedSemaphorePermit {
+        let bytes = bytes.min(self.bytes) as u32;
+        self.free
+            .clone()
+            .acquire_many_owned(bytes)
+            .await
+            .expect("the budget is never closed")
+    }
+}
+
+/// The largest file put into the media cache by [`Active::media_content_within`]:
+/// the cache's own default for one file. A larger one is not copied to be
+/// cached.
+const CACHED_WITHIN: u64 = 20 * 1024 * 1024;
+
+/// Reads the rest of `download` into `body`, which never takes more than
+/// `limit` bytes: `false` once the file proved larger, with what was read
+/// before that.
+async fn read_within(download: &mut MediaDownload, body: &mut Vec<u8>, limit: u64) -> Result<bool> {
+    if let Some(total) = download.total()
+        && total <= limit
+    {
+        body.reserve_exact(total as usize);
+    }
+    while let Some(part) = download.next_part().await? {
+        let needed = body.len() as u64 + part.len() as u64;
+        if needed > limit {
+            return Ok(false);
+        }
+        if (body.capacity() as u64) < needed {
+            // Grows as a vector does, but never past the limit.
+            let grown = (body.capacity() as u64 * 2).clamp(needed, limit);
+            body.reserve_exact(grown as usize - body.len());
+        }
+        body.extend_from_slice(&part);
+    }
+    Ok(true)
 }
 
 /// The session a download was made in, to learn when it ends (a logout, the
@@ -412,7 +475,7 @@ impl Active {
                 Some(Decrypt::new(file.as_ref().clone().into())?),
             ),
         };
-        let response = self.download_response(mxc).await?;
+        let response = self.download_response(mxc, None).await?;
         let length = response.content_length();
         Ok(MediaDownload {
             body: Body::Homeserver(response),
@@ -425,14 +488,17 @@ impl Active {
         })
     }
 
-    /// A whole file, decrypted, as [`Active::media_content`] answers it, but
-    /// only if it has at most `limit` bytes: a larger one is not read past
-    /// the limit (nor at all when the homeserver states its length).
-    /// A file read from the homeserver goes into the media cache.
+    /// A whole file or a thumbnail, decrypted, as [`Active::media_content`]
+    /// answers it, but only if it has at most `limit` bytes: a larger one is
+    /// not read past the limit (nor at all when the homeserver states its
+    /// length), and its body never takes more than that. With a `budget`,
+    /// the read takes its share of it first. A file read from the
+    /// homeserver goes into the media cache when it is small enough.
     pub(super) async fn media_content_within(
         &self,
         request: &MediaRequestParameters,
         limit: u64,
+        budget: Option<&Budget>,
     ) -> Result<Within> {
         let media = self.client.media();
         if let Some(body) = media
@@ -446,18 +512,40 @@ impl Active {
                 Within::Body(body)
             });
         }
-        let mut download = self.download(&request.source, None).await?;
+        let mut download = match (&request.source, &request.format) {
+            // A thumbnail the homeserver makes. One of an encrypted file is
+            // the file itself, as the SDK has it.
+            (MediaSource::Plain(mxc), MediaFormat::Thumbnail(settings))
+                if super::media::local_media_id(mxc.as_str()).is_none() =>
+            {
+                let response = self.download_response(mxc, Some(settings)).await?;
+                MediaDownload {
+                    length: response.content_length(),
+                    body: Body::Homeserver(response),
+                    declared: None,
+                    received: 0,
+                    idle: IDLE_WAIT,
+                    decrypt: None,
+                    bounds: None,
+                }
+            }
+            _ => self.download(&request.source, None).await?,
+        };
         if let Some(total) = download.total()
             && total > limit
         {
             return Ok(Within::TooLarge(Some(total)));
         }
+        let _share = match budget {
+            Some(budget) => Some(budget.take(download.total().unwrap_or(limit)).await),
+            None => None,
+        };
         let mut body = Vec::new();
-        while let Some(part) = download.next_part().await? {
-            body.extend_from_slice(&part);
-            if body.len() as u64 > limit {
-                return Ok(Within::TooLarge(download.total()));
-            }
+        if !read_within(&mut download, &mut body, limit).await? {
+            return Ok(Within::TooLarge(download.total()));
+        }
+        if body.len() as u64 > CACHED_WITHIN {
+            return Ok(Within::Body(body));
         }
         self.client
             .media_store()
@@ -473,7 +561,11 @@ impl Active {
     /// The request for `mxc` on the endpoint the homeserver has: the
     /// authenticated one (stable or unstable, as Ruma chooses), or the
     /// legacy one.
-    async fn download_request(&self, mxc: &MxcUri) -> Result<reqwest::Request> {
+    async fn download_request(
+        &self,
+        mxc: &MxcUri,
+        thumbnail: Option<&MediaThumbnailSettings>,
+    ) -> Result<reqwest::Request> {
         let versions = self
             .client
             .supported_versions()
@@ -483,31 +575,46 @@ impl Active {
         let bad = |e: &dyn std::fmt::Display| {
             BackendError::bad_request(format!("not a valid mxc address {mxc}: {e}"))
         };
-        let http: matrix_sdk::ruma::exports::http::Request<Vec<u8>> =
-            if get_content::v1::Request::PATH_BUILDER.is_supported(&versions) {
-                let token = self
-                    .client
+        let authenticated = get_content::v1::Request::PATH_BUILDER.is_supported(&versions);
+        let token = match authenticated {
+            true => Some(
+                self.client
                     .access_token()
-                    .ok_or_else(|| BackendError::internal("no access token"))?;
-                get_content::v1::Request::from_uri(mxc)
-                    .map_err(|e| bad(&e))?
-                    .try_into_http_request(
-                        &homeserver,
-                        SendAccessToken::Always(&token),
-                        Cow::Borrowed(&versions),
+                    .ok_or_else(|| BackendError::internal("no access token"))?,
+            ),
+            false => None,
+        };
+        let access = match &token {
+            Some(token) => SendAccessToken::Always(token),
+            None => SendAccessToken::None,
+        };
+        let versions = Cow::Borrowed(&versions);
+        let http: matrix_sdk::ruma::exports::http::Request<Vec<u8>> =
+            match (thumbnail, authenticated) {
+                (Some(settings), true) => {
+                    let mut request = get_content_thumbnail::v1::Request::from_uri(
+                        mxc,
+                        settings.width,
+                        settings.height,
                     )
+                    .map_err(|e| bad(&e))?;
+                    request.method = Some(settings.method.clone());
+                    request.animated = Some(settings.animated);
+                    request.try_into_http_request(&homeserver, access, versions)
+                }
+                (Some(settings), false) => legacy_thumbnail_request(mxc, settings)
                     .map_err(|e| bad(&e))?
-            } else {
-                #[allow(deprecated)]
-                let request = legacy::v3::Request::from_url(mxc).map_err(|e| bad(&e))?;
-                request
-                    .try_into_http_request(
-                        &homeserver,
-                        SendAccessToken::None,
-                        Cow::Borrowed(&versions),
-                    )
+                    .try_into_http_request(&homeserver, access, versions),
+                (None, true) => get_content::v1::Request::from_uri(mxc)
                     .map_err(|e| bad(&e))?
-            };
+                    .try_into_http_request(&homeserver, access, versions),
+                (None, false) => {
+                    #[allow(deprecated)]
+                    let request = legacy::v3::Request::from_url(mxc).map_err(|e| bad(&e))?;
+                    request.try_into_http_request(&homeserver, access, versions)
+                }
+            }
+            .map_err(|e| bad(&e))?;
         let mut request = reqwest::Request::try_from(http.map(reqwest::Body::from))
             .map_err(|e| BackendError::internal(format!("making the request: {e}")))?;
         // A file as it is, with its length for the progress: an encoding the
@@ -521,10 +628,14 @@ impl Active {
 
     /// The homeserver's answer to a download of `mxc`, as the account. Only
     /// the whole file is taken (200). A token that expired is refreshed once.
-    async fn download_response(&self, mxc: &MxcUri) -> Result<Response> {
+    async fn download_response(
+        &self,
+        mxc: &MxcUri,
+        thumbnail: Option<&MediaThumbnailSettings>,
+    ) -> Result<Response> {
         let mut refreshed = false;
         loop {
-            let request = self.download_request(mxc).await?;
+            let request = self.download_request(mxc, thumbnail).await?;
             let authenticated = request
                 .headers()
                 .contains_key(reqwest::header::AUTHORIZATION);
@@ -548,6 +659,20 @@ impl Active {
             return Err(refusal(status, response).await);
         }
     }
+}
+
+/// The legacy request for a thumbnail, for a homeserver without the
+/// authenticated endpoints.
+#[allow(deprecated)]
+fn legacy_thumbnail_request(
+    mxc: &MxcUri,
+    settings: &MediaThumbnailSettings,
+) -> std::result::Result<legacy_thumbnail::v3::Request, matrix_sdk::ruma::IdParseError> {
+    let mut request =
+        legacy_thumbnail::v3::Request::from_url(mxc, settings.width, settings.height)?;
+    request.method = Some(settings.method.clone());
+    request.animated = Some(settings.animated);
+    Ok(request)
 }
 
 /// At most [`ERROR_BODY`] bytes of an answer's body.
@@ -709,6 +834,65 @@ mod tests {
             }
             assert_eq!(received, 3 * 1024, "{declared:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_file_read_within_a_limit_never_takes_more() {
+        // Three parts of 1 KiB, and no length: the third is past the limit.
+        let url = trickle(3, 1024, Duration::from_millis(10)).await;
+        let mut download = MediaDownload {
+            body: Body::Homeserver(answer(&url).await),
+            length: None,
+            declared: None,
+            received: 0,
+            idle: IDLE_WAIT,
+            decrypt: None,
+            bounds: None,
+        };
+        let mut body = Vec::new();
+        let limit = 2 * 1024 + 512;
+        assert!(!read_within(&mut download, &mut body, limit).await.unwrap());
+        assert_eq!(body.len(), 2 * 1024);
+        assert!(body.capacity() as u64 <= limit, "{}", body.capacity());
+        // One that fits is read whole.
+        let url = trickle(3, 1024, Duration::from_millis(10)).await;
+        let mut download = MediaDownload {
+            body: Body::Homeserver(answer(&url).await),
+            length: None,
+            declared: None,
+            received: 0,
+            idle: IDLE_WAIT,
+            decrypt: None,
+            bounds: None,
+        };
+        let mut body = Vec::new();
+        assert!(
+            read_within(&mut download, &mut body, 3 * 1024)
+                .await
+                .unwrap()
+        );
+        assert_eq!(body.len(), 3 * 1024);
+        assert!(body.capacity() <= 3 * 1024);
+    }
+
+    #[tokio::test]
+    async fn reads_share_the_budget() {
+        let budget = Budget::new(100);
+        let first = budget.take(80).await;
+        // A second read of 80 waits for the first.
+        let second = tokio::time::timeout(Duration::from_millis(100), budget.take(80)).await;
+        assert!(second.is_err());
+        // A small one goes on beside it.
+        let small = tokio::time::timeout(Duration::from_millis(100), budget.take(20)).await;
+        assert!(small.is_ok());
+        drop(small);
+        drop(first);
+        let second = tokio::time::timeout(Duration::from_millis(100), budget.take(80)).await;
+        assert!(second.is_ok());
+        // More than all of it takes all of it.
+        drop(second);
+        let all = tokio::time::timeout(Duration::from_millis(100), budget.take(1000)).await;
+        assert!(all.is_ok());
     }
 
     #[tokio::test]

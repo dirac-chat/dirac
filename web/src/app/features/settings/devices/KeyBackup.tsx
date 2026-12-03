@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, useCallback, useEffect, useState } from 'react';
+import React, { MouseEventHandler, useCallback, useEffect, useRef, useState } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import {
   Badge,
@@ -28,6 +28,7 @@ import { stopPropagation } from '../../../utils/keyboard';
 import { useAccount, useCommand, useStreamValue } from '../../../../backend/hooks';
 import { BackupInfo, RestoreProgress, RestoredBackup } from '../../../../backend/protocol.gen';
 import { restoreReport } from './restoreReport';
+import { backupDetails } from './backupDetails';
 
 function BackupStatus({ enabled }: { enabled: boolean }) {
   return (
@@ -94,16 +95,14 @@ function RestoreReport({ restored }: { restored: RestoredBackup }) {
   );
 }
 
+// Fetching the keys from the homeserver and decrypting them takes most of a
+// restore, and nothing can be counted until it is done: it is said as such,
+// not as a restore stuck at 0%.
 function BackupProgressFetching() {
   return (
     <Box grow="Yes" gap="200" alignItems="Center" data-testid="backup-restore-progress">
-      <Badge variant="Secondary" fill="Solid" radii="300">
-        <Text size="L400">Restoring: 0%</Text>
-      </Badge>
-      <Box grow="Yes" direction="Column">
-        <ProgressBar variant="Secondary" size="300" min={0} max={1} value={0} />
-      </Box>
       <Spinner size="50" variant="Secondary" fill="Soft" />
+      <Text size="T200">Fetching the keys from the backup…</Text>
     </Box>
   );
 }
@@ -149,24 +148,51 @@ export function KeyBackupTile() {
   const waiting = backup?.waiting ?? 0;
   const restore = backup?.restore;
 
-  // The homeserver's backup, read again whenever this device's part changes.
+  // The homeserver's backup, read again whenever this device's part changes,
+  // and when the menu opens: another device may have deleted or replaced it
+  // without this device's part changing. Only the latest answer counts, and
+  // the menu shows none while a read is under way or after it failed.
   const state = backup?.state;
-  useEffect(() => {
-    command('crypto.backupInfo', {}).then(
-      (latest) => alive() && setInfo(latest),
-      () => undefined
+  const asked = useRef(0);
+  const [checked, setChecked] = useState(false);
+  const [readError, setReadError] = useState<string>();
+  const readInfo = useCallback(() => {
+    asked.current += 1;
+    const ask = asked.current;
+    setChecked(false);
+    setReadError(undefined);
+    return command('crypto.backupInfo', {}).then(
+      (latest) => {
+        if (alive() && ask === asked.current) {
+          setInfo(latest);
+          setChecked(true);
+        }
+      },
+      (error: unknown) => {
+        if (alive() && ask === asked.current) {
+          setReadError(error instanceof Error ? error.message : 'Unexpected Error!');
+        }
+      }
     );
-  }, [command, alive, state]);
+  }, [command, alive]);
+  useEffect(() => {
+    readInfo();
+  }, [readInfo, state]);
 
   const [restoreState, restoreBackup] = useAsyncCallback(
     useCallback(() => command('crypto.restoreBackup', {}), [command])
   );
+  // What the tile says of the homeserver's backup: only the latest answer,
+  // nothing while a read is under way or after it failed.
+  const current = checked ? info : undefined;
   const restoring = restoreState.status === AsyncStatus.Loading || !!restore;
-  // Only a backup the key this device holds opens can be restored.
-  const canRestore = !restoring && info?.keyMatches === true;
+  // Only a backup the key this device holds opens can be restored, as the
+  // homeserver has it since the menu opened.
+  const canRestore = !restoring && checked && info?.keyMatches === true;
 
   const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuCords(evt.currentTarget.getBoundingClientRect());
+    readInfo();
   };
   const handleRestore = () => {
     setMenuCords(undefined);
@@ -216,9 +242,12 @@ export function KeyBackupTile() {
                       title="Backup Details"
                       description={
                         <span data-testid="backup-details">
-                          <span>Version: {info?.version ?? 'NIL'}</span>
-                          <br />
-                          <span>Keys: {info?.count ?? 'NIL'}</span>
+                          {backupDetails(info, checked, readError).map((line, index) => (
+                            <React.Fragment key={line}>
+                              {index > 0 && <br />}
+                              <span>{line}</span>
+                            </React.Fragment>
+                          ))}
                         </span>
                       }
                     />
@@ -245,18 +274,23 @@ export function KeyBackupTile() {
           <b>Some keys could not be backed up. They are tried again later.</b>
         </Text>
       )}
-      {!enabled && info && info.version === null && (
+      {readError !== undefined && (
+        <Text size="T200" style={{ color: color.Critical.Main }}>
+          <b>Could not read the backup from the server: {readError}</b>
+        </Text>
+      )}
+      {!enabled && current && current.version === null && (
         <Text size="T200" style={{ color: color.Critical.Main }}>
           <b>No backup present on server!</b>
         </Text>
       )}
-      {!backup?.uploadFailed && !enabled && info?.version && <BackupTrustInfo info={info} />}
-      {info?.version && info.keyMatches === null && (
+      {!backup?.uploadFailed && !enabled && current?.version && <BackupTrustInfo info={current} />}
+      {current?.version && current.keyMatches === null && (
         <Text size="T200" style={{ color: color.Warning.Main }}>
           <b>Backup decryption key is not cached on this device yet.</b>
         </Text>
       )}
-      {info?.version && session?.verified === false && (
+      {current?.version && session?.verified === false && (
         <Text size="T200" style={{ color: color.Warning.Main }}>
           <b>
             Current device is not verified. Backup restore may still work, but verification is

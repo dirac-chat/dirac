@@ -69,6 +69,11 @@ tauri-plugin-sharetarget = { path = "plugins/tauri-plugin-sharetarget" }
 # media only on unmetered networks; see plugins/tauri-plugin-connectivity.
 tauri-plugin-connectivity = { path = "plugins/tauri-plugin-connectivity" }
 
+[dev-dependencies]
+# The http plugin's scope matching, to test what the capabilities let the page fetch.
+urlpattern = "0.6"
+regex = "1"
+
 [features]
 # by default Tauri runs in production mode
 # when `tauri dev` runs it is executed with `cargo run --no-default-features` if `devUrl` is a URL

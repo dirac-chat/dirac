@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventBody, EventItem, TimelineItem } from '../../../backend/protocol.gen';
-import { buildRows, reachedStart, readMarkerIndex } from './timelineRows';
+import { buildRows, reachedStart, readMarkerIndex, rowForEvent } from './timelineRows';
 
 const MINUTE = 60_000;
 // Noon, so that a few minutes either way stay within one day everywhere.
@@ -152,4 +152,27 @@ test('the start of the room and the read marker are found among the items', () =
   assert.equal(reachedStart(items.slice(1)), false);
   assert.equal(readMarkerIndex(items), 2);
   assert.equal(readMarkerIndex(items.slice(0, 2)), -1);
+});
+
+test('an event that is not shown opens on the first row after it', () => {
+  const created: EventBody = { t: 'state', eventType: 'm.room.create', stateKey: '', content: {} };
+  const create = event('@a:test', NOON, created);
+  const first = event('@a:test', NOON + 1);
+  const second = event('@a:test', NOON + 2);
+  const items = [start, create, first, second];
+  const rows = buildRows(items, SHOW_ALL);
+  assert.equal(rows.length, 2);
+  const eventId = (item: TimelineItem) => (item.kind === 'event' ? item.eventId ?? '' : '');
+
+  assert.deepEqual(rowForEvent(items, rows, eventId(second)), { row: rows[1], exact: true });
+  assert.deepEqual(rowForEvent(items, rows, eventId(create)), { row: rows[0], exact: false });
+  assert.equal(rowForEvent(items, rows, '$elsewhere'), undefined);
+
+  // With nothing shown after it, the last row before it.
+  const hidden = event('@a:test', NOON + 3, created);
+  const later = [...items, hidden];
+  assert.deepEqual(rowForEvent(later, buildRows(later, SHOW_ALL), eventId(hidden)), {
+    row: rows[1],
+    exact: false,
+  });
 });

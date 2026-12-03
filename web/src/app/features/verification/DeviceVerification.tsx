@@ -2,12 +2,19 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Box, Button, Spinner, Text, color, config, toRem } from 'folds';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
-import { Verification } from '../../../backend/protocol.gen';
+import { EndedElsewhere, Verification } from '../../../backend/protocol.gen';
 import { RecoveryDialog } from '../recovery/RecoveryDialogs';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { deviceOnlyAdvice, isLive, notVouchedSummary, otherDeviceLabel } from './verification';
 import { QrCodeView, QrScanner, useCanScan } from './qr';
 import { BackendError } from '../../../backend/client';
+
+// What another device of the account did with a request shown here.
+const ENDED_ELSEWHERE: Record<EndedElsewhere, string> = {
+  answered: 'Answered on another device.',
+  canceled: 'Canceled on another device.',
+  verified: 'Verified on another device.',
+};
 
 type Action = 'accept' | 'confirm' | 'cancel' | 'mismatch' | 'again' | 'emoji';
 
@@ -413,7 +420,15 @@ export function DeviceVerification() {
           </Button>
         </>
       )}
-      {phase === 'cancelled' && !verification.keysMismatched && (
+      {phase === 'cancelled' && !verification.keysMismatched && verification.endedElsewhere && (
+        <>
+          <Text size="T300">{ENDED_ELSEWHERE[verification.endedElsewhere]}</Text>
+          <Button variant="Secondary" fill="Soft" onClick={dismiss}>
+            <Text size="B400">Close</Text>
+          </Button>
+        </>
+      )}
+      {phase === 'cancelled' && !verification.keysMismatched && !verification.endedElsewhere && (
         <>
           <Text size="T300">
             {otherUser

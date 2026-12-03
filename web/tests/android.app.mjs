@@ -6,7 +6,8 @@
 // app, a file that reaches the backend in parts, and an empty file.
 //
 // It needs the app installed and started on a device or emulator that adb
-// sees, with WebView debugging on (the app's `devtools` feature turns it on),
+// sees, with WebView debugging on (a test build, `chat.dirac.dev`, has it; the
+// app users install, `chat.dirac`, does not),
 // the homeserver reachable from the device at the address the suite is given
 // (`adb reverse` for a local one), and fresh app data. See the README.
 
@@ -18,6 +19,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _android as android } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
+import { HIDE_SECRETS, captureFailure, sameSecret, secretMatches } from './support/secrets.mjs';
+import { within } from './support/bounded.mjs';
+import { authorityOutcome, authorityScript, leftByRun } from './support/androidDevice.mjs';
+
+/** How long each step of a failure's diagnostics may take. */
+const DIAGNOSTIC_WAIT = 15_000;
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -164,14 +171,51 @@ const asRoot = async (commands) => {
   }
 };
 // The test authority is taken off the device however the run ends, from
-// the moment it is there; one the device had already under the same name is
-// never replaced (the run stops instead).
+// the moment this run put it there. The suite's own, found there already
+// (a run killed outright cannot take it away), is used as it is and left;
+// another one under the same name is never replaced (the run stops).
 let authorityPlaced = false;
 const removeAuthority = async () => {
   if (!authorityPlaced) return;
   await asRoot(`rm -f ${userAuthority}`);
   authorityPlaced = false;
 };
+// What shared storage held when the run started: what the run saved or put
+// there is taken away when it ends, and nothing else (the emulators are
+// shared, and the saved files filled their data partitions).
+const listShared = () =>
+  adb('shell', 'find /sdcard/ -type f 2>/dev/null; true')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+const sharedBefore = listShared();
+const removeSaved = () => {
+  const left = leftByRun(sharedBefore, listShared());
+  left.forEach((path) => adb('shell', 'rm', '-f', `'${path.replaceAll("'", "'\\''")}'`));
+  if (left.length > 0) console.log(`removed what the run saved: ${left.length} files`);
+};
+// Everything the run leaves goes, once, however it ends: at its end, on a
+// failure, and when it is stopped (`timeout` sends SIGTERM; only SIGKILL
+// cannot be answered, which the reuse of the suite's own authority covers).
+let cleaned = false;
+const cleanDevice = async () => {
+  if (cleaned) return;
+  cleaned = true;
+  try {
+    removeSaved();
+  } catch (error) {
+    console.error(`what the run saved may still be on the device: ${error.message}`);
+  }
+  await removeAuthority().catch((error) => {
+    console.error(`the test authority is still on the device: ${error.message}`);
+  });
+};
+['SIGTERM', 'SIGINT', 'SIGHUP'].forEach((signal) => {
+  process.once(signal, () => {
+    console.error(`stopped by ${signal}: taking away what the run left on the device`);
+    cleanDevice().finally(() => process.exit(1));
+  });
+});
 const { phone, page } = await (async () => {
   try {
     if (tlsStep) {
@@ -182,15 +226,15 @@ const { phone, page } = await (async () => {
       const pushed = '/data/local/tmp/dirac-test-ca.pem';
       adb('push', tlsAuthority, pushed);
       const placing = await asRoot(
-        `if [ -e ${userAuthority} ] && ! cmp -s ${pushed} ${userAuthority}; then echo occupied; exit 0; fi; mkdir -p ${userAuthorities} && chown system:system ${userAuthorities} && chmod 755 ${userAuthorities} && cp ${pushed} ${userAuthority} && echo placed && chown system:system ${userAuthority} && chmod 644 ${userAuthority} && restorecon -R ${userAuthorities}`
+        authorityScript({
+          pushed,
+          target: userAuthority,
+          prepare: `mkdir -p ${userAuthorities} && chown system:system ${userAuthorities} && chmod 755 ${userAuthorities}`,
+          seal: (file) => `chown system:system '${file}' && chmod 644 '${file}'`,
+          settle: `restorecon -R ${userAuthorities}`,
+        })
       );
-      authorityPlaced = placing.includes('placed');
-      if (placing.includes('occupied')) {
-        throw new Error(
-          `${userAuthority} holds another certificate authority of this device; the https step does not replace it`
-        );
-      }
-      if (!authorityPlaced) throw new Error(`the test authority was not installed: ${placing}`);
+      authorityPlaced = authorityOutcome(placing, { target: userAuthority, serial }).installed;
       adb('shell', 'am', 'force-stop', pkg);
       adb('shell', 'am', 'start', '-n', `${pkg}/.MainActivity`);
       await new Promise((resolve) => {
@@ -203,15 +247,18 @@ const { phone, page } = await (async () => {
     const webview = await found.webView({ pkg });
     return { phone: found, page: await webview.page() };
   } catch (error) {
-    await removeAuthority().catch(() => undefined);
+    await cleanDevice();
     throw error;
   }
 })();
 // What the page says about shares, for when one does not arrive.
 const shareConsole = [];
 page.on('console', (message) => {
-  if (/sharetarget|share/i.test(message.text())) shareConsole.push(message.text());
+  if (/sharetarget|share/i.test(message.text()) || message.type() === 'error') {
+    shareConsole.push(`${message.type()}: ${message.text()}`);
+  }
 });
+page.on('pageerror', (error) => shareConsole.push(`pageerror: ${error.message}`));
 // Presses a system UI button by its label through adb alone, as a person
 // would: the system pickers are outside the webview. A slow emulator may
 // cover the picker with a "System UI isn't responding" dialog; that one is
@@ -504,8 +551,15 @@ const run = async () => {
       saveDialog: await outcome(invoke('plugin:dialog|save', { options: {} })),
       exists: await outcome(invoke('plugin:fs|exists', { path: registry })),
       openDialog: await outcome(invoke('plugin:dialog|open', { options: {} })),
+      // Both spellings: Tauri checks the name a call asks for before it
+      // maps it to the Kotlin method.
       openPicked: await outcome(
         invoke('plugin:dirac-host-tauri|openPicked', {
+          uri: 'content://com.android.externalstorage.documents/document/primary%3ADownload%2Fprobe',
+        })
+      ),
+      open_picked: await outcome(
+        invoke('plugin:dirac-host-tauri|open_picked', {
           uri: 'content://com.android.externalstorage.documents/document/primary%3ADownload%2Fprobe',
         })
       ),
@@ -513,9 +567,15 @@ const run = async () => {
   });
   console.log(`fs probes: ${JSON.stringify(probes)}`);
   // Every call is refused by the command ACL: the share target copies shared
-  // files for the backend, and the backend saves files.
+  // files for the backend, and the backend saves files. A release build
+  // words a missing plugin and a denied one alike; a debug build (with
+  // ANDROID_TEST_ORIGIN) says the fs plugin is not registered at all.
+  // scripts/app-permissions.test.mjs checks that nothing grants either.
   for (const [what, result] of Object.entries(probes)) {
-    assert.match(result, /^refused: .*not allowed by ACL/, `${what}: ${result}`);
+    assert.match(result, /^refused: .*not allowed\b/, `${what}: ${result}`);
+    if (!/by ACL/.test(result) && /^(readKeys|write|exists)/.test(what)) {
+      assert.match(result, /Plugin not found/, `${what}: ${result}`);
+    }
   }
 
   // Plain http goes only to the hosts the app's network security config
@@ -591,6 +651,14 @@ const run = async () => {
   assert.equal(sharedEvent.content.msgtype, 'm.image');
   assert.equal(sharedEvent.content.filename, sharedName);
   assert.equal(sharedEvent.content.info?.size, sharedPicture.length);
+  // A shared file's copy, as the backend serves it to the page: one byte of
+  // it, and the whole size it states.
+  const servedCopy = (id) =>
+    page.evaluate(async (copy) => {
+      const base = window.__TAURI_INTERNALS__.convertFileSrc('', 'dirac-media');
+      const response = await fetch(`${base}share/${copy}`, { headers: { Range: 'bytes=0-0' } });
+      return { status: response.status, range: response.headers.get('Content-Range') };
+    }, id);
   // The share target copied the picture into the app's cache under an ID.
   const shareLog = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
   const copies = [...shareLog.matchAll(/copyShare: copied ([\w-]+) \((\d+) bytes\)/g)];
@@ -600,16 +668,152 @@ const run = async () => {
   // The backend took the copy by its ID and deleted it once it had read it:
   // nothing else removes a copy before the app starts again, so a file sent
   // by its bytes would have left it there.
-  const copyLeft = await page.evaluate(
-    (id) =>
-      window.__TAURI_INTERNALS__.invoke('plugin:dirac-host-tauri|shared_file', { share: id }).then(
-        () => 'still there',
-        (e) => String(e)
-      ),
-    share
-  );
-  assert.match(copyLeft, /gone/);
+  assert.equal((await servedCopy(share)).status, 404);
   await phone.shell(`rm ${sharedPath}`);
+
+  // Another app cannot have the app's own files shared out of it: the share
+  // target reads a stream with the app's rights, so an address of the app's
+  // own files is refused however it is written, and the user is told. The
+  // file asked for is the test's own: a picture shared and then not sent,
+  // whose copy stays in the app's cache.
+  const fixtureName = `dirac-fixture-${Date.now()}.png`;
+  const fixturePath = `/sdcard/Pictures/${fixtureName}`;
+  await phone.push(png(40, [200, 60, 60]), fixturePath);
+  await phone.shell(
+    `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${fixturePath}`
+  );
+  const fixtureMedia = await eventually(async () => {
+    const found = await phone.shell(
+      `content query --uri content://media/external/images/media --projection _id --where "_display_name='${fixtureName}'"`
+    );
+    return /_id=(\d+)/.exec(found.toString())?.[1];
+  });
+  const fixtureUri = `content://media/external/images/media/${fixtureMedia}`;
+  await phone.shell('logcat -c');
+  await phone.shell(
+    `am start -a android.intent.action.SEND -d ${fixtureUri} -t image/png --eu android.intent.extra.STREAM ${fixtureUri} --grant-read-uri-permission -p ${pkg}`
+  );
+  // The page copies a share's files before it offers the rooms; the picker
+  // names how many there are, not what they are called.
+  const fixturePicker = page.getByText('Share 1 file', { exact: true });
+  await fixturePicker.waitFor(PATIENCE);
+  const fixture = await eventually(
+    async () =>
+      /copyShare: copied ([\w-]+)/.exec(
+        (await phone.shell('logcat -d -s ShareTarget:*')).toString()
+      )?.[1],
+    { timeout: PATIENCE.timeout, every: 500 }
+  );
+  await page.keyboard.press('Escape');
+  await fixturePicker.waitFor({ timeout: 5000, state: 'hidden' }).catch(async () => {
+    await phone.shell('input keyevent KEYCODE_BACK');
+    await fixturePicker.waitFor({ ...PATIENCE, state: 'hidden' });
+  });
+  await phone.shell(`rm ${fixturePath}`);
+  const cacheDir = await page.evaluate(() =>
+    window.__TAURI_INTERNALS__.invoke('plugin:path|resolve_directory', { directory: 2 })
+  );
+  const ownStreams = [
+    `content://${pkg}.fileprovider/my_cache_images/shares/${fixture}`,
+    `content://0@${pkg}.fileprovider/my_cache_images/shares/${fixture}`,
+    `file://${cacheDir}/shares/${fixture}`,
+  ];
+  const refusedNotice = page.getByTestId('share-refused');
+  const refuseShare = async (stream, from = page) => {
+    const enqueued = await eventually(
+      async () => {
+        const log = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
+        return /enqueue share: .*refused=\d+/.test(log) && log;
+      },
+      { timeout: PATIENCE.timeout, every: 500 }
+    );
+    assert.match(enqueued, /items=0 refused=1/, stream);
+    // The notice names the file, with the reason, instead of the room
+    // picker: it was the share's only file.
+    const notice = from.getByTestId('share-refused');
+    await notice
+      .getByTestId('share-refused-item')
+      .getByText('It is not a file of the app that shared it.')
+      .waitFor(PATIENCE)
+      .catch(async (error) => {
+        console.log(`share console: ${shareConsole.join(' | ')}`);
+        throw error;
+      });
+    assert.equal(await notice.getByTestId('share-refused-item').count(), 1, stream);
+    assert.equal(await from.getByText('Share 1 file', { exact: true }).count(), 0, stream);
+    await notice.getByRole('button', { name: 'OK' }).click();
+    await notice.waitFor({ ...PATIENCE, state: 'hidden' });
+    const after = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
+    assert.doesNotMatch(after, /copyShare: copied/, stream);
+  };
+  // eslint-disable-next-line no-restricted-syntax
+  for (const stream of ownStreams) {
+    // eslint-disable-next-line no-await-in-loop
+    await phone.shell('logcat -c');
+    // eslint-disable-next-line no-await-in-loop
+    await phone.shell(
+      `am start -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM ${stream} -p ${pkg}`
+    );
+    // eslint-disable-next-line no-await-in-loop
+    await refuseShare(stream);
+  }
+  assert.equal(await refusedNotice.count(), 0);
+
+  // A long video from the gallery goes to a room without the page holding
+  // it: the share target copies it (a share may take up to 1 GB, which the
+  // page could never have held), the page shows it from the copy the backend
+  // serves a range at a time, and the copy stays on the device for the send.
+  // It is larger than the largest answer the backend gives whole on Android,
+  // so reading it whole through the page would be refused.
+  const bigSize = 40 * 1024 * 1024;
+  const bigName = `dirac-video-${Date.now()}.mp4`;
+  const bigPath = `/sdcard/Movies/${bigName}`;
+  await phone.shell(`dd if=/dev/zero of=${bigPath} bs=1048576 count=${bigSize / 1048576}`);
+  await phone.shell(
+    `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${bigPath}`
+  );
+  const bigId = await eventually(async () => {
+    const found = await phone.shell(
+      `content query --uri content://media/external/file --projection _id --where "_display_name='${bigName}'"`
+    );
+    return /_id=(\d+)/.exec(found.toString())?.[1];
+  });
+  const bigUri = `content://media/external/file/${bigId}`;
+  await phone.shell('logcat -c');
+  await phone.shell(
+    `am start -a android.intent.action.SEND -d ${bigUri} -t video/mp4 --eu android.intent.extra.STREAM ${bigUri} --grant-read-uri-permission -p ${pkg}`
+  );
+  const bigLog = await eventually(
+    async () => {
+      const log = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
+      return /copyShare: (copied|refused)/.test(log) && log;
+    },
+    { timeout: 60_000, every: 500 }
+  );
+  const bigCopy = /copyShare: copied ([\w-]+) \((\d+) bytes\)/.exec(bigLog);
+  assert.ok(bigCopy, bigLog);
+  const [, bigShare, bigCopied] = bigCopy;
+  assert.equal(Number(bigCopied), bigSize);
+  await page.getByText('Share 1 file', { exact: true }).waitFor(PATIENCE);
+  assert.equal(await refusedNotice.count(), 0);
+  await page.getByText('Talk', { exact: true }).last().click();
+  await page.getByText(bigName).first().waitFor(PATIENCE);
+  // The copy is still there for the send, served a range at a time.
+  const served = await servedCopy(bigShare);
+  assert.deepEqual(served, { status: 206, range: `bytes 0-0/${bigSize}` });
+  const bigWhole = await page.evaluate(async (copy) => {
+    const base = window.__TAURI_INTERNALS__.convertFileSrc('', 'dirac-media');
+    const response = await fetch(`${base}share/${copy}`);
+    return { status: response.status, size: response.headers.get('Dirac-Size') };
+  }, bigShare);
+  assert.deepEqual(bigWhole, { status: 413, size: String(bigSize) });
+  // Not sent here: the user takes it back off the composer.
+  await page.getByRole('button', { name: 'Cancel Upload' }).first().click();
+  await page
+    .getByText(bigName)
+    .first()
+    .waitFor({ ...PATIENCE, state: 'hidden' });
+  await phone.shell(`rm ${bigPath}`);
   // Back to the room list.
   await page.getByRole('button', { name: 'Back' }).first().click();
   await row.waitFor(PATIENCE);
@@ -995,7 +1199,7 @@ const run = async () => {
   await clickDownload('phone-notes.txt');
   await pressSystemButton(/^save$/i, { ...PATIENCE, press: false });
   await phone.shell('input keyevent 4');
-  await downloadSays(/^Cancelled phone-notes/);
+  await downloadSays(/^Canceled phone-notes/);
   await savedOnDevice('phone-notes', notes.length, notesBefore, { timeout: 0 });
 
   /**
@@ -1031,14 +1235,32 @@ const run = async () => {
   const setup = page.getByTestId('recovery-dialog');
   await setup.getByRole('button', { name: 'Continue' }).click(PATIENCE);
   await setup.getByTestId('recovery-key').waitFor(PATIENCE);
+  const keyBefore = await onDevice('recovery-key');
+  // The dialog goes on only once the key is kept: not at first, and not
+  // when the picker is closed without saving.
+  const keyDone = setup.getByRole('button', { name: 'I Have Saved It' });
+  assert.equal(await keyDone.isDisabled(), true, 'the dialog can go on with no copy of the key');
+  await setup.getByRole('button', { name: 'Download', exact: true }).click(PATIENCE);
+  await pressSystemButton(/^save$/i, { ...PATIENCE, press: false });
+  await phone.shell('input keyevent 4');
+  assert.match(
+    await setup.getByTestId('recovery-key-notice').innerText(PATIENCE),
+    /not saved: the Save dialog was closed/
+  );
+  assert.equal(await keyDone.isDisabled(), true, 'the dialog can go on after the picker closed');
+  // Shown, the key can be written down: that lets the dialog go on too.
   await setup.getByText('Show', { exact: true }).click(PATIENCE);
   const recoveryKey = (await setup.getByTestId('recovery-key').innerText()).trim();
-  assert.match(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/);
-  const keyBefore = await onDevice('recovery-key');
+  secretMatches(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/, 'the key shown');
+  assert.equal(
+    await keyDone.isDisabled(),
+    false,
+    'the dialog cannot go on after the key was shown'
+  );
   await setup.getByRole('button', { name: 'Download', exact: true }).click(PATIENCE);
   await pressSystemButton(/^save$/i, PATIENCE);
   const keySaved = await savedOnDevice('recovery-key', recoveryKey.length, keyBefore, PATIENCE);
-  assert.equal(await readOnDevice(keySaved.path), recoveryKey);
+  sameSecret(await readOnDevice(keySaved.path), recoveryKey, 'the saved key');
   await setup.getByRole('button', { name: 'I Have Saved It' }).click(PATIENCE);
   await setup.waitFor({ state: 'detached', ...PATIENCE });
 
@@ -1215,6 +1437,17 @@ const run = async () => {
   if (!process.env.ANDROID_TEST_LARGE) {
     console.log('note: ANDROID_TEST_LARGE is not set; the 500 MB steps were skipped');
   }
+
+  // The same on a cold start, where the refused share is the intent that
+  // starts the app; this runs last, as it ends the page the suite drives.
+  await phone.shell(`am force-stop ${pkg}`);
+  await phone.shell('logcat -c');
+  await phone.shell(
+    `am start -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM ${ownStreams[1]} -p ${pkg}`
+  );
+  const cold = await (await phone.webView({ pkg })).page();
+  await refuseShare(ownStreams[1], cold);
+  console.log('refused share on a cold start: told');
 };
 
 try {
@@ -1225,12 +1458,31 @@ try {
       : 'android app: ok, WITHOUT the https step (ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set)'
   );
 } catch (error) {
-  await shot('failure').catch(() => undefined);
-  console.error(await page.evaluate(() => document.body.innerText.slice(0, 1500)).catch(() => ''));
+  // The page may have stopped answering: each step has a while, and the
+  // cleanup below runs whatever they do.
+  await captureFailure({
+    hide: () => within(() => page.evaluate(HIDE_SECRETS), DIAGNOSTIC_WAIT, false),
+    capture: async () => {
+      await within(() => shot('failure'), DIAGNOSTIC_WAIT);
+      console.error(
+        await within(
+          () => page.evaluate(() => document.body.innerText.slice(0, 1500)),
+          DIAGNOSTIC_WAIT,
+          '(the page did not answer)'
+        )
+      );
+    },
+  });
   throw error;
 } finally {
-  await phone.close().catch(() => undefined);
-  await removeAuthority().catch((error) => {
-    console.error(`the test authority is still on the device: ${error.message}`);
-  });
+  // Closing the device connection can hang after a run, which would hold the
+  // emulator until the run's time is up: give it a few seconds, then leave.
+  await Promise.race([
+    phone.close().catch(() => undefined),
+    new Promise((resolve) => {
+      setTimeout(resolve, 10_000).unref();
+    }),
+  ]);
+  await cleanDevice();
 }
+process.exit(process.exitCode ?? 0);

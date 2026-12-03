@@ -113,6 +113,31 @@ export const buildRows = (
 export const readMarkerIndex = (items: ReadonlyArray<TimelineItem>): number =>
   items.findIndex((entry) => entry.kind === 'virtual' && entry.v.t === 'readMarker');
 
+/**
+ * The row to open on for an event: its own, or, when it is not shown (such
+ * as the event that created the room), the first row after it, else the last
+ * one before it. Undefined when the event is not among the items.
+ */
+export const rowForEvent = (
+  items: ReadonlyArray<TimelineItem>,
+  rows: ReadonlyArray<TimelineRow>,
+  eventId: string
+): { row: TimelineRow; exact: boolean } | undefined => {
+  const index = items.findIndex((entry) => entry.kind === 'event' && entry.eventId === eventId);
+  if (index < 0) return undefined;
+  const byId = new Map(rows.map((row) => [row.item.id, row]));
+  const own = byId.get(items[index].id);
+  if (own) return { row: own, exact: true };
+  const after = items.slice(index + 1).find((entry) => byId.has(entry.id));
+  const before = items
+    .slice(0, index)
+    .reverse()
+    .find((entry) => byId.has(entry.id));
+  const near = after ?? before;
+  const row = near && byId.get(near.id);
+  return row && { row, exact: false };
+};
+
 /** Whether the first item says that the room's history starts here. */
 export const reachedStart = (items: ReadonlyArray<TimelineItem>): boolean => {
   const first = items[0];

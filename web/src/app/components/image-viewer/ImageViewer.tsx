@@ -20,7 +20,7 @@ import * as css from './ImageViewer.css';
 import { useZoom } from '../../hooks/useZoom';
 import { usePan } from '../../hooks/usePan';
 import type { Pan } from '../../hooks/usePan';
-import { useMediaDownload } from '../../hooks/useMediaDownload';
+import { StartDownloadParams, useMediaDownload } from '../../hooks/useMediaDownload';
 import { bytesToSize } from '../../utils/common';
 import { copyToClipboard } from '../../utils/dom';
 import { useSetting } from '../../state/hooks/settings';
@@ -438,6 +438,10 @@ export type ImageViewerProps = {
   // saving the composite itself is impossible (its host sends no CORS headers).
   // Each is downloaded separately. Falls back to `src` when absent.
   downloadUrls?: string[];
+  // The attachment the picture shows, which Download saves instead of the
+  // bytes on screen: those can be a thumbnail, or a JPEG made from a HEIC
+  // picture for display.
+  original?: StartDownloadParams;
 };
 
 const summarizeCharacterCard = (result: ParseResult): CharacterCardSummary => {
@@ -497,6 +501,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       onGalleryItemSelect,
       onGalleryItemReveal,
       downloadUrls,
+      original,
       ...props
     },
     ref
@@ -1353,6 +1358,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
             kind: 'image',
           });
         });
+        return;
+      }
+      if (original) {
+        startDownload(original);
         return;
       }
       if (!src) return;

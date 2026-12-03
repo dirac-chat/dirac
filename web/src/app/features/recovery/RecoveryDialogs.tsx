@@ -28,27 +28,29 @@ import { PasswordInput } from '../../components/password-input';
 import { UiaStep, useUia } from '../../components/uia';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { copyToClipboard } from '../../utils/dom';
+import { copyText } from '../../utils/dom';
 import { saveFile } from '../../utils/desktop';
 import { stopPropagation } from '../../utils/keyboard';
 import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
 import type { RecoveryKey } from '../../../backend/protocol.gen';
 import { hasCamera } from '../verification/qr';
-import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT, backupTurnedOff } from './backupChoice';
+import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT, backupChoice } from './backupChoice';
 import { keyChangeReplaced } from './keyChange';
+import { KEY_NOT_KEPT, KeyAttempt, KeyKept, keyKeptAfter } from './keyKept';
 import { chosenPassphrase } from './passphrase';
 
 /**
  * Whether the user turned the key backup off, here or in another client.
  * Recovery then holds the account's identity only: a Recovery Key verifies
- * a device, but does not bring back encrypted messages.
+ * a device, but does not bring back encrypted messages. `undefined` while
+ * the setting is read: what is said then holds either way.
  */
-function useBackupTurnedOff(): boolean {
+function useBackupTurnedOff(): boolean | undefined {
   const account = useAccount();
   const keyBackup = useStreamValue('accountData', { type: KEY_BACKUP_EVENT }, account);
   const unstable = useStreamValue('accountData', { type: BACKUP_DISABLED_EVENT }, account);
-  return backupTurnedOff(keyBackup, unstable);
+  return backupChoice(keyBackup, unstable);
 }
 
 type RecoveryDialogProps = {
@@ -190,16 +192,23 @@ export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
     <RecoveryDialog title="Verify This Device" onClose={loading ? undefined : onClose}>
       <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
         <Text size="T300">
-          {backupOff ? (
+          {backupOff === undefined && (
             <>
               Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
-              Your key backup is turned off, so this does not bring back encrypted messages from
-              before this login.
             </>
-          ) : (
+          )}
+          {backupOff === true && (
+            <>
+              Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
+              Your key backup is turned off, so encrypted messages from before this login can be
+              read here only with keys from your other devices: one that is online shares them, or
+              you import the keys you exported on one.
+            </>
+          )}
+          {backupOff === false && (
             <>
               Enter the <b>Recovery Key</b> or passphrase of your account to verify this device and
-              read your encrypted messages on it.
+              read on it the encrypted messages whose keys are in your key backup.
             </>
           )}
         </Text>
@@ -249,18 +258,41 @@ function RecoveryKeyDisplay({
   const [show, setShow] = useState(false);
   const backupOff = useBackupTurnedOff();
 
+  // The dialog goes on only once the user holds a copy of the key: a save
+  // that reported the file written, or a copy the clipboard took.
+  const [held, setHeld] = useState<KeyKept>(KEY_NOT_KEPT);
+  const [downloading, setDownloading] = useState(false);
+  const attempt = (result: KeyAttempt) => setHeld((state) => keyKeptAfter(state, result));
+
   const handleDownload = () => {
+    if (downloading) return;
+    setDownloading(true);
     const blob = new Blob([recoveryKey], { type: 'text/plain;charset=us-ascii' });
-    saveFile(blob, 'recovery-key.txt', { secret: true });
+    saveFile(blob, 'recovery-key.txt', { secret: true })
+      .then(
+        (saved) => attempt({ kind: saved ? 'saved' : 'saveCanceled' }),
+        (failure: unknown) =>
+          attempt({
+            kind: 'saveFailed',
+            message: failure instanceof Error ? failure.message : 'The file was not saved.',
+          })
+      )
+      .finally(() => setDownloading(false));
+  };
+
+  const handleCopy = () => {
+    copyText(recoveryKey).then((copied) => attempt({ kind: copied ? 'copied' : 'copyFailed' }));
   };
 
   return (
     <Box direction="Column" gap="400">
       <Text size="T300">
         Store the Recovery Key in a safe place.{' '}
-        {backupOff
-          ? 'You will need it to verify a new device. Your key backup is turned off, so the key does not bring back encrypted messages there.'
-          : 'You will need it to verify a new device and to read your encrypted messages there.'}{' '}
+        {backupOff === undefined && 'You will need it to verify a new device.'}
+        {backupOff === true &&
+          'You will need it to verify a new device. Your key backup is turned off, so the key does not bring back encrypted messages there.'}
+        {backupOff === false &&
+          'You will need it to verify a new device and to read there the encrypted messages whose keys are in your key backup.'}{' '}
         It is not shown again.
       </Text>
       <Box direction="Column" gap="100">
@@ -280,23 +312,50 @@ function RecoveryKeyDisplay({
           >
             {show ? recoveryKey : recoveryKey.replace(/[^\s]/g, '*')}
           </Text>
-          <Chip onClick={() => setShow(!show)} variant="Secondary" radii="Pill">
+          <Chip
+            onClick={() => {
+              // Shown, the key can be written down: that keeps it too.
+              if (!show) attempt({ kind: 'shown' });
+              setShow(!show);
+            }}
+            variant="Secondary"
+            radii="Pill"
+          >
             <Text size="B300">{show ? 'Hide' : 'Show'}</Text>
           </Chip>
         </Box>
       </Box>
       <Box direction="Column" gap="200">
-        <Button onClick={() => copyToClipboard(recoveryKey)}>
+        <Button onClick={handleCopy}>
           <Text size="B400">Copy</Text>
         </Button>
-        <Button onClick={handleDownload} fill="Soft">
+        <Button
+          onClick={handleDownload}
+          fill="Soft"
+          disabled={downloading}
+          before={downloading && <Spinner size="200" variant="Primary" fill="Soft" />}
+        >
           <Text size="B400">Download</Text>
         </Button>
+        {held.notice && (
+          <Text
+            size="T200"
+            style={{ color: color.Critical.Main }}
+            data-testid="recovery-key-notice"
+          >
+            <b>{held.notice}</b>
+          </Text>
+        )}
+        {!held.kept && !held.notice && (
+          <Text size="T200" priority="300" data-testid="recovery-key-hint">
+            Download, copy or show the Recovery Key to go on.
+          </Text>
+        )}
         <Button
           onClick={onDone}
           variant="Secondary"
           fill="Soft"
-          disabled={saving}
+          disabled={saving || !held.kept}
           before={saving && <Spinner size="200" variant="Secondary" fill="Soft" />}
         >
           <Text size="B400">I Have Saved It</Text>
@@ -437,16 +496,24 @@ export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
     <RecoveryDialog title="Set Up Recovery" onClose={loading ? undefined : onClose}>
       <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
         <Text size="T300">
-          {backupOff ? (
+          {backupOff === undefined && (
             <>
               Generate a <b>Recovery Key</b> to verify a new device when you log in on it or lose
-              this one. Your key backup is turned off, so a new device cannot read encrypted
-              messages from before its login.
+              this one.
             </>
-          ) : (
+          )}
+          {backupOff === true && (
             <>
-              Generate a <b>Recovery Key</b> that keeps your encrypted messages readable when you
-              log in on a new device or lose this one.
+              Generate a <b>Recovery Key</b> to verify a new device when you log in on it or lose
+              this one. Your key backup is turned off, so a new device can read encrypted messages
+              from before its login only with keys from your other devices: one that is online
+              shares them, or you import the keys you exported on one.
+            </>
+          )}
+          {backupOff === false && (
+            <>
+              Generate a <b>Recovery Key</b> to verify a new device when you log in on it or lose
+              this one, and to read there the encrypted messages whose keys are in your key backup.
             </>
           )}{' '}
           Additionally, set a passphrase as a memorable alternative.
@@ -545,18 +612,36 @@ export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
 type DisableRecoveryProps = {
   onClose: () => void;
 };
-/** Turns recovery and the key backup off, after saying what that costs. */
+/**
+ * Turns recovery and the key backup off, after saying what that costs: what
+ * the backend says the turn off will do, read from the homeserver when the
+ * dialog opens, not what the account's settings suggest. The turn off is
+ * handed back what the user was told, and the backend turns nothing off when
+ * the homeserver has another backup by then.
+ */
 export function DisableRecovery({ onClose }: DisableRecoveryProps) {
   const command = useCommand();
-  const backupOff = useBackupTurnedOff();
+  const [plan, readPlan] = useAsyncCallback(
+    useCallback(() => command('crypto.disableRecoveryPlan', {}), [command])
+  );
+  useEffect(() => {
+    readPlan().catch(() => undefined);
+  }, [readPlan]);
+  const told = plan.status === AsyncStatus.Success ? plan.data : undefined;
+  const deletesBackup = told === undefined ? undefined : told.backup !== undefined;
   const [state, disable] = useAsyncCallback(
-    useCallback(() => command('crypto.disableRecovery', {}), [command])
+    useCallback(async () => {
+      if (told === undefined) throw new Error('What turning recovery off deletes is not read yet.');
+      return command('crypto.disableRecovery', told);
+    }, [command, told])
   );
   const loading = state.status === AsyncStatus.Loading;
 
   useEffect(() => {
     if (state.status === AsyncStatus.Success) onClose();
-  }, [state, onClose]);
+    // A refused turn off says what it would delete now.
+    if (state.status === AsyncStatus.Error) readPlan().catch(() => undefined);
+  }, [state, onClose, readPlan]);
 
   return (
     <RecoveryDialog
@@ -566,16 +651,23 @@ export function DisableRecovery({ onClose }: DisableRecoveryProps) {
     >
       <Box direction="Column" gap="400">
         <Text size="T300">
-          {backupOff ? (
+          {deletesBackup === undefined && (
+            <>
+              Your <b>Recovery Key</b> and <b>Recovery Passphrase</b> stop working.
+            </>
+          )}
+          {deletesBackup === false && (
             <>
               Your <b>Recovery Key</b> and <b>Recovery Passphrase</b> stop working. A new device can
               then be verified only with a device you are logged in on.
             </>
-          ) : (
+          )}
+          {deletesBackup === true && (
             <>
               Your encryption backup is deleted from the server, and your <b>Recovery Key</b> and{' '}
-              <b>Recovery Passphrase</b> stop working. A new device can then read your encrypted
-              messages only if you verify it with a device you are logged in on.
+              <b>Recovery Passphrase</b> stop working. A new device can then be verified only with a
+              device you are logged in on, and has no backup to read earlier encrypted messages
+              from.
             </>
           )}
         </Text>
@@ -586,12 +678,21 @@ export function DisableRecovery({ onClose }: DisableRecoveryProps) {
         </Text>
         <Button
           variant="Critical"
-          disabled={loading}
+          // What it costs is said first.
+          disabled={loading || deletesBackup === undefined}
           onClick={() => disable().catch(() => undefined)}
           before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
         >
           <Text size="B400">Turn Off</Text>
         </Button>
+        {plan.status === AsyncStatus.Error && (
+          <Text size="T200" style={{ color: color.Critical.Main }}>
+            <b>
+              Could not read your key backup from the server:{' '}
+              {plan.error instanceof Error ? plan.error.message : 'Unexpected Error!'}
+            </b>
+          </Text>
+        )}
         {state.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
             <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>

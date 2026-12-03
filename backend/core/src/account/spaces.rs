@@ -1,7 +1,7 @@
 //! The `spaces` stream: every joined space with the children it lists, and
 //! marking a room as read without opening it.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 use dirac_protocol::{
     BackendError, ErrorCode,
@@ -16,11 +16,7 @@ use matrix_sdk::{
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::{
-    Active,
-    ledger::Book,
-    unread::{self, Rules},
-};
+use super::{Active, unread};
 use crate::{
     conn::Emitter,
     error::{Context, Result},
@@ -164,7 +160,7 @@ impl Active {
 
     pub(super) async fn mark_room_read(&self, params: MarkRoomReadParams) -> Result<()> {
         let room = self.room(&params.room_id)?;
-        mark_read(&self.book, &room, &self.rules(), params.private).await?;
+        mark_read(&room, params.private).await?;
         if room.is_marked_unread() {
             room.set_unread_flag(false)
                 .await
@@ -174,37 +170,22 @@ impl Active {
     }
 }
 
-/// Sends the marks that make the room read, unless it is known to be read.
-/// The room is counted now, not taken as last published: a message can be
-/// in the cache before the book has counted it, while the homeserver counts
-/// nothing.
-pub(crate) async fn mark_read(
-    book: &Book,
-    room: &Room,
-    rules: &Arc<Rules>,
-    private: bool,
-) -> Result<()> {
-    // "Mark all as read" sends this for every room in scope, read ones
-    // too: those cost little. A room that is behind is not known to be
-    // read, even when what it holds counts nothing: the receipt goes on its
-    // newest event.
-    let counting = book.count(room, rules).await;
-    let unread = counting.counts != Default::default()
-        || counting.behind
-        || room.unread_notification_counts().notification_count > 0;
+/// Sends the marks that make the room read: the receipt on the newest event
+/// that can carry one, whatever the room's count says (a count can lag
+/// behind the events held, or stand for an older position), as v1.9.3 did.
+/// Success is never reported without a receipt while such an event exists.
+pub(crate) async fn mark_read(room: &Room, private: bool) -> Result<()> {
     let marks = match crate::util::room_event_cache(room).await {
         Some((cache, _handles)) => {
             let events = unread::HeldEvents {
                 room,
                 cache: &cache,
             };
-            unread::mark_read(unread, &events).await
+            unread::mark_read(&events).await
         }
-        None if unread => unread::MarkRead::NoTarget,
-        None => unread::MarkRead::Nothing,
+        None => unread::MarkRead::NoTarget,
     };
     match marks {
-        unread::MarkRead::Nothing => Ok(()),
         // A threaded receipt for each thread is not sent: Continuwuity
         // keeps one receipt per user and would let the last of them
         // replace this one.
@@ -227,7 +208,7 @@ pub(crate) async fn mark_read(
                 .context("marking the room as read")?;
             Ok(())
         }
-        // Never reported as done while the room still counts as unread.
+        // Never reported as done without a receipt.
         unread::MarkRead::NoTarget => Err(BackendError::new(
             ErrorCode::NotFound,
             "no event of the room was found to mark as read",

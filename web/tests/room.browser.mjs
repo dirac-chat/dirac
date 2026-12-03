@@ -371,7 +371,7 @@ const run = async (page) => {
   const pinButton = page.getByRole('button', { name: 'Pinned messages' });
   await eventually(async () => (await pinButton.innerText()).includes('1'), PATIENCE);
   // Another device pins one from long ago. The list has both with what they
-  // say, and opens the old one where it stands in the room.
+  // say, and its Open button shows the old one where it stands in the room.
   await me.setState(archive, 'm.room.pinned_events', '', {
     pinned: [entryIds[HISTORY - 1], entryIds[19]],
   });
@@ -379,7 +379,9 @@ const run = async (page) => {
   await pinButton.click();
   const pins = page.getByTestId('pin-menu');
   await pins.getByText(`entry ${HISTORY}`, { exact: true }).waitFor(PATIENCE);
-  await pins.getByText('entry 20', { exact: true }).click();
+  const oldPin = pins.locator(`[data-event-id="${entryIds[19]}"]`);
+  await oldPin.getByText('entry 20', { exact: true }).waitFor(PATIENCE);
+  await oldPin.getByRole('button', { name: 'Open', exact: true }).click();
   await onScreen('entry 20');
   // From the list it is unpinned again.
   await pinButton.click();
@@ -394,6 +396,82 @@ const run = async (page) => {
     return pinned.length === 1 && pinned[0] === entryIds[HISTORY - 1];
   }, PATIENCE);
   await page.keyboard.press('Escape');
+  // With every entry pinned, more than the newest 128 the timeline loads at
+  // once, the oldest pin still shows what it says.
+  await me.setState(archive, 'm.room.pinned_events', '', { pinned: entryIds });
+  await eventually(async () => (await pinButton.innerText()).includes(`${HISTORY}`), PATIENCE);
+  await pinButton.click();
+  await pins.getByText(`entry ${HISTORY}`, { exact: true }).waitFor(PATIENCE);
+  const firstPin = pins.locator(`[data-event-id="${entryIds[0]}"]`);
+  await eventually(
+    async () => {
+      await pins.evaluate((menu) => {
+        menu.querySelectorAll('*').forEach((element) => {
+          // eslint-disable-next-line no-param-reassign
+          if (element.scrollHeight > element.clientHeight + 1) element.scrollTop = 1e9;
+        });
+      });
+      return (await firstPin.getByText('entry 1', { exact: true }).count()) > 0;
+    },
+    { timeout: 60_000, every: 400 }
+  );
+  assert.equal(await pins.getByText('Failed to load message!').count(), 0);
+  // Two unpinned one right after the other are both gone, whatever sync has
+  // brought back in between.
+  await pins.evaluate((menu) => {
+    menu.querySelectorAll('*').forEach((element) => {
+      // eslint-disable-next-line no-param-reassign
+      if (element.scrollHeight > element.clientHeight + 1) element.scrollTop = 0;
+    });
+  });
+  const unpinOf = (index) =>
+    pins.locator(`[data-event-id="${entryIds[index]}"]`).getByRole('button', { name: 'Unpin' });
+  await unpinOf(HISTORY - 1).waitFor(PATIENCE);
+  await unpinOf(HISTORY - 1).click();
+  await unpinOf(HISTORY - 2).click();
+  /** @type {string[] | undefined} */
+  let lastPins;
+  await eventually(async () => {
+    const { pinned } = await me.get(
+      `/rooms/${encodeURIComponent(archive)}/state/m.room.pinned_events/`
+    );
+    lastPins = pinned;
+    return (
+      pinned.length === HISTORY - 2 &&
+      !pinned.includes(entryIds[HISTORY - 1]) &&
+      !pinned.includes(entryIds[HISTORY - 2])
+    );
+  }, PATIENCE).catch(async (error) => {
+    console.log(
+      'PINS',
+      JSON.stringify({
+        count: lastPins?.length,
+        newest: lastPins?.includes(entryIds[HISTORY - 1]),
+        second: lastPins?.includes(entryIds[HISTORY - 2]),
+        failed: await pins.getByRole('button', { name: 'Unpinning failed, try again' }).count(),
+      })
+    );
+    throw error;
+  });
+  // Someone pins the newest again once the list shows it gone; unpinning
+  // another then leaves it pinned.
+  await eventually(async () => (await pinButton.innerText()).includes(`${HISTORY - 2}`), PATIENCE);
+  await unpinOf(HISTORY - 1).waitFor({ state: 'detached', ...PATIENCE });
+  await me.setState(archive, 'm.room.pinned_events', '', {
+    pinned: [...(lastPins ?? []), entryIds[HISTORY - 1]],
+  });
+  await unpinOf(HISTORY - 1).waitFor(PATIENCE);
+  await unpinOf(HISTORY - 3).click();
+  await eventually(async () => {
+    const { pinned } = await me.get(
+      `/rooms/${encodeURIComponent(archive)}/state/m.room.pinned_events/`
+    );
+    lastPins = pinned;
+    return pinned.length === HISTORY - 2 && !pinned.includes(entryIds[HISTORY - 3]);
+  }, PATIENCE);
+  assert.ok(lastPins?.includes(entryIds[HISTORY - 1]), 'the pin added back stays');
+  await page.keyboard.press('Escape');
+  await me.setState(archive, 'm.room.pinned_events', '', { pinned: [entryIds[HISTORY - 1]] });
 
   // A room's notifications are set from its menu.
   await page.getByRole('button', { name: 'More options' }).click();
@@ -407,6 +485,113 @@ const run = async (page) => {
   );
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
+
+  // Jumping to the time the room began opens it at its first messages.
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('button', { name: 'Jump to Time', exact: true }).click();
+  await page.getByRole('button', { name: 'Beginning', exact: true }).click();
+  await page.getByRole('button', { name: 'Open Timeline', exact: true }).click();
+  await eventually(
+    () =>
+      /#\/home\/[^/]+\/[^/]+\/?$/.test(page.url()) &&
+      !page.url().includes(encodeURIComponent(entryIds[19])),
+    PATIENCE
+  );
+  await onScreen('entry 1');
+
+  // A time picked to the minute opens on the first message of that minute,
+  // among messages from before and after it, and the room scrolls both ways
+  // from there.
+  const minutes = await me.createRoom({ name: 'Minutes', preset: 'public_chat' });
+  const sentAt = async (eventId) =>
+    (await me.get(`/rooms/${encodeURIComponent(minutes)}/event/${encodeURIComponent(eventId)}`))
+      .origin_server_ts;
+  for (let index = 1; index <= 30; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await me.send(minutes, `before ${index}`);
+  }
+  const startMinute = Math.floor((await sentAt(await me.send(minutes, 'tick 0'))) / 60_000);
+  // Each second a message that is deleted later, then one that stays: the
+  // first event of the new minute is a deleted message, which the timeline
+  // has no row for, and the time opens on the next one.
+  let tick = 0;
+  let tickTs;
+  let tickId;
+  let goneId;
+  do {
+    tick += 1;
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1000);
+    });
+    // eslint-disable-next-line no-await-in-loop
+    goneId = await me.send(minutes, `gone ${tick}`);
+    // eslint-disable-next-line no-await-in-loop
+    tickId = await me.send(minutes, `tick ${tick}`);
+    // eslint-disable-next-line no-await-in-loop
+    tickTs = await sentAt(goneId);
+  } while (Math.floor(tickTs / 60_000) === startMinute);
+  await me.put(
+    `/rooms/${encodeURIComponent(minutes)}/redact/${encodeURIComponent(goneId)}/test-gone`,
+    {}
+  );
+  for (let index = 1; index <= 30; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await me.send(minutes, `after ${index}`);
+  }
+  await page.locator(`[data-room-id="${minutes}"]`).getByText('Minutes', { exact: true }).click();
+  await message('after 30').first().waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('button', { name: 'Jump to Time', exact: true }).click();
+  const { hour, minute } = await page.evaluate((at) => {
+    const when = new Date(at);
+    return { hour: when.getHours(), minute: when.getMinutes() };
+  }, tickTs);
+  const two = (n) => String(n).padStart(2, '0');
+  const jumpDialog = page
+    .getByRole('button', { name: 'Open Timeline', exact: true })
+    .locator('xpath=ancestor::*[.//*[text()="Jump to Time"]][1]');
+  await jumpDialog.getByRole('button', { name: /^\d{1,2}:\d{2}( [AP]M)?$/ }).click();
+  const picker = page
+    .getByText('Minutes', { exact: true })
+    .locator('xpath=ancestor::*[.//*[text()="Hour"]][1]');
+  const twelveHour = (await picker.getByRole('button', { name: 'PM', exact: true }).count()) > 0;
+  if (twelveHour) {
+    await picker.getByRole('button', { name: hour >= 12 ? 'PM' : 'AM', exact: true }).click();
+  }
+  const hourLabel = twelveHour ? two(hour % 12 === 0 ? 12 : hour % 12) : two(hour);
+  await picker.getByRole('button', { name: hourLabel, exact: true }).first().click();
+  await picker
+    .getByRole('button', { name: two(minute), exact: true })
+    .last()
+    .click();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Open Timeline', exact: true }).click();
+  // The timeline opens on that message itself, not one near it.
+  await eventually(() => page.url().includes(encodeURIComponent(tickId)), PATIENCE);
+  await onScreen(`tick ${tick}`);
+  // What came before is above it, back to the room's first messages, and
+  // what came after below it, to the newest.
+  await eventually(
+    async () => {
+      await timeline.evaluate((scroll) => {
+        // eslint-disable-next-line no-param-reassign
+        scroll.scrollTop = 0;
+      });
+      return (await timeline.getByText('before 1', { exact: true }).count()) > 0;
+    },
+    { timeout: 60_000, every: 400 }
+  );
+  await eventually(
+    async () => {
+      await timeline.evaluate((scroll) => {
+        // eslint-disable-next-line no-param-reassign
+        scroll.scrollTop = scroll.scrollHeight;
+      });
+      return (await timeline.getByText('after 30', { exact: true }).count()) > 0;
+    },
+    { timeout: 60_000, every: 400 }
+  );
 
   // A long room opens at its newest message and pages back to its first.
   await page.goto(`${base}/#/home/`);
@@ -482,6 +667,37 @@ const run = async (page) => {
   await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click();
   await message('yes, all green').waitFor(PATIENCE);
 
+  // Recent mentions lists what others wrote to the account, as the timeline
+  // shows it, and opens it where it stands. Names count on request.
+  const localpart = me.userId.slice(1).split(':')[0];
+  const shout = await friend.sendEvent(talk, 'm.room.message', {
+    msgtype: 'm.text',
+    body: `${localpart}: the release is out`,
+    format: 'org.matrix.custom.html',
+    formatted_body: `<a href="https://matrix.to/#/${me.userId}">${localpart}</a>: the release is out`,
+    'm.mentions': { user_ids: [me.userId] },
+  });
+  const ask = await friend.sendEvent(talk, 'm.room.message', {
+    msgtype: 'm.text',
+    body: `ask ${localpart} about the keys`,
+    'm.mentions': {},
+  });
+  await message(`ask ${localpart} about the keys`).waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Recent mentions' }).click();
+  const mentions = page.getByTestId('mentions-menu');
+  const shoutCard = mentions.locator(`[data-event-id="${shout}"]`);
+  await shoutCard.getByText('the release is out', { exact: false }).waitFor(PATIENCE);
+  assert.equal(await mentions.locator(`[data-event-id="${ask}"]`).count(), 0);
+  await mentions.getByRole('tab', { name: '@mentions + names' }).click();
+  await mentions
+    .locator(`[data-event-id="${ask}"]`)
+    .getByText('about the keys', { exact: false })
+    .waitFor(PATIENCE);
+  await mentions.getByRole('tab', { name: '@mentions', exact: true }).click();
+  await shoutCard.getByRole('button', { name: 'Open', exact: true }).click();
+  await eventually(() => page.url().includes(encodeURIComponent(shout)), PATIENCE);
+  assert.equal(await mentions.count(), 0);
+
   assert.deepEqual(errors, []);
 };
 
@@ -533,6 +749,8 @@ try {
       jumps: true,
       pins: true,
       paging: true,
+      mentions: true,
+      jumpToTime: true,
     })
   );
   await context.close();
