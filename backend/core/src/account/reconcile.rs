@@ -33,9 +33,10 @@ use matrix_sdk::{
         events::{AnySyncStateEvent, room::member::SyncRoomMemberEvent},
         serde::Raw,
     },
+    send_queue::LocalEchoContent,
     sleep::sleep,
 };
-use matrix_sdk_base::OwnMembership;
+use matrix_sdk_base::{OwnMembership, QueueWedgeError};
 use matrix_sdk_ui::room_list_service::RoomListLoadingState;
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
@@ -232,6 +233,32 @@ impl Active {
         Ok(changed)
     }
 
+    /// Sends again what the room's queue gave up on while the room was
+    /// wrongly marked: a send first checks that the room is joined, and a
+    /// failed check stops the request for good, and every request queued in
+    /// the room after it. Requests stopped for any other reason stay so.
+    async fn resend_after_restore(&self, room: &Room) {
+        let echoes = match room.send_queue().subscribe().await {
+            Ok((echoes, _)) => echoes,
+            Err(error) => {
+                tracing::debug!(room = %room.room_id(), %error, "could not read the room's queue");
+                return;
+            }
+        };
+        for echo in echoes {
+            if let LocalEchoContent::Event {
+                send_handle,
+                send_error: Some(QueueWedgeError::GenericApiError { msg }),
+                ..
+            } = echo.content
+                && msg.starts_with("wrong room state")
+                && let Err(error) = send_handle.unwedge().await
+            {
+                tracing::debug!(room = %room.room_id(), %error, "could not send a stopped message again");
+            }
+        }
+    }
+
     /// Compares every room the SDK has as joined with the homeserver, and
     /// records those the account is confirmed to be out of as left or
     /// banned; and takes back an earlier pass's mark when the homeserver
@@ -318,6 +345,7 @@ impl Active {
                     pass.restored += 1;
                     marked.remove(room.room_id());
                     self.keep_marked_rooms(&marked).await;
+                    self.resend_after_restore(room).await;
                 }
                 Ok(true) => {
                     pass.marked += 1;
@@ -441,7 +469,10 @@ mod tests {
         },
     };
 
-    use matrix_sdk::{StateChanges, ruma::events::room::member::MembershipState};
+    use matrix_sdk::{
+        StateChanges,
+        ruma::events::room::{member::MembershipState, message::RoomMessageEventContent},
+    };
     use matrix_sdk_base::RoomInfoNotableUpdateReasons;
     use serde_json::json;
 
@@ -621,6 +652,13 @@ mod tests {
                 )
             } else if path.contains("/state/m.room.member/") {
                 state(name_in(path)?)
+            } else if path.contains("/state/m.room.encryption") {
+                (
+                    404,
+                    json!({ "errcode": "M_NOT_FOUND", "error": "not encrypted" }),
+                )
+            } else if received.method == "PUT" && path.contains("/send/") {
+                (200, json!({ "event_id": "$sent" }))
             } else if path == "/_matrix/client/v3/joined_rooms" {
                 joined(lists.fetch_add(1, SeqCst))
             } else {
@@ -858,6 +896,74 @@ mod tests {
         );
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
         assert_eq!(f.own_event_id(HALL).await.as_deref(), Some("$back"));
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_message_stopped_by_a_wrong_mark_goes_out_once_it_is_taken_back() {
+        let f = account_in(
+            &[HALL],
+            |_| refused(404),
+            |n| {
+                if n < 2 {
+                    listing(&[])
+                } else {
+                    listing(&[HALL])
+                }
+            },
+        )
+        .await;
+        let queue = f.active.client.send_queue();
+        queue.set_enabled(false).await;
+        let room = f.room(HALL);
+        room.send_queue()
+            .send(RoomMessageEventContent::text_plain("still here").into())
+            .await
+            .expect("queued");
+        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(1));
+
+        // The queue tries while the room is marked, and gives up on it.
+        queue.set_enabled(true).await;
+        let stopped = async {
+            for _ in 0..200 {
+                let (echoes, _) = room.send_queue().subscribe().await.unwrap();
+                if echoes.iter().any(|echo| {
+                    matches!(
+                        &echo.content,
+                        LocalEchoContent::Event {
+                            send_error: Some(_),
+                            ..
+                        }
+                    )
+                }) {
+                    return true;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+            false
+        };
+        assert!(stopped.await, "the message was never stopped");
+
+        assert_eq!(
+            f.active.reconcile_joined_rooms().await.unwrap(),
+            Pass {
+                marked: 0,
+                restored: 1
+            }
+        );
+        let sent =
+            async {
+                for _ in 0..200 {
+                    if f.log.lock().unwrap().iter().any(|line| {
+                        line.starts_with("PUT ") && line.contains("/send/m.room.message/")
+                    }) {
+                        return true;
+                    }
+                    sleep(Duration::from_millis(25)).await;
+                }
+                false
+            };
+        assert!(sent.await, "the message never went out: {:?}", f.log);
         f.end().await;
     }
 
