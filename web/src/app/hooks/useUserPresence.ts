@@ -29,6 +29,17 @@ export const presenceOf = (state: PresenceState | undefined): Presence => {
   return Presence.Offline;
 };
 
+/**
+ * What an answer about a user shows now: nothing for one the homeserver
+ * gave none, and nothing for one that could not be asked again lately
+ * (`stale`: the check failed, or the homeserver stopped answering), which
+ * is no longer current.
+ */
+export const currentPresence = (
+  item: Pick<BackendPresence, 'presence' | 'stale'> | undefined
+): Presence | undefined =>
+  item && item.presence !== 'unknown' && !item.stale ? presenceOf(item.presence) : undefined;
+
 // A presence stream makes the backend talk to the homeserver for as long as
 // it is open, so it closes as soon as nothing needs it, instead of lingering
 // like other streams do.
@@ -84,18 +95,17 @@ export const useUserPresence = (userId: string): UserPresence | undefined => {
   );
   const get = useCallback(() => store?.get(userId), [store, userId]);
   const item = useSyncExternalStore(subscribe, get);
-  return useMemo(
-    () =>
-      item && item.presence !== 'unknown'
-        ? {
-            presence: presenceOf(item.presence),
-            status: item.statusMsg,
-            active: item.currentlyActive,
-            lastActiveTs: item.lastActiveTs,
-          }
-        : undefined,
-    [item]
-  );
+  return useMemo(() => {
+    const presence = currentPresence(item);
+    return item && presence
+      ? {
+          presence,
+          status: item.statusMsg,
+          active: item.currentlyActive,
+          lastActiveTs: item.lastActiveTs,
+        }
+      : undefined;
+  }, [item]);
 };
 
 /** How long the rows in view have to stay put before they are asked about first. */
@@ -132,7 +142,10 @@ export const useRoomPresence = (
   return useMemo(
     () =>
       new Map(
-        [...inView, ...joined].map((item) => [item.userId, presenceOf(item.presence)] as const)
+        [...inView, ...joined].flatMap((item) => {
+          const presence = currentPresence(item);
+          return presence ? [[item.userId, presence] as const] : [];
+        })
       ),
     [joined, inView]
   );

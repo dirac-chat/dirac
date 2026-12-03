@@ -107,6 +107,10 @@ const DUE_LISTED_ACTIVE: Duration = Duration::from_secs(2 * 60);
 const DUE_LISTED_OFFLINE: Duration = Duration::from_secs(10 * 60);
 /// Activity puts a member first in line once their answer is this old.
 pub(crate) const NUDGE_AFTER: Duration = Duration::from_secs(30);
+/// Checks that go unanswered this long, failing or waiting out a limit,
+/// leave every answer `stale`: nothing shows as current that could not be
+/// asked again.
+const OUTAGE: Duration = Duration::from_secs(2 * 60);
 /// A subscription with no more users shown than this is a profile, or the
 /// like: its users go first in line.
 const PROFILE_USERS: usize = 3;
@@ -258,6 +262,13 @@ struct Schedule {
     /// Nothing is asked before this: the homeserver limited us, or failed.
     paused_until: Option<Instant>,
     failures: u32,
+    /// Since when checks have failed or waited out a limit, with no answer
+    /// in between.
+    unanswered_since: Option<Instant>,
+    /// Every answer was made stale for an [`OUTAGE`] that is not over yet.
+    outage: bool,
+    /// What the streams are to show of answers made stale.
+    expired: Vec<UserPresence>,
     /// The homeserver keeps no presence: nothing is asked again.
     disabled: bool,
     uses: u64,
@@ -305,9 +316,20 @@ impl Schedule {
         if own.hold {
             return Next::Until(now + Duration::from_millis(250));
         }
+        let outage_at = self
+            .unanswered_since
+            .filter(|_| !self.outage)
+            .map(|since| since + OUTAGE);
+        if outage_at.is_some_and(|at| at <= now) {
+            self.expire();
+        }
         if let Some(until) = self.paused_until {
             if until > now {
-                return Next::Until(until);
+                return Next::Until(
+                    outage_at
+                        .filter(|at| *at > now)
+                        .map_or(until, |at| at.min(until)),
+                );
             }
             self.paused_until = None;
         }
@@ -377,14 +399,10 @@ impl Schedule {
         let fill = fill.map(|(_, user)| user.clone());
         let recheck = recheck.map(|(_, user)| user.clone());
 
+        // A recheck goes first whenever the pace of a minute allows one, so
+        // that both make progress: behind a long first sweep, a member
+        // active in the room is not left as they were.
         let mut wait = later;
-        if let Some(user) = fill {
-            let free = self.fill.free_at(FILL, now);
-            if free <= now {
-                return Next::Check(user, Kind::Fill);
-            }
-            wait = Some(wait.map_or(free, |w| w.min(free)));
-        }
         if let Some(user) = recheck {
             let free = self
                 .recheck
@@ -392,6 +410,13 @@ impl Schedule {
                 .max(self.fill.free_at(FILL, now));
             if free <= now {
                 return Next::Check(user, Kind::Recheck);
+            }
+            wait = Some(wait.map_or(free, |w| w.min(free)));
+        }
+        if let Some(user) = fill {
+            let free = self.fill.free_at(FILL, now);
+            if free <= now {
+                return Next::Check(user, Kind::Fill);
             }
             wait = Some(wait.map_or(free, |w| w.min(free)));
         }
@@ -421,6 +446,8 @@ impl Schedule {
                 entry.retry = None;
                 entry.stale = false;
                 self.failures = 0;
+                self.unanswered_since = None;
+                self.outage = false;
             }
             Outcome::UserFailed => {
                 entry.failures = entry.failures.saturating_add(1);
@@ -429,10 +456,12 @@ impl Schedule {
             }
             Outcome::Limited(pause) => {
                 entry.stale = entry.known.is_some();
+                self.unanswered_since.get_or_insert(now);
                 self.paused_until = Some(now + pause.min(MOST_LIMITED));
             }
             Outcome::Failed => {
                 entry.stale = entry.known.is_some();
+                self.unanswered_since.get_or_insert(now);
                 self.failures = self.failures.saturating_add(1);
                 self.paused_until = Some(now + backoff(self.failures, FIRST_BACKOFF));
             }
@@ -465,6 +494,17 @@ impl Schedule {
             self.in_flight.insert(user.to_owned());
         }
         changed
+    }
+
+    /// Marks every answer stale: checks went unanswered for an [`OUTAGE`].
+    fn expire(&mut self) {
+        self.outage = true;
+        for (user, entry) in &mut self.entries {
+            if entry.known.is_some() && !entry.stale {
+                entry.stale = true;
+                self.expired.extend(shown(user, entry));
+            }
+        }
     }
 
     /// Adds a subscription's demand, and returns its ID.
@@ -842,7 +882,7 @@ pub(crate) async fn check_task(active: Arc<Active>) {
         let own = presence.own.lock().unwrap().view(in_background());
         // Decided and counted under one lock: a check the account's own
         // state reads at the same time (`turn`) sees it.
-        let next = {
+        let (next, expired) = {
             let mut schedule = presence.schedule.lock().unwrap();
             let next = schedule.next(now, own);
             match &next {
@@ -850,8 +890,11 @@ pub(crate) async fn check_task(active: Arc<Active>) {
                 Next::Check(user, kind) => schedule.sent(user, *kind, now),
                 Next::Until(_) | Next::Idle => {}
             }
-            next
+            (next, std::mem::take(&mut schedule.expired))
         };
+        for answer in expired {
+            let _ = presence.answers.send(answer);
+        }
         match next {
             Next::Probe => {
                 presence.own.lock().unwrap().probe = Probe::InFlight;
@@ -1723,6 +1766,100 @@ mod tests {
         // Writing again at once costs nothing more.
         let soon = at + first.0 + Duration::from_secs(1);
         assert!(!schedule.nudge([user(200)], soon));
+    }
+
+    #[test]
+    fn a_member_active_during_a_long_first_sweep_is_rechecked_beside_it() {
+        let mut schedule = Schedule::default();
+        // Member 5 was answered for before, offline.
+        let before = demand(&mut schedule, vec![user(5)], vec![]);
+        let start = Instant::now();
+        run(&mut schedule, start, Duration::from_secs(1), |_| {
+            state(PresenceState::Offline)
+        });
+        schedule.demands.retain(|(id, _)| *id != before);
+        // A list of 300 opens: a sweep of more than a minute. Member 5
+        // writes a minute later, while it is under way.
+        let opened = start + Duration::from_secs(60);
+        demand(&mut schedule, vec![], (0..300).map(user).collect());
+        let early = run(&mut schedule, opened, Duration::from_secs(2), |_| {
+            state(PresenceState::Offline)
+        });
+        let wrote = opened + Duration::from_secs(2);
+        assert!(schedule.nudge([user(5)], wrote));
+        let sent = run(&mut schedule, wrote, Duration::from_secs(80), |u| {
+            state(if *u == user(5) {
+                PresenceState::Online
+            } else {
+                PresenceState::Offline
+            })
+        });
+        let fills: Vec<_> = sent.iter().filter(|s| s.2 == Kind::Fill).collect();
+        let recheck = sent
+            .iter()
+            .find(|s| s.1 == user(5))
+            .expect("member 5 is rechecked");
+        assert_eq!(recheck.2, Kind::Recheck);
+        assert!(recheck.0 <= Duration::from_secs(1), "{:?}", recheck.0);
+        assert!(
+            recheck.0 < fills[fills.len() / 2].0,
+            "long before the sweep ends"
+        );
+        // The sweep goes on beside it, at the pace of a second, and reaches
+        // everyone else.
+        assert_eq!(early.len() + fills.len(), 299);
+        assert!(most_in_any(&sent, Kind::Fill, Duration::from_secs(1)) <= FILL.max);
+    }
+
+    #[test]
+    fn answers_not_refreshed_through_an_outage_stop_being_current() {
+        for failure in [Outcome::Failed, Outcome::Limited(Duration::from_secs(600))] {
+            let failure = std::cell::RefCell::new(Some(failure));
+            let mut schedule = Schedule::default();
+            demand(
+                &mut schedule,
+                (0..3).map(user).collect(),
+                (0..10).map(user).collect(),
+            );
+            let start = Instant::now();
+            run(&mut schedule, start, Duration::from_secs(5), |_| {
+                state(PresenceState::Online)
+            });
+            assert!(schedule.entries.values().all(|e| !e.stale));
+            // The homeserver stops answering: the answers stay, current,
+            // for a while, then none of them is.
+            let down = start + Duration::from_secs(5);
+            let failing = |_: &UserId| match &*failure.borrow() {
+                Some(Outcome::Limited(pause)) => Outcome::Limited(*pause),
+                _ => Outcome::Failed,
+            };
+            run(&mut schedule, down, Duration::from_secs(60), failing);
+            assert!(schedule.entries.values().any(|e| !e.stale));
+            assert!(schedule.expired.is_empty());
+            run(
+                &mut schedule,
+                down + Duration::from_secs(60),
+                Duration::from_secs(90),
+                failing,
+            );
+            assert!(
+                schedule
+                    .entries
+                    .values()
+                    .all(|e| e.stale && e.known.is_some())
+            );
+            let expired: HashSet<_> = schedule.expired.iter().map(|p| p.user_id.clone()).collect();
+            assert!(expired.len() >= 8, "{expired:?}");
+            assert!(schedule.expired.iter().all(|p| p.stale));
+            // Back: an answer is current again.
+            failure.borrow_mut().take();
+            let back = down + Duration::from_secs(20 * 60);
+            run(&mut schedule, back, Duration::from_secs(5), |_| {
+                state(PresenceState::Online)
+            });
+            assert!(schedule.entries.values().any(|e| !e.stale));
+            assert!(!schedule.outage);
+        }
     }
 
     #[test]
