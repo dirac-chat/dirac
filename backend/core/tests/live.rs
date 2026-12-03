@@ -3,8 +3,8 @@
 //! They run only when `DIRAC_TEST_HOMESERVER` and `DIRAC_TEST_ACCOUNTS` are
 //! set (see `backend/README.md`), with accounts made for the purpose: most
 //! tests create rooms and devices and never clean them up. The presence
-//! tests have accounts of their own (`PRESENCE_ACCOUNTS`) and leave them as
-//! they found them.
+//! tests, and the test of a removed account, have accounts of their own
+//! (`PRESENCE_ACCOUNTS`) and leave them as they found them.
 
 // The SDK's futures nest deeply; matrix-sdk itself raises the limit too.
 #![recursion_limit = "256"]
@@ -3543,13 +3543,23 @@ async fn a_removed_account_loses_the_room_it_has_open() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    // Two accounts no other live test uses: the test runs beside them all.
-    assert!(accounts.len() >= 12, "this test needs twelve accounts");
-    let dir = data_dir("removed");
+    // The first two presence accounts, which no test but the first presence
+    // test uses: one at a time, each leaving nothing behind.
+    assert!(
+        accounts.len() >= 15,
+        "this test needs the presence tests' accounts"
+    );
+    let _turn = FIRST_PRESENCE_ACCOUNTS.lock().await;
+    let (boss_account, me_account) = (
+        &accounts[PRESENCE_ACCOUNTS.start],
+        &accounts[PRESENCE_ACCOUNTS.start + 1],
+    );
+    let mut clean = CleanUp::new(&homeserver, &[boss_account, me_account]);
+    let dir = clean.dir("removed");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let boss = login(&mut ui, &homeserver, &accounts[10]).await;
-    let me = login(&mut ui, &homeserver, &accounts[11]).await;
+    let boss = login(&mut ui, &homeserver, boss_account).await;
+    let me = login(&mut ui, &homeserver, me_account).await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
 
     // Kicked or banned, found by the check of the room on screen (the room
@@ -3667,7 +3677,6 @@ async fn a_removed_account_loses_the_room_it_has_open() {
     }
 
     backend.shutdown().await;
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -10185,9 +10194,15 @@ fn not_tuwunel() -> Verdict {
 }
 
 /// The accounts only the presence tests use, one test each (the others
-/// share accounts 0 to 9): another test's sessions and rooms would change
+/// share accounts 0 to 9), and the test of a removed account, which takes
+/// turns with the first: another test's sessions and rooms would change
 /// what they count, and theirs what the others see.
 const PRESENCE_ACCOUNTS: std::ops::Range<usize> = 10..15;
+
+/// Held by each test that uses the first two presence accounts: the first
+/// presence test, and the test of a removed account (live accounts stop at
+/// fifteen). Each leaves nothing behind for the other.
+static FIRST_PRESENCE_ACCOUNTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Leaves nothing of a test on its accounts and disk, however the test
 /// ends: every room left and forgotten, every session signed out, every
@@ -10404,6 +10419,7 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
         accounts.len() >= 15,
         "the presence tests need fifteen accounts"
     );
+    let _turn = FIRST_PRESENCE_ACCOUNTS.lock().await;
     let viewer_account = &accounts[PRESENCE_ACCOUNTS.start];
     let other_account = &accounts[PRESENCE_ACCOUNTS.start + 1];
     let mut clean = CleanUp::new(&homeserver, &[viewer_account, other_account]);
