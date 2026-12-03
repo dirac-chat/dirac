@@ -2,43 +2,24 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { useAccount, useReplica } from '../../backend/hooks';
 import { KeyedStore, StoreFor, stableKey } from '../../backend/replica';
 import { StreamName } from '../../backend/client';
-import {
-  PresenceState,
-  Streams,
-  UserPresence as BackendPresence,
-} from '../../backend/protocol.gen';
+import { Streams, UserPresence as BackendPresence } from '../../backend/protocol.gen';
 import { usePageVisible } from './usePageVisible';
-
-export enum Presence {
-  Online = 'online',
-  Unavailable = 'unavailable',
-  Offline = 'offline',
-}
-
-export type UserPresence = {
-  presence: Presence;
-  status?: string;
-  active: boolean;
-  lastActiveTs?: number;
-};
-
-/** A user nobody has heard from is shown as offline. */
-export const presenceOf = (state: PresenceState | undefined): Presence => {
-  if (state === 'online') return Presence.Online;
-  if (state === 'unavailable') return Presence.Unavailable;
-  return Presence.Offline;
-};
+import { useSetting } from '../state/hooks/settings';
+import { settingsAtom } from '../state/settings';
+import { Presence, UserPresence, currentPresence } from './presenceState';
 
 /**
- * What an answer about a user shows now: nothing for one the homeserver
- * gave none, and nothing for one that could not be asked again lately
- * (`stale`: the check failed, or the homeserver stopped answering), which
- * is no longer current.
+ * Whether presence is to be asked about now: while the page shows, unless
+ * the user turned presence off.
  */
-export const currentPresence = (
-  item: Pick<BackendPresence, 'presence' | 'stale'> | undefined
-): Presence | undefined =>
-  item && item.presence !== 'unknown' && !item.stale ? presenceOf(item.presence) : undefined;
+const usePresenceWanted = (): boolean => {
+  const visible = usePageVisible();
+  const [showPresence] = useSetting(settingsAtom, 'showPresence');
+  return visible && showPresence;
+};
+
+export { Presence, presenceOf, currentPresence, profileBadge } from './presenceState';
+export type { UserPresence } from './presenceState';
 
 // A presence stream makes the backend talk to the homeserver for as long as
 // it is open, so it closes as soon as nothing needs it, instead of lingering
@@ -87,8 +68,8 @@ const usePresenceStore = (params: Streams['presence']['params'] | undefined) =>
  * asked while the page is hidden.
  */
 export const useUserPresence = (userId: string): UserPresence | undefined => {
-  const visible = usePageVisible();
-  const store = usePresenceStore(visible ? { users: [userId] } : undefined);
+  const wanted = usePresenceWanted();
+  const store = usePresenceStore(wanted ? { users: [userId] } : undefined);
   const subscribe = useCallback(
     (listener: () => void) => (store ? store.subscribeKey(userId, listener) : () => {}),
     [store, userId]
@@ -108,17 +89,6 @@ export const useUserPresence = (userId: string): UserPresence | undefined => {
   }, [item]);
 };
 
-/**
- * Whether a profile shows a badge for this presence: as before, for
- * everyone the homeserver has presence for, but not for an offline user it
- * knows nothing more about (no last activity, no status message), which is
- * how a homeserver answers for a user who never had any.
- */
-export const profileBadge = (presence: UserPresence | undefined): UserPresence | undefined =>
-  presence && (presence.presence !== Presence.Offline || presence.lastActiveTs || presence.status)
-    ? presence
-    : undefined;
-
 /** How long the rows in view have to stay put before they are asked about first. */
 const SHOWN_SETTLE = 300;
 
@@ -132,8 +102,8 @@ export const useRoomPresence = (
   roomId: string,
   shown: readonly string[]
 ): ReadonlyMap<string, Presence> => {
-  const visible = usePageVisible();
-  const store = usePresenceStore(visible ? { roomId } : undefined);
+  const wanted = usePresenceWanted();
+  const store = usePresenceStore(wanted ? { roomId } : undefined);
 
   // Scrolling changes the rows in view many times a second; the backend
   // hears about them once they settle.
@@ -144,7 +114,7 @@ export const useRoomPresence = (
     return () => clearTimeout(timer);
   }, [shownKey]);
   const users = useMemo(() => settled.split('\n').filter(Boolean), [settled]);
-  const rows = usePresenceStore(visible && users.length > 0 ? { users } : undefined);
+  const rows = usePresenceStore(wanted && users.length > 0 ? { users } : undefined);
 
   // The room's stream carries its joined members; the rows' stream also
   // those in view who are not, such as invited members.

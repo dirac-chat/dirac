@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Presence, currentPresence, profileBadge } from './useUserPresence';
+import { Presence, currentPresence, profileBadge } from './presenceState';
 
 test('an answer shows as current until it could not be asked again', () => {
   assert.equal(currentPresence({ presence: 'online', stale: false }), Presence.Online);

@@ -276,6 +276,36 @@ const run = async (page) => {
   assert.equal(await profile.locator('[data-presence="unavailable"]').count(), 0);
   friendPresence.stop();
 
+  // Presence turned off in the settings: the list shows nobody's, groups
+  // and dims nobody by it, and nothing is asked about anyone else.
+  const setShowPresence = async (value) => {
+    await page.evaluate((show) => {
+      const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
+      settings.showPresence = show;
+      localStorage.setItem('settings', JSON.stringify(settings));
+    }, value);
+    await page.reload();
+    await timeline.getByText('reporting for duty').waitFor(PATIENCE);
+    if ((await drawer.count()) === 0) await membersButton.click();
+    await row(friend.userId).waitFor(PATIENCE);
+  };
+  await setShowPresence(false);
+  const offFrom = Date.now();
+  await row(friend.userId).click();
+  await profile.getByText(`@${localpart(friend.userId)}`).waitFor(PATIENCE);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 10_000);
+  });
+  assert.equal(await drawer.locator('[data-presence]').count(), 0, 'presence in the list');
+  assert.equal(await profile.locator('[data-presence]').count(), 0, 'presence in the profile');
+  assert.equal(await drawer.getByText(/^Offline — /).count(), 0, 'an Offline heading');
+  assert.equal(othersSince(offFrom), 0, 'presence checks with presence off');
+  await page.keyboard.press('Escape');
+  await setShowPresence(true);
+  await drawer.getByText('Offline — 1').waitFor(PRESENCE_PATIENCE);
+  await row(friend.userId).click();
+  await presenceIn(profile, 'offline').waitFor(PRESENCE_PATIENCE);
+
   // They are kicked, with a reason the profile then shows.
   await profile.getByPlaceholder('Reason').fill('left the gate open');
   await profile.getByRole('button', { name: 'Kick', exact: true }).click();

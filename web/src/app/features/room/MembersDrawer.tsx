@@ -111,13 +111,15 @@ type MemberItemProps = {
   member: Member;
   /** `undefined` until the homeserver said: shown as offline. */
   presence?: Presence;
+  /** Presence is turned off: nobody is shown as offline either. */
+  noPresence?: boolean;
   onClick: MouseEventHandler<HTMLButtonElement>;
   pressed?: boolean;
   typing?: boolean;
 };
-function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemProps) {
+function MemberItem({ member, presence, noPresence, onClick, pressed, typing }: MemberItemProps) {
   const name = memberName(member, member.userId);
-  const offline = !presence || presence === Presence.Offline;
+  const offline = !noPresence && (!presence || presence === Presence.Offline);
 
   return (
     <MenuItem
@@ -219,12 +221,13 @@ export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
   const presence = useRoomPresence(roomId, inView);
   // As before, members are grouped by presence only in the list of joined
   // members, where everyone not known to be online sits under "Offline".
+  const [showPresence] = useSetting(settingsAtom, 'showPresence');
   const isOffline = useMemo(
     () =>
-      filter === MEMBER_FILTERS[0]
+      showPresence && filter === MEMBER_FILTERS[0]
         ? (userId: string) => (presence.get(userId) ?? Presence.Offline) === Presence.Offline
         : undefined,
-    [filter, presence]
+    [showPresence, filter, presence]
   );
 
   const shownMembers = result ? result.items : sortedMembers;
@@ -446,6 +449,7 @@ export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
                       <MemberItem
                         member={item}
                         presence={presence.get(item.userId)}
+                        noPresence={!showPresence}
                         onClick={handleMemberClick}
                         pressed={openProfileUserId === item.userId}
                         typing={typing.includes(item.userId)}

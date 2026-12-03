@@ -758,6 +758,23 @@ function Editor() {
   );
 }
 
+function PresenceSetting() {
+  const [showPresence, setShowPresence] = useSetting(settingsAtom, 'showPresence');
+
+  return (
+    <Box direction="Column" gap="100">
+      <Text size="L400">Presence</Text>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Show Presence"
+          description="See who is active in member lists and profiles. Turned off, Dirac asks your homeserver nothing about anyone's presence. Others still see yours."
+          after={<Switch variant="Primary" value={showPresence} onChange={setShowPresence} />}
+        />
+      </SequenceCard>
+    </Box>
+  );
+}
+
 type GeneralProps = {
   requestClose: () => void;
 };
@@ -783,6 +800,7 @@ export function General({ requestClose }: GeneralProps) {
               <Appearance />
               <DateAndTime />
               <Editor />
+              <PresenceSetting />
             </Box>
           </PageContent>
         </Scroll>
