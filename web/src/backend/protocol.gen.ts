@@ -1427,7 +1427,13 @@ slidingSync: boolean, passwordLogin: boolean, sso?: SsoInfo,
  */
 oauth: boolean, };
 
-export type ServerUnread = { notifications: number, highlights: number, };
+export type ServerUnread = {
+/**
+ * Absent until the homeserver gives the count: a homeserver that gives
+ * none (Synapse over sliding sync) never counted anything, which is
+ * not the same as counting nothing.
+ */
+notifications?: number, highlights?: number, };
 
 export type Session = { userId: string, deviceId: string,
 /**
@@ -1669,7 +1675,8 @@ muted: boolean,
  */
 local: boolean,
 /**
- * As the homeserver counted them. Blind to encrypted content.
+ * As the homeserver counted them. Blind to encrypted content, and
+ * blind to whether this device counts a message.
  */
 server: ServerUnread,
 /**

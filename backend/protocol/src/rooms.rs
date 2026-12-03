@@ -108,7 +108,8 @@ pub struct Unread {
     /// is unread shows in the room's own row only, not in its spaces, the
     /// tabs, collapsed sections or the tab icon.
     pub local: bool,
-    /// As the homeserver counted them. Blind to encrypted content.
+    /// As the homeserver counted them. Blind to encrypted content, and
+    /// blind to whether this device counts a message.
     pub server: ServerUnread,
     /// The user marked the room as unread.
     pub marked_unread: bool,
@@ -120,8 +121,15 @@ pub struct Unread {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerUnread {
-    pub notifications: u32,
-    pub highlights: u32,
+    /// Absent until the homeserver gives the count: a homeserver that gives
+    /// none (Synapse over sliding sync) never counted anything, which is
+    /// not the same as counting nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub notifications: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub highlights: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

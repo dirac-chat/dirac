@@ -16,7 +16,7 @@ use matrix_sdk::{
 use serde_json::{Value, json};
 
 use super::{Book, Counting, Driver, Hold, drive};
-use crate::account::unread::{self, Counts, Rules};
+use crate::account::unread::{self, Counts, Rules, Unknown};
 
 const FRIEND: &str = "@friend:example.org";
 const OTHER: &str = "@other:example.org";
@@ -322,13 +322,26 @@ impl Lab {
         gap: Option<&str>,
         receipt: Option<Value>,
     ) {
+        let unread = json!({
+            "notification_count": server.0,
+            "highlight_count": server.1,
+        });
+        self.sync_given(events, unread, gap, receipt).await;
+    }
+
+    /// `sync_with`, with the homeserver's counts as the response gives
+    /// them: either may be left out.
+    async fn sync_given(
+        &mut self,
+        events: Vec<Value>,
+        unread: Value,
+        gap: Option<&str>,
+        receipt: Option<Value>,
+    ) {
         let room = json!({
             "timeline": { "events": events, "limited": gap.is_some(), "prev_batch": gap },
             "ephemeral": { "events": receipt.into_iter().collect::<Vec<_>>() },
-            "unread_notifications": {
-                "notification_count": server.0,
-                "highlight_count": server.1,
-            },
+            "unread_notifications": unread,
         });
         self.apply(room).await;
     }
@@ -377,13 +390,15 @@ impl Lab {
     /// Counts the room and records what it published.
     async fn count(&mut self) -> Counting {
         let room = self.room();
-        let counting = self.book.count(&room, &self.rules).await;
+        let mut counting = self.book.count(&room, &self.rules).await;
         let mut why = std::mem::replace(&mut self.why, Why::Nothing);
         if why == Why::Nothing && self.floored {
             // What the homeserver counted gives way to what the events give.
             why = Why::Server;
         }
-        self.floored = counting.floored;
+        self.floored = counting.unknown != Unknown::default();
+        // What the events give and what is unknown, before the rules.
+        counting.counts = with_unknown(&counting);
         self.published.push((counting.counts, why));
         counting
     }
@@ -418,6 +433,16 @@ impl Lab {
             );
         }
     }
+}
+
+/// What a count gives with what is unknown, before the room's rules: each
+/// unknown message counts, each unknown highlight is a mention.
+fn with_unknown(counting: &Counting) -> Counts {
+    counting.counts.plus(Counts {
+        messages: counting.unknown.total,
+        notifications: counting.unknown.total,
+        mentions: counting.unknown.highlight,
+    })
 }
 
 fn member(user: &str, id: &str, ts: u64) -> Value {
@@ -1655,6 +1680,52 @@ async fn the_floor_adds_the_homeservers_highlights_the_events_held_do_not_accoun
     assert_eq!(counting.counts.notifications, 2, "{:?}", counting.counts);
 }
 
+/// A room behind holds one ordinary message; the homeserver counts it and
+/// one highlight nothing held accounts for. As in v1.9.3, the unknown
+/// highlight is added after the room's rules: a silent room shows two with
+/// one ping, a loud room two pings.
+#[tokio::test]
+async fn what_is_unknown_is_added_after_the_rooms_rules() {
+    use dirac_protocol::notifications::{MessageLevel, RoomUnreadRule};
+    for (level, shown) in [
+        (MessageLevel::NotifySilent, (2, 1)),
+        (MessageLevel::NotifyLoud, (2, 2)),
+    ] {
+        let mut lab = Lab::new().await;
+        lab.rules = Arc::new(Rules::new(UnreadRules {
+            rooms: vec![RoomUnreadRule {
+                room_id: lab.room_id.to_string(),
+                level: Some(level),
+                special: None,
+                suppress_at_room: false,
+                muted: false,
+            }],
+            ..UnreadRules::default()
+        }));
+        let one = lab.message("$one");
+        lab.sync(vec![one], (1, 0)).await;
+        let receipt = lab.receipt("$one", None);
+        lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+        lab.why = Why::Read;
+        assert_eq!(lab.count().await.counts, counts(0, 0));
+        lab.client
+            .event_cache()
+            .unwrap()
+            .clear_all_rooms()
+            .await
+            .unwrap();
+        lab.book.pacer().set_open(false);
+        lab.endless_history().await;
+        let two = lab.message("$two");
+        lab.sync_with(vec![two], (1, 1), Some("gap"), None).await;
+        assert!(lab.count().await.behind);
+        let raw = lab.book.published(&lab.room_id).unwrap();
+        let room = lab.room();
+        let unread = super::as_unread(&lab.rules, &room, &raw);
+        assert_eq!((unread.notifications, unread.mentions), shown, "{level:?}");
+    }
+}
+
 /// With every kind of message that names the user turned off, the floor
 /// shows none of the homeserver's highlights as mentions, as v1.9.3's
 /// fallback did not; its notifications still count.
@@ -1691,7 +1762,11 @@ async fn the_floor_shows_no_highlight_where_mentions_are_turned_off() {
     lab.sync_with(vec![two], (2, 1), Some("gap"), None).await;
     let counting = lab.count().await;
     assert!(counting.behind);
-    assert_eq!(counting.counts.mentions, 0, "{:?}", counting.counts);
+    let raw = lab.book.published(&lab.room_id).unwrap();
+    let shown = super::shown(&lab.rules, lab.room_id.as_str(), &raw, false);
+    assert_eq!(shown.mentions, 0, "{shown:?}");
+    // A group room shows its messages as unread only, by default.
+    assert_eq!(shown.notifications, 0, "{shown:?}");
     assert_eq!(counting.counts.messages, 2, "{:?}", counting.counts);
 }
 
@@ -2119,10 +2194,9 @@ async fn a_count_waits_for_the_events_a_risen_homeserver_count_announces() {
     );
 }
 
-/// The SDK's copy of the homeserver's counts drops to nothing now and then
-/// (a sliding sync response without them) and comes back with the next: a
-/// room not yet exact keeps the homeserver's number meanwhile. A lower
-/// number after a redaction is taken.
+/// A response leaves the homeserver's counts out, or one of them: a room
+/// not yet exact keeps the homeserver's numbers it left out, each apart. A
+/// lower number after a redaction is taken.
 #[tokio::test]
 async fn a_room_keeps_the_homeservers_count_through_a_response_without_it() {
     let mut lab = Lab::new().await;
@@ -2143,10 +2217,12 @@ async fn a_room_keeps_the_homeservers_count_through_a_response_without_it() {
     let two = lab.message("$two");
     lab.sync_with(vec![two], (3, 1), Some("gap"), None).await;
     assert_eq!(lab.count().await.counts, counts(3, 1));
-    lab.sync_with(vec![], (0, 0), None, None).await;
+    lab.sync_given(vec![], json!({}), None, None).await;
     assert_eq!(lab.count().await.counts, counts(3, 1));
+    // The highlights left out: the mention stays.
     let three = lab.message("$three");
-    lab.sync_with(vec![three], (4, 1), None, None).await;
+    lab.sync_given(vec![three], json!({ "notification_count": 4 }), None, None)
+        .await;
     assert_eq!(lab.count().await.counts, counts(4, 1));
     // A redaction: the homeserver counts one less, and so does the room.
     let redaction = lab.redaction("$redaction", "$three");
@@ -2181,8 +2257,44 @@ async fn a_redaction_during_a_count_left_out_keeps_the_homeservers_mention() {
     assert_eq!(lab.count().await.counts, counts(3, 1));
     // A redaction of a message read long ago, in a response without counts.
     let redaction = lab.redaction("$redaction", "$one");
-    lab.sync_with(vec![redaction], (0, 0), None, None).await;
+    lab.sync_given(vec![redaction], json!({}), None, None).await;
     assert_eq!(lab.count().await.counts, counts(3, 1));
+    lab.assert_never_back();
+}
+
+/// A zero the homeserver gives is its count, also while the room was read
+/// nowhere: the room no longer shows its old number, only what the events
+/// give.
+#[tokio::test]
+async fn a_zero_the_homeserver_gives_clears_its_count() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.book.pacer().set_open(false);
+    lab.endless_history().await;
+    let two = lab.message("$two");
+    lab.sync_with(vec![two], (3, 1), Some("gap"), None).await;
+    assert_eq!(lab.count().await.counts, counts(3, 1));
+    // The highlight given as zero, the notifications left out.
+    lab.sync_given(vec![], json!({ "highlight_count": 0 }), None, None)
+        .await;
+    lab.why = Why::Server;
+    assert_eq!(lab.count().await.counts, counts(3, 0));
+    lab.sync_with(vec![], (0, 0), None, None).await;
+    lab.why = Why::Server;
+    let counting = lab.count().await;
+    assert!(counting.behind);
+    assert_eq!(counting.counts, counts(1, 0));
     lab.assert_never_back();
 }
 

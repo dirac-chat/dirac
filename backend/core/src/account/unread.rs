@@ -23,7 +23,10 @@ use std::{
     sync::Arc,
 };
 
-use dirac_protocol::notifications::{KeywordMatch, MessageLevel, RoomUnreadRule, UnreadRules};
+use dirac_protocol::{
+    notifications::{KeywordMatch, MessageLevel, RoomUnreadRule, UnreadRules},
+    rooms::ServerUnread,
+};
 use futures_util::{Stream, stream};
 use matrix_sdk::{
     Room,
@@ -276,6 +279,20 @@ fn is_message(peek: &Peek) -> bool {
         && peek.unsigned.redacted_because.is_none()
 }
 
+/// Whether an event is a message of the room's own timeline, as v1.9.3
+/// looked for the newest one (`getLatestNotificationEventId`): no thread
+/// reply, edit or reference.
+pub(super) fn is_notice(peek: &Peek) -> bool {
+    is_message(peek)
+        && thread_root(peek).is_none()
+        && peek
+            .content
+            .relates_to
+            .as_ref()
+            .and_then(|r| r.rel_type.as_deref())
+            != Some("m.reference")
+}
+
 pub(super) fn thread_root(peek: &Peek) -> Option<OwnedEventId> {
     let relation = peek.content.relates_to.as_ref()?;
     if relation.rel_type.as_deref() != Some("m.thread") {
@@ -379,12 +396,12 @@ impl<'a> Tally<'a> {
     ) -> Tallied {
         let message = is_message(peek);
         if peek.kind == "m.room.encrypted" {
-            // Sealed: only the homeserver's push rules know what it is.
-            let actions = event.push_actions().unwrap_or_default();
+            // Sealed: unread, but what it is is unknown. Only the
+            // homeserver's counts (or its push rules, where it gives none)
+            // tell, through the room's fallback (`Fallback`), as in v1.9.3.
             return Tallied::Counts(Counts {
                 messages: u32::from(message),
-                notifications: u32::from(actions.iter().any(|a| a.should_notify())),
-                mentions: u32::from(actions.iter().any(|a| a.is_highlight())),
+                ..Counts::default()
             });
         }
         if self.muted
@@ -1110,23 +1127,89 @@ pub(crate) fn specials_shown(rules: &Rules, room_id: &str) -> bool {
     }
 }
 
-/// The counts of a room whose events do not reach back to where it was
-/// read, as v1.9.3 made them: what its events give (`held`), and on top of
-/// that what the homeserver counted that they do not account for (`known`:
-/// what its push rules make of them). Its highlights only where messages
-/// that name the user show at all (`specials`).
-pub(crate) fn floor(held: Counts, known: Counts, server: Counts, specials: bool) -> Counts {
-    let notifications = server.notifications.saturating_sub(known.notifications);
-    let mentions = if specials {
-        server.mentions.saturating_sub(known.mentions)
-    } else {
-        0
-    };
-    held.plus(Counts {
-        messages: notifications,
-        notifications,
+/// What the homeserver counted that the events held do not account for:
+/// v1.9.3's `unknownTotal` and `unknownHighlight`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Unknown {
+    pub total: u32,
+    pub highlight: u32,
+}
+
+/// What v1.9.3 worked out the unknown part of a room's counts from
+/// (`local.ts`, `refreshLocalNotifications`), field for field. Each pair is
+/// (notifications, highlights).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Fallback {
+    /// The homeserver's counts of the room's own timeline.
+    pub main: (u32, u32),
+    /// Whether v1.9.3 had the room's unread info from the homeserver at all
+    /// (`getEffectiveUnreadInfo`): not when the fully-read marker is at or
+    /// after the newest message.
+    pub main_given: bool,
+    /// The homeserver's counts of the threads not covered (whose unread
+    /// replies are not all held).
+    pub threads: (u32, u32),
+    /// What the homeserver's push rules make of the unread messages held
+    /// whose content is known, edits left out: of the room's own timeline,
+    /// and of the threads not covered.
+    pub known_main: (u32, u32),
+    pub known_threads: (u32, u32),
+    /// The room's own timeline is not held back to where it was read, or
+    /// something unread is still sealed (`!coversUnread || unknownContent`).
+    pub use_fallback: bool,
+}
+
+impl Fallback {
+    /// v1.9.3's arithmetic: the room's own timeline and the threads not
+    /// covered each give what the homeserver counted beyond what is known,
+    /// never less than nothing; the room's own only where the fallback is
+    /// used and the homeserver's info was had.
+    pub fn unknown(&self) -> Unknown {
+        let main = self.use_fallback && self.main_given;
+        let part = |given: u32, known: u32| given.saturating_sub(known);
+        let total = if main {
+            part(self.main.0, self.known_main.0)
+        } else {
+            0
+        }
+        .saturating_add(part(self.threads.0, self.known_threads.0));
+        let highlight = if main {
+            part(self.main.1, self.known_main.1)
+        } else {
+            0
+        }
+        .saturating_add(part(self.threads.1, self.known_threads.1));
+        Unknown { total, highlight }
+    }
+}
+
+/// Adds what is unknown to a room's counts after its rules, as v1.9.3 did:
+/// the room's regular level decides whether the unknown messages show in
+/// its count and whether they ping (a sound, or a counted message in a
+/// direct chat), the special levels whether the unknown highlights ping;
+/// what pings shows in the count too. Nothing in a muted room.
+pub(crate) fn with_unknown(
+    shown: Shown,
+    unknown: Unknown,
+    level: MessageLevel,
+    direct: bool,
+    specials: bool,
+) -> Shown {
+    if shown.muted {
+        return shown;
+    }
+    let badge = matches!(level, MessageLevel::NotifyLoud | MessageLevel::NotifySilent);
+    let ping = level == MessageLevel::NotifyLoud || (direct && badge);
+    let pinged =
+        (if ping { unknown.total } else { 0 }).max(if specials { unknown.highlight } else { 0 });
+    let counted = (if badge { unknown.total } else { 0 }).max(pinged);
+    let mentions = shown.mentions.saturating_add(pinged);
+    Shown {
+        notifications: shown.notifications.saturating_add(counted),
         mentions,
-    })
+        muted: false,
+        local: level == MessageLevel::Ignore && mentions == 0,
+    }
 }
 
 /// What a message as it reads now (`content`: its latest revision) adds to
@@ -1273,15 +1356,14 @@ pub(super) fn sdk_counts(room: &Room) -> Counts {
     }
 }
 
-/// The homeserver's counts. Synapse's sliding sync does not give any: they
-/// are always zero there.
-pub(super) fn server_counts(room: &Room) -> Counts {
-    let server = room.unread_notification_counts();
-    let notifications = clamp_u32(server.notification_count);
-    Counts {
-        messages: notifications,
-        notifications,
-        mentions: clamp_u32(server.highlight_count),
+/// The homeserver's counts, each as it last gave it: a response that leaves
+/// one out changes nothing, a zero it gives clears it. Synapse's sliding
+/// sync gives none: they stay absent there.
+pub(crate) fn server_counts(room: &Room) -> ServerUnread {
+    let given = room.given_notification_counts();
+    ServerUnread {
+        notifications: given.notification_count.map(clamp_u32),
+        highlights: given.highlight_count.map(clamp_u32),
     }
 }
 
@@ -1487,6 +1569,201 @@ mod tests {
             notifications,
             mentions,
         }
+    }
+
+    /// v1.9.3's arithmetic (`local.ts`, `refreshLocalNotifications`, from
+    /// the counts on), row by row, against what v1.9.3 gave. Each row: the
+    /// local result (records shown in the count, of them pings), what the
+    /// fallback is worked out from, the room's regular level, whether it is
+    /// a direct chat and whether specials show, and v1.9.3's (total,
+    /// highlight). The rows named after a test of v1.9.3's `local.test.ts`
+    /// are that test's state put into these inputs.
+    #[test]
+    fn the_fallback_is_v1_9_3_s_number_for_number() {
+        use MessageLevel::{Ignore, NotifyLoud, NotifySilent, ShowUnread};
+        struct Row {
+            name: &'static str,
+            local: (u32, u32),
+            fallback: Fallback,
+            level: MessageLevel,
+            direct: bool,
+            specials: bool,
+            v1_9_3: (u32, u32),
+        }
+        let behind = |main: (u32, u32), known: (u32, u32)| Fallback {
+            main,
+            main_given: true,
+            known_main: known,
+            use_fallback: true,
+            ..Fallback::default()
+        };
+        let covered = |main: (u32, u32), known: (u32, u32)| Fallback {
+            use_fallback: false,
+            ..behind(main, known)
+        };
+        let threads = |threads: (u32, u32), known: (u32, u32)| Fallback {
+            threads,
+            known_threads: known,
+            ..covered((0, 0), (0, 0))
+        };
+        let rows = [
+            Row {
+                // One message held, a direct chat, older history unknown,
+                // the homeserver counting three.
+                name: "unknown older history is retained without double counting",
+                local: (1, 1),
+                fallback: behind((3, 0), (1, 0)),
+                level: NotifyLoud,
+                direct: true,
+                specials: true,
+                v1_9_3: (3, 3),
+            },
+            Row {
+                name: "local keywords: no double count",
+                local: (1, 1),
+                fallback: covered((1, 1), (1, 0)),
+                level: ShowUnread,
+                direct: false,
+                specials: true,
+                v1_9_3: (1, 1),
+            },
+            Row {
+                name: "stale server counters with the keyword turned off",
+                local: (0, 0),
+                fallback: covered((1, 1), (1, 0)),
+                level: ShowUnread,
+                direct: false,
+                specials: true,
+                v1_9_3: (0, 0),
+            },
+            Row {
+                name: "a thread's unknown mention is retained",
+                local: (0, 0),
+                fallback: threads((1, 1), (0, 0)),
+                level: ShowUnread,
+                direct: false,
+                specials: true,
+                v1_9_3: (1, 1),
+            },
+            Row {
+                name: "a covered thread's mention counts once",
+                local: (1, 1),
+                fallback: threads((0, 0), (0, 0)),
+                level: ShowUnread,
+                direct: false,
+                specials: true,
+                v1_9_3: (1, 1),
+            },
+            Row {
+                name: "show-unread: nothing in the count",
+                local: (0, 0),
+                fallback: covered((1, 0), (1, 0)),
+                level: ShowUnread,
+                direct: true,
+                specials: true,
+                v1_9_3: (0, 0),
+            },
+            Row {
+                name: "a silent direct chat pings",
+                local: (1, 1),
+                fallback: covered((1, 0), (1, 0)),
+                level: NotifySilent,
+                direct: true,
+                specials: true,
+                v1_9_3: (1, 1),
+            },
+            Row {
+                // One held message, one highlight the homeserver counted
+                // that nothing held accounts for, no notification beyond.
+                name: "held message and unknown highlight, silent room",
+                local: (1, 0),
+                fallback: behind((1, 1), (1, 0)),
+                level: NotifySilent,
+                direct: false,
+                specials: true,
+                v1_9_3: (2, 1),
+            },
+            Row {
+                name: "held message and unknown highlight, loud room",
+                local: (1, 1),
+                fallback: behind((1, 1), (1, 0)),
+                level: NotifyLoud,
+                direct: false,
+                specials: true,
+                v1_9_3: (2, 2),
+            },
+            Row {
+                name: "unknown highlight with every special turned off",
+                local: (1, 0),
+                fallback: behind((2, 1), (1, 0)),
+                level: NotifySilent,
+                direct: false,
+                specials: false,
+                v1_9_3: (2, 0),
+            },
+            Row {
+                name: "unknown messages in a room that ignores them",
+                local: (0, 0),
+                fallback: behind((3, 0), (0, 0)),
+                level: Ignore,
+                direct: false,
+                specials: true,
+                v1_9_3: (0, 0),
+            },
+            Row {
+                // The main timeline's known push actions cannot take a
+                // thread's highlight.
+                name: "main and threads subtracted apart",
+                local: (2, 0),
+                fallback: Fallback {
+                    threads: (1, 1),
+                    ..behind((0, 0), (2, 0))
+                },
+                level: NotifySilent,
+                direct: false,
+                specials: true,
+                v1_9_3: (3, 1),
+            },
+            Row {
+                name: "the fully-read marker at the newest message",
+                local: (0, 0),
+                fallback: Fallback {
+                    main_given: false,
+                    ..behind((4, 1), (0, 0))
+                },
+                level: NotifySilent,
+                direct: false,
+                specials: true,
+                v1_9_3: (0, 0),
+            },
+        ];
+        for row in rows {
+            let local = Shown {
+                notifications: row.local.0,
+                mentions: row.local.1,
+                ..Shown::default()
+            };
+            let shown = with_unknown(
+                local,
+                row.fallback.unknown(),
+                row.level,
+                row.direct,
+                row.specials,
+            );
+            assert_eq!(
+                (shown.notifications, shown.mentions),
+                row.v1_9_3,
+                "{}",
+                row.name
+            );
+        }
+        // Nothing in a muted room.
+        let muted = Shown {
+            muted: true,
+            ..Shown::default()
+        };
+        let unknown = behind((3, 1), (0, 0)).unknown();
+        assert_eq!(with_unknown(muted, unknown, NotifyLoud, true, true), muted);
     }
 
     /// `(notifications, mentions, muted)` of a room no one marked as unread.
