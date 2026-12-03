@@ -134,7 +134,7 @@ pub mod native {
 
     use std::{
         collections::{HashMap, HashSet},
-        path::PathBuf,
+        path::{Path, PathBuf},
         sync::{Arc, Mutex},
         time::{Duration, Instant},
     };
@@ -270,12 +270,25 @@ pub mod native {
 
         async fn delete_stores(&self, slot: &str) -> Result<(), String> {
             // The SDK closes the last of a client's store files a moment
-            // after the client goes: under a second after a logout, on
-            // Linux, which deletes files that are still open. Windows does
-            // not, so a deletion that fails is tried again for a while.
+            // after the client goes: under a second after a logout, or
+            // longer on a busy device. Windows does not delete a file that
+            // is open, so a deletion that fails is tried again for a while.
+            // Linux and Android do, and a database closed after its files
+            // went deletes its write-ahead log by name: that of the new
+            // stores a login right after has made in the same place. There
+            // the deletion waits for the files to be closed.
             const PATIENCE: Duration = Duration::from_secs(5);
+            const CLOSING_PATIENCE: Duration = Duration::from_secs(10);
             const NAP: Duration = Duration::from_millis(100);
             let dir = self.root.join("stores").join(slot);
+            let started = Instant::now();
+            while open_in(&dir) {
+                if started.elapsed() >= CLOSING_PATIENCE {
+                    tracing::warn!("deleting stores whose files are still open");
+                    break;
+                }
+                tokio::time::sleep(NAP).await;
+            }
             let started = Instant::now();
             loop {
                 match std::fs::remove_dir_all(&dir) {
@@ -357,6 +370,25 @@ pub mod native {
         }
     }
 
+    /// Whether this process has a file open in `dir`.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn open_in(dir: &Path) -> bool {
+        let Ok(dir) = std::fs::canonicalize(dir) else {
+            return false;
+        };
+        let Ok(open) = std::fs::read_dir("/proc/self/fd") else {
+            return false;
+        };
+        open.flatten()
+            .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|file| file.starts_with(&dir)))
+    }
+
+    /// Not known here: Windows refuses to delete an open file instead.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn open_in(_dir: &Path) -> bool {
+        false
+    }
+
     #[cfg(all(test, unix))]
     mod tests {
         use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
@@ -386,6 +418,33 @@ pub mod native {
             allow.await.unwrap();
             assert_eq!(deleted, Ok(()));
             assert!(!stores.join("slot").exists());
+            fs::remove_dir_all(&root).unwrap();
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn stores_go_once_their_files_are_closed() {
+            let root =
+                std::env::temp_dir().join(format!("dirac-host-test-{}", crate::util::random_id()));
+            let slot = root.join("stores").join("slot");
+            fs::create_dir_all(&slot).unwrap();
+            let file = fs::File::create(slot.join("store.sqlite3")).unwrap();
+            let host = std::sync::Arc::new(DirHost::new(&root, "Dirac test"));
+            let deleting = tokio::spawn({
+                let host = host.clone();
+                async move { host.delete_stores("slot").await }
+            });
+            // Time for a deletion that does not wait to go ahead; one that
+            // waits passes whatever the time.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(slot.exists(), "kept while a file in it is open");
+            drop(file);
+            let deleted = tokio::time::timeout(Duration::from_secs(60), deleting)
+                .await
+                .expect("deleted once the file is closed")
+                .unwrap();
+            assert_eq!(deleted, Ok(()));
+            assert!(!slot.exists());
             fs::remove_dir_all(&root).unwrap();
         }
     }
