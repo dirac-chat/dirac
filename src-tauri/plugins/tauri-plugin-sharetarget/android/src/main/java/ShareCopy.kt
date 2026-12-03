@@ -40,6 +40,9 @@ object ShareCopy {
     /** What the user is told of a copy past its deadline. */
     const val TOO_SLOW = "the app that shared it took too long to give it"
 
+    /** What the user is told of a copy a newer share ended. */
+    const val REPLACED = "a newer share replaced it"
+
     /** A size as the user reads it: whole gigabytes, else megabytes. */
     fun sizeText(bytes: Long): String {
         val mb = 1024L * 1024
@@ -74,8 +77,10 @@ object ShareCopy {
      * answers with its size. Refuses, and leaves nothing behind, a stream
      * larger than [allowed] (what is left of its share's
      * [CopyLimits.maxBytes]), one that would leave less than
-     * [CopyLimits.keepFree] free, and one still going when [stopped] says so.
-     * A read that never returns is ended by closing [input] from elsewhere.
+     * [CopyLimits.keepFree] free, at any moment of the copy, one still going
+     * when [stopped] says so (its deadline passed) and one whose share
+     * [replaced] says a newer one has replaced. A read that never returns is
+     * ended by closing [input] from elsewhere.
      */
     fun copy(
         input: InputStream,
@@ -84,6 +89,7 @@ object ShareCopy {
         stopped: () -> Boolean,
         usableSpace: () -> Long,
         allowed: Long = limits.maxBytes,
+        replaced: () -> Boolean = { false },
     ): Long {
         val partial = File(target.parentFile, "${target.name}.part")
         try {
@@ -93,6 +99,7 @@ object ShareCopy {
                 val buffer = ByteArray(CHUNK)
                 while (true) {
                     if (stopped()) throw CopyRefused(TOO_SLOW)
+                    if (replaced()) throw CopyRefused(REPLACED)
                     val read = try {
                         input.read(buffer)
                     } catch (e: IOException) {
@@ -107,7 +114,8 @@ object ShareCopy {
                     }
                     if (total - checkedAt >= SPACE_EVERY) {
                         checkedAt = total
-                        if (usableSpace() - read < limits.keepFree) {
+                        // Up to this much is written before the next look.
+                        if (usableSpace() - SPACE_EVERY < limits.keepFree) {
                             throw CopyRefused("the device has too little free space for it")
                         }
                     }

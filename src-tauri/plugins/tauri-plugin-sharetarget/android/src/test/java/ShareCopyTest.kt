@@ -200,4 +200,28 @@ class ShareCopyTest {
         }
         assertEquals(ShareCopy.TOO_SLOW, tooSlow)
     }
+
+    @Test
+    fun the_free_space_floor_holds_between_two_looks() {
+        // Half a megabyte above the floor: a copy of almost a megabyte would
+        // go below it before the space is looked at again.
+        val dir = dir()
+        val limits = CopyLimits(keepFree = 100L * 1024 * 1024)
+        val message = refused {
+            ShareCopy.copy(ByteArrayInputStream(ByteArray(900_000)), File(dir, "a"), limits, never, { limits.keepFree + 512 * 1024 })
+        }
+        assertTrue(message, message.contains("free space"))
+        nothingLeft(dir)
+    }
+
+    @Test
+    fun a_copy_ends_when_a_newer_share_replaces_its_own() {
+        val dir = dir()
+        var reads = 0
+        val message = refused {
+            ShareCopy.copy(Endless(), File(dir, "a"), CopyLimits(maxBytes = Long.MAX_VALUE), never, plenty) { ++reads > 3 }
+        }
+        assertEquals(ShareCopy.REPLACED, message)
+        nothingLeft(dir)
+    }
 }

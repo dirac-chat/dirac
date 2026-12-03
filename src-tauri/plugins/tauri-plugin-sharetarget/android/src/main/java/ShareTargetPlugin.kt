@@ -231,7 +231,7 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         val started = copier.start {
             try {
                 if (stopped.get()) throw CopyRefused(ShareCopy.TOO_SLOW)
-                val allowed = streams.allowance(claim) ?: throw CopyRefused("a newer share replaced this one")
+                val allowed = streams.allowance(claim) ?: throw CopyRefused(ShareCopy.REPLACED)
                 dir.mkdirs()
                 ShareCopy.tidy(dir, System.currentTimeMillis(), limits)
                 val opened = opener.session().call { resolver.openInputStream(claim.stream) }
@@ -239,8 +239,13 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
                 input.set(opened)
                 if (stopped.get()) opened.close()
                 val size = opened.use { from ->
-                    ShareCopy.copy(from, File(dir, id), limits, { stopped.get() }, { dir.usableSpace }, allowed)
+                    ShareCopy.copy(from, File(dir, id), limits, { stopped.get() }, { dir.usableSpace }, allowed) {
+                        streams.allowance(claim) == null
+                    }
                 }
+                // What the copies weigh together stays within the limit
+                // once this one is made too; older shares' copies go first.
+                ShareCopy.tidy(dir, System.currentTimeMillis(), limits)
                 streams.spend(claim, size)
                 val ret = JSObject()
                 ret.put("size", size)
