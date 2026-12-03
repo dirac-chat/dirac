@@ -72,6 +72,10 @@ fn from_http(error: &HttpError) -> BackendError {
                 return BackendError::new(ErrorCode::Certificate, why);
             }
             #[cfg(not(target_family = "wasm"))]
+            if crate::transport::redirected_credentials(error) {
+                return BackendError::new(ErrorCode::Redirected, crate::transport::REDIRECTED);
+            }
+            #[cfg(not(target_family = "wasm"))]
             if crate::transport::refused_redirect(error) {
                 return BackendError::new(ErrorCode::Insecure, crate::transport::NOT_SECURE);
             }

@@ -69,6 +69,9 @@ pub enum ErrorCode {
     /// The homeserver would be reached without encryption, which this host
     /// does not allow (the Android app, off the device itself).
     Insecure,
+    /// A request carrying a password or a token was answered with a
+    /// redirect, which is not followed.
+    Redirected,
     NotFound,
     Cancelled,
     /// This host or homeserver cannot do it.

@@ -13,6 +13,7 @@ import {
   alreadySignedInMessage,
   certificateRefused,
   notSecure,
+  redirected,
   LoginError,
   LoginFailure,
   loginWithSso,
@@ -37,6 +38,7 @@ const FAILURES: Record<LoginError, string | undefined> = {
   [LoginError.InvalidServer]: undefined,
   [LoginError.UntrustedCertificate]: certificateRefused,
   [LoginError.NotSecure]: notSecure,
+  [LoginError.Redirected]: redirected,
   [LoginError.Unknown]: 'Failed to login. Unknown reason.',
 };
 
@@ -80,8 +82,8 @@ export function BrowserSSOLogin({
         inApp
           ? loginWithSsoInApp(backend, account, server, idpId, displayName, action)
           : loginWithSso(backend, account, server, idpId, displayName, action),
-      [backend, account, server, displayName, action]
-    )
+      [backend, account, server, displayName, action],
+    ),
   );
   const [inApp, setInApp] = useState(false);
   const start = (idpId: string | undefined, inAppWindow: boolean) => {
@@ -91,7 +93,7 @@ export function BrowserSSOLogin({
     startLogin(idpId, inAppWindow).catch(() => undefined);
   };
   const switchFailure = useLoginComplete(
-    loginState.status === AsyncStatus.Success ? loginState.data : undefined
+    loginState.status === AsyncStatus.Success ? loginState.data : undefined,
   );
 
   let failure: string | undefined = switchFailure;

@@ -33,6 +33,7 @@ import {
   alreadySignedInMessage,
   certificateRefused,
   notSecure,
+  redirected,
   LoginError,
   LoginFailure,
   PasswordLogin,
@@ -131,12 +132,12 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
   const [loginState, startLogin] = useAsyncCallback<LoggedIn, LoginFailure, [PasswordLogin]>(
     useCallback(
       (login) => loginWithPassword(backend, clientConfig, account, login),
-      [backend, clientConfig, account]
-    )
+      [backend, clientConfig, account],
+    ),
   );
 
   const switchFailure = useLoginComplete(
-    loginState.status === AsyncStatus.Success ? loginState.data : undefined
+    loginState.status === AsyncStatus.Success ? loginState.data : undefined,
   );
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
@@ -202,6 +203,9 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
             )}
             {loginState.error.errcode === LoginError.NotSecure && (
               <FieldError message={notSecure} />
+            )}
+            {loginState.error.errcode === LoginError.Redirected && (
+              <FieldError message={redirected} />
             )}
           </>
         )}

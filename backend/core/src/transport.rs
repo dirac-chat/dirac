@@ -8,6 +8,11 @@
 //! user gives, for what discovery and `.well-known` return, for every
 //! client's homeserver, and for redirects. The desktop app keeps what it has
 //! always allowed (any homeserver its user names, `http` included).
+//!
+//! On every native host, a request that carries a password or a token in its
+//! body (a login, a registration, a password change, the retries of
+//! interactive authentication) follows no redirect: a 307 or 308 would send
+//! the same body to wherever the answer points.
 
 use dirac_protocol::{BackendError, ErrorCode};
 use matrix_sdk::{ClientBuilder, reqwest};
@@ -32,6 +37,43 @@ impl std::fmt::Display for InsecureRedirect {
 }
 
 impl std::error::Error for InsecureRedirect {}
+
+/// What the user sees for a request carrying credentials that was answered
+/// with a redirect.
+pub(crate) const REDIRECTED: &str = "The server redirected the sign-in to another address.";
+
+/// A redirect answered to a request that carries credentials
+/// ([`carries_credentials`]).
+#[derive(Debug)]
+pub(crate) struct CredentialRedirect;
+
+impl std::fmt::Display for CredentialRedirect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(REDIRECTED)
+    }
+}
+
+impl std::error::Error for CredentialRedirect {}
+
+/// Whether a request to `url` may carry a password or a token in its body:
+/// the client API's login, registration, password change, token refresh,
+/// and the requests that take interactive authentication.
+fn carries_credentials(url: &Url) -> bool {
+    let Some(path) = url.path().strip_prefix("/_matrix/client/") else {
+        return false;
+    };
+    const ENDPOINTS: [&str; 8] = [
+        "/login",
+        "/register",
+        "/account/password",
+        "/account/deactivate",
+        "/account/3pid/add",
+        "/delete_devices",
+        "/keys/device_signing/upload",
+        "/refresh",
+    ];
+    ENDPOINTS.iter().any(|end| path.ends_with(end)) || path.contains("/devices/")
+}
 
 fn not_secure() -> BackendError {
     BackendError::new(ErrorCode::Insecure, NOT_SECURE)
@@ -92,11 +134,14 @@ fn may_send(url: &Url) -> bool {
     url.scheme() != "http" || secure(url)
 }
 
-/// Whether `error` comes down to a redirect that was refused as not secure.
-pub(crate) fn refused_redirect(error: &(dyn std::error::Error + 'static)) -> bool {
+/// Whether `error` comes down to an error of type `T` (one the redirect
+/// policy gave).
+fn comes_down_to<T: std::error::Error + 'static>(
+    error: &(dyn std::error::Error + 'static),
+) -> bool {
     let mut next = Some(error);
     while let Some(error) = next {
-        if error.is::<InsecureRedirect>() {
+        if error.is::<T>() {
             return true;
         }
         next = error.source();
@@ -104,10 +149,27 @@ pub(crate) fn refused_redirect(error: &(dyn std::error::Error + 'static)) -> boo
     false
 }
 
-/// Redirects as reqwest does by default (at most ten), but never to an
-/// address that is not [`secure`], nor from https down to http.
-fn redirects() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
+/// Whether `error` comes down to a redirect that was refused as not secure.
+pub(crate) fn refused_redirect(error: &(dyn std::error::Error + 'static)) -> bool {
+    comes_down_to::<InsecureRedirect>(error)
+}
+
+/// Whether `error` comes down to a redirect answered to a request carrying
+/// credentials.
+pub(crate) fn redirected_credentials(error: &(dyn std::error::Error + 'static)) -> bool {
+    comes_down_to::<CredentialRedirect>(error)
+}
+
+/// Redirects as reqwest does by default (at most ten), but none for a
+/// request that carries credentials, and where cleartext is refused
+/// (`https_only`), never to an address that is not [`secure`], nor from
+/// https down to http.
+fn redirects(https_only: bool) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        // The first is the request's own address.
+        if attempt.previous().first().is_some_and(carries_credentials) {
+            return attempt.error(CredentialRedirect);
+        }
         let downgrade = attempt.url().scheme() == "http"
             && attempt
                 .previous()
@@ -115,7 +177,7 @@ fn redirects() -> reqwest::redirect::Policy {
                 .is_some_and(|from| from.scheme() == "https");
         if attempt.previous().len() > 10 {
             attempt.error("too many redirects")
-        } else if secure(attempt.url()) && !downgrade {
+        } else if !https_only || (secure(attempt.url()) && !downgrade) {
             attempt.follow()
         } else {
             attempt.error(InsecureRedirect)
@@ -123,9 +185,8 @@ fn redirects() -> reqwest::redirect::Policy {
     })
 }
 
-/// The HTTP client of a [`matrix_sdk::Client`], with `proxy` if there is
-/// one. Where cleartext is refused the client is built here ([`client`]);
-/// elsewhere it is the SDK's.
+/// The HTTP client of a [`matrix_sdk::Client`]: [`client`], with `proxy`
+/// if there is one.
 pub(crate) fn configure(builder: ClientBuilder, proxy: Option<String>) -> Result<ClientBuilder> {
     configure_where(HTTPS_ONLY, builder, proxy)
 }
@@ -135,13 +196,7 @@ fn configure_where(
     builder: ClientBuilder,
     proxy: Option<String>,
 ) -> Result<ClientBuilder> {
-    if !https_only {
-        return Ok(match proxy {
-            Some(proxy) => builder.proxy(proxy),
-            None => builder,
-        });
-    }
-    Ok(builder.http_client(client_where(true, proxy)?))
+    Ok(builder.http_client(client_where(https_only, proxy)?))
 }
 
 /// A client for discovering the homeserver of `server` (what the user
@@ -162,10 +217,11 @@ fn discovery_where(https_only: bool, server: &str, proxy: Option<String>) -> Res
 
 /// An HTTP client as the SDK builds its own (`HttpSettings::make_client`:
 /// the same agent, TLS floor, keep-alive and timeout), with `proxy` if there
-/// is one. For requests of the backend's own, such as asking why a
-/// homeserver cannot be reached, it is what the SDK's client would meet.
+/// is one, following the [`redirects`] allowed. For requests of the
+/// backend's own, such as asking why a homeserver cannot be reached, it is
+/// what the SDK's client would meet.
 ///
-/// Where cleartext is refused, redirects are kept [`secure`], and the http
+/// Where cleartext is refused, the http
 /// it allows reaches this device and nothing else: `localhost` is this
 /// device's loopback address whatever a name server says, and http goes to
 /// it directly, never through a proxy (neither one from the environment nor
@@ -182,9 +238,10 @@ fn client_where(https_only: bool, proxy: Option<String>) -> Result<reqwest::Clie
         .http2_keep_alive_interval(std::time::Duration::from_secs(10))
         .http2_keep_alive_timeout(std::time::Duration::from_secs(5))
         .http2_keep_alive_while_idle(true)
-        .timeout(std::time::Duration::from_secs(30));
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(redirects(https_only));
     if https_only {
-        client = client.redirect(redirects()).no_proxy().resolve_to_addrs(
+        client = client.no_proxy().resolve_to_addrs(
             "localhost",
             // Port 0: the URL's port is used.
             &[
@@ -393,7 +450,7 @@ mod tests {
             }
         });
         let client = reqwest::Client::builder()
-            .redirect(redirects())
+            .redirect(redirects(true))
             .build()
             .unwrap();
         let error = client
@@ -557,7 +614,7 @@ mod tests {
         );
         let port = tls_homeserver(Some(answer.into_bytes())).await;
         let client = reqwest::Client::builder()
-            .redirect(redirects())
+            .redirect(redirects(true))
             // The test's own certificate; the redirect is what is tested.
             .tls_danger_accept_invalid_certs(true)
             .build()
@@ -600,7 +657,7 @@ mod tests {
             }
         });
         let client = reqwest::Client::builder()
-            .redirect(redirects())
+            .redirect(redirects(true))
             .build()
             .unwrap();
         let ten = client
@@ -616,5 +673,53 @@ mod tests {
             .unwrap_err();
         assert!(eleven.is_redirect());
         assert!(!refused_redirect(&eleven));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_carrying_credentials_follows_no_redirect_on_any_host() {
+        use std::sync::atomic::Ordering;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (elsewhere, reached, _) = watched(std::net::Ipv4Addr::LOCALHOST.into()).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0u8; 2048];
+                let _ = socket.read(&mut request).await;
+                let answer = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{elsewhere}/_matrix/client/v3/login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        for https_only in [true, false] {
+            let client = client_where(https_only, None).unwrap();
+            for path in [
+                "/_matrix/client/v3/login",
+                "/_matrix/client/r0/register",
+                "/_matrix/client/v3/account/password",
+                "/_matrix/client/v3/delete_devices",
+                "/_matrix/client/v3/devices/ABCDEF",
+                "/_matrix/client/unstable/org.matrix.msc3916/keys/device_signing/upload",
+            ] {
+                let error = client
+                    .post(format!("http://{address}{path}"))
+                    .body(r#"{"password":"hunter2"}"#)
+                    .send()
+                    .await
+                    .unwrap_err();
+                assert!(redirected_credentials(&error), "{path}: {error}");
+            }
+            // Other requests follow it.
+            let followed = client
+                .get(format!(
+                    "http://{address}/_matrix/client/v1/media/download/a/b"
+                ))
+                .send()
+                .await;
+            assert!(followed.is_ok() || !redirected_credentials(&followed.unwrap_err()));
+        }
+        // Only the requests that were not carrying credentials got there.
+        assert_eq!(reached.load(Ordering::SeqCst), 2);
     }
 }
