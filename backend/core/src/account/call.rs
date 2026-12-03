@@ -443,6 +443,7 @@ impl Active {
             }
             (Some(DOWNLOAD_FILE), Some(request)) => {
                 let active = self.clone();
+                let room_id = room_id.clone();
                 let refused = (answers.clone(), request.clone());
                 let job = async move {
                     let uri = request
@@ -450,7 +451,7 @@ impl Active {
                         .and_then(Value::as_str)
                         .map(OwnedMxcUri::from);
                     let response = match uri {
-                        Some(uri) => match active.avatar(uri).await {
+                        Some(uri) => match active.avatar(&room_id, uri).await {
                             Ok(file) => json!({ "file": file }),
                             Err(error) => error_response(&error.message),
                         },
@@ -647,7 +648,24 @@ impl Active {
     /// An avatar for the call, as a 400-pixel thumbnail, in base64: only a
     /// PNG, JPEG, GIF or WebP picture of 2 MiB at most, of which no more is
     /// read.
-    async fn avatar(&self, uri: OwnedMxcUri) -> Result<String> {
+    async fn avatar(&self, room_id: &matrix_sdk::ruma::RoomId, uri: OwnedMxcUri) -> Result<String> {
+        // The only pictures a call shows are of the room and its members:
+        // anything else is no avatar of the call's.
+        let room = self.room(room_id.as_str())?;
+        let members = room
+            .members_no_sync(matrix_sdk::RoomMemberships::ACTIVE)
+            .await
+            .unwrap_or_default();
+        let room_avatar = room.avatar_url();
+        if !shown(
+            &uri,
+            room_avatar.as_deref(),
+            members.iter().map(|member| member.avatar_url()),
+        ) {
+            return Err(BackendError::bad_request(
+                "not the avatar of the room or of anyone in it",
+            ));
+        }
         let data = self.thumbnail(&uri).await?;
         checked_avatar(&data)?;
         Ok(Base64::<Standard>::new(data).encode())
@@ -716,6 +734,15 @@ impl Active {
         }
         read_capped(response.bytes_stream(), AVATAR_MAX_BYTES).await
     }
+}
+
+/// Whether a call shows `uri`: the avatar of its room or of a member.
+fn shown<'a>(
+    uri: &MxcUri,
+    room: Option<&MxcUri>,
+    members: impl IntoIterator<Item = Option<&'a MxcUri>>,
+) -> bool {
+    room == Some(uri) || members.into_iter().any(|member| member == Some(uri))
 }
 
 fn too_large() -> BackendError {
@@ -1017,6 +1044,22 @@ mod tests {
             read_capped(small, AVATAR_MAX_BYTES).await.unwrap().len(),
             128 * 1024
         );
+    }
+
+    #[test]
+    fn a_call_shows_only_the_avatars_of_its_room_and_members() {
+        let uri = |s: &str| OwnedMxcUri::from(s);
+        let (room, bob, other) = (
+            uri("mxc://example.org/room"),
+            uri("mxc://example.org/bob"),
+            uri("mxc://example.org/anything"),
+        );
+        let members = || [None, Some(bob.as_ref())];
+        assert!(shown(&room, Some(&room), members()));
+        assert!(shown(&bob, Some(&room), members()));
+        assert!(shown(&bob, None, members()));
+        assert!(!shown(&other, Some(&room), members()));
+        assert!(!shown(&other, None, [None]));
     }
 
     #[test]
