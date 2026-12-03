@@ -7,9 +7,11 @@ import {
   canChangeJoinRule,
   JoinRulesContent,
   joinRulesToSave,
+  Subspaces,
 } from './restrictedAllow';
 
 const VIA = { via: ['example.org'] };
+const NONE: Subspaces = new Map();
 const member = (roomId: string) => ({ type: 'm.room_membership', room_id: roomId });
 
 /** The homeserver as it is at the save. */
@@ -19,6 +21,8 @@ const homeserver = (state: {
   children?: Record<string, unknown>;
   rules?: JoinRulesContent;
   failing?: boolean;
+  /** What a space says about a subspace, as "space/subspace". */
+  links?: Record<string, unknown>;
   /** The rooms the account is in; every space it can read by default. */
   joined?: string[];
 }): AccessIO => ({
@@ -31,6 +35,8 @@ const homeserver = (state: {
   },
   readChild: async (spaceId) =>
     (state.children ?? {})[spaceId] as Awaited<ReturnType<AccessIO['readChild']>>,
+  readLink: async (spaceId, childId) =>
+    (state.links ?? {})[`${spaceId}/${childId}`] as Awaited<ReturnType<AccessIO['readLink']>>,
   readJoinRules: async () => state.rules,
   readJoined: async () =>
     new Set(
@@ -48,12 +54,19 @@ test('the parents the room names, and that list it, are the ones allowed', async
   });
   // The settings were opened in the guild, which lists the room, but the room
   // names the wing: the guild gets no entry. The annex removed its link.
-  assert.deepEqual(await allowedSpaces(io, '!guild', ['!wing']), ['!wing']);
+  assert.deepEqual(await allowedSpaces(io, '!guild', new Map([['!wing', ['!guild']]])), ['!wing']);
 });
 
 test('a room that names no parent takes the open space and the spaces below it that list it', async () => {
-  const io = homeserver({ children: { '!wing': VIA, '!guild': VIA, '!far': {} } });
-  assert.deepEqual(await allowedSpaces(io, '!guild', ['!wing', '!far']), ['!wing', '!guild']);
+  const io = homeserver({
+    children: { '!wing': VIA, '!guild': VIA, '!far': {} },
+    links: { '!guild/!wing': VIA, '!guild/!far': VIA },
+  });
+  const below = new Map([
+    ['!wing', ['!guild']],
+    ['!far', ['!guild']],
+  ]);
+  assert.deepEqual(await allowedSpaces(io, '!guild', below), ['!wing', '!guild']);
 });
 
 test('a cleared, redacted or serverless parent event names no space', async () => {
@@ -61,7 +74,7 @@ test('a cleared, redacted or serverless parent event names no space', async () =
     parents: { '!guild': {}, '!wing': { via: ['not a server'] } },
     children: { '!guild': VIA, '!wing': VIA },
   });
-  assert.deepEqual(await allowedSpaces(io, '!guild', []), ['!guild']);
+  assert.deepEqual(await allowedSpaces(io, '!guild', NONE), ['!guild']);
 });
 
 test('a parent in a space the account cannot see is not allowed, nor is another space put in its place', async () => {
@@ -69,19 +82,19 @@ test('a parent in a space the account cannot see is not allowed, nor is another 
     parents: { '!hidden': VIA },
     children: { '!hidden': null, '!guild': VIA },
   });
-  await assert.rejects(allowedSpaces(io, '!guild', []), /could be checked to list it/);
+  await assert.rejects(allowedSpaces(io, '!guild', NONE), /could be checked to list it/);
 });
 
 test('a rule that would let no space in is refused', async () => {
   await assert.rejects(
-    allowedSpaces(homeserver({ children: { '!guild': {} } }), '!guild', []),
+    allowedSpaces(homeserver({ children: { '!guild': {} } }), '!guild', NONE),
     /in no space whose members it could let in/
   );
 });
 
 test('a read that fails saves nothing', async () => {
   await assert.rejects(
-    joinRulesToSave(homeserver({ failing: true }), 'restricted', '!guild', []),
+    joinRulesToSave(homeserver({ failing: true }), 'restricted', '!guild', NONE),
     /timed out/
   );
 });
@@ -97,7 +110,7 @@ test('the saved rule keeps what the homeserver has, and adds only the spaces it 
       'org.example.note': 'kept',
     },
   });
-  assert.deepEqual(await joinRulesToSave(io, 'knock_restricted', '!guild', []), {
+  assert.deepEqual(await joinRulesToSave(io, 'knock_restricted', '!guild', NONE), {
     join_rule: 'knock_restricted',
     allow: [member('!elsewhere'), other, member('!wing')],
     'org.example.note': 'kept',
@@ -110,7 +123,7 @@ test('entries left from a rule that was not in force are not brought into force'
     children: { '!wing': VIA },
     rules: { join_rule: 'invite', allow: [member('!old')] },
   });
-  assert.deepEqual(await joinRulesToSave(io, 'restricted', '!guild', []), {
+  assert.deepEqual(await joinRulesToSave(io, 'restricted', '!guild', NONE), {
     join_rule: 'restricted',
     allow: [member('!wing')],
   });
@@ -118,7 +131,7 @@ test('entries left from a rule that was not in force are not brought into force'
 
 test('a rule that does not follow spaces changes only the rule', async () => {
   const io = homeserver({ rules: { join_rule: 'restricted', allow: [member('!wing')] } });
-  assert.deepEqual(await joinRulesToSave(io, 'invite', '!guild', []), {
+  assert.deepEqual(await joinRulesToSave(io, 'invite', '!guild', NONE), {
     join_rule: 'invite',
     allow: [member('!wing')],
   });
@@ -141,8 +154,8 @@ test('who may change the join rule is decided by the join rule event, not histor
 
 test('a join rule event without a rule is not taken for one, and nothing is saved', async () => {
   const io = homeserver({ parents: { '!wing': VIA }, children: { '!wing': VIA }, rules: {} });
-  await assert.rejects(joinRulesToSave(io, 'restricted', '!guild', []), /could not be told/);
-  await assert.rejects(joinRulesToSave(io, 'invite', '!guild', []), /could not be told/);
+  await assert.rejects(joinRulesToSave(io, 'restricted', '!guild', NONE), /could not be told/);
+  await assert.rejects(joinRulesToSave(io, 'invite', '!guild', NONE), /could not be told/);
 });
 
 test('a parent the account left is not checked: what it shows is from when the account left', async () => {
@@ -152,13 +165,28 @@ test('a parent the account left is not checked: what it shows is from when the a
     children: { '!left': VIA, '!wing': VIA },
     joined: ['!wing'],
   });
-  assert.deepEqual(await allowedSpaces(io, '!guild', []), ['!wing']);
+  assert.deepEqual(await allowedSpaces(io, '!guild', NONE), ['!wing']);
   await assert.rejects(
     allowedSpaces(
       homeserver({ parents: { '!left': VIA }, children: { '!left': VIA }, joined: [] }),
       '!guild',
-      []
+      NONE
     ),
     /could be checked to list it/
   );
+});
+
+test('a subspace counts only while the spaces above it still link to it', async () => {
+  // The synced tree still shows the wing and the deck below the guild, but
+  // the guild removed the wing; the loft is reached through the deck.
+  const io = homeserver({
+    children: { '!wing': VIA, '!loft': VIA },
+    links: { '!guild/!wing': {}, '!guild/!deck': VIA, '!deck/!loft': VIA },
+  });
+  const below = new Map([
+    ['!wing', ['!guild']],
+    ['!deck', ['!guild']],
+    ['!loft', ['!deck']],
+  ]);
+  assert.deepEqual(await allowedSpaces(io, '!guild', below), ['!loft']);
 });

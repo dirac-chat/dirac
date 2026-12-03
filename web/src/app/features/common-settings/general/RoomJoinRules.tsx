@@ -13,7 +13,7 @@ import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { useAccount, useCommand } from '../../../../backend/hooks';
-import { AccessIO, canChangeJoinRule, joinRulesToSave } from './restrictedAllow';
+import { AccessIO, canChangeJoinRule, joinRulesToSave, Subspaces } from './restrictedAllow';
 import {
   homeserverRoomState,
   homeserverStateReader,
@@ -102,8 +102,9 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
         const io: AccessIO = {
           readParents: async () =>
             (await readRoomState(roomId)).filter((event) => event.type === StateEvent.SpaceParent),
-          readChild: (parentId) =>
-            readState(parentId, StateEvent.SpaceChild, roomId).catch((error) => {
+          readChild: (parentId) => io.readLink(parentId, roomId),
+          readLink: (parentId, childId) =>
+            readState(parentId, StateEvent.SpaceChild, childId).catch((error) => {
               if (isForbidden(error)) return null;
               throw error;
             }),
@@ -122,10 +123,13 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
             );
           },
         };
-        const next = await joinRulesToSave(io, joinRule, spaceId, subspaces);
+        const below: Subspaces = new Map(
+          subspaces.map((id) => [id, Array.from(roomIdToParents.get(id) ?? [])])
+        );
+        const next = await joinRulesToSave(io, joinRule, spaceId, below);
         await sendState(StateEvent.RoomJoinRules, next as RoomJoinRulesContent);
       },
-      [sendState, roomId, command, spaceId, subspaces]
+      [sendState, roomId, command, spaceId, subspaces, roomIdToParents]
     )
   );
 
