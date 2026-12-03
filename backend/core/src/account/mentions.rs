@@ -1,0 +1,719 @@
+//! Recent mentions: a room's history looked through for the messages of
+//! others that mention the user.
+//!
+//! A page comes straight from the homeserver (`/messages`, decrypted where
+//! this device has the keys) and touches no timeline. The UI walks back
+//! through the history page by page and keeps what was found.
+//!
+//! A message mentions the user as it reads now: with its latest edit, which
+//! the homeserver bundles with it or which the same page holds. Its
+//! `m.mentions` names the user, or, without `m.mentions`, it links to them.
+//! On request the user's display name in the room and their user name
+//! count as well, where the text has them as whole words. Edits are not
+//! listed apart from what they edit.
+//!
+//! A page names what it found by where it is, not by what it says: the UI
+//! reads each with `room.mention`, as it is when it is shown, which also
+//! drops one deleted, edited not to mention the user, or from someone
+//! ignored since. An edit in the page whose message is older than the page
+//! makes that message found when it now mentions the user; what a page
+//! deletes or edits without holding it is named in `changed`, for the UI to
+//! read again what it found before.
+//!
+//! One account looks through one room's history once at a time; a look with
+//! a `scan` name stops with `room.stopMentions`.
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, LazyLock, Mutex as StdMutex, Weak},
+};
+
+use dirac_protocol::{
+    BackendError,
+    notifications::KeywordMatch,
+    rooms::RoomParams,
+    timeline::{
+        EventChange, EventChanges, FoundMention, Mention, MentionParams, Mentions, MentionsParams,
+    },
+};
+use eyeball_im::VectorDiff;
+use futures_util::{StreamExt, future, stream};
+use matrix_sdk::{
+    Room,
+    deserialized_responses::TimelineEvent,
+    event_cache::RoomEventCacheUpdate,
+    room::MessagesOptions,
+    ruma::{OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId, serde::Raw},
+};
+use serde_json::Value;
+use tokio::sync::broadcast::error::RecvError;
+
+use super::{Active, matching};
+use crate::{
+    conn::Emitter,
+    error::{Context, Result},
+    util::{clamp_u32, raw_value},
+};
+
+/// The most events a page asks the homeserver for.
+const PAGE_LIMIT: u32 = 1000;
+
+/// How many messages older than a page are loaded at once for it.
+const LOADS_AT_ONCE: usize = 8;
+/// How many messages older than a page are loaded for it at most.
+const OUTSIDE_LOADS: usize = 16;
+
+const ENCRYPTED: &str = "m.room.encrypted";
+
+/// The relation an event's content has: its type and the event it names.
+fn relation(content: &Value) -> Option<(&str, &str)> {
+    let relation = content.get("m.relates_to")?;
+    Some((
+        relation.get("rel_type")?.as_str()?,
+        relation.get("event_id")?.as_str()?,
+    ))
+}
+
+/// The event a redaction removes.
+fn redacted_by(event: &Value) -> Option<&str> {
+    if event["type"] != "m.room.redaction" {
+        return None;
+    }
+    event["content"]["redacts"]
+        .as_str()
+        .or_else(|| event["redacts"].as_str())
+}
+
+/// The events a change of the event cache's list adds or replaces.
+fn diff_events(diff: &VectorDiff<TimelineEvent>) -> Vec<&TimelineEvent> {
+    match diff {
+        VectorDiff::Append { values } | VectorDiff::Reset { values } => values.iter().collect(),
+        VectorDiff::PushFront { value }
+        | VectorDiff::PushBack { value }
+        | VectorDiff::Insert { value, .. }
+        | VectorDiff::Set { value, .. } => vec![value],
+        _ => Vec::new(),
+    }
+}
+
+/// Whether content mentions the user: by ID, or, among `names`, by a name
+/// written as a whole word.
+fn mentions_me(content: &Value, user_id: &UserId, names: &[String]) -> bool {
+    if matching::mentions_user(content, user_id) {
+        return true;
+    }
+    if names.is_empty() {
+        return false;
+    }
+    let text = matching::text_of(content);
+    names.iter().any(|name| {
+        let name = matching::normalize(name);
+        !name.is_empty() && matching::contains(&text, &name, KeywordMatch::WholeWord)
+    })
+}
+
+/// What an edit makes a message say: its `m.new_content`, if the edit is
+/// one, by the message's own sender.
+pub(super) fn new_content<'a>(edit: &'a Value, sender: &str, target: &str) -> Option<&'a Value> {
+    if edit["sender"].as_str() != Some(sender) {
+        return None;
+    }
+    match relation(edit.get("content")?) {
+        Some(("m.replace", edited)) if edited == target => edit.pointer("/content/m.new_content"),
+        _ => None,
+    }
+}
+
+/// Whether a copy of an event is what a redaction left of it.
+pub(super) fn redacted(event: &Value) -> bool {
+    event.pointer("/unsigned/redacted_because").is_some()
+        || event
+            .get("content")
+            .is_some_and(|content| content.as_object().is_some_and(serde_json::Map::is_empty))
+}
+
+/// What a message reads as now, by the one rule every reader of a message
+/// keeps: the content of its newest valid edit (by its own sender, of it)
+/// of which no copy is redacted, among every copy of its edits known here,
+/// cached, bundled or in a page. `None` when it reads as sent, and when the
+/// message itself was redacted: nothing of it is left to read.
+pub(super) fn latest_content(original: &Value, edits: &[Value]) -> Option<Value> {
+    if redacted(original) {
+        return None;
+    }
+    let sender = original["sender"].as_str()?;
+    let target = original["event_id"].as_str()?;
+    let gone: HashSet<&str> = edits
+        .iter()
+        .filter(|edit| redacted(edit))
+        .filter_map(|edit| edit["event_id"].as_str())
+        .collect();
+    edits
+        .iter()
+        .filter(|edit| {
+            edit["event_id"]
+                .as_str()
+                .is_some_and(|id| !gone.contains(id))
+        })
+        .filter_map(|edit| Some((edit, new_content(edit, sender, target)?)))
+        .max_by(|(a, _), (b, _)| {
+            let ts = |edit: &Value| edit["origin_server_ts"].as_u64().unwrap_or_default();
+            ts(a)
+                .cmp(&ts(b))
+                .then_with(|| a["event_id"].as_str().cmp(&b["event_id"].as_str()))
+        })
+        .map(|(_, content)| content.clone())
+}
+
+/// What is left of an event a redaction names, for `latest_content`.
+fn redacted_stub(event_id: &str) -> Value {
+    serde_json::json!({ "event_id": event_id, "content": {} })
+}
+
+impl Active {
+    /// The latest edit the homeserver bundled with an event, readable.
+    pub(super) async fn bundled_edit(&self, room: &Room, event: &Value) -> Option<Value> {
+        let edit = event.pointer("/unsigned/m.relations/m.replace")?;
+        if edit["type"] != ENCRYPTED {
+            return Some(edit.clone());
+        }
+        let raw: Raw<Value> = Raw::new(edit).ok()?;
+        let decrypted = room
+            .decrypt_event(raw.cast_ref_unchecked(), None)
+            .await
+            .ok()?;
+        raw_value(decrypted.raw()).filter(|edit| edit["type"] != ENCRYPTED)
+    }
+
+    /// The names that count besides the user ID, with `names`.
+    async fn mention_names(&self, room: &Room, names: bool) -> Vec<String> {
+        if !names {
+            return Vec::new();
+        }
+        let mut names: Vec<String> = self.book.matcher.name(room).await.into_iter().collect();
+        names.push(self.user_id.localpart().to_owned());
+        names
+    }
+
+    pub(super) async fn mentions(&self, params: MentionsParams) -> Result<Mentions> {
+        let room = self.room(&params.room_id)?;
+        // One look at a room's history at a time, whoever asks: a menu opened
+        // again, the other tab of it, another window.
+        let lock = scan_lock(&self.user_id, room.room_id());
+        let _held = lock.lock().await;
+        let mut options = MessagesOptions::backward();
+        options.from = params.from.clone();
+        options.limit = params.limit.clamp(1, PAGE_LIMIT).into();
+        let messages = room
+            .messages(options)
+            .await
+            .context("loading the room's history")?;
+        let names = self.mention_names(&room, params.names).await;
+
+        // The events of the page short of `until`, newest first.
+        let mut page: Vec<(Value, TimelineEvent)> = Vec::new();
+        let mut reached = false;
+        let mut undecryptable = 0;
+        let newest = messages
+            .chunk
+            .first()
+            .and_then(|event| event.event_id())
+            .map(ToString::to_string);
+        for event in messages.chunk {
+            if params.until.is_some()
+                && event.event_id().map(|id| id.as_str()) == params.until.as_deref()
+            {
+                reached = true;
+                break;
+            }
+            if let Some(raw) = raw_value(event.raw()) {
+                if raw["type"] == ENCRYPTED {
+                    undecryptable += 1;
+                }
+                page.push((raw, event));
+            }
+        }
+        // The room's first event: there is nothing before it, whatever the
+        // homeserver says.
+        let at_start = page.iter().any(|(raw, _)| raw["type"] == "m.room.create");
+        let scanned = clamp_u32(page.len());
+        let oldest_ts = page
+            .iter()
+            .filter_map(|(raw, _)| raw["origin_server_ts"].as_u64())
+            .min();
+        let end = next_page(params.from.as_deref(), messages.end, reached || at_start)?;
+
+        let (found, changed) = self.look_through(&room, page, &names).await;
+
+        Ok(Mentions {
+            found,
+            scanned,
+            undecryptable,
+            newest,
+            oldest_ts,
+            end,
+            reached,
+            changed,
+            names,
+        })
+    }
+
+    /// Where a message is, if it mentions the user as it reads now.
+    async fn found_now(
+        &self,
+        room: &Room,
+        event_id: String,
+        names: &[String],
+    ) -> Option<FoundMention> {
+        let id = OwnedEventId::try_from(event_id.as_str()).ok()?;
+        let (_, raw, shown) = self.with_latest_edit(room, &id).await.ok()?;
+        self.still_mentions(&raw, shown.as_ref(), names)
+            .await
+            .then(|| FoundMention {
+                ts: raw["origin_server_ts"].as_u64().unwrap_or_default(),
+                event_id,
+            })
+    }
+
+    /// Whether a message of others mentions the user as it reads now, from
+    /// a sender who is not ignored.
+    async fn still_mentions(&self, raw: &Value, shown: Option<&Value>, names: &[String]) -> bool {
+        let Some(sender) = raw["sender"].as_str() else {
+            return false;
+        };
+        let Some(content) = raw
+            .get("content")
+            .filter(|c| c.as_object().is_some_and(|c| !c.is_empty()))
+        else {
+            return false;
+        };
+        if sender == self.user_id.as_str()
+            || !matching::notifying_type(raw["type"].as_str().unwrap_or_default())
+        {
+            return false;
+        }
+        if let Ok(sender) = UserId::parse(sender)
+            && self.client.is_user_ignored(&sender).await
+        {
+            return false;
+        }
+        mentions_me(shown.unwrap_or(content), &self.user_id, names)
+    }
+
+    /// What a run of a room's events, newest first, holds for Recent
+    /// Mentions: where the messages of others that mention the user are, as
+    /// they read now, and which events its deletions and edits name, which
+    /// may read differently than when they were found.
+    async fn look_through(
+        &self,
+        room: &Room,
+        page: Vec<(Value, TimelineEvent)>,
+        names: &[String],
+    ) -> (Vec<FoundMention>, Vec<String>) {
+        // Edits the page holds, by the event they edit, and what is left of
+        // the events its deletions name: copies of edits for `latest_content`.
+        let mut edits: HashMap<&str, Vec<Value>> = HashMap::new();
+        for (raw, _) in &page {
+            if let Some(content) = raw.get("content")
+                && let Some(("m.replace", target)) = relation(content)
+            {
+                edits.entry(target).or_default().push(raw.clone());
+            }
+        }
+        let stubs: Vec<Value> = page
+            .iter()
+            .filter_map(|(raw, _)| redacted_by(raw))
+            .map(redacted_stub)
+            .collect();
+        let copies_of = |target: &str| -> Vec<Value> {
+            let mut copies = edits.get(target).cloned().unwrap_or_default();
+            copies.extend(stubs.iter().cloned());
+            copies
+        };
+        let in_page: HashSet<&str> = page
+            .iter()
+            .filter_map(|(raw, _)| raw["event_id"].as_str())
+            .collect();
+        // Whatever a deletion names may be a mention found before, or an
+        // edit of one; so may a message older than the page that it edits.
+        let mut changed: Vec<String> = page
+            .iter()
+            .filter_map(|(raw, _)| redacted_by(raw))
+            .map(str::to_owned)
+            .collect();
+        let outside: Vec<String> = edits
+            .keys()
+            .filter(|target| !in_page.contains(**target))
+            .map(|target| (*target).to_owned())
+            .collect();
+        changed.extend(outside.iter().cloned());
+
+        let mut found: Vec<FoundMention> = Vec::new();
+        for (raw, event) in &page {
+            let Some(event_id) = event.event_id() else {
+                continue;
+            };
+            let Some(sender) = raw["sender"].as_str() else {
+                continue;
+            };
+            let event_type = raw["type"].as_str().unwrap_or_default();
+            if sender == self.user_id.as_str() || !matching::notifying_type(event_type) {
+                continue;
+            }
+            // Removed: nothing is left to mention anyone.
+            let Some(content) = raw
+                .get("content")
+                .filter(|c| c.as_object().is_some_and(|c| !c.is_empty()))
+            else {
+                continue;
+            };
+            if matches!(
+                relation(content),
+                Some(("m.replace" | "m.annotation" | "m.reference", _))
+            ) {
+                continue;
+            }
+            let mut copies = copies_of(event_id.as_str());
+            copies.extend(self.bundled_edit(room, raw).await);
+            let edit = latest_content(raw, &copies);
+            if mentions_me(edit.as_ref().unwrap_or(content), &self.user_id, names) {
+                found.push(FoundMention {
+                    event_id: event_id.to_string(),
+                    ts: raw["origin_server_ts"].as_u64().unwrap_or_default(),
+                });
+            }
+        }
+
+        // A message older than the page that one of its edits makes mention
+        // the user: where it is has to be loaded. A few at a time, and so
+        // many at most for one page; one left out is read again where it
+        // was found before, being among `changed`.
+        let candidates: Vec<String> = outside
+            .into_iter()
+            .filter(|target| {
+                let copies = copies_of(target);
+                copies.iter().any(|edit| {
+                    !redacted(edit)
+                        && !stubs
+                            .iter()
+                            .any(|stub| stub["event_id"] == edit["event_id"])
+                        && edit["sender"].as_str().is_some_and(|sender| {
+                            new_content(edit, sender, target)
+                                .is_some_and(|new| mentions_me(new, &self.user_id, names))
+                        })
+                })
+            })
+            .take(OUTSIDE_LOADS)
+            .collect();
+        let loaded: Vec<FoundMention> = stream::iter(candidates)
+            .map(|target| self.found_now(room, target, names))
+            .buffered(LOADS_AT_ONCE)
+            .filter_map(future::ready)
+            .collect()
+            .await;
+        found.extend(loaded);
+        found.sort_by(|a, b| b.ts.cmp(&a.ts).then_with(|| b.event_id.cmp(&a.event_id)));
+        found.dedup_by(|a, b| a.event_id == b.event_id);
+        (found, changed)
+    }
+
+    /// The mentions among the events of a room this device already holds,
+    /// newest first: shown at once when the menu opens, also offline, before
+    /// the homeserver is asked. They say nothing of how far the history was
+    /// looked through.
+    pub(super) async fn mentions_loaded(&self, params: MentionsParams) -> Result<Mentions> {
+        let room = self.room(&params.room_id)?;
+        let names = self.mention_names(&room, params.names).await;
+        let events = match crate::util::room_event_cache(&room).await {
+            Some((cache, _handles)) => cache
+                .subscribe()
+                .await
+                .map(|(events, _)| events)
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let page: Vec<(Value, TimelineEvent)> = events
+            .into_iter()
+            .rev()
+            .take(params.limit.clamp(1, PAGE_LIMIT) as usize)
+            .filter_map(|event| Some((raw_value(event.raw())?, event)))
+            .collect();
+        let (found, _) = self.look_through(&room, page, &names).await;
+        Ok(Mentions {
+            found,
+            scanned: 0,
+            undecryptable: 0,
+            newest: None,
+            oldest_ts: None,
+            end: None,
+            reached: false,
+            changed: Vec::new(),
+            names,
+        })
+    }
+
+    /// The events of a room that read differently from the moment it is
+    /// asked: those deleted and those edited, as sync brings the deletions
+    /// and edits, with a count that goes up with each.
+    pub(super) async fn event_changes_stream(
+        &self,
+        params: RoomParams,
+        emitter: &Emitter,
+    ) -> Result<()> {
+        /// How many of the latest changes are kept.
+        const KEPT: usize = 256;
+        let room = self.room(&params.room_id)?;
+        let mut changes = EventChanges::default();
+        let Some((cache, _handles)) = crate::util::room_event_cache(&room).await else {
+            emitter.snap(&changes);
+            return future::pending().await;
+        };
+        let (_, mut updates) = cache
+            .subscribe()
+            .await
+            .map_err(|e| BackendError::internal(format!("following the room's events: {e}")))?;
+        emitter.snap(&changes);
+        loop {
+            let named: Vec<String> = match updates.recv().await {
+                Ok(RoomEventCacheUpdate::UpdateTimelineEvents(update)) => update
+                    .diffs
+                    .iter()
+                    .flat_map(diff_events)
+                    .filter_map(|event| raw_value(event.raw()))
+                    .filter_map(|raw| {
+                        redacted_by(&raw).map(str::to_owned).or_else(|| {
+                            match raw.get("content").and_then(relation) {
+                                Some(("m.replace", target)) => Some(target.to_owned()),
+                                _ => None,
+                            }
+                        })
+                    })
+                    .collect(),
+                Ok(_) => continue,
+                // Some were missed: whoever follows reads everything again.
+                Err(RecvError::Lagged(_)) => {
+                    changes.seq += 1;
+                    changes.recent.clear();
+                    changes.missed = changes.seq;
+                    emitter.snap(&changes);
+                    continue;
+                }
+                Err(RecvError::Closed) => return Ok(()),
+            };
+            if named.is_empty() {
+                continue;
+            }
+            for event_id in named {
+                changes.seq += 1;
+                changes.recent.push(EventChange {
+                    seq: changes.seq,
+                    event_id,
+                });
+            }
+            if changes.recent.len() > KEPT {
+                let drop = changes.recent.len() - KEPT;
+                changes.recent.drain(..drop);
+            }
+            emitter.snap(&changes);
+        }
+    }
+
+    /// The names the names tab matches in a room besides the user ID.
+    pub(super) async fn names_to_mention(&self, params: RoomParams) -> Result<Vec<String>> {
+        let room = self.room(&params.room_id)?;
+        Ok(self.mention_names(&room, true).await)
+    }
+
+    /// One message `room.mentions` found, as it reads now.
+    pub(super) async fn mention(&self, params: MentionParams) -> Result<Mention> {
+        let room = self.room(&params.room_id)?;
+        let id = super::timeline::event_id(&params.event_id)?;
+        let (event, raw, shown) = self.with_latest_edit(&room, &id).await?;
+        let names = self.mention_names(&room, params.names).await;
+        if !self.still_mentions(&raw, shown.as_ref(), &names).await {
+            return Ok(Mention { item: None });
+        }
+        let edited = shown.is_some();
+        Ok(Mention {
+            item: self.loose_item(&room, event, shown, edited).await,
+        })
+    }
+}
+
+/// Where the next page goes on from. The homeserver's `end` is it, unless
+/// the page got to where it was to stop or to the room's start. No `end` is
+/// the start of the history; an empty page with one is not. The same place
+/// again is no progress: a failure, not the end.
+fn next_page(from: Option<&str>, end: Option<String>, stop: bool) -> Result<Option<String>> {
+    if stop {
+        return Ok(None);
+    }
+    match end {
+        Some(end) if from == Some(end.as_str()) => Err(BackendError::internal(
+            "the homeserver gave the same place in the history again",
+        )),
+        end => Ok(end),
+    }
+}
+
+/// An account and a room.
+type ScanKey = (OwnedUserId, OwnedRoomId);
+
+/// The lock that keeps looks at one room's history by one account apart.
+fn scan_lock(user_id: &UserId, room_id: &RoomId) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: LazyLock<StdMutex<HashMap<ScanKey, Weak<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(Default::default);
+    let mut locks = LOCKS.lock().unwrap();
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let key = (user_id.to_owned(), room_id.to_owned());
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    lock
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::user_id;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_message_reads_as_its_newest_edit_that_is_not_redacted() {
+        let original = json!({
+            "event_id": "$msg", "sender": "@bob:example.org", "origin_server_ts": 1,
+            "type": "m.room.message", "content": { "msgtype": "m.text", "body": "first" },
+        });
+        let edit = |id: &str, ts: u64, sender: &str, body: &str| {
+            json!({
+                "event_id": id, "sender": sender, "origin_server_ts": ts,
+                "type": "m.room.message",
+                "content": {
+                    "msgtype": "m.text", "body": format!("* {body}"),
+                    "m.new_content": { "msgtype": "m.text", "body": body },
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": "$msg" },
+                },
+            })
+        };
+        let body = |content: Option<Value>| content.map(|c| c["body"].clone());
+        let cached = edit("$edit1", 2, "@bob:example.org", "second");
+        let bundled = edit("$edit2", 3, "@bob:example.org", "third");
+        // A cached edit older than the one the homeserver bundled.
+        assert_eq!(
+            body(latest_content(
+                &original,
+                &[cached.clone(), bundled.clone()]
+            )),
+            Some(json!("third"))
+        );
+        // The bundled edit, redacted on its own since: the cache's copy says
+        // so, whatever the bundle still holds.
+        let bundled_gone = json!({
+            "event_id": "$edit2", "sender": "@bob:example.org", "origin_server_ts": 3,
+            "type": "m.room.message", "content": {},
+            "unsigned": { "redacted_because": { "type": "m.room.redaction" } },
+        });
+        assert_eq!(
+            body(latest_content(
+                &original,
+                &[cached.clone(), bundled.clone(), bundled_gone]
+            )),
+            Some(json!("second"))
+        );
+        // A deletion in a page names it: with no other edit, the original.
+        assert_eq!(
+            latest_content(&original, &[bundled.clone(), redacted_stub("$edit2")]),
+            None
+        );
+        // Someone else's edit is no edit of it.
+        let forged = edit("$edit3", 9, "@eve:example.org", "forged");
+        assert_eq!(
+            body(latest_content(&original, &[cached.clone(), forged])),
+            Some(json!("second"))
+        );
+        // A redacted message reads as nothing, whatever its edits say.
+        let gone = json!({
+            "event_id": "$msg", "sender": "@bob:example.org", "origin_server_ts": 1,
+            "type": "m.room.message", "content": {},
+            "unsigned": { "redacted_because": { "type": "m.room.redaction" } },
+        });
+        assert_eq!(latest_content(&gone, &[cached, bundled]), None);
+    }
+
+    #[test]
+    fn a_mention_is_by_id_or_by_a_name_on_request() {
+        let me = user_id!("@ann:example.org");
+        let pill = json!({
+            "msgtype": "m.text",
+            "body": "Ann: look",
+            "format": "org.matrix.custom.html",
+            "formatted_body": "<a href=\"https://matrix.to/#/@ann:example.org\">Ann</a>: look",
+        });
+        assert!(mentions_me(&pill, me, &[]));
+        // `m.mentions` decides where an event has it.
+        let listed = json!({ "body": "hello", "m.mentions": { "user_ids": ["@ann:example.org"] } });
+        assert!(mentions_me(&listed, me, &[]));
+        let unlisted = json!({ "body": "ann, hello", "m.mentions": {} });
+        assert!(!mentions_me(&unlisted, me, &[]));
+
+        let names = vec!["Annie Doe".to_owned(), "ann".to_owned()];
+        assert!(mentions_me(&unlisted, me, &names));
+        assert!(mentions_me(&json!({ "body": "ask annie doe" }), me, &names));
+        // Whole words only.
+        assert!(!mentions_me(
+            &json!({ "body": "annual report" }),
+            me,
+            &names
+        ));
+        // Not in the quote of the message replied to.
+        let quoted = json!({ "body": "> <@bob:example.org> ann said so\n\nright" });
+        assert!(!mentions_me(&quoted, me, &names));
+    }
+
+    #[test]
+    fn a_redaction_names_what_it_removes() {
+        let new = json!({ "type": "m.room.redaction", "content": { "redacts": "$a" } });
+        assert_eq!(redacted_by(&new), Some("$a"));
+        let old = json!({ "type": "m.room.redaction", "redacts": "$b", "content": {} });
+        assert_eq!(redacted_by(&old), Some("$b"));
+        let message = json!({ "type": "m.room.message", "content": { "redacts": "$c" } });
+        assert_eq!(redacted_by(&message), None);
+    }
+
+    #[test]
+    fn only_an_edit_by_the_sender_of_its_target_counts() {
+        let edit = json!({
+            "sender": "@bob:example.org",
+            "content": {
+                "body": "* hi Ann",
+                "m.new_content": { "body": "hi Ann" },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": "$target" },
+            },
+        });
+        assert_eq!(
+            new_content(&edit, "@bob:example.org", "$target"),
+            Some(&json!({ "body": "hi Ann" }))
+        );
+        assert_eq!(new_content(&edit, "@eve:example.org", "$target"), None);
+        assert_eq!(new_content(&edit, "@bob:example.org", "$other"), None);
+    }
+
+    #[test]
+    fn a_page_goes_on_only_where_the_homeserver_does() {
+        use super::next_page;
+        // More behind it, even with nothing in it.
+        assert_eq!(
+            next_page(Some("t1"), Some("t2".to_owned()), false).unwrap(),
+            Some("t2".to_owned())
+        );
+        // The start of the history.
+        assert_eq!(next_page(Some("t1"), None, false).unwrap(), None);
+        // Got to where it was to stop.
+        assert_eq!(next_page(None, Some("t2".to_owned()), true).unwrap(), None);
+        // The same place again is no progress.
+        assert!(next_page(Some("t2"), Some("t2".to_owned()), false).is_err());
+    }
+}

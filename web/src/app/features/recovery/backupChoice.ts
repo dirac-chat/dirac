@@ -13,3 +13,15 @@ export const backupTurnedOff = (keyBackup: unknown, unstable: unknown): boolean 
   if (typeof enabled === 'boolean') return !enabled;
   return (unstable as { disabled?: unknown } | null | undefined)?.disabled === true;
 };
+
+/**
+ * `backupTurnedOff`, or `undefined` while a setting that could decide is
+ * still being read: `undefined` stands for one not read yet, `null` for one
+ * the account does not have. Nothing is said about the backup until then.
+ */
+export const backupChoice = (keyBackup: unknown, unstable: unknown): boolean | undefined => {
+  const enabled = (keyBackup as { enabled?: unknown } | null | undefined)?.enabled;
+  if (typeof enabled === 'boolean') return !enabled;
+  if (keyBackup === undefined || unstable === undefined) return undefined;
+  return backupTurnedOff(keyBackup, unstable);
+};

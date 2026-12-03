@@ -17,6 +17,7 @@ mod ledger;
 mod loopback;
 mod matching;
 mod media;
+mod mentions;
 mod notifications;
 mod profile;
 mod raw;
@@ -38,16 +39,18 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
     AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, Command,
-    CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDropRecoveryKey,
-    CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
-    CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
-    HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
-    NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomInvite, RoomJoin,
-    RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm,
-    SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom,
-    SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit,
-    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDisableRecoveryPlan,
+    CryptoDropRecoveryKey, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
+    CryptoKeepRecoveryKey, CryptoRecover, CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete,
+    DevicesRename, ErrorCode, EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload,
+    MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
+    NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan,
+    RoomCreate, RoomEventAt, RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave,
+    RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState,
+    RoomSetTyping, RoomStopMentions, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji,
+    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
+    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
+    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
     TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
     VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
     VerificationRequestUser, VerificationScan, VerificationStartSas,
@@ -328,6 +331,8 @@ pub(crate) struct Inner {
     /// Stops each upload in flight that has a progress name, by name:
     /// `media.upload`, and `timeline.sendAttachment` with `direct`.
     uploads: Mutex<std::collections::HashMap<String, futures_util::future::AbortHandle>>,
+    /// Stops each `room.mentions` look that has a `scan` name, by name.
+    scans: Mutex<std::collections::HashMap<String, futures_util::future::AbortHandle>>,
 }
 
 #[derive(Clone)]
@@ -371,6 +376,7 @@ impl AccountBackend {
             summary: SharedObservable::new(summary),
             sso_waiting: Mutex::new(None),
             uploads: Default::default(),
+            scans: Default::default(),
         });
         let starting = inner.clone();
         spawn(async move {
@@ -428,6 +434,39 @@ impl AccountBackend {
                 if let Some(name) = name {
                     inner.uploads.lock().unwrap().remove(&name);
                 }
+                conn.respond(id, result);
+            });
+            return;
+        }
+        if let Request::RoomStopMentions(params) = request {
+            if let Some(abort) = inner.scans.lock().unwrap().remove(&params.scan) {
+                abort.abort();
+            }
+            conn.respond(id, reply::<RoomStopMentions>(()));
+            return;
+        }
+        if let Request::RoomMentions(params) = &request
+            && let Some(name) = params.scan.clone()
+        {
+            let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+            if let Some(old) = inner.scans.lock().unwrap().insert(name.clone(), abort) {
+                old.abort();
+            }
+            spawn(async move {
+                let asker = Asker::new(conn.clone(), id);
+                // Stopping drops the look, and with it its requests.
+                let result = futures_util::future::Abortable::new(
+                    inner.dispatch(request, &asker),
+                    registration,
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    Err(BackendError::new(
+                        ErrorCode::Cancelled,
+                        "the look through the history was stopped",
+                    ))
+                });
+                inner.scans.lock().unwrap().remove(&name);
                 conn.respond(id, result);
             });
             return;
@@ -766,6 +805,9 @@ impl Inner {
                 reply::<TimelineMarkRead>(self.active().await?.mark_read(p).await?)
             }
             Request::EventRaw(p) => reply::<EventRaw>(self.active().await?.event_raw(p).await?),
+            Request::EventItemGet(p) => {
+                reply::<EventItemGet>(self.active().await?.one_event_item(p).await?)
+            }
 
             Request::RoomCreate(p) => reply::<RoomCreate>(self.active().await?.create(p).await?),
             Request::RoomJoin(p) => reply::<RoomJoin>(self.active().await?.join(p).await?),
@@ -785,10 +827,25 @@ impl Inner {
                 reply::<RoomSetTyping>(self.active().await?.set_typing(p).await?)
             }
             Request::RoomVia(p) => reply::<RoomVia>(self.active().await?.via(p).await?),
+            Request::RoomEventAt(p) => {
+                reply::<RoomEventAt>(self.active().await?.event_at(p).await?)
+            }
             Request::RoomMarkRead(p) => {
                 reply::<RoomMarkRead>(self.active().await?.mark_room_read(p).await?)
             }
             Request::RoomWarm(p) => reply::<RoomWarm>(self.active().await?.warm(p).await?),
+            Request::RoomMentions(p) => {
+                reply::<RoomMentions>(self.active().await?.mentions(p).await?)
+            }
+            Request::RoomMention(p) => reply::<RoomMention>(self.active().await?.mention(p).await?),
+            Request::RoomMentionsLoaded(p) => {
+                reply::<RoomMentionsLoaded>(self.active().await?.mentions_loaded(p).await?)
+            }
+            Request::RoomMentionNames(p) => {
+                reply::<RoomMentionNames>(self.active().await?.names_to_mention(p).await?)
+            }
+            // Answered before dispatch.
+            Request::RoomStopMentions(_) => reply::<RoomStopMentions>(()),
             Request::SearchMessages(p) => {
                 reply::<SearchMessages>(self.active().await?.search_messages(p).await?)
             }
@@ -849,9 +906,12 @@ impl Inner {
             Request::CryptoDropRecoveryKey(p) => {
                 reply::<CryptoDropRecoveryKey>(self.active().await?.drop_recovery_key(p).await?)
             }
-            Request::CryptoDisableRecovery(_) => {
-                reply::<CryptoDisableRecovery>(self.active().await?.disable_recovery().await?)
+            Request::CryptoDisableRecovery(p) => {
+                reply::<CryptoDisableRecovery>(self.active().await?.disable_recovery(p).await?)
             }
+            Request::CryptoDisableRecoveryPlan(_) => reply::<CryptoDisableRecoveryPlan>(
+                self.active().await?.disable_recovery_plan().await?,
+            ),
             Request::CryptoBackupInfo(_) => {
                 reply::<CryptoBackupInfo>(self.active().await?.backup_info().await?)
             }
@@ -953,6 +1013,7 @@ impl Inner {
                 Subscribe::Members(p) => active.members_stream(p, emitter).await,
                 Subscribe::RoomState(p) => active.room_state_stream(p, emitter).await,
                 Subscribe::Typing(p) => active.typing_stream(p, emitter).await,
+                Subscribe::EventChangesStream(p) => active.event_changes_stream(p, emitter).await,
                 Subscribe::Notifications(_) => active.notifications_stream(emitter).await,
                 Subscribe::Devices(_) => active.devices_stream(emitter).await,
                 Subscribe::SearchIndexStream(_) => active.search_index_stream(emitter).await,
