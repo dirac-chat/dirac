@@ -8764,8 +8764,9 @@ impl Drop for OtherClient {
 /// The account's status message, set in another client while Dirac is in
 /// use, stays on the homeserver: every heartbeat reads it first and is
 /// taken, a heartbeat whose read failed is not sent, a read the homeserver
-/// cannot answer for an account in no room is followed by no change, and
-/// signing out tells nothing.
+/// cannot answer for an account in no room is followed by no change, a
+/// read that comes back once the account is no longer shown is followed by
+/// none either, and signing out tells nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_status_set_elsewhere_stays() {
     let Some((homeserver, accounts)) = live() else {
@@ -8785,7 +8786,13 @@ async fn a_status_set_elsewhere_stays() {
     let fail_read = Arc::new(std::sync::atomic::AtomicBool::new(false));
     // Continuwuity's answer for the presence of an account in no room.
     let not_found = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let (record, fail, missing) = (told.clone(), fail_read.clone(), not_found.clone());
+    let hold_read = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (record, fail, missing, hold) = (
+        told.clone(),
+        fail_read.clone(),
+        not_found.clone(),
+        hold_read.clone(),
+    );
     let proxy = Proxy::start(&homeserver, move |seen| {
         use std::sync::atomic::Ordering::SeqCst;
         if seen.path.starts_with("/_tuwunel/") {
@@ -8803,6 +8810,8 @@ async fn a_status_set_elsewhere_stays() {
             )
         } else if fail.swap(false, SeqCst) {
             Verdict::Answer(500, json!({ "errcode": "M_UNKNOWN", "error": "Try again" }))
+        } else if hold.swap(false, SeqCst) {
+            Verdict::Hold(std::time::Duration::from_secs(3))
         } else {
             Verdict::Forward
         }
@@ -8914,6 +8923,25 @@ async fn a_status_set_elsewhere_stays() {
     );
     let seen = elsewhere.presence(&elsewhere.user_id).await;
     assert_eq!(seen["status_msg"], "Out to lunch", "{seen}");
+
+    // A read still out when the last window closes is followed by no
+    // change: the account's presence ends with the window.
+    let reads_before = reads();
+    hold_read.store(true, std::sync::atomic::Ordering::SeqCst);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    while reads() == reads_before {
+        assert!(std::time::Instant::now() < deadline, "no read");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let before = puts();
+    ui.unsubscribe(window);
+    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    assert_eq!(puts(), before, "{:?}", proxy.lines("/presence/"));
+    let window = ui
+        .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
+        .await;
+    wait_for(before + 1, 40).await;
+    let _ = window;
 
     // Signing out tells nothing: the homeserver's own timeout takes the
     // account offline, as it did for Dirac 1.9.

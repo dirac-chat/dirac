@@ -45,9 +45,11 @@
 //! [`HEARTBEAT`]: Synapse marks a device offline about half a minute after
 //! it last heard from it outside a classic `/sync`.
 //!
-//! The checks of other users stop at once while the app is in the
-//! background ([`set_in_background`]: Android pauses the activity, and its
-//! frozen page may never say it is hidden).
+//! While the app is in the background ([`set_in_background`]: Android
+//! pauses the activity, and its frozen page may never say it is hidden),
+//! the checks of other users stop at once, nothing is told, and the sync's
+//! parameter says offline, so the homeserver lets the account go as it did
+//! when Dirac 1.9's page was frozen; back in front, both return.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -1340,8 +1342,13 @@ pub(crate) async fn own_task(active: Arc<Active>) {
     loop {
         // A window replaced by another (a reload) changes nothing.
         sleep(OWN_SETTLE).await;
-        let syncing = matches!(sync_states.get(), SyncState::Running);
-        let for_sync = sync_presence(presence.own.lock().unwrap().windows);
+        // In the background (Android), the account is told nothing and its
+        // sync says offline, so that the homeserver lets it go as it did
+        // when Dirac 1.9's page was suspended; back in front, both return.
+        let background = in_background();
+        let syncing = matches!(sync_states.get(), SyncState::Running) && !background;
+        let windows = presence.own.lock().unwrap().windows;
+        let for_sync = sync_presence(if background { 0 } else { windows });
         if for_sync != in_sync {
             in_sync = for_sync;
             let _ = active
@@ -1502,15 +1509,25 @@ fn sdk_state(state: PresenceState) -> SdkPresence {
     }
 }
 
+/// Whether the account's state is still to be told: a window shows the
+/// account, its sync runs, and the app is not in the background.
+fn still_wanted(active: &Active) -> bool {
+    let syncing = matches!(active.sync.state().get(), SyncState::Running) && !in_background();
+    active.presence.own.lock().unwrap().wanted(syncing) == PresenceState::Online
+}
+
 /// Tells the homeserver `state`, reading the account's presence first so
 /// that its status message stays as it is now (Synapse and Continuwuity
 /// clear one a change leaves out, and another client may have set it), and
 /// afterwards reads the state back once to find a homeserver that keeps no
 /// presence.
 ///
-/// A read that fails sends no change, and neither does a pause the
-/// homeserver asked for while the read was out; no status is kept from one
-/// tell to the next.
+/// Whether the state is still wanted is looked at again right before the
+/// read, which may have waited out a pause, and right before the change:
+/// once the last window is gone, the sync stopped or the app went to the
+/// background, nothing more is sent. A read that fails sends no change,
+/// and neither does a pause the homeserver asked for while the read was
+/// out; no status is kept from one tell to the next.
 ///
 /// The API has no conditional change, and a change that leaves the status
 /// out clears it, so what is left is the time between the homeserver
@@ -1520,6 +1537,9 @@ async fn tell(active: &Active, state: PresenceState) {
     let presence = &active.presence;
     let client = &active.client;
     turn(presence).await;
+    if !still_wanted(active) {
+        return;
+    }
     let status_msg = match fetch(client, &active.user_id).await {
         // Synapse answers a bare `offline` both when it keeps no presence
         // and for an account that never had any: telling and reading back
@@ -1554,9 +1574,9 @@ async fn tell(active: &Active, state: PresenceState) {
         }
     };
     let read = Instant::now();
-    if presence.schedule.lock().unwrap().paused(read).is_some() {
-        // A limit came while the read was out: the read is not followed by
-        // a change.
+    if presence.schedule.lock().unwrap().paused(read).is_some() || !still_wanted(active) {
+        // A limit came while the read was out, or the account is no longer
+        // shown: the read is not followed by a change.
         return;
     }
 

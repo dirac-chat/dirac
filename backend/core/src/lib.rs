@@ -256,9 +256,9 @@ impl Backend {
     }
 
     /// Tells the backend the app went to the background (Android paused it)
-    /// or came back: in the background no account asks about presence, and
-    /// every account is told offline. Also before the backend starts:
-    /// [`set_in_background`].
+    /// or came back: in the background no account asks about presence or
+    /// tells its own, and every account's sync says offline. Also before
+    /// the backend starts: [`set_in_background`].
     pub fn set_in_background(&self, background: bool) {
         set_in_background(background);
         for account in self.inner.accounts.lock().unwrap().values() {
