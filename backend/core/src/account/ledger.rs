@@ -614,6 +614,11 @@ pub(crate) struct Pacer {
     /// When the next page may go (ms).
     next: Mutex<u64>,
     changed: tokio::sync::Notify,
+    /// Rooms whose timeline the user has open: not paged back for the
+    /// counts (the timeline pages back itself, and the user reads it).
+    viewed: Mutex<HashMap<OwnedRoomId, u32>>,
+    /// Where a room the user closed is announced, to be counted again.
+    closed: broadcast::Sender<OwnedRoomId>,
 }
 
 fn now_ms() -> u64 {
@@ -621,9 +626,11 @@ fn now_ms() -> u64 {
 }
 
 impl Pacer {
-    fn new(interval: Duration) -> Self {
+    fn new(interval: Duration, closed: broadcast::Sender<OwnedRoomId>) -> Self {
         Self {
             interval,
+            viewed: Mutex::default(),
+            closed,
             open: watch::channel(true).0,
             acting: Mutex::default(),
             waiting: Mutex::default(),
@@ -637,6 +644,22 @@ impl Pacer {
     pub fn set_open(&self, open: bool) {
         self.open.send_replace(open);
         self.changed.notify_waiters();
+    }
+
+    /// Keeps the room from being paged back for the counts while the
+    /// returned guard lives.
+    pub fn viewing(self: &Arc<Self>, room_id: &RoomId) -> Viewing {
+        *self
+            .viewed
+            .lock()
+            .unwrap()
+            .entry(room_id.to_owned())
+            .or_default() += 1;
+        Viewing(self.clone(), room_id.to_owned())
+    }
+
+    fn viewed(&self, room_id: &RoomId) -> bool {
+        self.viewed.lock().unwrap().contains_key(room_id)
     }
 
     /// Holds history while the returned guard lives, and for a while after.
@@ -694,6 +717,28 @@ impl Pacer {
     }
 }
 
+/// A room the user has open; see `Pacer::viewing`.
+pub(crate) struct Viewing(Arc<Pacer>, OwnedRoomId);
+
+impl Drop for Viewing {
+    fn drop(&mut self) {
+        let closed = {
+            let mut viewed = self.0.viewed.lock().unwrap();
+            let count = viewed.entry(self.1.clone()).or_default();
+            *count = count.saturating_sub(1);
+            let closed = *count == 0;
+            if closed {
+                viewed.remove(&self.1);
+            }
+            closed
+        };
+        if closed {
+            // Counted again, and paged back if it is still behind.
+            let _ = self.0.closed.send(self.1.clone());
+        }
+    }
+}
+
 /// Something the user does in a timeline; see `Pacer::acting`.
 pub(crate) struct Acting(Arc<Pacer>);
 
@@ -746,12 +791,13 @@ struct Chases {
 
 impl Default for Chases {
     fn default() -> Self {
+        let ended = broadcast::channel(64).0;
         Self {
             chased: Arc::default(),
             retry: RETRY_AFTER,
             running: Arc::new(Semaphore::new(CHASES_AT_ONCE)),
-            ended: broadcast::channel(64).0,
-            pacer: Arc::new(Pacer::new(PAGE_EVERY)),
+            pacer: Arc::new(Pacer::new(PAGE_EVERY, ended.clone())),
+            ended,
         }
     }
 }
@@ -806,10 +852,18 @@ impl Chases {
                 if Self::spent(&chased, &room_id, &target.receipt) {
                     break;
                 }
+                if pacer.viewed(&room_id) {
+                    how = How::Yielded;
+                    break;
+                }
                 // Each page waits its turn: after the room list, behind
                 // what the user does, a few at a time, the rooms with the
                 // latest activity first.
                 pacer.turn(target.priority).await;
+                if pacer.viewed(&room_id) {
+                    how = How::Yielded;
+                    break;
+                }
                 let Ok(_permit) = running.acquire().await else {
                     how = How::Failed;
                     break;
@@ -894,7 +948,7 @@ impl Chases {
         {
             chase.running = waiting;
             match how {
-                How::Waited => {}
+                How::Waited | How::Yielded => {}
                 How::Reached => *chase = Chase::default(),
                 How::Short { .. } | How::Failed => {
                     chase.stuck = true;
@@ -930,6 +984,8 @@ enum How {
     Short { fetched: usize },
     /// The wait after a failure is over.
     Waited,
+    /// The user opened the room: it is paged back again once closed.
+    Yielded,
 }
 
 impl How {

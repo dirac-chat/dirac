@@ -79,7 +79,8 @@ impl Lab {
                 // Failed fetches are tried again at once.
                 book.chases.retry = Duration::from_millis(1);
                 // Pages go at once.
-                book.chases.pacer = Arc::new(super::Pacer::new(Duration::ZERO));
+                book.chases.pacer =
+                    Arc::new(super::Pacer::new(Duration::ZERO, book.chases.ended.clone()));
                 book
             }),
             rules: Arc::new(Rules::new(UnreadRules::default())),
@@ -1096,4 +1097,43 @@ async fn a_failed_count_leaves_the_driver_counting() {
     let room_id = lab.room_id.clone();
     let published = lab.book.published(&room_id).map(|counting| counting.counts);
     assert_eq!(published, Some(counts(3, 0)));
+}
+
+/// A room the user has open is not paged back for its count (its timeline
+/// does that as the user scrolls); once it is closed it is, to the exact
+/// count.
+#[tokio::test]
+async fn an_open_room_is_not_paged_back_for_its_count() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one.clone()], (1, 0)).await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    let two = lab.message("$two");
+    let three = lab.message("$three");
+    lab.history("gap", vec![two, one], Some("older")).await;
+    lab.sync_with(vec![three], (2, 0), Some("gap"), None).await;
+    let viewing = lab.book.pacer().viewing(&lab.room_id);
+    let mut caught_up = lab.book.caught_up();
+    assert!(lab.count().await.behind);
+    let _ = tokio::time::timeout(Duration::from_millis(300), caught_up.recv()).await;
+    assert!(lab.count().await.behind, "an open room was paged back");
+    let requests = lab.server.server().received_requests().await.unwrap();
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.url.path().ends_with("/messages")),
+        "history was fetched for an open room"
+    );
+    drop(viewing);
+    assert_eq!(lab.settle().await.counts, counts(2, 0));
+    lab.assert_never_back();
 }

@@ -753,6 +753,9 @@ impl Active {
             .await?;
         drop(acting);
         let room = self.room(&params.room_id)?;
+        // While the room is open, the unread counts fetch none of its
+        // history: the timeline does, as the user scrolls.
+        let _viewing = self.book.pacer().viewing(room.room_id());
         let mut rules = self.unread_rules.subscribe();
         let mut renamed = self.book.matcher.renamed();
         let mut refreshed = self.book.matcher.refreshed();
