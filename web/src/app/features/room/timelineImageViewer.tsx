@@ -9,6 +9,7 @@ import {
   ImageViewerMetadata,
   ImageViewerResolvedImage,
 } from '../../components/image-viewer';
+import { oneAtATime } from '../../components/image-viewer/galleryThumbnails';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
@@ -83,7 +84,10 @@ type OverlayProps = {
   onNavigateNext: () => void;
   onClose: () => void;
   onSelect: (eventId: string) => void;
-  resolveThumbnail: (image: TimelineImage) => Promise<ImageViewerResolvedImage | null>;
+  resolveThumbnail: (
+    image: TimelineImage,
+    signal?: AbortSignal
+  ) => Promise<ImageViewerResolvedImage | null>;
 };
 
 /**
@@ -110,7 +114,7 @@ function TimelineImageViewerOverlay({
         id: image.eventId,
         alt: image.alt,
         spoiler: visibilityOf(image, hidden).blurred,
-        resolveThumbnail: () => resolveThumbnail(image),
+        resolveThumbnail: (signal) => resolveThumbnail(image, signal),
       })),
     [images, hidden, resolveThumbnail]
   );
@@ -238,10 +242,17 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
     [mx, useAuthentication]
   );
 
+  // Encrypted originals are large: the strip loads them one at a time, and
+  // not at all for a tile scrolled away before its turn.
+  const [loadOriginal] = useState(oneAtATime);
+
   // The gallery strip's small picture: the event's own thumbnail when it has
   // one, else a thumbnail of the original (or the original, when encrypted).
   const resolveThumbnail = useCallback(
-    async (image: TimelineImage): Promise<ImageViewerResolvedImage | null> => {
+    async (
+      image: TimelineImage,
+      signal?: AbortSignal
+    ): Promise<ImageViewerResolvedImage | null> => {
       const candidates: Array<{
         url: string;
         encInfo?: EncryptedAttachmentInfo;
@@ -266,15 +277,12 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
       return candidates.reduce<Promise<ImageViewerResolvedImage | null>>(
         async (previous, candidate) => {
           const found = await previous;
-          if (found) return found;
+          if (found || signal?.aborted) return found;
+          const load = () =>
+            resolveImage('thumbnail', candidate.url, candidate.encInfo, candidate.mimeType, true);
+          const original = candidate.url === image.url && !!candidate.encInfo;
           try {
-            return await resolveImage(
-              'thumbnail',
-              candidate.url,
-              candidate.encInfo,
-              candidate.mimeType,
-              true
-            );
+            return await (original ? loadOriginal(load, signal) : load());
           } catch {
             return null;
           }
@@ -282,7 +290,7 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
         Promise.resolve(null)
       );
     },
-    [resolveImage]
+    [resolveImage, loadOriginal]
   );
 
   // Shows a picture: its name and details at once, the picture itself once

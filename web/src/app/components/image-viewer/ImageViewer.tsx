@@ -28,6 +28,7 @@ import { ImageViewerMetadataPanelTab, settingsAtom } from '../../state/settings'
 import type { GenerationMetadataSummary } from './generationMetadata';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
+import { tilesToRelease } from './galleryThumbnails';
 
 const GALLERY_ITEM_WIDTH = 96;
 const GALLERY_ITEM_HEIGHT = 64;
@@ -83,7 +84,11 @@ export type ImageViewerGalleryItem = {
   id: string;
   alt: string;
   thumbnailSrc?: string;
-  resolveThumbnail?: () => Promise<ImageViewerResolvedImage | null>;
+  /**
+   * Loads the tile's picture. The signal aborts once the tile is scrolled
+   * away; what it gives then is let go.
+   */
+  resolveThumbnail?: (signal?: AbortSignal) => Promise<ImageViewerResolvedImage | null>;
   // Locally hidden or Matrix-spoilered at viewer-open time. Such images stay
   // blurred (big image + thumbnail) until revealed within this viewer session.
   spoiler?: boolean;
@@ -535,7 +540,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     >({});
     const thumbnailStateRef = useRef(thumbnailStateMap);
     thumbnailStateRef.current = thumbnailStateMap;
-    const thumbnailLoadRef = useRef<Map<string, Promise<void>>>(new Map());
+    // The load under way for each tile; a load no longer here is let go.
+    const thumbnailLoadRef = useRef<Map<string, AbortController>>(new Map());
     const thumbnailObjectUrlsRef = useRef<Map<string, string>>(new Map());
     const characterCardCacheRef = useRef<Map<string, CharacterCardSummary | null>>(new Map());
     const generationMetadataCacheRef = useRef<Map<string, GenerationMetadataSummary | null>>(
@@ -1050,6 +1056,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         characterCardLoadSeqRef.current += 1;
         generationMetadataLoadSeqRef.current += 1;
         extraMetadataDataLoadRef.current.clear();
+        thumbnailLoadRef.current.forEach((load) => load.abort());
+        thumbnailLoadRef.current.clear();
         thumbnailObjectUrlsRef.current.forEach((objectUrl) => URL.revokeObjectURL(objectUrl));
         thumbnailObjectUrlsRef.current.clear();
       },
@@ -1058,8 +1066,10 @@ export const ImageViewer = as<'div', ImageViewerProps>(
 
     useEffect(() => {
       const validIds = new Set(galleryList.map((item) => item.id));
-      thumbnailLoadRef.current.forEach((_, key) => {
-        if (!validIds.has(key)) thumbnailLoadRef.current.delete(key);
+      thumbnailLoadRef.current.forEach((load, key) => {
+        if (validIds.has(key)) return;
+        load.abort();
+        thumbnailLoadRef.current.delete(key);
       });
       thumbnailObjectUrlsRef.current.forEach((objectUrl, key) => {
         if (validIds.has(key)) return;
@@ -1093,9 +1103,17 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         },
       }));
 
-      const loadPromise = item
-        .resolveThumbnail()
+      const load = new AbortController();
+      thumbnailLoadRef.current.set(item.id, load);
+      const stillWanted = () => thumbnailLoadRef.current.get(item.id) === load;
+      item
+        .resolveThumbnail(load.signal)
         .then((resolved) => {
+          // The tile was scrolled away, or the strip closed, meanwhile.
+          if (!stillWanted()) {
+            if (resolved?.ownedSrc) URL.revokeObjectURL(resolved.src);
+            return;
+          }
           if (!resolved) {
             setThumbnailStateMap((state) => ({
               ...state,
@@ -1124,6 +1142,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
           }));
         })
         .catch(() => {
+          if (!stillWanted()) return;
           setThumbnailStateMap((state) => ({
             ...state,
             [item.id]: {
@@ -1132,11 +1151,43 @@ export const ImageViewer = as<'div', ImageViewerProps>(
           }));
         })
         .finally(() => {
-          thumbnailLoadRef.current.delete(item.id);
+          if (stillWanted()) thumbnailLoadRef.current.delete(item.id);
         });
-
-      thumbnailLoadRef.current.set(item.id, loadPromise);
     }, []);
+
+    // The pictures of tiles scrolled far away are let go, and loaded again
+    // when they come back: the strip holds those near what it shows.
+    const galleryIndexById = useMemo(
+      () => new Map(galleryList.map((item, index) => [item.id, index])),
+      [galleryList]
+    );
+    useEffect(() => {
+      if (!galleryVisible || virtualItems.length === 0) return;
+      const held = new Map<string, number>();
+      const indexOf = (id: string) => galleryIndexById.get(id) ?? -1;
+      thumbnailObjectUrlsRef.current.forEach((_, id) => held.set(id, indexOf(id)));
+      thumbnailLoadRef.current.forEach((_, id) => held.set(id, indexOf(id)));
+      const release = tilesToRelease(
+        held,
+        virtualItems[0].index,
+        virtualItems[virtualItems.length - 1].index
+      );
+      if (release.length === 0) return;
+      release.forEach((id) => {
+        thumbnailLoadRef.current.get(id)?.abort();
+        thumbnailLoadRef.current.delete(id);
+        const objectUrl = thumbnailObjectUrlsRef.current.get(id);
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        thumbnailObjectUrlsRef.current.delete(id);
+      });
+      setThumbnailStateMap((state) => {
+        const next = { ...state };
+        release.forEach((id) => {
+          delete next[id];
+        });
+        return next;
+      });
+    }, [galleryVisible, virtualItems, galleryIndexById]);
 
     useEffect(() => {
       if (!galleryVisible) return;
