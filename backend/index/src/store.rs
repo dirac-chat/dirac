@@ -38,7 +38,7 @@ pub use rusqlite::Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// The version of the schema this code writes.
-const SCHEMA: i64 = 6;
+const SCHEMA: i64 = 7;
 /// How often a checkpoint that is kept busy is tried (`Index::scrub`).
 const CHECKPOINT_TRIES: u64 = 50;
 /// From how many messages, at least, a deleted room's words leave the word
@@ -73,7 +73,9 @@ CREATE TABLE rooms (
     retry_at INTEGER NOT NULL DEFAULT 0,
     error TEXT,
     -- When the room last had a page fetched, to take turns.
-    turn INTEGER NOT NULL DEFAULT 0
+    turn INTEGER NOT NULL DEFAULT 0,
+    -- Messages let go unread: they waited too long for their keys.
+    missing INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 CREATE TABLE messages (
     -- In the order of the timestamps (see `message_id`), which is the order
@@ -995,8 +997,8 @@ impl Index {
             stmt.query_map([], |r| r.get(0))?.collect::<Result<_>>()?
         };
         let mut stmt = self.conn.prepare(
-            "SELECT room_id, picked, back_state, messages, oldest, newest, failures, error \
-             FROM rooms WHERE messages > 0 OR picked = 1 OR back_state > 0 \
+            "SELECT room_id, picked, back_state, messages, oldest, newest, failures, error, \
+             missing FROM rooms WHERE messages > 0 OR picked = 1 OR back_state > 0 \
              OR room_id IN (SELECT room_id FROM sealed) ORDER BY room_id",
         )?;
         let rooms = stmt
@@ -1006,12 +1008,18 @@ impl Index {
                 let back_state: i64 = r.get(2)?;
                 let failures: i64 = r.get(6)?;
                 let error: Option<String> = r.get(7)?;
+                let missing = r.get::<_, i64>(8)? as u64;
                 let history = if !picked {
                     HistoryState::NotPicked
                 } else if failures > 0 {
                     HistoryState::Retrying
                 } else if back_state == 2 && !gaps.contains(&room_id) {
-                    HistoryState::Complete
+                    // Fetched, but what was let go is not in.
+                    if missing > 0 {
+                        HistoryState::Incomplete
+                    } else {
+                        HistoryState::Complete
+                    }
                 } else {
                     HistoryState::Fetching
                 };
@@ -1024,6 +1032,7 @@ impl Index {
                     oldest: r.get::<_, Option<i64>>(4)?.map(|t| t as u64),
                     newest: r.get::<_, Option<i64>>(5)?.map(|t| t as u64),
                     error: if failures > 0 { error } else { None },
+                    missing,
                 })
             })?
             .collect::<Result<Vec<_>>>()?;
@@ -1070,17 +1079,30 @@ impl Index {
         self.prune_sealed_past(SEALED_MAX_AGE_MS, SEALED_MAX)
     }
 
+    /// Each room's count of what was let go (`rooms.missing`) grows by what
+    /// goes from it, so that its history is not shown as complete.
     fn prune_sealed_past(&self, max_age_ms: i64, max: i64) -> Result<()> {
-        self.conn.execute(
-            &format!("DELETE FROM sealed WHERE stored < {} - ?1", now_ms()),
-            [max_age_ms],
-        )?;
-        self.conn.execute(
-            "DELETE FROM sealed WHERE event_id IN (SELECT event_id FROM sealed \
-             ORDER BY ts DESC LIMIT -1 OFFSET ?1)",
-            [max],
-        )?;
-        Ok(())
+        let tx = self.conn.unchecked_transaction()?;
+        let old = format!("stored < {} - ?1", now_ms());
+        let beyond =
+            "event_id IN (SELECT event_id FROM sealed ORDER BY ts DESC LIMIT -1 OFFSET ?1)";
+        for (which, bound) in [(old.as_str(), max_age_ms), (beyond, max)] {
+            let gone: Vec<(String, i64)> = tx
+                .prepare(&format!(
+                    "SELECT room_id, COUNT(*) FROM sealed WHERE {which} GROUP BY room_id"
+                ))?
+                .query_map([bound], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_>>()?;
+            for (room_id, count) in &gone {
+                ensure_room(&tx, room_id)?;
+                tx.execute(
+                    "UPDATE rooms SET missing = missing + ?2 WHERE room_id = ?1",
+                    params![room_id, count],
+                )?;
+            }
+            tx.execute(&format!("DELETE FROM sealed WHERE {which}"), [bound])?;
+        }
+        tx.commit()
     }
 
     fn sealed_to_retry(&self, limit: u32) -> Result<Vec<Sealed>> {

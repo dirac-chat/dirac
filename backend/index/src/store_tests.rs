@@ -950,6 +950,57 @@ fn sealed_events_wait_a_while_and_come_a_page_at_a_time() {
     assert_eq!(index.sealed_to_retry(10).unwrap().len(), 2);
 }
 
+/// A room whose history is fetched is not shown complete once sealed
+/// events of it were let go unread; deleting its index starts it afresh.
+#[test]
+fn a_room_that_let_sealed_events_go_is_not_complete() {
+    let mut index = Index::in_memory().unwrap();
+    index.pick(ROOM, true).unwrap();
+    index
+        .conn
+        .execute("UPDATE rooms SET back_state = 2 WHERE room_id = ?1", [ROOM])
+        .unwrap();
+    let sealed = |id: &str, ts: u64| {
+        Change::Sealed(Sealed {
+            event_id: id.to_owned(),
+            room_id: ROOM.to_owned(),
+            session_id: "s".to_owned(),
+            ts,
+            raw: "{}".to_owned(),
+        })
+    };
+    apply(
+        &mut index,
+        (1..=4).map(|n| sealed(&format!("$e{n}"), n)).collect(),
+    );
+    assert_eq!(index_room(&index).history, HistoryState::Complete);
+    assert_eq!(index_room(&index).missing, 0);
+    // One waited too long, and one is past the most that wait.
+    index
+        .conn
+        .execute("UPDATE sealed SET stored = 0 WHERE event_id = '$e4'", [])
+        .unwrap();
+    index.prune_sealed_past(1_000_000, 2).unwrap();
+    assert_eq!(index_room(&index).history, HistoryState::Incomplete);
+    assert_eq!(index_room(&index).missing, 2);
+    assert_eq!(index_room(&index).waiting_for_keys, 2);
+    // Deleted and picked again, it is fetched afresh.
+    index.forget(ROOM, false).unwrap();
+    index.pick(ROOM, true).unwrap();
+    assert_eq!(index_room(&index).missing, 0);
+    assert_eq!(index_room(&index).history, HistoryState::Fetching);
+}
+
+fn index_room(index: &Index) -> IndexedRoom {
+    index
+        .state()
+        .unwrap()
+        .rooms
+        .into_iter()
+        .find(|room| room.room_id == ROOM)
+        .expect("the room")
+}
+
 /// Requests a worker that went away may have written are asked again of
 /// the next one: each changes nothing the second time.
 #[test]

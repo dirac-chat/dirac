@@ -408,7 +408,7 @@ protocolVersion: number, };
 /**
  * How far a room's history is indexed.
  */
-export type HistoryState = "notPicked" | "fetching" | "retrying" | "complete";
+export type HistoryState = "notPicked" | "fetching" | "retrying" | "complete" | "incomplete";
 
 /**
  * `homeserver.features`: what the account's homeserver offers, for the
@@ -508,7 +508,13 @@ waitingForKeys: number,
 /**
  * What went wrong last while fetching, while it is retried.
  */
-error?: string, };
+error?: string,
+/**
+ * Messages this device let go unread: they waited too long for their
+ * keys. They come back only if the room's index is deleted and its
+ * history fetched again.
+ */
+missing: number, };
 
 export type ItemParams = { roomId: string, focus: Focus, itemId: string, };
 

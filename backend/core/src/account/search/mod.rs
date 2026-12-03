@@ -697,12 +697,18 @@ impl SearchIndex {
     /// brought may have been missed.
     async fn fill_picked(&self) {
         for room_id in self.picked_rooms() {
-            let _ = self
+            let added = self
                 .change(Op::AddGap {
                     room_id,
                     token: None,
                 })
                 .await;
+            // Not recorded: tried again at the next turn, or the room would
+            // show as complete without what was missed.
+            if added.is_err() {
+                self.missed
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         self.wake.notify_one();
     }

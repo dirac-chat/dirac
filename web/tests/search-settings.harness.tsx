@@ -115,6 +115,7 @@ const row = (roomId: string, messages: number, picked = false): IndexedRoom => (
   picked,
   history: picked ? 'fetching' : 'notPicked',
   waitingForKeys: 0,
+  missing: 0,
 });
 if (!empty) {
   fixtures.forEach((fixture) => {

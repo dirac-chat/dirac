@@ -316,6 +316,11 @@ pub struct IndexedRoom {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub error: Option<String>,
+    /// Messages this device let go unread: they waited too long for their
+    /// keys. They come back only if the room's index is deleted and its
+    /// history fetched again.
+    #[serde(default)]
+    pub missing: u64,
 }
 
 /// How far a room's history is indexed.
@@ -331,4 +336,6 @@ pub enum HistoryState {
     /// Everything back to the room's beginning (as far as the account can
     /// see) is in, and what arrives is added.
     Complete,
+    /// Fetched like `Complete`, but some messages are not in (`missing`).
+    Incomplete,
 }

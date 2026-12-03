@@ -96,6 +96,7 @@ const indexState = (): IndexState => ({
           picked: true,
           history: 'fetching',
           waitingForKeys: 0,
+          missing: 0,
         },
       ]
     : [],
