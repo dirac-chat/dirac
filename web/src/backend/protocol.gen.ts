@@ -862,7 +862,12 @@ shortcode?: string, count: number,
  */
 latest: number, };
 
-export type ReactionGroup = { key: string, senders: Array<ReactionSender>, };
+/**
+ * The reactions with one key, and the shortcode a custom emoji (an `mxc://`
+ * key) was sent with. Groups come in the order they are shown: the most
+ * given first, and equal counts in the order they reached that count.
+ */
+export type ReactionGroup = { key: string, senders: Array<ReactionSender>, shortcode?: string, };
 
 /**
  * Reactions a message must have: one of `keys` (by anyone, or by

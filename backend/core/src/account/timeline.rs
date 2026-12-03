@@ -254,6 +254,35 @@ impl Timelines {
     }
 }
 
+/// Reaction groups in the order they are shown: the most given first, and
+/// equal counts in the order they reached that count. That is the order of
+/// sorting by count again, keeping ties in place, after each reaction in the
+/// order they were sent, so it is the same wherever and whenever the
+/// reactions are shown.
+fn shown_order(groups: Vec<ReactionGroup>) -> Vec<ReactionGroup> {
+    let mut given: Vec<(u64, usize)> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(group, g)| g.senders.iter().map(move |sender| (sender.ts, group)))
+        .collect();
+    // A stable sort: reactions sent at the same moment keep their order.
+    given.sort_by_key(|(ts, _)| *ts);
+    let mut counts = vec![0usize; groups.len()];
+    let mut order: Vec<usize> = Vec::with_capacity(groups.len());
+    for (_, group) in given {
+        counts[group] += 1;
+        if !order.contains(&group) {
+            order.push(group);
+        }
+        order.sort_by_key(|group| std::cmp::Reverse(counts[*group]));
+    }
+    let mut groups: Vec<Option<ReactionGroup>> = groups.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .filter_map(|group| groups[group].take())
+        .collect()
+}
+
 fn event_id(event_id: &str) -> Result<OwnedEventId> {
     EventId::parse(event_id).map_err(|e| BackendError::bad_request(format!("event ID: {e}")))
 }
@@ -545,21 +574,23 @@ impl Active {
             },
             send_state,
             body: body(content, raw, unsigned(item)),
-            reactions: item
-                .reactions()
-                .iter()
-                .map(|(key, senders)| ReactionGroup {
-                    key: key.clone(),
-                    senders: senders
-                        .iter()
-                        .map(|(user_id, info)| ReactionSender {
-                            user_id: user_id.to_string(),
-                            ts: info.timestamp.0.into(),
-                            pending: info.send_state.is_some(),
-                        })
-                        .collect(),
-                })
-                .collect(),
+            reactions: shown_order(
+                item.reactions()
+                    .iter()
+                    .map(|(key, senders)| ReactionGroup {
+                        key: key.clone(),
+                        senders: senders
+                            .iter()
+                            .map(|(user_id, info)| ReactionSender {
+                                user_id: user_id.to_string(),
+                                ts: info.timestamp.0.into(),
+                                pending: info.send_state.is_some(),
+                            })
+                            .collect(),
+                        shortcode: senders.values().find_map(|info| info.shortcode.clone()),
+                    })
+                    .collect(),
+            ),
             receipts: item
                 .read_receipts()
                 .iter()
@@ -1411,6 +1442,54 @@ fn attachment_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn group(key: &str, times: &[u64]) -> ReactionGroup {
+        ReactionGroup {
+            key: key.to_owned(),
+            senders: times
+                .iter()
+                .enumerate()
+                .map(|(index, ts)| ReactionSender {
+                    user_id: format!("@user{index}:example.org"),
+                    ts: *ts,
+                    pending: false,
+                })
+                .collect(),
+            shortcode: None,
+        }
+    }
+
+    fn keys(groups: &[ReactionGroup]) -> Vec<&str> {
+        groups.iter().map(|g| g.key.as_str()).collect()
+    }
+
+    #[test]
+    fn reactions_are_shown_by_count_then_by_who_reached_it_first() {
+        // A, B, B, A: B reached two first.
+        let groups = shown_order(vec![group("A", &[1, 4]), group("B", &[2, 3])]);
+        assert_eq!(keys(&groups), ["B", "A"]);
+        // One each: who came first.
+        let groups = shown_order(vec![group("A", &[2]), group("B", &[1])]);
+        assert_eq!(keys(&groups), ["B", "A"]);
+        // The most given first, whenever it was given.
+        let groups = shown_order(vec![group("A", &[1]), group("B", &[2, 3])]);
+        assert_eq!(keys(&groups), ["B", "A"]);
+    }
+
+    #[test]
+    fn the_order_does_not_depend_on_how_the_groups_arrive() {
+        let one = shown_order(vec![
+            group("A", &[1, 4]),
+            group("B", &[2, 3]),
+            group("C", &[5]),
+        ]);
+        let other = shown_order(vec![
+            group("C", &[5]),
+            group("B", &[2, 3]),
+            group("A", &[1, 4]),
+        ]);
+        assert_eq!(keys(&one), keys(&other));
+    }
 
     #[test]
     fn a_caption_is_a_body_other_than_the_file_name() {

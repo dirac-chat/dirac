@@ -157,14 +157,17 @@ const run = async (page) => {
   const keys = await reacted
     .locator('[data-reaction-key]')
     .evaluateAll((chips) => chips.map((chip) => chip.getAttribute('data-reaction-key')));
-  // Equal counts keep the order they were first shown in (unit tests).
-  assert.equal(keys[0], '🎉');
-  assert.deepEqual(keys.slice(1).sort(), ['👍', party].sort());
+  // Equal counts in the order they reached that count: 👍 was given first.
+  assert.deepEqual(keys, ['🎉', '👍', party]);
+  // A custom emoji is named by the shortcode it was sent with.
+  await reacted.locator(`[data-reaction-key="${party}"] img[alt="party"]`).waitFor(PATIENCE);
 
   // The list of reactions opens on that one too, with who gave it; another
   // tab has only who gave that one, the custom emoji is named by its
   // shortcode, and a person in the list opens their profile.
   await openMenu(reacted, 'View Reactions');
+  // It opens on the first reaction the message shows.
+  await page.getByText('Reacted with :tada:', { exact: true }).waitFor(PATIENCE);
   await inList(me).waitFor(PATIENCE);
   await inList(friend).waitFor(PATIENCE);
   const tabs = page.locator('#portalContainer button[aria-selected]');
