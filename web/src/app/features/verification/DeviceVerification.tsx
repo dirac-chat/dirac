@@ -432,8 +432,8 @@ export function DeviceVerification() {
         <>
           <Text size="T300">
             {otherUser
-              ? `The verification was cancelled by ${other}, or took too long.`
-              : 'The verification was cancelled on the other device, or took too long.'}
+              ? `The verification was canceled by ${other}, or took too long.`
+              : 'The verification was canceled on the other device, or took too long.'}
           </Text>
           {verification.cancelReason && (
             <Text size="T200" priority="300">

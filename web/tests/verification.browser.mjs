@@ -245,7 +245,7 @@ const run = async () => {
   await ask(third, second);
   await dialogOf(second).getByRole('button', { name: 'Decline' }).click();
   await dialogOf(second).waitFor({ state: 'detached', ...PATIENCE });
-  await inPhase(third, 'cancelled').getByText('was cancelled').waitFor(PATIENCE);
+  await inPhase(third, 'cancelled').getByText('was canceled').waitFor(PATIENCE);
   await dialogOf(third).getByText('Close', { exact: true }).click();
   await dialogOf(third).waitFor({ state: 'detached', ...PATIENCE });
   await third.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);

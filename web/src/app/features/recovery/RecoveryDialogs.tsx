@@ -41,10 +41,11 @@ import { KEY_NOT_KEPT, KeyAttempt, KeyKept, keyKeptAfter } from './keyKept';
 import { chosenPassphrase } from './passphrase';
 
 /**
- * Whether the user turned the key backup off, here or in another client.
- * Recovery then holds the account's identity only: a Recovery Key verifies
- * a device, but does not bring back encrypted messages. `undefined` while
- * the setting is read: what is said then holds either way.
+ * Whether the account is set not to use a key backup, here or in another
+ * client. It is a setting, not what the homeserver holds: a backup made
+ * before, or by a client that ignores it, may still be there, so what is
+ * said from it never claims there is none. `undefined` while the setting is
+ * read: what is said then holds either way.
  */
 function useBackupTurnedOff(): boolean | undefined {
   const account = useAccount();
@@ -200,9 +201,9 @@ export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
           {backupOff === true && (
             <>
               Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
-              Your key backup is turned off, so encrypted messages from before this login can be
-              read here only with keys from your other devices: one that is online shares them, or
-              you import the keys you exported on one.
+              Your account is set not to use a key backup, so this device may need the keys of your
+              other devices to read encrypted messages from before this login: one of them can share
+              its keys, or you import the keys you exported on one.
             </>
           )}
           {backupOff === false && (
@@ -290,7 +291,7 @@ function RecoveryKeyDisplay({
         Store the Recovery Key in a safe place.{' '}
         {backupOff === undefined && 'You will need it to verify a new device.'}
         {backupOff === true &&
-          'You will need it to verify a new device. Your key backup is turned off, so the key does not bring back encrypted messages there.'}
+          'You will need it to verify a new device. Your account is set not to use a key backup, so the key may not bring back encrypted messages there.'}
         {backupOff === false &&
           'You will need it to verify a new device and to read there the encrypted messages whose keys are in your key backup.'}{' '}
         It is not shown again.
@@ -505,9 +506,9 @@ export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
           {backupOff === true && (
             <>
               Generate a <b>Recovery Key</b> to verify a new device when you log in on it or lose
-              this one. Your key backup is turned off, so a new device can read encrypted messages
-              from before its login only with keys from your other devices: one that is online
-              shares them, or you import the keys you exported on one.
+              this one. Your account is set not to use a key backup, so a new device may need the
+              keys of your other devices to read encrypted messages from before its login: one of
+              them can share its keys, or you import the keys you exported on one.
             </>
           )}
           {backupOff === false && (
