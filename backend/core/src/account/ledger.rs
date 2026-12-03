@@ -583,6 +583,11 @@ const CHASE_PAGE: u16 = 100;
 const CHASE_PAGES: u32 = 50;
 /// How many rooms are paged back at once.
 const CHASES_AT_ONCE: usize = 2;
+/// How long one call for a page may take at most. The SDK fetches the page
+/// again by itself when a sync replaced the place it was to go, and not
+/// every such request shows from outside: a call that takes longer is given
+/// up and counts as the rest of the position's pages.
+const CALL_AT_MOST: Duration = Duration::from_secs(30);
 /// How long the pacer leaves between two pages of history, across rooms.
 const PAGE_EVERY: Duration = Duration::from_secs(1);
 /// How long history waits after something the user did in a timeline.
@@ -886,6 +891,8 @@ struct Chases {
     /// Changes whenever a run stops serving its room, for the run to drop
     /// what it waits for at once.
     cancelled: watch::Sender<u64>,
+    /// How long one call for a page may take (ms); see `CALL_AT_MOST`.
+    call_at_most: std::sync::atomic::AtomicU64,
     pacer: Arc<Pacer>,
 }
 
@@ -897,6 +904,7 @@ impl Default for Chases {
             generations: std::sync::atomic::AtomicU64::new(0),
             retry: RETRY_AFTER,
             cancelled: watch::channel(0).0,
+            call_at_most: std::sync::atomic::AtomicU64::new(CALL_AT_MOST.as_millis() as u64),
             pacer: Arc::new(Pacer::new(PAGE_EVERY, ended.clone())),
             ended,
         }
@@ -968,6 +976,8 @@ impl Chases {
         let ended = self.ended.clone();
         let retry = self.retry;
         let mut cancelled = self.cancelled.subscribe();
+        let call_at_most =
+            Duration::from_millis(self.call_at_most.load(std::sync::atomic::Ordering::Relaxed));
         drop(spawn(async move {
             let mut how = How::Short { fetched: 0 };
             let mut fetched = 0;
@@ -1012,22 +1022,42 @@ impl Chases {
                     how = How::Yielded;
                     break;
                 }
-                // The SDK fetches the page again by itself when a sync
-                // replaced the place it was to go; each try counts. A run
-                // that stops serving the room drops the fetch, and the
-                // SDK's tries with it.
+                // The call counts before it can reach the homeserver. The
+                // SDK fetches the page again by itself when a sync replaced
+                // the place it was to go; each try that shows counts too,
+                // and a call that takes too long counts as all the pages
+                // left. A run that stops serving the room drops the fetch,
+                // and the SDK's tries with it.
+                Self::paged(&chased, &room_id, generation, 1, 0);
                 let page = {
                     let fetch = page_back(&cache, || {
-                        Self::paged(&chased, &room_id, generation, 0);
+                        Self::paged(&chased, &room_id, generation, 1, 0);
                         Self::current(&chased, &room_id, generation)
                             && !Self::spent(&chased, &room_id, generation)
                     });
                     let gone = Self::superseded(&chased, &mut cancelled, &room_id, generation);
-                    futures_util::pin_mut!(fetch, gone);
-                    match futures_util::future::select(fetch, gone).await {
+                    let late = sleep(call_at_most);
+                    futures_util::pin_mut!(fetch, gone, late);
+                    match futures_util::future::select(
+                        fetch,
+                        futures_util::future::select(gone, late),
+                    )
+                    .await
+                    {
                         futures_util::future::Either::Left((page, _)) => page,
-                        futures_util::future::Either::Right(_) => {
+                        futures_util::future::Either::Right((
+                            futures_util::future::Either::Left(_),
+                            _,
+                        )) => {
                             how = How::Cancelled;
+                            break;
+                        }
+                        futures_util::future::Either::Right((
+                            futures_util::future::Either::Right(_),
+                            _,
+                        )) => {
+                            tracing::debug!(room = %room_id, "a page of history took too long");
+                            Self::paged(&chased, &room_id, generation, CHASE_PAGES, 0);
                             break;
                         }
                     }
@@ -1044,7 +1074,7 @@ impl Chases {
                     Ok(outcome) if !outcome.reached_start => {
                         let events = outcome.events.len();
                         fetched += events;
-                        Self::paged(&chased, &room_id, generation, events);
+                        Self::paged(&chased, &room_id, generation, 0, events);
                         // The count climbs page by page.
                         if events > 0 {
                             let _ = ended.send(room_id.clone());
@@ -1104,12 +1134,12 @@ impl Chases {
         )
     }
 
-    /// Records a page fetched by the run.
-    fn paged(chased: &Chased, room_id: &RoomId, generation: u64, events: usize) {
+    /// Records pages asked for by the run, and events they brought.
+    fn paged(chased: &Chased, room_id: &RoomId, generation: u64, pages: u32, events: usize) {
         if let Some((_, chase)) = chased.lock().unwrap().get_mut(room_id)
             && chase.generation == generation
         {
-            chase.pages += 1;
+            chase.pages = chase.pages.saturating_add(pages);
             chase.events += events;
         }
     }

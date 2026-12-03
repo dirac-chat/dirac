@@ -1584,6 +1584,37 @@ async fn a_run_that_no_longer_serves_its_room_gives_up_its_place_at_once() {
     );
 }
 
+/// A call for a page that takes too long (the SDK may be asking again and
+/// again inside it, unseen) is given up and counts as every page the
+/// position had left: no further page is asked for that position.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_takes_too_long_uses_up_the_position() {
+    let mut lab = Lab::new().await;
+    lab.book
+        .chases
+        .call_at_most
+        .store(300, std::sync::atomic::Ordering::Relaxed);
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    lab.count().await;
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.slow_endless_history(Duration::from_millis(1500)).await;
+    let two = lab.message("$two");
+    lab.sync_with(vec![two], (2, 0), Some("gap"), None).await;
+    let counting = lab.count().await;
+    assert!(counting.behind);
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    assert_eq!(lab.history_requests().await, 1, "paged on past the bound");
+    let chased = lab.book.chases.chased.lock().unwrap();
+    let (_, chase) = chased.get(&lab.room_id).unwrap();
+    assert!(super::chase_spent(chase), "{chase:?}");
+}
+
 /// A room that is behind, whose held events count nothing (a reaction)
 /// while the homeserver counts nothing either: Mark as Read still sends a
 /// receipt on its newest event, since the room is not known to be read.
