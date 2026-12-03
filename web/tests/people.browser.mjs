@@ -167,18 +167,21 @@ const run = async (page, restore) => {
   });
 
   // Kicked while looking at the room: it leaves the list, and the room turns
-  // into its join screen, as in v1.9.3.
+  // into its join screen, as in v1.9.3. Where the sync never says so
+  // (Continuwuity), two checks of the room on screen, half a minute apart,
+  // find it: the first half a minute after the room opens.
+  const REMOVAL = { timeout: 120_000 };
   const goHome = () =>
     page.evaluate(() => {
       window.location.hash = '#/home/';
     });
-  const removedWhileOpen = async (roomId, name, said, remove, patience = PATIENCE) => {
+  const removedWhileOpen = async (roomId, name, said, remove) => {
     await goHome();
     await page.locator(`[data-room-id="${roomId}"]`).getByText(name).click(PATIENCE);
     await timeline.getByText(said).waitFor(PATIENCE);
     await remove();
-    await page.getByText(said).waitFor({ state: 'detached', ...patience });
-    await page.getByRole('button', { name: 'Join', exact: true }).waitFor(patience);
+    await page.getByText(said).waitFor({ state: 'detached', ...REMOVAL });
+    await page.getByRole('button', { name: 'Join', exact: true }).waitFor(REMOVAL);
     await page.locator(`[data-room-id="${roomId}"]`).waitFor({ state: 'detached', ...PATIENCE });
   };
   await removedWhileOpen(porch, 'Porch', 'mind the steps', () =>
@@ -190,19 +193,14 @@ const run = async (page, restore) => {
   await removedWhileOpen(gate, 'Gate', 'gate closes at nine', () =>
     friend.post(`/rooms/${encodeURIComponent(gate)}/ban`, { user_id: me.userId, reason: 'spam' })
   );
-  // Banned, and trying to say something: the refusal shows the join screen
-  // at once, sooner than the half-minute check of the room on screen.
-  await removedWhileOpen(
-    bench,
-    'Bench',
-    'wet paint',
-    async () => {
-      await friend.post(`/rooms/${encodeURIComponent(bench)}/ban`, { user_id: me.userId });
-      // Where the sync brings the ban, the composer may be gone already.
-      await say(page, 'can I sit here?').catch(() => undefined);
-    },
-    { timeout: 20_000 }
-  );
+  // Banned, and trying to say something: the refusal has the room checked
+  // at once, and a check of the room on screen half a minute later confirms
+  // it.
+  await removedWhileOpen(bench, 'Bench', 'wet paint', async () => {
+    await friend.post(`/rooms/${encodeURIComponent(bench)}/ban`, { user_id: me.userId });
+    // Where the sync brings the ban, the composer may be gone already.
+    await say(page, 'can I sit here?').catch(() => undefined);
+  });
 
   // An upgrade through the room's settings: the old room says it was
   // replaced and leads to the new one, which leads back.

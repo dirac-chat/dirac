@@ -3008,7 +3008,8 @@ async fn membership(ui: &mut Ui, members: u32, user_id: &str, wanted: &'static s
 /// A kick or a ban takes the room away from an account that has it open,
 /// also on a homeserver whose sync never says so (Continuwuity): when the UI
 /// checks the room on screen, and when something the account does there is
-/// refused.
+/// refused. Where the account may not read its own leave or ban
+/// (Continuwuity), two checks half a minute apart are needed.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_account_loses_the_room_it_has_open() {
     let Some((homeserver, accounts)) = live() else {
@@ -3105,14 +3106,32 @@ async fn a_removed_account_loses_the_room_it_has_open() {
             )
             .await;
         }
+        // Then checked as the UI checks the room on screen, half a minute
+        // after each answer, until the room is no longer joined.
         let what = format!("{name} to be no longer joined after the {how}");
-        let membership = ui
-            .wait(rooms, &what, |r| match r.keyed.get(room_id) {
-                Some(room) if room["membership"] == "joined" => None,
-                Some(room) => Some(room["membership"].as_str().unwrap_or("").to_owned()),
-                None => Some("gone".to_owned()),
-            })
+        let not_joined = |r: &support::Replica| match r.keyed.get(room_id) {
+            Some(room) if room["membership"] == "joined" => None,
+            Some(room) => Some(room["membership"].as_str().unwrap_or("").to_owned()),
+            None => Some("gone".to_owned()),
+        };
+        let mut found = None;
+        for _ in 0..4 {
+            let next = std::time::Duration::from_secs(31);
+            if let Ok(membership) =
+                tokio::time::timeout(next, ui.wait(rooms, &what, &not_joined)).await
+            {
+                found = Some(membership);
+                break;
+            }
+            ui.request::<p::RoomCheckMembership>(
+                Some(&me),
+                RoomParams {
+                    room_id: room_id.clone(),
+                },
+            )
             .await;
+        }
+        let membership = found.unwrap_or_else(|| panic!("timed out waiting for {what}"));
         assert!(
             ["left", "banned", "gone"].contains(&membership.as_str()),
             "{name}: {membership}"
