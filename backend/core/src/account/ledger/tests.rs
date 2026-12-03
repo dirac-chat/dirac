@@ -2257,3 +2257,35 @@ async fn a_rejected_edit_in_a_batch_never_gives_the_kept_sender() {
     let counting = lab.count().await;
     assert_eq!(counting.counts.mentions, 0, "{:?}", counting.entries);
 }
+
+/// A thousand rooms wait for a page at once: each turn finds the page that
+/// goes first without a pass over every page waiting, so all of them get
+/// theirs in a moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thousand_rooms_waiting_get_their_turns_quickly() {
+    let pacer = Arc::new(super::Pacer::new(
+        Duration::ZERO,
+        tokio::sync::broadcast::channel(4).0,
+    ));
+    pacer.set_open(false);
+    let waiters: Vec<_> = (0..1000u64)
+        .map(|index| {
+            let pacer = pacer.clone();
+            let room_id = OwnedRoomId::try_from(format!("!r{index}:example.org")).unwrap();
+            tokio::spawn(async move { drop(pacer.turn(&room_id, index).await) })
+        })
+        .collect();
+    while pacer.waiting.lock().unwrap().len() < 1000 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let started = std::time::Instant::now();
+    pacer.set_open(true);
+    for waiter in waiters {
+        waiter.await.unwrap();
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        started.elapsed()
+    );
+}

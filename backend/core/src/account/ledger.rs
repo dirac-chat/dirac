@@ -634,9 +634,8 @@ pub(crate) struct Pacer {
     /// How long one action holds history at most: a timeline that never
     /// finishes building holds it no longer.
     hold_at_most: Duration,
-    /// Pages waiting, by (priority, order of arrival reversed), with when
-    /// each began to wait (ms) and its room: one per room, the newest.
-    waiting: Mutex<BTreeMap<(u64, u64), (u64, OwnedRoomId)>>,
+    /// Pages waiting: one per room, the newest.
+    waiting: Mutex<Waiting>,
     arrivals: std::sync::atomic::AtomicU64,
     /// How long a page waits before it goes ahead of newer activity.
     waits_at_most: Duration,
@@ -648,6 +647,58 @@ pub(crate) struct Pacer {
     viewed: Mutex<HashMap<OwnedRoomId, u32>>,
     /// Where a room the user closed is announced, to be counted again.
     closed: broadcast::Sender<OwnedRoomId>,
+}
+
+/// The pages waiting for their turn, each by its key: (priority, order of
+/// arrival reversed), so the last key goes first. Kept in order by key and
+/// by age as well, so finding the page whose turn it is costs no pass over
+/// all of them, however many rooms wait.
+#[derive(Default)]
+struct Waiting {
+    /// By key, with when each began to wait (ms) and its room.
+    by_key: BTreeMap<(u64, u64), (u64, OwnedRoomId)>,
+    /// By when each began to wait, then by arrival.
+    by_age: BTreeMap<(u64, u64), (u64, u64)>,
+    by_room: HashMap<OwnedRoomId, (u64, u64)>,
+}
+
+impl Waiting {
+    /// Adds a page of the room, in place of the room's page waiting.
+    fn insert(&mut self, key: (u64, u64), since: u64, room_id: &RoomId) {
+        if let Some(old) = self.by_room.get(room_id).copied() {
+            self.remove(old);
+        }
+        self.by_key.insert(key, (since, room_id.to_owned()));
+        self.by_age.insert((since, u64::MAX - key.1), key);
+        self.by_room.insert(room_id.to_owned(), key);
+    }
+
+    fn remove(&mut self, key: (u64, u64)) {
+        if let Some((since, room_id)) = self.by_key.remove(&key) {
+            self.by_age.remove(&(since, u64::MAX - key.1));
+            if self.by_room.get(&room_id) == Some(&key) {
+                self.by_room.remove(&room_id);
+            }
+        }
+    }
+
+    fn contains(&self, key: (u64, u64)) -> bool {
+        self.by_key.contains_key(&key)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.by_key.len()
+    }
+
+    /// The page whose turn it is: the one that waited longest once it
+    /// waited `long` (ms); else the one with the latest activity.
+    fn first(&self, now: u64, long: u64) -> Option<(u64, u64)> {
+        match self.by_age.iter().next() {
+            Some((&(since, _), &key)) if since + long <= now => Some(key),
+            _ => self.by_key.keys().next_back().copied(),
+        }
+    }
 }
 
 fn now_ms() -> u64 {
@@ -732,16 +783,12 @@ impl Pacer {
             .arrivals
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let key = (priority, u64::MAX - arrival);
-        {
-            let mut waiting = self.waiting.lock().unwrap();
-            waiting.retain(|_, (_, room)| room != room_id);
-            waiting.insert(key, (now_ms(), room_id.to_owned()));
-        }
+        self.waiting.lock().unwrap().insert(key, now_ms(), room_id);
         self.changed.notify_waiters();
         struct Leave<'a>(&'a Pacer, (u64, u64));
         impl Drop for Leave<'_> {
             fn drop(&mut self) {
-                self.0.waiting.lock().unwrap().remove(&self.1);
+                self.0.waiting.lock().unwrap().remove(self.1);
                 self.0.changed.notify_waiters();
             }
         }
@@ -750,7 +797,7 @@ impl Pacer {
             let notified = self.changed.notified();
             futures_util::pin_mut!(notified);
             notified.as_mut().enable();
-            if !self.waiting.lock().unwrap().contains_key(&key) {
+            if !self.waiting.lock().unwrap().contains(key) {
                 return None;
             }
             if !*self.open.borrow() {
@@ -780,16 +827,11 @@ impl Pacer {
             }
             // The page that waited longest goes first once it waited too
             // long; else the one with the latest activity.
-            let first = {
-                let waiting = self.waiting.lock().unwrap();
-                let long = self.waits_at_most.as_millis() as u64;
-                waiting
-                    .iter()
-                    .filter(|(_, (since, _))| *since + long <= now)
-                    .min_by_key(|(key, (since, _))| (*since, std::cmp::Reverse(key.1)))
-                    .map(|(key, _)| *key)
-                    .or_else(|| waiting.keys().next_back().copied())
-            };
+            let first = self
+                .waiting
+                .lock()
+                .unwrap()
+                .first(now, self.waits_at_most.as_millis() as u64);
             if first != Some(key) {
                 // Waiting long enough puts a page first without a change.
                 Self::changed_within(notified, 1_000).await;
