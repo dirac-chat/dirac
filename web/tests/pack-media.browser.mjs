@@ -101,12 +101,17 @@ try {
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await ready();
   await run('reset');
-  await run('delayUploads', 1000);
+  // The upload waits until the suite releases it, so Cancel always reaches it
+  // in flight; released after the cancel, it would finish if not stopped.
+  await run('holdUploads');
   await run('mountPack');
   await selectFile(fixture.pathname.replace(/^\/(\w:)/, '$1'));
   await page.getByRole('status').filter({ hasText: 'Uploading' }).waitFor();
+  await page.waitForFunction(() => window.packTests.heldUploads() === 1);
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await page.waitForFunction(() => window.packTests.abortedUploads() > 0);
+  await page.waitForFunction(() => window.packTests.abortedUploads() === 1);
+  await run('releaseUploads');
+  await page.getByRole('status').filter({ hasText: 'Uploading' }).waitFor({ state: 'detached' });
   assert.equal((await run('uploads')).length, 0);
   assert.equal(await page.getByRole('button', { name: 'Apply Changes', exact: true }).count(), 0);
   await run('reset');
@@ -135,7 +140,8 @@ try {
     1,
     'cross-surface unknown original requests should deduplicate into one transfer'
   );
-  assert.equal(requests[0].authorization, 'Bearer test-token');
+  // In a browser the service worker authorizes media requests, not the page.
+  assert.equal(requests[0].authorization, undefined);
   assert.equal(await run('disk'), false, 'unknown emoji persisted');
   const coldBytes = requests.reduce((sum, r) => sum + r.bytes, 0);
   await run('resolve', { allowNetwork: false });
@@ -311,6 +317,7 @@ try {
   await run('mountPack');
   assert.ok(await page.getByRole('switch', { name: 'Optimize emojis & stickers' }).isVisible());
   assert.deepEqual(errors, []);
+  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   console.log(
     JSON.stringify({ passed: true, coldBytes, warmBytes: 0, largePack: 400, responsiveWidth: 390 })
   );

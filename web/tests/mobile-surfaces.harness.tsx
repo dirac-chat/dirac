@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import FocusTrap from 'focus-trap-react';
 import { createRoot } from 'react-dom/client';
-import { createClient, MatrixEvent, Room } from 'matrix-js-sdk';
 import { BrowserRouter, HashRouter, MemoryRouter, useLocation } from 'react-router-dom';
 import { Provider, useSetAtom } from 'jotai';
 import {
@@ -17,14 +16,11 @@ import {
 } from 'folds';
 import 'folds/dist/style.css';
 import '../src/index.css';
-import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
 import { CapabilitiesProvider } from '../src/app/hooks/useCapabilities';
 import { useOpenCreateRoomModal } from '../src/app/state/hooks/createRoomModal';
 import { useOpenCreateSpaceModal } from '../src/app/state/hooks/createSpaceModal';
 import { CreateRoomModalRenderer } from '../src/app/features/create-room/CreateRoomModal';
 import { CreateSpaceModalRenderer } from '../src/app/features/create-space/CreateSpaceModal';
-import { AddExistingModal } from '../src/app/features/add-existing/AddExisting';
-import { EnableVerification } from '../src/app/features/settings/devices/Verification';
 import { SpecVersionsProvider } from '../src/app/hooks/useSpecVersions';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { Drawer } from '../src/app/components/drawer/Drawer';
@@ -47,23 +43,54 @@ import { ResetPasswordComplete } from '../src/app/pages/auth/reset-password/Pass
 import { AttachmentViewerOverlay } from '../src/app/components/attachment-viewer/AttachmentViewerOverlay';
 import { SharePicker } from '../src/app/features/share/SharePicker';
 import { EmojiBoard } from '../src/app/components/emoji-board/EmojiBoard';
+import { ClientConfigProvider } from '../src/app/hooks/useClientConfig';
+import {
+  MockBackend,
+  MockBackendProvider,
+  exposeMockBackend,
+  fixtureMediaClient,
+} from './support/mockBackend';
+import type { EventItem } from '../src/backend/protocol.gen';
+import { RawEvent, eventItem, roomSummary, textBody } from './support/fixtures';
+import { AccountDataEvent } from '../src/types/matrix/accountData';
 
 document.body.classList.add(configClass, varsClass);
 const mobile = new URLSearchParams(window.location.search).get('mobile') !== 'false';
-const mx = createClient({ baseUrl: 'https://example.invalid', userId: '@me:test' });
-const room = new Room('!room:test', mx, '@me:test');
-const event = new MatrixEvent({
-  event_id: '$message',
-  room_id: room.roomId,
-  sender: '@other:test',
-  type: 'm.room.message',
-  content: { msgtype: 'm.text', body: 'Original message' },
-});
+const roomId = '!room:example.org';
+const backend = new MockBackend({ account: '@me:example.org' });
+backend.keyed('rooms', {}, [roomSummary({ roomId, name: 'Test room' })]);
+// The emoji board reads the account's packs; this account has none.
+backend.value('accountData', { type: AccountDataEvent.PoniesUserEmotes }, null);
+backend.value('accountData', { type: AccountDataEvent.PoniesEmoteRooms }, null);
+const item = eventItem({
+  id: 'item-1',
+  eventId: '$message',
+  sender: '@other:example.org',
+  body: textBody('Original message'),
+}) as EventItem;
+// The event as the homeserver serves it, which View Source shows. It differs
+// from the timeline item in its field names and its timestamp.
+backend.handle(
+  'event.raw',
+  async (params): Promise<RawEvent> => ({
+    event_id: params.eventId,
+    room_id: params.roomId,
+    sender: '@other:example.org',
+    type: 'm.room.message',
+    origin_server_ts: 1_600_000_000_000,
+    content: { msgtype: 'm.text', body: 'Original message' },
+  })
+);
+// Reporting goes to the homeserver as a raw request, recorded here.
 const reports: unknown[] = [];
-mx.reportEvent = async (...args) => {
-  reports.push(args);
+backend.handle('raw.request', async (request) => {
+  if (request.method !== 'POST' || !request.path.includes('/report/')) {
+    throw backend.unsupported(`raw.request ${request.method} ${request.path}`);
+  }
+  reports.push(request);
   return {};
-};
+});
+exposeMockBackend(backend);
 Object.assign(window, { mobileSurfaceTests: { reports } });
 
 function StackHarness() {
@@ -74,7 +101,7 @@ function StackHarness() {
   const content = (
     <Box direction="Column">
       <Input aria-label="Child input" />
-      {mode === 'emoji' && <EmojiBoard imagePackRooms={[]} requestClose={() => setChild(false)} />}
+      {mode === 'emoji' && <EmojiBoard requestClose={() => setChild(false)} />}
       <Button onClick={() => setGrandchild(true)}>Open grandchild</Button>
       {grandchild && (
         <FullScreenView
@@ -137,32 +164,23 @@ function Harness() {
   const close = () => setSurface('');
   const messageMenu = (
     <Menu>
-      <MessageSourceCodeItem room={room} mEvent={event} onClose={close} />
-      <MessageReportItem room={room} mEvent={event} onClose={close} />
+      <MessageSourceCodeItem roomId={roomId} item={item} onClose={close} />
+      <MessageReportItem roomId={roomId} item={item} onClose={close} />
     </Menu>
   );
 
   return (
     <>
       <Box direction="Column" gap="200">
-        {[
-          'search',
-          'join',
-          'topic',
-          'menu',
-          'settings',
-          'existing',
-          'uia',
-          'reset-complete',
-          'share',
-        ].map((name) => (
-          <Button key={name} onClick={() => setSurface(name)}>
-            {name}
-          </Button>
-        ))}
+        {['search', 'join', 'topic', 'menu', 'settings', 'uia', 'reset-complete', 'share'].map(
+          (name) => (
+            <Button key={name} onClick={() => setSurface(name)}>
+              {name}
+            </Button>
+          )
+        )}
         <Button onClick={() => openCreateRoom()}>create-room</Button>
         <Button onClick={() => openCreateSpace()}>create-space</Button>
-        <EnableVerification visible />
         <AddServer />
         <Button
           onClick={() =>
@@ -182,7 +200,7 @@ function Harness() {
       {surface === 'uia' && (
         <UIAFlowOverlay currentStep={1} stepCount={2} onCancel={close}>
           <PasswordStage
-            userId="@me:test"
+            userId="@me:example.org"
             stageData={{ type: 'm.login.password' }}
             submitAuthDict={() => undefined}
             onCancel={close}
@@ -250,7 +268,6 @@ function Harness() {
           </Box>
         </SettingsModal>
       )}
-      {surface === 'existing' && <AddExistingModal parentId="!parent:test" requestClose={close} />}
       <CreateRoomModalRenderer />
       <CreateSpaceModalRenderer />
       <MessageViewerRenderer />
@@ -266,23 +283,25 @@ if (router === 'hash') Router = HashRouter;
 createRoot(document.getElementById('root')!).render(
   <Provider>
     <Router>
-      <MatrixClientProvider value={mx}>
-        <CapabilitiesProvider value={{}}>
-          <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
-            <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
-              <OverlayContainerProvider
-                value={document.getElementById('portalContainer') ?? undefined}
-              >
-                {new URLSearchParams(window.location.search).has('stack') ? (
-                  <StackHarness />
-                ) : (
-                  <Harness />
-                )}
-              </OverlayContainerProvider>
-            </ScreenSizeProvider>
-          </SpecVersionsProvider>
-        </CapabilitiesProvider>
-      </MatrixClientProvider>
+      <MockBackendProvider backend={backend} media={fixtureMediaClient(backend.account)}>
+        <ClientConfigProvider value={{}}>
+          <CapabilitiesProvider value={{}}>
+            <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
+              <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
+                <OverlayContainerProvider
+                  value={document.getElementById('portalContainer') ?? undefined}
+                >
+                  {new URLSearchParams(window.location.search).has('stack') ? (
+                    <StackHarness />
+                  ) : (
+                    <Harness />
+                  )}
+                </OverlayContainerProvider>
+              </ScreenSizeProvider>
+            </SpecVersionsProvider>
+          </CapabilitiesProvider>
+        </ClientConfigProvider>
+      </MockBackendProvider>
     </Router>
   </Provider>
 );

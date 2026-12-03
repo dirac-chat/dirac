@@ -54,6 +54,7 @@ try {
       };
       const originalFetch = window.fetch;
       let requests = 0;
+      /** @type {(url: string, init?: RequestInit) => Promise<Response>} */
       let respond = async () => {
         await wait(10);
         return new Response(png);
@@ -318,6 +319,7 @@ try {
       );
       IDBDatabase.prototype.transaction = normalTransaction;
       await reset();
+      /** @type {(value?: unknown) => void} */
       let release;
       let previews = 0;
       let settled = false;
@@ -725,7 +727,8 @@ try {
   const blockedPage = await blocked.newPage();
   await blockedPage.addInitScript(() => {
     const open = indexedDB.open.bind(indexedDB);
-    indexedDB.open = (name, version) => (name === 'dirac-pack-media' ? {} : open(name, version));
+    indexedDB.open = (name, version) =>
+      name === 'dirac-pack-media' ? /** @type {any} */ ({}) : open(name, version);
   });
   await blockedPage.route('**/__media/**', (route) =>
     route.fulfill({ contentType: 'image/png', body: png })

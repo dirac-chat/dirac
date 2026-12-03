@@ -67,7 +67,8 @@ try {
     assert.equal(await editable.evaluate((element) => element === document.activeElement), true);
     await page.keyboard.insertText('hello');
     await page.waitForFunction(() => window.editorTests.snapshot().text === ' hello');
-    assert.equal(await editable.locator('[data-slate-void]').count(), 1);
+    // Slate changes its model at once and the page a render later.
+    await page.waitForFunction(() => document.querySelectorAll('[data-slate-void]').length === 1);
 
     // Keyboard users can still focus a suggestion and accept it with Enter.
     await reset('@ali');
@@ -85,11 +86,11 @@ try {
     await page.waitForFunction(() => window.editorTests.snapshot().text === ' hello');
 
     // App shortcuts and submit callbacks must not act on IME-owned key events.
-    for (const event of [
+    for (const event of /** @type {{ key: string, keyCode: number, ctrlKey?: boolean, isComposing: boolean }[]} */ ([
       { key: 'Enter', keyCode: 13, isComposing: true },
       { key: 'Enter', keyCode: 229, isComposing: false },
       { key: 'b', keyCode: 66, ctrlKey: true, isComposing: true },
-    ]) {
+    ])) {
       await reset('Hello');
       const allowed = await editable.evaluate(
         (element, init) =>
@@ -113,7 +114,7 @@ try {
 
     await reset('Hello');
     await page.evaluate(() => window.editorTests.insertEmoji());
-    assert.equal(await editable.locator('[data-slate-void]').count(), 1);
+    await page.waitForFunction(() => document.querySelectorAll('[data-slate-void]').length === 1);
     assert.equal(
       await editable.locator('[data-slate-spacer]').evaluate((el) => el.isContentEditable),
       true
@@ -126,6 +127,7 @@ try {
       // Opening a context menu on a selected ping must preserve Copy/Cut's range.
       await reset('Hello');
       await page.evaluate(() => window.editorTests.insertMention());
+      await page.waitForFunction(() => document.querySelectorAll('[data-slate-void]').length === 1);
       await page.keyboard.press('Control+a');
       await page.waitForFunction(() => {
         const { anchor, focus } = window.editorTests.snapshot().selection;
@@ -236,7 +238,7 @@ try {
       // Emulate an autocorrect replacement with the DOM caret left at word start.
       // Slate must place it after the replacement before the next letter arrives.
       await editable.evaluate((element) => {
-        const leaf = element.querySelector('[data-slate-string]').firstChild;
+        const leaf = /** @type {Text} */ (element.querySelector('[data-slate-string]').firstChild);
         const range = new StaticRange({
           startContainer: leaf,
           startOffset: 0,

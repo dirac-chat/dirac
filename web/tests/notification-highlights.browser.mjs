@@ -77,6 +77,7 @@ try {
     'see https://example.org/release'
   );
   assert.deepEqual(errors, []);
+  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   if (process.env.NOTIFICATION_TEST_SCREENSHOT)
     await page.screenshot({ path: process.env.NOTIFICATION_TEST_SCREENSHOT, fullPage: true });
   console.log(

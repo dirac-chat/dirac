@@ -4,6 +4,10 @@ This document describes how Dirac loads, caches, displays and uploads images. It
 
 "Pack media" means custom emoji, stickers and pack avatars, and the same images where they appear as reactions, inline message emoji and unencrypted timeline stickers. The "canonical MXC" is the `mxc://` URI stored in the pack. A "poster" is a small still frame kept for an animated image.
 
+## Where media comes from
+
+The page loads media by URL from the homeserver's authenticated media endpoints. In a browser, a service worker adds the account's access token to those requests, so the page never holds the token; a file of a message that is not sent yet is answered from the account's worker, which holds it in the send queue (`web/src/sw-local.ts`). In the desktop and Android apps, the backend serves media itself from its `dirac-media` scheme, avatars included: from its media cache or the homeserver, with ranges for audio and video, and with encrypted attachments decrypted natively. On Linux, and on macOS for now, the system's media player cannot load from a scheme of its own, so audio and video are fetched from the scheme and handed to the player as a blob. `backend/README.md` ("Media" and "Saving files") describes the backend's side, including downloads.
+
 ## Pack media display
 
 ### Required behavior
@@ -204,7 +208,7 @@ Status text runs "Preparing", then "Uploading" with a percentage, then one of "O
 
 - Only validated previews are stored on disk. Originals stay in memory, in the full-image pool, and are requested only when the avatar viewer opens.
 - Disk eviction is least recently used; the last-used time is updated at most once per hour. There is no sweep by room membership.
-- Avatars are fetched explicitly with the access token, so rendering does not depend on the service worker. Credentials go only to media endpoints on the user's own homeserver.
+- Avatars are fetched by the loader itself, with the account's media access as described in "Where media comes from". Requests go only to media endpoints on the user's own homeserver.
 - A server that does not allow cross-origin fetches falls back to a plain image element. Authenticated media never uses that path.
 - Disk keys include homeserver, user, MXC, size, crop method and animation mode. Keys never contain tokens and never cross accounts. Bytes are keyed by content, not by user or room.
 - An animated request falls back to the static thumbnail. There is no automatic fallback to the original. HTTP 401 and 403 stop at once.

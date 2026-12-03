@@ -13,16 +13,31 @@ const base = process.env.PACK_TEST_URL ?? 'http://127.0.0.1:8082';
 const run = (method, ...args) =>
   page.evaluate(({ method, args }) => window.packManagement[method](...args), { method, args });
 const button = (name) => page.getByRole('button', { name, exact: true });
+/** What each page shows once the backend's snapshots have reached it. */
+const shown = { room: 'Cats', list: 'Dogs', favorites: 'Cats', personal: 'Personal' };
+/**
+ * Mounts a page and waits until it shows its packs and the user's power
+ * level, so that what a check finds missing is missing from a rendered page.
+ */
 const mount = async (mode, editable) => {
   await run('mount', mode, editable);
-  await page.waitForTimeout(120);
+  await page
+    .getByTestId('power')
+    .filter({ hasText: editable ? '100' : '0' })
+    .waitFor();
+  if (shown[mode]) await page.getByText(shown[mode], { exact: true }).first().waitFor();
 };
+const relevant = async () => (await page.getByTestId('relevant').textContent()).split(',');
+const heldRead = () => page.waitForFunction(() => window.packManagement.heldReads() === 1);
+const alerts = (text) => page.getByRole('alert').filter({ hasText: text });
 try {
   await page.goto(`${base}/tests/pack-management.html`);
   await page.waitForFunction(() => window.packManagement);
   await mount('room', false);
-  assert.equal(await button('Delete pack…').count(), 0);
+  assert.equal(await button('Delete pack…').count(), 0, 'read-only: no delete');
+  assert.equal(await button('Edit').count(), 0, 'read-only: no edit');
   await mount('room', true);
+  assert.ok((await relevant()).includes('Cats'), 'the pack is in use before it is deleted');
   await button('Delete pack…').click();
   await page.getByText('This affects everyone using this pack.', { exact: false }).waitFor();
   await button('Cancel').click();
@@ -36,7 +51,10 @@ try {
   await button('Delete pack').click();
   await page.getByTestId('closed').waitFor();
   assert.deepEqual(await run('writes'), [{ kind: 'room', key: '', content: {} }]);
-  assert.equal((await page.getByTestId('relevant').textContent()).includes('Cats'), false);
+  await page.waitForFunction(
+    () =>
+      !document.querySelector('[data-testid="relevant"]')?.textContent?.split(',').includes('Cats')
+  );
 
   await mount('room', true);
   await button('Delete pack…').click();
@@ -48,11 +66,14 @@ try {
 
   // A slow failed request must retain keyboard focus even when all buttons
   // are disabled. FocusTrap options are initialized before busy becomes true.
+  // The read of the pack waits until the suite releases it.
   await mount('room', true);
   await button('Delete pack…').click();
-  await run('delay', 2500);
+  await run('hold');
   await run('fail', '');
   await button('Delete pack').click();
+  await heldRead();
+  assert.equal(await button('Cancel').isDisabled(), true, 'busy while the read waits');
   await page.keyboard.press('Tab');
   const focusInConfirmation = () =>
     page.evaluate(
@@ -62,18 +83,29 @@ try {
   await page.keyboard.press('Escape');
   await page.keyboard.press('Tab');
   assert.equal(await focusInConfirmation(), true);
-  await page.getByRole('alert').filter({ hasText: 'Simulated failure' }).waitFor();
+  await run('release');
+  await alerts('Simulated failure').waitFor();
   assert.equal(await button('Cancel').isEnabled(), true);
   await button('Cancel').click();
   assert.deepEqual(await run('writes'), []);
 
+  // Permission taken away while the pack is read: the delete stops after the
+  // read, beside the page's own notice that the permission is gone.
   await mount('room', true);
   await button('Delete pack…').click();
-  await run('delay', 500);
+  await run('hold');
   await button('Delete pack').click();
+  await heldRead();
   await run('deny');
-  await page.getByRole('alert').filter({ hasText: 'permission' }).first().waitFor();
-  await page.waitForTimeout(600);
+  await alerts('permission').waitFor();
+  await run('release');
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('[role="alert"]')].filter((a) =>
+        a.textContent.includes('permission')
+      ).length === 2
+  );
+  assert.equal(await button('Cancel').isEnabled(), true, 'the delete has settled');
   assert.deepEqual(await run('writes'), []);
   await button('Cancel').click();
 
@@ -107,7 +139,7 @@ try {
   await page.waitForFunction(() => window.packManagement.writes().length === 1);
   const favoriteWrite = (await run('writes'))[0];
   assert.equal(favoriteWrite.type, 'im.ponies.emote_rooms');
-  assert.deepEqual(favoriteWrite.content.rooms['!room:local'], {});
+  assert.deepEqual(favoriteWrite.content.rooms['!packs:example.org'], {});
 
   await mount('list', true);
   await button('Delete…').nth(0).click();
@@ -134,7 +166,9 @@ try {
   await mount('room', true);
   await button('Delete pack…').click();
   await button('Cancel').waitFor();
-  await page.waitForTimeout(500);
+  await page.waitForFunction(() =>
+    document.getAnimations().every((animation) => animation.playState !== 'running')
+  );
   await mkdir('tmp/pack-management', { recursive: true });
   await page.screenshot({ path: 'tmp/pack-management/mobile-confirmation.png', fullPage: true });
   assert.ok(await button('Delete pack').isVisible());
@@ -147,6 +181,7 @@ try {
   await page.getByTestId('closed').waitFor();
   assert.equal((await run('writes')).length, 1);
   assert.deepEqual(errors, []);
+  assert.deepEqual(await run('unhandled'), []);
   console.log(
     'Pack management: permission, confirmation, failures, stale state, personal reset, favorites, bulk retry, key reuse, and mobile checks passed.'
   );

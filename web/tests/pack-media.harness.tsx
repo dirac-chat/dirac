@@ -5,14 +5,16 @@ import 'folds/dist/style.css';
 import { createRoot } from 'react-dom/client';
 import { atom, Provider, createStore } from 'jotai';
 import { preparePackMedia } from '../src/app/utils/media/preparePackMedia';
-import { PackUploadSession } from '../src/app/utils/media/uploadPackMedia';
-import { ImageUsage } from '../src/app/plugins/custom-emoji/types';
+import { PackUploadClient, PackUploadSession } from '../src/app/utils/media/uploadPackMedia';
+import { makeUploader } from '../src/app/utils/upload';
+import type { MediaClient } from '../src/app/utils/media/mediaClient';
+import { ImageUsage, type PackImages } from '../src/app/plugins/custom-emoji/types';
+import type { IImageContent } from '../src/types/matrix/common';
 import { ImagePack } from '../src/app/plugins/custom-emoji/ImagePack';
 import { ImagePackContent } from '../src/app/components/image-pack-view/ImagePackContent';
-import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
 import { MediaConfigProvider } from '../src/app/hooks/useMediaConfig';
-import { SpecVersionsProvider } from '../src/app/hooks/useSpecVersions';
 import { HiddenMediaProvider } from '../src/app/state/hooks/hiddenMedia';
+import { makeHiddenMediaAtom } from '../src/app/state/hiddenMedia';
 import { settingsAtom } from '../src/app/state/settings';
 import { PackMedia } from '../src/app/components/PackMedia';
 import { ScreenSizeProvider, getScreenSize } from '../src/app/hooks/useScreenSize';
@@ -33,6 +35,14 @@ import { packResourceStats } from '../src/app/utils/media/packMediaResource';
 import * as resourceModule from '../src/app/utils/media/packMediaResource';
 import * as memoryModule from '../src/app/utils/media-cache';
 import * as diskModule from '../src/app/utils/pack-media-store';
+import {
+  Deferred,
+  MockBackend,
+  MockBackendProvider,
+  backendError,
+  deferred,
+  exposeMockBackend,
+} from './support/mockBackend';
 
 const root = createRoot(document.getElementById('root')!);
 document.documentElement.classList.add(configClass, varsClass);
@@ -42,50 +52,63 @@ const drawerPreview = atom<any>(undefined);
 let uploads: { size: number; type: string; url: string }[] = [];
 let applied: unknown[] = [];
 let uploadFailure = false;
-let uploadDelay = 40;
+const uploadDelay = 40;
+/** While set, uploads wait for it instead of their delay: the suite releases them. */
+let uploadHold: Deferred<void> | undefined;
+let heldUploads = 0;
 let abortedUploads = 0;
-const mx: any = {
-  getAccessToken: () => 'test-token',
-  getUserId: () => '@test:local',
-  mxcUrlToHttp: (
-    mxc: string,
-    width?: number,
-    height?: number,
-    method?: string,
-    a?: unknown,
-    b?: unknown,
-    auth?: boolean
-  ) => `${window.location.origin}/__media/${mxc.slice(6)}?width=${width ?? ''}&auth=${!!auth}`,
-  uploadContent: async (file: File, options: any) => {
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(resolve, uploadDelay);
-      options.abortController.signal.addEventListener(
-        'abort',
-        () => {
-          clearTimeout(timer);
-          abortedUploads += 1;
-          reject(new DOMException('Cancelled', 'AbortError'));
-        },
-        { once: true }
-      );
-    });
-    options.abortController.signal.throwIfAborted();
-    if (uploadFailure) throw new Error('Simulated upload failure');
-    const url = `mxc://uploaded/${uploads.length}`;
-    uploads.push({ size: file.size, type: options.type ?? file.type, url });
-    return { content_uri: url };
-  },
+const backend = new MockBackend({ account: '@test:example.org' });
+// As in the app in a browser: no access token here, the service worker
+// authorizes media requests.
+const media: MediaClient = {
+  getHomeserverUrl: () => 'https://matrix.example.org',
+  getUserId: () => backend.account,
+  getAccessToken: () => null,
+  mxcUrlToHttp: (mxc, width) =>
+    `${window.location.origin}/__media/${mxc.slice(6)}?width=${width ?? ''}`,
+};
+/** Uploads in flight, by the name the uploader gave each, to cancel them. */
+const inFlight = new Map<string, () => void>();
+backend.handle('media.upload', async ({ file, mimeType, progress }) => {
+  const staged = backend.staged.get(file.id);
+  if (!staged) throw backend.unsupported(`media.upload of an unstaged file ${file.id}`);
+  const hold = uploadHold;
+  if (hold) heldUploads += 1;
+  await new Promise<void>((resolve, reject) => {
+    const timer = hold ? undefined : setTimeout(resolve, uploadDelay);
+    hold?.promise.then(resolve);
+    if (progress)
+      inFlight.set(progress, () => {
+        clearTimeout(timer);
+        abortedUploads += 1;
+        reject(backendError('cancelled', 'The upload was canceled'));
+      });
+  }).finally(() => {
+    if (progress) inFlight.delete(progress);
+  });
+  if (uploadFailure) throw backendError('network', 'Simulated upload failure');
+  const url = `mxc://uploaded/${uploads.length}`;
+  uploads.push({ size: staged.size, type: mimeType, url });
+  return { url };
+});
+backend.handle('media.cancelUpload', ({ progress }) => {
+  inFlight.get(progress)?.();
+  return null;
+});
+const packClient: PackUploadClient = {
+  media,
+  upload: makeUploader(backend.client, backend.account),
 };
 const providers = (child: React.ReactNode) => (
   <Provider store={store}>
     <ScreenSizeProvider value={getScreenSize(window.innerWidth)}>
-      <MatrixClientProvider value={mx}>
-        <SpecVersionsProvider value={{ versions: ['v1.11'] }}>
-          <MediaConfigProvider value={{ 'm.upload.size': 50_000_000 }}>
-            <HiddenMediaProvider value={atom(new Set()) as any}>{child}</HiddenMediaProvider>
-          </MediaConfigProvider>
-        </SpecVersionsProvider>
-      </MatrixClientProvider>
+      <MockBackendProvider backend={backend} media={media}>
+        <MediaConfigProvider value={{ 'm.upload.size': 50_000_000 }}>
+          <HiddenMediaProvider value={makeHiddenMediaAtom(backend.account)}>
+            {child}
+          </HiddenMediaProvider>
+        </MediaConfigProvider>
+      </MockBackendProvider>
     </ScreenSizeProvider>
   </Provider>
 );
@@ -182,8 +205,13 @@ const api = {
       )
     );
   },
-  delayUploads: (ms: number) => {
-    uploadDelay = ms;
+  holdUploads: () => {
+    uploadHold = deferred();
+  },
+  heldUploads: () => heldUploads,
+  releaseUploads: () => {
+    uploadHold?.resolve();
+    uploadHold = undefined;
   },
   abortedUploads: () => abortedUploads,
   uploads: () => uploads,
@@ -196,7 +224,9 @@ const api = {
     uploads = [];
     applied = [];
     uploadFailure = false;
-    uploadDelay = 40;
+    uploadHold?.resolve();
+    uploadHold = undefined;
+    heldUploads = 0;
     abortedUploads = 0;
     clearMediaCache();
     await clearPackMediaStore();
@@ -209,14 +239,14 @@ const api = {
       {
         pack: { display_name: 'Test pack', usage: [ImageUsage.Emoticon] },
         images: existing
-          ? {
+          ? ({
               smile: {
                 url: 'mxc://fixture/graphic',
                 info: { mimetype: 'image/png', w: 768, h: 512, 'vendor.license': 'CC0' },
                 body: 'Original description',
                 vendor: 'preserved',
               },
-            }
+            } as PackImages)
           : {},
       },
       undefined
@@ -255,7 +285,7 @@ const api = {
     root.render(
       providers(
         <MSticker
-          content={{ body: 'Sticker', url: 'mxc://fixture/graphic', info }}
+          content={{ body: 'Sticker', url: 'mxc://fixture/graphic', info } as IImageContent}
           renderImageContent={(props) => (
             <ImageContent
               {...props}
@@ -434,16 +464,16 @@ const api = {
   },
   async uploadChecks() {
     const source = await file('graphic.png');
-    const media = await preparePackMedia(source, {
+    const prepared = await preparePackMedia(source, {
       optimize: false,
       signal: new AbortController().signal,
     });
     const session = new PackUploadSession();
     const options = { controller: new AbortController(), maxBytes: Infinity, authentication: true };
-    const a = await session.upload(mx, media, options);
-    const b = await session.upload(mx, media, options);
+    const a = await session.upload(packClient, prepared, options);
+    const b = await session.upload(packClient, prepared, options);
     assert(a.url === b.url && uploads.length === 1, 'uploads not deduplicated');
-    await session.upload(mx, media, { ...options, maxBytes: 1 }).then(
+    await session.upload(packClient, prepared, { ...options, maxBytes: 1 }).then(
       () => {
         throw new Error('size limit ignored');
       },
@@ -451,18 +481,21 @@ const api = {
     );
     const separate = new PackUploadSession();
     let calls = 0;
-    const partial = {
-      ...mx,
-      uploadContent: async (...args: any[]) => {
+    const partial: PackUploadClient = {
+      media,
+      upload: (file, uploadOptions) => {
         calls += 1;
-        if (calls === 2) throw new Error('thumbnail failed');
-        return mx.uploadContent(...args);
+        if (calls === 2) {
+          const failed = Promise.reject(new Error('thumbnail failed'));
+          return { promise: failed, cancel: () => undefined };
+        }
+        return packClient.upload(file, uploadOptions);
       },
     };
     const thumb = await file('small.png');
     const result = await separate.upload(
       partial,
-      { ...media, thumbnail: { file: thumb, info: { mimetype: thumb.type } } },
+      { ...prepared, thumbnail: { file: thumb, info: { mimetype: thumb.type } } },
       options
     );
     assert(result.url && !result.info?.thumbnail_url, 'thumbnail failure lost original');
@@ -499,7 +532,7 @@ const api = {
   thumbnailOnDisk: () =>
     getPackMedia(packVariantKey('mxc://fixture/graphic', 64, true)).then(Boolean),
   async resolve(options: any = {}) {
-    const blob = await loadPackMediaDisplay(mx, 'mxc://fixture/graphic', {
+    const blob = await loadPackMediaDisplay(media, 'mxc://fixture/graphic', {
       size: 64,
       animate: true,
       authentication: true,
@@ -518,4 +551,5 @@ const api = {
   disk: () => getPackMedia('mxc://fixture/graphic').then(Boolean),
   stats: getMediaCacheStats,
 };
+exposeMockBackend(backend);
 (window as any).packTests = api;

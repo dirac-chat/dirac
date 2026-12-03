@@ -2,7 +2,7 @@ import { addPluginListener, invoke, type PluginListener } from '@tauri-apps/api/
 import { isTauriApp } from './desktop';
 import { isAndroid } from './user-agent';
 
-// Bridge to the vendored `tauri-plugin-connectivity` (Android only). The native
+// Bridge to the app's own `tauri-plugin-connectivity` (Android only). The native
 // side answers one question — is the network the device is on right now a
 // metered one? — via the `is_metered` command, and pushes a `metered-changed`
 // event whenever that answer changes. "No network at all" is reported as

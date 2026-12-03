@@ -27,6 +27,5 @@ changes that are specific to dirac and that we want under our own build:
   `web/src/app/utils/shareTarget.ts`.
 - **build.rs.** Dropped `ios_path` (no iOS sources in this vendored copy).
 
-The shared file bytes are read on the JS side from the `content://` URI via
-`@tauri-apps/plugin-fs`'s `readFile`, per the Tauri-endorsed approach
-(<https://github.com/tauri-apps/tauri/discussions/11548>).
+The page never reads a shared `content://` URI itself: `copyShare` copies the
+stream into the app's cache, where the backend takes it by ID.

@@ -4,7 +4,9 @@
 //! The page never names a place on disk. It saves an attachment in three
 //! steps, all on one handle that this code makes up:
 //!
-//! - `begin_download` checks the attachment's `dirac-media` address and
+//! - `begin_download` checks the attachment's `dirac-media` address (or
+//!   takes the address of a file a message links to outside Matrix, which
+//!   the backend fetches under its connection rules, without a token) and
 //!   answers with a new handle, unguessable and good for the window's
 //!   current connection and the account's current session only.
 //! - `download` fetches the attachment from the homeserver into a file of
@@ -70,6 +72,9 @@ pub(crate) struct Part {
     /// A handle to the file, through which its access is set before it is
     /// published: the path is never opened again for that.
     file: std::fs::File,
+    /// The extension the saved file takes whatever name the page gives:
+    /// that of the picture a linked download turned out to be.
+    extension: Option<&'static str>,
 }
 
 impl Drop for Part {
@@ -92,11 +97,23 @@ struct Op {
     step: Step,
 }
 
+/// What a download fetches.
+enum Source {
+    /// An attachment of an account, from its homeserver.
+    Matrix {
+        account: String,
+        source: MediaSource,
+    },
+    /// A file a message links to, outside Matrix (the picture of a link
+    /// preview or a gallery), at this address, which the page could not
+    /// read itself.
+    Linked(String),
+}
+
 enum Step {
     /// Made by `begin_download`, not started.
     Begun {
-        account: String,
-        source: MediaSource,
+        source: Source,
         declared: Option<u64>,
     },
     Downloading,
@@ -207,6 +224,22 @@ impl Saves {
         src: &str,
         declared: Option<u64>,
     ) -> Result<String, String> {
+        if let Some(linked) = linked(src) {
+            let handle = new_handle();
+            let (stop, _) = watch::channel(false);
+            self.ops.lock().unwrap().insert(
+                handle.clone(),
+                Op {
+                    owner,
+                    stop,
+                    step: Step::Begun {
+                        source: Source::Linked(linked),
+                        declared,
+                    },
+                },
+            );
+            return Ok(handle);
+        }
         let url = url_of(src)?;
         let media = media::parse(url.path(), url.query())?;
         if !matches!(media.request.format, MediaFormat::File) {
@@ -223,8 +256,10 @@ impl Saves {
                 owner,
                 stop,
                 step: Step::Begun {
-                    account: media.account,
-                    source: media.request.source,
+                    source: Source::Matrix {
+                        account: media.account,
+                        source: media.request.source,
+                    },
                     declared,
                 },
             },
@@ -292,25 +327,21 @@ impl Saves {
             |s| matches!(s, Step::Begun { .. }),
             Step::Downloading,
         )?;
-        let Step::Begun {
-            account,
-            source,
-            declared,
-        } = begun
-        else {
+        let Step::Begun { source, declared } = begun else {
             unreachable!()
         };
-        let (part, file) = self.new_part().map_err(|e| format!("making a file: {e}"))?;
-        let work = write_download(backend, &account, &source, declared, file, progress);
+        let (mut part, file) = self.new_part().map_err(|e| format!("making a file: {e}"))?;
+        let work = write_download(backend, &source, declared, file, progress);
         let result = tokio::select! {
             result = work => result,
             _ = stopped.wait_for(|stop| *stop) => Err(CANCELLED.to_owned()),
         };
         let mut ops = self.ops.lock().unwrap();
         match (result, ops.get_mut(handle)) {
-            (Ok(downloaded), Some(op))
+            (Ok((downloaded, extension)), Some(op))
                 if op.owner == *owner && matches!(op.step, Step::Downloading) =>
             {
+                part.extension = extension;
                 op.step = Step::Ready(part);
                 Ok(downloaded)
             }
@@ -339,10 +370,14 @@ impl Saves {
         let Step::Ready(part) = ready else {
             unreachable!()
         };
+        let name = match part.extension {
+            Some(extension) => with_extension(name, extension),
+            None => name.to_owned(),
+        };
         let result = save(
             webview,
             Content::Downloaded(part),
-            name,
+            &name,
             destination,
             stopped,
         )
@@ -358,7 +393,14 @@ impl Saves {
         let path = self.dir.join(format!("{}.part", new_handle()));
         let file = private_file(&path)?;
         let kept = file.try_clone()?;
-        Ok((Part { path, file: kept }, file))
+        Ok((
+            Part {
+                path,
+                file: kept,
+                extension: None,
+            },
+            file,
+        ))
     }
 }
 
@@ -453,6 +495,17 @@ fn mode_of(path: &Path) -> Option<u32> {
 }
 
 /// Reads a `dirac-media` address, in either form a webview gives it.
+/// The address of `src` when it is a file a message links to outside
+/// Matrix: an http(s) address that is not one of the app's own media.
+fn linked(src: &str) -> Option<String> {
+    let url = tauri::Url::parse(src.trim()).ok()?;
+    let web = matches!(url.scheme(), "http" | "https");
+    let own = url
+        .host_str()
+        .is_some_and(|host| host.eq_ignore_ascii_case("dirac-media.localhost"));
+    (web && url.host().is_some() && !own).then(|| url.to_string())
+}
+
 fn url_of(src: &str) -> Result<tauri::Url, String> {
     let url = tauri::Url::parse(src).map_err(|e| format!("not an address: {e}"))?;
     let native = match url.scheme() {
@@ -469,6 +522,9 @@ fn url_of(src: &str) -> Result<tauri::Url, String> {
     }
 }
 
+/// How many first bytes are kept to tell what a file is.
+const HEAD: usize = 64;
+
 /// A file being written, with what was learned on the way.
 struct Writer {
     file: std::fs::File,
@@ -479,7 +535,6 @@ struct Writer {
 
 impl Writer {
     fn write(&mut self, part: &[u8]) -> Result<(), String> {
-        const HEAD: usize = 64;
         if self.head.len() < HEAD {
             let more = part.len().min(HEAD - self.head.len());
             self.head.extend_from_slice(&part[..more]);
@@ -492,30 +547,35 @@ impl Writer {
     }
 }
 
-/// Downloads the file at `source` from the homeserver into `part`, a part
-/// at a time.
+/// Downloads the file of `source` into `part`, a part at a time.
 async fn write_download(
     backend: &Backend,
-    account: &str,
-    source: &MediaSource,
+    source: &Source,
     declared: Option<u64>,
     file: std::fs::File,
     progress: impl Fn(Progress),
-) -> Result<Downloaded, String> {
+) -> Result<(Downloaded, Option<&'static str>), String> {
+    let linked = matches!(source, Source::Linked(_));
     let mut writer = Writer {
         file,
         head: Vec::new(),
         written: 0,
     };
-    let mut download = backend
-        .download(account, source, declared)
-        .await
-        .map_err(|error| error.message)?;
+    let mut download = match source {
+        Source::Matrix { account, source } => backend.download(account, source, declared).await,
+        Source::Linked(url) => backend.download_linked(url).await,
+    }
+    .map_err(|error| error.message)?;
     let total = download.total();
     progress(Progress { received: 0, total });
     let mut reported = Instant::now();
     while let Some(bytes) = download.next_part().await.map_err(|e| e.message)? {
         writer.write(&bytes)?;
+        // A linked file is refused as soon as its first bytes show it is not
+        // a picture.
+        if linked && writer.head.len() >= HEAD && picture_kind(&writer.head).is_none() {
+            return Err(NOT_A_PICTURE.to_owned());
+        }
         if reported.elapsed() >= PROGRESS_EVERY {
             reported = Instant::now();
             progress(Progress {
@@ -532,10 +592,37 @@ async fn write_download(
         received: writer.written,
         total: Some(writer.written),
     });
-    Ok(Downloaded {
-        size: writer.written,
-        content_type: media::playable_type(&writer.head).map(str::to_owned),
-    })
+    let (content_type, extension) = if linked {
+        let (mime, extension) = picture_kind(&writer.head).ok_or(NOT_A_PICTURE)?;
+        (Some(mime.to_owned()), Some(extension))
+    } else {
+        (media::playable_type(&writer.head).map(str::to_owned), None)
+    };
+    Ok((
+        Downloaded {
+            size: writer.written,
+            content_type,
+        },
+        extension,
+    ))
+}
+
+/// What the user sees for a linked file that is not a picture.
+const NOT_A_PICTURE: &str = "This link does not lead to a picture, so Dirac did not save it.";
+
+/// The media type and extension of a picture, read from its first bytes;
+/// `None` for anything else.
+fn picture_kind(head: &[u8]) -> Option<(&'static str, &'static str)> {
+    infer::get(head)
+        .filter(|kind| matches!(kind.matcher_type(), infer::MatcherType::Image))
+        .map(|kind| (kind.mime_type(), kind.extension()))
+}
+
+/// `name` with `extension` in place of its own.
+fn with_extension(name: &str, extension: &str) -> String {
+    let (stem, _) = split_extension(name.trim());
+    let stem = if stem.is_empty() { "image" } else { stem };
+    format!("{stem}.{extension}")
 }
 
 /// What `save` writes.
@@ -832,12 +919,9 @@ fn write_picked<R: Runtime>(
         // leaves it incomplete, which the user is told.
         #[cfg(target_os = "android")]
         tauri_plugin_dialog::FilePath::Url(url) => {
-            use tauri_plugin_fs::{FsExt, OpenOptions};
-            let mut options = OpenOptions::new();
-            options.read(false).write(true).truncate(true);
             let mut file = app
-                .fs()
-                .open(tauri_plugin_fs::FilePath::Url(url), options)
+                .state::<crate::documents::Documents<R>>()
+                .open_picked(url.as_str())
                 .map_err(|e| format!("opening the file you picked: {e}"))?;
             content.copy_into(&mut file, stopped).map_err(|e| {
                 let why = failure("", e);
@@ -951,7 +1035,11 @@ mod tests {
         let path = dir.join(format!("{}.part", new_handle()));
         let mut file = private_file(&path).unwrap();
         file.write_all(bytes).unwrap();
-        Content::Downloaded(Part { path, file })
+        Content::Downloaded(Part {
+            path,
+            file,
+            extension: None,
+        })
     }
 
     fn owner(label: &str, connection: u64) -> Owner {
@@ -1253,5 +1341,51 @@ mod tests {
         assert!(url_of("http://dirac-media.localhost/%40a%3Ab/download/b/c").is_ok());
         assert!(url_of("https://example.org/_matrix/media/v3/download/b/c").is_err());
         assert!(url_of("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn a_linked_file_is_saved_only_as_the_picture_its_bytes_show() {
+        let png = [
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d,
+        ];
+        assert_eq!(picture_kind(&png), Some(("image/png", "png")));
+        let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 0x10, b'J', b'F', b'I', b'F'];
+        assert_eq!(picture_kind(&jpeg).map(|(_, e)| e), Some("jpg"));
+        // Not pictures: text, a program, a sound.
+        assert_eq!(picture_kind(b"image"), None);
+        assert_eq!(picture_kind(b"MZ\x90\x00\x03\x00\x00\x00\x04\x00"), None);
+        assert_eq!(
+            picture_kind(b"<html><script>alert(1)</script></html>"),
+            None
+        );
+        assert_eq!(picture_kind(b"ID3\x03\x00\x00\x00\x00\x00\x00"), None);
+        // The extension follows the bytes, not the name the address gave.
+        assert_eq!(with_extension("cat.exe", "png"), "cat.png");
+        assert_eq!(with_extension("cat.png", "jpg"), "cat.jpg");
+        assert_eq!(with_extension("cat", "webp"), "cat.webp");
+        assert_eq!(with_extension(".exe", "png"), ".exe.png");
+        assert_eq!(with_extension("", "png"), "image.png");
+    }
+
+    #[test]
+    fn a_linked_file_is_told_apart_from_the_app_s_media() {
+        assert_eq!(
+            linked("https://example.org/picture.png").as_deref(),
+            Some("https://example.org/picture.png")
+        );
+        assert_eq!(
+            linked("http://localhost:8080/a.png").as_deref(),
+            Some("http://localhost:8080/a.png")
+        );
+        assert_eq!(
+            linked("http://dirac-media.localhost/%40a%3Ab/download/b/c"),
+            None
+        );
+        assert_eq!(
+            linked("dirac-media://localhost/%40a%3Ab/download/b/c"),
+            None
+        );
+        assert_eq!(linked("file:///etc/passwd"), None);
+        assert_eq!(linked("blob:http://tauri.localhost/1234"), None);
     }
 }

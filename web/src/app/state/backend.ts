@@ -4,6 +4,7 @@ import { KeyedStore, Replica } from '../../backend/replica';
 import { WebTransport, claimBackend } from '../../backend/webTransport';
 import { TauriTransport, nativeHostAvailable } from '../../backend/tauriTransport';
 import type { Transport } from '../../backend/client';
+import { announceSessionLeft } from '../utils/sessionLeft';
 
 /**
  * `otherTab`: this browser cannot share the backend between tabs, and
@@ -147,6 +148,18 @@ const start = async (forget: () => void): Promise<AppBackend> => {
     Promise.all([client.request('app.state', {}), waitForStore(replica, accounts)]),
     failed,
   ]);
+  // Removals the backend finished at its start, whose session may remain:
+  // told once, then forgotten.
+  if (state.sessionsLeft?.length) {
+    state.sessionsLeft.forEach((left) =>
+      announceSessionLeft({
+        account: left.userId ?? '',
+        userId: left.userId,
+        neverReached: left.neverReached,
+      })
+    );
+    client.request('app.dismissSessionsLeft', { told: state.sessionsLeft }).catch(() => undefined);
+  }
   return {
     client,
     replica,

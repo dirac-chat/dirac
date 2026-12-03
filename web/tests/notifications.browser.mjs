@@ -201,7 +201,7 @@ try {
         this.closed = true;
       }
     }
-    window.Notification = RecordedNotification;
+    window.Notification = /** @type {any} */ (RecordedNotification);
     HTMLMediaElement.prototype.play = function play() {
       window.testSounds.push(this.currentSrc || this.querySelector('source')?.src || '');
       return Promise.resolve();

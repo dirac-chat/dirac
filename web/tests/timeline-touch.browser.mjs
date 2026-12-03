@@ -220,12 +220,18 @@ try {
   });
   await check('horizontal nested scroll cancels pending hold', async () => {
     await touch('touchstart');
-    await page.evaluate(() => {
-      document.querySelector('#nested').scrollLeft = 5;
-    });
     // Native scroll delivery follows a compositor frame, independently of the
-    // fake JS clock used to advance the hold deadline.
-    await page.waitForTimeout(50);
+    // fake JS clock used to advance the hold deadline: wait for the event
+    // itself. The page's capturing listeners have run by the time the
+    // scroller's own one does.
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const nested = document.querySelector('#nested');
+          nested.addEventListener('scroll', resolve, { once: true });
+          nested.scrollLeft = 5;
+        })
+    );
     await advance();
     await touch('touchend');
     await activate('contextmenu');
@@ -299,6 +305,7 @@ try {
       assert.equal((await counts())['drawer-action'], 1);
     }
   );
+  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   console.log(`${passed} timeline touch checks passed.`);
 } finally {
   await browser.close();

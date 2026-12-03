@@ -13,6 +13,7 @@ import {
   Text,
   TextArea,
 } from 'folds';
+import { useSetAtom } from 'jotai';
 import { SettingTile } from '../../components/setting-tile';
 import { SequenceCard } from '../../components/sequence-card';
 import {
@@ -29,6 +30,10 @@ import { useCapabilities } from '../../hooks/useCapabilities';
 import { useAlive } from '../../hooks/useAlive';
 import { ErrorCode } from '../../cs-errorcode';
 import {
+  keepUnlisted,
+  NotListedError,
+  NotListedNotice,
+  unlistedRoomsAtom,
   AdditionalCreatorInput,
   createRoom,
   CreateRoomAliasInput,
@@ -56,6 +61,11 @@ export function CreateSpaceForm({ defaultAccess, spaceId: space, onCreate }: Cre
   const command = useCommand();
   const ownUserId = useAccount();
   const alive = useAlive();
+  const setUnlisted = useSetAtom(unlistedRoomsAtom);
+  const keepForLobby = useCallback(
+    (failure: NotListedError) => setUnlisted((kept) => [...kept, failure]),
+    [setUnlisted]
+  );
 
   const capabilities = useCapabilities();
   const roomVersions = capabilities['m.room_versions'];
@@ -94,7 +104,8 @@ export function CreateSpaceForm({ defaultAccess, spaceId: space, onCreate }: Cre
   );
   const loading = createState.status === AsyncStatus.Loading;
   const error = createState.status === AsyncStatus.Error ? createState.error : undefined;
-  const disabled = createState.status === AsyncStatus.Loading;
+  // A room created but not listed is not created again: it is listed again from the notice.
+  const disabled = createState.status === AsyncStatus.Loading || error instanceof NotListedError;
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
@@ -136,7 +147,7 @@ export function CreateSpaceForm({ defaultAccess, spaceId: space, onCreate }: Cre
           onCreate?.(roomId);
         }
       })
-      .catch(() => undefined);
+      .catch((failure) => keepUnlisted(failure, alive(), keepForLobby));
   };
 
   return (
@@ -252,7 +263,10 @@ export function CreateSpaceForm({ defaultAccess, spaceId: space, onCreate }: Cre
         )}
       </Box>
 
-      {error && (
+      {error instanceof NotListedError && (
+        <NotListedNotice error={error} onListed={(roomId) => onCreate?.(roomId)} />
+      )}
+      {error && !(error instanceof NotListedError) && (
         <Box style={{ color: color.Critical.Main }} alignItems="Center" gap="200">
           <Icon src={Icons.Warning} filled size="100" />
           <Text size="T300" style={{ color: color.Critical.Main }}>

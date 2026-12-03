@@ -23,12 +23,15 @@ import http from 'node:http';
  * With `uploadLimit`, the gate tells clients that the homeserver takes files
  * up to that many bytes, for files larger than the test homeservers take
  * (which the gate then answers in their place: `'stand-in'`).
+ *
+ * @param {string} upstream
+ * @param {{ uploadLimit?: number }} [options]
  */
 export const uploadGate = async (upstream, { uploadLimit } = {}) => {
   const held = [];
   const gate = {
     url: '',
-    mode: 'pass',
+    mode: /** @type {string | number} */ ('pass'),
     /** How many uploads reached the gate. */
     seen: 0,
     /** How many uploads it let through to the homeserver. */
@@ -209,10 +212,14 @@ export const uploadGate = async (upstream, { uploadLimit } = {}) => {
     gate.passed += 1;
     forward();
   });
-  await new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  gate.url = `http://127.0.0.1:${server.address().port}`;
+  await /** @type {Promise<void>} */ (
+    new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    })
+  );
+  gate.url = `http://127.0.0.1:${
+    /** @type {import('node:net').AddressInfo} */ (server.address()).port
+  }`;
   gate.close = () => {
     server.closeAllConnections();
     server.close();

@@ -1,6 +1,6 @@
 # Android
 
-Dirac for Android is the web client in `web/` running inside the Tauri shell in `src-tauri/`. This document covers what is specific to Android: how the generated project is prepared, the pinned toolchain, the developer workflow on Windows, keyboard and composer behavior, debugging, and the two local plugins.
+Dirac for Android is the web client in `web/` running inside the Tauri shell in `src-tauri/`, with the backend (`backend/host-tauri`) running natively in the app. This document covers what is specific to Android: how the generated project is prepared, the pinned toolchain, the developer workflow on Windows, keyboard and composer behavior, debugging, and the two local plugins.
 
 ## App identities
 
@@ -12,6 +12,7 @@ Dirac for Android is the web client in `web/` running inside the Tauri shell in 
 
 - The two identities install side by side. Development and test builds never use the production identifier.
 - A release build loads the bundled client from Tauri's own origin, `http://tauri.localhost`, which the app answers itself: nothing listens on a port. The backend runs inside the app and answers media on `http://dirac-media.localhost`.
+- The backend's own connections to homeservers are not under `network_security_config.xml`. It applies the same rule itself: https, or http to the device itself (`localhost`, `127.0.0.1`, `::1`) and nothing else, for the address the user gives, what discovery and `.well-known` return, and redirects (`backend/core/src/transport.rs`). Certificates are checked by Android's own verifier, through `rustls-platform-verifier`; the backend does not start if it cannot be set up (`backend/host-tauri/src/tls.rs`).
 - A debug build loads the dev server. The URL is compiled in from `DIRAC_DEV_URL`; without it the build falls back to `http://localhost:9080`.
 - The minimum Android SDK level is 29.
 
@@ -23,7 +24,7 @@ Dirac for Android is the web client in `web/` running inside the Tauri shell in 
 node scripts/prepare-android.mjs [genDir] [mode]
 ```
 
-The script is idempotent, accepts Windows and Unix line endings, and fails with a message when an expected anchor is missing. Windows, Linux and release builds all call it. A build that skips it ships without the keyboard handling, share filters and permission below.
+The script is idempotent, accepts Windows and Unix line endings, and fails with a message when an expected anchor is missing. Windows, Linux and release builds all call it, and so do Tauri's hooks (`scripts/before-build.mjs`, the `beforeBuildCommand` and `beforeDevCommand`) before every `tauri android build` and `tauri android dev`, however it is started, for 64-bit and 32-bit ARM alike (Tauri names the latter's platform `androideabi`). The Windows `-Dev` path prepares the project itself before it sets up dev signing, so the hook's second run there finds it prepared and changes nothing. A build that skips it ships without the keyboard handling, share filters and permission below, and without the certificate verifier: release and local builds therefore check that the built APK's dex files define the verifier's class (`scripts/check-android-apk.mjs`; a class only referred to does not count) and fail without it. The check covers that class's presence after shrinking, not every method the backend calls on it.
 
 | Mode | Applies |
 | --- | --- |
@@ -37,7 +38,7 @@ The scripts `prepare-android-manifest.sh`, `patch-android-activity.sh`, `prepare
 
 | Patch | Why |
 | --- | --- |
-| `network_security_config.xml` permitting cleartext for `localhost` and `127.0.0.1` only | A debug build loads the dev server over local HTTP (through `adb reverse`); all other cleartext stays blocked. A release build needs no exception: the app answers `http://tauri.localhost` itself |
+| `network_security_config.xml` permitting cleartext for `localhost` and `127.0.0.1`, and for the certificate revocation hosts of the verifier's component | A debug build loads the dev server over local HTTP (through `adb reverse`). The revocation lists are fetched over HTTP by design; the list is the component's own (`scripts/android-revocation-hosts.txt`, tied to its version). All other cleartext from the WebView stays blocked. A release build needs no exception for the app itself: it answers `http://tauri.localhost` itself |
 | `ACCESS_NETWORK_STATE` permission | Needed by the connectivity plugin; the app manifest is the only reliable place for it |
 | `android:windowSoftInputMode="adjustResize"` on `MainActivity` | Keyboard resize, see below |
 | Intent filters for `SEND` and `SEND_MULTIPLE` with `*/*` on `MainActivity` | Sharing into Dirac from other apps |
@@ -51,7 +52,7 @@ That settings script runs on every Gradle invocation, after Tauri regenerates it
 
 - It converts the generated dependency list (project and Maven dependencies) to a Groovy script (`app/tauri-dependencies.gradle`). The lint analyzer crashes on applied Kotlin build scripts, and lint stays enabled.
 - It copies each plugin's Android sources into `src-tauri/gen/android/dirac-plugins/` and points Gradle at the copy, so the shared Cargo cache is never modified.
-- In the copies it removes the Kotlin plugin and `kotlinOptions`, raises `compileSdk` to at least 36, and creates the empty `consumer-rules.pro` that three published plugins reference but do not ship.
+- In the copies it removes the Kotlin plugin and `kotlinOptions`, raises `compileSdk` to at least 37, and creates the empty `consumer-rules.pro` that three published plugins reference but do not ship.
 
 Tests: `npm test` runs `scripts/*.test.mjs`, including the preparation and console-filter tests. `powershell -NoProfile -File scripts/build-android.test.ps1` tests the launcher's dependency probe.
 
@@ -62,7 +63,7 @@ Tests: `npm test` runs `scripts/*.test.mjs`, including the preparation and conso
 | Android Gradle Plugin | 9.5.3 |
 | Gradle | 9.9.3, wrapper checksum pinned |
 | Kotlin | 2.2.10, built into the Android Gradle Plugin |
-| Android SDK platform | 36 (compile and target; the Tauri template asks for 37) |
+| Android SDK platform | 37 (compile; Android 17). The app targets 36. |
 | Android build-tools | 36.0.0 |
 | Android NDK | 27.2.12479018 |
 | JDK | 17 (the setup script installs 17.0.20.1+1) |
@@ -76,7 +77,7 @@ Change a version in `scripts/prepare-android-toolchain.mjs`, `scripts/setup-andr
 
 | Command | Effect |
 | --- | --- |
-| `npm run android:setup` | Installs a JDK, the SDK command-line tools, platform 36, build-tools 36.0.0, the NDK and the Rust ARM64 target into `.android-tools/`. Downloads are checksum-verified. Nothing global is changed. |
+| `npm run android:setup` | Installs a JDK, the SDK command-line tools, platform 37, build-tools 36.0.0, the NDK and the Rust ARM64 target into `.android-tools/`. Downloads are checksum-verified. Nothing global is changed. |
 | `npm run android:check` | Verifies the JDK, SDK, NDK, build-tools, Node, npm, rustup and the Rust target, then exits |
 | `npm run android:dev` | Builds a debug app, installs it on the connected device and runs it against a live dev server |
 | `npm run android:build` | Builds a standalone Dirac Dev APK |
@@ -156,7 +157,7 @@ On phones and tablets the emoji and sticker board takes the keyboard's place ins
 - While the inline board is open, that tap moves the caret but does not focus the editor (`focusOnInlineVoidTap` is off). Focusing would start the board's close hand-off.
 - Mention and emoji wrappers must not carry `contentEditable=false` on the element that holds the caret spacer. Only the visual span is non-editable. Otherwise deleting next to one selects it and drops the keyboard.
 - The editor skips its own key handlers during composition (`isComposing`, key code 229, or the editor's composing state), so shortcuts and submit never interrupt predictive text.
-- Caret jumps with predictive-text keyboards are fixed in the editor library from `slate-react` 0.126. The pinned versions are `slate` 0.126.2, `slate-dom` 0.126.0 and `slate-react` 0.126.4.
+- Caret jumps with predictive-text keyboards are fixed in the editor library from `slate-react` 0.126. The pinned versions are `slate` 0.147.4, `slate-dom` 0.147.3 and `slate-react` 0.147.6.
 
 ### Open bug: caret onto a custom emoji
 

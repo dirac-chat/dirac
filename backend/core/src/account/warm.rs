@@ -46,6 +46,8 @@ impl Active {
             .filter(|item| item.as_event().is_some())
             .count();
         if events < usize::from(SCREENFUL) {
+            // History for the unread counts waits for this.
+            let _acting = self.book.pacer().acting();
             timeline
                 .paginate_backwards(SCREENFUL)
                 .await

@@ -375,10 +375,10 @@ const run = async () => {
   await waitFor(`[data-room-id="${vault}"]`);
   await shot('2-room-list');
 
-  // The page cannot read or write the app's own directories through the fs
-  // plugin: the backend keeps account data and keys there. Reading and
-  // asking about files is refused by the command ACL, as is every dialog.
-  // Writing is refused by the ACL too, anywhere: the backend saves files.
+  // The page cannot read or write any file through the fs plugin, which the
+  // app no longer has: the backend keeps account data and keys in the app's
+  // own directories and saves files itself. Every call is refused by the
+  // command ACL, as is every dialog.
   const probed = await session.executeAsync(
     `const [elsewhere, done] = arguments;
      const { invoke } = window.__TAURI_INTERNALS__;
@@ -402,6 +402,7 @@ const run = async () => {
          writeData: await outcome(write(dirs.data + '/backend/values/probe')),
          writeConfig: await outcome(write(dirs.config + '/probe')),
          writeElsewhere: await outcome(write(elsewhere + '/probe')),
+         writeFileUrl: await outcome(write('file://' + dirs.data + '/backend/values/probe')),
          saveDialog: await outcome(invoke('plugin:dialog|save', { options: {} })),
        };
      })().then(done, (e) => done({ error: String(e) }));`,
@@ -413,7 +414,7 @@ const run = async () => {
   for (const what of ['readKeys', 'exists', 'openDialog']) {
     assert.match(probes[what], /^refused: .* not allowed\b/, `${what}: ${probes[what]}`);
   }
-  ['writeData', 'writeConfig', 'writeElsewhere', 'saveDialog'].forEach((what) => {
+  ['writeData', 'writeConfig', 'writeElsewhere', 'writeFileUrl', 'saveDialog'].forEach((what) => {
     assert.match(probes[what], /^refused: .* not allowed\b/, `${what}: ${probes[what]}`);
   });
   assert.ok(!existsSync(join(appData, 'backend/values/probe')), 'a probe file was written');

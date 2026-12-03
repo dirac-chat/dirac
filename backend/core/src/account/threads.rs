@@ -31,7 +31,7 @@ use tokio::sync::broadcast::error::RecvError;
 use super::{
     Active,
     rooms::body_from_raw,
-    unread::{self, Counts, RoomKind, Touch},
+    unread::{self, Counts, Touch},
 };
 use crate::{
     conn::Emitter,
@@ -395,19 +395,54 @@ fn learn(known: &mut Known, reply: Option<TimelineEvent>) {
 /// thread.
 fn shown(
     threads: &BTreeMap<OwnedEventId, Known>,
-    unread: &BTreeMap<OwnedEventId, Counts>,
+    unread: &BTreeMap<OwnedEventId, ThreadUnread>,
 ) -> Vec<(String, RoomThread)> {
     threads
         .iter()
         .filter_map(|(root, known)| {
             let mut thread = known.shown.clone()?;
-            if let Some(counts) = unread.get(root) {
-                thread.unread = ThreadUnread {
-                    notifications: counts.notifications,
-                    mentions: counts.mentions,
-                };
-            }
+            thread.unread = unread.get(root).copied().unwrap_or_default();
             Some((thread.root_id.clone(), thread))
+        })
+        .collect()
+}
+
+/// What is unread in each thread of a room: the unread messages of the
+/// room's own count that are replies in it, grouped by thread, each group
+/// after the room's rules. So a thread never shows a message the room does
+/// not count, and the threads together never show more than the room.
+async fn thread_unread(active: &Active, room: &Room) -> BTreeMap<OwnedEventId, ThreadUnread> {
+    let rules = active.rules();
+    let counting = active.book.get(room, &rules).await;
+    let mut by_thread: BTreeMap<OwnedEventId, Counts> = BTreeMap::new();
+    for entry in counting.entries.iter() {
+        if let Some(root) = &entry.root {
+            let counts = by_thread.entry(root.clone()).or_default();
+            counts.messages = counts.messages.saturating_add(entry.counts.messages);
+            counts.notifications = counts
+                .notifications
+                .saturating_add(entry.counts.notifications);
+            counts.mentions = counts.mentions.saturating_add(entry.counts.mentions);
+        }
+    }
+    by_thread
+        .into_iter()
+        .filter_map(|(root, counts)| {
+            let shown = unread::apply(
+                &rules,
+                room.room_id().as_str(),
+                counting.kind,
+                counts,
+                false,
+            );
+            (!shown.muted).then_some((
+                root,
+                ThreadUnread {
+                    messages: counts.messages,
+                    notifications: shown.notifications,
+                    mentions: shown.mentions,
+                },
+            ))
         })
         .collect()
 }
@@ -472,15 +507,9 @@ impl Active {
         for (root_id, known) in threads.iter_mut() {
             refresh(&room, &cache, root_id, known, &gone).await;
         }
-        // What is unread, thread by thread: the counts of the room's own
-        // count, worked out again whenever the room's may have changed.
-        let unread_now = async || {
-            let kind = RoomKind {
-                direct: room.is_direct().await.unwrap_or(false),
-                encrypted: room.encryption_state().is_encrypted(),
-            };
-            unread::thread_unread(&room, &self.chases, &self.rules(), kind).await
-        };
+        // What is unread, thread by thread, from the room's own count:
+        // looked at again whenever the room's count may have changed.
+        let unread_now = async || thread_unread(self, &room).await;
         let mut unread = unread_now().await;
         let mut differ = KeyedDiffer::new();
         let first = shown(&threads, &unread);

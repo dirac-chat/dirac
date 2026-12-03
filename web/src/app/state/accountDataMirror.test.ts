@@ -54,10 +54,10 @@ class FakeClient {
 
   /**
    * Whether a successful `setAccountData` immediately shows up in the client's
-   * own account data. Real `setAccountData` awaits the echo, but phase 3's
-   * `addPushRule` / `deletePushRule` do not, so the deferred case is the one
-   * worth pinning: the picture the mirror pushed must not be clobbered by a
-   * remote that has not caught up yet.
+   * own account data. Real `setAccountData` awaits the echo, but a write that
+   * goes another way, such as a room mute's push rule, may not, so the
+   * deferred case is the one worth pinning: the picture the mirror pushed must
+   * not be clobbered by a remote that has not caught up yet.
    */
   echoOnSet = true;
 

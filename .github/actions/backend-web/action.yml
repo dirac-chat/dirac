@@ -1,7 +1,9 @@
 name: Build the backend for the web client
 description: >-
-  Compiles backend/host-web to WebAssembly into web/backend-pkg, which the web
-  client needs to build. Node must be set up before this runs.
+  Compiles backend/host-web, and the search index in backend/index-web, to
+  WebAssembly into web/backend-pkg, which the web client needs to build. Node
+  must be set up before this runs. The index's SQLite is compiled from C with
+  the runner's clang, which has the WebAssembly target.
 
 runs:
   using: composite
@@ -28,4 +30,6 @@ runs:
         fi
     - name: Build
       shell: bash
-      run: node scripts/build-backend-web.mjs
+      run: |
+        clang --version | head -1
+        node scripts/build-backend-web.mjs

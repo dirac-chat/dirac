@@ -1,0 +1,2054 @@
+//! The index on SQLite.
+//!
+//! One table holds the messages, with what a search filters on in columns
+//! of their own and a full-text table beside it. Reactions, edits and
+//! redactions are kept apart, so that whatever order the events arrive in
+//! (a room's history is fetched backwards, edits before what they edit) the
+//! index ends up the same: a message shows its latest edit by its sender, a
+//! redacted event is gone and stays gone.
+//!
+//! The rest is bookkeeping for fetching history: which rooms are picked,
+//! where the walk back through each got to, which stretches a sync skipped,
+//! and the events that wait for their keys.
+
+use std::{collections::HashMap, path::Path};
+
+use dirac_protocol::{
+    Json,
+    search::{
+        EmojiAlias, EmojiParams, HasKind, HistoryState, IndexState, IndexedRoom, MessageParams,
+        ReactionCount, SearchFilter, SearchHit, SearchOrder, SearchPage, SearchParams, SuggestKind,
+        SuggestParams,
+    },
+};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, params, params_from_iter, types::Value,
+};
+use serde_json::json;
+
+use crate::{
+    model::{
+        Body, Change, Edit, Head, Job, Message, MessageKind, Op, Progress, Reaction, Reply, Sealed,
+    },
+    text,
+};
+
+pub use rusqlite::Error;
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// The version of the schema this code writes.
+const SCHEMA: i64 = 6;
+/// How often a checkpoint that is kept busy is tried (`Index::scrub`).
+const CHECKPOINT_TRIES: u64 = 50;
+/// From how many messages, at least, a deleted room's words leave the word
+/// index by one rewrite of it rather than one by one: each delete under FTS5
+/// secure-delete rewrites the pages of every word the message has, which
+/// for common words in a large index is about a millisecond a message.
+const BULK_FORGET: usize = 1_000;
+/// How long a sealed event waits for its key at most: milliseconds.
+const SEALED_MAX_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// How many sealed events wait at most; beyond that the oldest go.
+const SEALED_MAX: i64 = 100_000;
+
+/// The most results a page has.
+const PAGE_MAX: u32 = 100;
+/// The most reactions a result lists besides those searched for.
+const TOP_REACTIONS: usize = 3;
+
+const SCHEMA_SQL: &str = "
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE rooms (
+    room_id TEXT PRIMARY KEY,
+    picked INTEGER NOT NULL DEFAULT 0,
+    -- The walk back through the history: 0 not begun, 1 under way, 2 done.
+    back_state INTEGER NOT NULL DEFAULT 0,
+    back_token TEXT,
+    head_event TEXT,
+    head_ts INTEGER,
+    messages INTEGER NOT NULL DEFAULT 0,
+    oldest INTEGER,
+    newest INTEGER,
+    failures INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    -- When the room last had a page fetched, to take turns.
+    turn INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE TABLE messages (
+    -- In the order of the timestamps (see `message_id`), which is the order
+    -- the word index lists its hits in: newest first or oldest first reads
+    -- one page of hits, not all of them.
+    id INTEGER PRIMARY KEY,
+    event_id TEXT NOT NULL UNIQUE,
+    room_id TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    event_type TEXT NOT NULL,
+    kind INTEGER NOT NULL,
+    msgtype TEXT,
+    thread_root TEXT,
+    reply_to TEXT,
+    -- The body shown and searched (the latest edit's, where edited).
+    content TEXT NOT NULL,
+    text TEXT NOT NULL,
+    mentions_me INTEGER NOT NULL,
+    mentions_room INTEGER NOT NULL,
+    has_url INTEGER NOT NULL,
+    edited_by TEXT,
+    edited_ts INTEGER,
+    -- The original body, JSON, once edited.
+    original TEXT
+);
+CREATE INDEX messages_room_ts ON messages (room_id, ts);
+-- What a word search reads of each hit before it knows the hit is wanted.
+CREATE INDEX messages_hits ON messages (id, room_id);
+CREATE INDEX messages_room_sender ON messages (room_id, sender, ts);
+CREATE INDEX messages_mentions_me ON messages (room_id, ts) WHERE mentions_me = 1;
+CREATE TABLE mentions (
+    message INTEGER NOT NULL,
+    user_id TEXT NOT NULL,
+    PRIMARY KEY (message, user_id)
+) WITHOUT ROWID;
+CREATE INDEX mentions_user ON mentions (user_id);
+CREATE TABLE domains (
+    message INTEGER NOT NULL,
+    domain TEXT NOT NULL,
+    PRIMARY KEY (message, domain)
+) WITHOUT ROWID;
+CREATE INDEX domains_domain ON domains (domain);
+CREATE TABLE reactions (
+    event_id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    target TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    shortcode TEXT
+) WITHOUT ROWID;
+CREATE INDEX reactions_target ON reactions (target, key);
+CREATE INDEX reactions_room_sender ON reactions (room_id, sender, ts);
+CREATE TABLE emoji (
+    key TEXT NOT NULL,
+    shortcode_lc TEXT NOT NULL,
+    shortcode TEXT NOT NULL,
+    uses INTEGER NOT NULL,
+    latest INTEGER NOT NULL,
+    PRIMARY KEY (key, shortcode_lc)
+) WITHOUT ROWID;
+CREATE TABLE edits (
+    event_id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    target TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    body TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX edits_target ON edits (target);
+CREATE TABLE redacted (
+    room_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    PRIMARY KEY (room_id, event_id)
+) WITHOUT ROWID;
+CREATE TABLE sealed (
+    event_id TEXT PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    raw TEXT NOT NULL,
+    tried INTEGER NOT NULL DEFAULT 0,
+    tries INTEGER NOT NULL DEFAULT 0,
+    stored INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE INDEX sealed_session ON sealed (session_id);
+CREATE INDEX sealed_tried ON sealed (tried);
+CREATE TABLE gaps (
+    id INTEGER PRIMARY KEY,
+    room_id TEXT NOT NULL,
+    token TEXT,
+    stop_event TEXT NOT NULL,
+    stop_ts INTEGER NOT NULL
+);
+CREATE INDEX gaps_room ON gaps (room_id);
+";
+
+/// Rooms the account left: they take no changes but redactions until a sync
+/// says the account is in them again.
+const CLOSED_SQL: &str = "CREATE TABLE closed (room_id TEXT PRIMARY KEY) WITHOUT ROWID;";
+/// The latest cut (`Op::Cuts`) of each room left, forgotten or deleted.
+const CUTS_SQL: &str =
+    "CREATE TABLE cuts (room_id TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;";
+
+/// How the database keeps its journal: write-ahead where the file system
+/// allows it (not in a browser's private file system).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Journal {
+    Wal,
+    Truncate,
+}
+
+/// The index of one account.
+pub struct Index {
+    conn: Connection,
+}
+
+fn now_ms() -> String {
+    "CAST(unixepoch('subsec') * 1000 AS INTEGER)".to_owned()
+}
+
+fn kind_code(kind: MessageKind) -> i64 {
+    match kind {
+        MessageKind::Message => 0,
+        MessageKind::Sticker => 1,
+        MessageKind::Poll => 2,
+    }
+}
+
+fn to_json<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_string(value).expect("plain data serializes")
+}
+
+/// `LIKE` pattern for text anywhere in a value.
+fn contains_pattern(query: &str) -> String {
+    let mut pattern = String::from("%");
+    for c in query.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern.push('%');
+    pattern
+}
+
+fn placeholders(n: usize) -> String {
+    vec!["?"; n].join(",")
+}
+
+impl Index {
+    /// Opens the index at `path`, creating it.
+    pub fn open(path: &Path, journal: Journal) -> Result<Self> {
+        Self::setup(Connection::open(path)?, journal)
+    }
+
+    /// An index that lives in memory only, for tests.
+    pub fn in_memory() -> Result<Self> {
+        Self::setup(Connection::open_in_memory()?, Journal::Truncate)
+    }
+
+    /// Opens the index on a connection already made (the web host opens
+    /// its own, in its own file system).
+    pub fn setup(conn: Connection, journal: Journal) -> Result<Self> {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        let mode = match journal {
+            Journal::Wal => "WAL",
+            Journal::Truncate => "TRUNCATE",
+        };
+        // The answer is the mode in effect, which is not always the one
+        // asked for: an in-memory database keeps its own.
+        let _: String =
+            conn.query_row(&format!("PRAGMA journal_mode = {mode}"), [], |r| r.get(0))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
+        // What is deleted is overwritten, not just let go (see `scrub`).
+        conn.pragma_update(None, "secure_delete", "ON")?;
+        let mut index = Self { conn };
+        index.migrate()?;
+        // Words of a deleted message leave the word index at once, instead
+        // of at its next merge. The setting is kept in the table.
+        index.conn.execute(
+            "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 1)",
+            [],
+        )?;
+        Ok(index)
+    }
+
+    fn migrate(&mut self) -> Result<()> {
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version == SCHEMA {
+            return Ok(());
+        }
+        // A newer version of the app wrote it: this one cannot read it,
+        // and leaves it as it is.
+        if version > SCHEMA {
+            return Err(Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+                Some(format!(
+                    "the search index was written by a newer version of the app (schema {version})"
+                )),
+            ));
+        }
+        // The word index keeps no text, and is told a message's words when
+        // it is deleted, so that they leave it at once (`unindex`).
+        let fts = format!(
+            "CREATE VIRTUAL TABLE fts USING fts5(text, content='', tokenize='{}');",
+            text::TOKENIZER
+        );
+        let tx = self.conn.transaction()?;
+        // An earlier schema was only ever written by development builds: no
+        // release carried one. It is deleted and made again, keeping whose
+        // it is, the account's choice and the rooms picked, whose history
+        // is fetched again.
+        let mut kept: Vec<(String, String)> = Vec::new();
+        let mut picks: Vec<String> = Vec::new();
+        if version > 0 {
+            kept = tx
+                .prepare("SELECT key, value FROM meta WHERE key IN ('owner', 'enabled')")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_>>()?;
+            picks = tx
+                .prepare("SELECT room_id FROM rooms WHERE picked = 1")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_>>()?;
+            let tables: Vec<String> = tx
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' \
+                     AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'fts_%'",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_>>()?;
+            for table in tables {
+                tx.execute_batch(&format!("DROP TABLE IF EXISTS \"{table}\""))?;
+            }
+        }
+        tx.execute_batch(SCHEMA_SQL)?;
+        tx.execute_batch(&fts)?;
+        tx.execute_batch(CLOSED_SQL)?;
+        tx.execute_batch(CUTS_SQL)?;
+        for (key, value) in &kept {
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+                params![key, value],
+            )?;
+        }
+        for room in &picks {
+            ensure_room(&tx, room)?;
+            tx.execute("UPDATE rooms SET picked = 1 WHERE room_id = ?1", [room])?;
+        }
+        tx.pragma_update(None, "user_version", SCHEMA)?;
+        tx.commit()?;
+        if version > 0 {
+            // The old file's pages are written anew, without what they held.
+            self.conn.execute_batch("VACUUM")?;
+            self.scrub()?;
+        }
+        Ok(())
+    }
+
+    /// Answers one request.
+    pub fn handle(&mut self, op: Op) -> Result<Reply> {
+        Ok(match op {
+            Op::Claim { owner } => Reply::Owned(self.claim(&owner)?),
+            Op::State => Reply::State(self.state()?),
+            Op::SetEnabled(enabled) => {
+                self.set_meta("enabled", if enabled { "1" } else { "0" })?;
+                if !enabled {
+                    self.next_epoch()?;
+                }
+                Reply::Done
+            }
+            Op::SetDefault(enabled) => {
+                if !self.settled()? {
+                    self.set_meta("enabled", if enabled { "1" } else { "0" })?;
+                }
+                Reply::Done
+            }
+            Op::Apply {
+                changes,
+                heads,
+                progress,
+                joined,
+                seen,
+            } => {
+                self.apply_in(&changes, &heads, progress.as_ref(), &joined, seen)?;
+                Reply::Done
+            }
+            Op::Leave { room_id, forget } => {
+                self.leave(&room_id, forget)?;
+                Reply::Count(self.cut(Some(&room_id))?)
+            }
+            Op::Cuts => Reply::Count(self.meta_number("cut_seq")?),
+            Op::Picked => Reply::Rooms(self.picked()?),
+            Op::Pick { room_id, picked } => {
+                self.pick(&room_id, picked)?;
+                Reply::Done
+            }
+            Op::Forget { room_id } => {
+                self.forget(&room_id)?;
+                Reply::Count(self.cut(Some(&room_id))?)
+            }
+            Op::Reset { keep_picks } => {
+                self.reset(keep_picks)?;
+                Reply::Count(self.cut(None)?)
+            }
+            Op::AddGap { room_id, token } => {
+                self.add_gap(&room_id, token.as_deref())?;
+                Reply::Done
+            }
+            Op::NextJob { now } => Reply::Job(self.next_job(now)?),
+            Op::JobFailed {
+                room_id,
+                error,
+                retry_at,
+            } => {
+                self.conn.execute(
+                    "UPDATE rooms SET failures = failures + 1, error = ?2, retry_at = ?3 \
+                     WHERE room_id = ?1 AND retry_at <> ?3",
+                    params![room_id, error, retry_at as i64],
+                )?;
+                Reply::Done
+            }
+            Op::SealedOf {
+                session_ids,
+                after,
+                limit,
+            } => Reply::Sealed(self.sealed_of(&session_ids, after.as_deref(), limit)?),
+            Op::SealedToRetry { limit } => {
+                self.prune_sealed()?;
+                Reply::Sealed(self.sealed_to_retry(limit)?)
+            }
+            Op::SealedTried { event_ids, at } => {
+                let at = (at != 0).then_some(at as i64);
+                let tx = self.conn.transaction()?;
+                {
+                    let now = now_ms();
+                    let mut stmt = tx.prepare_cached(&format!(
+                        "UPDATE sealed SET tried = COALESCE(?2, {now}), tries = tries + 1 \
+                         WHERE event_id = ?1 AND tried < COALESCE(?2, {now})"
+                    ))?;
+                    for id in &event_ids {
+                        stmt.execute(params![id, at])?;
+                    }
+                }
+                tx.commit()?;
+                Reply::Done
+            }
+            Op::Search(params) => Reply::Page(self.search(&params)?),
+            Op::Count(filter) => Reply::Count(self.count(&filter)?),
+            Op::Suggest(params) => Reply::Strings(self.suggest(&params)?),
+            Op::Emoji(params) => Reply::Emoji(self.emoji(&params)?),
+            Op::Message(params) => Reply::Hit(self.message(&params)?),
+            Op::Destroy => {
+                self.reset(false)?;
+                // The cuts outlive the rest: what was read before this
+                // stays out of whatever is made here next.
+                let cut = self.meta_number("cut_seq")?;
+                let removals = self.meta_number("removals")?;
+                self.conn.execute("DELETE FROM meta", [])?;
+                self.set_meta("cut_seq", &cut.to_string())?;
+                self.set_meta("removals", &removals.to_string())?;
+                self.cut(None)?;
+                Reply::Done
+            }
+            // The owner closes the index by dropping it.
+            Op::Close => Reply::Done,
+        })
+    }
+
+    fn meta(&self, key: &str) -> Result<Option<String>> {
+        self.conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()
+    }
+
+    fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2) \
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
+    fn meta_number(&self, key: &str) -> Result<u64> {
+        Ok(self
+            .meta(key)?
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0))
+    }
+
+    /// Counts a removal (`IndexState::removals`).
+    fn removed(&self) -> Result<()> {
+        let removals = self.meta_number("removals")? + 1;
+        self.set_meta("removals", &removals.to_string())
+    }
+
+    /// Makes a cut (`Op::Cuts`) for `room`, or for every room, and
+    /// answers its number.
+    fn cut(&mut self, room: Option<&str>) -> Result<u64> {
+        let seq = self.meta_number("cut_seq")? + 1;
+        self.set_meta("cut_seq", &seq.to_string())?;
+        self.removed()?;
+        match room {
+            Some(room) => {
+                self.conn.execute(
+                    "INSERT INTO cuts (room_id, seq) VALUES (?1, ?2) \
+                     ON CONFLICT (room_id) DO UPDATE SET seq = excluded.seq",
+                    params![room, seq as i64],
+                )?;
+            }
+            None => self.set_meta("reset_seq", &seq.to_string())?,
+        }
+        Ok(seq)
+    }
+
+    /// See [`Op::Claim`].
+    pub fn claim(&mut self, owner: &str) -> Result<bool> {
+        if let Some(current) = self.meta("owner")? {
+            return Ok(current == owner);
+        }
+        let used: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key NOT IN ('cut_seq', 'reset_seq', 'removals')) \
+             OR EXISTS (SELECT 1 FROM rooms) \
+             OR EXISTS (SELECT 1 FROM messages) OR EXISTS (SELECT 1 FROM sealed) \
+             OR EXISTS (SELECT 1 FROM redacted) OR EXISTS (SELECT 1 FROM gaps)",
+            [],
+            |r| r.get(0),
+        )?;
+        if used {
+            return Ok(false);
+        }
+        self.set_meta("owner", owner)?;
+        Ok(true)
+    }
+
+    /// Whether indexing is on: it is until turned off.
+    pub fn enabled(&self) -> Result<bool> {
+        Ok(self.meta("enabled")?.as_deref() != Some("0"))
+    }
+
+    /// Whether a choice to index or not was made for this index. Until it
+    /// is, the account indexes nothing.
+    pub fn settled(&self) -> Result<bool> {
+        Ok(self.meta("enabled")?.is_some())
+    }
+
+    // Changes.
+
+    /// The epoch jobs are handed out in (see [`Job`]).
+    fn epoch(&self) -> Result<u64> {
+        Ok(self
+            .meta("epoch")?
+            .and_then(|e| e.parse().ok())
+            .unwrap_or(0))
+    }
+
+    /// Calls off every job handed out so far.
+    fn next_epoch(&self) -> Result<()> {
+        let next = self.epoch()? + 1;
+        self.set_meta("epoch", &next.to_string())
+    }
+
+    /// Applies what happened, and where fetching got to, at once.
+    pub fn apply(
+        &mut self,
+        changes: &[Change],
+        heads: &[Head],
+        progress: Option<&Progress>,
+    ) -> Result<()> {
+        self.apply_in(changes, heads, progress, &[], None)
+    }
+
+    fn apply_in(
+        &mut self,
+        changes: &[Change],
+        heads: &[Head],
+        progress: Option<&Progress>,
+        joined: &[String],
+        seen: Option<u64>,
+    ) -> Result<()> {
+        // What was read before the index was reset is dropped whole.
+        if seen.is_some_and(|seen| seen < self.meta_number("reset_seq").unwrap_or(0)) {
+            return Ok(());
+        }
+        let epoch = self.epoch()?;
+        let enabled = self.enabled()?;
+        let tx = self.conn.transaction()?;
+        // A page of a job called off since it was handed out is dropped
+        // whole: its room was un-picked, forgotten or left, the index reset
+        // or turned off.
+        let current = match progress {
+            None => true,
+            Some(Progress::Back { room_id, epoch: e, .. }) => {
+                *e == epoch
+                    && tx
+                        .query_row(
+                            "SELECT EXISTS (SELECT 1 FROM rooms WHERE room_id = ?1                              AND picked = 1 AND back_state < 2)",
+                            [room_id],
+                            |r| r.get::<_, bool>(0),
+                        )?
+            }
+            Some(Progress::Gap { id, epoch: e, .. }) => {
+                *e == epoch
+                    && tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM gaps g JOIN rooms r                          ON r.room_id = g.room_id WHERE g.id = ?1 AND r.picked = 1)",
+                        [id],
+                        |r| r.get::<_, bool>(0),
+                    )?
+            }
+        };
+        if !current {
+            return Ok(());
+        }
+        // A room cut (left, forgotten or deleted) after the changes were
+        // read takes none of them: they say what it said before.
+        let cut_since = |tx: &Transaction<'_>, room: &str| -> Result<bool> {
+            let Some(seen) = seen else {
+                return Ok(false);
+            };
+            let cut: Option<i64> = tx
+                .prepare_cached("SELECT seq FROM cuts WHERE room_id = ?1")?
+                .query_row([room], |r| r.get(0))
+                .optional()?;
+            Ok(cut.is_some_and(|cut| cut as u64 > seen))
+        };
+        for room in joined {
+            if cut_since(&tx, room)? {
+                continue;
+            }
+            tx.prepare_cached("DELETE FROM closed WHERE room_id = ?1")?
+                .execute([room])?;
+        }
+        let mut removed = false;
+        for change in changes {
+            // What removes text is always taken.
+            if !matches!(change, Change::Redaction { .. }) && cut_since(&tx, change_room(change))? {
+                continue;
+            }
+            // While indexing is off, and in a room the account left, only
+            // what removes text is taken.
+            if !matches!(change, Change::Redaction { .. })
+                && (!enabled || is_closed(&tx, change_room(change))?)
+            {
+                continue;
+            }
+            match change {
+                Change::Message(message) => add_message(&tx, message)?,
+                Change::Reaction(reaction) => add_reaction(&tx, reaction)?,
+                Change::Edit(edit) => add_edit(&tx, edit)?,
+                Change::Redaction { room_id, event_id } => {
+                    removed |= redact(&tx, room_id, event_id)?;
+                }
+                Change::Sealed(sealed) => add_sealed(&tx, sealed)?,
+                Change::Unsealed { event_id } => {
+                    tx.execute("DELETE FROM sealed WHERE event_id = ?1", [event_id])?;
+                }
+            }
+        }
+        for head in heads {
+            tx.execute(
+                "UPDATE rooms SET head_event = ?2, head_ts = ?3 \
+                 WHERE room_id = ?1 AND picked = 1 AND (head_ts IS NULL OR head_ts <= ?3)",
+                params![head.room_id, head.event_id, head.ts as i64],
+            )?;
+        }
+        match progress {
+            Some(Progress::Back {
+                room_id,
+                token,
+                done,
+                ..
+            }) => {
+                tx.execute(
+                    "UPDATE rooms SET back_token = ?2, back_state = ?3, failures = 0, \
+                     error = NULL, retry_at = 0, \
+                     turn = (SELECT COALESCE(MAX(turn), 0) + 1 FROM rooms) WHERE room_id = ?1",
+                    params![room_id, token, if *done { 2 } else { 1 }],
+                )?;
+            }
+            Some(Progress::Gap {
+                id, token, done, ..
+            }) => {
+                let room: Option<String> = tx
+                    .query_row("SELECT room_id FROM gaps WHERE id = ?1", [id], |r| r.get(0))
+                    .optional()?;
+                if *done {
+                    tx.execute("DELETE FROM gaps WHERE id = ?1", [id])?;
+                } else {
+                    tx.execute(
+                        "UPDATE gaps SET token = ?2 WHERE id = ?1",
+                        params![id, token],
+                    )?;
+                }
+                if let Some(room) = room {
+                    tx.execute(
+                        "UPDATE rooms SET failures = 0, error = NULL, retry_at = 0, \
+                         turn = (SELECT COALESCE(MAX(turn), 0) + 1 FROM rooms) \
+                         WHERE room_id = ?1",
+                        [room],
+                    )?;
+                }
+            }
+            None => {}
+        }
+        tx.commit()?;
+        if removed {
+            self.removed()?;
+            self.scrub()?;
+        }
+        Ok(())
+    }
+
+    // Rooms and history.
+
+    fn picked(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT room_id FROM rooms WHERE picked = 1 ORDER BY room_id")?;
+        stmt.query_map([], |r| r.get(0))?.collect()
+    }
+
+    fn pick(&mut self, room_id: &str, picked: bool) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        ensure_room(&tx, room_id)?;
+        tx.execute(
+            "UPDATE rooms SET picked = ?2, failures = 0, error = NULL, retry_at = 0 \
+             WHERE room_id = ?1",
+            params![room_id, picked],
+        )?;
+        if picked {
+            // What arrived while the room was not picked is fetched, back to
+            // where the index had the room complete.
+            insert_gap(&tx, room_id, None)?;
+        }
+        tx.commit()?;
+        self.next_epoch()
+    }
+
+    fn add_gap(&mut self, room_id: &str, token: Option<&str>) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        insert_gap(&tx, room_id, token)?;
+        tx.commit()
+    }
+
+    /// The account left `room_id`, or forgot it with `forget`.
+    fn leave(&mut self, room_id: &str, forget: bool) -> Result<()> {
+        if forget {
+            self.forget(room_id)?;
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO closed (room_id) VALUES (?1) ON CONFLICT DO NOTHING",
+            [room_id],
+        )?;
+        tx.execute("UPDATE rooms SET picked = 0 WHERE room_id = ?1", [room_id])?;
+        tx.execute("DELETE FROM gaps WHERE room_id = ?1", [room_id])?;
+        tx.execute("DELETE FROM sealed WHERE room_id = ?1", [room_id])?;
+        tx.commit()?;
+        self.next_epoch()
+    }
+
+    fn forget(&mut self, room_id: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut ids = tx.prepare("SELECT id FROM messages WHERE room_id = ?1")?;
+            let ids: Vec<i64> = ids
+                .query_map([room_id], |r| r.get(0))?
+                .collect::<Result<_>>()?;
+            // The rewrite costs about two microseconds for every message
+            // in the index, a delete one by one about a millisecond.
+            let total: i64 = tx.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))?;
+            let bulk = ids.len() >= BULK_FORGET.max(total as usize / 500);
+            if bulk {
+                // Deletes are recorded as markers, and the rewrite below
+                // merges the whole word index into one segment without
+                // the deleted entries; `secure_delete` zeroes the old one.
+                tx.execute(
+                    "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 0)",
+                    [],
+                )?;
+            }
+            let mut mentions = tx.prepare_cached("DELETE FROM mentions WHERE message = ?1")?;
+            let mut domains = tx.prepare_cached("DELETE FROM domains WHERE message = ?1")?;
+            for id in ids {
+                unindex(&tx, id)?;
+                mentions.execute([id])?;
+                domains.execute([id])?;
+            }
+            if bulk {
+                tx.execute("INSERT INTO fts (fts) VALUES ('optimize')", [])?;
+                tx.execute(
+                    "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 1)",
+                    [],
+                )?;
+            }
+        }
+        for table in [
+            "messages",
+            "reactions",
+            "edits",
+            "redacted",
+            "sealed",
+            "gaps",
+            "rooms",
+        ] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE room_id = ?1"),
+                [room_id],
+            )?;
+        }
+        rebuild_emoji(&tx)?;
+        tx.commit()?;
+        self.next_epoch()?;
+        self.scrub()
+    }
+
+    /// Makes what was deleted unreadable in the files: `secure_delete`
+    /// zeroes it in the database's pages, the free pages go, and the
+    /// write-ahead log, which still holds the pages as they were before, is
+    /// written back and emptied. The rollback journal of the web host is
+    /// emptied by every commit.
+    /// A checkpoint that another connection keeps from finishing is tried
+    /// again, and the deletion is not acknowledged until one finishes.
+    fn scrub(&self) -> Result<()> {
+        self.conn.execute_batch("PRAGMA incremental_vacuum;")?;
+        for attempt in 0..CHECKPOINT_TRIES {
+            // Busy, pages in the log, pages written back; without a log,
+            // as on the web, never busy.
+            let busy: i64 = self
+                .conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+            if busy == 0 {
+                return Ok(());
+            }
+            #[cfg(not(target_family = "wasm"))]
+            std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
+            #[cfg(target_family = "wasm")]
+            let _ = attempt;
+        }
+        Err(Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("the deleted text could not be written out of the log".to_owned()),
+        ))
+    }
+
+    fn reset(&mut self, keep_picks: bool) -> Result<()> {
+        let picks = if keep_picks {
+            self.picked()?
+        } else {
+            Vec::new()
+        };
+        let tx = self.conn.transaction()?;
+        for table in [
+            "messages",
+            "mentions",
+            "domains",
+            "reactions",
+            "emoji",
+            "edits",
+            "redacted",
+            "sealed",
+            "gaps",
+            "rooms",
+        ] {
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        tx.execute("INSERT INTO fts (fts) VALUES ('delete-all')", [])?;
+        for room in &picks {
+            ensure_room(&tx, room)?;
+            tx.execute("UPDATE rooms SET picked = 1 WHERE room_id = ?1", [room])?;
+        }
+        tx.commit()?;
+        self.next_epoch()?;
+        self.scrub()
+    }
+
+    fn next_job(&self, now: u64) -> Result<Option<Job>> {
+        let epoch = self.epoch()?;
+        let gap = self
+            .conn
+            .query_row(
+                "SELECT g.id, g.room_id, g.token, g.stop_event, g.stop_ts FROM gaps g \
+                 JOIN rooms r ON r.room_id = g.room_id \
+                 WHERE r.picked = 1 AND r.retry_at <= ?1 ORDER BY r.turn, g.id LIMIT 1",
+                [now as i64],
+                |r| {
+                    Ok(Job::Gap {
+                        id: r.get(0)?,
+                        room_id: r.get(1)?,
+                        token: r.get(2)?,
+                        stop_event: r.get(3)?,
+                        stop_ts: r.get::<_, i64>(4)? as u64,
+                        epoch,
+                    })
+                },
+            )
+            .optional()?;
+        if gap.is_some() {
+            return Ok(gap);
+        }
+        self.conn
+            .query_row(
+                "SELECT room_id, back_token FROM rooms \
+                 WHERE picked = 1 AND back_state < 2 AND retry_at <= ?1 \
+                 ORDER BY turn, room_id LIMIT 1",
+                [now as i64],
+                |r| {
+                    Ok(Job::Back {
+                        room_id: r.get(0)?,
+                        token: r.get(1)?,
+                        epoch,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    /// When the next job falls due, if one is waiting for a retry.
+    pub fn next_retry(&self) -> Result<Option<u64>> {
+        self.conn
+            .query_row(
+                "SELECT MIN(retry_at) FROM rooms WHERE picked = 1 AND retry_at > 0 \
+                 AND (back_state < 2 OR room_id IN (SELECT room_id FROM gaps))",
+                [],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .map(|t| t.map(|t| t as u64))
+    }
+
+    fn state(&self) -> Result<IndexState> {
+        let mut waiting: HashMap<String, u64> = HashMap::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT room_id, COUNT(*) FROM sealed GROUP BY room_id")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (room, count) = row?;
+                waiting.insert(room, count as u64);
+            }
+        }
+        let gaps: std::collections::HashSet<String> = {
+            let mut stmt = self.conn.prepare("SELECT DISTINCT room_id FROM gaps")?;
+            stmt.query_map([], |r| r.get(0))?.collect::<Result<_>>()?
+        };
+        let mut stmt = self.conn.prepare(
+            "SELECT room_id, picked, back_state, messages, oldest, newest, failures, error \
+             FROM rooms WHERE messages > 0 OR picked = 1 OR back_state > 0 \
+             OR room_id IN (SELECT room_id FROM sealed) ORDER BY room_id",
+        )?;
+        let rooms = stmt
+            .query_map([], |r| {
+                let room_id: String = r.get(0)?;
+                let picked: bool = r.get(1)?;
+                let back_state: i64 = r.get(2)?;
+                let failures: i64 = r.get(6)?;
+                let error: Option<String> = r.get(7)?;
+                let history = if !picked {
+                    HistoryState::NotPicked
+                } else if failures > 0 {
+                    HistoryState::Retrying
+                } else if back_state == 2 && !gaps.contains(&room_id) {
+                    HistoryState::Complete
+                } else {
+                    HistoryState::Fetching
+                };
+                Ok(IndexedRoom {
+                    waiting_for_keys: waiting.get(&room_id).copied().unwrap_or(0),
+                    room_id,
+                    messages: r.get::<_, i64>(3)? as u64,
+                    picked,
+                    history,
+                    oldest: r.get::<_, Option<i64>>(4)?.map(|t| t as u64),
+                    newest: r.get::<_, Option<i64>>(5)?.map(|t| t as u64),
+                    error: if failures > 0 { error } else { None },
+                })
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        Ok(IndexState {
+            enabled: self.enabled()?,
+            settled: self.settled()?,
+            unavailable: None,
+            rooms,
+            removals: self.meta_number("removals")?,
+        })
+    }
+
+    /// The sealed events of these sessions after `after`, `limit` at most,
+    /// in the order of their IDs.
+    fn sealed_of(
+        &self,
+        session_ids: &[String],
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<Sealed>> {
+        if session_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT event_id, room_id, session_id, ts, raw FROM sealed \
+             WHERE session_id IN ({}) AND event_id > ? ORDER BY event_id LIMIT ?",
+            placeholders(session_ids.len())
+        );
+        let mut bind: Vec<Value> = session_ids.iter().map(|s| Value::from(s.clone())).collect();
+        bind.push(Value::from(after.unwrap_or("").to_owned()));
+        bind.push(Value::from(i64::from(if limit == 0 {
+            u32::MAX
+        } else {
+            limit
+        })));
+        let mut stmt = self.conn.prepare(&sql)?;
+        stmt.query_map(rusqlite::params_from_iter(bind), sealed_row)?
+            .collect()
+    }
+
+    /// Lets go of the sealed events that waited too long for their keys, and
+    /// of the oldest beyond the most that wait.
+    fn prune_sealed(&self) -> Result<()> {
+        self.prune_sealed_past(SEALED_MAX_AGE_MS, SEALED_MAX)
+    }
+
+    fn prune_sealed_past(&self, max_age_ms: i64, max: i64) -> Result<()> {
+        self.conn.execute(
+            &format!("DELETE FROM sealed WHERE stored < {} - ?1", now_ms()),
+            [max_age_ms],
+        )?;
+        self.conn.execute(
+            "DELETE FROM sealed WHERE event_id IN (SELECT event_id FROM sealed \
+             ORDER BY ts DESC LIMIT -1 OFFSET ?1)",
+            [max],
+        )?;
+        Ok(())
+    }
+
+    fn sealed_to_retry(&self, limit: u32) -> Result<Vec<Sealed>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT event_id, room_id, session_id, ts, raw FROM sealed \
+             ORDER BY tried, ts DESC LIMIT ?1",
+        )?;
+        stmt.query_map([limit], sealed_row)?.collect()
+    }
+
+    // Searching.
+
+    /// The conditions of a search, as SQL on `messages m` and its bindings.
+    /// `None` when it cannot find anything.
+    fn conditions(filter: &SearchFilter) -> Option<(Vec<String>, Vec<Value>, Option<String>)> {
+        if filter.rooms.is_empty() {
+            return None;
+        }
+        let fts = if text::has_terms(&filter.terms) {
+            Some(text::query(&filter.terms)?)
+        } else {
+            None
+        };
+        let mut sql = Vec::new();
+        let mut bind: Vec<Value> = Vec::new();
+        sql.push(format!(
+            "m.room_id IN ({})",
+            placeholders(filter.rooms.len())
+        ));
+        bind.extend(filter.rooms.iter().cloned().map(Value::Text));
+        if !filter.senders.is_empty() {
+            sql.push(format!(
+                "m.sender IN ({})",
+                placeholders(filter.senders.len())
+            ));
+            bind.extend(filter.senders.iter().cloned().map(Value::Text));
+        }
+        if filter.mentions_me {
+            sql.push("m.mentions_me = 1".to_owned());
+        }
+        if filter.mentions_room {
+            sql.push("m.mentions_room = 1".to_owned());
+        }
+        if !filter.mentioned.is_empty() {
+            sql.push(format!(
+                "EXISTS (SELECT 1 FROM mentions x WHERE x.message = m.id AND x.user_id IN ({}))",
+                placeholders(filter.mentioned.len())
+            ));
+            bind.extend(filter.mentioned.iter().cloned().map(Value::Text));
+        }
+        if !filter.domains.is_empty() {
+            let domains: Vec<String> = filter
+                .domains
+                .iter()
+                .map(|d| d.trim().to_lowercase())
+                .filter(|d| !d.is_empty())
+                .collect();
+            if !domains.is_empty() {
+                sql.push(format!(
+                    "EXISTS (SELECT 1 FROM domains d WHERE d.message = m.id AND d.domain IN ({}))",
+                    placeholders(domains.len())
+                ));
+                bind.extend(domains.into_iter().map(Value::Text));
+            }
+        }
+        if !filter.has.is_empty() {
+            let mut any = Vec::new();
+            let msgtypes: Vec<&str> = filter
+                .has
+                .iter()
+                .filter_map(|has| match has {
+                    HasKind::Image => Some("m.image"),
+                    HasKind::Video => Some("m.video"),
+                    HasKind::Audio => Some("m.audio"),
+                    HasKind::File => Some("m.file"),
+                    HasKind::Location => Some("m.location"),
+                    _ => None,
+                })
+                .collect();
+            if !msgtypes.is_empty() {
+                any.push(format!("m.msgtype IN ({})", placeholders(msgtypes.len())));
+                bind.extend(msgtypes.into_iter().map(|t| Value::Text(t.to_owned())));
+            }
+            if filter.has.contains(&HasKind::Sticker) {
+                any.push("m.kind = 1".to_owned());
+            }
+            if filter.has.contains(&HasKind::Poll) {
+                any.push("m.kind = 2".to_owned());
+            }
+            if filter.has.contains(&HasKind::Url) {
+                any.push("m.has_url = 1".to_owned());
+            }
+            sql.push(format!("({})", any.join(" OR ")));
+        }
+        let mut any = Vec::new();
+        for predicate in &filter.reactions {
+            match (predicate.keys.is_empty(), &predicate.sender) {
+                (true, None) => {}
+                (false, sender) => {
+                    let mut clause = format!(
+                        "EXISTS (SELECT 1 FROM reactions r WHERE r.target = m.event_id \
+                         AND r.room_id = m.room_id AND r.key IN ({})",
+                        placeholders(predicate.keys.len())
+                    );
+                    bind.extend(predicate.keys.iter().cloned().map(Value::Text));
+                    if let Some(sender) = sender {
+                        clause.push_str(" AND r.sender = ?");
+                        bind.push(Value::Text(sender.clone()));
+                    }
+                    clause.push(')');
+                    any.push(clause);
+                }
+                (true, Some(sender)) => {
+                    any.push(
+                        "EXISTS (SELECT 1 FROM reactions r WHERE r.target = m.event_id \
+                         AND r.room_id = m.room_id AND r.sender = ?)"
+                            .to_owned(),
+                    );
+                    bind.push(Value::Text(sender.clone()));
+                }
+            }
+        }
+        if !any.is_empty() {
+            sql.push(format!("({})", any.join(" OR ")));
+        }
+        if let Some(after) = filter.after {
+            sql.push("m.ts >= ?".to_owned());
+            bind.push(Value::Integer(after as i64));
+        }
+        if let Some(before) = filter.before {
+            sql.push("m.ts <= ?".to_owned());
+            bind.push(Value::Integer(before as i64));
+        }
+        Some((sql, bind, fts))
+    }
+
+    pub fn search(&self, params: &SearchParams) -> Result<SearchPage> {
+        let Some((mut sql, mut bind, fts)) = Self::conditions(&params.filter) else {
+            return Ok(SearchPage::default());
+        };
+        let limit = params.limit.clamp(1, PAGE_MAX) as i64;
+        let rank = params.order == SearchOrder::Rank && fts.is_some();
+        let oldest = params.order == SearchOrder::Oldest;
+        let mut offset = 0i64;
+        // A word search lists hits in the order of their ids, which is the
+        // order of their timestamps; other searches use the timestamps.
+        let key = if fts.is_some() {
+            "fts.rowid"
+        } else {
+            "(m.ts, m.id)"
+        };
+        if rank {
+            offset = params
+                .cursor
+                .as_deref()
+                .and_then(|c| c.strip_prefix("o:"))
+                .and_then(|o| o.parse().ok())
+                .unwrap_or(0);
+        } else if let Some((ts, id)) = params.cursor.as_deref().and_then(parse_cursor) {
+            let op = if oldest { ">" } else { "<" };
+            if fts.is_some() {
+                sql.push(format!("{key} {op} ?"));
+            } else {
+                sql.push(format!("{key} {op} (?, ?)"));
+                bind.push(Value::Integer(ts as i64));
+            }
+            bind.push(Value::Integer(id));
+        }
+        let from = match &fts {
+            Some(query) => {
+                sql.insert(0, "fts MATCH ?".to_owned());
+                bind.insert(0, Value::Text(query.clone()));
+                FTS_FROM
+            }
+            None => "messages m",
+        };
+        let order = match (fts.is_some(), oldest) {
+            (true, false) => "fts.rowid DESC",
+            (true, true) => "fts.rowid ASC",
+            (false, false) => "m.ts DESC, m.id DESC",
+            (false, true) => "m.ts ASC, m.id ASC",
+        };
+        bind.push(Value::Integer(limit + 1));
+        bind.push(Value::Integer(offset));
+        let query = if rank {
+            // Ranks the hits by what the index holds of them, then reads
+            // only the page's messages.
+            format!(
+                "SELECT {} FROM (SELECT fts.rowid AS hit, bm25(fts) AS score FROM {FTS_FROM} \
+                 WHERE {} ORDER BY score, fts.rowid DESC LIMIT ? OFFSET ?) h \
+                 JOIN messages o ON o.id = h.hit ORDER BY h.score, o.id DESC",
+                MESSAGE_COLUMNS.replace("m.", "o."),
+                sql.join(" AND ")
+            )
+        } else {
+            format!(
+                "SELECT {MESSAGE_COLUMNS} FROM {from} WHERE {} ORDER BY {order} LIMIT ? OFFSET ?",
+                sql.join(" AND ")
+            )
+        };
+        let mut stmt = self.conn.prepare(&query)?;
+        let mut rows = stmt
+            .query_map(params_from_iter(bind), Row::read)?
+            .collect::<Result<Vec<_>>>()?;
+        let more = rows.len() as i64 > limit;
+        rows.truncate(limit as usize);
+        let next = match rows.last() {
+            Some(_) if more && rank => Some(format!("o:{}", offset + limit)),
+            Some(last) if more => Some(format!("t:{}:{}", last.ts, last.id)),
+            _ => None,
+        };
+        let forced: Vec<String> = params
+            .filter
+            .reactions
+            .iter()
+            .flat_map(|p| p.keys.iter().cloned())
+            .collect();
+        let results = self.hits(rows, &forced)?;
+        Ok(SearchPage { results, next })
+    }
+
+    pub fn count(&self, filter: &SearchFilter) -> Result<u64> {
+        let Some((mut sql, mut bind, fts)) = Self::conditions(filter) else {
+            return Ok(0);
+        };
+        let from = match fts {
+            Some(query) => {
+                sql.insert(0, "fts MATCH ?".to_owned());
+                bind.insert(0, Value::Text(query));
+                FTS_FROM
+            }
+            None => "messages m",
+        };
+        let query = format!("SELECT COUNT(*) FROM {from} WHERE {}", sql.join(" AND "));
+        self.conn
+            .query_row(&query, params_from_iter(bind), |r| r.get::<_, i64>(0))
+            .map(|n| n as u64)
+    }
+
+    fn message(&self, params: &MessageParams) -> Result<Option<SearchHit>> {
+        let row = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {MESSAGE_COLUMNS} FROM messages m WHERE m.event_id = ?1 \
+                     AND m.room_id = ?2"
+                ),
+                [&params.event_id, &params.room_id],
+                Row::read,
+            )
+            .optional()?;
+        Ok(match row {
+            Some(row) => self.hits(vec![row], &[])?.pop(),
+            None => None,
+        })
+    }
+
+    /// Results with their reactions.
+    fn hits(&self, rows: Vec<Row>, forced: &[String]) -> Result<Vec<SearchHit>> {
+        let mut reactions: HashMap<String, Vec<ReactionCount>> = HashMap::new();
+        if !rows.is_empty() {
+            // Reactions count only from the message's own room.
+            let ids: Vec<Value> = rows
+                .iter()
+                .flat_map(|r| {
+                    [
+                        Value::Text(r.event_id.clone()),
+                        Value::Text(r.room_id.clone()),
+                    ]
+                })
+                .collect();
+            let query = format!(
+                "SELECT r.target, r.key, COUNT(*), MAX(r.ts), \
+                 (SELECT e.shortcode FROM emoji e WHERE e.key = r.key \
+                  ORDER BY e.uses DESC, e.latest DESC, e.shortcode_lc LIMIT 1) \
+                 FROM reactions r WHERE (r.target, r.room_id) IN (VALUES {}) \
+                 GROUP BY r.target, r.key \
+                 ORDER BY r.target, COUNT(*) DESC, MAX(r.ts) DESC, r.key",
+                vec!["(?, ?)"; rows.len()].join(",")
+            );
+            let mut stmt = self.conn.prepare(&query)?;
+            let found = stmt.query_map(params_from_iter(ids), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    ReactionCount {
+                        key: r.get(1)?,
+                        count: r.get::<_, i64>(2)? as u32,
+                        latest: r.get::<_, i64>(3)? as u64,
+                        shortcode: r.get(4)?,
+                    },
+                ))
+            })?;
+            for row in found {
+                let (target, count) = row?;
+                let list = reactions.entry(target).or_default();
+                if list.len() < TOP_REACTIONS || forced.contains(&count.key) {
+                    list.push(count);
+                }
+            }
+        }
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                let reactions = reactions.remove(&row.event_id).unwrap_or_default();
+                row.hit(reactions)
+            })
+            .collect())
+    }
+
+    fn suggest(&self, params: &SuggestParams) -> Result<Vec<String>> {
+        if params.rooms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = params.limit.clamp(1, 200) as i64;
+        let query = params.query.trim();
+        let (column, sql) = match params.kind {
+            SuggestKind::Senders => (
+                "sender",
+                "SELECT sender FROM messages WHERE room_id IN ({rooms}) {like} \
+                 GROUP BY sender ORDER BY MAX(ts) DESC, sender LIMIT ?",
+            ),
+            SuggestKind::Mentioned => (
+                "x.user_id",
+                "SELECT x.user_id FROM mentions x JOIN messages m ON m.id = x.message \
+                 WHERE m.room_id IN ({rooms}) {like} \
+                 GROUP BY x.user_id ORDER BY MAX(m.ts) DESC, x.user_id LIMIT ?",
+            ),
+            SuggestKind::ReactionSenders => (
+                "sender",
+                "SELECT sender FROM reactions WHERE room_id IN ({rooms}) {like} \
+                 GROUP BY sender ORDER BY MAX(ts) DESC, sender LIMIT ?",
+            ),
+            SuggestKind::Domains => (
+                "d.domain",
+                "SELECT d.domain FROM domains d JOIN messages m ON m.id = d.message \
+                 WHERE m.room_id IN ({rooms}) {like} \
+                 GROUP BY d.domain ORDER BY COUNT(*) DESC, MAX(m.ts) DESC, d.domain LIMIT ?",
+            ),
+        };
+        let like = if query.is_empty() {
+            String::new()
+        } else {
+            format!("AND {column} LIKE ? ESCAPE '\\'")
+        };
+        let sql = sql
+            .replace("{rooms}", &placeholders(params.rooms.len()))
+            .replace("{like}", &like);
+        let mut bind: Vec<Value> = params.rooms.iter().cloned().map(Value::Text).collect();
+        if !query.is_empty() {
+            let query = if params.kind == SuggestKind::Domains {
+                query.to_lowercase()
+            } else {
+                query.to_owned()
+            };
+            bind.push(Value::Text(contains_pattern(&query)));
+        }
+        bind.push(Value::Integer(limit));
+        let mut stmt = self.conn.prepare(&sql)?;
+        stmt.query_map(params_from_iter(bind), |r| r.get(0))?
+            .collect()
+    }
+
+    fn emoji(&self, params: &EmojiParams) -> Result<Vec<EmojiAlias>> {
+        let query = params.query.trim().to_lowercase();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT key, shortcode, uses, latest FROM emoji WHERE shortcode_lc LIKE ?1 \
+             ESCAPE '\\' ORDER BY uses DESC, latest DESC, shortcode_lc LIMIT ?2",
+        )?;
+        stmt.query_map(
+            params![contains_pattern(&query), params.limit.clamp(1, 100)],
+            |r| {
+                Ok(EmojiAlias {
+                    key: r.get(0)?,
+                    shortcode: r.get(1)?,
+                    uses: r.get::<_, i64>(2)? as u32,
+                    latest: r.get::<_, i64>(3)? as u64,
+                })
+            },
+        )?
+        .collect()
+    }
+
+    /// Writes what the database holds in memory to its file and lets the
+    /// file shrink where rows were deleted.
+    pub fn tidy(&self) -> Result<()> {
+        self.conn
+            .execute_batch("PRAGMA incremental_vacuum; PRAGMA optimize;")
+    }
+}
+
+/// The messages a word search finds, joined through the narrow index so
+/// that a hit that is not wanted costs little; the word index goes first.
+const FTS_FROM: &str = "fts CROSS JOIN messages m INDEXED BY messages_hits ON m.id = fts.rowid";
+
+const MESSAGE_COLUMNS: &str = "m.id, m.event_id, m.room_id, m.sender, m.ts, m.event_type, \
+     m.content, m.edited_by, m.original";
+
+/// A message as a search reads it.
+struct Row {
+    id: i64,
+    event_id: String,
+    room_id: String,
+    sender: String,
+    ts: u64,
+    event_type: String,
+    content: String,
+    edited_by: Option<String>,
+    original: Option<String>,
+}
+
+impl Row {
+    fn read(r: &rusqlite::Row<'_>) -> Result<Self> {
+        Ok(Self {
+            id: r.get(0)?,
+            event_id: r.get(1)?,
+            room_id: r.get(2)?,
+            sender: r.get(3)?,
+            ts: r.get::<_, i64>(4)? as u64,
+            event_type: r.get(5)?,
+            content: r.get(6)?,
+            edited_by: r.get(7)?,
+            original: r.get(8)?,
+        })
+    }
+
+    fn hit(self, reactions: Vec<ReactionCount>) -> SearchHit {
+        let mut content: Json = serde_json::from_str(&self.content).unwrap_or_else(|_| json!({}));
+        // An edit's new content has no relations: the original's say what
+        // it replies to and which thread it is in.
+        if let Some(original) = self.original.as_deref()
+            && let Ok(original) = serde_json::from_str::<Body>(original)
+            && let Some(relation) = original.content.get("m.relates_to")
+            && let Some(content) = content.as_object_mut()
+        {
+            content.insert("m.relates_to".to_owned(), relation.clone());
+        }
+        SearchHit {
+            event: json!({
+                "event_id": self.event_id,
+                "room_id": self.room_id,
+                "sender": self.sender,
+                "origin_server_ts": self.ts,
+                "type": self.event_type,
+                "content": content,
+            }),
+            edited_by: self.edited_by,
+            reactions,
+        }
+    }
+}
+
+fn parse_cursor(cursor: &str) -> Option<(u64, i64)> {
+    let rest = cursor.strip_prefix("t:")?;
+    let (ts, id) = rest.split_once(':')?;
+    Some((ts.parse().ok()?, id.parse().ok()?))
+}
+
+/// The bits of a message id below its timestamp: room for 4096 messages
+/// in the same millisecond before one takes the next millisecond's.
+const ID_SLOTS: u32 = 12;
+
+/// A free id for a message sent at `ts`, in the order of the timestamps.
+/// Timestamps past 2^51 ms (some 71,000 years) share the last ids.
+fn message_id(tx: &Transaction<'_>, ts: u64) -> Result<i64> {
+    let base = (ts.min((1 << (63 - ID_SLOTS)) - 1) << ID_SLOTS) as i64;
+    let mut id: i64 = tx
+        .prepare_cached(
+            "SELECT COALESCE(MAX(id) + 1, ?1) FROM messages WHERE id >= ?1 AND id < ?1 + ?2",
+        )?
+        .query_row(params![base, 1i64 << ID_SLOTS], |r| r.get(0))?;
+    let mut taken = tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1)")?;
+    while taken.query_row([id], |r| r.get::<_, bool>(0))? {
+        id += 1;
+    }
+    Ok(id)
+}
+
+fn sealed_row(r: &rusqlite::Row<'_>) -> Result<Sealed> {
+    Ok(Sealed {
+        event_id: r.get(0)?,
+        room_id: r.get(1)?,
+        session_id: r.get(2)?,
+        ts: r.get::<_, i64>(3)? as u64,
+        raw: r.get(4)?,
+    })
+}
+
+fn ensure_room(tx: &Transaction<'_>, room_id: &str) -> Result<()> {
+    tx.execute(
+        "INSERT INTO rooms (room_id) VALUES (?1) ON CONFLICT DO NOTHING",
+        [room_id],
+    )?;
+    Ok(())
+}
+
+/// A stretch to fetch for a picked room, from `token` (or its newest event)
+/// back to its head. Nothing for a room without a head: its walk back has
+/// not begun, and begins at its newest event.
+fn insert_gap(tx: &Transaction<'_>, room_id: &str, token: Option<&str>) -> Result<()> {
+    let head: Option<(Option<String>, Option<i64>)> = tx
+        .query_row(
+            "SELECT head_event, head_ts FROM rooms WHERE room_id = ?1 AND picked = 1",
+            [room_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((Some(head_event), Some(head_ts))) = head else {
+        return Ok(());
+    };
+    // One stretch from the newest event back to a head covers every other,
+    // and the same stretch asked for twice is one.
+    let pending: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM gaps WHERE room_id = ?1 AND token IS ?2 \
+         AND stop_event = ?3)",
+        params![room_id, token, head_event],
+        |r| r.get(0),
+    )?;
+    if pending {
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT INTO gaps (room_id, token, stop_event, stop_ts) VALUES (?1, ?2, ?3, ?4)",
+        params![room_id, token, head_event, head_ts],
+    )?;
+    Ok(())
+}
+
+fn is_redacted(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<bool> {
+    tx.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM redacted WHERE event_id = ?1 AND room_id = ?2)",
+    )?
+    .query_row([event_id, room_id], |r| r.get(0))
+}
+
+fn unseal(tx: &Transaction<'_>, event_id: &str) -> Result<()> {
+    tx.prepare_cached("DELETE FROM sealed WHERE event_id = ?1")?
+        .execute([event_id])?;
+    Ok(())
+}
+
+/// Writes a message's body: its columns, mentions, domains and words.
+fn write_body(tx: &Transaction<'_>, id: i64, body: &Body, replace: bool) -> Result<()> {
+    if replace {
+        tx.prepare_cached("DELETE FROM mentions WHERE message = ?1")?
+            .execute([id])?;
+        tx.prepare_cached("DELETE FROM domains WHERE message = ?1")?
+            .execute([id])?;
+    }
+    let mut mention = tx.prepare_cached(
+        "INSERT INTO mentions (message, user_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+    )?;
+    for user in &body.mentioned {
+        mention.execute(params![id, user])?;
+    }
+    let mut domain = tx.prepare_cached(
+        "INSERT INTO domains (message, domain) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+    )?;
+    for d in &body.domains {
+        domain.execute(params![id, d])?;
+    }
+    tx.prepare_cached("INSERT INTO fts (rowid, text) VALUES (?1, ?2)")?
+        .execute(params![id, text::normalize(&body.text)])?;
+    Ok(())
+}
+
+/// The room a change is about; for a stand-alone `Unsealed`, none.
+fn change_room(change: &Change) -> &str {
+    match change {
+        Change::Message(m) => &m.room_id,
+        Change::Reaction(r) => &r.room_id,
+        Change::Edit(e) => &e.room_id,
+        Change::Redaction { room_id, .. } => room_id,
+        Change::Sealed(s) => &s.room_id,
+        Change::Unsealed { .. } => "",
+    }
+}
+
+/// Whether the account left the room (`Op::Leave`).
+fn is_closed(tx: &Transaction<'_>, room_id: &str) -> Result<bool> {
+    tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM closed WHERE room_id = ?1)")?
+        .query_row([room_id], |r| r.get(0))
+}
+
+/// Takes the message `id`'s words out of the word index, before its row
+/// changes. They must be the words it was given (`write_body`), which the
+/// row's text gives again.
+fn unindex(tx: &Transaction<'_>, id: i64) -> Result<()> {
+    let text: Option<String> = tx
+        .prepare_cached("SELECT text FROM messages WHERE id = ?1")?
+        .query_row([id], |r| r.get(0))
+        .optional()?;
+    if let Some(text) = text {
+        tx.prepare_cached("INSERT INTO fts (fts, rowid, text) VALUES ('delete', ?1, ?2)")?
+            .execute(params![id, text::normalize(&text)])?;
+    }
+    Ok(())
+}
+
+/// Keeps the room's count and the times of its first and last message.
+fn count_in(tx: &Transaction<'_>, room_id: &str, ts: u64) -> Result<()> {
+    ensure_room(tx, room_id)?;
+    tx.prepare_cached(
+        "UPDATE rooms SET messages = messages + 1, \
+         oldest = MIN(COALESCE(oldest, ?2), ?2), newest = MAX(COALESCE(newest, ?2), ?2) \
+         WHERE room_id = ?1",
+    )?
+    .execute(params![room_id, ts as i64])?;
+    Ok(())
+}
+
+fn count_out(tx: &Transaction<'_>, room_id: &str) -> Result<()> {
+    tx.prepare_cached(
+        "UPDATE rooms SET messages = MAX(messages - 1, 0), \
+         oldest = (SELECT MIN(ts) FROM messages WHERE room_id = ?1), \
+         newest = (SELECT MAX(ts) FROM messages WHERE room_id = ?1) WHERE room_id = ?1",
+    )?
+    .execute([room_id])?;
+    Ok(())
+}
+
+/// The edit that counts for a message: the latest by its sender.
+fn latest_edit(
+    tx: &Transaction<'_>,
+    room_id: &str,
+    target: &str,
+    sender: &str,
+) -> Result<Option<Edit>> {
+    tx.prepare_cached(
+        "SELECT event_id, room_id, ts, body FROM edits WHERE target = ?1 AND sender = ?2 \
+         AND room_id = ?3 ORDER BY ts DESC, event_id DESC LIMIT 1",
+    )?
+    .query_row([target, sender, room_id], |r| {
+        let body: String = r.get(3)?;
+        Ok(Edit {
+            event_id: r.get(0)?,
+            room_id: r.get(1)?,
+            target: target.to_owned(),
+            sender: sender.to_owned(),
+            ts: r.get::<_, i64>(2)? as u64,
+            body: serde_json::from_str(&body).unwrap_or_default(),
+        })
+    })
+    .optional()
+}
+
+fn add_message(tx: &Transaction<'_>, message: &Message) -> Result<()> {
+    unseal(tx, &message.event_id)?;
+    if is_redacted(tx, &message.room_id, &message.event_id)? {
+        return Ok(());
+    }
+    let known: bool = tx
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM messages WHERE event_id = ?1)")?
+        .query_row([&message.event_id], |r| r.get(0))?;
+    if known {
+        return Ok(());
+    }
+    let edit = latest_edit(tx, &message.room_id, &message.event_id, &message.sender)?;
+    let (body, original, edited_by, edited_ts) = match &edit {
+        Some(edit) => (
+            &edit.body,
+            Some(to_json(&message.body)),
+            Some(edit.event_id.clone()),
+            Some(edit.ts as i64),
+        ),
+        None => (&message.body, None, None, None),
+    };
+    let id = message_id(tx, message.ts)?;
+    tx.prepare_cached(
+        "INSERT INTO messages (event_id, room_id, sender, ts, event_type, kind, msgtype, \
+         thread_root, reply_to, content, text, mentions_me, mentions_room, has_url, \
+         edited_by, edited_ts, original, id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+         ?18)",
+    )?
+    .execute(params![
+        message.event_id,
+        message.room_id,
+        message.sender,
+        message.ts as i64,
+        message.event_type,
+        kind_code(message.kind),
+        body.msgtype,
+        message.thread_root,
+        message.reply_to,
+        to_json(&body.content),
+        body.text,
+        body.mentions_me,
+        body.mentions_room,
+        body.has_url,
+        edited_by,
+        edited_ts,
+        original,
+        id,
+    ])?;
+    write_body(tx, id, body, false)?;
+    count_in(tx, &message.room_id, message.ts)
+}
+
+/// Shows `body` for the message `id`.
+fn show_body(
+    tx: &Transaction<'_>,
+    id: i64,
+    body: &Body,
+    edited_by: Option<&str>,
+    edited_ts: Option<u64>,
+) -> Result<()> {
+    unindex(tx, id)?;
+    tx.prepare_cached(
+        "UPDATE messages SET msgtype = ?2, content = ?3, text = ?4, mentions_me = ?5, \
+         mentions_room = ?6, has_url = ?7, edited_by = ?8, edited_ts = ?9 WHERE id = ?1",
+    )?
+    .execute(params![
+        id,
+        body.msgtype,
+        to_json(&body.content),
+        body.text,
+        body.mentions_me,
+        body.mentions_room,
+        body.has_url,
+        edited_by,
+        edited_ts.map(|t| t as i64),
+    ])?;
+    write_body(tx, id, body, true)
+}
+
+/// The message an edit or reaction is for: its row, sender and what it
+/// showed before any edit.
+struct Target {
+    id: i64,
+    sender: String,
+    edited_by: Option<String>,
+    edited_ts: Option<u64>,
+    /// The body before any edit, JSON; `None` while unedited.
+    original: Option<String>,
+}
+
+/// The message `event_id` of `room_id`: a relation counts only within its
+/// room.
+fn target(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<Option<Target>> {
+    tx.prepare_cached(
+        "SELECT id, sender, edited_by, edited_ts, original FROM messages \
+         WHERE event_id = ?1 AND room_id = ?2",
+    )?
+    .query_row([event_id, room_id], |r| {
+        Ok(Target {
+            id: r.get(0)?,
+            sender: r.get(1)?,
+            edited_by: r.get(2)?,
+            edited_ts: r.get::<_, Option<i64>>(3)?.map(|t| t as u64),
+            original: r.get(4)?,
+        })
+    })
+    .optional()
+}
+
+/// The body a message shows unedited.
+fn current_body(tx: &Transaction<'_>, id: i64) -> Result<Body> {
+    tx.query_row(
+        "SELECT msgtype, content, text, mentions_me, mentions_room, has_url FROM messages \
+         WHERE id = ?1",
+        [id],
+        |r| {
+            let content: String = r.get(1)?;
+            Ok(Body {
+                msgtype: r.get(0)?,
+                content: serde_json::from_str(&content).unwrap_or_else(|_| json!({})),
+                text: r.get(2)?,
+                mentions_me: r.get(3)?,
+                mentions_room: r.get(4)?,
+                has_url: r.get(5)?,
+                mentioned: Vec::new(),
+                domains: Vec::new(),
+            })
+        },
+    )
+    .and_then(|mut body| {
+        body.mentioned = tx
+            .prepare_cached("SELECT user_id FROM mentions WHERE message = ?1")?
+            .query_map([id], |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        body.domains = tx
+            .prepare_cached("SELECT domain FROM domains WHERE message = ?1")?
+            .query_map([id], |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        Ok(body)
+    })
+}
+
+fn add_edit(tx: &Transaction<'_>, edit: &Edit) -> Result<()> {
+    unseal(tx, &edit.event_id)?;
+    // An edit of a message taken back is never shown, nor kept.
+    if is_redacted(tx, &edit.room_id, &edit.event_id)?
+        || is_redacted(tx, &edit.room_id, &edit.target)?
+    {
+        return Ok(());
+    }
+    let inserted = tx
+        .prepare_cached(
+            "INSERT INTO edits (event_id, room_id, target, sender, ts, body) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
+        )?
+        .execute(params![
+            edit.event_id,
+            edit.room_id,
+            edit.target,
+            edit.sender,
+            edit.ts as i64,
+            to_json(&edit.body),
+        ])?;
+    if inserted == 0 {
+        return Ok(());
+    }
+    let Some(target) = target(tx, &edit.room_id, &edit.target)? else {
+        // Applied when the message arrives.
+        return Ok(());
+    };
+    if target.sender != edit.sender {
+        return Ok(());
+    }
+    let newer = match (&target.edited_by, target.edited_ts) {
+        (Some(by), Some(ts)) => (edit.ts, edit.event_id.as_str()) > (ts, by.as_str()),
+        _ => true,
+    };
+    if !newer {
+        return Ok(());
+    }
+    if target.original.is_none() {
+        let original = to_json(&current_body(tx, target.id)?);
+        tx.execute(
+            "UPDATE messages SET original = ?2 WHERE id = ?1",
+            params![target.id, original],
+        )?;
+    }
+    show_body(
+        tx,
+        target.id,
+        &edit.body,
+        Some(&edit.event_id),
+        Some(edit.ts),
+    )
+}
+
+fn add_reaction(tx: &Transaction<'_>, reaction: &Reaction) -> Result<()> {
+    unseal(tx, &reaction.event_id)?;
+    if is_redacted(tx, &reaction.room_id, &reaction.event_id)?
+        || is_redacted(tx, &reaction.room_id, &reaction.target)?
+    {
+        return Ok(());
+    }
+    let inserted = tx
+        .prepare_cached(
+            "INSERT INTO reactions (event_id, room_id, target, sender, ts, key, shortcode) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT DO NOTHING",
+        )?
+        .execute(params![
+            reaction.event_id,
+            reaction.room_id,
+            reaction.target,
+            reaction.sender,
+            reaction.ts as i64,
+            reaction.key,
+            reaction.shortcode,
+        ])?;
+    if inserted == 1
+        && reaction.key.starts_with("mxc://")
+        && let Some(shortcode) = reaction.shortcode.as_deref()
+    {
+        tx.prepare_cached(
+            "INSERT INTO emoji (key, shortcode_lc, shortcode, uses, latest) \
+             VALUES (?1, ?2, ?3, 1, ?4) ON CONFLICT (key, shortcode_lc) DO UPDATE SET \
+             uses = uses + 1, latest = MAX(latest, excluded.latest), \
+             shortcode = CASE WHEN excluded.latest >= latest THEN excluded.shortcode \
+             ELSE shortcode END",
+        )?
+        .execute(params![
+            reaction.key,
+            shortcode.to_lowercase(),
+            shortcode,
+            reaction.ts as i64
+        ])?;
+    }
+    Ok(())
+}
+
+fn remove_reaction(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<()> {
+    let gone: Option<(String, Option<String>)> = tx
+        .prepare_cached(
+            "DELETE FROM reactions WHERE event_id = ?1 AND room_id = ?2 \
+             RETURNING key, shortcode",
+        )?
+        .query_row([event_id, room_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    if let Some((key, Some(shortcode))) = gone {
+        let lc = shortcode.to_lowercase();
+        tx.execute(
+            "UPDATE emoji SET uses = uses - 1 WHERE key = ?1 AND shortcode_lc = ?2",
+            [&key, &lc],
+        )?;
+        tx.execute(
+            "DELETE FROM emoji WHERE key = ?1 AND shortcode_lc = ?2 AND uses <= 0",
+            [&key, &lc],
+        )?;
+    }
+    Ok(())
+}
+
+fn rebuild_emoji(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "DELETE FROM emoji;
+         INSERT INTO emoji (key, shortcode_lc, shortcode, uses, latest)
+         SELECT key, lower(shortcode), shortcode, COUNT(*), MAX(ts) FROM reactions
+         WHERE shortcode IS NOT NULL AND key LIKE 'mxc://%' GROUP BY key, lower(shortcode);",
+    )
+}
+
+fn add_sealed(tx: &Transaction<'_>, sealed: &Sealed) -> Result<()> {
+    if is_redacted(tx, &sealed.room_id, &sealed.event_id)? {
+        return Ok(());
+    }
+    let known: bool = tx
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE event_id = ?1) \
+             OR EXISTS (SELECT 1 FROM reactions WHERE event_id = ?1) \
+             OR EXISTS (SELECT 1 FROM edits WHERE event_id = ?1)",
+        )?
+        .query_row([&sealed.event_id], |r| r.get(0))?;
+    if known {
+        return Ok(());
+    }
+    ensure_room(tx, &sealed.room_id)?;
+    tx.prepare_cached(&format!(
+        "INSERT INTO sealed (event_id, room_id, session_id, ts, raw, stored) \
+             VALUES (?1, ?2, ?3, ?4, ?5, {}) ON CONFLICT DO NOTHING",
+        now_ms()
+    ))?
+    .execute(params![
+        sealed.event_id,
+        sealed.room_id,
+        sealed.session_id,
+        sealed.ts as i64,
+        sealed.raw
+    ])?;
+    Ok(())
+}
+
+/// Applies a redaction, and answers whether it removed anything: a
+/// redaction of what the index never had, or had removed already, leaves
+/// nothing to scrub (`Index::scrub`).
+fn redact(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<bool> {
+    tx.prepare_cached(
+        "INSERT INTO redacted (event_id, room_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+    )?
+    .execute([event_id, room_id])?;
+    let before = tx.total_changes();
+    remove_redacted(tx, room_id, event_id)?;
+    Ok(tx.total_changes() > before)
+}
+
+/// What a redaction removes, its tombstone aside.
+fn remove_redacted(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<()> {
+    unseal(tx, event_id)?;
+    // A message: it goes with its reactions and edits.
+    if let Some(message) = target(tx, room_id, event_id)? {
+        unindex(tx, message.id)?;
+        tx.execute("DELETE FROM mentions WHERE message = ?1", [message.id])?;
+        tx.execute("DELETE FROM domains WHERE message = ?1", [message.id])?;
+        let room: String = tx.query_row(
+            "DELETE FROM messages WHERE id = ?1 RETURNING room_id",
+            [message.id],
+            |r| r.get(0),
+        )?;
+        count_out(tx, &room)?;
+        let reactions: Vec<String> = tx
+            .prepare_cached("SELECT event_id FROM reactions WHERE target = ?1 AND room_id = ?2")?
+            .query_map([event_id, room_id], |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        for reaction in reactions {
+            remove_reaction(tx, room_id, &reaction)?;
+        }
+        tx.execute(
+            "DELETE FROM edits WHERE target = ?1 AND room_id = ?2",
+            [event_id, room_id],
+        )?;
+        return Ok(());
+    }
+    // What was kept of edits and reactions to it before it arrived goes.
+    tx.execute(
+        "DELETE FROM edits WHERE target = ?1 AND room_id = ?2",
+        [event_id, room_id],
+    )?;
+    let early: Vec<String> = tx
+        .prepare_cached("SELECT event_id FROM reactions WHERE target = ?1 AND room_id = ?2")?
+        .query_map([event_id, room_id], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    for reaction in early {
+        remove_reaction(tx, room_id, &reaction)?;
+    }
+    remove_reaction(tx, room_id, event_id)?;
+    // An edit: its message shows the edit before it, or what it said first.
+    let edit: Option<(String, String)> = tx
+        .query_row(
+            "DELETE FROM edits WHERE event_id = ?1 AND room_id = ?2 RETURNING target, sender",
+            [event_id, room_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((target_id, sender)) = edit
+        && let Some(message) = target(tx, room_id, &target_id)?
+        && message.edited_by.as_deref() == Some(event_id)
+    {
+        match latest_edit(tx, room_id, &target_id, &sender)? {
+            Some(previous) => show_body(
+                tx,
+                message.id,
+                &previous.body,
+                Some(&previous.event_id),
+                Some(previous.ts),
+            )?,
+            None => {
+                let original: Body = message
+                    .original
+                    .as_deref()
+                    .and_then(|o| serde_json::from_str(o).ok())
+                    .unwrap_or_default();
+                show_body(tx, message.id, &original, None, None)?;
+                tx.execute(
+                    "UPDATE messages SET original = NULL WHERE id = ?1",
+                    [message.id],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;

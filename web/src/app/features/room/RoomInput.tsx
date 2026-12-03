@@ -120,8 +120,9 @@ import { memberName, useMember } from '../../hooks/useMembers';
 
 // Sends are fire-and-forget by design (the composer frees on submit, never on
 // completion), so every send promise needs a terminal handler or the rejection
-// goes unhandled. There is no toast: the local echo turns into a failed row
-// that carries the Retry and Delete actions.
+// goes unhandled. A send that fails once queued shows as a failed row with Retry
+// and Delete; one the backend refuses before queuing it is only logged here. A
+// failed edit also gets a notice.
 const logSendError = (error: unknown) => {
   console.error('[RoomInput] Failed to send event:', error);
 };

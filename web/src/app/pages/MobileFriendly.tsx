@@ -10,11 +10,11 @@ type MobileFriendlyClientNavProps = {
  * is transparent — it just renders children unconditionally.
  */
 export function MobileFriendlyClientNav({ children }: MobileFriendlyClientNavProps) {
+  // eslint-disable-next-line react/jsx-no-useless-fragment
   return <>{children}</>;
 }
 
 type MobileFriendlyPageNavProps = {
-  path: string;
   children: ReactNode;
 };
 
@@ -23,5 +23,6 @@ type MobileFriendlyPageNavProps = {
  * content layer. On tablet/desktop this wrapper is transparent.
  */
 export function MobileFriendlyPageNav({ children }: MobileFriendlyPageNavProps) {
+  // eslint-disable-next-line react/jsx-no-useless-fragment
   return <>{children}</>;
 }

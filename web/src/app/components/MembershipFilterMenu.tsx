@@ -6,7 +6,10 @@ import { useMembershipFilterMenu } from '../hooks/useMemberFilter';
 
 type MembershipFilterMenuProps = {
   requestClose: () => void;
-  /** The entries to offer; the old member list's own when absent. */
+  /**
+   * The entries to offer; when absent, those of `useMembershipFilterMenu`, which the members
+   * list in room settings uses.
+   */
   names?: string[];
   selected: number;
   onSelect: (index: number) => void;

@@ -1,16 +1,12 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createStore, Provider } from 'jotai';
-import { createClient, MatrixEvent, Room } from 'matrix-js-sdk';
-import { Relations } from 'matrix-js-sdk/lib/models/relations';
 import { configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
 import '@fontsource/inter/variable.css';
 import '../src/index.css';
 import { Reaction } from '../src/app/components/message/Reaction';
 import { CustomEmoji } from '../src/app/components/message/CustomEmoji';
-import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
-import { SpecVersionsProvider } from '../src/app/hooks/useSpecVersions';
 import { HiddenMediaProvider } from '../src/app/state/hooks/hiddenMedia';
 import { makeHiddenMediaAtom } from '../src/app/state/hiddenMedia';
 import { ReactionViewer } from '../src/app/features/room/reaction-viewer/ReactionViewer';
@@ -22,36 +18,53 @@ import { MessageEmojisItem } from '../src/app/features/room/message/MessageEmoji
 import { MessageViewerRenderer } from '../src/app/features/room/message/MessageViewerRenderer';
 import { getMessageEmojis } from '../src/app/features/room/message/messageEmojis';
 import { useLongPress } from '../src/app/hooks/useLongPress';
+import type { EventItem } from '../src/backend/protocol.gen';
+import {
+  MockBackend,
+  MockBackendProvider,
+  exposeMockBackend,
+  fixtureMediaClient,
+} from './support/mockBackend';
+import { eventItem, member, textBody } from './support/fixtures';
 
-const roomId = '!preview:test';
-const mx = createClient({ baseUrl: 'https://example.invalid', userId: '@me:test' });
-const room = new Room(roomId, mx, '@me:test');
-const relations = new Relations('m.annotation', 'm.reaction', mx);
-const sampleEvents = ['🐸', '🐸', '❤️'].map(
-  (key, index) =>
-    new MatrixEvent({
-      event_id: `$reaction${index}`,
-      room_id: roomId,
-      sender: `@person${index}:test`,
-      type: 'm.reaction',
-      content: { 'm.relates_to': { rel_type: 'm.annotation', event_id: '$message', key } },
-    })
+const roomId = '!preview:example.org';
+const backend = new MockBackend({ account: '@me:example.org' });
+const person = (index: number) => `@person${index}:example.org`;
+backend.keyed(
+  'members',
+  { roomId },
+  [0, 1, 2].map((index) => member({ userId: person(index), displayName: `Person ${index}` }))
 );
-const relationsReady = Promise.all(sampleEvents.map((event) => relations.addEvent(event)));
-const hidden = makeHiddenMediaAtom('@preview:test');
+exposeMockBackend(backend);
+// The message the reactions are on, as the reaction viewer gets it.
+const reacted = eventItem({
+  id: 'item-reacted',
+  eventId: '$message',
+  sender: backend.account,
+  body: textBody('Reacted message'),
+  reactions: [
+    {
+      key: '🐸',
+      senders: [0, 1].map((index) => ({
+        userId: person(index),
+        ts: 1_700_000_000_000,
+        pending: false,
+      })),
+    },
+    { key: '❤️', senders: [{ userId: person(2), ts: 1_700_000_000_000, pending: false }] },
+  ],
+}) as EventItem;
+const hidden = makeHiddenMediaAtom(backend.account);
 const store = createStore();
 store.set(hidden, { type: 'HIDE', key: `room:${roomId}` });
 document.documentElement.classList.add(configClass, varsClass, ...DarkTheme.classNames);
 document.body.style.backgroundColor = '#191919';
 document.body.style.color = '#eee';
-const message = new MatrixEvent({
-  event_id: '$emoji-message',
-  room_id: roomId,
-  sender: '@me:test',
-  type: 'm.room.message',
-  content: {
-    msgtype: 'm.text',
-    body: ':test_emoji: :second: :test_emoji: 🐸',
+const message = eventItem({
+  id: 'item-emoji',
+  eventId: '$emoji-message',
+  sender: backend.account,
+  body: textBody(':test_emoji: :second: :test_emoji: 🐸', {
     format: 'org.matrix.custom.html',
     formatted_body:
       '<mx-reply><img data-mx-emoticon src="mxc://example.invalid/quoted" alt=":quoted:"></mx-reply>' +
@@ -60,26 +73,33 @@ const message = new MatrixEvent({
       '<img data-mx-emoticon src="mxc://example.invalid/test" alt=":test_emoji:">🐸' +
       '<img src="mxc://example.invalid/attachment" alt=":not_an_emoji:">' +
       '<img data-mx-emoticon src="https://example.invalid/external" alt=":external:">',
-  },
-});
+  }),
+}) as EventItem;
 const delay = (ms: number) =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
-function sendTouch(target: Element, type: string, x = 20, count = 1) {
+/** A touch on `target`, `x` pixels from its left edge. */
+function sendTouch(target: Element, type: string, x = 4, count = 1) {
+  const rect = target.getBoundingClientRect();
   const touches =
     type === 'touchend' || type === 'touchcancel'
       ? []
       : Array.from({ length: count }, (_, identifier) => ({
           identifier,
           target,
-          clientX: x,
-          clientY: 20,
+          clientX: rect.left + x,
+          clientY: rect.top + rect.height / 2,
         }));
   const event = new Event(type, { bubbles: true, cancelable: true });
   Object.defineProperty(event, 'touches', { value: touches });
   target.dispatchEvent(event);
 }
+
+// A click as a finger or a mouse makes it. `element.click()` stands for the
+// keyboard (detail 0), which activates even after a canceled touch.
+const pointerClick = (pointerType: 'touch' | 'mouse') =>
+  new PointerEvent('click', { bubbles: true, cancelable: true, detail: 1, pointerType });
 
 function Harness() {
   const [result, setResult] = useState('Ready');
@@ -96,7 +116,7 @@ function Harness() {
   const run = async () => {
     try {
       setResult('Running');
-      const extracted = getMessageEmojis(room, message);
+      const extracted = getMessageEmojis(message);
       assert(
         extracted.length === 2 &&
           extracted[0].shortcode === 'test_emoji' &&
@@ -110,7 +130,7 @@ function Harness() {
       const initialHolds = holds();
       sendTouch(reaction, 'touchstart');
       sendTouch(reaction, 'touchend');
-      reaction.click();
+      reaction.dispatchEvent(pointerClick('touch'));
       await delay(550);
       assert(
         clicks() === initialClicks + 1 && holds() === initialHolds,
@@ -119,16 +139,16 @@ function Harness() {
       sendTouch(reaction, 'touchstart');
       await delay(550);
       sendTouch(reaction, 'touchend');
-      reaction.click();
+      reaction.dispatchEvent(pointerClick('touch'));
       await delay(20);
       assert(
         holds() === initialHolds + 1 && clicks() === initialClicks + 1,
         'A hold must not also react'
       );
       sendTouch(reaction, 'touchstart');
-      sendTouch(reaction, 'touchmove', 45);
+      sendTouch(reaction, 'touchmove', 29);
       sendTouch(reaction, 'touchend');
-      reaction.click();
+      reaction.dispatchEvent(pointerClick('touch'));
       await delay(550);
       assert(
         holds() === initialHolds + 1 && clicks() === initialClicks + 1,
@@ -141,7 +161,7 @@ function Harness() {
       reaction.dispatchEvent(
         new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' })
       );
-      reaction.click();
+      reaction.dispatchEvent(pointerClick('mouse'));
       await delay(20);
       assert(clicks() === initialClicks + 2, 'Mouse clicks must work after touch');
       sendTouch(reaction, 'touchstart');
@@ -152,11 +172,11 @@ function Harness() {
       const emoji = document.querySelector('[data-custom-test] > span') as HTMLElement;
       sendTouch(emoji, 'touchstart');
       sendTouch(emoji, 'touchend');
-      emoji.click();
+      emoji.dispatchEvent(pointerClick('touch'));
       await delay(550);
       assert(!document.querySelector('[role="dialog"]'), 'Custom emoji tap must not open a drawer');
       sendTouch(emoji, 'touchstart');
-      sendTouch(emoji, 'touchmove', 45);
+      sendTouch(emoji, 'touchmove', 29);
       sendTouch(emoji, 'touchend');
       await delay(550);
       assert(
@@ -166,7 +186,7 @@ function Harness() {
       sendTouch(emoji, 'touchstart');
       await delay(600);
       sendTouch(emoji, 'touchend');
-      emoji.click();
+      emoji.dispatchEvent(pointerClick('touch'));
       await delay(50);
       const menuItem = Array.from(document.querySelectorAll('button')).find(
         (button) => button.textContent === 'View emojis'
@@ -196,22 +216,10 @@ function Harness() {
   };
   return (
     <main style={{ padding: 24 }}>
-      <button
-        type="button"
-        onClick={async () => {
-          await relationsReady;
-          setViewer('modal');
-        }}
-      >
+      <button type="button" onClick={() => setViewer('modal')}>
         Inspect desktop modal
       </button>
-      <button
-        type="button"
-        onClick={async () => {
-          await relationsReady;
-          setViewer('drawer');
-        }}
-      >
+      <button type="button" onClick={() => setViewer('drawer')}>
         Inspect touch drawer
       </button>
       {viewer && (
@@ -225,8 +233,8 @@ function Harness() {
             label="Reactions"
           >
             <ReactionViewer
-              room={room}
-              relations={relations}
+              roomId={roomId}
+              item={reacted}
               requestClose={() => setViewer(undefined)}
             />
           </DrawerOrModal>
@@ -267,7 +275,7 @@ function Harness() {
           scope="test-message-menu"
           label="Message menu"
         >
-          <MessageEmojisItem room={room} mEvent={message} onClose={() => setMessageMenu(false)} />
+          <MessageEmojisItem roomId={roomId} item={message} onClose={() => setMessageMenu(false)} />
         </Drawer>
       )}
       <ScreenSizeProvider value={ScreenSize.Desktop}>
@@ -280,12 +288,10 @@ const container = document.getElementById('root');
 if (!container) throw new Error('Missing test root');
 createRoot(container).render(
   <Provider store={store}>
-    <MatrixClientProvider value={mx}>
-      <SpecVersionsProvider value={{ versions: ['v1.11'] }}>
-        <HiddenMediaProvider value={hidden}>
-          <Harness />
-        </HiddenMediaProvider>
-      </SpecVersionsProvider>
-    </MatrixClientProvider>
+    <MockBackendProvider backend={backend} media={fixtureMediaClient(backend.account)}>
+      <HiddenMediaProvider value={hidden}>
+        <Harness />
+      </HiddenMediaProvider>
+    </MockBackendProvider>
   </Provider>
 );

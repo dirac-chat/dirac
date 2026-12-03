@@ -233,6 +233,92 @@ export const useStreamItemsOfMany = <S extends KeyedStream>(
   return useSyncExternalStore(subscribe, get);
 };
 
+/**
+ * The value of one value stream opened once per set of parameters, in the
+ * order the sets were given; `undefined` for one whose snapshot has not
+ * arrived. For reading the same thing about several rooms at once.
+ */
+export const useStreamValuesOfMany = <S extends ValueStream>(
+  stream: S,
+  paramsList: ReadonlyArray<Streams[S]['params']>,
+  account: string | undefined
+): ReadonlyArray<ItemOf<S> | undefined> => {
+  const replica = useReplica();
+  const paramsKey = stableKey(paramsList);
+  const stores = useMemo(
+    () =>
+      paramsList.map(
+        (params) => replica.store(stream, params, account) as unknown as ValueStore<ItemOf<S>>
+      ),
+    // The parameters are compared by content: callers build them inline.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [replica, stream, paramsKey, account]
+  );
+  useEffect(() => {
+    stores.forEach((store) => replica.retain(store));
+    return () => stores.forEach((store) => replica.release(store));
+  }, [replica, stores]);
+
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const stops = stores.map((store) => store.subscribe(listener));
+      return () => stops.forEach((stop) => stop());
+    },
+    [stores]
+  );
+  const get = useMemo(() => {
+    let last: ReadonlyArray<ItemOf<S> | undefined> = [];
+    return () => {
+      const values = stores.map((store) => store.get());
+      if (values.length === last.length && values.every((value, index) => value === last[index])) {
+        return last;
+      }
+      last = values;
+      return last;
+    };
+  }, [stores]);
+  return useSyncExternalStore(subscribe, get);
+};
+
+/**
+ * Reads a value stream once, outside rendering: its value, or the first one
+ * it sends. `undefined` when the stream ends, or sends nothing within `wait`
+ * milliseconds.
+ */
+export const useReadStreamValue = () => {
+  const replica = useReplica();
+  return useCallback(
+    <S extends ValueStream>(
+      stream: S,
+      params: Streams[S]['params'],
+      account: string | undefined,
+      wait = 2000
+    ): Promise<ItemOf<S> | undefined> => {
+      const store = replica.store(stream, params, account) as unknown as ValueStore<ItemOf<S>>;
+      replica.retain(store);
+      return new Promise((resolve) => {
+        let done = false;
+        let stop = () => undefined as void;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          stop();
+          replica.release(store);
+          resolve(store.get());
+        };
+        timer = setTimeout(finish, wait);
+        stop = store.subscribe(() => {
+          if (store.status !== 'loading') finish();
+        });
+        if (store.status !== 'loading') finish();
+      });
+    },
+    [replica]
+  );
+};
+
 /** How many items a keyed stream has. Re-renders only when the count changes. */
 export const useStreamSize = <S extends KeyedStream>(
   stream: S,

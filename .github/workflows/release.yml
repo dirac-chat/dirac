@@ -190,7 +190,7 @@ jobs:
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "platforms;android-36" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
+          "$SDKMANAGER" --install "platforms;android-37.0" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
           echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - name: Install the pinned Rust toolchain
         run: |
@@ -229,6 +229,8 @@ jobs:
           TOOLS="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
           APK="$(find src-tauri/gen/android -type f -name '*.apk' -path '*/release/*' | head -n1)"
           test -n "$APK" || { echo "::error::no release APK was built"; exit 1; }
+          # Without the certificate verifier's classes every https request would fail.
+          node scripts/check-android-apk.mjs "$APK" || { echo "::error::the APK lacks the certificate verifier"; exit 1; }
           # This job publishes production. A dev identity (chat.dirac.dev) must never get this far.
           PACKAGE="$("$TOOLS/aapt2" dump packagename "$APK")"
           test "$PACKAGE" = chat.dirac || { echo "::error::the APK is $PACKAGE, expected chat.dirac"; exit 1; }

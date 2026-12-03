@@ -2,6 +2,8 @@
 
 Dirac is a Matrix chat client for desktop, Android and the web. It is built on [Cinny](https://github.com/cinnyapp/cinny) and adds calls, search in encrypted rooms, a send queue that survives bad connections, finer control over notifications and media, and a mobile interface.
 
+Dirac's Matrix side is its own backend on [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk). In the desktop and Android apps it runs natively inside the app. On the web it runs as WebAssembly in workers that all of the app's tabs share, so several tabs use one session.
+
 ## Get Dirac
 
 Use the web app at [app.dirac.chat](https://app.dirac.chat), or install the latest release:
@@ -36,11 +38,11 @@ The desktop apps update themselves through the built-in updater. macOS builds ar
 
 - A message that cannot be sent stays in the timeline marked as failed, with actions to retry or delete it.
 - Messages written while offline wait for the connection and go out by themselves when it returns.
-- Attachments go through an outbox: a tray at the bottom of the room lists queued uploads, each with progress, cancel and retry. The outbox survives a crash or restart and comes back paused.
+- Messages sent from one tab arrive in a room in the order they were sent, files and text alike.
+- A file shows in the timeline with its upload's progress and a way to cancel it once it is prepared; very large files in a browser go up from a card above the composer first. Messages and files still on their way, once saved on the device, survive a crash or restart and go out by themselves at the next start. [docs/sending.md](docs/sending.md) has the details and the limits.
 - Several files can be queued at once and rearranged before sending, by dragging or with the keyboard.
 - Text typed with one attachment becomes its caption. Text typed with several attachments is sent as its own message after the last file.
 - Dirac offers to compress large images before upload, and converts HEIC and HEIF photos to JPEG so that every recipient can open them.
-- Encryption for a room is prepared when the composer gets focus, so the first message is not delayed.
 
 ### Media
 
@@ -70,7 +72,7 @@ The desktop apps update themselves through the built-in updater. macOS builds ar
 - The list of filtered users sits next to the ignored users in settings and can sync between your devices.
 - Location metadata is always removed from images you upload.
 - In encrypted rooms, Dirac asks once before it fetches link previews.
-- Recovery flows for encryption, clearer errors for messages that cannot be decrypted, support for the key backup preference shared between Matrix clients, and a note on messages decrypted with keys that were shared on invite.
+- Recovery flows for encryption, verification of your devices and of other users with emoji or a QR code, clearer errors for messages that cannot be decrypted, support for the key backup preference shared between Matrix clients, and a note on messages decrypted with keys that were shared on invite.
 
 ### Notifications
 
@@ -116,7 +118,8 @@ The desktop apps update themselves through the built-in updater. macOS builds ar
 Prerequisites:
 
 - Node.js 26.13.1 (see `.nvmrc`)
-- Rust 1.100 (see `rust-toolchain.toml`; rustup installs it on first use)
+- Rust 1.100 (see `rust-toolchain.toml` and `backend/rust-toolchain.toml`; rustup installs it on first use)
+- For the web client in a browser: the `wasm-bindgen` command in the version the backend is locked to. `node scripts/build-backend-web.mjs --wasm-bindgen-version` prints it, and `cargo install wasm-bindgen-cli --version <version> --locked` installs it.
 - The system packages that Tauri 2 needs on your platform: see [Tauri prerequisites](https://tauri.app/start/prerequisites/)
 
 ```sh
@@ -125,6 +128,7 @@ cd dirac
 npm ci
 npm ci --prefix web
 
+npm run backend:web               # the backend for the web client, in web/backend-pkg
 npm start --prefix web            # web client dev server on http://localhost:8080
 npm run tauri dev                 # desktop app in dev mode (starts the dev server itself)
 
@@ -132,11 +136,14 @@ npm run build --prefix web        # web client production build in web/dist
 bash scripts/build-production.sh  # desktop installers in src-tauri/target/release/bundle
 ```
 
+The matrix-rust-sdk fork is a submodule in `backend/sdk`; in a clone made without `--recurse-submodules`, run `git submodule update --init`. The web client in a browser needs `npm run backend:web` first, and again after any change in `backend/` (add `-- --fast` while developing). The desktop and Android apps build the backend natively and do not need it.
+
 On Windows, run `powershell -ExecutionPolicy Bypass -File scripts/build-production.ps1` for the desktop build. A plain `npm run tauri build` fails without an updater signing key; both scripts skip the updater files when none is set.
 
-Tests: `npm test` for the tooling in `scripts/`, and `npm test --prefix web` with `npm run typecheck --prefix web` for the web client.
+Tests: `npm test` for the tooling in `scripts/`, `npm test --prefix web` with `npm run typecheck --prefix web` for the web client, and `cargo test --workspace` in `backend/` for the backend.
 
 - Web client details, self-hosting, browser suites and performance tooling: [web/README.md](web/README.md)
+- The backend, its protocol and its live tests: [backend/README.md](backend/README.md)
 - Android builds: [docs/android.md](docs/android.md)
 - Release procedure: [AGENTS.md](AGENTS.md)
 

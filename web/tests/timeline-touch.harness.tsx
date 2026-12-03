@@ -1,7 +1,6 @@
 import React, { StrictMode, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
-import { createClient } from 'matrix-js-sdk';
 import { Provider } from 'jotai';
 import { configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
@@ -10,16 +9,18 @@ import { useLongPress } from '../src/app/hooks/useLongPress';
 import { Reaction } from '../src/app/components/message/Reaction';
 import { ImageContent } from '../src/app/components/message/content/ImageContent';
 import { Image } from '../src/app/components/media/Image';
-import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
-import { SpecVersionsProvider } from '../src/app/hooks/useSpecVersions';
 import { HiddenMediaProvider } from '../src/app/state/hooks/hiddenMedia';
 import { makeHiddenMediaAtom } from '../src/app/state/hiddenMedia';
 import { MobileActionMenu } from '../src/app/components/mobile-action-menu/MobileActionMenu';
+import { makeMediaClient } from '../src/app/utils/media/mediaClient';
+import { MockBackend, MockBackendProvider, exposeMockBackend } from './support/mockBackend';
 
 document.body.classList.add(configClass, varsClass);
 document.body.style.margin = '0';
-const mx = createClient({ baseUrl: window.location.origin, userId: '@touch:test' });
-const hiddenMedia = makeHiddenMediaAtom('@touch:test');
+const backend = new MockBackend({ account: '@touch:example.org' });
+// The app's own media client, on this origin: the suite answers `/_matrix/`.
+const media = makeMediaClient(window.location.origin, backend.account);
+const hiddenMedia = makeHiddenMediaAtom(backend.account);
 const root = createRoot(document.getElementById('root')!);
 let counts: Record<string, number> = {};
 const record = (name: string) => {
@@ -139,18 +140,17 @@ function reset() {
     root.render(
       <StrictMode>
         <Provider>
-          <MatrixClientProvider value={mx}>
-            <SpecVersionsProvider value={{ versions: ['v1.11'] }}>
-              <HiddenMediaProvider value={hiddenMedia}>
-                <Harness key={generation} />
-              </HiddenMediaProvider>
-            </SpecVersionsProvider>
-          </MatrixClientProvider>
+          <MockBackendProvider backend={backend} media={media}>
+            <HiddenMediaProvider value={hiddenMedia}>
+              <Harness key={generation} />
+            </HiddenMediaProvider>
+          </MockBackendProvider>
         </Provider>
       </StrictMode>
     )
   );
 }
+exposeMockBackend(backend);
 Object.assign(window, {
   timelineTests: {
     reset,

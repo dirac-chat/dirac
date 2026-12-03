@@ -129,11 +129,13 @@ const slowLink = async () => {
       setTimeout(forward, state.holdMs);
     } else forward();
   });
-  await new Promise((resolve) => {
-    proxy.listen(0, '127.0.0.1', resolve);
-  });
+  await /** @type {Promise<void>} */ (
+    new Promise((resolve) => {
+      proxy.listen(0, '127.0.0.1', resolve);
+    })
+  );
   return {
-    url: `http://127.0.0.1:${proxy.address().port}`,
+    url: `http://127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (proxy.address()).port}`,
     state,
     close: () => {
       open.forEach((upstream) => upstream.destroy());

@@ -18,6 +18,8 @@ pub mod app;
 pub mod conn;
 pub mod error;
 pub mod host;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod transport;
 pub mod util;
 
 use std::{
@@ -33,7 +35,8 @@ pub use conn::{Connection, Emitter, Sink};
 pub use dirac_protocol as protocol;
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
-    AppGetState, AppHello, BackendError, Command, Request, Scope, Subscribe, Up,
+    AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Command, Request, Scope,
+    Subscribe, Up,
     accounts::{BeginLogin, Removed},
 };
 pub use host::{Host, MediaSession};
@@ -95,8 +98,25 @@ impl Backend {
             // again, and what is left of it goes.
             let inner = backend.inner.clone();
             spawn(async move {
-                if let Err(error) = inner.finish_removal(&slot).await {
-                    tracing::warn!(%error, %slot, "could not finish removing an account");
+                // Read before the removal deletes them.
+                let user_id = inner.app.user_of(&slot);
+                let never_reached = account::stored_never_reached(inner.host.as_ref(), &slot).await;
+                match inner.finish_removal(&slot).await {
+                    // Nobody waits on this removal: the UI tells the user at
+                    // its next look at the app's state.
+                    Ok(ended) if !ended || never_reached => {
+                        let left = dirac_protocol::accounts::SessionLeft {
+                            user_id,
+                            never_reached,
+                        };
+                        if let Err(error) = inner.app.note_session_left(left).await {
+                            tracing::warn!(%error, "could not keep a session left to tell");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, %slot, "could not finish removing an account")
+                    }
                 }
             });
         }
@@ -193,6 +213,15 @@ impl Backend {
     ) -> Result<MediaDownload> {
         let account = self.inner.account(Some(account))?;
         account.download(source, declared).await
+    }
+
+    /// Starts a download of a file linked from a message, at `url` (the
+    /// picture of a link preview or a gallery, outside Matrix), a part at a
+    /// time: what a native host writes to disk when the user saves it. It is
+    /// fetched under the backend's connection rules, never with a token.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn download_linked(&self, url: &str) -> Result<MediaDownload> {
+        MediaDownload::linked(url, self.inner.host.proxy()).await
     }
 
     /// A whole file of an account, named by its MXID, as
@@ -305,6 +334,9 @@ impl Inner {
         match request {
             Request::AppHello(p) => reply::<AppHello>(self.app.hello(p)?),
             Request::AppGetState(_) => reply::<AppGetState>(self.app.app_state()),
+            Request::AppDismissSessionsLeft(dismiss) => reply::<AppDismissSessionsLeft>(
+                self.app.dismiss_sessions_left(&dismiss.told).await?,
+            ),
             Request::AccountsBeginLogin(_) => {
                 let slot = self.app.begin_login().await?;
                 self.start_account(&slot);
@@ -321,8 +353,13 @@ impl Inner {
                 // longer switches to it, and a removal that stops part way
                 // is finished, by the next or at the next start.
                 self.app.mark_removing(&slot).await?;
+                // Read before the removal deletes the session.
+                let never_reached = account::stored_never_reached(self.host.as_ref(), &slot).await;
                 let session_ended = self.finish_removal(&slot).await?;
-                reply::<AccountsRemove>(Removed { session_ended })
+                reply::<AccountsRemove>(Removed {
+                    session_ended: session_ended && !never_reached,
+                    never_reached,
+                })
             }
             Request::AccountsReorder(p) => {
                 reply::<AccountsReorder>(self.app.reorder(&p.accounts).await?)

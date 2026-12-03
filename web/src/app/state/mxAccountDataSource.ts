@@ -2,9 +2,9 @@ import { ClientEvent, MatrixClient, MatrixEvent, SyncState } from 'matrix-js-sdk
 import { AccountDataSource } from './accountDataMirror';
 
 /**
- * An `AccountDataSource` on a matrix-js-sdk client, for the room notification
- * sync until it moves to the backend (`backendAccountDataSource.ts` is the
- * one hidden media uses).
+ * An `AccountDataSource` on a matrix-js-sdk client. The app's mirrors run on
+ * `backendAccountDataSource.ts`; this one is left for the mirror's tests in
+ * `accountDataMirror.test.ts`, which drive a fake client through it.
  *
  * The gate opens at the first `SYNCING` state or the first `PREPARED` that is
  * not `fromCache`: the js-sdk's IndexedDB cache only persists periodically,

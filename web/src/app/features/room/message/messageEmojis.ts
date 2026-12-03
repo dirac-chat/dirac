@@ -1,4 +1,5 @@
-import { Element, htmlToDOM, DOMNode } from 'html-react-parser';
+import { htmlToDOM, DOMNode } from 'html-react-parser';
+import { isTag } from 'domhandler';
 import { EventItem } from '../../../../backend/protocol.gen';
 import { trimReplyFromFormattedBody } from '../../../utils/room';
 import { sanitizeCustomHtml } from '../../../utils/sanitize';
@@ -28,7 +29,9 @@ export function getMessageEmojis(item: EventItem): MessageEmoji[] {
   const emojis = new Map<string, MessageEmoji>();
   const visit = (nodes: DOMNode[]) => {
     nodes.forEach((node) => {
-      if (!(node instanceof Element)) return;
+      // By type, not class: the browser build of html-dom-parser makes its
+      // nodes with its own copy of domhandler, so `instanceof Element` fails.
+      if (!isTag(node)) return;
       const { src, alt, title } = node.attribs;
       if (node.name === 'img' && 'data-mx-emoticon' in node.attribs && src?.startsWith('mxc://')) {
         if (!emojis.has(src)) {

@@ -23,7 +23,7 @@ localStorage.removeItem('dirac_perf');
 localStorage.removeItem('dirac_perf_salt');
 ```
 
-Logging out clears `localStorage`, which also removes the flag, the log and the salt.
+Logging out of the last signed-in account clears `localStorage`, which also removes the flag, the log and the salt. Logging out of one account while another stays signed in keeps them.
 
 ### What it records
 
@@ -50,7 +50,7 @@ Every record has `t` (ms since navigation start, restarting at each reload), `ki
 | `sync` | sync state |
 | `indexer` | search indexer state: `idle` or `backfill` |
 | `outbox` | number of entries in the outbox |
-| `window` | number of items in the rendered timeline window |
+| `window` | number of items in the rendered timeline window; not set at present (see below) |
 | `focus` | `composer`, `timeline` or `other` |
 | `visible` | whether the tab is visible |
 
@@ -62,6 +62,8 @@ Named measures:
 | `room-switch:grown` | the first commit with timeline items | the paint after the first 30-item window has grown to 80 items |
 | `send:echo-paint` | a message is submitted in the composer | its local echo is painted |
 | `send:sent` | the local echo appears | the server confirms the message |
+
+None of these measures is recorded at present, and `window` is not set. The marks of the room switch went with the timeline when the room view moved onto the backend, and the send measures wait for local echoes of the matrix-js-sdk client, which no longer sends messages. The definitions stay for when they are wired up again.
 
 A measure that ends in a hidden tab, where no frame is painted within 500 ms, gets the suffix `:nopaint`. A start mark is used once. A mark older than 60 s is dropped without recording anything, so a suspended tab cannot produce a false duration. `send:sent` allows 15 minutes, because a message can wait in the outbox while offline.
 
@@ -134,7 +136,7 @@ General options:
 | Option | Meaning |
 | --- | --- |
 | `--url <origin>` | where the app is served; default `http://localhost:8080` |
-| `--session <key>` | the `sessions.json` entry the browser signs in as (default `client`) |
+| `--session <key>` | the `sessions.json` entry whose browser profile the run uses (default `client`); see the note on signing in below |
 | `--label <name>` | label in the output file names; default is the command name |
 | `--cpuprofile` | also record a CPU profile (`.cpuprofile`) |
 | `--trace` | also record a browser timeline trace (`.trace.json`) |
@@ -150,7 +152,7 @@ Environment variables:
 | `PERF_HS` | base URL of the test homeserver; set it, the default is a placeholder |
 | `PERF_BROWSER_CHANNEL` | Playwright browser channel; default `msedge` |
 
-The runner reads room IDs from `perf-rooms.json` beside `sessions.json` and keeps one browser profile per session in a `profile-<session>` directory there, so the client's sync and encryption stores survive between runs. On the first run it signs the browser in by writing the session into `localStorage`. It sets `dirac_perf_raw_ids`, so its dumps contain real room IDs of the synthetic account. Each scenario ends with a dump named `<timestamp>-<label>-<scenario>.json` and a printed summary. The run ends with a tally of console output.
+The runner reads room IDs from `perf-rooms.json` beside `sessions.json` and keeps one browser profile per session in a `profile-<session>` directory there, so the client's sync and encryption stores survive between runs. On the first run it signs the browser in by writing the session into `localStorage`, as the client did before its sessions moved into the backend: against the current client this sign-in does nothing, and the runner needs a profile that is already signed in. `--fullcache` and `--emptycache` act on a message cache the current client no longer reads. It sets `dirac_perf_raw_ids`, so its dumps contain real room IDs of the synthetic account. Each scenario ends with a dump named `<timestamp>-<label>-<scenario>.json` and a printed summary. The run ends with a tally of console output.
 
 ## Seeder
 
@@ -212,25 +214,8 @@ To measure against a large federated room as well, add its alias to `PUBLIC_ROOM
 
 ## Search index benchmarks
 
-These measure the SQLite message index on synthetic rows. They never open an application database and need no homeserver.
-
-| Command | What it measures |
-| --- | --- |
-| `node perf/fts-benchmark.browser.mjs` | query plans and timings of count and page queries, then the search engine the app uses: pages, pages during a running count, counts, ranked search and date-limited counts |
-| `node perf/mentions-benchmark.browser.mjs` | paging through indexed mentions for common, rare, absent and Unicode names, and the scan fallback |
-| `npx tsx perf/fts-benchmark.node.ts` | the query-plan part against the SQLite built into Node.js, in memory |
-
-The two browser benchmarks need a dev server, by default on port 8083 (`npx vite --host 127.0.0.1 --port 8083 --strictPort`). Each runs in a worker on the SQLite WebAssembly build the app ships, once with an in-memory database and once on OPFS storage, each in a fresh browser context. They use the `msedge` browser channel. Output is one JSON object per line.
-
-| Variable | Meaning |
-| --- | --- |
-| `FTS_BENCH_URL` | origin of the dev server; default `http://127.0.0.1:8083` |
-| `FTS_BENCH_SIZE` | number of rows in the main synthetic room; default 300000 |
-| `FTS_BENCH_CURRENT=true` | `fts-benchmark.browser.mjs`: skip the query-plan comparison and measure only the app's search engine |
-| `MENTIONS_BENCH_MIGRATION=true` | `mentions-benchmark.browser.mjs`: time the upgrade of an existing index's mention search text, and a repeated run of it, in place of the paging benchmark |
-
-Query plans can differ between the WebAssembly build and native SQLite, so a result from the Node.js benchmark does not replace a browser run.
+The message search index is in the backend (`backend/index`), and so are its measurements: see `backend/README.md`.
 
 ## SDK console logging
 
-Console output from the Matrix SDK costs main-thread time, so the app limits it: `warn` and above in production builds, `info` and above on the dev server. `localStorage.dirac_log_level` overrides the level with `trace`, `debug`, `info`, `warn`, `error` or `silent`. Reload to apply it. Logging out removes the override.
+Console output from matrix-js-sdk, which the parts of the client not yet moved to the backend still load, costs main-thread time, so the app limits it: `warn` and above in production builds, `info` and above on the dev server. `localStorage.dirac_log_level` overrides the level with `trace`, `debug`, `info`, `warn`, `error` or `silent`. Reload to apply it. Logging out of the last signed-in account removes the override.

@@ -1,0 +1,307 @@
+//! What goes into the index and what the index is asked: plain data, so
+//! that the store can run in the backend's own process or in a worker of
+//! its own (the web) with the same calls.
+
+use dirac_protocol::{
+    Json,
+    search::{
+        EmojiAlias, EmojiParams, IndexState, MessageParams, SearchFilter, SearchHit, SearchPage,
+        SearchParams, SuggestParams,
+    },
+};
+use serde::{Deserialize, Serialize};
+
+/// What a message says, as the index keeps it: for an edited message, its
+/// latest edit's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Body {
+    /// The content to show for the message.
+    pub content: Json,
+    /// The text that is searched: what a reader sees of the message.
+    pub text: String,
+    pub msgtype: Option<String>,
+    /// The users the message mentions by its `m.mentions`.
+    pub mentioned: Vec<String>,
+    /// It mentions this account.
+    pub mentions_me: bool,
+    /// It mentions the whole room.
+    pub mentions_room: bool,
+    /// The domains of the links in its text, lowercase.
+    pub domains: Vec<String>,
+    /// It has a link in its text.
+    pub has_url: bool,
+}
+
+/// What kind of event a message is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MessageKind {
+    Message,
+    Sticker,
+    Poll,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub event_id: String,
+    pub room_id: String,
+    pub sender: String,
+    pub ts: u64,
+    /// The event's type, as sent.
+    pub event_type: String,
+    pub kind: MessageKind,
+    pub thread_root: Option<String>,
+    pub reply_to: Option<String>,
+    pub body: Body,
+}
+
+/// A reaction to a message.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reaction {
+    pub event_id: String,
+    pub room_id: String,
+    pub target: String,
+    pub sender: String,
+    pub ts: u64,
+    /// The key, an emoji in composed form or an `mxc://` address.
+    pub key: String,
+    /// The shortcode a custom emoji was sent with.
+    pub shortcode: Option<String>,
+}
+
+/// A replacement of a message's content (`m.replace`). It counts only from
+/// the message's own sender; the latest one counts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Edit {
+    pub event_id: String,
+    pub room_id: String,
+    pub target: String,
+    pub sender: String,
+    pub ts: u64,
+    /// The new content (`m.new_content`), read like a message's.
+    pub body: Body,
+}
+
+/// An event this device cannot read yet, kept to read again when its key
+/// arrives.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sealed {
+    pub event_id: String,
+    pub room_id: String,
+    /// The Megolm session its key belongs to.
+    pub session_id: String,
+    pub ts: u64,
+    /// The event as received, JSON.
+    pub raw: String,
+}
+
+/// One thing that happened in a room.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Change {
+    Message(Message),
+    Reaction(Reaction),
+    Edit(Edit),
+    /// `event_id` was redacted (by an event, or the homeserver handed it
+    /// over redacted): whatever the index has of it goes, and stays gone.
+    Redaction {
+        room_id: String,
+        event_id: String,
+    },
+    Sealed(Sealed),
+    /// A sealed event that will never be read: its room is gone, or it
+    /// turned out to be nothing the index takes.
+    Unsealed {
+        event_id: String,
+    },
+}
+
+/// Where fetching a room's history got to, saved with what the page held.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Progress {
+    /// The walk back through a picked room's history.
+    Back {
+        room_id: String,
+        /// Where the next page starts; `None` with `done`.
+        token: Option<String>,
+        done: bool,
+        /// The job's epoch (see [`Job`]).
+        #[serde(default)]
+        epoch: u64,
+    },
+    /// A stretch of a room that a sync skipped, being filled.
+    Gap {
+        id: i64,
+        token: Option<String>,
+        done: bool,
+        #[serde(default)]
+        epoch: u64,
+    },
+}
+
+/// The newest event the index knows of a picked room, from where a stretch
+/// a sync skips is filled back to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Head {
+    pub room_id: String,
+    pub event_id: String,
+    pub ts: u64,
+}
+
+/// A stretch of history to fetch. `epoch` is the index's when it handed
+/// the job out: a pick, a forgotten or left room, a reset or turning
+/// indexing off moves it on, and a page of a job from an earlier epoch is
+/// not written (`Progress`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Job {
+    Back {
+        room_id: String,
+        /// `None` for the first page, from the room's newest event.
+        token: Option<String>,
+        #[serde(default)]
+        epoch: u64,
+    },
+    Gap {
+        id: i64,
+        room_id: String,
+        /// `None` from the room's newest event.
+        token: Option<String>,
+        /// The event to stop at: the newest the index had before.
+        stop_event: String,
+        /// When it was sent, for what the state shows.
+        stop_ts: u64,
+        #[serde(default)]
+        epoch: u64,
+    },
+}
+
+/// A request to the index.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Op {
+    /// Binds the index to the account it is made for (its user ID and
+    /// device) and answers whether it is that account's: `Reply::Owned`.
+    /// An index made for nobody yet and holding nothing becomes `owner`'s;
+    /// one made for another account, or holding what nobody claimed, is
+    /// not, and the caller deletes it without reading it. Asked before any
+    /// other request whenever the index is opened.
+    Claim {
+        owner: String,
+    },
+    /// Whether indexing is on, and the state of the rooms.
+    State,
+    SetEnabled(bool),
+    /// Sets whether indexing is on unless a choice was made already: for
+    /// the app's stored choice, which a new index takes before it indexes
+    /// anything.
+    SetDefault(bool),
+    /// Writes what happened, all of it or, for a page of a job that was
+    /// called off since, none. Only redactions are written for a room the
+    /// account left, or while indexing is off.
+    Apply {
+        changes: Vec<Change>,
+        /// Heads of picked rooms that move forward.
+        heads: Vec<Head>,
+        progress: Option<Progress>,
+        /// Rooms the sync says the account is in: a room left before and
+        /// joined again takes changes again.
+        #[serde(default)]
+        joined: Vec<String>,
+        /// The cut (`Op::Cuts`) the changes were read under: what a room
+        /// says from before it was left, forgotten or deleted, or the index
+        /// reset, since then is dropped, and so is its word that the
+        /// account is in it. None takes everything, as for tests.
+        #[serde(default)]
+        seen: Option<u64>,
+    },
+    /// The latest cut: `Reply::Count`. Every leave, forget, deletion of a
+    /// room and reset is one, and answers with its number.
+    Cuts,
+    /// The rooms picked for their history.
+    Picked,
+    Pick {
+        room_id: String,
+        picked: bool,
+    },
+    Forget {
+        room_id: String,
+    },
+    /// The account left the room: it is no longer picked, and takes no
+    /// more changes. What is indexed of it stays unless `forget`, which
+    /// deletes it.
+    Leave {
+        room_id: String,
+        forget: bool,
+    },
+    Reset {
+        keep_picks: bool,
+    },
+    /// Records that a sync skipped part of a picked room: what lies between
+    /// its head and `token` (or the room's newest event) is fetched.
+    AddGap {
+        room_id: String,
+        token: Option<String>,
+    },
+    /// The next stretch of history to fetch, if one is due at `now`.
+    NextJob {
+        now: u64,
+    },
+    /// A job failed; its room is tried again at `retry_at`.
+    /// A job failed and is tried again at `retry_at`. The same report twice
+    /// counts once.
+    JobFailed {
+        room_id: String,
+        error: String,
+        retry_at: u64,
+    },
+    /// The sealed events of these sessions, a page at a time: `limit` at
+    /// most, after the event ID `after`.
+    SealedOf {
+        session_ids: Vec<String>,
+        #[serde(default)]
+        after: Option<String>,
+        #[serde(default)]
+        limit: u32,
+    },
+    /// Sealed events to try again: the oldest tried, `limit` at most. Those
+    /// that waited too long, or too many, are let go first.
+    SealedToRetry {
+        limit: u32,
+    },
+    /// Says the sealed events were tried once more, at `at`, and still
+    /// cannot be read. The same report twice counts once.
+    SealedTried {
+        event_ids: Vec<String>,
+        #[serde(default)]
+        at: u64,
+    },
+    Search(SearchParams),
+    Count(SearchFilter),
+    Suggest(SuggestParams),
+    Emoji(EmojiParams),
+    Message(MessageParams),
+    /// Removes everything in the index, for the end of the account.
+    Destroy,
+    /// Writes out what is pending and closes the index, for the end of the
+    /// account's run.
+    Close,
+}
+
+/// The answer to an [`Op`], of the kind the op asks for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reply {
+    Done,
+    Owned(bool),
+    State(IndexState),
+    Rooms(Vec<String>),
+    Job(Option<Job>),
+    Sealed(Vec<Sealed>),
+    Page(SearchPage),
+    Count(u64),
+    Strings(Vec<String>),
+    Emoji(Vec<EmojiAlias>),
+    Hit(Option<SearchHit>),
+}

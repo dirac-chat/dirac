@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -25,21 +25,21 @@ export type AskKind = keyof Asks;
 /** Raw JSON, passed through untouched. */
 export type JsonValue = any;
 
-export type AcceptVerificationParams = { flowId: string, 
+export type AcceptVerificationParams = { flowId: string,
 /**
  * Whether the UI can scan a QR code with a camera.
  */
 canScan: boolean, };
 
-export type AccountDataParams = { 
+export type AccountDataParams = {
 /**
  * The event type.
  */
-type: string, 
+type: string,
 /**
  * Per-room account data when set, global otherwise.
  */
-roomId?: string, 
+roomId?: string,
 /**
  * Hold the first value back until the first sync response of this run
  * has been applied, so it is never what the device stored before (which
@@ -56,25 +56,25 @@ export type AccountPhase = "pending" | "restoring" | "ready" | "failed";
  * One account as the switcher shows it. The `accounts` stream is keyed by
  * `account`.
  */
-export type AccountSummary = { 
+export type AccountSummary = {
 /**
  * The key every stream and command names this account by: its MXID once
  * logged in, `pending:<slot>` while it is still logging in.
  */
-account: string, 
+account: string,
 /**
  * Names the account's stores, and on the web its worker. Stable from
  * before login, never reused after logout.
  */
-slot: string, phase: AccountPhase, userId?: string, deviceId?: string, 
+slot: string, phase: AccountPhase, userId?: string, deviceId?: string,
 /**
  * The homeserver's base URL.
  */
-homeserver?: string, displayName?: string, avatarUrl?: string, 
+homeserver?: string, displayName?: string, avatarUrl?: string,
 /**
  * A name the user gave this account on this device.
  */
-label?: string, 
+label?: string,
 /**
  * Position in the switcher.
  */
@@ -83,11 +83,16 @@ order: number, sync: SyncState, unread: UnreadTotals, attention?: Attention, };
 /**
  * App-level state that is not per account.
  */
-export type AppState = { 
+export type AppState = {
 /**
  * The account that was open last on this device.
  */
-lastActive?: string, };
+lastActive?: string,
+/**
+ * Sessions left by removals finished at the start, not told to the
+ * user yet: `app.dismissSessionsLeft` forgets them once told.
+ */
+sessionsLeft: Array<SessionLeft>, };
 
 export type ApproveAsk = { url: string, };
 
@@ -105,39 +110,39 @@ export type BackendError = { code: ErrorCode, message: string, matrix?: MatrixEr
 /**
  * The homeserver's latest key backup.
  */
-export type BackupInfo = { 
+export type BackupInfo = {
 /**
  * `null` when the homeserver has no backup.
  */
-version: string | null, 
+version: string | null,
 /**
  * How many keys it holds.
  */
-count: number | null, 
+count: number | null,
 /**
  * Whether the backup key this device holds opens the backup; `null`
  * when this device holds none, or there is no backup.
  */
-keyMatches: boolean | null, 
+keyMatches: boolean | null,
 /**
  * Whether the backup is signed by the account's identity or a verified
  * device of the account; `null` when there is no backup.
  */
 trusted: boolean | null, };
 
-export type BeginLogin = { 
+export type BeginLogin = {
 /**
  * The pending account key that the `auth.*` commands then use.
  */
 account: string, };
 
-export type CancelUploadParams = { 
+export type CancelUploadParams = {
 /**
  * The `progress` name of the upload.
  */
 progress: string, };
 
-export type CancelVerificationParams = { flowId: string, 
+export type CancelVerificationParams = { flowId: string,
 /**
  * The two devices show different things, or the other side does not
  * show that it scanned this device's code: somebody may be listening
@@ -148,7 +153,7 @@ mismatch: boolean, };
 /**
  * What `timeline.cancel` did.
  */
-export type Cancelled = { 
+export type Cancelled = {
 /**
  * False when the message could not be called back: it is being sent or
  * was sent, and shows as sent once the homeserver has it.
@@ -165,7 +170,7 @@ export type Capability = "localSearch" | "pushNotifications" | "mediaCache" | "i
  */
 export type Change = { old?: string, new?: string, };
 
-export type CreateRoomParams = { 
+export type CreateRoomParams = {
 /**
  * The body of `POST /createRoom`, passed through as it is.
  */
@@ -176,25 +181,25 @@ export type DeleteDevicesParams = { deviceIds: Array<string>, };
 /**
  * One device of the account. The `devices` stream is keyed by `deviceId`.
  */
-export type Device = { deviceId: string, displayName?: string, 
+export type Device = { deviceId: string, displayName?: string,
 /**
  * When the homeserver last heard from the device, in milliseconds.
  */
-lastSeenTs?: number, 
+lastSeenTs?: number,
 /**
  * Where from, as the homeserver recorded it.
  */
-lastSeenIp?: string, 
+lastSeenIp?: string,
 /**
  * The device this backend runs on.
  */
-current: boolean, 
+current: boolean,
 /**
  * Whether this device knows the other's encryption keys. A device
  * without keys takes no part in encryption: it cannot be verified, and
  * nothing it asks for is answered.
  */
-hasKeys: boolean, 
+hasKeys: boolean,
 /**
  * Signed by the account's own identity: the account vouches for it.
  */
@@ -207,21 +212,28 @@ export type DeviceOnly = "noUserSigningKey" | "notSigned";
 
 export type Direction = "back" | "forward";
 
-export type DiscoverParams = { 
+export type DiscoverParams = {
 /**
  * What the user typed: a server name, a URL or an MXID.
  */
 server: string, };
 
-export type EditParams = { roomId: string, focus: Focus, 
+/**
+ * The sessions left that the UI told the user about
+ * (`app.dismissSessionsLeft`): only these are forgotten, not one the backend
+ * noted after the UI read the state.
+ */
+export type DismissSessionsLeft = { told: Array<SessionLeft>, };
+
+export type EditParams = { roomId: string, focus: Focus,
 /**
  * The `id` of the timeline item to edit.
  */
-itemId: string, 
+itemId: string,
 /**
  * The new `m.room.message` content, without the relation.
  */
-content: JsonValue, 
+content: JsonValue,
 /**
  * The `m.mentions` of the edit itself: whoever the edit should notify,
  * which is usually only who was not mentioned before. The mentions of
@@ -236,36 +248,55 @@ mentions?: JsonValue, };
 export type Embedded = { "t": "loading" } | { "t": "unavailable" } | { "t": "ready", event: EventSummary, };
 
 /**
+ * A custom emoji reacted with, by a shortcode it was given.
+ */
+export type EmojiAlias = {
+/**
+ * Its `mxc://` address, which is also its reaction key.
+ */
+key: string, shortcode: string, uses: number, latest: number, };
+
+export type EmojiParams = {
+/**
+ * Part of a shortcode, in any case.
+ */
+query: string,
+/**
+ * 100 at most.
+ */
+limit: number, };
+
+/**
  * The parameters of a command or stream that takes none.
  */
 export type Empty = Record<symbol, never>;
 
-export type EnableRecoveryParams = { 
+export type EnableRecoveryParams = {
 /**
  * A passphrase that recovers the account as well as the key does.
  */
 passphrase?: string, };
 
-export type ErrorCode = "matrix" | "network" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "storage" | "internal";
+export type ErrorCode = "matrix" | "network" | "certificate" | "insecure" | "redirected" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "storage" | "internal";
 
 /**
  * What an event shows. Message-like events carry the raw JSON `content` of
  * their latest edit, because the SDK's typed content drops fields it does
  * not know.
  */
-export type EventBody = { "t": "message", eventType: string, content: JsonValue, } | { "t": "sticker", eventType: string, content: JsonValue, } | { "t": "poll", eventType: string, content: JsonValue, poll: PollState, } | { "t": "redacted", 
+export type EventBody = { "t": "message", eventType: string, content: JsonValue, } | { "t": "sticker", eventType: string, content: JsonValue, } | { "t": "poll", eventType: string, content: JsonValue, poll: PollState, } | { "t": "redacted",
 /**
  * The reason given by whoever removed the event.
  */
-reason?: string, } | { "t": "utd", cause: string, } | { "t": "membership", userId: string, 
+reason?: string, } | { "t": "utd", cause: string, } | { "t": "membership", userId: string,
 /**
  * What happened: `joined`, `left`, `banned`, `invited`, `kicked`...
  */
-change: string, content: JsonValue, 
+change: string, content: JsonValue,
 /**
  * The member's state before this event, when the server sent it.
  */
-prevContent?: JsonValue, } | { "t": "profile", userId: string, displayName?: Change, avatarUrl?: Change, } | { "t": "state", eventType: string, stateKey: string, content: JsonValue, 
+prevContent?: JsonValue, } | { "t": "profile", userId: string, displayName?: Change, avatarUrl?: Change, } | { "t": "state", eventType: string, stateKey: string, content: JsonValue,
 /**
  * The state before this event, when the server sent it.
  */
@@ -273,25 +304,25 @@ prevContent?: JsonValue, } | { "t": "callInvite" } | { "t": "rtcNotification", d
 
 export type EventIdResult = { eventId: string, };
 
-export type EventItem = { 
+export type EventItem = {
 /**
  * Stable and unique within the timeline; survives a local echo becoming
  * a remote event.
  */
-id: string, eventId?: string, txnId?: string, sender: string, senderProfile?: UserRef, ts: number, isOwn: boolean, editable: boolean, edited: boolean, canReply: boolean, 
+id: string, eventId?: string, txnId?: string, sender: string, senderProfile?: UserRef, ts: number, isOwn: boolean, editable: boolean, edited: boolean, canReply: boolean,
 /**
  * A push rule highlighted this event for the user.
  */
-highlighted: boolean, 
+highlighted: boolean,
 /**
  * What in the event names the user or matches a keyword, by this
  * device's rules.
  */
-matched?: Matched, 
+matched?: Matched,
 /**
  * Present on local echoes.
  */
-sendState?: SendState, body: EventBody, 
+sendState?: SendState, body: EventBody,
 /**
  * In the order the first reaction of each key arrived.
  */
@@ -302,31 +333,31 @@ export type EventParams = { roomId: string, eventId: string, };
 /**
  * An event reduced to what a preview needs.
  */
-export type EventSummary = { eventId?: string, sender: string, senderProfile?: UserRef, ts: number, body: EventBody, 
+export type EventSummary = { eventId?: string, sender: string, senderProfile?: UserRef, ts: number, body: EventBody,
 /**
  * A local echo that has not reached the server yet.
  */
-local: boolean, 
+local: boolean,
 /**
  * A local echo that could not be sent.
  */
 failed: boolean, };
 
-export type ExportKeysParams = { 
+export type ExportKeysParams = {
 /**
  * Protects the export; importing it asks for it again.
  */
-passphrase: string, 
+passphrase: string,
 /**
  * Leave the export in this file instead of the reply: one the apps
  * reserved for the page (`reserve_file` of `backend/host-tauri`), which
  * their `save` then writes where the user picks. The export never
- * reaches the UI then. Fails `notFound` when the host reserved no such
+ * reaches the UI then. Fails `not_found` when the host reserved no such
  * file.
  */
 into?: FileRef, };
 
-export type ExportedKeys = { 
+export type ExportedKeys = {
 /**
  * The export, without `into`: the text of a key export file, in the
  * format every Matrix client reads.
@@ -338,7 +369,7 @@ data?: string, };
  * protocol: each host has its own way to take them in, and gives the UI
  * this reference to name them in a command. A file is used once.
  */
-export type FileRef = { 
+export type FileRef = {
 /**
  * The name the host gave the file when it took it in.
  */
@@ -350,58 +381,44 @@ id: string, };
  */
 export type Focus = { "t": "live" } | { "t": "event", eventId: string, } | { "t": "thread", rootId: string, } | { "t": "pinned" };
 
-export type GetStateParams = { roomId: string, type: string, 
+export type ForgetRoomParams = { roomId: string, };
+
+export type GetStateParams = { roomId: string, type: string,
 /**
  * One event when set, every event of the type otherwise.
  */
 stateKey?: string, };
 
 /**
+ * A kind of content a message can have.
+ */
+export type HasKind = "image" | "video" | "audio" | "file" | "location" | "sticker" | "poll" | "url";
+
+/**
  * The result of `app.hello`, the first command a UI sends.
  */
 export type Hello = { protocolVersion: number, host: HostKind, capabilities: Array<Capability>, };
 
-export type HelloParams = { 
+export type HelloParams = {
 /**
  * The protocol version the UI was built against.
  */
 protocolVersion: number, };
 
 /**
- * A page of a room's history, going back in time.
+ * How far a room's history is indexed.
  */
-export type History = { 
-/**
- * The events, newest first, each as the full event: decrypted where
- * this device has the key, and as it was sent (`m.room.encrypted`)
- * where it has not.
- */
-events: Array<JsonValue>, 
-/**
- * Where the next page goes on from; absent at the start of the room.
- */
-end?: string, };
-
-export type HistoryParams = { roomId: string, 
-/**
- * Where to go on from: the `end` of the page before. Without it the
- * page starts at the room's newest event.
- */
-from?: string, 
-/**
- * How many events to ask the homeserver for, 100 at most.
- */
-limit: number, };
+export type HistoryState = "notPicked" | "fetching" | "retrying" | "complete";
 
 /**
  * `homeserver.features`: what the account's homeserver offers, for the
  * features the UI shows only where they work.
  */
-export type HomeserverFeatures = { 
+export type HomeserverFeatures = {
 /**
  * Rooms can be reported to the homeserver's admins (Matrix 1.13).
  */
-reportRoom: boolean, 
+reportRoom: boolean,
 /**
  * Only at the unstable endpoint of MSC4151, the proposal before 1.13:
  * `/_matrix/client/unstable/org.matrix.msc4151/rooms/{roomId}/report`
@@ -414,27 +431,84 @@ reportRoomUnstable: boolean, };
  */
 export type HostKind = "web" | "native" | "bouncer";
 
-export type ImportKeysParams = { 
+export type ImportKeysParams = {
 /**
  * The passphrase the export was made with.
  */
-passphrase: string, 
+passphrase: string,
 /**
  * The key export file, handed to the host.
  */
 file: FileRef, };
 
-export type ImportedKeys = { 
+export type ImportedKeys = {
 /**
  * Keys this device did not have, or had in a worse form.
  */
-imported: number, 
+imported: number,
 /**
  * Every key in the export.
  */
 total: number, };
 
 export type InReplyTo = { eventId: string, event: Embedded, };
+
+/**
+ * The state of the index, for the `searchIndex` stream.
+ */
+export type IndexState = {
+/**
+ * Whether messages are being indexed on this device.
+ */
+enabled: boolean,
+/**
+ * Whether a choice to index or not was made for this account; until
+ * it is, nothing is indexed (`search.setIndexing` with `onlyIfUnset`).
+ */
+settled: boolean,
+/**
+ * Why the index cannot be used here, when it cannot.
+ */
+unavailable?: IndexUnavailable,
+/**
+ * The rooms with indexed messages or picked, by room ID.
+ */
+rooms: Array<IndexedRoom>,
+/**
+ * Counts up whenever text left the index or a room left the search:
+ * a redaction that removed something, a room left, forgotten or
+ * deleted, a reset. Results shown before are then to be read again.
+ */
+removals: number, };
+
+export type IndexUnavailable = "opening" | "noStorage" | "failed";
+
+export type IndexedRoom = { roomId: string,
+/**
+ * How many messages of the room are indexed.
+ */
+messages: number,
+/**
+ * Whether its history is wanted (see `search.pickRoom`).
+ */
+picked: boolean, history: HistoryState,
+/**
+ * When the oldest indexed message was sent.
+ */
+oldest?: number,
+/**
+ * When the newest indexed message was sent.
+ */
+newest?: number,
+/**
+ * Messages seen that this device cannot read yet; they go in when
+ * their keys arrive.
+ */
+waitingForKeys: number,
+/**
+ * What went wrong last while fetching, while it is retried.
+ */
+error?: string, };
 
 export type ItemParams = { roomId: string, focus: Focus, itemId: string, };
 
@@ -444,16 +518,16 @@ export type JoinParams = { idOrAlias: string, via: Array<string>, };
  * The `keyBackup` stream: this device's part in the account's backup of room
  * keys on the homeserver.
  */
-export type KeyBackup = { state: KeyBackupState, 
+export type KeyBackup = { state: KeyBackupState,
 /**
  * Room keys of this device that are not in the backup yet, while they
  * are being uploaded; 0 once all are in.
  */
-waiting: number, 
+waiting: number,
 /**
  * The last upload failed. It is tried again when new keys arrive.
  */
-uploadFailed: boolean, 
+uploadFailed: boolean,
 /**
  * How far `crypto.restoreBackup` has come, while it runs.
  */
@@ -464,7 +538,7 @@ restore?: RestoreProgress, };
  */
 export type KeyBackupState = "unknown" | "creating" | "enabling" | "resuming" | "enabled" | "downloading" | "disabling";
 
-export type KeyChangeParams = { 
+export type KeyChangeParams = {
 /**
  * The `change` of the `RecoveryKey` the user was shown.
  */
@@ -486,15 +560,15 @@ export type KeywordMatch = "wholeWord" | "substring";
  */
 export type LevelDefaults = { dm: MessageLevel, encryptedDm: MessageLevel, room: MessageLevel, encryptedRoom: MessageLevel, };
 
-export type ListNotificationsParams = { 
+export type ListNotificationsParams = {
 /**
  * Where to go on from: the `nextToken` of the page before.
  */
-from?: string, 
+from?: string,
 /**
  * How many to ask the homeserver for, 100 at most.
  */
-limit: number, 
+limit: number,
 /**
  * Only the ones the push rules mark as naming the user.
  */
@@ -510,19 +584,19 @@ export type ListOp<T> = { "op": "append", values: Array<T>, } | { "op": "clear" 
  * An event the homeserver's push rules notified about, from its record of
  * them.
  */
-export type ListedNotification = { roomId: string, 
+export type ListedNotification = { roomId: string,
 /**
  * Whether the account has read past the event.
  */
-read: boolean, 
+read: boolean,
 /**
  * When the homeserver made the notification, in milliseconds.
  */
-ts: number, highlight: boolean, 
+ts: number, highlight: boolean,
 /**
  * The full event, decrypted where this device has the key.
  */
-event: JsonValue, 
+event: JsonValue,
 /**
  * The sender as the room knows them, when it does.
  */
@@ -531,23 +605,23 @@ senderName?: string, senderAvatarUrl?: string, };
 /**
  * The result of a successful login: the account's permanent key.
  */
-export type LoggedIn = { 
+export type LoggedIn = {
 /**
  * The MXID, which replaces the pending key from here on; or, when
  * `switched`, the key of the account this device had already.
  */
-account: string, 
+account: string,
 /**
  * This device's session of the account; empty when `switched` to an
  * account whose device is not known yet.
  */
-deviceId: string, 
+deviceId: string,
 /**
  * The account was signed in on this device already, as another of its
  * accounts: the session the login made was ended, the pending account
  * stays a blank login, and the UI goes to the existing account.
  */
-switched: boolean, 
+switched: boolean,
 /**
  * When `switched`: the homeserver could not yet be told to end the
  * session the login made. The backend tries again each time it
@@ -558,21 +632,21 @@ sessionLeft: boolean, };
 /**
  * `Debug` leaves the secrets out; see `redact`.
  */
-export type LoginPasswordParams = { 
+export type LoginPasswordParams = {
 /**
  * The server to log in to, as it was given to `auth.discover`.
  */
-server: string, 
+server: string,
 /**
  * A localpart, an MXID, or an email address.
  */
-user: string, password: string, 
+user: string, password: string,
 /**
  * The device's display name.
  */
 deviceName?: string, };
 
-export type LoginSsoParams = { 
+export type LoginSsoParams = {
 /**
  * The server to log in to, as it was given to `auth.discover`.
  */
@@ -581,19 +655,19 @@ server: string, idpId?: string, action?: SsoAction, deviceName?: string, };
 /**
  * `Debug` leaves the secrets out; see `redact`.
  */
-export type LoginTokenParams = { 
+export type LoginTokenParams = {
 /**
  * The server to log in to, as it was given to `auth.discover`.
  */
 server: string, token: string, deviceName?: string, };
 
-export type MarkReadParams = { roomId: string, focus: Focus, 
+export type MarkReadParams = { roomId: string, focus: Focus,
 /**
  * Send a private read receipt instead of a public one.
  */
 private: boolean, };
 
-export type MarkRoomReadParams = { roomId: string, 
+export type MarkRoomReadParams = { roomId: string,
 /**
  * Send a private read receipt instead of a public one.
  */
@@ -608,12 +682,12 @@ export type MatchKind = "userMention" | "displayName" | "username" | "roomMentio
  * What in an event names the user or matches one of their keywords, as
  * this device's rules see it.
  */
-export type Matched = { 
+export type Matched = {
 /**
  * The kinds that matched and are not turned off for the room; never
  * empty: where every kind that matched is turned off, nothing is said.
  */
-kinds: Array<MatchKind>, 
+kinds: Array<MatchKind>,
 /**
  * The keywords found, as the user wrote them in the settings.
  */
@@ -624,11 +698,11 @@ export type MatrixErrorInfo = { errcode: string, status: number, retryAfterMs?: 
 /**
  * One member of a room. The `members` stream is keyed by `userId`.
  */
-export type Member = { userId: string, displayName?: string, avatarUrl?: string, membership: Membership, 
+export type Member = { userId: string, displayName?: string, avatarUrl?: string, membership: Membership,
 /**
  * Absent for a room creator with unlimited power.
  */
-powerLevel?: number, 
+powerLevel?: number,
 /**
  * Another member has the same display name.
  */
@@ -642,6 +716,8 @@ export type Membership = "joined" | "invited" | "knocked" | "left" | "banned";
  * What an ordinary message (one that does not mention the user) does.
  */
 export type MessageLevel = "notifyLoud" | "notifySilent" | "showUnread" | "ignore";
+
+export type MessageParams = { roomId: string, eventId: string, };
 
 /**
  * Mutes a room for the account, or unmutes it.
@@ -658,29 +734,29 @@ export type MuteRoomParams = { roomId: string, muted: boolean, };
  * show it: the room may be on screen, and notifications or their sound may
  * be turned off on this device.
  */
-export type Notification = { roomId: string, eventId: string, sender: string, 
+export type Notification = { roomId: string, eventId: string, sender: string,
 /**
  * The sender's display name in the room, when the room knows it.
  */
-senderName?: string, 
+senderName?: string,
 /**
  * The type of the event; `m.room.encrypted` for one this device could
  * not decrypt.
  */
-type: string, 
+type: string,
 /**
  * The content of the event, decrypted; for an edit, the edit's own.
  */
-content: JsonValue, 
+content: JsonValue,
 /**
  * The rules ask for a sound.
  */
-sound: boolean, 
+sound: boolean,
 /**
  * The event pings the user: it mentions them, matches a keyword, or
  * the room sets every message to.
  */
-highlight: boolean, 
+highlight: boolean,
 /**
  * What in the event matched, when something did.
  */
@@ -695,19 +771,26 @@ export type NotificationsPage = { notifications: Array<ListedNotification>, next
 
 export type PaginateParams = { roomId: string, focus: Focus, dir: Direction, count: number, };
 
-export type Paginated = { 
+export type Paginated = {
 /**
  * No more events exist in that direction.
  */
 reachedEnd: boolean, };
 
+export type PickRoomParams = { roomId: string,
+/**
+ * Whether the room's history is to be searchable too: fetched, and
+ * kept complete. Taking it back stops fetching and keeps what is in.
+ */
+picked: boolean, };
+
 export type PollAnswer = { id: string, text: string, };
 
-export type PollState = { question: string, 
+export type PollState = { question: string,
 /**
  * `disclosed` or `undisclosed`.
  */
-kind: string, maxSelections: number, answers: Array<PollAnswer>, 
+kind: string, maxSelections: number, answers: Array<PollAnswer>,
 /**
  * Answer ID to the users who chose it.
  */
@@ -725,11 +808,11 @@ export type Progress = { current: number, total: number, };
  * A QR code, module by module. It holds the verification's shared secret:
  * its `Debug` is in `redact.rs`.
  */
-export type QrCode = { 
+export type QrCode = {
 /**
  * The number of modules on each side.
  */
-width: number, 
+width: number,
 /**
  * The modules row by row, from the top left: `1` for a dark one and `0`
  * for a light one. The code needs a light margin around it.
@@ -745,25 +828,53 @@ export type QrScanned = "ours" | "theirs";
  * `raw.request`: any client-server API request, for the rare features that
  * do not deserve a command of their own.
  */
-export type RawRequestParams = { 
+export type RawRequestParams = {
 /**
  * `GET`, `POST`, `PUT` or `DELETE`.
  */
-method: string, 
+method: string,
 /**
  * The path from `/_matrix/` on, e.g. `/_matrix/client/v3/joined_rooms`.
  */
 path: string, query?: Array<[string, string]>, body?: JsonValue, };
 
-export type ReactParams = { roomId: string, focus: Focus, itemId: string, key: string, 
+export type ReactParams = { roomId: string, focus: Focus, itemId: string, key: string,
 /**
  * The shortcode of a custom emoji, sent alongside the key.
  */
 shortcode?: string, };
 
+/**
+ * How often a message was reacted to with one key.
+ */
+export type ReactionCount = {
+/**
+ * The reaction as sent: an emoji (in Unicode's composed form) or the
+ * `mxc://` address of a custom one.
+ */
+key: string,
+/**
+ * A custom emoji's shortcode, as its senders most often named it.
+ */
+shortcode?: string, count: number,
+/**
+ * When it was last given.
+ */
+latest: number, };
+
 export type ReactionGroup = { key: string, senders: Array<ReactionSender>, };
 
-export type ReactionSender = { userId: string, ts: number, 
+/**
+ * Reactions a message must have: one of `keys` (by anyone, or by
+ * `sender`), or any reaction by `sender`.
+ */
+export type ReactionPredicate = {
+/**
+ * Reaction keys as `ReactionCount::key` gives them.
+ */
+keys?: Array<string>, sender?: string, };
+
+export type ReactionSender = { userId: string, ts: number,
 /**
  * Still on its way to the server.
  */
@@ -771,17 +882,17 @@ pending: boolean, };
 
 export type Receipt = { userId: string, ts?: number, };
 
-export type RecoverParams = { 
+export type RecoverParams = {
 /**
  * The recovery key, or the passphrase it was made from.
  */
 key: string, };
 
-export type RecoveryKey = { 
+export type RecoveryKey = {
 /**
  * Shown to the user once, to keep somewhere safe.
  */
-recoveryKey: string, 
+recoveryKey: string,
 /**
  * The change of key that brings this key, when it waits to be kept or
  * dropped: `crypto.keepRecoveryKey` and `crypto.dropRecoveryKey` take
@@ -796,25 +907,25 @@ export type RedactParams = { roomId: string, focus: Focus, itemId: string, reaso
 /**
  * Whether, and how, a homeserver takes new accounts.
  */
-export type RegisterFlows = { status: RegistrationStatus, 
+export type RegisterFlows = { status: RegistrationStatus,
 /**
  * The ways through, each a list of stages, while `open`. A form asks
  * up front for what the stages need, such as a registration token or
  * an email address; `auth.register` asks for the rest.
  */
-flows: Array<Array<string>>, 
+flows: Array<Array<string>>,
 /**
  * What the homeserver says about each stage, by stage, such as the
  * policies of `m.login.terms`.
  */
-params: { [key in string]: JsonValue }, 
+params: { [key in string]: JsonValue },
 /**
  * While `limited`: how long to wait before trying again, if the
  * homeserver said.
  */
 retryAfterMs?: number, };
 
-export type RegisterFlowsParams = { 
+export type RegisterFlowsParams = {
 /**
  * The server to register on, as it was given to `auth.discover`.
  */
@@ -823,15 +934,15 @@ server: string, };
 /**
  * `Debug` leaves the secrets out; see `redact`.
  */
-export type RegisterParams = { 
+export type RegisterParams = {
 /**
  * The server to register on, as it was given to `auth.discover`.
  */
-server: string, 
+server: string,
 /**
  * The localpart of the new MXID.
  */
-username: string, password: string, 
+username: string, password: string,
 /**
  * The device's display name.
  */
@@ -840,17 +951,17 @@ deviceName?: string, };
 /**
  * The result of a registration.
  */
-export type Registered = { 
+export type Registered = {
 /**
  * The new account's MXID: the account's key from here on when
  * `signed_in`.
  */
-account: string, 
+account: string,
 /**
  * Whether the homeserver logged in to the new account, which it may
  * decline to do. Without it, the user logs in next.
  */
-signedIn: boolean, deviceId?: string, 
+signedIn: boolean, deviceId?: string,
 /**
  * As for a login: the account was signed in on this device already,
  * and the registration's session was ended.
@@ -862,17 +973,24 @@ export type RegistrationStatus = "open" | "disabled" | "limited" | "invalid";
 /**
  * How a logout or a removal went.
  */
-export type Removed = { 
+export type Removed = {
 /**
  * False when the homeserver could not be told that this device's
  * session ended: it may still be listed among the account's devices.
  * The backend tries again each time it starts.
  */
-sessionEnded: boolean, };
+sessionEnded: boolean,
+/**
+ * True when the session can never be ended from this device, and is
+ * not tried again: its homeserver would be reached in cleartext, which
+ * the app refuses. It stays among the account's devices until it is
+ * signed out from another session.
+ */
+neverReached: boolean, };
 
 export type RenameDeviceParams = { deviceId: string, displayName: string, };
 
-export type ReorderParams = { 
+export type ReorderParams = {
 /**
  * Every account key, in the new order.
  */
@@ -881,7 +999,7 @@ accounts: Array<string>, };
 /**
  * Asking another user to verify the account with theirs.
  */
-export type RequestUserVerificationParams = { userId: string, 
+export type RequestUserVerificationParams = { userId: string,
 /**
  * Whether the UI can scan a QR code with a camera.
  */
@@ -890,36 +1008,43 @@ canScan: boolean, };
 /**
  * Asking the account's other devices to verify this one.
  */
-export type RequestVerificationParams = { 
+export type RequestVerificationParams = {
 /**
  * Whether the UI can scan a QR code with a camera.
  */
 canScan: boolean, };
 
-export type ResetIdentityParams = { 
+export type ResetIdentityParams = {
 /**
  * A passphrase for the new recovery, as `crypto.enableRecovery` takes it.
  */
 passphrase?: string, };
 
+export type ResetIndexParams = {
+/**
+ * Whether the rooms picked keep their pick, so that their history is
+ * fetched again.
+ */
+keepPicks: boolean, };
+
 /**
  * `Debug` leaves the secrets out; see `redact`.
  */
-export type ResetPasswordParams = { 
+export type ResetPasswordParams = {
 /**
  * The account's server, as it was given to `auth.discover`.
  */
-server: string, 
+server: string,
 /**
  * An address the account has, where the homeserver mails its link.
  */
 email: string, newPassword: string, };
 
-export type RestoreProgress = { 
+export type RestoreProgress = {
 /**
  * Room keys of the backup handled so far.
  */
-done: number, 
+done: number,
 /**
  * Room keys the backup holds; 0 while they are being fetched.
  */
@@ -928,19 +1053,19 @@ total: number, };
 /**
  * What `crypto.restoreBackup` did, counted in room keys.
  */
-export type RestoredBackup = { 
+export type RestoredBackup = {
 /**
  * The room keys the backup holds.
  */
-total: number, 
+total: number,
 /**
  * Those this device lacked, or held in a worse form, and took in.
  */
-imported: number, 
+imported: number,
 /**
  * Those this device held already.
  */
-skipped: number, 
+skipped: number,
 /**
  * Those that could not be read.
  */
@@ -949,39 +1074,16 @@ failed: number, };
 /**
  * The `room` stream: what an open room needs beyond its summary.
  */
-export type RoomDetails = { summary: RoomSummary, altAliases: Array<string>, version?: string, creators: Array<string>, predecessor?: string, historyVisibility?: string, guestAccess?: string, 
+export type RoomDetails = { summary: RoomSummary, altAliases: Array<string>, version?: string, creators: Array<string>, predecessor?: string, historyVisibility?: string, guestAccess?: string,
 /**
  * The content of `m.room.power_levels`, with defaults filled in.
  */
-powerLevels: JsonValue, 
+powerLevels: JsonValue,
 /**
  * The account's own power level; absent for a room creator with
  * unlimited power.
  */
 ownPowerLevel?: number, pinnedEventIds: Array<string>, fullyReadEventId?: string, membersLoaded: boolean, };
-
-/**
- * What a sync brought for one encrypted room. The `roomEvents` stream
- * carries one of these at a time; a consumer that must not miss any takes
- * each snapshot as it comes.
- */
-export type RoomEvents = { roomId: string, 
-/**
- * The events, oldest first, each as the full decrypted event. One this
- * device cannot decrypt (yet) is left out, and so is one sent before
- * this device existed: that is the room's history.
- */
-events: Array<JsonValue>, 
-/**
- * The sync skipped events before these: what came before the first of
- * them is not what was last delivered.
- */
-limited: boolean, 
-/**
- * These were delivered earlier without being readable, and are now:
- * their place in the room is where they were then, not at its end.
- */
-late: boolean, };
 
 export type RoomIdResult = { roomId: string, };
 
@@ -991,13 +1093,13 @@ export type RoomParams = { roomId: string, };
  * One state event of a room. The `roomState` stream carries every event of
  * one type and is keyed by `stateKey`.
  */
-export type RoomStateEvent = { stateKey: string, 
+export type RoomStateEvent = { stateKey: string,
 /**
  * Absent for the stripped state of a room the account is invited to.
  */
 eventId?: string, sender: string, ts?: number, content: JsonValue, };
 
-export type RoomStateParams = { roomId: string, 
+export type RoomStateParams = { roomId: string,
 /**
  * The event type.
  */
@@ -1008,43 +1110,43 @@ type: string, };
  * `roomId` and carries every room the account has not left, invites
  * included. The UI filters, sorts and groups its replica itself.
  */
-export type RoomSummary = { roomId: string, 
+export type RoomSummary = { roomId: string,
 /**
  * The computed display name.
  */
-name: string, avatarUrl?: string, topic?: string, canonicalAlias?: string, membership: Membership, 
+name: string, avatarUrl?: string, topic?: string, canonicalAlias?: string, membership: Membership,
 /**
  * Listed in the account's `m.direct`.
  */
-isDirect: boolean, 
+isDirect: boolean,
 /**
  * The users this room is a direct chat with.
  */
-directTargets: Array<string>, isSpace: boolean, 
+directTargets: Array<string>, isSpace: boolean,
 /**
  * The `type` of the create event, for room types other than spaces.
  */
-roomType?: string, 
+roomType?: string,
 /**
  * Who invited the account, for invites.
  */
-inviter?: UserRef, 
+inviter?: UserRef,
 /**
  * The reason the inviter gave, for invites.
  */
-inviteReason?: string, heroes: Array<UserRef>, joinedCount: number, invitedCount: number, encrypted: boolean, tombstoned: boolean, 
+inviteReason?: string, heroes: Array<UserRef>, joinedCount: number, invitedCount: number, encrypted: boolean, tombstoned: boolean,
 /**
  * The room that replaces this one, when it has been upgraded.
  */
-successor?: string, joinRule?: string, 
+successor?: string, joinRule?: string,
 /**
  * When the room last had activity, in milliseconds since the epoch.
  */
-recencyTs?: number, 
+recencyTs?: number,
 /**
  * The latest event worth previewing, local echoes included.
  */
-latest?: EventSummary, unread: Unread, 
+latest?: EventSummary, unread: Unread,
 /**
  * The mode the user set for this room; absent means the default applies.
  */
@@ -1056,36 +1158,36 @@ notificationMode?: NotificationMode, hasActiveCall: boolean, favorite: boolean, 
  * and every thread the room's events show, each with a reply that is not
  * removed. The UI sorts them.
  */
-export type RoomThread = { rootId: string, 
+export type RoomThread = { rootId: string,
 /**
  * The message the thread starts at, as its latest edit reads; absent
  * while it cannot be loaded.
  */
-root?: EventSummary, 
+root?: EventSummary,
 /**
  * The latest reply that is not removed, as its latest edit reads.
  */
-latest: EventSummary, 
+latest: EventSummary,
 /**
  * When the thread last had a reply.
  */
-ts: number, 
+ts: number,
 /**
  * What is unread in the thread.
  */
 unread: ThreadUnread, };
 
-export type RoomUnreadRule = { roomId: string, level?: MessageLevel, 
+export type RoomUnreadRule = { roomId: string, level?: MessageLevel,
 /**
  * One level for every kind of message that names the user in this
  * room, when it sets one.
  */
-special?: SpecialLevel, 
+special?: SpecialLevel,
 /**
  * `@room`, written out or in `m.mentions`, does not make a message
  * special here.
  */
-suppressAtRoom: boolean, 
+suppressAtRoom: boolean,
 /**
  * The room shows nothing unread and notifies about nothing.
  */
@@ -1095,31 +1197,177 @@ muted: boolean, };
  * The QR code the other side shows, as the camera read it. It holds the
  * verification's shared secret: its `Debug` is in `redact.rs`.
  */
-export type ScanVerificationParams = { flowId: string, 
+export type ScanVerificationParams = { flowId: string,
 /**
  * The code's content, byte by byte.
  */
 data: Array<number>, };
 
 /**
+ * What a search looks for. Every condition given must hold.
+ */
+export type SearchFilter = {
+/**
+ * The rooms to search. None means no results.
+ */
+rooms: Array<string>,
+/**
+ * The words to find, as the user typed them. Every word must be in the
+ * message, as a whole word, in any case and with or without accents;
+ * in a script written without spaces (Chinese, Japanese, Thai...) as a
+ * run of characters anywhere in the text. Empty: any message that
+ * meets the other conditions.
+ */
+terms: string,
+/**
+ * Sent by one of these users.
+ */
+senders?: Array<string>,
+/**
+ * Mentions this account.
+ */
+mentionsMe?: boolean,
+/**
+ * Mentions the whole room (`@room`).
+ */
+mentionsRoom?: boolean,
+/**
+ * Mentions one of these users, by its `m.mentions`.
+ */
+mentioned?: Array<string>,
+/**
+ * Links to one of these domains (host names, lowercase).
+ */
+domains?: Array<string>,
+/**
+ * Is or has one of these.
+ */
+has?: Array<HasKind>,
+/**
+ * Was reacted to as one of these says; any one of them will do.
+ */
+reactions?: Array<ReactionPredicate>,
+/**
+ * Sent at or after this time, in milliseconds since the epoch.
+ */
+after?: number,
+/**
+ * Sent at or before this time.
+ */
+before?: number, };
+
+/**
+ * A message found.
+ */
+export type SearchHit = {
+/**
+ * The message as an event: `event_id`, `room_id`, `sender`,
+ * `origin_server_ts`, `type` and `content`. The content is the
+ * message's latest edit where it was edited, with the original's
+ * relations (reply, thread).
+ */
+event: JsonValue,
+/**
+ * The ID of the latest edit, where it was edited.
+ */
+editedBy?: string,
+/**
+ * The reactions to it most given, three at most, and every one the
+ * search asked for.
+ */
+reactions: Array<ReactionCount>, };
+
+/**
+ * The order of the results.
+ */
+export type SearchOrder = "newest" | "oldest" | "rank";
+
+/**
+ * A page of results.
+ */
+export type SearchPage = { results: Array<SearchHit>,
+/**
+ * The cursor of the next page; absent on the last.
+ */
+next?: string, };
+
+export type SearchParams = { order: SearchOrder,
+/**
+ * How many results, 100 at most.
+ */
+limit: number,
+/**
+ * Where to go on from: the `next` of the page before.
+ */
+cursor?: string,
+/**
+ * The rooms to search. None means no results.
+ */
+rooms: Array<string>,
+/**
+ * The words to find, as the user typed them. Every word must be in the
+ * message, as a whole word, in any case and with or without accents;
+ * in a script written without spaces (Chinese, Japanese, Thai...) as a
+ * run of characters anywhere in the text. Empty: any message that
+ * meets the other conditions.
+ */
+terms: string,
+/**
+ * Sent by one of these users.
+ */
+senders?: Array<string>,
+/**
+ * Mentions this account.
+ */
+mentionsMe?: boolean,
+/**
+ * Mentions the whole room (`@room`).
+ */
+mentionsRoom?: boolean,
+/**
+ * Mentions one of these users, by its `m.mentions`.
+ */
+mentioned?: Array<string>,
+/**
+ * Links to one of these domains (host names, lowercase).
+ */
+domains?: Array<string>,
+/**
+ * Is or has one of these.
+ */
+has?: Array<HasKind>,
+/**
+ * Was reacted to as one of these says; any one of them will do.
+ */
+reactions?: Array<ReactionPredicate>,
+/**
+ * Sent at or after this time, in milliseconds since the epoch.
+ */
+after?: number,
+/**
+ * Sent at or before this time.
+ */
+before?: number, };
+
+/**
  * An attachment, queued like a message: it is in the timeline at once, and
  * uploads and sends in the background, also after a restart.
  */
-export type SendAttachmentParams = { roomId: string, focus: Focus, 
+export type SendAttachmentParams = { roomId: string, focus: Focus,
 /**
  * The file, as the host took it in. It is sent as it is; in an
  * encrypted room the backend encrypts it.
  */
-file: FileRef, 
+file: FileRef,
 /**
  * The file's name, and the event's `filename`.
  */
-filename: string, 
+filename: string,
 /**
  * The file's media type, which also decides the kind of message
  * (`m.image`, `m.video`, `m.audio` or `m.file`).
  */
-mimeType: string, 
+mimeType: string,
 /**
  * What else the event says: `info` (sizes, blurhash, duration...), a
  * caption as `body` (with `format` and `formatted_body`), `m.mentions`,
@@ -1127,17 +1375,17 @@ mimeType: string,
  * media type and the thumbnail's address and size; it never overwrites
  * what it adds.
  */
-content: JsonValue, thumbnail?: AttachmentThumbnail, 
+content: JsonValue, thumbnail?: AttachmentThumbnail,
 /**
  * The event this one replies to. The backend adds the relation.
  */
-replyTo?: string, 
+replyTo?: string,
 /**
  * The transaction ID to queue it under, chosen by the caller so that it
  * can hand the same message over again after a restart: a second call
  * with an ID that is still queued queues nothing and answers the same.
  */
-txnId?: string, 
+txnId?: string,
 /**
  * Uploads the file now instead of keeping it on this device until it
  * is uploaded, for a file the device cannot keep. Names the upload as
@@ -1148,19 +1396,19 @@ txnId?: string,
  */
 direct?: string, };
 
-export type SendParams = { roomId: string, focus: Focus, 
+export type SendParams = { roomId: string, focus: Focus,
 /**
  * The event content, sent as it is.
  */
-content: JsonValue, 
+content: JsonValue,
 /**
  * `m.room.message` when absent.
  */
-eventType?: string, 
+eventType?: string,
 /**
  * The event this one replies to. The backend adds the relation.
  */
-replyTo?: string, 
+replyTo?: string,
 /**
  * The transaction ID to queue it under, chosen by the caller so that it
  * can hand the same message over again after a restart: a second call
@@ -1168,17 +1416,17 @@ replyTo?: string,
  */
 txnId?: string, };
 
-export type SendState = { "t": "pending", progress?: Progress, } | { "t": "failed", recoverable: boolean, error: string, 
+export type SendState = { "t": "pending", progress?: Progress, } | { "t": "failed", recoverable: boolean, error: string,
 /**
  * The homeserver refused a file as larger than it takes.
  */
 tooLarge: boolean, } | { "t": "sent" };
 
-export type Sent = { 
+export type Sent = {
 /**
  * The transaction ID of the local echo.
  */
-txnId: string, 
+txnId: string,
 /**
  * The room's queue had this message under the transaction ID the caller
  * chose already (one handed over again after a restart): nothing was
@@ -1189,16 +1437,16 @@ already: boolean, };
 /**
  * What a homeserver offers, gathered before login.
  */
-export type ServerInfo = { 
+export type ServerInfo = {
 /**
  * The client-server API base URL after discovery.
  */
-baseUrl: string, versions: Array<string>, 
+baseUrl: string, versions: Array<string>,
 /**
  * Whether the server offers simplified sliding sync, which the backend
  * requires.
  */
-slidingSync: boolean, passwordLogin: boolean, sso?: SsoInfo, 
+slidingSync: boolean, passwordLogin: boolean, sso?: SsoInfo,
 /**
  * Whether the server delegates authentication to an OAuth 2.0 server.
  */
@@ -1206,43 +1454,73 @@ oauth: boolean, };
 
 export type ServerUnread = { notifications: number, highlights: number, };
 
-export type Session = { userId: string, deviceId: string, 
+export type Session = { userId: string, deviceId: string,
 /**
  * The homeserver's base URL.
  */
-homeserver: string, sync: SyncState, 
+homeserver: string, sync: SyncState,
 /**
  * Set while `sync` is `error`.
  */
-syncError?: string, 
+syncError?: string,
+/**
+ * Why the homeserver cannot be reached, while `sync` is `offline` or
+ * `error` and the reason is one the user can act on: its certificate
+ * was refused (`certificate`), or it would be reached in cleartext
+ * (`insecure`).
+ */
+unreachable?: BackendError,
 /**
  * False until the first sync response has been applied. A room list
  * rendered before that is a cached one, or empty on a first login.
  */
-roomListLoaded: boolean, 
+roomListLoaded: boolean,
 /**
  * How many rooms the server says the account has, once known.
  */
-roomCount?: number, recovery: RecoveryState, 
+roomCount?: number, recovery: RecoveryState,
 /**
  * Whether this device is verified by the account's own identity.
  */
 verified: boolean, };
 
+/**
+ * A removed account whose session the homeserver was not told had ended,
+ * from a removal the app finished at its start (one that stopped part way
+ * before), for the UI to tell the user once.
+ */
+export type SessionLeft = { userId?: string,
+/**
+ * As [`Removed::never_reached`].
+ */
+neverReached: boolean, };
+
 export type SetAccountDataParams = { type: string, content: JsonValue, roomId?: string, };
 
-export type SetAvatarParams = { 
+export type SetAvatarParams = {
 /**
  * The `mxc://` address of an uploaded picture. Without it the avatar
  * is removed.
  */
 url?: string, };
 
-export type SetDisplayNameParams = { 
+export type SetDisplayNameParams = {
 /**
  * An empty name removes the display name.
  */
 displayName: string, };
+
+export type SetIndexingParams = {
+/**
+ * Off stops all indexing on this device and keeps what is indexed.
+ */
+enabled: boolean,
+/**
+ * Only when no choice was made for this account yet: the app's stored
+ * choice, which the UI hands to every account. An account indexes
+ * nothing until a choice is made.
+ */
+onlyIfUnset: boolean, };
 
 export type SetLabelParams = { account: string, label?: string, };
 
@@ -1250,11 +1528,11 @@ export type SetStateParams = { roomId: string, type: string, stateKey: string, c
 
 export type Shield = "none" | "unverified" | "unsigned" | "insecure" | "sentInClear";
 
-export type SpaceChild = { roomId: string, via: Array<string>, 
+export type SpaceChild = { roomId: string, via: Array<string>,
 /**
  * The `order` the space gives the child, for sorting.
  */
-order?: string, suggested: boolean, 
+order?: string, suggested: boolean,
 /**
  * When the child was added, in milliseconds since the epoch.
  */
@@ -1264,7 +1542,7 @@ ts: number, };
  * A joined space and the rooms it lists. The `spaces` stream is keyed by
  * `roomId`. The UI derives the tree, parents and orphans from these.
  */
-export type SpaceNode = { roomId: string, 
+export type SpaceNode = { roomId: string,
 /**
  * Every child the space lists with at least one server to reach it
  * through, joined or not.
@@ -1293,35 +1571,63 @@ export type SsoProvider = { id: string, name: string, icon?: string, brand?: str
 
 export type SsoUrl = { url: string, };
 
-export type SsoUrlParams = { 
+export type SsoUrlParams = {
 /**
  * The server to log in to, as it was given to `auth.discover`.
  */
-server: string, 
+server: string,
 /**
  * Where the homeserver sends the browser back to, with a `loginToken`.
  */
-redirectUrl: string, idpId?: string, 
+redirectUrl: string, idpId?: string,
 /**
  * What the user came for, which the homeserver may show; logging in
  * when absent.
  */
 action?: SsoAction, };
 
+/**
+ * What a suggestion lists.
+ */
+export type SuggestKind = "senders" | "mentioned" | "reactionSenders" | "domains";
+
+export type SuggestParams = { kind: SuggestKind, rooms: Array<string>,
+/**
+ * Part of what to suggest, in any case.
+ */
+query: string,
+/**
+ * 200 at most.
+ */
+limit: number, };
+
 export type SyncState = "idle" | "running" | "error" | "offline";
 
 export type ThreadSummary = { count: number, latest: Embedded, };
 
 /**
- * The replies of a thread the account has not read that the push rules have
- * notify, as the homeserver counts a thread (whatever level the room is set
- * to; nothing in a muted room), and those among them that highlight.
+ * What is unread in a thread: the room's unread messages that are replies
+ * in it, as the room's own count holds them, so that the threads of a room
+ * never show more than the room. Nothing in a muted room.
  */
-export type ThreadUnread = { notifications: number, mentions: number, };
+export type ThreadUnread = {
+/**
+ * Replies after the account's receipts, whatever the rules say: what
+ * the thread's row counts.
+ */
+messages: number,
+/**
+ * Its share of the room's `Unread::notifications`.
+ */
+notifications: number,
+/**
+ * Its share of the room's `Unread::mentions`.
+ */
+mentions: number, };
 
 export type TimelineItem = { "kind": "virtual", id: string, v: VirtualItem, } | { "kind": "event" } & EventItem;
 
-export type TimelineParams = { roomId: string, focus: Focus, 
+export type TimelineParams = { roomId: string, focus: Focus,
 /**
  * Also include events a room normally hides, such as custom types.
  */
@@ -1335,37 +1641,37 @@ export type TypingParams = { roomId: string, typing: boolean, };
  */
 export type UiaAnswer = { "stage": "m.login.password", password: string, } | { "stage": "m.login.registration_token", token: string, } | { "stage": "m.login.recaptcha", response: string, } | { "stage": "m.login.terms" } | { "stage": "m.login.dummy" } | { "stage": "m.login.email.identity", sendTo?: string, } | { "stage": "fallback" };
 
-export type UiaAsk = { 
+export type UiaAsk = {
 /**
  * The ways through, each a list of stages to complete in order. Any one
  * flow will do.
  */
-flows: Array<Array<string>>, 
+flows: Array<Array<string>>,
 /**
  * The stages the user has completed so far.
  */
-completed: Array<string>, 
+completed: Array<string>,
 /**
  * What the homeserver says about each stage, by stage: the public key
  * of `m.login.recaptcha`, the policies of `m.login.terms`.
  */
-params: { [key in string]: JsonValue }, 
+params: { [key in string]: JsonValue },
 /**
  * Why the homeserver did not accept the last answer, or why sending
  * the email for `m.login.email.identity` failed.
  */
-error?: UiaError, 
+error?: UiaError,
 /**
  * The page on the homeserver where the user can complete each stage
  * themselves, by stage: the way through for single sign-on and for any
  * stage the UI cannot do itself. Answer `fallback` once it is done.
  * Empty when the homeserver gave no session to name on such a page.
  */
-fallback: { [key in string]: string }, 
+fallback: { [key in string]: string },
 /**
  * Where the link of `m.login.email.identity` went, once it was sent.
  */
-emailSentTo?: string, 
+emailSentTo?: string,
 /**
  * The homeserver's name for this round of questions, if it gave one.
  * With `completed`, it tells a question asked again from a new one.
@@ -1379,42 +1685,42 @@ export type UiaError = { errcode: string, message: string, };
  * thread replies included, and applies this device's rules
  * (`notifications.setRules`) on top.
  */
-export type Unread = { 
+export type Unread = {
 /**
  * Messages after the account's read receipt, whatever the rules say:
  * whether there is anything to mark as read.
  */
-messages: number, 
+messages: number,
 /**
  * What the room's count shows: every message that notifies in a room
  * whose messages are counted, only the pings otherwise; at least one in
  * a counted room the user marked as unread. Zero in a muted room.
  */
-notifications: number, 
+notifications: number,
 /**
  * Pings: mentions and keywords, and every message that notifies in a
  * direct chat or in a room set to notify with a sound. Zero in a muted
  * room.
  */
-mentions: number, 
+mentions: number,
 /**
  * The rules mute the room: it shows nothing unread.
  */
-muted: boolean, 
+muted: boolean,
 /**
  * The room is set to ignore its messages and nothing in it pings: what
  * is unread shows in the room's own row only, not in its spaces, the
  * tabs, collapsed sections or the tab icon.
  */
-local: boolean, 
+local: boolean,
 /**
  * As the homeserver counted them. Blind to encrypted content.
  */
-server: ServerUnread, 
+server: ServerUnread,
 /**
  * The user marked the room as unread.
  */
-markedUnread: boolean, 
+markedUnread: boolean,
 /**
  * Changes whenever the messages this device counts as unread in the
  * room change, or how they read: a list of them is fetched again then.
@@ -1428,20 +1734,20 @@ listed: number, };
  * `accounts` streams, for the `notifications` stream and for what the
  * timeline marks, and keeps the last ones it was given for the next start.
  */
-export type UnreadRules = { 
+export type UnreadRules = {
 /**
  * The level of ordinary messages in rooms that do not set their own.
  */
-defaults: LevelDefaults, 
+defaults: LevelDefaults,
 /**
  * The level of each kind of message that names the user, in rooms that
  * do not set one level for them all.
  */
-specials: SpecialLevels, 
+specials: SpecialLevels,
 /**
  * Words that make a message special, as the user wrote them.
  */
-keywords: Array<string>, keywordMatch: KeywordMatch, 
+keywords: Array<string>, keywordMatch: KeywordMatch,
 /**
  * The rooms that set something of their own.
  */
@@ -1449,11 +1755,11 @@ rooms: Array<RoomUnreadRule>, };
 
 export type UnreadTotals = { notifications: number, mentions: number, };
 
-export type UploadParams = { file: FileRef, 
+export type UploadParams = { file: FileRef,
 /**
  * The media type the homeserver stores the file under.
  */
-mimeType: string, 
+mimeType: string,
 /**
  * A name for this upload, to hear how far it got: while it runs, the
  * connection that asked gets `uploadProgress` events
@@ -1467,7 +1773,7 @@ progress?: string, };
  */
 export type UploadProgress = { progress: string, current: number, total: number, };
 
-export type Uploaded = { 
+export type Uploaded = {
 /**
  * The `mxc://` address of the file.
  */
@@ -1484,11 +1790,11 @@ export type UserRef = { userId: string, displayName?: string, avatarUrl?: string
  * Where the account has met a user, as far as this device knows. Members
  * of large rooms load lazily, so a room can be missing from either list.
  */
-export type UserRooms = { 
+export type UserRooms = {
 /**
  * The joined rooms the user is in as well.
  */
-shared: Array<string>, 
+shared: Array<string>,
 /**
  * The joined rooms the user is banned from.
  */
@@ -1497,12 +1803,12 @@ bannedIn: Array<string>, };
 /**
  * Whether the account vouches for a user's identity.
  */
-export type UserVerification = { 
+export type UserVerification = {
 /**
  * Whether the user has set encryption up; one without an identity
  * cannot be verified.
  */
-hasIdentity: boolean, 
+hasIdentity: boolean,
 /**
  * Whether the account verified the user's identity (for the account
  * itself: whether this device trusts it).
@@ -1516,71 +1822,71 @@ export type UsersParams = { userIds: Array<string>, };
  * or between the account and another user. The `verification` stream
  * carries the one under way, or the last one.
  */
-export type Verification = { 
+export type Verification = {
 /**
  * Names the verification in commands.
  */
-flowId: string, 
+flowId: string,
 /**
  * Whether the other side asked, and not this one.
  */
-incoming: boolean, 
+incoming: boolean,
 /**
  * Who is on the other side: the account itself when another of its
  * devices is.
  */
-otherUserId: string, 
+otherUserId: string,
 /**
  * The room the verification goes through, when it is not sent from
  * device to device: a direct chat with the other user.
  */
-roomId?: string, 
+roomId?: string,
 /**
  * The device on the other side, once it is known.
  */
-otherDeviceId?: string, otherDeviceName?: string, phase: VerificationPhase, 
+otherDeviceId?: string, otherDeviceName?: string, phase: VerificationPhase,
 /**
  * In the `ready` phase: a code for the other side to scan, when it can.
  */
-qrCode?: QrCode, 
+qrCode?: QrCode,
 /**
  * In the `ready` phase: whether the other side shows a code that this
  * device can scan, with `verification.scan`.
  */
-canScan: boolean, 
+canScan: boolean,
 /**
  * Set when a QR code was scanned, from the `compare` phase on. In the
  * `compare` phase the other side scanned this device's code, and the
  * user says whether it shows that it worked; there are no emoji.
  */
-scanned?: QrScanned, 
+scanned?: QrScanned,
 /**
  * What to compare, from the `compare` phase on: seven emoji when both
  * devices can show them.
  */
-emojis?: Array<VerificationEmoji>, 
+emojis?: Array<VerificationEmoji>,
 /**
  * The same as three numbers, for a device that cannot show emoji.
  */
-decimals?: Array<number>, 
+decimals?: Array<number>,
 /**
  * Why it was cancelled, in English.
  */
-cancelReason?: string, 
+cancelReason?: string,
 /**
  * Whether it was this device that cancelled.
  */
-cancelledHere: boolean, 
+cancelledHere: boolean,
 /**
  * Whether it was cancelled because the keys compared did not match what
  * the devices know: someone may stand between the two sides.
  */
-keysMismatched: boolean, 
+keysMismatched: boolean,
 /**
  * In the `deviceOnly` phase: why the account does not vouch for the
  * other user.
  */
-deviceOnly?: DeviceOnly, 
+deviceOnly?: DeviceOnly,
 /**
  * In the `deviceOnly` phase: whether the other user's device was
  * verified.
@@ -1590,7 +1896,7 @@ deviceVerified: boolean, };
 /**
  * One of the seven emoji both devices show.
  */
-export type VerificationEmoji = { symbol: string, 
+export type VerificationEmoji = { symbol: string,
 /**
  * What the emoji shows, in English: "Dog".
  */
@@ -1605,7 +1911,7 @@ export type VerificationPhase = "requested" | "ready" | "compare" | "confirmed" 
 
 export type VirtualItem = { "t": "dateDivider", ts: number, } | { "t": "readMarker" } | { "t": "timelineStart" };
 
-export type WarmParams = { roomId: string, 
+export type WarmParams = { roomId: string,
 /**
  * What the timeline will be opened with; see `TimelineParams`.
  */
@@ -1615,6 +1921,7 @@ showHidden: boolean, };
 export interface Commands {
   'app.hello': { params: HelloParams; result: Hello };
   'app.state': { params: Empty; result: AppState };
+  'app.dismissSessionsLeft': { params: DismissSessionsLeft; result: null };
   'accounts.beginLogin': { params: Empty; result: BeginLogin };
   'accounts.remove': { params: AccountParams; result: Removed };
   'accounts.reorder': { params: ReorderParams; result: null };
@@ -1656,8 +1963,16 @@ export interface Commands {
   'notifications.local': { params: Empty; result: Array<ListedNotification> };
   'notifications.setRules': { params: UnreadRules; result: null };
   'notifications.muteRoom': { params: MuteRoomParams; result: null };
-  'room.history': { params: HistoryParams; result: History };
   'room.warm': { params: WarmParams; result: null };
+  'search.messages': { params: SearchParams; result: SearchPage };
+  'search.count': { params: SearchFilter; result: number };
+  'search.suggest': { params: SuggestParams; result: Array<string> };
+  'search.emoji': { params: EmojiParams; result: Array<EmojiAlias> };
+  'search.message': { params: MessageParams; result: SearchHit | null };
+  'search.pickRoom': { params: PickRoomParams; result: null };
+  'search.forgetRoom': { params: ForgetRoomParams; result: null };
+  'search.reset': { params: ResetIndexParams; result: null };
+  'search.setIndexing': { params: SetIndexingParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
@@ -1713,7 +2028,7 @@ export interface Streams {
   'devices': { params: Empty; shape: 'keyed'; item: Device; snapshot: Array<Device>; op: KeyedOp<Device> };
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'userVerification': { params: UserParams; shape: 'value'; item: UserVerification; snapshot: UserVerification; op: never };
-  'roomEvents': { params: Empty; shape: 'value'; item: RoomEvents | null; snapshot: RoomEvents | null; op: never };
+  'searchIndex': { params: Empty; shape: 'value'; item: IndexState; snapshot: IndexState; op: never };
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
 }
@@ -1722,6 +2037,7 @@ export interface Streams {
 export const COMMANDS = {
   'app.hello': { scope: 'app' },
   'app.state': { scope: 'app' },
+  'app.dismissSessionsLeft': { scope: 'app' },
   'accounts.beginLogin': { scope: 'app' },
   'accounts.remove': { scope: 'app' },
   'accounts.reorder': { scope: 'app' },
@@ -1763,8 +2079,16 @@ export const COMMANDS = {
   'notifications.local': { scope: 'account' },
   'notifications.setRules': { scope: 'account' },
   'notifications.muteRoom': { scope: 'account' },
-  'room.history': { scope: 'account' },
   'room.warm': { scope: 'account' },
+  'search.messages': { scope: 'account' },
+  'search.count': { scope: 'account' },
+  'search.suggest': { scope: 'account' },
+  'search.emoji': { scope: 'account' },
+  'search.message': { scope: 'account' },
+  'search.pickRoom': { scope: 'account' },
+  'search.forgetRoom': { scope: 'account' },
+  'search.reset': { scope: 'account' },
+  'search.setIndexing': { scope: 'account' },
   'account.setData': { scope: 'account' },
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },
@@ -1814,7 +2138,7 @@ export const STREAMS = {
   'devices': { scope: 'account', shape: 'keyed', key: 'deviceId' },
   'verification': { scope: 'account', shape: 'value' },
   'userVerification': { scope: 'account', shape: 'value' },
-  'roomEvents': { scope: 'account', shape: 'value' },
+  'searchIndex': { scope: 'account', shape: 'value' },
   'notifications': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
 } as const;

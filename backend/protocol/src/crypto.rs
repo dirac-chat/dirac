@@ -60,7 +60,7 @@ pub struct ExportKeysParams {
     /// Leave the export in this file instead of the reply: one the apps
     /// reserved for the page (`reserve_file` of `backend/host-tauri`), which
     /// their `save` then writes where the user picks. The export never
-    /// reaches the UI then. Fails `notFound` when the host reserved no such
+    /// reaches the UI then. Fails `not_found` when the host reserved no such
     /// file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

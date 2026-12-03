@@ -79,7 +79,7 @@ try {
   if (-not $env:NDK_HOME -or -not (Test-Path "$env:NDK_HOME/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe")) { $missing += 'Windows Android NDK (NDK_HOME)' }
   $buildTools = Find-VersionDirectory "$env:ANDROID_HOME/build-tools"
   if (-not $buildTools -or -not (Test-Path "$buildTools/apksigner.bat")) { $missing += 'Android SDK build-tools' }
-  if (-not (Test-Path "$env:ANDROID_HOME/platforms/android-*/android.jar")) { $missing += 'Android SDK platform' }
+  if (-not (Test-Path "$env:ANDROID_HOME/platforms/android-37*/android.jar")) { $missing += 'Android SDK platform 37' }
   foreach ($command in @('node.exe', 'npm.cmd', 'rustup.exe')) {
     if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { $missing += $command }
   }
@@ -173,7 +173,7 @@ try {
     Invoke-Native adb.exe ($adbArgs + @('reverse', "tcp:$Port", "tcp:$Port"))
     $liveConfigPath = Join-Path $toolRoot 'tauri-live.json'
     New-Item -ItemType Directory -Force -Path $toolRoot | Out-Null
-    $liveConfig = @{ build = @{ devUrl = $env:DIRAC_DEV_URL; beforeDevCommand = "npm --prefix web start -- --host 127.0.0.1 --port $Port --strictPort" } } | ConvertTo-Json -Depth 4
+    $liveConfig = @{ build = @{ devUrl = $env:DIRAC_DEV_URL; beforeDevCommand = "node scripts/before-build.mjs dev --host 127.0.0.1 --port $Port --strictPort" } } | ConvertTo-Json -Depth 4
     [IO.File]::WriteAllText($liveConfigPath, $liveConfig)
     $devArgs = @($cli, 'android', 'dev', '--config', $config, '--config', $liveConfigPath, '--host', '127.0.0.1') + $tauriDeviceArgs
     if (-not $RawLogs) {
@@ -196,6 +196,8 @@ try {
   })
   if ($apkPaths.Count -ne 1 -or -not (Test-Path -LiteralPath $apkPaths[0])) { throw 'Expected exactly one Dirac Dev universal release APK' }
   $apk = $apkPaths[0]
+  # Without the certificate verifier's classes every https request would fail.
+  Invoke-Native node.exe @('scripts/check-android-apk.mjs', $apk)
   # Use the same key configured above for Gradle's live/debug builds.
   Invoke-Native "$buildTools/apksigner.bat" @('sign', '--ks', $keystore, '--ks-key-alias', 'androiddebugkey', '--ks-pass', 'pass:android', '--key-pass', 'pass:android', $apk)
   Invoke-Native "$buildTools/apksigner.bat" @('verify', $apk)

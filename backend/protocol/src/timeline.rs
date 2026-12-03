@@ -333,13 +333,18 @@ pub struct RoomThread {
     pub unread: ThreadUnread,
 }
 
-/// The replies of a thread the account has not read that the push rules have
-/// notify, as the homeserver counts a thread (whatever level the room is set
-/// to; nothing in a muted room), and those among them that highlight.
+/// What is unread in a thread: the room's unread messages that are replies
+/// in it, as the room's own count holds them, so that the threads of a room
+/// never show more than the room. Nothing in a muted room.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadUnread {
+    /// Replies after the account's receipts, whatever the rules say: what
+    /// the thread's row counts.
+    pub messages: u32,
+    /// Its share of the room's `Unread::notifications`.
     pub notifications: u32,
+    /// Its share of the room's `Unread::mentions`.
     pub mentions: u32,
 }
 

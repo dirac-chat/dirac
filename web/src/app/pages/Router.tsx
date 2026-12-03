@@ -47,7 +47,7 @@ import { Direct, DirectCreate } from './client/direct';
 import { Create } from './client/create';
 import { Inbox, Invites, Notifications } from './client/inbox';
 import { Explore, FeaturedRooms, PublicRooms } from './client/explore';
-import { SpaceLobby } from '../features/space-lobby/SpaceLobby';
+import { Lobby } from '../features/lobby';
 import { ClientCapabilities } from './client/ClientCapabilities';
 import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
 import { CreateRoomModalRenderer } from '../features/create-room';
@@ -57,7 +57,7 @@ import { SpaceSettingsRenderer } from '../features/space-settings';
 import { OutboxManager } from '../features/outbox';
 import { ShareTargetManager } from '../features/share/ShareTargetManager';
 import { DeviceVerification } from '../features/verification/DeviceVerification';
-import { EncryptedRoomIndexer } from '../features/message-index/EncryptedRoomIndexer';
+import { OldSearchIndex } from '../features/message-search/OldSearchIndex';
 import { ConnectionStateBinder } from '../state/hooks/connectionState';
 import { CreateSpaceModalRenderer } from '../features/create-space';
 import { RouteSpaceProvider, Space } from './client/space';
@@ -187,7 +187,7 @@ export const createRouter = (
                         <DeviceVerification />
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Search index">
-                        <EncryptedRoomIndexer />
+                        <OldSearchIndex />
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Message sending">
                         <OutboxManager />
@@ -232,7 +232,7 @@ export const createRouter = (
           element={
             <PageRoot
               nav={
-                <MobileFriendlyPageNav path={HOME_PATH}>
+                <MobileFriendlyPageNav>
                   <Home />
                 </MobileFriendlyPageNav>
               }
@@ -251,7 +251,7 @@ export const createRouter = (
           element={
             <PageRoot
               nav={
-                <MobileFriendlyPageNav path={DIRECT_PATH}>
+                <MobileFriendlyPageNav>
                   <Direct />
                 </MobileFriendlyPageNav>
               }
@@ -270,7 +270,7 @@ export const createRouter = (
             <RouteSpaceProvider>
               <PageRoot
                 nav={
-                  <MobileFriendlyPageNav path={SPACE_PATH}>
+                  <MobileFriendlyPageNav>
                     <Space />
                   </MobileFriendlyPageNav>
                 }
@@ -293,7 +293,7 @@ export const createRouter = (
               element={<WelcomePage />}
             />
           )}
-          <Route path={_LOBBY_PATH} element={<SpaceLobby />} />
+          <Route path={_LOBBY_PATH} element={<Lobby />} />
           <Route path={_SEARCH_PATH} element={<SpaceSearch />} />
           <Route path={_ROOM_PATH} element={<Room />} />
         </Route>
@@ -303,7 +303,7 @@ export const createRouter = (
           element={
             <PageRoot
               nav={
-                <MobileFriendlyPageNav path={INBOX_PATH}>
+                <MobileFriendlyPageNav>
                   <Inbox />
                 </MobileFriendlyPageNav>
               }
@@ -327,7 +327,7 @@ export const createRouter = (
           element={
             <PageRoot
               nav={
-                <MobileFriendlyPageNav path={EXPLORE_PATH}>
+                <MobileFriendlyPageNav>
                   <Explore />
                 </MobileFriendlyPageNav>
               }

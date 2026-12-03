@@ -4,11 +4,15 @@
 //! groups rooms in several ways of its own. So the backend streams the rooms
 //! as a keyed map and leaves filtering and sorting to the UI's replica.
 
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 use super::{
     Active,
-    unread::{self, Chases, RoomKind, Rules, Touch},
+    ledger::{self, Book},
+    unread::{Rules, Touch},
 };
 use crate::{
     conn::Emitter,
@@ -172,7 +176,7 @@ fn local_latest(
     }
 }
 
-pub(crate) async fn summarize(room: &Room, rules: &Rules, chases: &Chases) -> RoomSummary {
+pub(crate) async fn summarize(room: &Room, rules: &Arc<Rules>, book: &Book) -> RoomSummary {
     let info = room.clone_info();
     // Only ever the name the SDK computed. Computing one here would race
     // with the sync that is filling the room in, and could leave a name made
@@ -245,16 +249,7 @@ pub(crate) async fn summarize(room: &Room, rules: &Rules, chases: &Chases) -> Ro
         join_rule: room.join_rule().map(|rule| rule.as_str().to_owned()),
         recency_ts: room.latest_event_timestamp().map(|ts| ts.0.into()),
         latest: latest(room),
-        unread: unread::unread(
-            room,
-            rules,
-            chases,
-            RoomKind {
-                direct: is_direct,
-                encrypted,
-            },
-        )
-        .await,
+        unread: ledger::as_unread(rules, room, &book.shown(room, rules).await),
         notification_mode,
         has_active_call: room.has_active_room_call(),
         favorite: room.is_favourite(),
@@ -280,7 +275,7 @@ impl Active {
         let mut summaries = Vec::new();
         for room in self.client.rooms() {
             if listed(&room) {
-                let summary = summarize(&room, &rules, &self.chases).await;
+                let summary = summarize(&room, &rules, &self.book).await;
                 sent.insert(room.room_id().to_owned(), summary.clone());
                 summaries.push(summary);
             }
@@ -351,7 +346,7 @@ impl Active {
             for room_id in touched {
                 match self.client.get_room(&room_id).filter(listed) {
                     Some(room) => {
-                        let summary = summarize(&room, &rules, &self.chases).await;
+                        let summary = summarize(&room, &rules, &self.book).await;
                         if sent.get(&room_id) != Some(&summary) {
                             sent.insert(room_id, summary.clone());
                             ops.push(KeyedOp::Upsert { value: summary });

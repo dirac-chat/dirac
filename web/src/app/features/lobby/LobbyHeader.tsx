@@ -16,42 +16,39 @@ import {
   toRem,
 } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../components/drawer/focusTrap';
 import { PageHeader } from '../../components/page';
 import { useSetSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
-import { useRoomAvatar, useRoomName } from '../../hooks/useRoomMeta';
-import { useSpace } from '../../hooks/useSpace';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { RoomAvatar } from '../../components/room-avatar';
 import { nameInitials } from '../../utils/common';
 import * as css from './LobbyHeader.css';
-import { IPowerLevels } from '../../hooks/usePowerLevels';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { LeaveSpacePrompt } from '../../components/leave-space-prompt';
 import { stopPropagation } from '../../utils/keyboard';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useSetMobileNavOpen } from '../../state/mobileNav';
-import { mxcUrlToHttp } from '../../utils/matrix';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
-import { useRoomCreators } from '../../hooks/useRoomCreators';
-import { useRoomPermissions } from '../../hooks/useRoomPermissions';
+import { RoomPermissionsAPI } from '../../hooks/useRoomPermissions';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { PopOut } from '../../components/popout';
+import { useAccount } from '../../../backend/hooks';
+import { useSpaceId } from '../../hooks/useSpaceRooms';
+import { useRoomSummary } from '../../hooks/useRooms';
 
 type LobbyMenuProps = {
-  powerLevels: IPowerLevels;
+  permissions?: RoomPermissionsAPI;
   requestClose: () => void;
 };
 const LobbyMenu = forwardRef<HTMLDivElement, LobbyMenuProps>(
-  ({ powerLevels, requestClose }, ref) => {
-    const mx = useMatrixClient();
-    const space = useSpace();
-    const creators = useRoomCreators(space);
+  ({ permissions, requestClose }, ref) => {
+    const userId = useAccount();
+    const spaceId = useSpaceId();
 
-    const permissions = useRoomPermissions(creators, powerLevels);
-    const canInvite = permissions.action('invite', mx.getSafeUserId());
+    const canInvite = !!permissions?.action('invite', userId);
     const openSpaceSettings = useOpenSpaceSettings();
 
     const [invitePrompt, setInvitePrompt] = useState(false);
@@ -61,14 +58,14 @@ const LobbyMenu = forwardRef<HTMLDivElement, LobbyMenuProps>(
     };
 
     const handleRoomSettings = () => {
-      openSpaceSettings(space.roomId);
+      openSpaceSettings(spaceId);
       requestClose();
     };
 
     return (
       <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
         {invitePrompt && (
-          <InviteUserPrompt roomId={space.roomId} requestClose={() => setInvitePrompt(false)} />
+          <InviteUserPrompt roomId={spaceId} requestClose={() => setInvitePrompt(false)} />
         )}
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
           <MenuItem
@@ -116,7 +113,7 @@ const LobbyMenu = forwardRef<HTMLDivElement, LobbyMenuProps>(
                 </MenuItem>
                 {promptLeave && (
                   <LeaveSpacePrompt
-                    roomId={space.roomId}
+                    roomId={spaceId}
                     onDone={requestClose}
                     onCancel={() => setPromptLeave(false)}
                   />
@@ -132,29 +129,25 @@ const LobbyMenu = forwardRef<HTMLDivElement, LobbyMenuProps>(
 
 type LobbyHeaderProps = {
   showProfile?: boolean;
-  powerLevels: IPowerLevels;
+  permissions?: RoomPermissionsAPI;
 };
-export function LobbyHeader({ showProfile, powerLevels }: LobbyHeaderProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
-  const space = useSpace();
+export function LobbyHeader({ showProfile, permissions }: LobbyHeaderProps) {
+  const spaceId = useSpaceId();
+  const space = useRoomSummary(spaceId);
   const setPeopleDrawer = useSetSetting(settingsAtom, 'isPeopleDrawer');
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const screenSize = useScreenSizeContext();
   const setMobileNavOpen = useSetMobileNavOpen();
 
-  const name = useRoomName(space);
-  const avatarMxc = useRoomAvatar(space);
-  const avatarUrl = avatarMxc
-    ? mxcUrlToHttp(mx, avatarMxc, useAuthentication, 96, 96, 'crop') ?? undefined
-    : undefined;
+  const name = space?.name ?? '';
+  const avatarUrl = space?.avatarUrl;
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuAnchor(evt.currentTarget.getBoundingClientRect());
   };
 
   return (
-    <PageHeader className={showProfile ? undefined : css.Header} balance>
+    <PageHeader className={showProfile ? undefined : css.Header} balance data-testid="lobby-header">
       <Box grow="Yes" alignItems="Center" gap="200">
         {screenSize === ScreenSize.Mobile ? (
           <>
@@ -179,7 +172,7 @@ export function LobbyHeader({ showProfile, powerLevels }: LobbyHeaderProps) {
                 <>
                   <Avatar size="300">
                     <RoomAvatar
-                      roomId={space.roomId}
+                      roomId={spaceId}
                       src={avatarUrl}
                       alt={name}
                       renderFallback={() => <Text size="H4">{nameInitials(name)}</Text>}
@@ -210,7 +203,11 @@ export function LobbyHeader({ showProfile, powerLevels }: LobbyHeaderProps) {
               }
             >
               {(triggerRef) => (
-                <IconButton ref={triggerRef} onClick={() => setPeopleDrawer((drawer) => !drawer)}>
+                <IconButton
+                  ref={triggerRef}
+                  onClick={() => setPeopleDrawer((drawer) => !drawer)}
+                  aria-label="Members"
+                >
                   <Icon size="400" src={Icons.User} />
                 </IconButton>
               )}
@@ -227,7 +224,12 @@ export function LobbyHeader({ showProfile, powerLevels }: LobbyHeaderProps) {
             }
           >
             {(triggerRef) => (
-              <IconButton onClick={handleOpenMenu} ref={triggerRef} aria-pressed={!!menuAnchor}>
+              <IconButton
+                onClick={handleOpenMenu}
+                ref={triggerRef}
+                aria-pressed={!!menuAnchor}
+                aria-label="More options"
+              >
                 <Icon size="400" src={Icons.VerticalDots} filled={!!menuAnchor} />
               </IconButton>
             )}
@@ -250,7 +252,7 @@ export function LobbyHeader({ showProfile, powerLevels }: LobbyHeaderProps) {
                 }}
               >
                 <LobbyMenu
-                  powerLevels={powerLevels}
+                  permissions={permissions}
                   requestClose={() => setMenuAnchor(undefined)}
                 />
               </FocusTrap>
