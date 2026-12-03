@@ -1295,7 +1295,11 @@ impl Inner {
             restoring: Default::default(),
             calls: Default::default(),
             memberships: Arc::new(super::membership::Memberships::new(
-                super::membership::Record::new(self.host.clone(), user_id.as_str()),
+                super::membership::Record::new(
+                    self.host.clone(),
+                    user_id.as_str(),
+                    client.device_id().map(|d| d.as_str()).unwrap_or_default(),
+                ),
             )),
             rings: Default::default(),
             search: super::search::SearchIndex::open(

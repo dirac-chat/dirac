@@ -138,6 +138,13 @@ impl Scope {
             .collect();
     }
 
+    /// Whether the request writes this device's call membership, at once or
+    /// later.
+    pub(crate) fn writes_membership(request: &Value) -> bool {
+        request.get("action").and_then(Value::as_str) == Some("send_event")
+            && request.pointer("/data/type").and_then(Value::as_str) == Some(MEMBERSHIP)
+    }
+
     /// Whether checking the request needs the room's call memberships.
     pub(crate) fn needs(request: &Value) -> Needs {
         match request.get("action").and_then(Value::as_str) {

@@ -58,7 +58,7 @@ use tokio::sync::mpsc;
 use super::{
     Active, call_members,
     call_scope::{self, Scope},
-    membership::{MEMBERSHIP, Owner},
+    membership::{self, MEMBERSHIP, Owner},
 };
 use crate::{
     conn::{Connection, Emitter},
@@ -448,11 +448,11 @@ impl Active {
         }
         // A membership is recorded before it goes out, so that it is left
         // whatever becomes of its answer.
-        if let Some((key, _)) = request.as_ref().and_then(membership_written)
+        if let Some((key, content, _)) = request.as_ref().and_then(membership_written)
             && let Err(error) = self
                 .memberships
                 .record
-                .writing(&room_id, &key, self.device_id().as_str())
+                .writing(&room_id, &key, &content)
                 .await
         {
             tracing::warn!(%error, "could not record a call membership");
@@ -549,7 +549,18 @@ impl Active {
                 None => call_scope::Room::default(),
             },
         };
-        scope.lock().unwrap().check(&call, &room, request)
+        scope.lock().unwrap().check(&call, &room, request)?;
+        // A membership is written, now or later, only over what this device
+        // may replace: read from the homeserver right before.
+        if Scope::writes_membership(request) {
+            let held = membership::Homeserver::held(self, room_id, &own_key)
+                .await
+                .map_err(|_| "the membership under this device's key could not be read")?;
+            if !membership::may_replace(held.as_ref(), self.user_id.as_str(), &device_id) {
+                return Err("another device's membership is under this device's key");
+            }
+        }
+        Ok(())
     }
 
     /// Whether a message for the widget reaches it: one of the driver's, or
@@ -573,11 +584,11 @@ impl Active {
             && parsed.get("response").is_some()
         {
             scope.lock().unwrap().answered(&parsed);
-            if let Some((key, Some(event_id))) = membership_written(&parsed)
+            if let Some((key, content, Some(event_id))) = membership_written(&parsed)
                 && let Err(error) = self
                     .memberships
                     .record
-                    .wrote(room.room_id(), &key, &event_id)
+                    .wrote(room.room_id(), &key, &content, &event_id)
                     .await
             {
                 tracing::warn!(%error, "could not record a call membership");
@@ -1067,10 +1078,10 @@ fn next_attempt(answer: &Value) -> Option<(Value, std::time::Duration)> {
 }
 
 /// A membership a widget request writes, or the driver's answer says was
-/// written: its key, and the event the homeserver made of it. Only one that
-/// is sent at once and is not the empty membership, which a leave has no
-/// need to clear.
-fn membership_written(message: &Value) -> Option<(String, Option<String>)> {
+/// written: its key, its content, and the event the homeserver made of it.
+/// Only one that is sent at once and is not the empty membership, which a
+/// leave has no need to clear.
+fn membership_written(message: &Value) -> Option<(String, Value, Option<String>)> {
     if message.get("action").and_then(Value::as_str) != Some("send_event") {
         return None;
     }
@@ -1090,7 +1101,7 @@ fn membership_written(message: &Value) -> Option<(String, Option<String>)> {
         .pointer("/response/event_id")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    Some((key, event_id))
+    Some((key, data["content"].clone(), event_id))
 }
 
 /// Grants Element Call what it asks for within a fixed list: of state, only
