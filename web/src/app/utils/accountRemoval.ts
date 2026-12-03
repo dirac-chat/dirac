@@ -4,6 +4,7 @@ import { clearAvatarMediaStore } from './avatar-media-store';
 import { clearMediaCache } from './media-cache';
 import { clearPackMediaStore } from './pack-media-store';
 import { purgeJournal } from '../state/outbox/journal';
+import { forgetMentionScans } from '../hooks/useRoomMentions';
 
 /** A removed account whose session the homeserver did not take the end of. */
 export type SessionLeft = { account: string; userId?: string };
@@ -27,6 +28,8 @@ export const onSessionLeft = (listener: (left: SessionLeft) => void): (() => voi
 export const removeAccount = async (backend: AppBackend, account: string): Promise<void> => {
   const userId = backend.accounts.all().find((a) => a.account === account)?.userId ?? undefined;
   const removed = await backend.client.request('accounts.remove', { account });
+  // Decrypted text the Recent Mentions menu kept for it.
+  forgetMentionScans(account);
   // Messages it had not handed to the backend yet, files included.
   await purgeJournal(account).catch(() => undefined);
   if (!removed.sessionEnded) {

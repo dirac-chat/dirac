@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { EventItem } from '../../backend/protocol.gen';
-import { mergeMentionPage } from './useRoomMentions';
+import {
+  LiveScanCacheEntry,
+  forgetMentionScans,
+  keepScan,
+  liveCacheKey,
+  liveScanCache,
+  mergeMentionPage,
+} from './useRoomMentions';
 
 const mention = (eventId: string, ts: number, text = 'hello'): EventItem =>
   ({
@@ -13,6 +20,18 @@ const mention = (eventId: string, ts: number, text = 'hello'): EventItem =>
   } as unknown as EventItem);
 
 const ids = (list: EventItem[]) => list.map((m) => m.eventId);
+
+const emptyScan = (): LiveScanCacheEntry => ({
+  mentions: [],
+  scanned: 0,
+  tailToken: undefined,
+  topEventId: undefined,
+  healToken: undefined,
+  pendingTopEventId: undefined,
+  decryptionFailures: 0,
+  oldestScannedTs: undefined,
+  gone: new Set(),
+});
 
 test('a page merges in newest first, an edited message replacing its old form', () => {
   const gone = new Set<string>();
@@ -63,4 +82,26 @@ test('a message edited back to mention the user comes back from a newer page', (
   );
   assert.deepEqual(ids(back), ['$a']);
   assert.equal(gone.has('$a'), false);
+});
+
+test('the scans of the least recently opened rooms are let go past 32 rooms', () => {
+  liveScanCache.clear();
+  const key = (n: number) => liveCacheKey('@me:example.org', `!room${n}:example.org`, false);
+  for (let n = 0; n < 32; n += 1) keepScan(key(n), emptyScan());
+  keepScan(key(0), liveScanCache.get(key(0)) ?? emptyScan());
+  keepScan(key(32), emptyScan());
+  assert.equal(liveScanCache.size, 32);
+  assert.ok(liveScanCache.has(key(0)));
+  assert.ok(!liveScanCache.has(key(1)));
+});
+
+test('signing an account out forgets its scans and keeps the others', () => {
+  liveScanCache.clear();
+  keepScan(liveCacheKey('@me:example.org', '!a:example.org', false), emptyScan());
+  keepScan(liveCacheKey('@me:example.org', '!a:example.org', true), emptyScan());
+  keepScan(liveCacheKey('@other:example.org', '!a:example.org', false), emptyScan());
+  forgetMentionScans('@me:example.org');
+  assert.deepEqual(Array.from(liveScanCache.keys()), [
+    liveCacheKey('@other:example.org', '!a:example.org', false),
+  ]);
 });

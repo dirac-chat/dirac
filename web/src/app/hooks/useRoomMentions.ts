@@ -38,7 +38,7 @@ type RoomMentionsState = {
  * down to the old top (`healToken`, `pendingTopEventId`) before it goes
  * deeper, so the range is continuous again through scanning alone.
  */
-type LiveScanCacheEntry = {
+export type LiveScanCacheEntry = {
   mentions: EventItem[];
   scanned: number;
   tailToken: string | undefined;
@@ -54,9 +54,30 @@ type LiveScanCacheEntry = {
    */
   gone: Set<string>;
 };
-const liveScanCache = new Map<string, LiveScanCacheEntry>();
-const liveCacheKey = (account: string, roomId: string, names: boolean, displayName?: string) =>
-  JSON.stringify([account, roomId, names, names ? displayName ?? null : null]);
+export const liveScanCache = new Map<string, LiveScanCacheEntry>();
+/** How many rooms' scans are kept; the least recently used goes first. */
+const LIVE_SCAN_ROOMS = 32;
+export const liveCacheKey = (
+  account: string,
+  roomId: string,
+  names: boolean,
+  displayName?: string
+) => JSON.stringify([account, roomId, names, names ? displayName ?? null : null]);
+export const keepScan = (key: string, entry: LiveScanCacheEntry) => {
+  liveScanCache.delete(key);
+  liveScanCache.set(key, entry);
+  if (liveScanCache.size > LIVE_SCAN_ROOMS) {
+    const oldest = liveScanCache.keys().next().value;
+    if (oldest !== undefined) liveScanCache.delete(oldest);
+  }
+};
+
+/** Forgets what was found for an account, whose messages may no longer be read. */
+export const forgetMentionScans = (account: string): void => {
+  Array.from(liveScanCache.keys())
+    .filter((key) => (JSON.parse(key) as unknown[])[0] === account)
+    .forEach((key) => liveScanCache.delete(key));
+};
 
 const byNewest = (a: EventItem, b: EventItem): number => {
   if (a.ts !== b.ts) return b.ts - a.ts;
@@ -170,7 +191,7 @@ export function useRoomMentions(
         };
       const persist = () => {
         entryRef.current = { ...entry };
-        liveScanCache.set(key, entryRef.current);
+        keepScan(key, entryRef.current);
       };
 
       /** `deeper` when the page is older than everything looked at before. */
@@ -345,6 +366,7 @@ export function useRoomMentions(
     // extend — so a normal reopen stays instant and the scanned count does
     // not creep up.
     const cached = liveScanCache.get(key);
+    if (cached) keepScan(key, cached);
     entryRef.current = cached ? { ...cached } : undefined;
     hasMoreRef.current = true;
     autoScanRef.current = false;
