@@ -609,7 +609,7 @@ impl Active {
     /// Keeps what a stream learned of a room's state for the next one.
     fn remember_state(&self, room_id: &RoomId, event_type: &str, events: &[Value]) {
         let mut cache = self.state_cache.lock().unwrap();
-        if let Some((_, cached)) = cache.get_mut(&(room_id.to_owned(), event_type.to_owned())) {
+        if let Some((_, cached, _)) = cache.get_mut(&(room_id.to_owned(), event_type.to_owned())) {
             *cached = events.to_vec();
         }
     }
@@ -654,10 +654,13 @@ impl Active {
         }
         let key = (room.room_id().to_owned(), event_type.to_owned());
         let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
-        if let Some((at, events)) = self.state_cache.lock().unwrap().get(&key)
-            && now.saturating_sub(*at) < max_age_ms
-        {
-            return Ok(events.clone());
+        if let Some(events) = fresh_state(
+            self.state_cache.lock().unwrap().get(&key),
+            now,
+            max_age_ms,
+            strict,
+        ) {
+            return Ok(events);
         }
         // A sync request of its own, for this room and this type alone: the
         // only request that returns the state of one type under every key.
@@ -702,7 +705,7 @@ impl Active {
         self.state_cache
             .lock()
             .unwrap()
-            .insert(key, (now, events.clone()));
+            .insert(key, (now, events.clone(), answered.is_some()));
         Ok(events)
     }
 
@@ -1331,6 +1334,19 @@ impl Active {
     }
 }
 
+/// What the cache holds of a room's state, if it was fetched less than
+/// `max_age_ms` ago. An answer that left the room out does not count when the
+/// state must be complete.
+fn fresh_state(
+    entry: Option<&(u64, Vec<Value>, bool)>,
+    now: u64,
+    max_age_ms: u64,
+    strict: bool,
+) -> Option<Vec<Value>> {
+    let (at, events, answered) = entry?;
+    (now.saturating_sub(*at) < max_age_ms && (*answered || !strict)).then(|| events.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use matrix_sdk::ruma::RoomVersionId;
@@ -1475,6 +1491,29 @@ mod tests {
         assert!(!route_unknown(404, Some("M_NOT_FOUND")));
         assert!(!route_unknown(429, Some("M_LIMIT_EXCEEDED")));
         assert!(!route_unknown(403, Some("M_FORBIDDEN")));
+    }
+    #[test]
+    fn a_cached_non_answer_is_not_a_complete_one() {
+        let answered = (1_000, vec![json!({ "type": "m.room.topic" })], true);
+        let left_out = (1_000, Vec::new(), false);
+        assert_eq!(
+            super::fresh_state(Some(&answered), 2_000, 60_000, true),
+            Some(answered.1.clone())
+        );
+        assert_eq!(
+            super::fresh_state(Some(&left_out), 2_000, 60_000, false),
+            Some(Vec::new())
+        );
+        // Asked to be complete, the homeserver is asked again.
+        assert_eq!(
+            super::fresh_state(Some(&left_out), 2_000, 60_000, true),
+            None
+        );
+        assert_eq!(
+            super::fresh_state(Some(&answered), 70_000, 60_000, false),
+            None
+        );
+        assert_eq!(super::fresh_state(None, 2_000, 60_000, false), None);
     }
 
     fn state(id: &str, ts: u64, name: &str) -> Value {

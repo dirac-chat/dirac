@@ -162,8 +162,10 @@ enum Phase {
 
 /// A logged-in account.
 /// Fetched room state by room and type, with the time it was fetched.
+/// State of one type the sync leaves out, by room: when it was fetched, the
+/// events, and whether the homeserver's answer named the room at all.
 pub(crate) type StateCache =
-    std::collections::HashMap<(OwnedRoomId, String), (u64, Vec<serde_json::Value>)>;
+    std::collections::HashMap<(OwnedRoomId, String), (u64, Vec<serde_json::Value>, bool)>;
 
 pub(crate) struct Active {
     pub client: Client,
