@@ -87,7 +87,12 @@ export type AppState = {
 /**
  * The account that was open last on this device.
  */
-lastActive?: string, };
+lastActive?: string,
+/**
+ * Sessions left by removals finished at the start, not told to the
+ * user yet: `app.dismissSessionsLeft` forgets them once told.
+ */
+sessionsLeft: Array<SessionLeft>, };
 
 export type ApproveAsk = { url: string, };
 
@@ -1218,6 +1223,17 @@ roomCount?: number, recovery: RecoveryState,
  */
 verified: boolean, };
 
+/**
+ * A removed account whose session the homeserver was not told had ended,
+ * from a removal the app finished at its start (one that stopped part way
+ * before), for the UI to tell the user once.
+ */
+export type SessionLeft = { userId?: string,
+/**
+ * As [`Removed::never_reached`].
+ */
+neverReached: boolean, };
+
 export type SetAccountDataParams = { type: string, content: JsonValue, roomId?: string, };
 
 export type SetAvatarParams = {
@@ -1597,6 +1613,7 @@ showHidden: boolean, };
 export interface Commands {
   'app.hello': { params: HelloParams; result: Hello };
   'app.state': { params: Empty; result: AppState };
+  'app.dismissSessionsLeft': { params: Empty; result: null };
   'accounts.beginLogin': { params: Empty; result: BeginLogin };
   'accounts.remove': { params: AccountParams; result: Removed };
   'accounts.reorder': { params: ReorderParams; result: null };
@@ -1703,6 +1720,7 @@ export interface Streams {
 export const COMMANDS = {
   'app.hello': { scope: 'app' },
   'app.state': { scope: 'app' },
+  'app.dismissSessionsLeft': { scope: 'app' },
   'accounts.beginLogin': { scope: 'app' },
   'accounts.remove': { scope: 'app' },
   'accounts.reorder': { scope: 'app' },

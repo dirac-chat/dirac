@@ -217,9 +217,20 @@ fn never_reached(homeserver: &str) -> bool {
     }
 }
 
+/// Set while a removal of `slot` whose session could never be ended
+/// ([`never_reached`]) is under way, after the session itself was deleted:
+/// a removal finished later still says why.
+fn never_reached_key(slot: &str) -> String {
+    format!("never-reached/{slot}")
+}
+
 /// Whether the session stored for `slot` is one this device can never end
-/// on its homeserver ([`never_reached`]).
+/// on its homeserver ([`never_reached`]), or was, for a removal that
+/// stopped part way after deleting it.
 pub async fn stored_never_reached(host: &dyn Host, slot: &str) -> bool {
+    if matches!(host.load(&never_reached_key(slot)).await, Ok(Some(_))) {
+        return true;
+    }
     matches!(
         host.load(&format!("session/{slot}")).await,
         Ok(Some(json)) if serde_json::from_str::<StoredSession>(&json)
@@ -294,7 +305,9 @@ async fn forget_unended(host: &dyn Host, slot: &str, session: &StoredSession) ->
 /// recorded to try again. Can be called again after it fails.
 pub async fn wipe_stored(host: &dyn Host, slot: &str) -> Result<bool> {
     let session_key = format!("session/{slot}");
-    let mut ended = true;
+    // A removal that stopped part way after deleting a session it could
+    // never end: still not ended.
+    let mut ended = !matches!(host.load(&never_reached_key(slot)).await, Ok(Some(_)));
     if let Some(json) = host
         .load(&session_key)
         .await
@@ -303,7 +316,11 @@ pub async fn wipe_stored(host: &dyn Host, slot: &str) -> Result<bool> {
     {
         let StoredAuth::Matrix(session) = &stored.auth;
         if never_reached(&stored.homeserver) {
-            // Nothing to try now or later; the removal says so.
+            // Nothing to try now or later; the removal says so, also when
+            // it is finished later.
+            host.save(&never_reached_key(slot), "1")
+                .await
+                .context("recording the removal")?;
             ended = false;
         } else if let Err(error) = end_session(host, &stored.homeserver, session.clone()).await {
             tracing::warn!(%error, "could not end the account's stored session");
@@ -325,6 +342,9 @@ pub async fn wipe_stored(host: &dyn Host, slot: &str) -> Result<bool> {
         .await
         .context("removing the account")?;
     host.remove(&teardown_key(slot))
+        .await
+        .context("removing the account")?;
+    host.remove(&never_reached_key(slot))
         .await
         .context("removing the account")?;
     Ok(ended)
@@ -2190,6 +2210,19 @@ mod tests {
             .await
             .unwrap();
         assert!(stored_never_reached(host.as_ref(), "slot").await);
+        // A removal that stopped after deleting the session, and is
+        // finished later, still says why.
+        host.save(&never_reached_key("slot"), "1").await.unwrap();
+        host.remove("session/slot").await.unwrap();
+        assert!(stored_never_reached(host.as_ref(), "slot").await);
+        assert!(!wipe_stored(host.as_ref(), "slot").await.expect("wiped"));
+        assert!(
+            !stored_never_reached(host.as_ref(), "slot").await,
+            "done with it"
+        );
+        host.save("session/slot", &serde_json::to_string(&off).unwrap())
+            .await
+            .unwrap();
         let ended = wipe_stored(host.as_ref(), "slot").await.expect("wiped");
         assert!(!ended, "the user is told");
         assert!(

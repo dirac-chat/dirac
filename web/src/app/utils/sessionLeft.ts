@@ -14,3 +14,24 @@ export const sessionLeftText = ({ userId, neverReached }: SessionLeft): string =
   }
   return `${who} was removed from this device, but its homeserver could not be told that the session ended. Until it is, the session may still be listed among the account's devices. Dirac tries again each time it starts; you can also sign the device out from another session.`;
 };
+
+const listeners = new Set<(left: SessionLeft) => void>();
+/** Told before anyone listened (at the start): handed to the first listener. */
+let waiting: SessionLeft[] = [];
+
+/** Hears of each removal whose session may remain on the homeserver. */
+export const onSessionLeft = (listener: (left: SessionLeft) => void): (() => void) => {
+  listeners.add(listener);
+  const told = waiting;
+  waiting = [];
+  told.forEach((left) => listener(left));
+  return () => {
+    listeners.delete(listener);
+  };
+};
+
+/** Tells the listeners of `left`, or the first one to come. */
+export const announceSessionLeft = (left: SessionLeft): void => {
+  if (listeners.size === 0) waiting.push(left);
+  else listeners.forEach((listener) => listener(left));
+};

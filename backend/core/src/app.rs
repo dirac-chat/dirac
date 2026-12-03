@@ -13,7 +13,7 @@ use std::{
 
 use dirac_protocol::{
     BackendError, ErrorCode, Hello, HelloParams, PROTOCOL_VERSION,
-    accounts::{AccountPhase, AccountSummary, AppState, Attention, UnreadTotals},
+    accounts::{AccountPhase, AccountSummary, AppState, Attention, SessionLeft, UnreadTotals},
     session::SyncState,
 };
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,10 @@ struct Registry {
     /// ended, by slot (see `account::end_unended`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unended: Vec<String>,
+    /// Sessions left by removals finished at the start, until the UI told
+    /// the user (see `note_session_left`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sessions_left: Vec<SessionLeft>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -334,9 +338,41 @@ impl AppBackend {
     }
 
     pub fn app_state(&self) -> AppState {
+        let state = self.state.lock().unwrap();
         AppState {
-            last_active: self.state.lock().unwrap().registry.last_active.clone(),
+            last_active: state.registry.last_active.clone(),
+            sessions_left: state.registry.sessions_left.clone(),
         }
+    }
+
+    /// The user an account slot is, when it has logged in.
+    pub fn user_of(&self, slot: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        state
+            .registry
+            .accounts
+            .iter()
+            .find(|entry| entry.slot == slot)
+            .and_then(|entry| entry.user_id.clone())
+    }
+
+    /// Keeps `left` for the UI to tell the user, from a removal nobody
+    /// waited on (one finished at the start).
+    pub async fn note_session_left(&self, left: SessionLeft) -> Result<()> {
+        self.commit(|registry| {
+            registry.sessions_left.push(left);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Forgets the sessions left: the UI told the user.
+    pub async fn dismiss_sessions_left(&self) -> Result<()> {
+        self.commit(|registry| {
+            registry.sessions_left.clear();
+            Ok(())
+        })
+        .await
     }
 
     /// The slot behind an account key: an MXID, or a pending key. An MXID
@@ -905,6 +941,17 @@ mod tests {
         let refused = opening.await.unwrap().expect_err("it is gone");
         assert_eq!(refused.code, ErrorCode::NotFound);
         assert_eq!(app.app_state().last_active, None);
+        assert!(app.app_state().sessions_left.is_empty());
+        // A session left by a removal nobody waited on is kept to tell
+        // until the UI dismisses it.
+        let left = SessionLeft {
+            user_id: Some("@me:example.org".to_owned()),
+            never_reached: true,
+        };
+        app.note_session_left(left.clone()).await.unwrap();
+        assert_eq!(app.app_state().sessions_left, vec![left.clone()]);
+        app.dismiss_sessions_left().await.unwrap();
+        assert!(app.app_state().sessions_left.is_empty());
 
         // Nor one whose removal has started.
         let (other, _) = signed_in_and_blank(&app).await;
@@ -949,6 +996,7 @@ mod tests {
             ],
             last_active: None,
             unended: Vec::new(),
+            sessions_left: Vec::new(),
         };
         host.save(REGISTRY_KEY, &serde_json::to_string(&registry).unwrap())
             .await

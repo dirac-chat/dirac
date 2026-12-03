@@ -4,19 +4,10 @@ import { clearAvatarMediaStore } from './avatar-media-store';
 import { clearMediaCache } from './media-cache';
 import { clearPackMediaStore } from './pack-media-store';
 import { purgeJournal } from '../state/outbox/journal';
-import type { SessionLeft } from './sessionLeft';
+import { announceSessionLeft } from './sessionLeft';
 
 export type { SessionLeft } from './sessionLeft';
-
-const sessionLeftListeners = new Set<(left: SessionLeft) => void>();
-
-/** Hears of each removal whose session may remain on the homeserver. */
-export const onSessionLeft = (listener: (left: SessionLeft) => void): (() => void) => {
-  sessionLeftListeners.add(listener);
-  return () => {
-    sessionLeftListeners.delete(listener);
-  };
-};
+export { onSessionLeft } from './sessionLeft';
 
 /**
  * Logs an account out and deletes what this device stored for it. The
@@ -30,8 +21,7 @@ export const removeAccount = async (backend: AppBackend, account: string): Promi
   // Messages it had not handed to the backend yet, files included.
   await purgeJournal(account).catch(() => undefined);
   if (!removed.sessionEnded) {
-    const left = { account, userId, neverReached: removed.neverReached };
-    sessionLeftListeners.forEach((listener) => listener(left));
+    announceSessionLeft({ account, userId, neverReached: removed.neverReached });
   }
 
   const others = loggedInAccounts(backend.accounts.all()).filter((a) => a.account !== account);

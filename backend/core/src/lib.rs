@@ -35,7 +35,8 @@ pub use conn::{Connection, Emitter, Sink};
 pub use dirac_protocol as protocol;
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
-    AppGetState, AppHello, BackendError, Command, Request, Scope, Subscribe, Up,
+    AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Command, Request, Scope,
+    Subscribe, Up,
     accounts::{BeginLogin, Removed},
 };
 pub use host::{Host, MediaSession};
@@ -97,8 +98,25 @@ impl Backend {
             // again, and what is left of it goes.
             let inner = backend.inner.clone();
             spawn(async move {
-                if let Err(error) = inner.finish_removal(&slot).await {
-                    tracing::warn!(%error, %slot, "could not finish removing an account");
+                // Read before the removal deletes them.
+                let user_id = inner.app.user_of(&slot);
+                let never_reached = account::stored_never_reached(inner.host.as_ref(), &slot).await;
+                match inner.finish_removal(&slot).await {
+                    // Nobody waits on this removal: the UI tells the user at
+                    // its next look at the app's state.
+                    Ok(ended) if !ended || never_reached => {
+                        let left = dirac_protocol::accounts::SessionLeft {
+                            user_id,
+                            never_reached,
+                        };
+                        if let Err(error) = inner.app.note_session_left(left).await {
+                            tracing::warn!(%error, "could not keep a session left to tell");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, %slot, "could not finish removing an account")
+                    }
                 }
             });
         }
@@ -316,6 +334,9 @@ impl Inner {
         match request {
             Request::AppHello(p) => reply::<AppHello>(self.app.hello(p)?),
             Request::AppGetState(_) => reply::<AppGetState>(self.app.app_state()),
+            Request::AppDismissSessionsLeft(_) => {
+                reply::<AppDismissSessionsLeft>(self.app.dismiss_sessions_left().await?)
+            }
             Request::AccountsBeginLogin(_) => {
                 let slot = self.app.begin_login().await?;
                 self.start_account(&slot);
@@ -336,8 +357,8 @@ impl Inner {
                 let never_reached = account::stored_never_reached(self.host.as_ref(), &slot).await;
                 let session_ended = self.finish_removal(&slot).await?;
                 reply::<AccountsRemove>(Removed {
-                    session_ended,
-                    never_reached: never_reached && !session_ended,
+                    session_ended: session_ended && !never_reached,
+                    never_reached,
                 })
             }
             Request::AccountsReorder(p) => {

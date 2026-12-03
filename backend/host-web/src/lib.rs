@@ -23,8 +23,8 @@ use dirac_core::{
 };
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
-    AppGetState, AppHello, BackendError, Capability, Command, Down, HostKind, Request, Scope,
-    Subscribe, Up,
+    AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Capability, Command, Down,
+    HostKind, Request, Scope, Subscribe, Up,
     accounts::{AccountSummary, BeginLogin, Removed},
 };
 use futures_util::{
@@ -1090,6 +1090,9 @@ impl Hub {
         match request {
             Request::AppHello(p) => reply::<AppHello>(self.app.hello(p)?),
             Request::AppGetState(_) => reply::<AppGetState>(self.app.app_state()),
+            Request::AppDismissSessionsLeft(_) => {
+                reply::<AppDismissSessionsLeft>(self.app.dismiss_sessions_left().await?)
+            }
             Request::AccountsBeginLogin(_) => {
                 // The tab starts the account's worker by talking to it.
                 let slot = self.app.begin_login().await?;
