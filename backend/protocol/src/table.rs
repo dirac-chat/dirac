@@ -6,8 +6,8 @@ use serde_json::Value;
 use ts_rs::{TS, TypeVisitor};
 
 use crate::{
-    accounts::*, auth::*, common::*, crypto::*, devices::*, events::*, media::*, notifications::*,
-    profile::*, rooms::*, session::Session, timeline::*, typescript::Collector, verification::*,
+    accounts::*, auth::*, common::*, crypto::*, devices::*, media::*, notifications::*, profile::*,
+    rooms::*, search::*, session::Session, timeline::*, typescript::Collector, verification::*,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -209,6 +209,8 @@ commands! {
     /// The handshake: the first command a UI sends.
     "app.hello" => AppHello(HelloParams) -> Hello, App;
     "app.state" => AppGetState(Empty) -> AppState, App;
+    /// Forgets the sessions left that `app.state` named: the user was told.
+    "app.dismissSessionsLeft" => AppDismissSessionsLeft(DismissSessionsLeft) -> (), App;
 
     /// Creates a pending account for the `auth.*` commands to log in.
     "accounts.beginLogin" => AccountsBeginLogin(Empty) -> BeginLogin, App;
@@ -309,15 +311,30 @@ commands! {
     /// that matches it and does nothing. Unmuting deletes that rule, and
     /// leaves a rule of the same name that is not a mute alone.
     "notifications.muteRoom" => NotificationsMuteRoom(MuteRoomParams) -> (), Account;
-    /// A page of a room's history, going back from its newest event or from
-    /// where the page before ended. It comes straight from the homeserver and
-    /// touches no timeline: it is for indexing, not for showing.
-    "room.history" => RoomHistory(HistoryParams) -> History, Account;
     /// Gets a room ready before it is opened: its live timeline is built and
     /// holds a screenful of events, so that opening it shows them at once.
     /// The UI asks when the pointer or the keyboard focus reaches a room; the
     /// rooms with the latest activity are readied without being asked for.
     "room.warm" => RoomWarm(WarmParams) -> (), Account;
+    /// Searches the messages indexed on this device (see `search.rs`).
+    "search.messages" => SearchMessages(SearchParams) -> SearchPage, Account;
+    /// How many indexed messages a search would find.
+    "search.count" => SearchCount(SearchFilter) -> u64, Account;
+    /// Values a search filter can take, from what is indexed.
+    "search.suggest" => SearchSuggest(SuggestParams) -> Vec<String>, Account;
+    /// Custom emoji reacted with in indexed messages, by shortcode.
+    "search.emoji" => SearchEmoji(EmojiParams) -> Vec<EmojiAlias>, Account;
+    /// One indexed message, as a search would find it; `null` when it is
+    /// not in the index.
+    "search.message" => SearchMessage(MessageParams) -> Option<SearchHit>, Account;
+    /// Picks a room to have its history indexed too, or takes that back.
+    "search.pickRoom" => SearchPickRoom(PickRoomParams) -> (), Account;
+    /// Deletes what is indexed of a room and takes back its pick.
+    "search.forgetRoom" => SearchForgetRoom(ForgetRoomParams) -> (), Account;
+    /// Deletes the whole index.
+    "search.reset" => SearchReset(ResetIndexParams) -> (), Account;
+    /// Turns indexing on this device on or off.
+    "search.setIndexing" => SearchSetIndexing(SetIndexingParams) -> (), Account;
 
     "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
     /// Opens the account's recovery with its key or passphrase: this device
@@ -494,9 +511,8 @@ streams! {
     /// it, again whenever the user's identity or the account's own changes,
     /// and when a verification is done.
     "userVerification" => UserVerificationStream(UserParams) -> Shape::Value, UserVerification, Account;
-    /// What the latest sync brought for an encrypted room, decrypted; `null`
-    /// before the first. Not a state to look at: each snapshot is a delivery.
-    "roomEvents" => RoomEventsStream(Empty) -> Shape::Value, Option<RoomEvents>, Account;
+    /// The state of the search index: whether it runs, and its rooms.
+    "searchIndex" => SearchIndexStream(Empty) -> Shape::Value, IndexState, Account;
     /// The latest event to notify about, once one arrived after the first
     /// sync; `null` before.
     "notifications" => Notifications(Empty) -> Shape::Value, Option<Notification>, Account;

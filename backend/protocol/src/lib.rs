@@ -13,12 +13,12 @@ pub mod common;
 pub mod crypto;
 pub mod devices;
 pub mod envelope;
-pub mod events;
 pub mod media;
 pub mod notifications;
 pub mod profile;
 mod redact;
 pub mod rooms;
+pub mod search;
 pub mod session;
 pub mod table;
 pub mod timeline;
@@ -32,4 +32,4 @@ pub use table::*;
 /// Bumped on every incompatible change. Web and native bundle the UI and the
 /// backend together; only a bouncer can differ, and it refuses a UI whose
 /// major version is not its own.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;

@@ -43,7 +43,7 @@ use matrix_sdk_ui::timeline::{
 };
 use serde_json::{Value, json};
 
-use super::Active;
+use super::{Active, ledger::Viewing};
 use crate::{
     conn::Emitter,
     error::{Context, Result},
@@ -66,9 +66,16 @@ struct Key {
     show_hidden: bool,
 }
 
+/// A built timeline, by what it was built for.
+type Built = (Key, Arc<SdkTimeline>, Option<Viewing>);
+
 #[derive(Default)]
 pub(crate) struct Timelines {
-    built: tokio::sync::Mutex<VecDeque<(Key, Arc<SdkTimeline>)>>,
+    /// The timelines built, with what keeps the unread counts from paging a
+    /// room back while it has a live timeline: the timeline pages it back
+    /// itself, and two of them paging one room back at once were seen to
+    /// leave the timeline without its newest events.
+    built: tokio::sync::Mutex<VecDeque<Built>>,
     /// The JSON of events this device sent, by transaction ID, for showing
     /// their local echoes exactly as sent.
     sent: Mutex<VecDeque<(String, Value)>>,
@@ -140,8 +147,8 @@ impl Timelines {
             .lock()
             .await
             .iter()
-            .filter(|(key, _)| key.room_id == room_id && key.focus == Focus::Live)
-            .map(|(key, _)| key.show_hidden)
+            .filter(|(key, ..)| key.room_id == room_id && key.focus == Focus::Live)
+            .map(|(key, ..)| key.show_hidden)
             .collect()
     }
 
@@ -152,8 +159,8 @@ impl Timelines {
             .lock()
             .await
             .iter()
-            .filter(|(key, _)| key.focus == Focus::Live)
-            .map(|(key, _)| key.room_id.clone())
+            .filter(|(key, ..)| key.focus == Focus::Live)
+            .map(|(key, ..)| key.room_id.clone())
             .collect();
         rooms.sort();
         rooms.dedup();
@@ -653,7 +660,7 @@ impl Active {
     ) -> Result<Arc<SdkTimeline>> {
         let room_id = Self::room_id(room_id)?;
         let mut built = self.timelines.built.lock().await;
-        let found = built.iter().position(|(key, _)| {
+        let found = built.iter().position(|(key, ..)| {
             key.room_id == room_id
                 && &key.focus == focus
                 && show_hidden.is_none_or(|h| key.show_hidden == h)
@@ -695,6 +702,7 @@ impl Active {
         }
         let timeline = Arc::new(builder.build().await.context("opening the timeline")?);
 
+        let viewing = matches!(focus, Focus::Live).then(|| self.book.pacer().viewing(&room_id));
         built.push_back((
             Key {
                 room_id,
@@ -702,6 +710,7 @@ impl Active {
                 show_hidden,
             },
             timeline.clone(),
+            viewing,
         ));
         // Drop the least recently used timelines nothing holds any more.
         let mut excess = built.len().saturating_sub(KEPT);
@@ -720,7 +729,7 @@ impl Active {
         // members it has no room membership for. The call replaces the whole
         // set, so it names every room that still has a timeline.
         let mut rooms: Vec<&matrix_sdk::ruma::RoomId> =
-            built.iter().map(|(key, _)| &*key.room_id).collect();
+            built.iter().map(|(key, ..)| &*key.room_id).collect();
         rooms.sort();
         rooms.dedup();
         self.sync
@@ -747,13 +756,18 @@ impl Active {
         params: TimelineParams,
         emitter: &Emitter,
     ) -> Result<()> {
+        let acting = self.book.pacer().acting();
         let timeline = self
             .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
             .await?;
+        drop(acting);
         let room = self.room(&params.room_id)?;
+        // While the room is open, the unread counts fetch none of its
+        // history: the timeline does, as the user scrolls.
+        let _viewing = self.book.pacer().viewing(room.room_id());
         let mut rules = self.unread_rules.subscribe();
-        let mut renamed = self.chases.matcher.renamed();
-        let mut refreshed = self.chases.matcher.refreshed();
+        let mut renamed = self.book.matcher.renamed();
+        let mut refreshed = self.book.matcher.refreshed();
         rules.mark_unchanged();
         renamed.mark_unchanged();
         refreshed.mark_unchanged();
@@ -762,8 +776,8 @@ impl Active {
                 rules: self.rules(),
                 room_id: room.room_id().to_owned(),
                 user_id: self.user_id.clone(),
-                name: self.chases.matcher.name(&room).await,
-                power: self.chases.matcher.power(&room).await,
+                name: self.book.matcher.name(&room).await,
+                power: self.book.matcher.power(&room).await,
             }
         };
         let mut marks = marks_now().await;
@@ -821,6 +835,8 @@ impl Active {
     }
 
     pub(super) async fn paginate(&self, params: PaginateParams) -> Result<Paginated> {
+        // History for the unread counts waits for this.
+        let _acting = self.book.pacer().acting();
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let reached_end = match params.dir {
             Direction::Back => timeline.paginate_backwards(params.count).await,
@@ -1288,11 +1304,6 @@ impl Active {
             }
         }
         let room = timeline.room();
-        // A thread's receipt leaves the room's own receipts where they were,
-        // and the homeserver's counts with them.
-        if !matches!(params.focus, Focus::Thread { .. }) {
-            self.chases.marked_read(room.room_id());
-        }
         if room.is_marked_unread() {
             room.set_unread_flag(false)
                 .await

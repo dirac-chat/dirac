@@ -4,8 +4,6 @@ import { cryptoCallbacks } from './secretStorageKeys';
 import { clearNavToActivePathStore } from '../app/state/navToActivePath';
 import { deleteLastActivePath } from '../app/pages/lastActivePath';
 import { syncSessionToSW } from '../sw-session';
-import { getMessageIndexClient } from '../app/features/message-index/MessageIndexClient';
-import { destroyBackfillManager } from '../app/features/message-index/BackfillManager';
 import { clearMessageCache } from '../app/plugins/message-cache';
 import { clearMediaCache } from '../app/utils/media-cache';
 import { clearPackMediaStore } from '../app/utils/pack-media-store';
@@ -82,18 +80,6 @@ export const logoutClient = async (mx: MatrixClient) => {
   mx.stopClient();
   stopEmojiUsageTracking(mx);
   stopThreadLocalEcho(mx);
-
-  // Clean up message index
-  destroyBackfillManager();
-  try {
-    const indexClient = getMessageIndexClient();
-    if (indexClient.isInitialized()) {
-      await indexClient.deleteDatabase();
-      await indexClient.close();
-    }
-  } catch {
-    // ignore message index cleanup errors
-  }
 
   try {
     await mx.logout();

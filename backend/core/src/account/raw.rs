@@ -78,12 +78,15 @@ impl Active {
             .access_token()
             .ok_or_else(|| BackendError::internal("no access token"))?;
         let sends_body = body.is_some() || matches!(method, Method::POST | Method::PUT);
-        let mut request = self
-            .client
-            .http_client()
-            .raw()
-            .request(method, url)
-            .bearer_auth(token);
+        let http = self.client.http_client();
+        // A body goes over the client whose redirects never send it to
+        // another origin.
+        let client = if sends_body {
+            http.raw_for_bodies()
+        } else {
+            http.raw()
+        };
+        let mut request = client.request(method, url).bearer_auth(token);
         let length = body.as_ref().map_or(0, |(_, bytes)| bytes.len());
         if let Some((content_type, bytes)) = body {
             request = request.header(CONTENT_TYPE, content_type).body(bytes);
@@ -101,12 +104,12 @@ impl Active {
         let response = request
             .send()
             .await
-            .map_err(|e| BackendError::new(ErrorCode::Network, e.to_string()))?;
+            .map_err(|e| crate::error::from_reqwest(&e))?;
         let status = response.status();
         let bytes = response
             .bytes()
             .await
-            .map_err(|e| BackendError::new(ErrorCode::Network, e.to_string()))?;
+            .map_err(|e| crate::error::from_reqwest(&e))?;
         let body: Value = if bytes.is_empty() {
             Value::Null
         } else {

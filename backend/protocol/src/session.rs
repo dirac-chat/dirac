@@ -15,6 +15,13 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub sync_error: Option<String>,
+    /// Why the homeserver cannot be reached, while `sync` is `offline` or
+    /// `error` and the reason is one the user can act on: its certificate
+    /// was refused (`certificate`), or it would be reached in cleartext
+    /// (`insecure`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unreachable: Option<crate::BackendError>,
     /// False until the first sync response has been applied. A room list
     /// rendered before that is a cached one, or empty on a first login.
     pub room_list_loaded: bool,

@@ -1,6 +1,8 @@
 //! One room: the `room`, `members`, `typing` and `accountData` streams, and
 //! the commands that act on a room.
 
+use std::sync::Arc;
+
 use dirac_protocol::{
     BackendError, Json, RawRequestParams,
     rooms::{
@@ -34,8 +36,9 @@ use tokio::sync::{broadcast::error::RecvError, mpsc};
 
 use super::{
     Active,
+    ledger::Book,
     rooms::summarize,
-    unread::{Chases, Rules, Touch},
+    unread::{Rules, Touch},
 };
 use crate::{
     conn::Emitter,
@@ -273,7 +276,7 @@ fn state_event_of(event: &Value) -> Option<RoomStateEvent> {
     })
 }
 
-async fn details(room: &Room, rules: &Rules, chases: &Chases) -> RoomDetails {
+async fn details(room: &Room, rules: &Arc<Rules>, book: &Book) -> RoomDetails {
     let power_levels = match room
         .get_state_event(StateEventType::RoomPowerLevels, "")
         .await
@@ -295,7 +298,7 @@ async fn details(room: &Room, rules: &Rules, chases: &Chases) -> RoomDetails {
         _ => None,
     };
     RoomDetails {
-        summary: summarize(room, rules, chases).await,
+        summary: summarize(room, rules, book).await,
         alt_aliases: room.alt_aliases().iter().map(|a| a.to_string()).collect(),
         version: room.version().map(|v| v.to_string()),
         creators: room
@@ -338,7 +341,7 @@ impl Active {
         futures_util::pin_mut!(changes);
         let mut last = None;
         loop {
-            let details = details(&room, &self.rules(), &self.chases).await;
+            let details = details(&room, &self.rules(), &self.book).await;
             if last.as_ref() != Some(&details) {
                 emitter.snap(&details);
                 last = Some(details);
@@ -772,25 +775,46 @@ impl Active {
             .map(|s| OwnedServerName::try_from(s.as_str()))
             .collect::<std::result::Result<_, _>>()
             .map_err(|e| BackendError::bad_request(format!("via: {e}")))?;
-        let room = self
-            .client
-            .join_room_by_id_or_alias(&target, &via)
-            .await
-            .context("joining")?;
+        if let Ok(room_id) = <&RoomId>::try_from(target.as_str()) {
+            self.note_membership_action(room_id);
+        }
+        let joined = self.client.join_room_by_id_or_alias(&target, &via).await;
+        if let Ok(room_id) = <&RoomId>::try_from(target.as_str()) {
+            self.note_membership_action(room_id);
+        }
+        let room = joined.context("joining")?;
+        self.note_membership_action(room.room_id());
         Ok(RoomIdResult {
             room_id: room.room_id().to_string(),
         })
     }
 
     pub(super) async fn leave(&self, params: RoomParams) -> Result<()> {
-        self.room(&params.room_id)?.leave().await.context("leaving")
+        let room = self.room(&params.room_id)?;
+        self.note_membership_action(room.room_id());
+        let left = room.leave().await;
+        self.note_membership_action(room.room_id());
+        left.context("leaving")
     }
 
     pub(super) async fn forget(&self, params: RoomParams) -> Result<()> {
-        self.room(&params.room_id)?
-            .forget()
-            .await
-            .context("forgetting the room")
+        let room = match self.room(&params.room_id) {
+            Ok(room) => room,
+            // Forgotten already: asked again, what the search index may
+            // still have of it goes, as the first time could not.
+            Err(error) => {
+                return match self.search_room_forgotten(&params.room_id).await {
+                    Ok(()) => Ok(()),
+                    Err(_) => Err(error),
+                };
+            }
+        };
+        self.note_membership_action(room.room_id());
+        let forgotten = room.forget().await;
+        self.note_membership_action(room.room_id());
+        forgotten.context("forgetting the room")?;
+        // Nothing of a forgotten room stays searchable on this device.
+        self.search_room_forgotten(room.room_id().as_str()).await
     }
 
     pub(super) async fn invite(&self, params: MemberActionParams) -> Result<()> {

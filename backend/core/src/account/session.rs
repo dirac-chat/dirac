@@ -23,8 +23,8 @@ use matrix_sdk_ui::{
 };
 
 use super::{
-    Active, Inner,
-    unread::{self, RoomKind, Rules, Touch},
+    Active, Inner, ledger,
+    unread::{Rules, Touch},
 };
 use crate::{conn::Emitter, error::Result, util::boxed};
 
@@ -102,6 +102,9 @@ impl Active {
             homeserver: self.client.homeserver().to_string(),
             sync,
             sync_error,
+            unreachable: matches!(sync, SyncState::Offline | SyncState::Error)
+                .then(|| self.unreachable.get())
+                .flatten(),
             room_list_loaded,
             room_count,
             recovery,
@@ -124,6 +127,7 @@ impl Active {
             boxed(self.client.encryption().verification_state().map(|_| ())),
             boxed(self.ended.subscribe().map(|_| ())),
             boxed(self.reset_unfinished.subscribe().map(|_| ())),
+            boxed(self.unreachable.subscribe().map(|_| ())),
         ]);
         let mut last = None;
         loop {
@@ -140,16 +144,12 @@ impl Active {
 
     /// What one room adds to the account's totals: its counts after the
     /// rules, as the room list shows them.
-    async fn room_totals(&self, room_id: &RoomId, rules: &Rules) -> Option<UnreadTotals> {
+    async fn room_totals(&self, room_id: &RoomId, rules: &Arc<Rules>) -> Option<UnreadTotals> {
         let room = self.client.get_room(room_id)?;
         if room.state() != RoomState::Joined || room.is_space() {
             return None;
         }
-        let kind = RoomKind {
-            direct: room.is_direct().await.unwrap_or(false),
-            encrypted: room.encryption_state().is_encrypted(),
-        };
-        let unread = unread::unread(&room, rules, &self.chases, kind).await;
+        let unread = ledger::as_unread(rules, &room, &self.book.shown(&room, rules).await);
         Some(UnreadTotals {
             notifications: unread.notifications,
             mentions: unread.mentions,
@@ -209,6 +209,38 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
             });
         }
     };
+
+    // While the sync is offline or failing, the homeserver is asked why,
+    // as the SDK's client would meet it, at once and then every minute: a
+    // refused certificate is said as such instead of "reconnecting".
+    #[cfg(not(target_family = "wasm"))]
+    let diagnosis = {
+        let active = active.clone();
+        async move {
+            let mut states = active.sync.state();
+            loop {
+                let state = states.get();
+                if matches!(state, State::Offline | State::Error(_)) && !active.ended.get() {
+                    let base = active.client.homeserver().to_string();
+                    let why =
+                        crate::transport::why_unreachable(active.client.http_client().raw(), &base)
+                            .await;
+                    active.unreachable.set_if_not_eq(why);
+                    tokio::select! {
+                        next = states.next() => if next.is_none() { return },
+                        () = sleep(Duration::from_secs(60)) => {}
+                    }
+                } else {
+                    active.unreachable.set_if_not_eq(None);
+                    if states.next().await.is_none() {
+                        return;
+                    }
+                }
+            }
+        }
+    };
+    #[cfg(target_family = "wasm")]
+    let diagnosis = async {};
 
     let mut sync_states = active.sync.state();
     let mut ended = active.ended.subscribe();
@@ -286,14 +318,14 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
     // none of its own.
     let names = async {
         let mut summary = inner.summary.subscribe();
-        let matcher = &active.chases.matcher;
+        let matcher = &active.book.matcher;
         matcher.set_global_name(summary.get().display_name);
         while let Some(current) = summary.next().await {
             matcher.set_global_name(current.display_name);
         }
     };
     tokio::select! {
-        _ = async { futures_util::join!(profile, updates) } => {}
+        _ = async { futures_util::join!(profile, updates, diagnosis) } => {}
         _ = names => {}
     }
 }
