@@ -162,6 +162,12 @@ widgetId: string,
 url: string, };
 
 /**
+ * The call a request is about, by the `callId` its `call` stream started
+ * with.
+ */
+export type CallRefParams = { callId: string, };
+
+/**
  * What the `call` stream carries. Each snapshot is one delivery, not a
  * state: none may be skipped.
  */
@@ -2093,7 +2099,7 @@ export interface Commands {
   'homeserver.features': { params: Empty; result: HomeserverFeatures };
   'call.fromWidget': { params: FromWidgetParams; result: null };
   'call.transports': { params: Empty; result: RtcTransports };
-  'call.oldServers': { params: RoomParams; result: OldCallServers };
+  'call.oldServers': { params: CallRefParams; result: OldCallServers };
   'call.decline': { params: DeclineParams; result: null };
   'raw.request': { params: RawRequestParams; result: JsonValue };
 }

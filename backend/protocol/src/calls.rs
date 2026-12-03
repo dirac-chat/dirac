@@ -105,6 +105,14 @@ pub struct DeclineParams {
     pub event_id: String,
 }
 
+/// The call a request is about, by the `callId` its `call` stream started
+/// with.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CallRefParams {
+    pub call_id: String,
+}
+
 /// The devices in a room's call whose call server answers only the token
 /// requests of older versions of Element Call (`/sfu/get`, not
 /// `/get_token`): the version the app carries gets no media from them.

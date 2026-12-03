@@ -1,5 +1,5 @@
 import type { BackendClient, BackendError } from '../../../backend/client';
-import type { CallUpdate } from '../../../backend/protocol.gen';
+import type { CallUpdate, OldCallServer } from '../../../backend/protocol.gen';
 
 /**
  * The message bridge between Element Call's iframe and the backend's widget
@@ -156,6 +156,18 @@ export class CallBridge extends EventTarget {
   /** Whether the driver has told the widget what it may do. */
   get ready(): boolean {
     return this.readyState;
+  }
+
+  /**
+   * The devices in this call whose call server only older versions of
+   * Element Call get media through (`call.oldServers`): none before the call
+   * runs or once it is over.
+   */
+  oldServers(): Promise<OldCallServer[]> {
+    if (this.callId === undefined || this.stopped) return Promise.resolve([]);
+    return this.options.client
+      .request('call.oldServers', { callId: this.callId }, this.options.account)
+      .then((servers) => servers.members);
   }
 
   /** Lets go of the widget and ends the call's Matrix side. */

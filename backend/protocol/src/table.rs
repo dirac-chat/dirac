@@ -480,9 +480,10 @@ commands! {
     "call.fromWidget" => CallFromWidget(FromWidgetParams) -> (), Account;
     /// The RTC transports a call of the account can use.
     "call.transports" => CallTransports(Empty) -> RtcTransports, Account;
-    /// The devices in a room's call whose call server only older versions
-    /// of Element Call can get media through.
-    "call.oldServers" => CallOldServers(RoomParams) -> OldCallServers, Account;
+    /// The devices in the running call whose call server only older
+    /// versions of Element Call can get media through. Only for the window
+    /// whose stream runs the call; fails `not_found` for any other.
+    "call.oldServers" => CallOldServers(CallRefParams) -> OldCallServers, Account;
     /// Declines a call that rings: it stops ringing on every device of the
     /// account's, and the caller learns of it.
     "call.decline" => CallDecline(DeclineParams) -> (), Account;

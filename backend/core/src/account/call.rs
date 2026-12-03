@@ -258,12 +258,50 @@ const SERVER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 /// `/sfu/get` with (none when it did not answer, or its answer could not be
 /// read). Any answer but "no such endpoint" means it has the endpoint.
 fn only_older_endpoint(get_token: Option<u16>, sfu_get: Option<u16>) -> Option<bool> {
-    let has = |status: Option<u16>| status.map(|status| !matches!(status, 404 | 405));
-    match (has(get_token), has(sfu_get)) {
-        (Some(true), _) => Some(false),
-        (_, Some(true)) => Some(true),
-        // Neither: not a call server this can tell anything about.
+    // An endpoint is there when the server answers it as one: a success, or
+    // a refusal of the request (which has no token); missing when it says it
+    // has no such thing. A server error, or no answer, says neither.
+    let there = |status: Option<u16>| match status {
+        Some(404 | 405) => Some(false),
+        Some(status) if (200..500).contains(&status) => Some(true),
         _ => None,
+    };
+    match (there(get_token), there(sfu_get)) {
+        (Some(true), _) => Some(false),
+        (Some(false), Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether a call server's address is one on the internet, which the native
+/// app may ask without reaching into the network it runs in: HTTPS, at a
+/// name or a public address.
+fn reachable_publicly(url: &url::Url) -> bool {
+    if url.scheme() != "https" {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name.contains('.') && name != "localhost" && !name.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => {
+            !(ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.is_documentation()
+                || ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64)
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            !(ip.is_loopback()
+                || ip.is_unspecified()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip.to_ipv4_mapped().is_some())
+        }
+        None => false,
     }
 }
 
@@ -651,8 +689,23 @@ impl Active {
     /// takes only the token requests of older versions of Element Call. The
     /// one the app carries asks only `/get_token`, from the call's frame, and
     /// gets no media from them; the call view says so.
-    pub(crate) async fn old_call_servers(&self, room_id: &str) -> Result<OldCallServers> {
-        let room = self.room(room_id)?;
+    pub(crate) async fn old_call_servers(
+        &self,
+        call_id: &str,
+        asking: &Arc<Connection>,
+    ) -> Result<OldCallServers> {
+        // Only the running call's, for the window that runs it: the servers
+        // asked are those of the devices in that call.
+        let room_id = {
+            let current = self.calls.current.lock().unwrap();
+            match current.as_ref() {
+                Some(running) if running.id == call_id && hosted_by(&running.conn, asking) => {
+                    running.room_id.clone()
+                }
+                _ => return Err(BackendError::not_found("the call is over")),
+            }
+        };
+        let room = self.room(room_id.as_str())?;
         let own = (self.user_id.to_string(), self.device_id());
         let devices = call_members::devices_in(&room).await;
         let mut asked: Vec<(String, Option<bool>)> = Vec::new();
@@ -668,7 +721,7 @@ impl Active {
             let Ok(parsed) = url::Url::parse(url) else {
                 continue;
             };
-            if !matches!(parsed.scheme(), "https" | "http") {
+            if !reachable_publicly(&parsed) {
                 continue;
             }
             let found = match asked.iter().find(|(u, _)| u == url) {
@@ -720,11 +773,13 @@ impl Active {
             }
         };
         let get_token = status("/get_token").await;
-        let found = if get_token.is_some_and(|s| !matches!(s, 404 | 405)) {
-            Some(false)
-        } else {
-            only_older_endpoint(get_token, status("/sfu/get").await)
+        // The older endpoint is asked only of a server that says it lacks
+        // the current one.
+        let sfu_get = match get_token {
+            Some(404 | 405) => status("/sfu/get").await,
+            _ => None,
         };
+        let found = only_older_endpoint(get_token, sfu_get);
         let mut servers = self.calls.servers.lock().unwrap();
         servers.retain(|_, (at, _)| now.saturating_sub(*at) < SERVER_REMEMBERED_MS);
         servers.insert(url.to_owned(), (now, found));
@@ -1637,9 +1692,11 @@ mod tests {
         assert_eq!(only_older_endpoint(Some(401), Some(404)), Some(false));
         assert_eq!(only_older_endpoint(Some(404), Some(400)), Some(true));
         assert_eq!(only_older_endpoint(Some(405), Some(401)), Some(true));
-        // In a browser an older server's 404 may not be readable at all.
-        assert_eq!(only_older_endpoint(None, Some(400)), Some(true));
-        // Neither answers: nothing is said.
+        // What does not say the current endpoint is missing says nothing:
+        // no answer, or a server error, at either.
+        assert_eq!(only_older_endpoint(None, Some(400)), None);
+        assert_eq!(only_older_endpoint(Some(404), Some(500)), None);
+        assert_eq!(only_older_endpoint(Some(502), Some(400)), None);
         assert_eq!(only_older_endpoint(None, None), None);
         assert_eq!(only_older_endpoint(Some(404), Some(404)), None);
         assert_eq!(only_older_endpoint(Some(404), None), None);
@@ -1658,6 +1715,31 @@ mod tests {
         let answer = transports_answer(&mut scope, &[], own);
         assert!(answer.get("rtc_transports").is_none());
         assert_eq!(scope.offered_count(), 0);
+    }
+
+    #[test]
+    fn only_a_call_server_on_the_internet_is_asked() {
+        let asked = |url: &str| reachable_publicly(&url::Url::parse(url).unwrap());
+        assert!(asked("https://jwt.example.org/"));
+        assert!(asked("https://203.0.114.7/livekit"));
+        for not in [
+            "http://jwt.example.org",
+            "https://localhost:8080",
+            "https://router",
+            "https://jwt.localhost",
+            "https://127.0.0.1",
+            "https://10.1.2.3",
+            "https://172.16.0.1",
+            "https://169.254.1.1",
+            "https://100.64.0.1",
+            "https://0.0.0.0",
+            "https://[::1]",
+            "https://[fd00::1]",
+            "https://[fe80::1]",
+            "https://[::ffff:10.0.0.1]",
+        ] {
+            assert!(!asked(not), "{not}");
+        }
     }
 
     #[test]

@@ -961,9 +961,12 @@ impl Inner {
             Request::CallTransports(_) => {
                 reply::<CallTransports>(self.active().await?.rtc_transports().await?)
             }
-            Request::CallOldServers(p) => {
-                reply::<CallOldServers>(self.active().await?.old_call_servers(&p.room_id).await?)
-            }
+            Request::CallOldServers(p) => reply::<CallOldServers>(
+                self.active()
+                    .await?
+                    .old_call_servers(&p.call_id, asker.connection())
+                    .await?,
+            ),
 
             other => Err(BackendError::bad_request(format!(
                 "{} is not an account command",
