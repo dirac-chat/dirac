@@ -424,6 +424,124 @@ async fn two_accounts_talk_and_survive_a_restart() {
     })
     .await;
 
+    // Bob sees what the custom emoji is called, and joins the reaction under
+    // that name, as the reaction's button does.
+    let bob_reply_item_id = ui
+        .wait(
+            bob_timeline,
+            "the shortcode of the reaction at Bob's",
+            |r| {
+                r.list
+                    .iter()
+                    .find(|item| {
+                        item["body"]["content"]["body"] == "a reply"
+                            && item["reactions"][0]["shortcode"] == "party"
+                    })
+                    .and_then(|item| item["id"].as_str().map(ToOwned::to_owned))
+            },
+        )
+        .await;
+    // A reaction Bob picks counts for more than one he joins, even when the
+    // join is newer.
+    let bob_emoji = ui
+        .subscribe::<p::RecentEmojiStream>(Some(&bob), Empty {})
+        .await;
+    let first_item_id = ui
+        .wait(bob_timeline, "Alice's message at Bob's", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| body.starts_with("first") && item["eventId"].is_string())
+                .and_then(|(item, _)| item["id"].as_str().map(ToOwned::to_owned))
+        })
+        .await;
+    ui.request::<p::TimelineReact>(
+        Some(&bob),
+        ReactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: first_item_id,
+            key: "👀".to_owned(),
+            shortcode: None,
+            join: None,
+        },
+    )
+    .await;
+    ui.wait(bob_emoji, "Bob's picked reaction to be learned", |r| {
+        (recent_keys(r, "reaction") == ["👀"]).then_some(())
+    })
+    .await;
+    let join_params = ReactParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        item_id: bob_reply_item_id.clone(),
+        key: "mxc://example.org/party".to_owned(),
+        shortcode: Some("party".to_owned()),
+        join: Some(true),
+    };
+    ui.request::<p::TimelineReact>(Some(&bob), join_params.clone())
+        .await;
+    let senders_of_party = |count: usize| {
+        move |r: &support::Replica| {
+            r.list
+                .iter()
+                .any(|item| {
+                    item["body"]["content"]["body"] == "a reply"
+                        && item["reactions"][0]["senders"]
+                            .as_array()
+                            .is_some_and(|senders| senders.len() == count)
+                })
+                .then_some(())
+        }
+    };
+    ui.wait(
+        alice_timeline,
+        "Bob to join the reaction",
+        senders_of_party(2),
+    )
+    .await;
+    ui.wait(bob_emoji, "Bob's joined reaction to count for less", |r| {
+        (recent_keys(r, "reaction") == ["👀", "mxc://example.org/party"]).then_some(())
+    })
+    .await;
+    let history = ui
+        .request::<p::RawRequest>(
+            Some(&alice),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/messages"),
+                query: Some(vec![
+                    ("dir".to_owned(), "b".to_owned()),
+                    ("limit".to_owned(), "30".to_owned()),
+                ]),
+                body: None,
+            },
+        )
+        .await;
+    let joined_reaction = history["chunk"]
+        .as_array()
+        .and_then(|events| {
+            events
+                .iter()
+                .find(|event| event["type"] == "m.reaction" && event["sender"] == bob.as_str())
+        })
+        .unwrap_or_else(|| panic!("Bob's reaction is not in the history: {history}"));
+    assert_eq!(
+        joined_reaction["content"]["shortcode"], "party",
+        "{joined_reaction}"
+    );
+    ui.request::<p::TimelineReact>(Some(&bob), join_params)
+        .await;
+    ui.wait(
+        alice_timeline,
+        "Bob to leave the reaction",
+        senders_of_party(1),
+    )
+    .await;
+    ui.wait(bob_emoji, "the reaction Bob left to stop counting", |r| {
+        (recent_keys(r, "reaction") == ["👀"]).then_some(())
+    })
+    .await;
+
     // The same reaction again removes it.
     ui.request::<p::TimelineReact>(
         Some(&alice),
@@ -545,6 +663,14 @@ async fn two_accounts_talk_and_survive_a_restart() {
             .iter()
             .any(|(_, body)| *body == "first, edited")
             .then_some(())
+    })
+    .await;
+    // What Bob's device learned is kept on it, with no other device around.
+    let bob_emoji = ui
+        .subscribe::<p::RecentEmojiStream>(Some(&bob), Empty {})
+        .await;
+    ui.wait(bob_emoji, "Bob's recent emoji after a restart", |r| {
+        (recent_keys(r, "reaction") == ["👀"]).then_some(())
     })
     .await;
 
