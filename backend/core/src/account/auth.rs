@@ -1195,6 +1195,7 @@ impl Inner {
             resetting: Default::default(),
             reset_unfinished: eyeball::SharedObservable::new(false),
             resets_done: Default::default(),
+            membership_actions: Default::default(),
             ended: eyeball::SharedObservable::new(false),
             queue_gate: Default::default(),
             restore: eyeball::SharedObservable::new(None),

@@ -13,11 +13,12 @@
 //!
 //! A room the account is no longer in is recorded as a sync would have: left
 //! or banned, with the account's own member event when the homeserver lets it
-//! read that, and only if the sync has not changed the room meanwhile.
-//! Nothing but reads go to the homeserver: leaving through the SDK would also
-//! leave the room's predecessors, which the account may still be in. A room
-//! recorded so is looked at again in later passes and goes back to joined
-//! when the homeserver says the account is in it after all.
+//! read that, and only if neither the sync nor this client changed the room
+//! meanwhile. The other way round, a room this device has as left or banned
+//! that the homeserver lists goes back to joined when the account's own member
+//! event says so: that corrects a wrong mark as it corrects a join the sync
+//! lost. Nothing but reads go to the homeserver: leaving through the SDK would
+//! also leave the room's predecessors, which the account may still be in.
 //!
 //! The other gap filled here is the account's own membership of each room,
 //! which some servers do not send; see `own_membership_task`.
@@ -48,9 +49,6 @@ use crate::error::{Context, Result};
 /// the server does signal arrive within the first few sync responses.
 const SETTLE: Duration = Duration::from_secs(20);
 const INTERVAL: Duration = Duration::from_secs(30 * 60);
-/// Where the rooms this comparison recorded as left or banned are kept, in
-/// the account's store, so that a later pass can take a wrong mark back.
-const MARKED: &[u8] = b"chat.dirac.reconcile.marked";
 
 /// What the homeserver said of the account's membership of a room. Each
 /// carries the account's own member event, when the homeserver sent it whole.
@@ -80,7 +78,7 @@ enum Asked {
 pub(crate) struct Pass {
     /// Rooms recorded as left or banned.
     pub marked: usize,
-    /// Rooms an earlier pass recorded, back to joined.
+    /// Rooms this device had as left or banned, back to joined.
     pub restored: usize,
 }
 
@@ -129,12 +127,14 @@ fn said(answer: &Value, room_id: &RoomId, user_id: &str) -> Option<Said> {
     })
 }
 
-/// Whether the homeserver asked to be left alone for a while.
-fn rate_limited(error: &BackendError) -> bool {
+/// Whether an error ends the pass: the homeserver asked to be left alone for
+/// a while, or did not take the access token (the next pass uses the token
+/// the session has by then).
+fn ends_pass(error: &BackendError) -> bool {
     error
         .matrix
         .as_ref()
-        .is_some_and(|m| m.status == 429 || m.errcode == "M_LIMIT_EXCEEDED")
+        .is_some_and(|m| m.status == 429 || m.status == 401 || m.errcode == "M_LIMIT_EXCEEDED")
 }
 
 impl Active {
@@ -172,48 +172,51 @@ impl Active {
         let answer = self
             .send_raw(Method::GET, "/_matrix/client/v3/joined_rooms", None, None)
             .await?;
-        let rooms = answer
+        // One entry that is not a room ID, and the list as a whole is not
+        // trusted: a room missing from it would count as left.
+        let unreadable = || BackendError::internal("the list of joined rooms could not be read");
+        answer
             .get("joined_rooms")
             .and_then(Value::as_array)
-            .ok_or_else(|| BackendError::internal("the list of joined rooms could not be read"))?;
-        Ok(rooms
+            .ok_or_else(unreadable)?
             .iter()
-            .filter_map(Value::as_str)
-            .filter_map(|id| OwnedRoomId::try_from(id).ok())
-            .collect())
+            .map(|id| {
+                id.as_str()
+                    .and_then(|id| OwnedRoomId::try_from(id).ok())
+                    .ok_or_else(unreadable)
+            })
+            .collect()
     }
 
-    async fn marked_rooms(&self) -> BTreeSet<OwnedRoomId> {
-        match self.client.state_store().get_custom_value(MARKED).await {
-            Ok(Some(bytes)) => serde_json::from_slice(&bytes).unwrap_or_default(),
-            Ok(None) => BTreeSet::new(),
-            Err(error) => {
-                tracing::warn!(%error, "could not read the rooms marked as left");
-                BTreeSet::new()
-            }
-        }
+    /// Notes that this client is changing, or changed, its own membership
+    /// of a room, before and after the change.
+    pub(crate) fn note_membership_action(&self, room_id: &RoomId) {
+        let mut actions = self
+            .membership_actions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *actions.entry(room_id.to_owned()).or_default() += 1;
     }
 
-    async fn keep_marked_rooms(&self, rooms: &BTreeSet<OwnedRoomId>) {
-        let bytes = serde_json::to_vec(rooms).unwrap_or_default();
-        if let Err(error) = self
-            .client
-            .state_store()
-            .set_custom_value(MARKED, bytes)
-            .await
-        {
-            tracing::warn!(%error, "could not keep the rooms marked as left");
-        }
+    fn membership_actions(&self, room_id: &RoomId) -> u64 {
+        let actions = self
+            .membership_actions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        actions.get(room_id).copied().unwrap_or(0)
     }
 
     /// Records the account's membership of a room as the homeserver said it,
     /// with the account's own member event if there is one, in one write
     /// under the lock the sync writes under, and only if the room's own
-    /// membership is still `own`, what this pass read before asking.
+    /// membership is still `own`, what this pass read before asking, and this
+    /// client has not joined, left or forgotten the room since the pass's
+    /// snapshot (`actions`).
     async fn record(
         &self,
         room: &Room,
         own: &OwnMembership,
+        actions: u64,
         state: RoomState,
         event: Option<Value>,
     ) -> Result<bool> {
@@ -224,7 +227,9 @@ impl Active {
             .transpose()
             .context("reading the member event")?;
         let changed = room
-            .set_own_membership_if_unchanged(own, state, event)
+            .set_own_membership_if_unchanged(own, state, event, || {
+                self.membership_actions(room.room_id()) == actions
+            })
             .await
             .context("recording the room's membership")?;
         if changed {
@@ -233,8 +238,8 @@ impl Active {
         Ok(changed)
     }
 
-    /// Sends again what the room's queue gave up on while the room was
-    /// wrongly marked: a send first checks that the room is joined, and a
+    /// Sends again what the room's queue gave up on while this device had the
+    /// room as left: a send first checks that the room is joined, and a
     /// failed check stops the request for good, and every request queued in
     /// the room after it. Requests stopped for any other reason stay so.
     async fn resend_after_restore(&self, room: &Room) {
@@ -259,64 +264,63 @@ impl Active {
         }
     }
 
-    /// Compares every room the SDK has as joined with the homeserver, and
-    /// records those the account is confirmed to be out of as left or
-    /// banned; and takes back an earlier pass's mark when the homeserver
-    /// says the account is in the room after all.
+    /// Compares this device's rooms with the homeserver, in two directions,
+    /// each acting only on the account's own member event read from the
+    /// homeserver (or, for a leave, a refusal confirmed by the list):
     ///
-    /// Ends early, with the error, when the homeserver limits it or a list of
-    /// joined rooms cannot be had; what it recorded until then stays.
+    /// - a room joined here and missing from the homeserver's list becomes
+    ///   left or banned when that event says so, or left when it may not be
+    ///   read and a list fetched after the refusal still lacks the room;
+    /// - a room left or banned here and on the homeserver's list becomes
+    ///   joined when that event, whole and valid, says join.
+    ///
+    /// Ends early, with the error, when the homeserver limits it, does not
+    /// take the access token, or a list cannot be had or read; what it
+    /// recorded until then stays.
     pub(crate) async fn reconcile_joined_rooms(&self) -> Result<Pass> {
-        let mut marked = self.marked_rooms().await;
-
         // This device's rooms first: a room joined after the homeserver
-        // answered would otherwise look stale. A room joined after this is
-        // not looked at in this pass.
-        let mut rooms = Vec::new();
-        for room in self.client.rooms() {
-            let looked_at = match room.state() {
-                RoomState::Joined => true,
-                RoomState::Left | RoomState::Banned => marked.contains(room.room_id()),
-                _ => false,
-            };
-            if !looked_at {
-                continue;
-            }
-            match room.own_membership().await {
-                Ok(own) => rooms.push((room, own)),
-                Err(error) => {
-                    tracing::warn!(room = %room.room_id(), %error, "could not read the room's membership")
-                }
-            }
-        }
-        // A marked room that is joined again, or gone, was changed by the
-        // sync or the user: it is no longer this pass's to look after.
-        let still_marked: BTreeSet<OwnedRoomId> = rooms
-            .iter()
-            .filter(|(_, own)| own.state != RoomState::Joined)
-            .map(|(room, _)| room.room_id().to_owned())
+        // answered would otherwise look stale. A room whose state changes
+        // after this is not changed by this pass.
+        let rooms: Vec<(Room, RoomState, u64)> = self
+            .client
+            .rooms()
+            .into_iter()
+            .filter(|room| {
+                matches!(
+                    room.state(),
+                    RoomState::Joined | RoomState::Left | RoomState::Banned
+                )
+            })
+            .map(|room| {
+                let state = room.state();
+                let actions = self.membership_actions(room.room_id());
+                (room, state, actions)
+            })
             .collect();
-        if still_marked != marked {
-            marked = still_marked;
-            self.keep_marked_rooms(&marked).await;
-        }
 
         let server = self.joined_on_server().await?;
         let mut pass = Pass::default();
         let mut refused = Vec::new();
-        for (room, own) in &rooms {
-            let listed = server.contains(room.room_id());
-            let joined = own.state == RoomState::Joined;
-            if joined && listed {
+        for (room, state, actions) in &rooms {
+            let joined = *state == RoomState::Joined;
+            if joined == server.contains(room.room_id()) {
                 continue;
             }
+            let own = match room.own_membership().await {
+                Ok(own) if own.state == *state => own,
+                Ok(_) => continue,
+                Err(error) => {
+                    tracing::warn!(room = %room.room_id(), %error, "could not read the room's membership");
+                    continue;
+                }
+            };
             // Each room is confirmed on its own: the list alone can be out of
             // date by the time it is read.
             let asked = match self.ask_membership(room.room_id()).await {
                 Ok(asked) => asked,
-                Err(error) if rate_limited(&error) => return Err(error),
+                Err(error) if ends_pass(&error) => return Err(error),
                 Err(error) => {
-                    tracing::warn!(room = %room.room_id(), %error, "could not ask about the room's membership");
+                    tracing::warn!(room = %room.room_id(), %error.message, "could not ask about the room's membership");
                     continue;
                 }
             };
@@ -324,34 +328,27 @@ impl Active {
                 (true, Asked::Said(Said::Left(event))) => Some((RoomState::Left, event)),
                 (true, Asked::Said(Said::Banned(event))) => Some((RoomState::Banned, event)),
                 (true, Asked::Refused) => {
-                    refused.push((room, own));
-                    None
+                    refused.push((room, own, *actions));
+                    continue;
                 }
-                (true, _) => None,
-                // A room an earlier pass marked: back to joined when the
-                // account's member event says so, or when the homeserver
-                // lists it and its member event does not say otherwise.
-                (false, Asked::Said(Said::Joined(event))) => Some((RoomState::Joined, event)),
-                (false, Asked::Said(Said::Left(_) | Said::Banned(_))) => None,
-                (false, _) if listed => Some((RoomState::Joined, None)),
-                (false, _) => None,
+                // Only the account's whole, valid join event brings a room
+                // back: not a refusal, an invite, an answer without the event,
+                // nor the list alone.
+                (false, Asked::Said(Said::Joined(Some(event)))) => {
+                    Some((RoomState::Joined, Some(event)))
+                }
+                _ => None,
             };
-            let Some((state, event)) = change else {
+            let Some((new_state, event)) = change else {
                 continue;
             };
-            match self.record(room, own, state, event).await {
+            match self.record(room, &own, *actions, new_state, event).await {
                 Ok(false) => {}
-                Ok(true) if state == RoomState::Joined => {
+                Ok(true) if new_state == RoomState::Joined => {
                     pass.restored += 1;
-                    marked.remove(room.room_id());
-                    self.keep_marked_rooms(&marked).await;
                     self.resend_after_restore(room).await;
                 }
-                Ok(true) => {
-                    pass.marked += 1;
-                    marked.insert(room.room_id().to_owned());
-                    self.keep_marked_rooms(&marked).await;
-                }
+                Ok(true) => pass.marked += 1,
                 Err(error) => {
                     tracing::warn!(room = %room.room_id(), %error.message, "could not record the room's membership")
                 }
@@ -361,17 +358,15 @@ impl Active {
         if !refused.is_empty() {
             // One list, fetched after the last refusal, confirms them all.
             let confirm = self.joined_on_server().await?;
-            for (room, own) in refused {
+            for (room, own, actions) in refused {
                 if confirm.contains(room.room_id()) {
                     continue;
                 }
-                match self.record(room, own, RoomState::Left, None).await {
-                    Ok(false) => {}
-                    Ok(true) => {
-                        pass.marked += 1;
-                        marked.insert(room.room_id().to_owned());
-                        self.keep_marked_rooms(&marked).await;
-                    }
+                match self
+                    .record(room, &own, actions, RoomState::Left, None)
+                    .await
+                {
+                    Ok(changed) => pass.marked += usize::from(changed),
                     Err(error) => {
                         tracing::warn!(room = %room.room_id(), %error.message, "could not record the room's membership")
                     }
@@ -469,6 +464,7 @@ mod tests {
         },
     };
 
+    use dirac_protocol::rooms::{JoinParams, RoomParams};
     use matrix_sdk::{
         StateChanges,
         ruma::events::room::{member::MembershipState, message::RoomMessageEventContent},
@@ -557,9 +553,16 @@ mod tests {
     }
 
     /// The requests the client sends on its own whatever this module does:
-    /// the sync, and the query for other devices' keys, a read sent as POST.
+    /// the sliding sync, the query for other devices' keys (a read sent as
+    /// POST), and the upload of this device's own keys after signing in.
     fn upkeep(method: &str, path: &str) -> bool {
-        method == "POST" && (path.ends_with("/sync") || path == "/_matrix/client/v3/keys/query")
+        method == "POST"
+            && matches!(
+                path,
+                "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync"
+                    | "/_matrix/client/v3/keys/query"
+                    | "/_matrix/client/v3/keys/upload"
+            )
     }
 
     struct Fixture {
@@ -645,25 +648,32 @@ mod tests {
         let lists = AtomicUsize::new(0);
         let (account, active, dir, log) = signed_in(move |received: &Received| {
             let path = received.path.as_str();
-            Some(if received.method == "POST" && path.ends_with("/join") {
-                (
-                    200,
-                    json!({ "room_id": format!("!{}:example.org", name_in(path)?) }),
-                )
-            } else if path.contains("/state/m.room.member/") {
-                state(name_in(path)?)
-            } else if path.contains("/state/m.room.encryption") {
-                (
-                    404,
-                    json!({ "errcode": "M_NOT_FOUND", "error": "not encrypted" }),
-                )
-            } else if received.method == "PUT" && path.contains("/send/") {
-                (200, json!({ "event_id": "$sent" }))
-            } else if path == "/_matrix/client/v3/joined_rooms" {
-                joined(lists.fetch_add(1, SeqCst))
-            } else {
-                return None;
-            })
+            Some(
+                if received.method == "POST" && (path.ends_with("/join") || path.contains("/join/"))
+                {
+                    (
+                        200,
+                        json!({ "room_id": format!("!{}:example.org", name_in(path)?) }),
+                    )
+                } else if path.contains("/state/m.room.member/") {
+                    state(name_in(path)?)
+                } else if path.contains("/state/m.room.encryption") {
+                    (
+                        404,
+                        json!({ "errcode": "M_NOT_FOUND", "error": "not encrypted" }),
+                    )
+                } else if received.method == "PUT" && path.contains("/send/") {
+                    (200, json!({ "event_id": "$sent" }))
+                } else if received.method == "POST"
+                    && (path.ends_with("/leave") || path.ends_with("/forget"))
+                {
+                    (200, json!({}))
+                } else if path == "/_matrix/client/v3/joined_rooms" {
+                    joined(lists.fetch_add(1, SeqCst))
+                } else {
+                    return None;
+                },
+            )
         })
         .await;
         for id in rooms {
@@ -833,43 +843,72 @@ mod tests {
         f.end().await;
     }
 
+    /// Records the room as left on this device, as a sync, a mark or the
+    /// user would have.
+    async fn left_here(f: &Fixture, id: &str) {
+        let room = f.room(id);
+        let own = room.own_membership().await.unwrap();
+        assert!(
+            room.set_own_membership_if_unchanged(&own, RoomState::Left, None, || true)
+                .await
+                .unwrap()
+        );
+    }
+
+    fn restored(n: usize) -> Pass {
+        Pass {
+            marked: 0,
+            restored: n,
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_wrong_mark_is_taken_back_when_the_room_is_listed_again() {
+    async fn a_listed_room_comes_back_only_on_the_accounts_valid_join() {
+        let mut someone_else = member(HALL, "join", "$j");
+        someone_else["state_key"] = json!("@other:example.org");
+        let answers = [
+            refused(404),
+            refused(403),
+            (200, member(HALL, "invite", "$invite")),
+            (200, member(HALL, "knock", "$knock")),
+            (200, json!({ "membership": "join" })),
+            (200, someone_else),
+            (500, json!({ "errcode": "M_UNKNOWN", "error": "down" })),
+        ];
+        for answer in answers {
+            let shown = answer.1.to_string();
+            let f = account_in(&[HALL], move |_| answer.clone(), |_| listing(&[HALL])).await;
+            left_here(&f, HALL).await;
+            assert_eq!(
+                f.active.reconcile_joined_rooms().await.unwrap(),
+                marked(0),
+                "{shown}"
+            );
+            assert_eq!(f.room(HALL).state(), RoomState::Left, "{shown}");
+            f.end().await;
+        }
+
         let f = account_in(
             &[HALL],
-            |_| refused(404),
-            |n| {
-                if n < 2 {
-                    listing(&[])
-                } else {
-                    listing(&[HALL])
-                }
-            },
+            |_| (200, member(HALL, "join", "$back")),
+            |_| listing(&[HALL]),
         )
         .await;
-        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(1));
-        assert_eq!(f.room(HALL).state(), RoomState::Left);
-        f.log.lock().unwrap().clear();
-
+        left_here(&f, HALL).await;
         assert_eq!(
             f.active.reconcile_joined_rooms().await.unwrap(),
-            Pass {
-                marked: 0,
-                restored: 1
-            }
+            restored(1)
         );
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        assert_eq!(f.own_event_id(HALL).await.as_deref(), Some("$back"));
         assert_eq!(f.asked(), ["joined_rooms", "state hall"]);
         assert!(f.only_reads(), "{:?}", f.log);
-        // Joined again, it is an ordinary room for the next pass.
-        f.log.lock().unwrap().clear();
-        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
-        assert_eq!(f.asked(), ["joined_rooms"]);
         f.end().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_wrong_mark_is_taken_back_when_the_member_event_says_joined() {
+    async fn a_wrong_mark_is_corrected_by_the_same_rule() {
+        // Marked on a stale leave, and listed with the account's join later.
         let reads = AtomicUsize::new(0);
         let f = account_in(
             &[HALL],
@@ -880,7 +919,13 @@ mod tests {
                     (200, member(HALL, "join", "$back"))
                 }
             },
-            |_| listing(&[]),
+            |n| {
+                if n == 0 {
+                    listing(&[])
+                } else {
+                    listing(&[HALL])
+                }
+            },
         )
         .await;
         assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(1));
@@ -889,10 +934,7 @@ mod tests {
 
         assert_eq!(
             f.active.reconcile_joined_rooms().await.unwrap(),
-            Pass {
-                marked: 0,
-                restored: 1
-            }
+            restored(1)
         );
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
         assert_eq!(f.own_event_id(HALL).await.as_deref(), Some("$back"));
@@ -900,10 +942,123 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_message_stopped_by_a_wrong_mark_goes_out_once_it_is_taken_back() {
+    async fn a_left_room_not_listed_costs_nothing() {
         let f = account_in(
             &[HALL],
+            |_| (200, member(HALL, "join", "$j")),
+            |_| listing(&[]),
+        )
+        .await;
+        left_here(&f, HALL).await;
+        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
+        assert_eq!(f.asked(), ["joined_rooms"]);
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_room_this_client_just_left_is_not_restored_by_an_earlier_pass() {
+        let gate = Arc::new(Gate::default());
+        let held = gate.clone();
+        let f = account_in(
+            &[HALL],
+            move |_| {
+                held.hold();
+                (200, member(HALL, "join", "$stale-join"))
+            },
+            |_| listing(&[HALL]),
+        )
+        .await;
+        left_here(&f, HALL).await;
+        let active = f.active.clone();
+        let pass = tokio::spawn(async move { active.reconcile_joined_rooms().await });
+        gate.reached().await;
+        // The user's leave finishes while the homeserver answers.
+        f.active
+            .note_membership_action(&RoomId::parse(HALL).unwrap());
+        gate.open();
+        assert_eq!(pass.await.unwrap().unwrap(), marked(0));
+        assert_eq!(f.room(HALL).state(), RoomState::Left);
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn joining_leaving_and_forgetting_here_are_counted() {
+        let f = account_in(
+            &[HALL],
+            |_| (200, member(HALL, "join", "$j")),
+            |_| listing(&[HALL]),
+        )
+        .await;
+        let hall = RoomId::parse(HALL).unwrap();
+        let params = || RoomParams {
+            room_id: HALL.to_owned(),
+        };
+        let mut seen = f.active.membership_actions(&hall);
+        f.active.leave(params()).await.unwrap();
+        assert!(f.active.membership_actions(&hall) > seen);
+        seen = f.active.membership_actions(&hall);
+        f.active.forget(params()).await.unwrap();
+        assert!(f.active.membership_actions(&hall) > seen);
+        seen = f.active.membership_actions(&hall);
+        f.active
+            .join(JoinParams {
+                id_or_alias: HALL.to_owned(),
+                via: vec![],
+            })
+            .await
+            .unwrap();
+        assert!(f.active.membership_actions(&hall) > seen);
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refused_token_or_an_unreadable_list_ends_the_pass() {
+        let f = account_in(
+            &[HALL, YARD],
+            |_| {
+                (
+                    401,
+                    json!({ "errcode": "M_UNKNOWN_TOKEN", "error": "Invalid access token" }),
+                )
+            },
+            |_| listing(&[]),
+        )
+        .await;
+        f.active.reconcile_joined_rooms().await.unwrap_err();
+        assert_eq!(
+            f.asked().len(),
+            2,
+            "one room asked, then nothing: {:?}",
+            f.asked()
+        );
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        assert_eq!(f.room(YARD).state(), RoomState::Joined);
+        f.end().await;
+
+        let f = account_in(
+            &[HALL, YARD],
             |_| refused(404),
+            |_| (200, json!({ "joined_rooms": [HALL, null] })),
+        )
+        .await;
+        f.active.reconcile_joined_rooms().await.unwrap_err();
+        assert_eq!(f.asked(), ["joined_rooms"]);
+        assert_eq!(f.room(YARD).state(), RoomState::Joined);
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_message_stopped_while_the_room_was_left_goes_out_once_when_it_comes_back() {
+        let reads = AtomicUsize::new(0);
+        let f = account_in(
+            &[HALL],
+            move |_| {
+                if reads.fetch_add(1, SeqCst) == 0 {
+                    refused(404)
+                } else {
+                    (200, member(HALL, "join", "$back"))
+                }
+            },
             |n| {
                 if n < 2 {
                     listing(&[])
@@ -916,13 +1071,15 @@ mod tests {
         let queue = f.active.client.send_queue();
         queue.set_enabled(false).await;
         let room = f.room(HALL);
-        room.send_queue()
+        let handle = room
+            .send_queue()
             .send(RoomMessageEventContent::text_plain("still here").into())
             .await
             .expect("queued");
+        let txn = handle.transaction_id().to_string();
         assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(1));
 
-        // The queue tries while the room is marked, and gives up on it.
+        // The queue tries while the room is left here, and gives up on it.
         queue.set_enabled(true).await;
         let stopped = async {
             for _ in 0..200 {
@@ -946,45 +1103,31 @@ mod tests {
 
         assert_eq!(
             f.active.reconcile_joined_rooms().await.unwrap(),
-            Pass {
-                marked: 0,
-                restored: 1
-            }
+            restored(1)
         );
-        let sent =
-            async {
-                for _ in 0..200 {
-                    if f.log.lock().unwrap().iter().any(|line| {
-                        line.starts_with("PUT ") && line.contains("/send/m.room.message/")
-                    }) {
-                        return true;
-                    }
-                    sleep(Duration::from_millis(25)).await;
-                }
-                false
-            };
-        assert!(sent.await, "the message never went out: {:?}", f.log);
-        f.end().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_room_left_any_other_way_is_never_restored() {
-        let f = account_in(
-            &[HALL],
-            |_| (200, member(HALL, "join", "$j")),
-            |_| listing(&[HALL]),
-        )
-        .await;
-        let room = f.room(HALL);
-        let own = room.own_membership().await.unwrap();
-        assert!(
-            room.set_own_membership_if_unchanged(&own, RoomState::Left, None)
-                .await
+        let sends = || {
+            f.log
+                .lock()
                 .unwrap()
+                .iter()
+                .filter(|line| line.starts_with("PUT ") && line.contains("/send/m.room.message/"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..200 {
+            if !sends().is_empty() {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        // Once, under the transaction ID it was queued with.
+        sleep(Duration::from_millis(500)).await;
+        let sends = sends();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert!(
+            sends[0].contains(&format!("/send/m.room.message/{txn}")),
+            "{sends:?}"
         );
-        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
-        assert_eq!(f.room(HALL).state(), RoomState::Left);
-        assert_eq!(f.asked(), ["joined_rooms"]);
         f.end().await;
     }
 
