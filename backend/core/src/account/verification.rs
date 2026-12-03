@@ -1534,7 +1534,7 @@ fn cancel_reason(code: &CancelCode) -> Option<&'static str> {
         CancelCode::Timeout => "It took too long.",
         CancelCode::MismatchedSas => "The emoji or numbers did not match.",
         CancelCode::UnknownMethod => "The two devices have no way of verifying in common.",
-        CancelCode::UserMismatch => "The code shown belongs to someone else.",
+        CancelCode::UserMismatch => "The verification came from someone other than expected.",
         CancelCode::InvalidMessage
         | CancelCode::UnexpectedMessage
         | CancelCode::UnknownTransaction => {

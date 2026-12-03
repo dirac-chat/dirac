@@ -7553,6 +7553,28 @@ async fn reset_across_a_key_query(homeserver: &str, account: &TestAccount, recov
         .await
         .expect("the key query");
     assert!(proxy.replayed(), "the proxy gave the old answer");
+    let served = encryption
+        .get_user_identity(&user_id)
+        .await
+        .expect("the crypto store")
+        .expect("the account's identity");
+    assert_eq!(
+        served
+            .master_key()
+            .get_first_key()
+            .expect("a master key")
+            .to_base64(),
+        old_master,
+        "the device took the outdated answer in"
+    );
+    let status = encryption
+        .cross_signing_status()
+        .await
+        .expect("an encryption machine");
+    assert!(
+        !status.is_complete(),
+        "no keys of the old identity are left to use: {status:?}"
+    );
     encryption
         .request_user_identity(&user_id)
         .await

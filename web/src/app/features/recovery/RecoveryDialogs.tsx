@@ -620,8 +620,10 @@ type DisableRecoveryProps = {
  * finishes a turn off that stopped before it was done. The turn off is handed
  * back what the user was told, and the backend turns nothing off unless the
  * homeserver's backup still makes it do just that; the dialog then reads
- * again and shows what it would do now. It can always be closed: a turn off
- * under way goes on, and Settings offers to finish one that stopped.
+ * again and shows what it would do now, or the backend's error for a backup
+ * this device has no key for, with nothing to turn off. It can always be
+ * closed: a turn off under way goes on, and Settings offers to finish one
+ * that stopped.
  */
 export function DisableRecovery({ onClose }: DisableRecoveryProps) {
   const command = useCommand();
