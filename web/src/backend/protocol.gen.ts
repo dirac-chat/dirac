@@ -881,14 +881,10 @@ export type ReactionSender = { userId: string, ts: number,
 pending: boolean, };
 
 /**
- * One event of a room, in the timeline it is shown in.
+ * One event of a room, with the focus of the timeline it is shown in, which
+ * tells a thread's events from the room's.
  */
-export type ReadersParams = { roomId: string, eventId: string, 
-/**
- * A thread's events are read in the thread; every other focus reads
- * the room's own timeline.
- */
-focus: Focus, };
+export type ReadersParams = { roomId: string, eventId: string, focus: Focus, };
 
 export type Receipt = { userId: string, ts?: number, };
 
@@ -1911,7 +1907,6 @@ export interface Commands {
   'timeline.cancel': { params: ItemParams; result: Cancelled };
   'timeline.markRead': { params: MarkReadParams; result: null };
   'event.raw': { params: EventParams; result: JsonValue };
-  'event.readers': { params: ReadersParams; result: Array<string> };
   'room.create': { params: CreateRoomParams; result: RoomIdResult };
   'room.join': { params: JoinParams; result: RoomIdResult };
   'room.leave': { params: RoomParams; result: null };
@@ -1993,6 +1988,7 @@ export interface Streams {
   'devices': { params: Empty; shape: 'keyed'; item: Device; snapshot: Array<Device>; op: KeyedOp<Device> };
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'userVerification': { params: UserParams; shape: 'value'; item: UserVerification; snapshot: UserVerification; op: never };
+  'readers': { params: ReadersParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'searchIndex': { params: Empty; shape: 'value'; item: IndexState; snapshot: IndexState; op: never };
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
@@ -2027,7 +2023,6 @@ export const COMMANDS = {
   'timeline.cancel': { scope: 'account' },
   'timeline.markRead': { scope: 'account' },
   'event.raw': { scope: 'account' },
-  'event.readers': { scope: 'account' },
   'room.create': { scope: 'account' },
   'room.join': { scope: 'account' },
   'room.leave': { scope: 'account' },
@@ -2103,6 +2098,7 @@ export const STREAMS = {
   'devices': { scope: 'account', shape: 'keyed', key: 'deviceId' },
   'verification': { scope: 'account', shape: 'value' },
   'userVerification': { scope: 'account', shape: 'value' },
+  'readers': { scope: 'account', shape: 'value' },
   'searchIndex': { scope: 'account', shape: 'value' },
   'notifications': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },

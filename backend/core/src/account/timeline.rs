@@ -145,6 +145,17 @@ impl Timelines {
             .collect()
     }
 
+    /// The timeline of a room and focus if one is built, without building
+    /// one: some foci ask the homeserver when they are built.
+    pub(super) async fn built(&self, room_id: &str, focus: &Focus) -> Option<Arc<SdkTimeline>> {
+        self.built
+            .lock()
+            .await
+            .iter()
+            .find(|(key, _)| key.room_id.as_str() == room_id && &key.focus == focus)
+            .map(|(_, timeline)| timeline.clone())
+    }
+
     /// The rooms that have a built live timeline.
     pub(super) async fn live_rooms(&self) -> Vec<OwnedRoomId> {
         let mut rooms: Vec<_> = self

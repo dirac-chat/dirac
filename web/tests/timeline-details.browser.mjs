@@ -52,11 +52,11 @@ const run = async (page) => {
   await other.join(room);
   await reader.join(room);
   const first = await friend.send(room, 'first of three');
-  const second = await friend.send(room, 'second of three');
-  const third = await friend.send(room, 'third of three');
 
   // Three reactions: the one given first has fewer people behind it, and a
-  // custom emoji comes with its shortcode.
+  // custom emoji comes with its shortcode. They come before the second and
+  // third messages, so that nothing this account sent is after those: what
+  // it read of them it read by its receipt.
   const react = (account, key, extra = {}) =>
     account.sendEvent(room, 'm.reaction', {
       'm.relates_to': { rel_type: 'm.annotation', event_id: first, key },
@@ -67,6 +67,8 @@ const run = async (page) => {
   await react(friend, '🎉');
   await react(me, '🎉');
   await react(me, party, { shortcode: 'party' });
+  const second = await friend.send(room, 'second of three');
+  const third = await friend.send(room, 'third of three');
   // More than a view around the first message holds.
   let latest;
   for (let index = 1; index <= 80; index += 1) {
@@ -103,8 +105,8 @@ const run = async (page) => {
     await row.getByRole('button', { name: 'Message options' }).click();
     await page.getByRole('button', { name: item, exact: true }).click();
   };
-  const linkTo = (eventId) =>
-    `${base}/#/home/${encodeURIComponent(room)}/${
+  const linkTo = (eventId, roomId = room) =>
+    `${base}/#/home/${encodeURIComponent(roomId)}/${
       eventId ? `${encodeURIComponent(eventId)}/` : ''
     }`;
 
@@ -260,6 +262,58 @@ const run = async (page) => {
   assert.equal(await inList(other).count(), 0);
   await dismiss(seenBy);
 
+  // A reaction in the thread is reading in the thread, not in the room.
+  await other.sendEvent(room, 'm.reaction', {
+    'm.relates_to': { rel_type: 'm.annotation', event_id: secondReply, key: '👀' },
+  });
+  await message('second reply').locator('[data-reaction-key="👀"]').waitFor(PATIENCE);
+
+  // A plain link opens a reply where it is, and its readers are still the
+  // thread's.
+  await page.goto(linkTo(firstReply));
+  await message('first reply').waitFor(PATIENCE);
+  await openMenu(message('first reply'), 'Read Receipts');
+  await Promise.all([friend, other, reader].map((account) => inList(account).waitFor(PATIENCE)));
+  await dismiss(seenBy);
+
+  // In the room, the thread's root was read by none of those who read in
+  // the thread only, Other's reaction there included.
+  await page.goto(linkTo());
+  await message('a thread starts here').waitFor(PATIENCE);
+  await openMenu(message('a thread starts here'), 'Read Receipts');
+  await inList(friend).waitFor(PATIENCE);
+  assert.equal(await inList(other).count(), 0);
+  assert.equal(await inList(reader).count(), 0);
+  await dismiss(seenBy);
+  // Reading in the thread left Other's place in the room where it was.
+  await page.goto(linkTo(second));
+  await message('second of three').waitFor(PATIENCE);
+  await openMenu(message('second of three'), 'Read Receipts');
+  await inList(other).waitFor(PATIENCE);
+  await dismiss(seenBy);
+
+  // In another room this account has read nothing of yet, the list follows
+  // it reading on another device while the list is open.
+  const far = await friend.createRoom({ name: 'Far', preset: 'public_chat' });
+  await me.join(far);
+  await other.join(far);
+  await reader.join(far);
+  const old = await friend.send(far, 'long ago');
+  let farLatest;
+  for (let index = 1; index <= 5; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    farLatest = await friend.send(far, `far filler ${index}`);
+  }
+  await reader.readUpTo(far, farLatest);
+  await page.goto(linkTo(old, far));
+  await message('long ago').waitFor(PATIENCE);
+  await openMenu(message('long ago'), 'Read Receipts');
+  await Promise.all([friend, reader].map((account) => inList(account).waitFor(PATIENCE)));
+  assert.equal(await inList(me).count(), 0);
+  await me.readUpTo(far, farLatest);
+  await inList(me).waitFor(PATIENCE);
+  await dismiss(seenBy);
+
   assert.deepEqual(errors, []);
 };
 
@@ -300,6 +354,7 @@ try {
       reactionOrder: true,
       readers: true,
       threadReaders: true,
+      farReaders: true,
       profiles: true,
       pinPreviews: true,
     })

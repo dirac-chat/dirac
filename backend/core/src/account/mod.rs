@@ -41,16 +41,16 @@ use dirac_protocol::{
     CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDropRecoveryKey,
     CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
     CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
-    EventReaders, HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList,
-    NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar,
-    ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState,
-    RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping,
-    RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage,
-    SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe,
-    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
-    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
-    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
-    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
+    HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
+    NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
+    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomInvite, RoomJoin,
+    RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm,
+    SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom,
+    SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit,
+    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
+    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -721,9 +721,6 @@ impl Inner {
                 reply::<TimelineMarkRead>(self.active().await?.mark_read(p).await?)
             }
             Request::EventRaw(p) => reply::<EventRaw>(self.active().await?.event_raw(p).await?),
-            Request::EventReaders(p) => {
-                reply::<EventReaders>(self.active().await?.event_readers(p).await?)
-            }
 
             Request::RoomCreate(p) => reply::<RoomCreate>(self.active().await?.create(p).await?),
             Request::RoomJoin(p) => reply::<RoomJoin>(self.active().await?.join(p).await?),
@@ -918,6 +915,7 @@ impl Inner {
                 Subscribe::UserVerificationStream(p) => {
                     active.user_verification_stream(p, emitter).await
                 }
+                Subscribe::ReadersStream(p) => active.readers_stream(p, emitter).await,
                 Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
                 other => Err(BackendError::bad_request(format!(
                     "{} is not an account stream",
