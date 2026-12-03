@@ -156,7 +156,10 @@ try {
         return status && !status.picked;
       });
       assert.deepEqual(await rowNames(page), ['!e-indexed:test', '!m-pick:test', '!o-stale:test']);
-      assert.equal(await rowSwitch(page, '!m-pick:test').getAttribute('aria-checked'), 'false');
+      // The switch follows once the index's new state reaches the page.
+      await rowSwitch(page, '!m-pick:test')
+        .locator('xpath=self::*[@aria-checked="false"]')
+        .waitFor({ timeout: 5_000 });
       await page.getByText('5-7 of 7', { exact: true }).waitFor();
 
       // Picking a room on another page jumps back to it.
