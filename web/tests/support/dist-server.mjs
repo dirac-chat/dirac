@@ -2,7 +2,9 @@
 // sent with the headers the build's `_headers` file gives its path, rules
 // applied in order (scripts/check-web-dist.mjs reads them as Cloudflare
 // does), a folder's address without its slash is redirected to it, and a
-// path with no file is answered with the client's index.html.
+// path with no file is answered with the client's index.html, except under
+// Element Call's folder: a suite that frames Element Call must find its own
+// page there or nothing, never the client's in its place.
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import http from 'node:http';
@@ -26,6 +28,9 @@ const TYPES = {
   '.woff2': 'font/woff2',
 };
 
+/** Element Call's folder in the build. */
+const ELEMENT_CALL = '/public/element-call/';
+
 /** Starts the server on 127.0.0.1 and answers with a function that stops it. */
 export const serveDist = async (dir, port) => {
   const rules = readFileSync(join(dir, '_headers'), 'utf8');
@@ -43,7 +48,13 @@ export const serveDist = async (dir, port) => {
       return;
     }
     let served = folder ? join(file, 'index.html') : file;
-    if (!existsSync(served) || statSync(served).isDirectory()) served = join(dir, 'index.html');
+    if (!existsSync(served) || statSync(served).isDirectory()) {
+      if (path.startsWith(ELEMENT_CALL)) {
+        response.writeHead(404).end();
+        return;
+      }
+      served = join(dir, 'index.html');
+    }
     response.setHeader('Content-Type', TYPES[extname(served)] ?? 'application/octet-stream');
     response.end(readFileSync(served));
   });

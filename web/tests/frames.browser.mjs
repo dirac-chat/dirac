@@ -108,6 +108,26 @@ try {
     const where = await frame(page, `${app}${path}`);
     console.log(`element call ${path} in the client: ${where}`);
     assert.match(where, /^http:\/\/127\.0\.0\.1:\d+\/public\/element-call\//, path);
+    // It is Element Call's own document, and its scripts ran in the frame:
+    // the client's page in its place would load at that address as well.
+    // eslint-disable-next-line no-await-in-loop
+    const booted = await page
+      .frames()
+      .filter((f) => f !== page.mainFrame())
+      .pop()
+      .waitForFunction(
+        () =>
+          document.title === 'Element Call' &&
+          (document.getElementById('root')?.childElementCount ?? 0) > 0,
+        null,
+        { timeout: 20_000 }
+      )
+      .then(
+        () => 'booted',
+        (e) => `not booted: ${e.message.split('\n')[0]}`
+      );
+    console.log(`element call ${path} started: ${booted}`);
+    assert.equal(booted, 'booted', path);
   }
   // The client itself is framed by no page, not even one of its own.
   const self = await frame(page, `${app}/`);
