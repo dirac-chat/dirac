@@ -451,6 +451,31 @@ const run = async (page) => {
     window.holdRoomDetails.delete(roomId);
   }, dock);
   assert.ok(page.url().includes('/inbox/'), `the newer navigation stays: ${page.url()}`);
+  // The client unmounting and mounting again, as for another account, drops
+  // the lookup, even back at the address it started from. A page outside the
+  // client (one no route knows) unmounts it.
+  await page.goto(`${base}/#/home/${enc(deck)}/`);
+  await dockLink.waitFor(PATIENCE);
+  await page.waitForTimeout(5000);
+  await page.evaluate((roomId) => {
+    // @ts-expect-error: the test's own control, set up above
+    window.holdRoomDetails.add(roomId);
+  }, dock);
+  const startedAt = page.url();
+  await dockLink.click();
+  await page.evaluate(() => {
+    window.location.hash = '#/unmounted/a/b/c/d/';
+  });
+  await page.getByText('Page not found').waitFor(PATIENCE);
+  await page.evaluate((hash) => {
+    window.location.hash = hash;
+  }, new URL(startedAt).hash);
+  await page.waitForTimeout(4000);
+  await page.evaluate((roomId) => {
+    // @ts-expect-error: the test's own control, set up above
+    window.holdRoomDetails.delete(roomId);
+  }, dock);
+  assert.equal(page.url(), startedAt, 'a remounted client does not follow the old lookup');
 
   // A lobby of many rooms reads the details of its spaces, not of every
   // room it lists.
