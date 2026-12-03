@@ -1237,6 +1237,46 @@ struct Received {
     overflow: bool,
 }
 
+/// The most syncs written to the index in one go, and the most events
+/// they bring between them: each write costs a transaction, which on the
+/// web costs about as much as a hundred messages.
+const BATCH_SYNCS: usize = 50;
+const BATCH_EVENTS: usize = 1000;
+
+/// Takes the next sync from `queue`, with the syncs after it that can be
+/// written with it, while the index was slow: those read under the same
+/// cut and choice to index. A sync with rooms left, or past the limit,
+/// goes alone, since what comes after it in a room it left must be written
+/// after its departure.
+fn take_batch(queue: &mut VecDeque<Received>) -> Vec<Received> {
+    let alone = |r: &Received| r.overflow || !r.removals.is_empty() || !r.updates.left.is_empty();
+    let events = |r: &Received| -> usize {
+        r.updates
+            .joined
+            .values()
+            .map(|update| update.timeline.events.len())
+            .sum()
+    };
+    let Some(first) = queue.pop_front() else {
+        return Vec::new();
+    };
+    let (seen, enabled, lone) = (first.seen, first.enabled, alone(&first));
+    let mut total = events(&first);
+    let mut batch = vec![first];
+    while !lone && batch.len() < BATCH_SYNCS {
+        let Some(next) = queue.front() else { break };
+        if alone(next) || next.seen != seen || next.enabled != enabled {
+            break;
+        }
+        total += events(next);
+        if total > BATCH_EVENTS {
+            break;
+        }
+        batch.extend(queue.pop_front());
+    }
+    batch
+}
+
 /// Keeps `removals` within what may wait (`removals::HELD`): repeats go
 /// first, then, after a very long stall, the oldest, as the index would
 /// let them go.
@@ -1349,14 +1389,8 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
                 search.fill_picked().await;
             }
         }
-        let next = feed.queue.lock().unwrap().pop_front();
-        let Some(Received {
-            updates,
-            removals,
-            seen,
-            enabled: at_receipt,
-            ..
-        }) = next
+        let batch = take_batch(&mut feed.queue.lock().unwrap());
+        let Some((seen, at_receipt)) = batch.first().map(|first| (first.seen, first.enabled))
         else {
             if feed.closed.load(Ordering::Relaxed) {
                 return;
@@ -1373,15 +1407,6 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
             }
             continue;
         };
-        // What removes text goes in first, the same way whatever else holds:
-        // the redactions in every room, and the rooms left after theirs,
-        // which take nothing more. Rooms joined again since a departure the
-        // index did not take are in again.
-        let joined_now: Vec<String> = updates.joined.keys().map(|id| id.to_string()).collect();
-        search.rejoined(&joined_now).await;
-        let mut wanted = removals;
-        wanted.extend(removals_of(&updates, &active.user_id));
-        search.remove(wanted).await;
         let mut changes = Vec::new();
         // While indexing is off, and in rooms it does not take, redactions
         // still go in: a room's rows may be from before.
@@ -1394,46 +1419,62 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
         let mut heads = Vec::new();
         let mut joined = Vec::new();
         let mut gaps = false;
-        for (room_id, update) in updates.joined {
-            let room_id = room_id.as_str();
-            joined.push(room_id.to_owned());
-            let picked = search.is_picked(room_id);
-            let taken = enabled
-                && (picked
-                    || active
-                        .client
-                        .get_room(&update_room_id(room_id))
-                        .is_some_and(|room| room.encryption_state().is_encrypted()));
-            if !taken {
-                continue;
-            }
-            if picked && update.timeline.limited {
-                // Recorded against the head before the events below move it.
-                let _ = search
-                    .change(Op::AddGap {
-                        room_id: room_id.to_owned(),
-                        token: update.timeline.prev_batch.clone(),
-                    })
-                    .await;
-                gaps = true;
-            }
-            for event in &update.timeline.events {
-                let Some(event) = raw_value(event.raw()) else {
-                    continue;
-                };
-                if picked && let Some(head) = head_of(room_id, &event) {
-                    heads.push(head);
-                }
-                let Some(change) = read_event(room_id, &event, &active.user_id) else {
-                    continue;
-                };
-                // Taken above.
-                if matches!(change, Change::Redaction { .. }) {
+        for Received {
+            updates, removals, ..
+        } in batch
+        {
+            // What removes text goes in first, the same way whatever else holds:
+            // the redactions in every room, and the rooms left after theirs,
+            // which take nothing more. Rooms joined again since a departure the
+            // index did not take are in again. A redaction of a message of an
+            // earlier sync of the batch holds too: the index keeps what was
+            // redacted out.
+            let joined_now: Vec<String> = updates.joined.keys().map(|id| id.to_string()).collect();
+            search.rejoined(&joined_now).await;
+            let mut wanted = removals;
+            wanted.extend(removals_of(&updates, &active.user_id));
+            search.remove(wanted).await;
+            for (room_id, update) in updates.joined {
+                let room_id = room_id.as_str();
+                joined.push(room_id.to_owned());
+                let picked = search.is_picked(room_id);
+                let taken = enabled
+                    && (picked
+                        || active
+                            .client
+                            .get_room(&update_room_id(room_id))
+                            .is_some_and(|room| room.encryption_state().is_encrypted()));
+                if !taken {
                     continue;
                 }
-                let ts = event.get("origin_server_ts").and_then(Value::as_u64);
-                if taken_live(&change, ts, picked, cutoff) {
-                    changes.push(change);
+                if picked && update.timeline.limited {
+                    // Recorded against the head before the events below move it.
+                    let _ = search
+                        .change(Op::AddGap {
+                            room_id: room_id.to_owned(),
+                            token: update.timeline.prev_batch.clone(),
+                        })
+                        .await;
+                    gaps = true;
+                }
+                for event in &update.timeline.events {
+                    let Some(event) = raw_value(event.raw()) else {
+                        continue;
+                    };
+                    if picked && let Some(head) = head_of(room_id, &event) {
+                        heads.push(head);
+                    }
+                    let Some(change) = read_event(room_id, &event, &active.user_id) else {
+                        continue;
+                    };
+                    // Taken above.
+                    if matches!(change, Change::Redaction { .. }) {
+                        continue;
+                    }
+                    let ts = event.get("origin_server_ts").and_then(Value::as_u64);
+                    if taken_live(&change, ts, picked, cutoff) {
+                        changes.push(change);
+                    }
                 }
             }
         }
@@ -2049,6 +2090,77 @@ mod tests {
         assert!(!other.settled().unwrap());
         drop(other);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn queued_syncs_are_written_together_until_one_leaves_a_room() {
+        use matrix_sdk::{
+            deserialized_responses::TimelineEvent,
+            ruma::owned_room_id,
+            sync::{JoinedRoomUpdate, LeftRoomUpdate},
+        };
+        let sync = |events: usize, left: bool, seen: u64| {
+            let mut joined = JoinedRoomUpdate::default();
+            joined.timeline.events = (0..events)
+                .map(|i| {
+                    let event = serde_json::json!({
+                        "type": "m.room.message", "event_id": format!("${i}"),
+                        "sender": "@a:example.org", "origin_server_ts": 1,
+                        "content": { "msgtype": "m.text", "body": "said" },
+                    });
+                    TimelineEvent::from_plaintext(Raw::from_json_string(event.to_string()).unwrap())
+                })
+                .collect();
+            let mut updates = RoomUpdates::default();
+            updates
+                .joined
+                .insert(owned_room_id!("!in:example.org"), joined);
+            if left {
+                updates.left.insert(
+                    owned_room_id!("!out:example.org"),
+                    LeftRoomUpdate::default(),
+                );
+            }
+            Received {
+                updates,
+                removals: Vec::new(),
+                seen,
+                enabled: Some(true),
+                overflow: false,
+            }
+        };
+        let sizes = |queue: &mut VecDeque<Received>| -> Vec<usize> {
+            let mut sizes = Vec::new();
+            loop {
+                let batch = take_batch(queue);
+                if batch.is_empty() {
+                    return sizes;
+                }
+                sizes.push(batch.len());
+            }
+        };
+        let mut queue = VecDeque::from([
+            sync(1, false, 0),
+            sync(1, false, 0),
+            sync(1, false, 0),
+            // A departure goes alone: what came before it is written
+            // before it, and what comes after, after it.
+            sync(1, true, 0),
+            sync(1, false, 0),
+            // Another cut.
+            sync(1, false, 1),
+        ]);
+        assert_eq!(sizes(&mut queue), [3, 1, 1, 1]);
+        // At most so many syncs, and so many events, in one write.
+        let mut queue: VecDeque<_> = (0..BATCH_SYNCS + 1).map(|_| sync(0, false, 0)).collect();
+        assert_eq!(sizes(&mut queue), [BATCH_SYNCS, 1]);
+        let mut queue = VecDeque::from([
+            sync(600, false, 0),
+            sync(400, false, 0),
+            sync(1, false, 0),
+            sync(2000, false, 0),
+        ]);
+        assert_eq!(sizes(&mut queue), [2, 1, 1]);
     }
 
     #[tokio::test]
