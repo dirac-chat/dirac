@@ -5593,6 +5593,114 @@ async fn a_thread_keeps_its_replies_together() {
         boat_event.as_str(),
         "the fallback answers the thread's last message: {sent}"
     );
+    assert_eq!(relation["is_falling_back"], true, "{sent}");
+
+    // v1.9.3's rule: the newest sent event that is in this thread and that the
+    // timeline shows. An event the timeline hides (here a type it does not
+    // know) and a reply that was removed are passed over; the removed one
+    // deliberately, so that old clients do not quote a hole.
+    let raw = |method: &str, path: String, body: Option<Value>| RawRequestParams {
+        method: method.to_owned(),
+        path,
+        query: None,
+        body,
+    };
+    ui.request::<p::RawRequest>(
+        Some(&heidi),
+        raw(
+            "PUT",
+            format!("/_matrix/client/v3/rooms/{room_id}/send/com.example.plank/hidden-plank"),
+            Some(json!({ "m.relates_to": {
+                "rel_type": "m.thread",
+                "event_id": root_id,
+                "is_falling_back": true,
+                "m.in_reply_to": { "event_id": sails },
+            } })),
+        ),
+    )
+    .await;
+    ui.request::<p::RawRequest>(
+        Some(&heidi),
+        raw(
+            "PUT",
+            format!("/_matrix/client/v3/rooms/{room_id}/redact/{sails}/sails-removed"),
+            Some(json!({})),
+        ),
+    )
+    .await;
+    ui.wait(thread_timeline, "the sails removed", |r| {
+        r.list
+            .iter()
+            .any(|item| item["eventId"] == sails.as_str() && item["body"]["t"] == "redacted")
+            .then_some(())
+    })
+    .await;
+    /// The event of the message `body` once the timeline shows it sent, as
+    /// the homeserver has it.
+    async fn sent_in(ui: &mut Ui, heidi: &str, room_id: &str, timeline: u32, body: &str) -> Value {
+        let id = ui
+            .wait(timeline, body, |r| {
+                messages(&r.list)
+                    .iter()
+                    .find(|(_, b)| *b == body)
+                    .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
+            })
+            .await;
+        ui.request::<p::RawRequest>(
+            Some(heidi),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/event/{id}"),
+                query: None,
+                body: None,
+            },
+        )
+        .await
+    }
+    ui.request::<p::TimelineSend>(Some(&heidi), send(thread.clone(), "with oars"))
+        .await;
+    let oars = sent_in(&mut ui, &heidi, &room_id, thread_timeline, "with oars").await;
+    assert_eq!(
+        oars["content"]["m.relates_to"]["m.in_reply_to"]["event_id"],
+        boat_event.as_str(),
+        "neither the hidden event nor the removed reply: {oars}"
+    );
+
+    // A thread without a reply yet: the fallback is its root.
+    ui.request::<p::TimelineSend>(Some(&heidi), send(Focus::Live, "or a raft?"))
+        .await;
+    let raft = ui
+        .wait(room_timeline, "the second question", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(_, body)| *body == "or a raft?")
+                .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
+        })
+        .await;
+    let raft_thread = Focus::Thread {
+        root_id: raft.clone(),
+    };
+    let raft_timeline = ui
+        .subscribe::<p::Timeline>(
+            Some(&heidi),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: raft_thread.clone(),
+                show_hidden: false,
+            },
+        )
+        .await;
+    ui.request::<p::TimelineSend>(Some(&heidi), send(raft_thread, "logs, tied"))
+        .await;
+    let logs = sent_in(&mut ui, &heidi, &room_id, raft_timeline, "logs, tied").await;
+    let relation = &logs["content"]["m.relates_to"];
+    assert_eq!(relation["event_id"], raft.as_str(), "{logs}");
+    assert_eq!(
+        relation["m.in_reply_to"]["event_id"],
+        raft.as_str(),
+        "{logs}"
+    );
+    assert_eq!(relation["is_falling_back"], true, "{logs}");
 
     drop(ui);
     backend.shutdown().await;

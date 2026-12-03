@@ -412,9 +412,14 @@ struct Unsigned {
     redaction_reason: Option<String>,
 }
 
-/// The newest sent event of the timeline that it shows as a message (text,
-/// media, a sticker, a poll), not removed.
-async fn last_message(timeline: &SdkTimeline) -> Option<String> {
+/// The reply a thread message falls back to for clients without threads, by
+/// v1.9.3's rule: the newest sent event that is in the thread `root` and that
+/// the timeline shows (a message, a sticker, a poll, or one that cannot be
+/// decrypted). Not a reaction or an edit, not an event the timeline hides (a
+/// type it does not know, a live location), and deliberately not a removed
+/// reply: an old client would quote a hole. v1.9.3 skipped those too, since a
+/// redaction takes the thread relation with it.
+async fn thread_fallback(timeline: &SdkTimeline, root: &str) -> Option<String> {
     timeline
         .items()
         .await
@@ -423,10 +428,18 @@ async fn last_message(timeline: &SdkTimeline) -> Option<String> {
         .filter_map(|item| item.as_event())
         .find(|event| {
             event.event_id().is_some()
-                && event
-                    .content()
-                    .as_msglike()
-                    .is_some_and(|_| !event.content().is_redacted())
+                && event.content().as_msglike().is_some_and(|msg| {
+                    msg.thread_root
+                        .as_ref()
+                        .is_some_and(|id| id.as_str() == root)
+                        && matches!(
+                            msg.kind,
+                            MsgLikeKind::Message(_)
+                                | MsgLikeKind::Sticker(_)
+                                | MsgLikeKind::Poll(_)
+                                | MsgLikeKind::UnableToDecrypt(_)
+                        )
+                })
         })
         .and_then(|event| event.event_id().map(ToString::to_string))
 }
@@ -954,12 +967,11 @@ impl Active {
             let relation = match focus {
                 Focus::Thread { root_id } => {
                     // Clients without thread support show a thread reply as
-                    // a reply to the thread's last message: the newest sent
-                    // event the thread shows as a message, never a reaction
-                    // or an edit, and the root when there is none.
+                    // a reply to the thread's last message (see
+                    // `thread_fallback`), or to the root when there is none.
                     let fallback = match reply_to {
                         Some(event_id) => event_id.to_owned(),
-                        None => last_message(timeline)
+                        None => thread_fallback(timeline, root_id)
                             .await
                             .unwrap_or_else(|| root_id.clone()),
                     };
