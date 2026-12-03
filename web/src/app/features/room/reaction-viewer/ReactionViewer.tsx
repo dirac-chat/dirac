@@ -22,6 +22,10 @@ import { EmojiPreview } from '../../../components/EmojiPreview';
 import { EventItem } from '../../../../backend/protocol.gen';
 import { memberName, useMembersOf } from '../../../hooks/useMembers';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
+import { useOpenUserRoomProfile } from '../../../state/hooks/userRoomProfile';
+import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
+import { getMouseEventCords } from '../../../utils/dom';
+import { shownReactions } from '../message/reactionOrder';
 
 export type ReactionViewerProps = {
   roomId: string;
@@ -33,19 +37,23 @@ export type ReactionViewerProps = {
 export const ReactionViewer = as<'div', ReactionViewerProps>(
   ({ className, roomId, initialKey, item, requestClose, ...props }, ref) => {
     const mediaUrl = useMediaUrl();
-    const { reactions } = item;
+    const reactions = shownReactions(item.reactions);
+    const openProfile = useOpenUserRoomProfile();
+    const spaceId = useSpaceIdOptionally();
 
     const [selectedKey, setSelectedKey] = useState<string>(
       () => initialKey ?? reactions[0]?.key ?? ''
     );
 
-    const selectedSenders = reactions.find((group) => group.key === selectedKey)?.senders ?? [];
+    const selected = reactions.find((group) => group.key === selectedKey);
+    const selectedSenders = selected?.senders ?? [];
     // Re-renders when a sender's member entry arrives or changes.
     const memberOf = useMembersOf(
       roomId,
       selectedSenders.map((sender) => sender.userId)
     );
-    const selectedShortcode = getShortcodeFor(getHexcodeForEmoji(selectedKey)) ?? selectedKey;
+    const selectedShortcode =
+      selected?.shortcode ?? getShortcodeFor(getHexcodeForEmoji(selectedKey)) ?? selectedKey;
 
     return (
       <Box
@@ -66,11 +74,12 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
               gap="200"
               alignItems="Center"
             >
-              {reactions.map(({ key, senders }) => (
+              {reactions.map(({ key, senders, shortcode }) => (
                 <Reaction
                   roomId={roomId}
                   key={key}
                   reaction={key}
+                  shortcode={shortcode}
                   count={senders.length}
                   aria-selected={key === selectedKey}
                   onClick={() => setSelectedKey(key)}
@@ -102,6 +111,15 @@ export const ReactionViewer = as<'div', ReactionViewerProps>(
                       key={senderId}
                       style={{ padding: `0 ${config.space.S200}` }}
                       radii="400"
+                      onClick={(event) => {
+                        openProfile(
+                          roomId,
+                          spaceId ?? undefined,
+                          senderId,
+                          getMouseEventCords(event.nativeEvent),
+                          'Bottom'
+                        );
+                      }}
                       before={
                         <Avatar size="200">
                           <UserAvatar

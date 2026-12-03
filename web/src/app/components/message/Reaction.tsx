@@ -69,12 +69,14 @@ export const Reaction = as<
 
 type ReactionTooltipMsgProps = {
   reaction: string;
+  /** The shortcode a custom emoji was sent with. */
+  shortcode?: string;
   /** What the users who reacted are called. */
   names: string[];
 };
 
-export function ReactionTooltipMsg({ reaction, names }: ReactionTooltipMsgProps) {
-  const shortcode = getShortcodeFor(getHexcodeForEmoji(reaction)) ?? reaction;
+export function ReactionTooltipMsg({ reaction, shortcode: sent, names }: ReactionTooltipMsgProps) {
+  const shortcode = sent ?? getShortcodeFor(getHexcodeForEmoji(reaction)) ?? reaction;
 
   return (
     <>

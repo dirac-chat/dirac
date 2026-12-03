@@ -862,7 +862,12 @@ shortcode?: string, count: number,
  */
 latest: number, };
 
-export type ReactionGroup = { key: string, senders: Array<ReactionSender>, };
+/**
+ * The reactions with one key, and the shortcode a custom emoji (an `mxc://`
+ * key) was sent with. Groups come in the order they are shown: the most
+ * given first, and equal counts in the order they reached that count.
+ */
+export type ReactionGroup = { key: string, senders: Array<ReactionSender>, shortcode?: string, };
 
 /**
  * Reactions a message must have: one of `keys` (by anyone, or by
@@ -879,6 +884,12 @@ export type ReactionSender = { userId: string, ts: number,
  * Still on its way to the server.
  */
 pending: boolean, };
+
+/**
+ * One event of a room, with the focus of the timeline it is shown in, which
+ * tells a thread's events from the room's.
+ */
+export type ReadersParams = { roomId: string, eventId: string, focus: Focus, };
 
 export type Receipt = { userId: string, ts?: number, };
 
@@ -1983,6 +1994,7 @@ export interface Streams {
   'devices': { params: Empty; shape: 'keyed'; item: Device; snapshot: Array<Device>; op: KeyedOp<Device> };
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'userVerification': { params: UserParams; shape: 'value'; item: UserVerification; snapshot: UserVerification; op: never };
+  'readers': { params: ReadersParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'searchIndex': { params: Empty; shape: 'value'; item: IndexState; snapshot: IndexState; op: never };
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
@@ -2093,6 +2105,7 @@ export const STREAMS = {
   'devices': { scope: 'account', shape: 'keyed', key: 'deviceId' },
   'verification': { scope: 'account', shape: 'value' },
   'userVerification': { scope: 'account', shape: 'value' },
+  'readers': { scope: 'account', shape: 'value' },
   'searchIndex': { scope: 'account', shape: 'value' },
   'notifications': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },

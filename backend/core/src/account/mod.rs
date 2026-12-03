@@ -20,6 +20,7 @@ mod media;
 mod notifications;
 mod profile;
 mod raw;
+mod readers;
 mod reconcile;
 mod room;
 mod rooms;
@@ -977,6 +978,7 @@ impl Inner {
                 Subscribe::UserVerificationStream(p) => {
                     active.user_verification_stream(p, emitter).await
                 }
+                Subscribe::ReadersStream(p) => active.readers_stream(p, emitter).await,
                 Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
                 other => Err(BackendError::bad_request(format!(
                     "{} is not an account stream",

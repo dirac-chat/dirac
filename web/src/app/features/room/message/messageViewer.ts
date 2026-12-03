@@ -10,7 +10,7 @@ import { MessageEmoji } from './messageEmojis';
 export type MessageViewerState =
   | { kind: 'reactions'; roomId: string; item: EventItem; initialKey?: string; touch?: boolean }
   | { kind: 'emojis'; roomId: string; emojis: MessageEmoji[] }
-  | { kind: 'readReceipts'; roomId: string; item: EventItem }
+  | { kind: 'readReceipts'; roomId: string; focus: Focus; item: EventItem }
   // Touch timeline disables text selection on the bubble (so long-press reliably
   // opens the menu), so snippet copying happens here: the message body in a
   // selectable, scrollable box opened from the menu.
