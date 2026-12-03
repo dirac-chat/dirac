@@ -195,7 +195,19 @@ impl Scope {
     fn check_send(&self, call: &Call, data: &Value) -> Result<(), &'static str> {
         let kind = text(data, "/type").unwrap_or_default();
         if kind == "m.room.redaction" {
-            let target = text(data, "/content/redacts").or_else(|| text(data, "/redacts"));
+            // Sent at once, of the event its content names: the driver
+            // sends a redaction of `content.redacts`, and a delayed one as a
+            // plain event.
+            if data.get("delay").is_some() || data.get("parent_delay_id").is_some() {
+                return Err("a redaction is never delayed");
+            }
+            let target = text(data, "/content/redacts");
+            if data
+                .get("redacts")
+                .is_some_and(|top| top.as_str() != target)
+            {
+                return Err("a redaction names one event");
+            }
             return match target {
                 Some(id) if self.sent.contains(id) => Ok(()),
                 _ => Err("only an event the call sent can be redacted"),
@@ -568,6 +580,32 @@ mod tests {
         };
         assert!(redact(&scope, "$reaction").is_ok());
         assert!(redact(&scope, "$someone_elses").is_err());
+        let send = |data: Value| check(&scope, &Room::default(), "send_event", data);
+        // Delayed, it would go out as a plain event with any content.
+        assert!(
+            send(
+                json!({ "type": "m.room.redaction", "content": { "redacts": "$reaction" },
+                         "delay": 1000 })
+            )
+            .is_err()
+        );
+        assert!(
+            send(
+                json!({ "type": "m.room.redaction", "content": { "redacts": "$reaction" },
+                         "parent_delay_id": "d" })
+            )
+            .is_err()
+        );
+        // The target outside the content is not the one the driver redacts.
+        assert!(
+            send(json!({ "type": "m.room.redaction", "redacts": "$reaction",
+                         "content": { "redacts": "$someone_elses" } }))
+            .is_err()
+        );
+        assert!(
+            send(json!({ "type": "m.room.redaction", "redacts": "$reaction", "content": {} }))
+                .is_err()
+        );
     }
 
     #[test]

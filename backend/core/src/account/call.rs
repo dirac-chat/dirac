@@ -973,10 +973,11 @@ impl Provider {
         ] {
             allowed.push(format!("org.matrix.msc2762.send.event:{}", message(kind)));
         }
-        // Room events a call sends and reads.
+        // Room events a call sends and reads. Not its keys: Element Call
+        // sends them only to the call's devices, and in the room they would
+        // reach every member of it, in the call or not.
         for kind in [
             "org.matrix.rageshake_request",
-            "io.element.call.encryption_keys",
             "m.reaction",
             "m.room.redaction",
             "io.element.call.reaction",
@@ -1259,7 +1260,6 @@ mod tests {
             "org.matrix.msc2762.receive.state_event:m.room.member",
             "org.matrix.msc2762.send.event:org.matrix.msc4075.rtc.notification",
             "org.matrix.msc2762.send.event:org.matrix.msc4075.call.notify",
-            "org.matrix.msc2762.send.event:io.element.call.encryption_keys",
             "org.matrix.msc2762.receive.event:org.matrix.msc4310.rtc.decline",
             "org.matrix.msc3819.send.to_device:io.element.call.encryption_keys",
             "org.matrix.msc3819.receive.to_device:io.element.call.encryption_keys",
@@ -1271,6 +1271,15 @@ mod tests {
         assert_eq!(granted, expected);
         let sticky = granted_sticky();
         assert!(sticky.is_empty(), "{sticky:?}");
+    }
+
+    #[test]
+    fn a_calls_keys_never_go_to_the_room() {
+        let keys = [
+            "org.matrix.msc2762.send.event:io.element.call.encryption_keys",
+            "org.matrix.msc2762.receive.event:io.element.call.encryption_keys",
+        ];
+        assert!(granted(&keys).is_empty());
     }
 
     fn granted_sticky() -> Vec<String> {
