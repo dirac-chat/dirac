@@ -22,10 +22,22 @@ const FRAME_HTML =
   '<script type="module" crossorigin src="./assets/index-DIOR1yEN.js"></script>' +
   '<link rel="stylesheet" href="./assets/index.css"></head><body></body></html>';
 
-const writeFrame = (dir, html = withLegacyJwt(FRAME_HTML)) => {
-  mkdirSync(join(dir, 'public/element-call'), { recursive: true });
-  writeFileSync(join(dir, 'public/element-call/index.html'), html);
-  writeFileSync(join(dir, 'public/element-call/legacy-jwt.js'), '// script');
+const LEGACY_JWT = readFileSync(
+  new URL("../web/element-call/legacy-jwt.js", import.meta.url)
+);
+
+const writeFrame = (
+  dir,
+  html = withLegacyJwt(FRAME_HTML),
+  script = LEGACY_JWT
+) => {
+  mkdirSync(join(dir, "public/element-call"), { recursive: true });
+  writeFileSync(join(dir, "public/element-call/index.html"), html);
+  rmSync(join(dir, "public/element-call/legacy-jwt.js"), {
+    recursive: true,
+    force: true,
+  });
+  writeFileSync(join(dir, "public/element-call/legacy-jwt.js"), script);
 };
 
 const dist = () => {
@@ -189,41 +201,119 @@ test("Element Call's frame loads Dirac's script for older call services before i
     // The package's index.html as it is now takes the script.
     const shipped = readFileSync(
       new URL(
-        '../web/node_modules/@element-hq/element-call-embedded/dist/index.html',
+        "../web/node_modules/@element-hq/element-call-embedded/dist/index.html",
         import.meta.url
       ),
-      'utf8'
+      "utf8"
     );
-    assert.match(withLegacyJwt(shipped), /legacy-jwt\.js"><\/script><script type="module"/);
-    // A frame without the script, or with it elsewhere, fails the build.
-    writeFrame(dir, FRAME_HTML);
-    assert.match(frameProblem(dir), /does not load legacy-jwt\.js once/);
-    assert.throws(() => checkWebDist(dir), /does not load legacy-jwt\.js once/);
-    writeFrame(
-      dir,
-      FRAME_HTML.replace('</body>', '<script src="./legacy-jwt.js"></script></body>')
+    assert.match(
+      withLegacyJwt(shipped),
+      /legacy-jwt\.js"><\/script><script type="module"/
     );
-    assert.match(frameProblem(dir), /does not load legacy-jwt\.js once/);
-    rmSync(join(dir, 'public/element-call/legacy-jwt.js'));
-    assert.match(frameProblem(dir), /legacy-jwt\.js is missing/);
+    // The page read as HTML: each of these fails the build.
+    const entry =
+      '<script type="module" crossorigin src="./assets/index-DIOR1yEN.js"></script>';
+    const tag = '<script src="./legacy-jwt.js"></script>';
+    const pages = [
+      [FRAME_HTML, /loads legacy-jwt\.js 0 times/],
+      // Only in a comment.
+      [
+        FRAME_HTML.replace(entry, `<!-- ${tag} -->${entry}`),
+        /loads legacy-jwt\.js 0 times/,
+      ],
+      // A second one, with other attributes.
+      [
+        withLegacyJwt(FRAME_HTML).replace(
+          "<head>",
+          '<head><script async src="legacy-jwt.js"></script>'
+        ),
+        /loads legacy-jwt\.js 2 times/,
+      ],
+      [
+        withLegacyJwt(FRAME_HTML).replace("</body>", `${tag}</body>`),
+        /scripts after its module entry/,
+      ],
+      // Not right before the entry.
+      [
+        FRAME_HTML.replace(
+          entry,
+          `${tag}<link rel="preload" href="./x">${entry}`
+        ),
+        /not load legacy-jwt\.js right before/,
+      ],
+      [
+        FRAME_HTML.replace(
+          entry,
+          `${tag.replace("<script ", "<script defer ")}${entry}`
+        ),
+        /other than as a plain script/,
+      ],
+      // Code that could take fetch first.
+      [
+        FRAME_HTML.replace(
+          "<head>",
+          '<head><script src="./boot.js"></script>'
+        ).replace(entry, `${tag}${entry}`),
+        /before legacy-jwt\.js that loads code or names fetch/,
+      ],
+      [
+        FRAME_HTML.replace(
+          entry,
+          `<script>const f = window.fetch;</script>${tag}${entry}`
+        ),
+        /before legacy-jwt\.js that loads code or names fetch/,
+      ],
+    ];
+    for (const [html, problem] of pages) {
+      writeFrame(dir, html);
+      assert.match(frameProblem(dir), problem, html);
+    }
+    assert.throws(() => checkWebDist(dir), /loads code or names fetch/);
+    // The script itself: the repository's, a regular file, not empty.
+    writeFrame(dir, undefined, "");
+    assert.match(frameProblem(dir), /not the repository's/);
+    writeFrame(dir, undefined, "// another script");
+    assert.match(frameProblem(dir), /not the repository's/);
+    writeFrame(dir);
+    rmSync(join(dir, "public/element-call/legacy-jwt.js"));
+    mkdirSync(join(dir, "public/element-call/legacy-jwt.js"));
+    assert.match(frameProblem(dir), /missing from the build, or not a file/);
+    rmSync(join(dir, "public/element-call/legacy-jwt.js"), { recursive: true });
+    assert.match(frameProblem(dir), /missing from the build/);
   } finally {
     rmSync(dir, { recursive: true });
   }
   // An Element Call whose entry is not where the transform expects it fails
   // the build instead of losing the script.
-  assert.throws(() => withLegacyJwt('<html><head></head></html>'), /0 module entries/);
+  assert.throws(
+    () => withLegacyJwt("<html><head></head></html>"),
+    /0 module entries/
+  );
   assert.throws(
     () =>
       withLegacyJwt(
-        FRAME_HTML.replace('</head>', '<script type="module" crossorigin src="./assets/index-x.js"></script></head>')
+        FRAME_HTML.replace(
+          "</head>",
+          '<script type="module" crossorigin src="./assets/index-x.js"></script></head>'
+        )
       ),
     /2 module entries/
   );
   assert.throws(
-    () => withLegacyJwt(FRAME_HTML.replace('</head>', '<script>late()</script></head>')),
+    () =>
+      withLegacyJwt(
+        FRAME_HTML.replace("</head>", "<script>late()</script></head>")
+      ),
     /scripts after its module entry/
   );
   assert.throws(() => withLegacyJwt(withLegacyJwt(FRAME_HTML)), /already/);
+  assert.throws(
+    () =>
+      withLegacyJwt(
+        FRAME_HTML.replace("<head>", '<head><script>fetch("/x")</script>')
+      ),
+    /names fetch/
+  );
   // The build copies both through the transform.
   const config = readFileSync(new URL('../web/vite.config.js', import.meta.url), 'utf8');
   assert.match(config, /transform: withLegacyJwt/);

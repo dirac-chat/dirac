@@ -5,23 +5,30 @@
 // services, as Element Call 0.26 (Dirac 1.9.3) did: 0.29 asks such a service
 // at `/get_token` only.
 //
-// It changes one request: a JSON POST whose last path component is
-// `get_token` and whose body is the direct OpenID subscriber request of this
-// frame's room, account and device for the room's call. Every other request
-// passes through untouched; the homeserver's route of the same name has
-// another body. That request is sent as Element Call made it, with no
-// credentials of the page and no redirect followed. When it does not give a
-// token (the service answers 404 or 405, or the request fails, as it does at
-// an older service that refuses the cross-origin check of an unknown route),
-// the same OpenID token is offered once to `/sfu/get` beside it, on the same
-// service: the address is the original one with only `get_token` replaced.
-// Its answer goes back to Element Call unchanged; when it gives nothing
+// It looks at one kind of request: a JSON POST to a web address whose body is
+// the direct OpenID subscriber request of this frame's room, account and
+// device for the room's call. Every other request passes through untouched;
+// the homeserver's route of the same name has another body. Such a request is
+// sent as Element Call made it, but with no credentials of the page and no
+// redirect followed, whatever its address. When its address is a service's
+// `/get_token` (the last path component, with no query or fragment) and it
+// does not give a token (the service answers 404 or 405, or the request
+// fails, as it does at an older service that refuses the cross-origin check
+// of an unknown route), the same OpenID token is offered to `/sfu/get` beside
+// it, on the same service: the address is the original one with only
+// `get_token` replaced. That happens once per call of `fetch`; Element Call
+// itself tries a failed token request up to five times. The answer of
+// `/sfu/get` goes back to Element Call unchanged; when it gives nothing
 // either, Element Call gets the first answer and shows the participant
 // without media, as it would have. Nothing is kept or logged.
 //
 // It can be removed in one commit once no such services are left: this
-// file, inject.mjs, their lines in vite.config.js and the frame check in
-// scripts/check-web-dist.mjs.
+// file, inject.mjs and frame-html.mjs, their lines in vite.config.js, the
+// frame check in scripts/check-web-dist.mjs, and the tests that load it
+// (legacy-jwt.test.mjs, web/tests/call-legacy.browser.mjs with
+// support/legacyJwt.mjs, support/legacyFrame.mjs with its steps in the
+// desktop and Android suites, and the frame cases of
+// scripts/check-web-dist.test.mjs).
 (function diracLegacyJwt() {
   'use strict';
 
@@ -43,14 +50,39 @@
     return own.length === keys.length && own.join('\n') === keys.slice().sort().join('\n');
   }
 
-  // The parsed body when the request is this frame's subscriber request, or
-  // null.
+  function isJson(type) {
+    return (
+      typeof type === 'string' && type.split(';')[0].trim().toLowerCase() === 'application/json'
+    );
+  }
+
+  // Whether the headers say JSON, read without changing them: a Headers
+  // object, an array of pairs or a plain object. Anything else (an iterable
+  // that reading would use up) does not count.
+  function jsonHeaders(headers) {
+    if (headers instanceof Headers) return isJson(headers.get('content-type'));
+    var found = [];
+    if (Array.isArray(headers)) {
+      headers.forEach(function (pair) {
+        if (Array.isArray(pair) && pair.length === 2 && /^content-type$/i.test(String(pair[0]))) {
+          found.push(pair[1]);
+        }
+      });
+    } else if (isObject(headers) && typeof headers[Symbol.iterator] !== 'function') {
+      Object.keys(headers).forEach(function (name) {
+        if (/^content-type$/i.test(name)) found.push(headers[name]);
+      });
+    } else {
+      return false;
+    }
+    return found.length === 1 && isJson(found[0]);
+  }
+
+  // When the request is this frame's subscriber request: its address, its
+  // parsed body, and whether it may be offered to `/sfu/get`. Else null.
   function subscriberRequest(input, init) {
     if (!(typeof input === 'string' || input instanceof URL) || !isObject(init)) return null;
-    if (String(init.method || '').toUpperCase() !== 'POST') return null;
-    if (typeof init.body !== 'string') return null;
-    var type = new Headers(init.headers || {}).get('content-type') || '';
-    if (type.split(';')[0].trim().toLowerCase() !== 'application/json') return null;
+    if (typeof init.method !== 'string' || init.method.toUpperCase() !== 'POST') return null;
     var url;
     try {
       url = new URL(String(input), window.location.href);
@@ -58,8 +90,7 @@
       return null;
     }
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-    var parts = url.pathname.split('/');
-    if (parts[parts.length - 1] !== 'get_token') return null;
+    if (typeof init.body !== 'string') return null;
     var body;
     try {
       body = JSON.parse(init.body);
@@ -83,7 +114,16 @@
     ) {
       return null;
     }
-    return { url: url, body: body };
+    // Headers last, once method, address and body are this request's.
+    if (!jsonHeaders(init.headers)) return null;
+    var parts = url.pathname.split('/');
+    var retry =
+      parts[parts.length - 1] === 'get_token' &&
+      url.search === '' &&
+      url.hash === '' &&
+      url.username === '' &&
+      url.password === '';
+    return { url: url, body: body, retry: retry };
   }
 
   function aborted(signal) {
@@ -127,10 +167,16 @@
   }
 
   window.fetch = function fetch(input, init) {
-    var found = subscriberRequest(input, init);
+    var found = null;
+    try {
+      found = subscriberRequest(input, init);
+    } catch (e) {
+      found = null;
+    }
     if (!found) return nativeFetch.apply(window, arguments);
     var signal = init.signal;
     var first = nativeFetch.call(window, input, strict(init));
+    if (!found.retry) return first;
     return first.then(
       function (response) {
         if (response.status !== 404 && response.status !== 405) return response;
@@ -139,7 +185,7 @@
           function (older) {
             return older.ok ? older : response;
           },
-          function (error) {
+          function () {
             if (aborted(signal)) throw abortError(signal);
             return response;
           }

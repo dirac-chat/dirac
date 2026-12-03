@@ -30,7 +30,8 @@ const frame = (
   const calls = [];
   const nativeFetch = (input, init) => {
     calls.push({ input, init });
-    const next = answers.shift();
+    let next = answers.shift();
+    if (typeof next === 'function') next = next(input, init);
     if (next === undefined) return Promise.reject(new Error('no more answers'));
     return next instanceof Error ? Promise.reject(next) : Promise.resolve(next);
   };
@@ -40,6 +41,7 @@ const frame = (
   };
   const context = vm.createContext({
     window,
+    Symbol,
     URL,
     URLSearchParams,
     Headers,
@@ -120,11 +122,17 @@ test('when both refuse, Element Call gets the first answer, or the first failure
   const refused = frame([notFound, json(401, {})]);
   assert.equal(await refused.fetch(...subscriber()), notFound);
   assert.equal(refused.calls.length, 2);
+  assert.equal(refused.calls[1].input, `${SERVICE}/sfu/get`);
   const failure = new TypeError('Failed to fetch');
   const failing = frame([failure, new TypeError('again')]);
   await assert.rejects(failing.fetch(...subscriber()), (error) => error === failure);
+  // The fallback was asked, and its failure is not what Element Call sees.
+  assert.equal(failing.calls.length, 2);
+  assert.equal(failing.calls[1].input, `${SERVICE}/sfu/get`);
   const failingThenRefused = frame([failure, json(500, {})]);
   await assert.rejects(failingThenRefused.fetch(...subscriber()), (error) => error === failure);
+  assert.equal(failingThenRefused.calls.length, 2);
+  assert.equal(failingThenRefused.calls[1].input, `${SERVICE}/sfu/get`);
 });
 
 test('any other answer of the service is its answer: no second request', async () => {
@@ -143,10 +151,28 @@ test('a cancelled request is not made again', async () => {
   const cancelled = frame([abort]);
   await assert.rejects(cancelled.fetch(...subscriber({}, controller.signal)));
   assert.equal(cancelled.calls.length, 1);
-  // Cancelled after the first answer: nothing more either.
-  const later = frame([json(404, {})]);
-  await assert.rejects(later.fetch(...subscriber({}, controller.signal)));
+  // Cancelled as the first answer arrives: nothing more either.
+  const aborting = new AbortController();
+  const later = frame([
+    () => {
+      aborting.abort();
+      return json(404, {});
+    },
+  ]);
+  const call = later.fetch(...subscriber({}, aborting.signal));
+  assert.equal(aborting.signal.aborted, true, 'aborted only once the first request was made');
+  await assert.rejects(call, (error) => error.name === 'AbortError');
   assert.equal(later.calls.length, 1);
+  // And as a failed first request comes back.
+  const failingLater = new AbortController();
+  const failedLater = frame([
+    () => {
+      failingLater.abort();
+      return new TypeError('Failed to fetch');
+    },
+  ]);
+  await assert.rejects(failedLater.fetch(...subscriber({}, failingLater.signal)));
+  assert.equal(failedLater.calls.length, 1);
   // The signal goes with the second request.
   const live = new AbortController();
   const passed = frame([json(404, {}), json(200, { url: 'wss://x', jwt: 'y' })]);
@@ -179,8 +205,6 @@ test('every other request passes through untouched', async () => {
     }),
     subscriber({ extra: 1 }),
     subscriber({ openid_token: 'not an object' }),
-    [`${SERVICE}/sfu/get`, subscriber()[1]],
-    [`${SERVICE}/get_token/`, subscriber()[1]],
     [`${SERVICE}/get_token`, { ...subscriber()[1], method: 'GET' }],
     [`${SERVICE}/get_token`, { ...subscriber()[1], headers: { 'Content-Type': 'text/plain' } }],
     [`${SERVICE}/get_token`, { ...subscriber()[1], body: 'not json' }],
@@ -201,6 +225,83 @@ test('every other request passes through untouched', async () => {
   await fetch(request);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].input, request);
+});
+
+test('a subscriber request at any other address is protected but not offered elsewhere', async () => {
+  // Element Call appends `/get_token` to the service's address as text: with
+  // a query or a fragment there, the path does not end in it.
+  for (const url of [
+    `${SERVICE}?v=1/get_token`,
+    `${SERVICE}#part/get_token`,
+    `${SERVICE}/get_token?v=1`,
+    `${SERVICE}/get_token/`,
+    `${SERVICE}/sfu/get`,
+    'https://elsewhere.example.net/anything',
+  ]) {
+    const answer = json(404, {});
+    const { fetch, calls } = frame([answer]);
+    assert.equal(await fetch(url, subscriber()[1]), answer, url);
+    assert.equal(calls.length, 1, url);
+    assert.equal(calls[0].input, url);
+    assert.equal(calls[0].init.credentials, 'omit', url);
+    assert.equal(calls[0].init.redirect, 'error', url);
+    assert.equal(calls[0].init.body, subscriber()[1].body);
+  }
+  // A failed request there is not tried elsewhere either.
+  const failure = new TypeError('Failed to fetch');
+  const failing = frame([failure]);
+  await assert.rejects(
+    failing.fetch(`${SERVICE}?v=1/get_token`, subscriber()[1]),
+    (e) => e === failure
+  );
+  assert.equal(failing.calls.length, 1);
+});
+
+test('headers are read only for a subscriber request, and never changed or refused', async () => {
+  // Pairs and a Headers object say JSON as well as a plain object.
+  for (const headers of [
+    [['content-type', 'application/json; charset=utf-8']],
+    new Headers({ 'Content-Type': 'application/json' }),
+  ]) {
+    const { fetch, calls } = frame([json(404, {}), json(200, { url: 'wss://x', jwt: 'y' })]);
+    await fetch(subscriber()[0], { ...subscriber()[1], headers });
+    assert.equal(calls.length, 2);
+  }
+  // A one-time iterable of headers on another request is not used up.
+  let started = false;
+  function* once() {
+    started = true;
+    yield ['Content-Type', 'application/json'];
+  }
+  const oneTime = once();
+  const other = { method: 'POST', headers: oneTime, body: '{"a":1}' };
+  const passed = frame([json(200, {})]);
+  await passed.fetch('https://example.org/get_token', other);
+  assert.equal(started, false, 'the iterable was read');
+  assert.equal(passed.calls[0].init, other);
+  // Nor is a subscriber request with such headers: it is not recognized.
+  const iterable = frame([json(404, {})]);
+  await iterable.fetch(subscriber()[0], { ...subscriber()[1], headers: once() });
+  assert.equal(iterable.calls.length, 1);
+  assert.equal(iterable.calls[0].init.credentials, undefined);
+  // Headers that native fetch would refuse are refused by it, not by the script.
+  const bad = { method: 'POST', headers: { 'bad header': 'x' }, body: subscriber()[1].body };
+  const refused = frame([new TypeError('Invalid header name')]);
+  const result = refused.fetch(subscriber()[0], bad);
+  assert.ok(result instanceof Promise);
+  await assert.rejects(result, TypeError);
+  assert.equal(refused.calls[0].init, bad);
+  // Headers whose reading throws: the request passes through untouched.
+  const throwing = {
+    method: 'POST',
+    body: subscriber()[1].body,
+    get headers() {
+      throw new Error('no headers here');
+    },
+  };
+  const thrown = frame([json(200, {})]);
+  await thrown.fetch(subscriber()[0], throwing);
+  assert.equal(thrown.calls[0].init, throwing);
 });
 
 test('a frame without its room, account or device changes nothing', async () => {
