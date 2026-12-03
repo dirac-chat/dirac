@@ -29,6 +29,7 @@ if (!homeserver || accounts.length < 2) {
 
 const PATIENCE = { timeout: 60_000 };
 const MEMBER = 'org.matrix.msc3401.call.member';
+const CALL_LOGS = 'logs-element-call';
 
 // With DIRAC_TEST_RTC_FOCUS, the app signs in through a proxy that offers
 // that JWT service as the homeserver's only call transport.
@@ -368,12 +369,21 @@ const run = async (sessions) => {
     });
   results.controls = controls;
 
+  // Element Call keeps what its logger writes, tokens included, in a store of
+  // the app's origin (its frame is the app's): there during the call, gone
+  // once the call is.
+  const stores = (page) =>
+    page.evaluate(async () => (await indexedDB.databases()).map((store) => store.name));
+  await eventually(async () => (await stores(one.page)).includes(CALL_LOGS), PATIENCE);
+
   // The first account hangs up from the call bar; the second stays.
   await one.page.getByRole('button', { name: 'End', exact: true }).first().click();
   await eventually(async () => (await membership(caller)).length === 0, PATIENCE);
   await one.page
     .locator('iframe[title="Call Embed"]')
     .waitFor({ state: 'detached', timeout: 30_000 });
+  await eventually(async () => !(await stores(one.page)).includes(CALL_LOGS), PATIENCE);
+  results.callLogs = 'removed after the call';
   await callBar(two.page, 1).waitFor(PATIENCE);
   await roomRow(one.page, 1).waitFor(PATIENCE);
   // The room is back to its chat for the one who left, with the call still

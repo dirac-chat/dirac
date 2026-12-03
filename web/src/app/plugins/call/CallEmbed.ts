@@ -38,6 +38,23 @@ export type CallEmbedOptions = {
 const canShareScreen = (): boolean =>
   typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
+/**
+ * Element Call's own log store. It starts at load, whatever its URL says, and
+ * keeps what its logger writes, which can carry a call's OpenID and LiveKit
+ * tokens, in the app's origin, since its frame is the app's. Nothing reads or
+ * sends it (no rageshake address is given); it is deleted after every call and
+ * when the app starts.
+ */
+export const CALL_LOG_STORE = 'logs-element-call';
+
+export const forgetCallLogs = (): void => {
+  try {
+    globalThis.indexedDB?.deleteDatabase(CALL_LOG_STORE);
+  } catch {
+    // Storage the browser blocks holds no logs either.
+  }
+};
+
 export class CallEmbed {
   public readonly call: CallBridge;
 
@@ -127,6 +144,9 @@ export class CallEmbed {
   }
 
   static getIframe(url: string): HTMLIFrameElement {
+    // allow-same-origin on a frame of the app's own origin: Element Call can
+    // reach the app's page and storage, as in v1.9.3; it is the app's own
+    // copy, never another site's.
     const iframe = document.createElement('iframe');
 
     iframe.title = 'Call Embed';
@@ -310,7 +330,7 @@ export class CallEmbed {
     this.disposables.push(this.listenEvent('error:driver', () => this.teardown.onClose()));
   }
 
-  /** Stops the widget messaging and removes the iframe. */
+  /** Stops the widget messaging and removes the iframe, and Element Call's logs with it. */
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -323,6 +343,7 @@ export class CallEmbed {
     this.call.stop();
     if (this.iframe.parentNode === this.container) this.container.removeChild(this.iframe);
     this.control.dispose();
+    forgetCallLogs();
   }
 
   private onCallJoined(): void {

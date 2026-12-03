@@ -13,7 +13,7 @@ import {
   useCallThemeSync,
 } from '../hooks/useCallEmbed';
 import { callAttemptAtom, callChatAtom, callEmbedAtom, callRefusedAtom } from '../state/callEmbed';
-import { CallEmbed } from '../plugins/call';
+import { CallEmbed, forgetCallLogs } from '../plugins/call';
 import { CallRetry } from '../plugins/call/CallRetry';
 import { useAccount, useBackend, useStreamItem } from '../../backend/hooks';
 import { BackendError } from '../../backend/client';
@@ -84,6 +84,12 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   const [callRetry] = useState(
     () => new CallRetry<CallStartParams>((params) => launchRef.current?.(params), setCallAttempt)
   );
+
+  // Element Call's logs of an earlier run (one that ended with the app, which
+  // removes them after a call) go at the start.
+  useEffect(() => {
+    forgetCallLogs();
+  }, []);
 
   // A newer version of the app, opened in another tab during a call, waits
   // for the call to end before it takes over from this one.
