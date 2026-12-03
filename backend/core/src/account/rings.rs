@@ -91,7 +91,7 @@ struct Candidate {
     /// Its place in the room, as the homeserver dated it.
     origin_ts: u64,
     /// The call membership of the caller's that it rings for.
-    call: Option<OwnedEventId>,
+    call: OwnedEventId,
 }
 
 #[derive(Default)]
@@ -131,6 +131,8 @@ enum Verdict {
     Gone,
 }
 
+/// `now` is the time; `shown_by` the time the caller's call has had to show
+/// by, which a room being readied holds back.
 fn verdict(
     candidate: &Candidate,
     room: Option<&RoomFacts>,
@@ -138,6 +140,7 @@ fn verdict(
     declined: bool,
     ignored: bool,
     now: u64,
+    shown_by: u64,
 ) -> Verdict {
     if candidate.expires_ts <= now || declined || ignored {
         return Verdict::Gone;
@@ -153,18 +156,13 @@ fn verdict(
     if room.in_call.iter().any(|(user, _)| user == own) {
         return Verdict::Gone;
     }
-    // The caller's call, the one the ring refers to; a ring that refers to
-    // none rings for the caller being in the call.
+    // The caller's call: the membership the ring refers to.
     let rings_for = |(user, event): &(OwnedUserId, Option<OwnedEventId>)| {
-        *user == candidate.sender
-            && candidate
-                .call
-                .as_ref()
-                .is_none_or(|call| event.as_ref() == Some(call))
+        *user == candidate.sender && event.as_ref() == Some(&candidate.call)
     };
     if !room.in_call.iter().any(rings_for) {
         // The call may not show yet; once it should, the call is over.
-        return if now.saturating_sub(candidate.seen_ts) > CALL_GRACE_MS {
+        return if shown_by.saturating_sub(candidate.seen_ts) > CALL_GRACE_MS {
             Verdict::Gone
         } else {
             Verdict::Quiet
@@ -352,11 +350,13 @@ impl Rings {
     }
 
     /// Works out which rings are live from what their rooms are like, and
-    /// forgets the ones that cannot ring again.
+    /// forgets the ones that cannot ring again. A ring whose room was not
+    /// looked at (it came during the look) waits for the next check; one
+    /// whose room is not there (`None`) is gone.
     fn recheck(
         &self,
         own: &UserId,
-        facts: &HashMap<(OwnedRoomId, OwnedUserId), RoomFacts>,
+        facts: &HashMap<(OwnedRoomId, OwnedUserId), Option<RoomFacts>>,
         ignored: &HashSet<OwnedUserId>,
         now: u64,
     ) {
@@ -366,19 +366,24 @@ impl Rings {
         let mut candidates = self.candidates.lock().unwrap();
         let mut live = Vec::new();
         candidates.retain(|c| {
-            // Its room's call may not show before the room is ready.
-            let now = if warming.contains(&c.room_id) {
+            let Some(room) = facts.get(&(c.room_id.clone(), c.sender.clone())) else {
+                return true;
+            };
+            // Its room's call may not show before the room is ready; the
+            // ring's own end comes regardless.
+            let shown_by = if warming.contains(&c.room_id) {
                 now.min(c.seen_ts)
             } else {
                 now
             };
             match verdict(
                 c,
-                facts.get(&(c.room_id.clone(), c.sender.clone())),
+                room.as_ref(),
                 own,
                 declined.contains_key(&c.event_id),
                 ignored.contains(&c.sender),
                 now,
+                shown_by,
             ) {
                 Verdict::Live => {
                     live.push(c.clone());
@@ -463,12 +468,14 @@ fn candidate(room_id: &RoomId, raw: &Raw<AnySyncTimelineEvent>, now: u64) -> Opt
         .expiration_ts(event.origin_server_ts, None)
         .get()
         .into();
+    // A ring is of the call whose membership it names: one that names none
+    // rings for nothing.
     let call = raw
         .get_field::<RingContent>("content")
         .ok()
         .flatten()
         .and_then(|content| content.relates_to)
-        .map(|reference| reference.event_id);
+        .map(|reference| reference.event_id)?;
     Some(Candidate {
         call,
         room_id: room_id.to_owned(),
@@ -510,9 +517,8 @@ pub(crate) async fn rings_task(active: Weak<Active>, rings: Arc<Rings>) {
                 if active.client.is_user_ignored(&sender).await {
                     ignored.insert(sender.clone());
                 }
-                if let Some(found) = room_facts(&active, &room_id, &sender).await {
-                    facts.insert((room_id, sender), found);
-                }
+                let found = room_facts(&active, &room_id, &sender).await;
+                facts.insert((room_id, sender), found);
             }
             rings.recheck(&active.user_id, &facts, &ignored, now());
         }
@@ -637,6 +643,7 @@ mod tests {
                 "notification_type": kind,
                 "m.mentions": { "user_ids": [], "room": true },
                 "m.call.intent": "audio",
+                "m.relates_to": { "rel_type": "m.reference", "event_id": "$call" },
             },
         })
     }
@@ -932,7 +939,7 @@ mod tests {
             expires_ts: 60_000,
             seen_ts: 1_000,
             origin_ts: 1_000,
-            call: Some(OwnedEventId::try_from("$call").unwrap()),
+            call: OwnedEventId::try_from("$call").unwrap(),
         };
         let call = Some(OwnedEventId::try_from("$call").unwrap());
         let facts = |in_call: Vec<(OwnedUserId, Option<OwnedEventId>)>, muted: bool| RoomFacts {
@@ -942,7 +949,7 @@ mod tests {
             muted,
         };
         let check = |facts: RoomFacts, ignored: bool, now: u64| {
-            verdict(&candidate, Some(&facts), me, false, ignored, now)
+            verdict(&candidate, Some(&facts), me, false, ignored, now, now)
         };
         let caller = || vec![(friend.clone(), call.clone())];
         assert_eq!(check(facts(caller(), false), false, 2_000), Verdict::Live);
@@ -973,15 +980,27 @@ mod tests {
             json!({ "rel_type": "m.reference", "event_id": "$call" });
         assert!(observe(&rings, &room, event, NOW));
         let candidate = rings.candidates.lock().unwrap()[0].clone();
-        assert_eq!(candidate.call.as_ref().map(|c| c.as_str()), Some("$call"));
+        assert_eq!(candidate.call.as_str(), "$call");
+        // A ring that names no call, or names it wrongly, rings for none.
+        let mut unnamed = ring("$b", friend.as_str(), "ring", 1_000, 1_000);
+        unnamed["content"]
+            .as_object_mut()
+            .unwrap()
+            .remove("m.relates_to");
+        let mut broken = ring("$c", friend.as_str(), "ring", 1_000, 1_000);
+        broken["content"]["m.relates_to"] = json!({ "rel_type": "m.reference" });
+        let other = owned_room_id!("!other:example.org");
+        assert!(!observe(&rings, &other, unnamed, NOW));
+        assert!(!observe(&rings, &other, broken, NOW));
         let facts = |call: &str, direct: bool| RoomFacts {
             joined: true,
             direct,
             in_call: vec![(friend.clone(), Some(OwnedEventId::try_from(call).unwrap()))],
             muted: false,
         };
-        let check =
-            |facts: RoomFacts, now: u64| verdict(&candidate, Some(&facts), me, false, false, now);
+        let check = |facts: RoomFacts, now: u64| {
+            verdict(&candidate, Some(&facts), me, false, false, now, now)
+        };
         assert_eq!(check(facts("$call", true), NOW), Verdict::Live);
         // The caller ended that call and started another: not this ring's.
         assert_eq!(check(facts("$later", true), NOW), Verdict::Quiet);
@@ -1042,8 +1061,15 @@ mod tests {
             ring("$new", friend, "ring", 1_500, 1_500),
             NOW
         ));
-        // The newer ring stops (its call ended).
-        rings.recheck(me, &HashMap::new(), &HashSet::new(), NOW);
+        // The newer ring stops (its room is gone).
+        let gone = HashMap::from([(
+            (
+                room.clone(),
+                matrix_sdk::ruma::owned_user_id!("@friend:example.org"),
+            ),
+            None,
+        )]);
+        rings.recheck(me, &gone, &HashSet::new(), NOW);
         assert!(rings.candidates.lock().unwrap().is_empty());
         assert!(!observe(
             &rings,
@@ -1073,12 +1099,12 @@ mod tests {
                 room.clone(),
                 matrix_sdk::ruma::owned_user_id!("@friend:example.org"),
             ),
-            RoomFacts {
+            Some(RoomFacts {
                 joined: true,
                 direct: true,
                 in_call: Vec::new(),
                 muted: false,
-            },
+            }),
         )]);
         rings.recheck(me, &facts, &HashSet::new(), late);
         assert_eq!(rings.candidates.lock().unwrap().len(), 1);
@@ -1092,5 +1118,51 @@ mod tests {
         rings.recheck(me, &facts, &HashSet::new(), late + CALL_GRACE_MS + 1);
         assert!(rings.candidates.lock().unwrap().is_empty());
         assert!(rings.start_warming(&room), "readied again later");
+    }
+
+    #[test]
+    fn readying_a_room_never_holds_a_ring_past_its_end() {
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let me = matrix_sdk::ruma::user_id!("@me:example.org");
+        let friend = matrix_sdk::ruma::owned_user_id!("@friend:example.org");
+        assert!(rings.start_warming(&room));
+        assert!(observe(
+            &rings,
+            &room,
+            ring("$a", friend.as_str(), "ring", NOW, NOW),
+            NOW
+        ));
+        // The caller is in the call, and readying the room never ends.
+        let facts = HashMap::from([(
+            (room.clone(), friend.clone()),
+            Some(RoomFacts {
+                joined: true,
+                direct: true,
+                in_call: vec![(friend, Some(OwnedEventId::try_from("$call").unwrap()))],
+                muted: false,
+            }),
+        )]);
+        rings.recheck(me, &facts, &HashSet::new(), NOW + 1_000);
+        assert_eq!(rings.live.get().len(), 1);
+        rings.recheck(me, &facts, &HashSet::new(), NOW + MAX_RING_MS);
+        assert!(rings.live.get().is_empty());
+        assert!(rings.candidates.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_ring_that_came_while_its_room_was_looked_at_waits_for_the_next_look() {
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let me = matrix_sdk::ruma::user_id!("@me:example.org");
+        assert!(observe(
+            &rings,
+            &room,
+            ring("$a", "@friend:example.org", "ring", NOW, NOW),
+            NOW
+        ));
+        // A look that began before it came knows nothing of its room.
+        rings.recheck(me, &HashMap::new(), &HashSet::new(), NOW + 1_000);
+        assert_eq!(rings.candidates.lock().unwrap().len(), 1);
     }
 }
