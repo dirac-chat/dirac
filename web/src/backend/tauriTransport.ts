@@ -1,4 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { isHostFile } from './hostFile';
 import type { Transport } from './client';
 import type { Down, FileRef, Up } from './protocol.gen';
 
@@ -81,34 +82,21 @@ export const stageInParts = async (
 };
 
 /**
- * Files that stand for a file shared to the app, by the ID of the copy the
- * share target made of it. The backend takes such a file from its copy.
- */
-const sharedCopies = new WeakMap<Blob, string>();
-
-/** Marks `file` as holding the bytes of the shared file `share`. */
-export const markSharedCopy = (file: Blob, share: string): void => {
-  sharedCopies.set(file, share);
-};
-
-/**
- * Hands a file to the backend: a shared file by the ID of its copy, which
- * the backend reads and deletes, so that its bytes need not go over from
- * the page; any other file, or a shared one whose copy is gone, in parts.
+ * Hands a file to the backend: a file shared to the app ({@link HostFile})
+ * by the ID of its copy, which the backend reads and deletes, so that its
+ * bytes never go through the page; any other file in parts. A shared file
+ * whose copy is gone fails, since the page holds nothing of it.
  */
 export const stageFile = async (
   call: Invoke,
   file: Blob,
   encoding: PartEncoding = RAW_PARTS
 ): Promise<FileRef> => {
-  const share = sharedCopies.get(file);
-  if (share !== undefined) {
-    // The copy goes with the first hand-over.
-    sharedCopies.delete(file);
+  if (isHostFile(file) && file.whole) {
     try {
-      return await call<FileRef>(`${PLUGIN}|stage_share`, { share });
+      return await call<FileRef>(`${PLUGIN}|stage_share`, { share: file.share });
     } catch {
-      // The page has the bytes as well.
+      throw new Error(`${file.name} is no longer on the device: share it again`);
     }
   }
   return stageInParts(call, file, encoding);

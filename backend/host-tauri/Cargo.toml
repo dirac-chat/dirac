@@ -27,8 +27,10 @@ base64 = "0.23"
 infer = { version = "0.22", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
-# Startup removes a part file an unfinished save left only through a handle
-# on its folder (`unfinished.rs`), so no link is followed on the way.
+# Opens the backend's folder without following a link, to make it private
+# (`lib.rs`), and lets startup remove a part file an unfinished save left only
+# through a handle on its folder (`unfinished.rs`), so no link is followed on
+# the way.
 libc = "0.2.191"
 
 [target.'cfg(target_os = "android")'.dependencies]

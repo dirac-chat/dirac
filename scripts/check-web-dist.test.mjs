@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   checkWebDist,
+  effectiveHeaders,
   FILE_LIMIT,
   filesBySize,
+  headersProblem,
   largest,
   MiB,
   sizeProblem,
@@ -58,7 +60,10 @@ test('names each file over the limit, its size and the limit', () => {
 });
 
 test('prints the five largest files when every file passes', () => {
-  const files = [7, 6, 5, 4, 3, 2, 1].map((n) => ({ path: `f${n}`, bytes: n * MiB }));
+  const files = [7, 6, 5, 4, 3, 2, 1].map((n) => ({
+    path: `f${n}`,
+    bytes: n * MiB,
+  }));
   const lines = largest(files).split('\n');
   assert.equal(lines[0], 'The 5 largest files (the limit is 24.00 MiB each):');
   assert.equal(lines.length, 6);
@@ -68,6 +73,10 @@ test('prints the five largest files when every file passes', () => {
 
 test('passes a build that fits and refuses one that does not', () => {
   const dir = dist();
+  writeFileSync(
+    join(dir, '_headers'),
+    readFileSync(new URL('../web/public/_headers', import.meta.url))
+  );
   try {
     assert.match(checkWebDist(dir), /module\.wasm/);
     writeFileSync(join(dir, 'assets/huge.wasm'), Buffer.alloc(FILE_LIMIT + 1));
@@ -79,4 +88,76 @@ test('passes a build that fits and refuses one that does not', () => {
     () => checkWebDist(join(dir, 'gone')),
     /empty or missing: build the web client first/
   );
+});
+
+test("the deployed client may not be shown in another site's frame", () => {
+  const shipped = readFileSync(new URL('../web/public/_headers', import.meta.url), 'utf8');
+  assert.equal(headersProblem(shipped), undefined);
+  // What the deployment adds stays compatible.
+  assert.equal(
+    headersProblem(
+      `${shipped}/assets/*\n  Cache-Control: immutable\n/*\n  X-Robots-Tag: noindex\n`
+    ),
+    undefined
+  );
+  assert.match(headersProblem(undefined), /_headers is missing/);
+  assert.match(
+    headersProblem("/assets/*\n  Content-Security-Policy: frame-ancestors 'none'\n"),
+    /^\/ \(the client\) is sent Content-Security-Policy: \(nothing\), not frame-ancestors 'none'\.$/m
+  );
+  assert.match(
+    headersProblem(
+      "/*\n  Content-Security-Policy: frame-ancestors 'none'\n  X-Frame-Options: DENY\n"
+    ),
+    /^\/login \(the client\) is sent X-Content-Type-Options: \(nothing\), not nosniff\.$/m
+  );
+  const dir = dist();
+  try {
+    writeFileSync(join(dir, '_headers'), '/assets/*\n  Cache-Control: immutable\n');
+    assert.throws(() => checkWebDist(dir), /_headers is wrong/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('Element Call may be framed by the client alone, and nothing else may be framed', () => {
+  const shipped = readFileSync(new URL('../web/public/_headers', import.meta.url), 'utf8');
+  // The widget's rule replaces the frame headers every page gets; one that
+  // only added its own would send both, joined, which browsers read as the
+  // stricter.
+  const added = shipped.replace(/^ {2}! .*\n/gm, '');
+  assert.equal(
+    effectiveHeaders(added, '/public/element-call/index.html').get('content-security-policy'),
+    "frame-ancestors 'none', frame-ancestors 'self'"
+  );
+  assert.match(
+    headersProblem(added),
+    /^\/public\/element-call\/index\.html \(Element Call\) is sent X-Frame-Options: DENY, SAMEORIGIN, not SAMEORIGIN\.$/m
+  );
+  // A rule that removes the headers before the one that sets them removes nothing.
+  const early = `/public/element-call/*\n  ! Content-Security-Policy\n${shipped}`.replace(
+    /^\/public\/element-call\/\*\n {2}! Content-Security-Policy\n {2}! X-Frame-Options\n/m,
+    '/public/element-call/*\n'
+  );
+  assert.match(headersProblem(early), /\/public\/element-call\/ \(Element Call\)/);
+  // The widget's path, with and without its slash, and only that path.
+  assert.match(
+    headersProblem(shipped.replace(/^\/public\/element-call\n(?: {2}.*\n)+/m, '')),
+    /^\/public\/element-call \(Element Call\) is sent Content-Security-Policy: frame-ancestors 'none'/m
+  );
+  assert.match(
+    headersProblem(shipped.replace(/^\/public\/element-call\/\*$/m, '/public/element-call*')),
+    /\/public\/element-call-elsewhere\/ \(the client\) is sent Content-Security-Policy: frame-ancestors 'self'/
+  );
+});
+
+test('the build copies the headers file into the deployment', () => {
+  // The client is built with Vite's public folder turned off: what goes into
+  // the build is listed in the copy list, so the headers file must be in it.
+  const config = readFileSync(new URL('../web/vite.config.js', import.meta.url), 'utf8');
+  assert.match(config, /publicDir: false/);
+  assert.match(config, /src: 'public\/_headers',\s*dest: '',/);
+  // And every build is checked as it is made.
+  const pkg = JSON.parse(readFileSync(new URL('../web/package.json', import.meta.url), 'utf8'));
+  assert.equal(pkg.scripts.postbuild, 'node ../scripts/check-web-dist.mjs dist');
 });

@@ -9,6 +9,5 @@ permissions = [
   "allow-download",
   "allow-save",
   "allow-cancel-save",
-  "allow-shared-file",
   "allow-stage-share",
 ]

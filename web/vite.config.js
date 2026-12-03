@@ -61,6 +61,12 @@ const copyFiles = {
       dest: '',
       rename: { stripBase: true },
     },
+    // The headers Cloudflare sends with the deployed client.
+    {
+      src: 'public/_headers',
+      dest: '',
+      rename: { stripBase: true },
+    },
     {
       src: 'public/res/android/*',
       dest: 'public/android',

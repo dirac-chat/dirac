@@ -87,6 +87,28 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     assert.equal(gradle.match(/implementation\("org\.rustls:rustls-platform-verifier:/g).length, 1);
     assert.match(gradle, /includeGroup\("org\.rustls"\)/);
     assert.match(gradle, /fileContents\(layout\.projectDirectory\.file\("\.\.\/\.\.\/\.\.\/Cargo\.lock"\)\)/);
+    // Sessions and keys leave the phone neither in a backup nor in a move.
+    const application = manifest.match(/<application[^>]*>/)[0];
+    assert.match(application, /android:allowBackup="false"/);
+    assert.match(application, /android:fullBackupContent="false"/);
+    assert.match(application, /android:dataExtractionRules="@xml\/data_extraction_rules"/);
+    const extraction = readFileSync(join(f.main, 'res/xml/data_extraction_rules.xml'), 'utf8');
+    for (const section of ['cloud-backup', 'device-transfer']) {
+      const body = extraction.match(new RegExp(`<${section}>([\\s\\S]*?)</${section}>`))[1];
+      for (const domain of [
+        'root',
+        'file',
+        'database',
+        'sharedpref',
+        'external',
+        'device_root',
+        'device_file',
+        'device_database',
+        'device_sharedpref',
+      ]) {
+        assert.match(body, new RegExp(`<exclude domain="${domain}" path="\\." />`), `${section} ${domain}`);
+      }
+    }
     for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
       const icon = readFileSync(join(f.main, `res/mipmap-${density}/ic_launcher.png`));
       assert.deepEqual(icon.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
@@ -98,6 +120,24 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     assert.equal(readFileSync(join(f.root, 'app/build.gradle.kts'), 'utf8'), gradle);
   });
 }
+
+test('a template that allows backups is overridden, not kept', (t) => {
+  const f = fixture(t);
+  writeFileSync(
+    f.manifest,
+    readFileSync(f.manifest, 'utf8').replace(
+      '<application android:icon="@mipmap/ic_launcher">',
+      '<application android:allowBackup="true" android:icon="@mipmap/ic_launcher" android:fullBackupContent="@xml/backup_rules" android:dataExtractionRules="@xml/other_rules">'
+    )
+  );
+  prepareAndroid(f.root);
+  const application = readFileSync(f.manifest, 'utf8').match(/<application[^>]*>/)[0];
+  assert.match(application, /android:allowBackup="false"/);
+  assert.match(application, /android:fullBackupContent="false"/);
+  assert.match(application, /android:dataExtractionRules="@xml\/data_extraction_rules"/);
+  assert.equal(application.match(/android:allowBackup=/g).length, 1);
+  assert.match(application, /android:icon="@mipmap\/ic_launcher"/);
+});
 
 test('legacy CI preparation entry points match the Windows preparation', (t) => {
   const windows = fixture(t);

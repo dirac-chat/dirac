@@ -5,13 +5,15 @@
 //! <base>/<account>/download/<server>/<media ID>
 //! <base>/<account>/thumbnail/<server>/<media ID>?width=96&height=96&method=crop&animated=true
 //! <base>/<account>/encrypted/<server>/<media ID>?file=<the event's `file`, as base64url JSON>
+//! <base>/share/<ID>
 //! ```
 //!
 //! `<base>` is `dirac-media://localhost` where the webview takes custom
 //! schemes as they are, and `http://dirac-media.localhost` on Windows and
 //! Android. `<account>` is the MXID, percent-encoded. Encrypted media comes
-//! back decrypted. The answer honors a `Range` header, which video needs to
-//! seek.
+//! back decrypted. `share/<ID>` is a file shared to the Android app, from
+//! the copy the share target made of it ([`shared_file`]). The answer honors
+//! a `Range` header, which video needs to seek.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -774,14 +776,34 @@ fn answer_body(
     decrypted: bool,
     webview_skips: bool,
 ) -> Response<Vec<u8>> {
-    let len = body.len();
+    answer(
+        body.len(),
+        content_type(body),
+        range,
+        decrypted,
+        webview_skips,
+        |start, end| Ok(body[start..end].to_vec()),
+    )
+}
+
+/// The answer to a file of `len` bytes, of media type `kind`, honoring
+/// `Range` as [`body_response`] says. Only the bytes answered are read, by
+/// `read(start, end)` (`end` exclusive): the whole file, or the range.
+fn answer(
+    len: usize,
+    kind: &'static str,
+    range: Option<&str>,
+    no_store: bool,
+    webview_skips: bool,
+    read: impl FnOnce(usize, usize) -> std::io::Result<Vec<u8>>,
+) -> Response<Vec<u8>> {
     let ok = |status: u16| {
         base(status)
-            .header(header::CONTENT_TYPE, content_type(body))
+            .header(header::CONTENT_TYPE, kind)
             .header(header::ACCEPT_RANGES, "bytes")
             .header(
                 header::CACHE_CONTROL,
-                if decrypted {
+                if no_store {
                     "no-store"
                 } else {
                     // What an address holds never changes.
@@ -796,17 +818,75 @@ fn answer_body(
         Some(r) if webview_skips => Some(byte_range(r, len, true).unwrap_or(Err(()))),
         Some(r) => byte_range(r, len, false),
     };
+    let unreadable =
+        |error: std::io::Error| failure(500, &format!("the file could not be read: {error}"));
     match range {
-        None => ok(200).body(body.to_vec()).unwrap(),
-        Some(Ok((start, end))) => ok(206)
-            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"))
-            .body(body[start..=end].to_vec())
-            .unwrap(),
+        None => match read(0, len) {
+            Ok(body) => ok(200).body(body).unwrap(),
+            Err(error) => unreadable(error),
+        },
+        Some(Ok((start, end))) => match read(start, end + 1) {
+            Ok(body) => ok(206)
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"))
+                .body(body)
+                .unwrap(),
+            Err(error) => unreadable(error),
+        },
         Some(Err(())) => base(416)
             .header(header::CONTENT_RANGE, format!("bytes */{len}"))
             .body(Vec::new())
             .unwrap(),
     }
+}
+
+/// How many first bytes of a shared file say what it is.
+const SNIFFED: usize = 8 * 1024;
+
+/// A file shared to the app, from its copy at `path` (`<base>/share/<ID>`),
+/// for the page's preview of it and for what it reads of it before sending:
+/// never the whole of a large file, only the range asked for is read from
+/// disk, as [`body_response`] answers a body. Only pictures, sound and video
+/// say what they are; the webview keeps none of it.
+pub(crate) fn shared_file(
+    path: &std::path::Path,
+    head: bool,
+    range: Option<&str>,
+) -> Response<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(_) => return failure(404, "the shared file is gone"),
+    };
+    let len = match file.metadata().map(|meta| usize::try_from(meta.len())) {
+        Ok(Ok(len)) => len,
+        Ok(Err(_)) => return too_large(None),
+        Err(error) => return failure(500, &format!("the file could not be read: {error}")),
+    };
+    let mut sniffed = Vec::with_capacity(SNIFFED.min(len));
+    if let Err(error) = (&mut file).take(SNIFFED as u64).read_to_end(&mut sniffed) {
+        return failure(500, &format!("the file could not be read: {error}"));
+    }
+    if refuses_whole(head, range, len, WHOLE_LIMIT) {
+        return too_large(Some(len as u64));
+    }
+    let whole_head = head && range.is_none();
+    let response = answer(
+        len,
+        content_type(&sniffed),
+        range,
+        true,
+        WEBVIEW_SKIPS_TO_RANGE,
+        |start, end| {
+            if whole_head {
+                return Ok(Vec::new());
+            }
+            let mut body = vec![0; end - start];
+            file.seek(SeekFrom::Start(start as u64))?;
+            file.read_exact(&mut body)?;
+            Ok(body)
+        },
+    );
+    head_or_get(head, response, WEBVIEW_SKIPS_TO_RANGE)
 }
 
 /// Waits for `work` to answer, at most `within`. An answer that is not ready
@@ -863,21 +943,32 @@ fn queued_media(source: &MediaSource) -> bool {
     )
 }
 
+/// The answer to a request that reads nothing: the preflight of a `fetch`
+/// with `Range`, or a method other than `GET` and `HEAD`.
+pub(crate) fn not_a_read(method: &tauri::http::Method) -> Option<Response<Vec<u8>>> {
+    if method == tauri::http::Method::OPTIONS {
+        return Some(
+            base(204)
+                .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD")
+                .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range")
+                .body(Vec::new())
+                .unwrap(),
+        );
+    }
+    if method != tauri::http::Method::GET && method != tauri::http::Method::HEAD {
+        return Some(failure(405, "only GET"));
+    }
+    None
+}
+
 pub(crate) async fn respond(
     backend: &Backend,
     cache: &Cache,
     request: &Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
     let method = request.method();
-    if method == tauri::http::Method::OPTIONS {
-        return base(204)
-            .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD")
-            .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range")
-            .body(Vec::new())
-            .unwrap();
-    }
-    if method != tauri::http::Method::GET && method != tauri::http::Method::HEAD {
-        return failure(405, "only GET");
+    if let Some(answer) = not_a_read(method) {
+        return answer;
     }
     let uri = request.uri();
     let key = uri.path_and_query().map(|p| p.as_str()).unwrap_or("");
@@ -1032,6 +1123,70 @@ fn refuses_whole(head: bool, range: Option<&str>, len: usize, limit: Option<usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_file_is_read_from_its_copy_a_range_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("dirac-share-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("7d1e");
+        // A picture's first bytes, then more than one answer carries.
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        bytes.extend((0..MAX_RANGE + 5000).map(|i| (i % 251) as u8));
+        std::fs::write(&path, &bytes).unwrap();
+        let len = bytes.len();
+        let text = |response: &Response<Vec<u8>>, name: header::HeaderName| {
+            response.headers()[name].to_str().unwrap().to_owned()
+        };
+
+        // A range is read alone, says what the file is, and is kept by no
+        // cache.
+        let ranged = shared_file(&path, false, Some("bytes=100-199"));
+        assert_eq!(ranged.status(), 206);
+        assert_eq!(ranged.body()[..], bytes[100..200]);
+        assert_eq!(
+            text(&ranged, header::CONTENT_RANGE),
+            format!("bytes 100-199/{len}")
+        );
+        assert_eq!(text(&ranged, header::CONTENT_TYPE), "image/png");
+        assert_eq!(text(&ranged, header::CACHE_CONTROL), "no-store");
+        // The rest of the file comes one answer's worth at a time.
+        let rest = shared_file(&path, false, Some("bytes=0-"));
+        assert_eq!(rest.status(), 206);
+        assert_eq!(rest.body()[..], bytes[..MAX_RANGE]);
+        // Asked for whole, it is answered whole only where the webview can
+        // take it; elsewhere it is refused, with its size, for ranges.
+        let whole = shared_file(&path, false, None);
+        match WHOLE_LIMIT {
+            Some(limit) if len > limit => {
+                assert_eq!(whole.status(), WHOLE_REFUSED);
+                assert_eq!(
+                    text(&whole, header::HeaderName::from_static("dirac-size")),
+                    len.to_string()
+                );
+            }
+            _ => {
+                assert_eq!(whole.status(), 200);
+                assert_eq!(whole.body()[..], bytes[..]);
+            }
+        }
+        // HEAD reads nothing.
+        let head = shared_file(&path, true, None);
+        assert_eq!(head.status(), 200);
+        assert!(head.body().is_empty());
+        // A file that is not a picture, a sound or a video says nothing of
+        // what it is.
+        let other = dir.join("8e2f");
+        std::fs::write(&other, b"<html><script>alert(1)</script>").unwrap();
+        let page = shared_file(&other, false, Some("bytes=0-9"));
+        assert_eq!(
+            text(&page, header::CONTENT_TYPE),
+            "application/octet-stream"
+        );
+        // A copy that is gone is not found.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(shared_file(&path, false, Some("bytes=0-9")).status(), 404);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_large_body_is_never_answered_whole_where_the_heap_is_small() {

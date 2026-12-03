@@ -10,7 +10,8 @@
     "permissions": [
         "core:default",
         "dirac-host-tauri:default",
-        "opener:default",
+        "opener:allow-open-url",
+        "opener:allow-default-urls",
         "sharetarget:default",
         "connectivity:default"
     ]
