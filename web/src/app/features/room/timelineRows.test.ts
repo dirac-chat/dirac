@@ -285,6 +285,17 @@ test('the end of a poll shows on the very end that counts, after the poll', () =
   // Our own end the homeserver has not acknowledged has no event ID yet.
   const unsent = { ...event('@me:test', NOON + 3 * MINUTE, endOf(pollId)), eventId: undefined };
   assert.deepEqual(cards([started, first, unsent]), [unsent.id]);
+
+  // While it is sent, the poll and the end's row learn its ID at different
+  // moments; the card stays on it meanwhile, whichever learns it first.
+  const sending = { ...unsent, txnId: 'txn-end' };
+  const known = { ...started, body: pollBody('@me:test', '$end-sent') };
+  assert.deepEqual(cards([known, first, sending]), [sending.id]);
+  const sent = { ...sending, eventId: '$end-sent' };
+  assert.deepEqual(cards([started, first, sent]), [sent.id]);
+  assert.deepEqual(cards([known, first, sent]), [sent.id]);
+  // Once a row has the ID that counts, only that row.
+  assert.deepEqual(cards([poll, first, counted, sending]), [counted.id]);
 });
 
 const picture = (body = 'pic.png', extra: Record<string, unknown> = {}): EventBody => ({

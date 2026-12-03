@@ -107,12 +107,24 @@ export const buildRows = (
   // of ours without one.
   const polls = new Map<string, EventItem>();
   const endShown = new Set<string>();
+  const endIds = new Set(
+    items.flatMap((entry) =>
+      entry.kind === 'event' && entry.body.t === 'pollEnd' && entry.eventId ? [entry.eventId] : []
+    )
+  );
   const pollOfEnd = (item: EventItem): EventItem | undefined => {
     if (item.body.t !== 'pollEnd') return undefined;
     const poll = polls.get(item.body.pollEventId);
     if (!poll || poll.body.t !== 'poll' || poll.body.poll.endedBy !== item.sender) return undefined;
     const { endEventId } = poll.body.poll;
-    if (endEventId ? item.eventId !== endEventId : item.eventId) return undefined;
+    const exact = endEventId !== undefined && item.eventId === endEventId;
+    // Our own end while it is sent: the poll and the end's row learn its ID
+    // at different moments, so until a row has the ID that counts, the card
+    // stays on the end in flight.
+    const inFlight =
+      (item.eventId === undefined || item.txnId !== undefined) &&
+      !(endEventId !== undefined && endIds.has(endEventId));
+    if (!exact && !inFlight) return undefined;
     if (endShown.has(item.body.pollEventId)) return undefined;
     endShown.add(item.body.pollEventId);
     return poll;
