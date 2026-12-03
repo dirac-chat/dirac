@@ -238,11 +238,14 @@ export class CallBridge extends EventTarget {
       if (!actionEvent.defaultPrevented) this.reply(message, {});
       return;
     }
-    if (isJoinMembershipSend(message)) this.joining.add(message.requestId);
-    this.toDriver(message);
+    // Only a join that went on to the driver can connect the call.
+    if (this.toDriver(message) && isJoinMembershipSend(message)) {
+      this.joining.add(message.requestId);
+    }
   }
 
-  private toDriver(message: WidgetMessage) {
+  /** Passes a message on to the driver, or keeps it until the call starts. False when it was refused. */
+  private toDriver(message: WidgetMessage): boolean {
     const text = JSON.stringify(message);
     if (this.callId === undefined) {
       if (this.early.length >= EARLY_MESSAGES || this.earlyChars + text.length > EARLY_CHARS) {
@@ -250,15 +253,16 @@ export class CallBridge extends EventTarget {
         if (message.api === 'fromWidget') {
           this.reply(message, { error: { message: 'the call has not started yet' } });
         }
-        return;
+        return false;
       }
       this.early.push(text);
       this.earlyChars += text.length;
-      return;
+      return true;
     }
     this.options.client
       .request('call.fromWidget', { callId: this.callId, message: text }, this.options.account)
       .catch(() => undefined);
+    return true;
   }
 
   private fromDriver(update: CallUpdate) {

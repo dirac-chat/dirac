@@ -172,3 +172,45 @@ test('the widget cannot pile up messages before the call starts', async () => {
     Array.from({ length: 64 }, (_, i) => `r${i}`)
   );
 });
+
+test('a message over the size limit is refused even when few wait', async () => {
+  const { toPage, toDriver, fromWidget, fromDriver } = bridge();
+  fromWidget({ api: 'fromWidget', requestId: 'small', action: 'content_loaded', data: {} });
+  fromWidget({
+    api: 'fromWidget',
+    requestId: 'big',
+    action: 'send_event',
+    data: { type: 'm.reaction', content: { key: 'x'.repeat(300 * 1024) } },
+  });
+  fromWidget({ api: 'fromWidget', requestId: 'after', action: 'content_loaded', data: {} });
+  const answered = toPage as Array<{ requestId: string; response?: { error?: unknown } }>;
+  assert.deepEqual(
+    answered.map((message) => [message.requestId, Boolean(message.response?.error)]),
+    [['big', true]]
+  );
+  fromDriver({ t: 'started', callId: 'call-5' });
+  await settle();
+  assert.deepEqual(
+    toDriver.map((each) => each.message.requestId),
+    ['small', 'after']
+  );
+});
+
+test('a join refused before the call starts never connects it', async () => {
+  let connected = 0;
+  const { made, fromWidget, fromDriver } = bridge(() => {
+    connected += 1;
+  });
+  for (let i = 0; i < 64; i += 1) {
+    fromWidget({ api: 'fromWidget', requestId: `r${i}`, action: 'content_loaded', data: {} });
+  }
+  const join = membership('join', { content: { application: 'm.call' } });
+  fromWidget(join);
+  fromDriver({ t: 'started', callId: 'call-6' } as CallUpdate);
+  await settle();
+  // An answer under its request ID, from wherever, is not the answer to a
+  // join that reached the driver.
+  fromDriver({ t: 'toWidget', message: answer(join, { event_id: '$j' }) } as CallUpdate);
+  assert.equal(connected, 0);
+  made.stop();
+});
