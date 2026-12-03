@@ -73,6 +73,13 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     // A capture request is asked of the app again after Android's prompt.
     assert.match(activity, /class RecheckingChromeClient/);
     assert.match(activity, /webView.webChromeClient = RecheckingChromeClient\(inner\)/);
+    // Put again marked first and last, which the app's handler
+    // (src-tauri/src/media_permission.rs) knows it by, and the marker never granted.
+    assert.match(activity, /const val RECHECK = "chat\.dirac\.recheck"/);
+    assert.match(activity, /arrayOf\(RECHECK\) \+ resources \+ arrayOf\(RECHECK\)/);
+    assert.match(activity, /request\.grant\(again\.filter \{ it != RECHECK \}\.toTypedArray\(\)\)/);
+    const handler = readFileSync(new URL('../src-tauri/src/media_permission.rs', import.meta.url), 'utf8');
+    assert.match(handler, /PermissionKind::Other => None/);
     const security = readFileSync(join(f.main, 'res/xml/network_security_config.xml'), 'utf8');
     assert.match(security, />localhost<\/domain>/);
     assert.match(security, />127\.0\.0\.1<\/domain>/);

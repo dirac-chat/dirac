@@ -14,9 +14,17 @@
 //! page of another origin. On Android a request given here still needs
 //! Android's own permission, which the webview asks for.
 //!
+//! On Android the activity puts a request to the app again once Android has
+//! answered its own prompt, which may come after what asked has ended
+//! (`scripts/prepare-android.mjs`). It is given then only when the grant that
+//! holds that capture is still the one that held it when the request first
+//! came: a call or scanner that replaced it meanwhile does not authorize it.
+//!
 //! Neither Tauri nor the webviews' handlers tell which frame of the page
 //! asks, so a request the page makes itself while a call runs is given too;
-//! the call's frame is of the page's own origin.
+//! the call's frame is of the page's own origin. For the same reason the
+//! grants are taken by the app's own page, which these commands trust: any
+//! frame of the app's origin, the call's among them, could call them.
 
 use std::sync::Mutex;
 
@@ -31,12 +39,19 @@ struct Grants {
     scan: Option<u64>,
     /// The last grant made.
     last: u64,
+    /// For each capture, the grant that held it when it was last asked for
+    /// (Android): what its request is put to the app again against.
+    asked: [Option<u64>; 3],
+    /// Whether the requests coming now are put to the app again (Android).
+    rechecking: bool,
 }
 
 static GRANTS: Mutex<Grants> = Mutex::new(Grants {
     call: None,
     scan: None,
     last: 0,
+    asked: [None; 3],
+    rechecking: false,
 });
 
 fn grants() -> std::sync::MutexGuard<'static, Grants> {
@@ -57,6 +72,8 @@ pub fn page_started() {
     let mut grants = grants();
     grants.call = None;
     grants.scan = None;
+    grants.asked = [None; 3];
+    grants.rechecking = false;
 }
 
 /// Notes the page the webview loads, for the requests it makes (Android),
@@ -119,6 +136,64 @@ enum Capture {
     Microphone,
     Camera,
     Screen,
+}
+
+impl Capture {
+    #[cfg_attr(not(mobile), allow(dead_code))]
+    fn index(self) -> usize {
+        match self {
+            Capture::Microphone => 0,
+            Capture::Camera => 1,
+            Capture::Screen => 2,
+        }
+    }
+}
+
+/// The grant a capture is given under now: the call's for the microphone and
+/// the screen, the video call's or else the scanner's for the camera.
+#[cfg_attr(not(mobile), allow(dead_code))]
+fn holder(capture: Capture, grants: &Grants) -> Option<u64> {
+    let call = grants.call;
+    match capture {
+        Capture::Microphone | Capture::Screen => call.map(|(grant, _)| grant),
+        Capture::Camera => call
+            .filter(|&(_, video)| video)
+            .map(|(grant, _)| grant)
+            .or(grants.scan),
+    }
+}
+
+/// An Android request, or the marker (`None`) the activity puts first and
+/// last among the resources of a request it puts to the app again. A request
+/// put again is given only when the grant that holds its capture now is the
+/// one that held it when the request first came.
+#[cfg_attr(not(mobile), allow(dead_code))]
+fn decide_on_android(
+    capture: Option<Capture>,
+    app_page: bool,
+    grants: &mut Grants,
+) -> PermissionResponse {
+    let Some(capture) = capture else {
+        grants.rechecking = !grants.rechecking;
+        return PermissionResponse::Deny;
+    };
+    let response = decide(capture, app_page, *grants, false);
+    let now = holder(capture, grants);
+    let slot = &mut grants.asked[capture.index()];
+    if grants.rechecking {
+        let same = slot.is_some() && *slot == now;
+        *slot = None;
+        if same {
+            response
+        } else {
+            PermissionResponse::Deny
+        }
+    } else {
+        *slot = matches!(response, PermissionResponse::Allow)
+            .then_some(now)
+            .flatten();
+        response
+    }
 }
 
 /// What a capture request gets, from what is known of it.
@@ -203,7 +278,17 @@ pub fn on_mobile<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
     kind: PermissionKind,
 ) -> PermissionResponse {
-    answer(&webview, kind, false)
+    let capture = match kind {
+        PermissionKind::Microphone => Some(Capture::Microphone),
+        PermissionKind::Camera => Some(Capture::Camera),
+        PermissionKind::DisplayCapture => Some(Capture::Screen),
+        // The activity's marker (`chat.dirac.recheck`): no resource Android
+        // knows of comes as `Other`.
+        PermissionKind::Other => None,
+        _ => return PermissionResponse::Default,
+    };
+    let app_page = is_app_page(&webview);
+    decide_on_android(capture, app_page, &mut grants())
 }
 
 #[cfg(test)]
@@ -219,7 +304,47 @@ mod tests {
             call: call.map(|video| (1, video)),
             scan: scan.then_some(2),
             last: 2,
+            asked: [None; 3],
+            rechecking: false,
         }
+    }
+
+    #[test]
+    fn a_request_put_again_on_android_is_given_only_under_the_grant_it_came_under() {
+        use Capture::*;
+        // Asked, then put again (marker, request, marker) under the same call.
+        let mut grants = with(Some(false), false);
+        let ask = |capture, grants: &mut Grants| decide_on_android(Some(capture), true, grants);
+        let again = |capture, grants: &mut Grants| {
+            assert!(!allowed(decide_on_android(None, true, grants)));
+            let answer = decide_on_android(Some(capture), true, grants);
+            assert!(!allowed(decide_on_android(None, true, grants)));
+            answer
+        };
+        assert!(allowed(ask(Microphone, &mut grants)));
+        assert!(allowed(again(Microphone, &mut grants)));
+        // Once: the same answer is not given again without being asked.
+        assert!(!allowed(again(Microphone, &mut grants)));
+        // The call ended during Android's prompt and another started: the
+        // newer call does not authorize the older call's request.
+        assert!(allowed(ask(Microphone, &mut grants)));
+        grants.call = Some((5, false));
+        assert!(!allowed(again(Microphone, &mut grants)));
+        // The scanner's camera request, answered after the scanner closed
+        // and a video call started: refused.
+        let mut grants = with(None, true);
+        assert!(allowed(ask(Camera, &mut grants)));
+        grants.scan = None;
+        grants.call = Some((7, true));
+        assert!(!allowed(again(Camera, &mut grants)));
+        // A refused request leaves nothing to be given later.
+        let mut grants = with(None, false);
+        assert!(!allowed(ask(Microphone, &mut grants)));
+        grants.call = Some((9, false));
+        assert!(!allowed(again(Microphone, &mut grants)));
+        // And the first ask is as the desktop's.
+        assert!(allowed(ask(Microphone, &mut grants)));
+        assert!(!allowed(ask(Camera, &mut grants)));
     }
 
     #[test]

@@ -201,7 +201,7 @@ ${everything}
     if (activities.length !== 1) throw new Error(`Expected one MainActivity.kt, found ${activities.length}`);
     const activityPath = join(javaDir, activities[0]);
     const activity = readFileSync(activityPath, 'utf8');
-    if (!activity.includes('class RecheckingChromeClient')) {
+    if (!activity.includes('const val RECHECK = "chat.dirac.recheck"')) {
       const pkg = activity.match(/^package [^\r\n]+/m)?.[0];
       if (!pkg) throw new Error('MainActivity package declaration missing');
       writeFileSync(activityPath, `${pkg}
@@ -252,8 +252,11 @@ class MainActivity : TauriActivity() {
 }
 
 // Asks the app again, once Android has answered its prompt, before a capture
-// request is granted: only what the app still allows then is granted
-// (scripts/prepare-android.mjs).
+// request is granted: only what the app still allows then, under the same
+// grant of the call or the scanner the request first came under, is granted
+// (scripts/prepare-android.mjs, src-tauri/src/media_permission.rs). The
+// resources put again are marked first and last with RECHECK, which the app
+// knows them by and never grants.
 class RecheckingChromeClient(private val inner: WebChromeClient) : WebChromeClient() {
   override fun onPermissionRequest(request: PermissionRequest) {
     inner.onPermissionRequest(object : PermissionRequest() {
@@ -263,12 +266,17 @@ class RecheckingChromeClient(private val inner: WebChromeClient) : WebChromeClie
       override fun grant(resources: Array<String>) {
         inner.onPermissionRequest(object : PermissionRequest() {
           override fun getOrigin(): Uri = request.origin
-          override fun getResources(): Array<String> = resources
+          override fun getResources(): Array<String> = arrayOf(RECHECK) + resources + arrayOf(RECHECK)
           override fun deny() = request.deny()
-          override fun grant(again: Array<String>) = request.grant(again)
+          override fun grant(again: Array<String>) =
+            request.grant(again.filter { it != RECHECK }.toTypedArray())
         })
       }
     })
+  }
+
+  companion object {
+    const val RECHECK = "chat.dirac.recheck"
   }
 
   override fun onPermissionRequestCanceled(request: PermissionRequest) =
