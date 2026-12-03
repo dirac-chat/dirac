@@ -64,26 +64,6 @@ pub struct PresenceParams {
     pub users: Vec<String>,
 }
 
-/// What a window showing the account is doing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum Activity {
-    /// Visible, and the user used it lately.
-    Active,
-    /// Visible, but nobody has touched it for a while.
-    Idle,
-}
-
-/// A window's part in the account's own presence: a subscription says the
-/// window is visible, and how it is used. The account is `online` while any
-/// window is active, `unavailable` while windows are visible but idle, and
-/// `offline` once no window is visible or open.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct OwnPresenceParams {
-    pub activity: Activity,
-}
-
 /// What the account last told its homeserver about itself.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

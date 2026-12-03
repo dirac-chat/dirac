@@ -637,20 +637,35 @@ const run = async () => {
     });
   }
 
-  // The account shows online while the app is in front, offline once it
-  // goes to the background, and online again when it comes back.
+  // The account shows online while the app is in front. In the background
+  // the app syncs on until its sync is paused or Android stops the process,
+  // and is online meanwhile; afterwards it tells nothing, and the homeserver
+  // takes it offline after its own timeout, as it did for Dirac 1.9, whose
+  // page Android froze. Back in front, it is online again.
   const myPresence = async () =>
     (await friend.get(`/presence/${encodeURIComponent(me.userId)}/status`)).presence;
   await eventually(async () => (await myPresence()) === 'online', PATIENCE);
   await phone.shell('input keyevent KEYCODE_HOME');
-  await eventually(async () => (await myPresence()) === 'offline', PATIENCE).catch(
-    async (error) => {
-      const page_ = await page
-        .evaluate(() => `${document.visibilityState}, hidden ${document.hidden}`)
-        .catch((e) => `unreadable: ${e.message}`);
-      throw new Error(`${error.message}: the page in the background says ${page_}`);
-    }
-  );
+  const away = [];
+  const awayUntil = Date.now() + 90_000;
+  while (Date.now() < awayUntil) {
+    // eslint-disable-next-line no-await-in-loop
+    away.push(await myPresence());
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 5_000);
+    });
+  }
+  console.log(`  presence in the background, every 5 s: ${away.join(' ')}`);
+  // Gone offline, it stays so: nothing tells it online again behind the
+  // homeserver's back.
+  const firstOffline = away.indexOf('offline');
+  if (firstOffline >= 0) {
+    assert.ok(
+      away.slice(firstOffline).every((state) => state === 'offline'),
+      `online again in the background: ${away.join(' ')}`
+    );
+  }
   await phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
   await eventually(async () => (await myPresence()) === 'online', PATIENCE);
   await timeline.getByText('sent from the phone').waitFor(PATIENCE);

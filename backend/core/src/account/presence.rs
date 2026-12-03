@@ -28,17 +28,25 @@
 //! as it says; failures back off. A request that fails never turns a known
 //! state into a guess: the last answer stays, marked `stale`.
 //!
-//! The account's own presence follows the windows that show it (`ownPresence`
-//! subscriptions): online while one is in use, unavailable while all are
-//! idle, offline once none is visible. Synapse marks a device offline about
-//! half a minute after it last heard from it outside a classic `/sync`, and
-//! simplified sliding sync is not one, so the state is told again every
-//! [`HEARTBEAT`] while it is not offline. The sliding sync carries the same
-//! state, for homeservers that read it there (Tuwunel).
+//! The account's own presence is online for as long as the account syncs
+//! and a window shows it (`ownPresence` subscriptions, hidden or minimized
+//! windows included), as Dirac 1.9 was, whose classic `/sync` the homeserver
+//! counted as the user being online whether its page was in view or not.
+//! Dirac neither tells "unavailable" from an idle timer nor "offline" on its
+//! way out: once the sync stops (no window left, the app quit, or Android
+//! pausing it in the background), nothing more is told, and the
+//! homeserver's own timeout takes the account offline, as it did for 1.9.
 //!
-//! An app in the background ([`set_in_background`]: Android pauses the
-//! activity, and its frozen page may never say it is hidden) asks nothing
-//! and tells the account offline, whatever its pages still have open.
+//! Simplified sliding sync carries the presence parameter too, but only
+//! Tuwunel applies it; the account's sync always says online, and on Tuwunel
+//! (it names itself at `/_tuwunel/server_version`) that is all that is
+//! told. Elsewhere the state is told again every [`HEARTBEAT`]: Synapse
+//! marks a device offline about half a minute after it last heard from it
+//! outside a classic `/sync`.
+//!
+//! The checks of other users stop at once while the app is in the
+//! background ([`set_in_background`]: Android pauses the activity, and its
+//! frozen page may never say it is hidden).
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -48,7 +56,7 @@ use std::{
 
 use dirac_protocol::{
     BackendError, KeyedOp,
-    presence::{Activity, OwnPresence, PresenceParams, PresenceState, UserPresence},
+    presence::{OwnPresence, PresenceParams, PresenceState, UserPresence},
 };
 use futures_util::{FutureExt, future::Either};
 use matrix_sdk::{
@@ -65,6 +73,8 @@ use matrix_sdk::{
     sync::RoomUpdate,
 };
 use tokio::sync::{Notify, broadcast};
+
+use matrix_sdk_ui::sync_service::State as SyncState;
 
 use super::Active;
 use crate::{conn::Emitter, error::IntoBackendError};
@@ -119,17 +129,12 @@ const RECENT_EVENTS: usize = 100;
 /// How often an open list reads its room's members again, at most.
 const ROSTER_EVERY: Duration = Duration::from_secs(10);
 
-/// The account's own presence is told again this often while it is not
-/// offline (Synapse forgets a device it has not heard from in 30 s).
+/// The account's own presence is told again this often while it is
+/// online (Synapse forgets a device it has not heard from in 30 s).
 pub(crate) const HEARTBEAT: Duration = Duration::from_secs(25);
-/// How long a window counts as idle before the account is unavailable is
-/// the UI's to decide; this is how long a change of windows waits before it
-/// is told, so that a window replacing another tells nothing in between.
+/// How long a change of windows or of the sync waits before it is looked
+/// at, so that a window replacing another (a reload) changes nothing.
 const OWN_SETTLE: Duration = Duration::from_millis(500);
-/// The account's state changes at most this often (Synapse takes one a
-/// change about every ten seconds), so that switching windows back and
-/// forth does not flicker for everyone else.
-const OWN_SPACING: Duration = Duration::from_secs(10);
 
 /// Whether the app is in the background, for every account.
 static IN_BACKGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -695,8 +700,8 @@ struct OwnView {
 /// The account's own presence, as the windows that show it want it.
 #[derive(Default)]
 struct Own {
-    windows: HashMap<u64, Activity>,
-    next_window: u64,
+    /// How many windows show the account.
+    windows: usize,
     /// What the homeserver was last told, and when.
     told: Option<(PresenceState, Instant)>,
     /// The account's status message as the homeserver last had it, read
@@ -705,6 +710,9 @@ struct Own {
     /// Reading the account's own presence back, once, to find a homeserver
     /// that keeps none.
     probe: Probe,
+    /// Whether the account's sync tells the homeserver its presence by
+    /// itself (Tuwunel), once that is known.
+    sync_tells: Option<bool>,
     paused_until: Option<Instant>,
     failures: u32,
 }
@@ -721,7 +729,7 @@ impl Own {
             hold: self.probe == Probe::InFlight
                 || (matches!(self.probe, Probe::NotDone | Probe::Undecided)
                     && self.told.is_none()
-                    && !self.windows.is_empty()),
+                    && self.windows > 0),
         }
     }
 
@@ -730,15 +738,12 @@ impl Own {
         state != PresenceState::Offline && matches!(self.probe, Probe::NotDone | Probe::Undecided)
     }
 
-    /// The state to tell: offline in the background, whatever the windows
-    /// still have open.
-    fn wanted(&self, background: bool) -> PresenceState {
-        if background {
-            PresenceState::Offline
-        } else if self.windows.values().any(|a| *a == Activity::Active) {
+    /// The state to tell: online while a window shows the account, hidden
+    /// or not, and the account syncs. `Offline` means nothing is to be told
+    /// (see [`own_due`]).
+    fn wanted(&self, syncing: bool) -> PresenceState {
+        if syncing && self.windows > 0 {
             PresenceState::Online
-        } else if !self.windows.is_empty() {
-            PresenceState::Unavailable
         } else {
             PresenceState::Offline
         }
@@ -801,12 +806,11 @@ impl Drop for DemandGuard<'_> {
 /// Withdraws a window's part in the account's own presence when it ends.
 struct WindowGuard<'a> {
     presence: &'a Presence,
-    id: u64,
 }
 
 impl Drop for WindowGuard<'_> {
     fn drop(&mut self) {
-        self.presence.own.lock().unwrap().windows.remove(&self.id);
+        self.presence.own.lock().unwrap().windows -= 1;
         self.presence.own_wake.notify_one();
     }
 }
@@ -1098,18 +1102,11 @@ impl Active {
         }
     }
 
-    pub(super) async fn own_presence_stream(
-        &self,
-        activity: Activity,
-        emitter: &Emitter,
-    ) -> crate::error::Result<()> {
+    pub(super) async fn own_presence_stream(&self, emitter: &Emitter) -> crate::error::Result<()> {
         let presence = &self.presence;
         let _window = {
-            let mut own = presence.own.lock().unwrap();
-            let id = own.next_window;
-            own.next_window += 1;
-            own.windows.insert(id, activity);
-            WindowGuard { presence, id }
+            presence.own.lock().unwrap().windows += 1;
+            WindowGuard { presence }
         };
         presence.own_wake.notify_one();
         let mut shown = presence.own_shown.subscribe();
@@ -1126,21 +1123,23 @@ impl Active {
 /// account is active.
 pub(crate) async fn own_task(active: Arc<Active>) {
     let presence = &active.presence;
+    let mut sync_states = active.sync.state();
     loop {
-        // A window replaced by another (a reload, a change of activity)
-        // leaves no gap to tell.
+        // A window replaced by another (a reload) changes nothing.
         sleep(OWN_SETTLE).await;
+        let syncing = matches!(sync_states.get(), SyncState::Running);
         let now = Instant::now();
-        let (wanted, told, paused, disabled) = {
+        let (wanted, told, paused, disabled, sync_tells) = {
             let own = presence.own.lock().unwrap();
             (
-                own.wanted(in_background()),
+                own.wanted(syncing),
                 own.told,
                 own.paused_until.filter(|until| *until > now),
                 presence.schedule.lock().unwrap().disabled,
+                own.sync_tells,
             )
         };
-        let due = if disabled {
+        let due = if disabled || sync_tells == Some(true) {
             None
         } else {
             own_due(told, wanted, now)
@@ -1152,39 +1151,104 @@ pub(crate) async fn own_task(active: Arc<Active>) {
         if let Some(due) = due
             && due <= now
         {
-            tell(&active, wanted).await;
+            match sync_tells {
+                None => learn_sync_tells(&active).await,
+                Some(_) => tell(&active, wanted).await,
+            }
             continue;
         }
         let woken = presence.own_wake.notified();
-        futures_util::pin_mut!(woken);
+        let sync_changed = sync_states.next();
+        futures_util::pin_mut!(woken, sync_changed);
+        let changed = futures_util::future::select(woken, sync_changed);
         match due {
             Some(due) => {
                 let slept = sleep(due.saturating_duration_since(now));
                 futures_util::pin_mut!(slept);
-                futures_util::future::select(woken, slept).await;
+                futures_util::future::select(changed, slept).await;
             }
-            None => woken.await,
+            None => {
+                changed.await;
+            }
         }
     }
 }
 
 /// When the account's state is to be told next, if at all: at once the
-/// first time, then a change no sooner than [`OWN_SPACING`] after the last
-/// one, so that a window hidden and shown again in between tells nothing;
-/// and the same state again every [`HEARTBEAT`] while it is not offline.
+/// first time, and again every [`HEARTBEAT`]. With no window open, or the
+/// sync stopped, nothing is told at all: the homeserver's own timeout takes
+/// the account offline, as it did when Dirac 1.9 stopped syncing.
 fn own_due(
     told: Option<(PresenceState, Instant)>,
     wanted: PresenceState,
     now: Instant,
 ) -> Option<Instant> {
     match told {
-        // Nothing was told yet, and nothing visible wants anything.
-        None if wanted == PresenceState::Offline => None,
+        _ if wanted == PresenceState::Offline => None,
         None => Some(now),
-        Some((state, at)) if state != wanted => Some(at + OWN_SPACING),
-        Some((PresenceState::Offline, _)) => None,
         Some((_, at)) => Some(at + HEARTBEAT),
     }
+}
+
+/// Whether a homeserver's answer at `/_tuwunel/server_version` names
+/// Tuwunel, whose sliding sync applies the presence it carries.
+fn names_tuwunel(answer: &serde_json::Value) -> bool {
+    answer
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|name| name.eq_ignore_ascii_case("tuwunel"))
+}
+
+/// Learns, once, whether the account's sync tells its presence by itself:
+/// Tuwunel's does (it names itself at `/_tuwunel/server_version`, which
+/// other homeservers do not have). Then nothing more is told, and the
+/// account's presence is read back once, as after a first tell. Anything
+/// else, a failure included, leaves it to the heartbeat.
+async fn learn_sync_tells(active: &Active) {
+    let presence = &active.presence;
+    turn(presence).await;
+    let mut url = active.client.homeserver();
+    url.set_path("/_tuwunel/server_version");
+    let ask = async {
+        match active.client.http_client().raw().get(url).send().await {
+            Ok(response) if response.status().is_success() => {
+                response.bytes().await.is_ok_and(|bytes| {
+                    serde_json::from_slice(&bytes).is_ok_and(|answer| names_tuwunel(&answer))
+                })
+            }
+            _ => false,
+        }
+    };
+    futures_util::pin_mut!(ask);
+    let timeout = sleep(CHECK_TIMEOUT);
+    futures_util::pin_mut!(timeout);
+    let tells = match futures_util::future::select(ask, timeout).await {
+        Either::Left((tells, _)) => tells,
+        Either::Right(_) => false,
+    };
+    let probe = {
+        let mut own = presence.own.lock().unwrap();
+        own.sync_tells = Some(tells);
+        if !tells {
+            return;
+        }
+        // The account's sync has said online since it started.
+        own.told = Some((PresenceState::Online, Instant::now()));
+        let probe = own.probes_after(PresenceState::Online);
+        if probe {
+            own.probe = Probe::InFlight;
+        }
+        probe
+    };
+    tracing::info!("the homeserver takes the account's presence from its sync");
+    presence
+        .own_shown
+        .send_modify(|own| own.presence = PresenceState::Online);
+    if probe {
+        turn(presence).await;
+        self::probe(active).await;
+    }
+    presence.wake.notify_one();
 }
 
 fn sdk_state(state: PresenceState) -> SdkPresence {
@@ -1202,9 +1266,6 @@ fn sdk_state(state: PresenceState) -> SdkPresence {
 async fn tell(active: &Active, state: PresenceState) {
     let presence = &active.presence;
     let client = &active.client;
-    // The sliding sync carries the same state from now on.
-    let _ = client.set_presence(sdk_state(state), None, false).await;
-
     turn(presence).await;
     let status_msg = match fetch(client, &active.user_id).await {
         // Synapse answers a bare `offline` both when it keeps no presence
@@ -1380,38 +1441,6 @@ fn own_failed(presence: &Presence, error: BackendError) {
     };
     tracing::debug!(%error, ?pause, "could not tell the own presence");
     own.paused_until = Some(Instant::now() + pause);
-}
-
-/// Tells the homeserver the account is offline, if it was told anything
-/// else: when the account stops.
-pub(crate) async fn tell_offline(active: &Active) {
-    let told = active.presence.own.lock().unwrap().told;
-    if !matches!(told, Some((state, _)) if state != PresenceState::Offline) {
-        return;
-    }
-    let config = RequestConfig::default()
-        .disable_retry()
-        .timeout(Duration::from_millis(1500));
-    // The status message as it is now; the last one read if it cannot be.
-    #[allow(deprecated)]
-    let status_msg = match fetch_with(&active.client, &active.user_id, config).await {
-        Ok(response) => response.status_msg.filter(|s| !s.is_empty()),
-        Err(error) if error.matrix.as_ref().is_some_and(|m| m.status == 404) => None,
-        Err(_) => active.presence.own.lock().unwrap().status_msg.clone(),
-    };
-    let mut request = set_presence::v3::Request::new(active.user_id.clone(), SdkPresence::Offline);
-    #[allow(deprecated)]
-    {
-        request.status_msg = status_msg;
-    }
-    if let Err(error) = active
-        .client
-        .send(request)
-        .with_request_config(config)
-        .await
-    {
-        tracing::debug!(%error, "could not tell the homeserver the account is offline");
-    }
 }
 
 /// Whether a sync changed who is in the room.
@@ -1888,47 +1917,59 @@ mod tests {
     }
 
     #[test]
-    fn the_own_state_changes_at_most_every_ten_seconds() {
+    fn the_own_state_is_online_while_a_window_shows_it_and_the_account_syncs() {
+        let mut own = Own::default();
+        // No window: nothing to tell.
+        assert_eq!(own.wanted(true), PresenceState::Offline);
+        // A window, in view or hidden, and however long nobody used it:
+        // online, as Dirac 1.9 was while it synced. Nothing is told when
+        // the sync stops (Android pausing it in the background).
+        own.windows = 1;
+        assert_eq!(own.wanted(true), PresenceState::Online);
+        assert_eq!(own.wanted(false), PresenceState::Offline);
+        own.windows = 2;
+        assert_eq!(own.wanted(true), PresenceState::Online);
+    }
+
+    #[test]
+    fn the_own_state_is_told_at_once_then_every_heartbeat_and_never_offline() {
         let now = Instant::now();
         assert_eq!(own_due(None, PresenceState::Offline, now), None);
         assert_eq!(own_due(None, PresenceState::Online, now), Some(now));
-        // Online two seconds ago, hidden now: offline eight seconds later,
-        // and nothing if the window shows again before.
         let online = Some((PresenceState::Online, now - Duration::from_secs(2)));
-        assert_eq!(
-            own_due(online, PresenceState::Offline, now),
-            Some(now + Duration::from_secs(8))
-        );
         assert_eq!(
             own_due(online, PresenceState::Online, now),
             Some(now + Duration::from_secs(23))
         );
-        // A change long after the last goes at once.
-        let long_ago = Some((PresenceState::Online, now - Duration::from_secs(60)));
-        assert!(own_due(long_ago, PresenceState::Unavailable, now).unwrap() <= now);
-        assert_eq!(
-            own_due(
-                Some((PresenceState::Offline, now)),
-                PresenceState::Offline,
-                now
-            ),
-            None
-        );
+        // No window, or the sync stopped: nothing is told, neither offline
+        // nor the heartbeat; the homeserver's own timeout decides.
+        assert_eq!(own_due(online, PresenceState::Offline, now), None);
+        // Syncing again long after: told at once.
+        let long_ago = Some((PresenceState::Online, now - Duration::from_secs(600)));
+        assert!(own_due(long_ago, PresenceState::Online, now).unwrap() <= now);
     }
 
     #[test]
-    fn nothing_is_asked_or_told_online_in_the_background() {
+    fn only_tuwunel_takes_the_presence_from_the_sync() {
+        let answer = |json: &str| names_tuwunel(&serde_json::from_str(json).unwrap());
+        assert!(answer(r#"{"name":"Tuwunel","version":"2.1.0"}"#));
+        assert!(!answer(r#"{"name":"continuwuity","version":"26.11.0"}"#));
+        assert!(!answer(r#"{"errcode":"M_UNRECOGNIZED"}"#));
+        assert!(!answer("null"));
+    }
+
+    #[test]
+    fn nothing_of_others_is_asked_in_the_background() {
         let mut schedule = Schedule::default();
         demand(&mut schedule, vec![user(1)], (0..10).map(user).collect());
-        let mut own = Own::default();
-        own.windows.insert(0, Activity::Active);
-        own.told = Some((PresenceState::Online, Instant::now()));
-        own.probe = Probe::Done;
+        let own = Own {
+            windows: 1,
+            told: Some((PresenceState::Online, Instant::now())),
+            probe: Probe::Done,
+            ..Default::default()
+        };
         let now = Instant::now();
         assert_eq!(schedule.next(now, own.view(true)), Next::Idle);
-        assert_eq!(own.wanted(true), PresenceState::Offline);
-        // Back in the foreground, as before.
-        assert_eq!(own.wanted(false), PresenceState::Online);
         assert_eq!(
             schedule.next(now, own.view(false)),
             Next::Check(user(1), Kind::Fill)
@@ -1937,11 +1978,13 @@ mod tests {
 
     #[test]
     fn checks_wait_for_a_first_tell_that_failed() {
-        let mut own = Own::default();
-        own.windows.insert(0, Activity::Active);
         // The first tell failed and waits out its pause.
-        own.paused_until = Some(Instant::now() + Duration::from_secs(30));
-        own.failures = 1;
+        let mut own = Own {
+            windows: 1,
+            paused_until: Some(Instant::now() + Duration::from_secs(30)),
+            failures: 1,
+            ..Default::default()
+        };
         assert!(own.view(false).hold);
         // Told: the read back goes first, then the rest.
         own.told = Some((PresenceState::Online, Instant::now()));
@@ -1963,7 +2006,7 @@ mod tests {
         // No list probes it again; a window waits for its tell, which reads
         // it back.
         assert!(!own.view(false).probe);
-        own.windows.insert(0, Activity::Active);
+        own.windows = 1;
         assert!(own.view(false).hold);
         assert!(own.probes_after(PresenceState::Online));
         assert!(!own.probes_after(PresenceState::Offline));

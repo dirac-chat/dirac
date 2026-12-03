@@ -493,7 +493,6 @@ impl AccountBackend {
             .ok();
         let phase = self.inner.phase.borrow().clone();
         if let Phase::Active(active) = phase {
-            presence::tell_offline(&active).await;
             stop_sync(&active.sync).await;
             active.stop_tasks();
         }
@@ -894,9 +893,7 @@ impl Inner {
                 }
                 Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
                 Subscribe::PresenceStream(p) => active.presence_stream(p, emitter).await,
-                Subscribe::OwnPresenceStream(p) => {
-                    active.own_presence_stream(p.activity, emitter).await
-                }
+                Subscribe::OwnPresenceStream(_) => active.own_presence_stream(emitter).await,
                 other => Err(BackendError::bad_request(format!(
                     "{} is not an account stream",
                     other.name()

@@ -200,8 +200,11 @@ const run = async (page) => {
   // The profile shows their presence too.
   await presenceIn(profile, 'online').waitFor(PATIENCE);
 
-  // A hidden page asks nothing, and tells the homeserver the account went
-  // away. Shown again, it is back.
+  // A hidden page asks nothing about anyone else, and the account stays
+  // online for as long as the app syncs, longer than a homeserver keeps a
+  // device it does not hear from, as Dirac 1.9 stayed online while it ran.
+  // Tuwunel takes that from the sync; elsewhere the app tells it again
+  // every 25 seconds, reading the status message first.
   const setHidden = (hidden) =>
     page.evaluate((value) => {
       Object.defineProperty(document, 'visibilityState', {
@@ -227,26 +230,33 @@ const run = async (page) => {
         !request.url.includes(me.userId)
     ).length;
   assert.ok(requestsSince(0, 'GET') > 0, 'the presence checks are seen');
+  const tuwunel = await fetch(`${homeserver}/_tuwunel/server_version`)
+    .then((answer) => (answer.ok ? answer.text() : ''))
+    .then((text) => text.includes('Tuwunel'))
+    .catch(() => false);
   await setHidden(true);
   await new Promise((resolve) => {
     setTimeout(resolve, 2_000);
   });
   const hiddenFrom = Date.now();
-  const myPresence = () =>
-    friend
-      .get(`/presence/${encodeURIComponent(me.userId)}/status`)
-      .then((status) => status.presence);
-  await eventually(async () => (await myPresence()) === 'offline', PATIENCE);
+  const myPresence = () => friend.get(`/presence/${encodeURIComponent(me.userId)}/status`);
   await new Promise((resolve) => {
-    setTimeout(resolve, 20_000);
+    setTimeout(resolve, 45_000);
   });
-  // Nobody else is asked about; the account's own status is read once,
-  // to keep it, before offline is told.
+  const seen = await myPresence();
+  assert.equal(seen.presence, 'online', `the account while hidden: ${JSON.stringify(seen)}`);
   assert.equal(othersSince(hiddenFrom), 0, 'presence checks while hidden');
-  assert.ok(requestsSince(hiddenFrom, 'GET', me.userId) <= 1, 'own presence read while hidden');
-  assert.ok(requestsSince(hiddenFrom, 'PUT') <= 1, 'presence told while hidden');
+  const told = requestsSince(hiddenFrom, 'PUT');
+  if (tuwunel) {
+    assert.equal(told, 0, 'presence told on Tuwunel');
+  } else {
+    assert.ok(told >= 1, 'the heartbeat while hidden');
+  }
+  assert.ok(
+    requestsSince(hiddenFrom, 'GET', me.userId) <= told + 1,
+    'own presence read once for each heartbeat'
+  );
   await setHidden(false);
-  await eventually(async () => (await myPresence()) === 'online', PATIENCE);
 
   // Their presence follows them: away from the keyboard, then gone, each
   // in the list and on the profile.

@@ -855,8 +855,10 @@ const run = async () => {
     'the exported keys are readable by others'
   );
 
-  // The account shows online while the window shows, offline while it is
-  // hidden, and online again when it shows.
+  // The account shows online while the window shows, and while it is
+  // hidden (minimized or in the tray) too, as Dirac 1.9 did for as long as
+  // it ran: sampled for longer than a homeserver keeps a device it does not
+  // hear from, every sample online.
   const myPresence = async () =>
     (await friend.get(`/presence/${encodeURIComponent(me.userId)}/status`)).presence;
   await eventually(async () => (await myPresence()) === 'online', {
@@ -875,20 +877,22 @@ const run = async () => {
   await eventually(() => js("return document.visibilityState === 'hidden'"), {
     what: 'the page hidden with its window',
   });
-  await eventually(async () => (await myPresence()) === 'offline', {
-    ...PATIENCE,
-    what: 'the account offline while hidden',
-  });
+  const hiddenUntil = Date.now() + 70_000;
+  while (Date.now() < hiddenUntil) {
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal(await myPresence(), 'online', 'the account while its window is hidden');
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 5_000);
+    });
+  }
   windows.forEach((win) =>
     execFileSync(xdotool, ['windowmap', '--sync', win], { stdio: 'ignore' })
   );
   await eventually(() => js("return document.visibilityState === 'visible'"), {
     what: 'the page shown with its window',
   });
-  await eventually(async () => (await myPresence()) === 'online', {
-    ...PATIENCE,
-    what: 'the account online again',
-  });
+  assert.equal(await myPresence(), 'online', 'the account once its window shows again');
 
   // A reload attaches the page again; the session and the lists are there.
   await reload();

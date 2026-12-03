@@ -500,7 +500,8 @@ streams! {
     /// The presence of users shown on screen; see `PresenceParams`. While no
     /// subscription is open, the backend asks the homeserver nothing.
     "presence" => PresenceStream(PresenceParams) -> Shape::Keyed { key: "userId" }, UserPresence, Account;
-    /// What the account tells its homeserver about itself; a subscription
-    /// is a visible window (`OwnPresenceParams`).
-    "ownPresence" => OwnPresenceStream(OwnPresenceParams) -> Shape::Value, OwnPresence, Account;
+    /// What the account tells its homeserver about itself. A subscription
+    /// is a window that shows the account, hidden or not: the account is
+    /// online while one is open and the account syncs.
+    "ownPresence" => OwnPresenceStream(Empty) -> Shape::Value, OwnPresence, Account;
 }

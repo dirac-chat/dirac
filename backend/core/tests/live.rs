@@ -8017,8 +8017,23 @@ fn presence_of(r: &support::Replica, user: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn own_presence(activity: p::presence::Activity) -> p::presence::OwnPresenceParams {
-    p::presence::OwnPresenceParams { activity }
+/// Whether the homeserver is Tuwunel, whose sliding sync tells the
+/// account's presence by itself, so that Dirac tells it nothing.
+async fn is_tuwunel(homeserver: &str) -> bool {
+    match matrix_sdk::reqwest::get(format!("{homeserver}/_tuwunel/server_version")).await {
+        Ok(answer) if answer.status().is_success() => {
+            answer.text().await.is_ok_and(|t| t.contains("Tuwunel"))
+        }
+        _ => false,
+    }
+}
+
+/// A proxy's answer for a homeserver that is not Tuwunel.
+fn not_tuwunel() -> Verdict {
+    Verdict::Answer(
+        404,
+        json!({ "errcode": "M_UNRECOGNIZED", "error": "Not found" }),
+    )
 }
 
 /// Presence requests that passed a proxy.
@@ -8053,7 +8068,14 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
     // Everything the viewer sends passes the proxy, which counts it.
     let proxy = Proxy::start(&homeserver, |_| Verdict::Forward).await;
     let viewer = login(&mut ui, &proxy.url, &accounts[6]).await;
-    let other = login(&mut ui, &homeserver, &accounts[9]).await;
+    // The other account's requests pass a proxy of their own.
+    let other_proxy = Proxy::start(&homeserver, |_| Verdict::Forward).await;
+    let other = login(&mut ui, &other_proxy.url, &accounts[9]).await;
+    let tuwunel = is_tuwunel(&homeserver).await;
+    let continuwuity =
+        matrix_sdk::reqwest::get(format!("{homeserver}/_continuwuity/server_version"))
+            .await
+            .is_ok_and(|a| a.status().is_success());
 
     let room_id = ui
         .request::<p::RoomCreate>(
@@ -8083,25 +8105,19 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
     })
     .await;
 
-    // The other account's window is in use: it is online.
-    let other_active = ui
-        .subscribe::<p::OwnPresenceStream>(
-            Some(&other),
-            own_presence(p::presence::Activity::Active),
-        )
+    // A window shows the other account: it is online.
+    let other_window = ui
+        .subscribe::<p::OwnPresenceStream>(Some(&other), Empty {})
         .await;
-    ui.wait(other_active, "the other account told it is online", |r| {
+    ui.wait(other_window, "the other account told it is online", |r| {
         (r.value["presence"] == "online").then_some(())
     })
     .await;
 
     // The viewer opens the member list, with the other account's row in
-    // view, in a window in use.
+    // view.
     let viewer_window = ui
-        .subscribe::<p::OwnPresenceStream>(
-            Some(&viewer),
-            own_presence(p::presence::Activity::Active),
-        )
+        .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
         .await;
     let list = ui
         .subscribe::<p::PresenceStream>(
@@ -8132,30 +8148,50 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
     .await;
     eprintln!("online seen {:?} after opening", opened.elapsed());
 
-    // Idle: unavailable.
-    let other_idle = ui
-        .subscribe::<p::OwnPresenceStream>(Some(&other), own_presence(p::presence::Activity::Idle))
-        .await;
-    ui.unsubscribe(other_active);
-    ui.wait(other_idle, "the other account told it is idle", |r| {
-        (r.value["presence"] == "unavailable").then_some(())
+    // The other account's window is hidden, or nobody uses it, for longer
+    // than Synapse keeps a device it does not hear from: still online, as
+    // Dirac 1.9 was while it synced. Nothing tells the backend a window is
+    // hidden; its subscription stays.
+    let puts = || other_proxy.count("PUT /_matrix/client/v3/presence/");
+    let told_before = puts();
+    tokio::time::sleep(std::time::Duration::from_secs(70)).await;
+    let checked = std::time::Instant::now();
+    ui.wait(row, "the other account still online, checked again", |r| {
+        let item = r.keyed.get(&other)?;
+        (item["presence"] == "online" && !item["stale"].as_bool().unwrap_or(false)).then_some(())
     })
     .await;
-    let idled = std::time::Instant::now();
-    ui.wait(row, "the other account idle", |r| {
-        (presence_of(r, &other).as_deref() == Some("unavailable")).then_some(())
-    })
-    .await;
-    eprintln!("idle seen {:?} after it was told", idled.elapsed());
+    assert!(checked.elapsed() < std::time::Duration::from_secs(35));
+    if tuwunel {
+        // Its sync says it is online; Dirac tells nothing.
+        assert_eq!(puts(), 0, "{:?}", other_proxy.lines("/presence/"));
+    } else {
+        assert!(
+            puts() >= told_before + 2,
+            "the heartbeat: {:?}",
+            other_proxy.lines("/presence/")
+        );
+    }
 
-    // No window: offline.
-    ui.unsubscribe(other_idle);
+    // No window: nothing more is told, offline included; the homeserver's
+    // own timeout takes the account offline (Synapse's in about half a
+    // minute; Tuwunel and Continuwuity take minutes, as for Dirac 1.9).
+    ui.unsubscribe(other_window);
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let told_last = puts();
     let left = std::time::Instant::now();
-    ui.wait(row, "the other account offline", |r| {
-        (presence_of(r, &other).as_deref() == Some("offline")).then_some(())
-    })
-    .await;
-    eprintln!("offline seen {:?} after the window closed", left.elapsed());
+    if !tuwunel && !continuwuity {
+        ui.until_within(
+            std::time::Duration::from_secs(120),
+            "the other account offline",
+            |ui| (presence_of(ui.replica(row), &other).as_deref() == Some("offline")).then_some(()),
+        )
+        .await;
+        eprintln!("offline seen {:?} after the window closed", left.elapsed());
+    } else {
+        tokio::time::sleep(std::time::Duration::from_secs(40)).await;
+    }
+    assert_eq!(puts(), told_last, "{:?}", other_proxy.lines("/presence/"));
 
     // Every check kept to the pace.
     let checks = proxy.times("GET /_matrix/client/v3/presence/");
@@ -8166,8 +8202,8 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
         most_within(&checks, std::time::Duration::from_secs(60))
     );
 
-    // The viewer's page is hidden: its streams close. Once its state is
-    // told (offline), nothing more about presence is sent.
+    // The viewer's last window closes: its streams close, and nothing more
+    // about presence is sent, the account's own state included.
     ui.unsubscribe(row);
     ui.unsubscribe(list);
     ui.unsubscribe(viewer_window);
@@ -8267,7 +8303,9 @@ async fn a_homeserver_without_presence_costs_one_look() {
         let mut ui = Ui::connect(&backend);
         let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let proxy = Proxy::start(&homeserver, move |seen| {
-            if !seen.path.contains("/presence/") {
+            if seen.path.starts_with("/_tuwunel/") && synapse_like {
+                not_tuwunel()
+            } else if !seen.path.contains("/presence/") {
                 Verdict::Forward
             } else if seen.method == "PUT"
                 && changes.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < failing
@@ -8288,10 +8326,7 @@ async fn a_homeserver_without_presence_costs_one_look() {
         let viewer = login(&mut ui, &proxy.url, &accounts[3]).await;
         let server = viewer.split_once(':').unwrap().1.to_owned();
         let window = ui
-            .subscribe::<p::OwnPresenceStream>(
-                Some(&viewer),
-                own_presence(p::presence::Activity::Active),
-            )
+            .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
             .await;
         let users: Vec<String> = (0..8).map(|n| format!("@nobody-{n}:{server}")).collect();
         let _shown = ui
@@ -8321,8 +8356,7 @@ async fn a_homeserver_without_presence_costs_one_look() {
 }
 
 /// The account's status message, set in another client while Dirac is in
-/// use, stays: every change Dirac tells reads it first. Signing out tells
-/// offline.
+/// use, stays: every heartbeat reads it first. Signing out tells nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_status_set_elsewhere_stays() {
     let Some((homeserver, accounts)) = live() else {
@@ -8339,7 +8373,10 @@ async fn a_status_set_elsewhere_stays() {
     let told: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
     let (set, record) = (elsewhere.clone(), told.clone());
     let proxy = Proxy::start(&homeserver, move |seen| {
-        if !seen.path.contains("/presence/") {
+        if seen.path.starts_with("/_tuwunel/") {
+            // The heartbeat, on Tuwunel too.
+            not_tuwunel()
+        } else if !seen.path.contains("/presence/") {
             Verdict::Forward
         } else if seen.method == "PUT" {
             record.lock().unwrap().push(seen.body.clone());
@@ -8361,10 +8398,7 @@ async fn a_status_set_elsewhere_stays() {
     .await;
     let viewer = login(&mut ui, &proxy.url, &accounts[3]).await;
     let window = ui
-        .subscribe::<p::OwnPresenceStream>(
-            Some(&viewer),
-            own_presence(p::presence::Activity::Active),
-        )
+        .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
         .await;
     ui.wait(window, "online", |r| {
         (r.value["presence"] == "online" || r.value["disabled"] == true).then_some(())
@@ -8394,17 +8428,14 @@ async fn a_status_set_elsewhere_stays() {
         }
     }
 
-    // Signing out tells offline first, the status still kept.
+    // Signing out tells nothing: the homeserver's own timeout takes the
+    // account offline, as it did for Dirac 1.9.
     ui.request::<p::AuthLogout>(Some(&viewer), Empty {}).await;
-    let last = told.lock().unwrap().last().cloned().unwrap();
-    assert_eq!(last["presence"], "offline", "{last:?}");
-    assert_eq!(last["status_msg"], "Out to lunch", "{last:?}");
-    let lines = proxy.lines("");
-    let put = lines
-        .iter()
-        .rposition(|(_, l)| l.starts_with("PUT ") && l.contains("/presence/"));
-    let logout = lines.iter().position(|(_, l)| l.contains("/logout"));
-    assert!(put < logout && logout.is_some(), "{lines:?}");
+    let told = told.lock().unwrap();
+    assert!(
+        told.iter().all(|body| body["presence"] == "online"),
+        "{told:?}"
+    );
 }
 
 /// A member list of a few hundred members on a real homeserver: how fast it
@@ -8460,10 +8491,7 @@ async fn presence_fills_a_big_room_at_the_pace() {
         })
         .await;
     let window = ui
-        .subscribe::<p::OwnPresenceStream>(
-            Some(&viewer),
-            own_presence(p::presence::Activity::Active),
-        )
+        .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
         .await;
     let list = ui
         .subscribe::<p::PresenceStream>(

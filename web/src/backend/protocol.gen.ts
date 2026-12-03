@@ -81,11 +81,6 @@ label?: string,
 order: number, sync: SyncState, unread: UnreadTotals, attention?: Attention, };
 
 /**
- * What a window showing the account is doing.
- */
-export type Activity = "active" | "idle";
-
-/**
  * App-level state that is not per account.
  */
 export type AppState = {
@@ -719,14 +714,6 @@ export type OwnPresence = { presence: PresenceState,
  * backend no longer asks.
  */
 disabled: boolean, };
-
-/**
- * A window's part in the account's own presence: a subscription says the
- * window is visible, and how it is used. The account is `online` while any
- * window is active, `unavailable` while windows are visible but idle, and
- * `offline` once no window is visible or open.
- */
-export type OwnPresenceParams = { activity: Activity, };
 
 export type PaginateParams = { roomId: string, focus: Focus, dir: Direction, count: number, };
 
@@ -1785,7 +1772,7 @@ export interface Streams {
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
   'presence': { params: PresenceParams; shape: 'keyed'; item: UserPresence; snapshot: Array<UserPresence>; op: KeyedOp<UserPresence> };
-  'ownPresence': { params: OwnPresenceParams; shape: 'value'; item: OwnPresence; snapshot: OwnPresence; op: never };
+  'ownPresence': { params: Empty; shape: 'value'; item: OwnPresence; snapshot: OwnPresence; op: never };
 }
 
 /** What the transport needs to know about each command at run time. */

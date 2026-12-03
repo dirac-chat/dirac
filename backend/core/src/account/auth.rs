@@ -1237,15 +1237,6 @@ impl Inner {
             .user_id()
             .ok_or_else(|| BackendError::internal("client has no session"))?
             .to_owned();
-        // Presence goes with the sync on some homeservers (Tuwunel): the
-        // account is offline until a window shows it (`presence::own_task`).
-        let _ = client
-            .set_presence(
-                matrix_sdk::ruma::presence::PresenceState::Offline,
-                None,
-                false,
-            )
-            .await;
         let sync = SyncService::builder(client.clone())
             .with_offline_mode()
             .build()
@@ -1506,9 +1497,6 @@ impl Inner {
                 .save(&teardown_key(&self.slot), "1")
                 .await
                 .context("starting to sign out")?;
-            // Others see the account leave now, not when the homeserver's
-            // own timer runs out.
-            super::presence::tell_offline(&active).await;
             super::stop_sync(&active.sync).await;
             // Before the stores go: nothing queued goes out after this.
             super::send_queue::purge(&active.client, &active.queue_gate).await;
