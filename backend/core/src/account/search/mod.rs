@@ -83,6 +83,8 @@ const STATE_PAUSE: Duration = Duration::from_millis(500);
 /// account's choice to index is not known, or the index is slow. What comes
 /// beyond them is fetched again for the picked rooms.
 const QUEUED_UPDATES: usize = 1000;
+/// Redactions of batches that could not be written, kept for the next.
+const HELD_REDACTIONS: usize = 100_000;
 /// How many sealed events of the sessions whose keys arrived are read again
 /// at a time.
 const SEALED_PAGE: u32 = 200;
@@ -258,6 +260,12 @@ pub(crate) struct SearchIndex {
     /// Rooms forgotten whose rows the index could not delete yet: tried
     /// again with every sync.
     unpurged: Mutex<HashSet<String>>,
+    /// Redactions of batches the index could not write: written with the
+    /// next one. What else those batches had is fetched again for the
+    /// picked rooms (`missed`).
+    unapplied: Mutex<Vec<Change>>,
+    /// A batch of the live feed could not be written.
+    missed: std::sync::atomic::AtomicBool,
 }
 
 /// Who an index is for: the account's user ID and this device. A login
@@ -299,6 +307,8 @@ impl SearchIndex {
             picked: Mutex::new(HashSet::new()),
             cuts: std::sync::atomic::AtomicU64::new(0),
             unpurged: Mutex::new(HashSet::new()),
+            unapplied: Mutex::new(Vec::new()),
+            missed: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -508,11 +518,22 @@ impl SearchIndex {
         progress: Option<Progress>,
         joined: Vec<String>,
         seen: Option<u64>,
-    ) {
-        if changes.is_empty() && heads.is_empty() && progress.is_none() {
-            return;
+    ) -> bool {
+        let mut changes = changes;
+        let held = std::mem::take(&mut *self.unapplied.lock().unwrap());
+        if !held.is_empty() {
+            changes.splice(0..0, held);
         }
-        if let Err(IndexError::Failed(error)) = self
+        if changes.is_empty() && heads.is_empty() && progress.is_none() {
+            return true;
+        }
+        let redactions: Vec<Change> = changes
+            .iter()
+            .filter(|change| matches!(change, Change::Redaction { .. }))
+            .cloned()
+            .collect();
+        let live = progress.is_none();
+        match self
             .change(Op::Apply {
                 changes,
                 heads,
@@ -522,7 +543,23 @@ impl SearchIndex {
             })
             .await
         {
-            tracing::warn!(%error, "could not add to the search index");
+            Ok(_) => true,
+            // There is no index to write to.
+            Err(IndexError::Unavailable(_)) => false,
+            Err(IndexError::Failed(error)) => {
+                tracing::warn!(%error, "could not add to the search index");
+                // What removes text is never let go; the rest is fetched
+                // again where it can be.
+                let mut unapplied = self.unapplied.lock().unwrap();
+                if unapplied.len() + redactions.len() <= HELD_REDACTIONS {
+                    unapplied.extend(redactions);
+                }
+                if live {
+                    self.missed
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                false
+            }
         }
     }
 
@@ -825,6 +862,28 @@ struct Feed {
     ready: Notify,
 }
 
+/// Of a sync's updates, only the redactions and the rooms left.
+fn removals_only(mut updates: RoomUpdates) -> RoomUpdates {
+    let is_redaction = |event: &matrix_sdk::deserialized_responses::TimelineEvent| {
+        raw_value(event.raw()).is_some_and(|event| {
+            event.get("type").and_then(Value::as_str) == Some("m.room.redaction")
+        })
+    };
+    for update in updates.joined.values_mut() {
+        update.timeline.events.retain(|event| is_redaction(event));
+        update.timeline.limited = false;
+        update.account_data.clear();
+        update.ephemeral.clear();
+    }
+    for update in updates.left.values_mut() {
+        update.timeline.events.retain(|event| is_redaction(event));
+        update.account_data.clear();
+    }
+    updates.invited.clear();
+    updates.knocked.clear();
+    updates
+}
+
 /// One sync's updates, with the cut they were received under, and the
 /// account's choice to index then, where it was known.
 struct Received {
@@ -853,15 +912,19 @@ async fn drain(
             Ok(updates) => {
                 let (seen, enabled) = seen();
                 let mut queue = feed.queue.lock().unwrap();
-                if queue.len() < QUEUED_UPDATES {
-                    queue.push_back(Received {
-                        updates,
-                        seen,
-                        enabled,
-                    });
+                // Past the limit a sync keeps only what removes text and
+                // the rooms left, which are small: they are never let go.
+                let updates = if queue.len() < QUEUED_UPDATES {
+                    updates
                 } else {
                     feed.lost.store(true, Ordering::Relaxed);
-                }
+                    removals_only(updates)
+                };
+                queue.push_back(Received {
+                    updates,
+                    seen,
+                    enabled,
+                });
             }
             Err(broadcast::error::RecvError::Lagged(_)) => {
                 feed.lost.store(true, Ordering::Relaxed);
@@ -910,7 +973,7 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
         }
         // What was let go is fetched for the picked rooms; for the others it
         // is lost, as it would be on a device that was off.
-        if feed.lost.swap(false, Ordering::Relaxed) {
+        if feed.lost.swap(false, Ordering::Relaxed) | search.missed.swap(false, Ordering::Relaxed) {
             tracing::warn!("the search index fell behind the sync, and missed some of it");
             if search.indexing() {
                 search.fill_picked().await;
@@ -930,6 +993,16 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
             feed.ready.notified().await;
             continue;
         };
+        // What a room left says last can still remove text: its redactions
+        // go in first.
+        let mut changes = Vec::new();
+        for (room_id, update) in &updates.left {
+            changes.extend(update.timeline.events.iter().filter_map(|event| {
+                let event = raw_value(event.raw())?;
+                read_event(room_id.as_str(), &event, &active.user_id)
+                    .filter(|change| matches!(change, Change::Redaction { .. }))
+            }));
+        }
         // A room left takes nothing more; its picks and pending work go.
         for room_id in updates.left.keys() {
             let _ = search
@@ -948,7 +1021,6 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
             *search.cutoff.lock().unwrap() = Some(created.unwrap_or(started));
         }
         let cutoff = created.unwrap_or(started);
-        let mut changes = Vec::new();
         let mut heads = Vec::new();
         let mut joined = Vec::new();
         let mut gaps = false;
@@ -1128,8 +1200,9 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), String> {
             Vec::new(),
             seen,
         )
-        .await;
-    Ok(())
+        .await
+        .then_some(())
+        .ok_or_else(|| "the page could not be written to the index".to_owned())
 }
 
 /// What a page of history does for its job.
@@ -1276,6 +1349,8 @@ async fn unseal(active: &Active, sealed: Vec<Sealed>, seen: Option<u64>) {
         .search
         .apply(changes, Vec::new(), None, Vec::new(), seen)
         .await;
+    // Sealed events that could not be written stay sealed, and are read
+    // again with the next try.
     if !still.is_empty() {
         let _ = active
             .search
@@ -1551,6 +1626,76 @@ mod tests {
         assert!(!other.settled().unwrap());
         drop(other);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_full_feed_keeps_what_removes_text() {
+        use matrix_sdk::{
+            deserialized_responses::TimelineEvent,
+            ruma::owned_room_id,
+            sync::{JoinedRoomUpdate, LeftRoomUpdate},
+        };
+        use std::sync::atomic::Ordering;
+        let event = |kind: &str, id: &str| {
+            TimelineEvent::from_plaintext(
+                Raw::from_json_string(
+                    serde_json::json!({
+                        "type": kind, "event_id": id, "sender": "@a:example.org",
+                        "origin_server_ts": 1, "redacts": "$said",
+                        "content": { "msgtype": "m.text", "body": "said" },
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+            )
+        };
+        let sync = || {
+            let mut joined = JoinedRoomUpdate::default();
+            joined.timeline.events = vec![
+                event("m.room.message", "$said"),
+                event("m.room.redaction", "$gone"),
+            ];
+            let mut updates = RoomUpdates::default();
+            updates
+                .joined
+                .insert(owned_room_id!("!in:example.org"), joined);
+            updates.left.insert(
+                owned_room_id!("!out:example.org"),
+                LeftRoomUpdate::default(),
+            );
+            updates
+        };
+        let (sender, updates) = broadcast::channel(QUEUED_UPDATES + 8);
+        let feed = Feed::default();
+        for _ in 0..QUEUED_UPDATES + 1 {
+            sender.send(sync()).unwrap();
+        }
+        drop(sender);
+        drain(&feed, updates, || (None, None)).await;
+        let queue = feed.queue.lock().unwrap();
+        // Every sync is there; the one past the limit without its text.
+        assert_eq!(queue.len(), QUEUED_UPDATES + 1);
+        assert!(feed.lost.load(Ordering::Relaxed));
+        assert_eq!(
+            queue[0]
+                .updates
+                .joined
+                .values()
+                .next()
+                .unwrap()
+                .timeline
+                .events
+                .len(),
+            2
+        );
+        let last = &queue[QUEUED_UPDATES].updates;
+        let kept = &last.joined.values().next().unwrap().timeline.events;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            raw_value(kept[0].raw()).unwrap()["type"],
+            "m.room.redaction"
+        );
+        assert!(last.left.contains_key("!out:example.org"));
     }
 
     #[test]
