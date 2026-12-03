@@ -2200,7 +2200,11 @@ fn an_invalidation_applies_once_and_fetches_a_picked_room_again() {
         &mut index,
         vec![Change::Message(message("$3", ROOM, BOB, 5, "zqxafter"))],
     );
+    // A replay while its deleted text may still be in the files writes it
+    // out first.
+    index.set_meta(SCRUB_PENDING, "1").unwrap();
     assert_eq!(invalidate(&mut index, "store", 5), cut);
+    assert_eq!(index.meta(SCRUB_PENDING).unwrap(), None);
     assert_eq!(invalidate(&mut index, "store", 4), cut);
     assert_eq!(find(&index, filter("zqxafter")), ids(&["$3"]));
     // Another store's counts on their own.
@@ -2297,10 +2301,13 @@ fn an_index_of_the_last_schema_keeps_what_it_holds() {
             vec![Change::Message(message("$1", ROOM, BOB, 1, "zqxkept"))],
         );
         index.leave(OTHER, false).unwrap();
+        // Indexing turned off before the choice was counted.
+        index.handle(Op::SetEnabled(false)).unwrap();
         index
             .conn
             .execute_batch(
-                "DROP TABLE invalidated; CREATE TABLE closed2 (room_id TEXT PRIMARY KEY) WITHOUT ROWID; \
+                "DELETE FROM meta WHERE key = 'choice_epoch'; \
+                 DROP TABLE invalidated; CREATE TABLE closed2 (room_id TEXT PRIMARY KEY) WITHOUT ROWID; \
                  INSERT INTO closed2 SELECT room_id FROM closed; DROP TABLE closed; \
                  ALTER TABLE closed2 RENAME TO closed; PRAGMA user_version = 7;",
             )
@@ -2315,6 +2322,24 @@ fn an_index_of_the_last_schema_keeps_what_it_holds() {
     assert!(
         matches!(index.handle(Op::Forgotten).unwrap(), Reply::Rooms(rooms) if rooms.is_empty())
     );
+    // A choice made before is not the first one: what is received while it
+    // holds never goes in once indexing is turned on.
+    let off = match index.handle(Op::Choice).unwrap() {
+        Reply::Count(choice) => choice,
+        other => panic!("{other:?}"),
+    };
+    index.handle(Op::SetEnabled(true)).unwrap();
+    index
+        .handle(Op::Apply {
+            changes: vec![Change::Message(message("$off", ROOM, BOB, 2, "zqxwhileoff"))],
+            heads: Vec::new(),
+            progress: None,
+            joined: Vec::new(),
+            seen: index.meta_number("cut_seq").unwrap(),
+            choice: Some(Choice::Known(off)),
+        })
+        .unwrap();
+    assert_eq!(find(&index, filter("zqxwhileoff")), Vec::<String>::new());
     drop(index);
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -309,6 +309,16 @@ impl Index {
                 "ALTER TABLE closed ADD COLUMN forgotten INTEGER NOT NULL DEFAULT 0;",
             )?;
             tx.execute_batch(INVALIDATED_SQL)?;
+            // A choice already made is not the first one: text received
+            // before the next change of it counts only under it.
+            let settled: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'enabled')",
+                [],
+                |r| r.get(0),
+            )?;
+            if settled && number_in(&tx, CHOICE)? == 0 {
+                set_meta_in(&tx, CHOICE, "1")?;
+            }
             tx.pragma_update(None, "user_version", SCHEMA)?;
             return tx.commit();
         }
@@ -874,8 +884,9 @@ impl Index {
             )?;
         }
         let cut = cut_in(&tx, Some(room_id))?;
+        // The history jobs handed out before it are stale with it.
+        set_meta_in(&tx, "epoch", &next_in(&tx, "epoch")?.to_string())?;
         tx.commit()?;
-        self.next_epoch()?;
         self.finish_removal(true)?;
         Ok(cut)
     }
@@ -893,6 +904,9 @@ impl Index {
             .optional()?;
         if applied.is_some_and(|(s, q)| s == source && q as u64 >= seq) {
             drop(tx);
+            // Applied, but its text may still be in the files: written out
+            // before it counts as done.
+            self.finish_removal(false)?;
             return self.meta_number("cut_seq");
         }
         let picked: bool = tx.query_row(
@@ -912,8 +926,9 @@ impl Index {
             params![room_id, source, seq as i64],
         )?;
         let cut = cut_in(&tx, Some(room_id))?;
+        // The history jobs handed out before it are stale with it.
+        set_meta_in(&tx, "epoch", &next_in(&tx, "epoch")?.to_string())?;
         tx.commit()?;
-        self.next_epoch()?;
         self.finish_removal(true)?;
         Ok(cut)
     }
