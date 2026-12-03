@@ -460,13 +460,15 @@ pub(crate) fn owner_of(client: &matrix_sdk::Client) -> String {
 
 impl SearchIndex {
     /// Opens the index of the account in `slot`, for `owner`: on its own
-    /// thread on a native host, through the host where it keeps the index.
+    /// thread on a native host, in a file at `location`, the login's
+    /// stores; through the host where it keeps the index.
     /// An index that is not `owner`'s, as a former account of the slot may
     /// have left, is deleted before anything is read from it; for a `fresh`
     /// login, whatever the slot holds is.
     pub(crate) fn open(
         host: &Arc<dyn Host>,
         slot: &str,
+        location: &str,
         owner: String,
         fresh: bool,
         store: Option<matrix_sdk::Client>,
@@ -480,7 +482,7 @@ impl SearchIndex {
                 claimed: tokio::sync::Mutex::new(false),
             }
         } else {
-            Self::own_transport(host.as_ref(), slot, owner, fresh)
+            Self::own_transport(location, owner, fresh)
         };
         Arc::new(Self {
             transport,
@@ -504,8 +506,8 @@ impl SearchIndex {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn own_transport(host: &dyn Host, slot: &str, owner: String, fresh: bool) -> Transport {
-        let path = std::path::PathBuf::from(host.store_location(slot)).join(FILE);
+    fn own_transport(location: &str, owner: String, fresh: bool) -> Transport {
+        let path = std::path::PathBuf::from(location).join(FILE);
         let failed = Arc::new(Mutex::new(None));
         match index_thread(path.clone(), owner.clone(), fresh, failed.clone()) {
             Ok((requests, closed)) => Transport::Thread {
@@ -572,7 +574,7 @@ impl SearchIndex {
     }
 
     #[cfg(target_family = "wasm")]
-    fn own_transport(_host: &dyn Host, _slot: &str, _owner: String, _fresh: bool) -> Transport {
+    fn own_transport(_location: &str, _owner: String, _fresh: bool) -> Transport {
         Transport::None
     }
 
@@ -2539,7 +2541,9 @@ mod tests {
         // A former login of the same user and device ID left an index.
         let owner = "@me:example.org DEVICE".to_owned();
         let room = "!r:example.org";
-        let path = std::path::PathBuf::from(host.store_location("slot")).join(FILE);
+        let path =
+            std::path::PathBuf::from(host.store_location("slot", crate::host::Stores::Legacy))
+                .join(FILE);
         {
             let mut index = open_owned(&path, &owner).unwrap();
             index.handle(Op::SetEnabled(true)).unwrap();
@@ -2573,7 +2577,14 @@ mod tests {
             }
         };
         // Without the record, the same owner reads what it finds.
-        let search = SearchIndex::open(&host, "slot", owner.clone(), false, None);
+        let search = SearchIndex::open(
+            &host,
+            "slot",
+            &host.store_location("slot", crate::host::Stores::Legacy),
+            owner.clone(),
+            false,
+            None,
+        );
         assert_eq!(found(search.clone()).await, 1);
         search.close().await;
         // The new login recorded itself, then stopped before the index was
@@ -2583,7 +2594,14 @@ mod tests {
         // The next start finds the record: the index is cleared, unread.
         let client = stored_client(&store).await;
         assert!(is_fresh(&client).await);
-        let search = SearchIndex::open(&host, "slot", owner.clone(), is_fresh(&client).await, None);
+        let search = SearchIndex::open(
+            &host,
+            "slot",
+            &host.store_location("slot", crate::host::Stores::Legacy),
+            owner.clone(),
+            is_fresh(&client).await,
+            None,
+        );
         assert_eq!(found(search.clone()).await, 0);
         search.settle_fresh(&client).await;
         assert!(!is_fresh(&client).await);
@@ -2638,15 +2656,23 @@ mod tests {
         let forgotten = "!forgotten:example.org";
         let kept = "!kept:example.org";
         let rooms = [room, forgotten, kept];
-        let path = std::path::PathBuf::from(host.store_location("slot")).join(FILE);
+        let path =
+            std::path::PathBuf::from(host.store_location("slot", crate::host::Stores::Legacy))
+                .join(FILE);
 
         // The index has messages; its file is then broken, as by a full
         // disk, while a redaction of one comes and rooms are left.
         let first;
         {
             let client = stored_client(&store).await;
-            let search =
-                SearchIndex::open(&host, "slot", owner.clone(), false, Some(client.clone()));
+            let search = SearchIndex::open(
+                &host,
+                "slot",
+                &host.store_location("slot", crate::host::Stores::Legacy),
+                owner.clone(),
+                false,
+                Some(client.clone()),
+            );
             // Nothing is read or written before the book is.
             assert!(search.removals_wait());
             assert_eq!(search.generation(), None);
@@ -2680,8 +2706,14 @@ mod tests {
         let before_restart;
         {
             let client = stored_client(&store).await;
-            let search =
-                SearchIndex::open(&host, "slot", owner.clone(), false, Some(client.clone()));
+            let search = SearchIndex::open(
+                &host,
+                "slot",
+                &host.store_location("slot", crate::host::Stores::Legacy),
+                owner.clone(),
+                false,
+                Some(client.clone()),
+            );
             search.load_book(Some(&client)).await;
             let redaction = Change::Redaction {
                 room_id: room.to_owned(),
@@ -2734,7 +2766,14 @@ mod tests {
         // After a restart the index opens again, and takes them at start.
         std::fs::write(&path, &good).unwrap();
         let client = stored_client(&store).await;
-        let search = SearchIndex::open(&host, "slot", owner.clone(), false, Some(client.clone()));
+        let search = SearchIndex::open(
+            &host,
+            "slot",
+            &host.store_location("slot", crate::host::Stores::Legacy),
+            owner.clone(),
+            false,
+            Some(client.clone()),
+        );
         search.load_book(Some(&client)).await;
         assert_eq!(search.book_state(), (3, false));
         assert_eq!(search.generation(), Some(before_restart));
@@ -2760,7 +2799,14 @@ mod tests {
         // The index file is deleted and made again: the generation does not
         // start over, so nothing read before is shown under it.
         std::fs::remove_file(&path).unwrap();
-        let search = SearchIndex::open(&host, "slot", owner, false, Some(client.clone()));
+        let search = SearchIndex::open(
+            &host,
+            "slot",
+            &host.store_location("slot", crate::host::Stores::Legacy),
+            owner,
+            false,
+            Some(client.clone()),
+        );
         search.load_book(Some(&client)).await;
         search.load().await;
         assert!(search.generation().unwrap() >= before_restart);
@@ -2783,8 +2829,14 @@ mod tests {
         let gone = "!gone:example.org";
         {
             let client = stored_client(&store).await;
-            let search =
-                SearchIndex::open(&host, "slot", owner.clone(), false, Some(client.clone()));
+            let search = SearchIndex::open(
+                &host,
+                "slot",
+                &host.store_location("slot", crate::host::Stores::Legacy),
+                owner.clone(),
+                false,
+                Some(client.clone()),
+            );
             search.load_book(Some(&client)).await;
             search.load().await;
             search.run(Op::SetEnabled(true)).await.unwrap();
@@ -2806,7 +2858,14 @@ mod tests {
             search.close().await;
         }
         let client = stored_client(&store).await;
-        let search = SearchIndex::open(&host, "slot", owner, false, Some(client.clone()));
+        let search = SearchIndex::open(
+            &host,
+            "slot",
+            &host.store_location("slot", crate::host::Stores::Legacy),
+            owner,
+            false,
+            Some(client.clone()),
+        );
         search.load_book(Some(&client)).await;
         assert_eq!(search.book_state(), (1, false));
         search.load().await;
@@ -2827,12 +2886,15 @@ mod tests {
         let store = dir.join("state");
         let client = stored_client(&store).await;
         // An index that cannot open: everything waits.
-        let path = std::path::PathBuf::from(host.store_location("slot")).join(FILE);
+        let path =
+            std::path::PathBuf::from(host.store_location("slot", crate::host::Stores::Legacy))
+                .join(FILE);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"not an index at all ".repeat(400)).unwrap();
         let search = SearchIndex::open(
             &host,
             "slot",
+            &host.store_location("slot", crate::host::Stores::Legacy),
             "@me:example.org DEVICE".to_owned(),
             false,
             Some(client.clone()),
@@ -2918,11 +2980,19 @@ mod tests {
         let owner = "@me:example.org DEVICE".to_owned();
         let store = dir.join("state");
         let room = "!back:example.org";
-        let path = std::path::PathBuf::from(host.store_location("slot")).join(FILE);
+        let path =
+            std::path::PathBuf::from(host.store_location("slot", crate::host::Stores::Legacy))
+                .join(FILE);
         {
             let client = stored_client(&store).await;
-            let search =
-                SearchIndex::open(&host, "slot", owner.clone(), false, Some(client.clone()));
+            let search = SearchIndex::open(
+                &host,
+                "slot",
+                &host.store_location("slot", crate::host::Stores::Legacy),
+                owner.clone(),
+                false,
+                Some(client.clone()),
+            );
             search.load_book(Some(&client)).await;
             search.load().await;
             search.run(Op::SetEnabled(true)).await.unwrap();
@@ -2932,8 +3002,14 @@ mod tests {
         std::fs::write(&path, b"not an index at all ".repeat(400)).unwrap();
         let client = stored_client(&store).await;
         {
-            let search =
-                SearchIndex::open(&host, "slot", owner.clone(), false, Some(client.clone()));
+            let search = SearchIndex::open(
+                &host,
+                "slot",
+                &host.store_location("slot", crate::host::Stores::Legacy),
+                owner.clone(),
+                false,
+                Some(client.clone()),
+            );
             search.load_book(Some(&client)).await;
             let leave = Removal::Leave {
                 room_id: room.to_owned(),
@@ -2965,7 +3041,14 @@ mod tests {
             search.close().await;
         }
         std::fs::write(&path, &good).unwrap();
-        let search = SearchIndex::open(&host, "slot", owner, false, Some(client.clone()));
+        let search = SearchIndex::open(
+            &host,
+            "slot",
+            &host.store_location("slot", crate::host::Stores::Legacy),
+            owner,
+            false,
+            Some(client.clone()),
+        );
         search.load_book(Some(&client)).await;
         search.load().await;
         assert!(search.flush_removals().await);
@@ -2999,6 +3082,7 @@ mod tests {
         let search = SearchIndex::open(
             &host,
             "slot",
+            &host.store_location("slot", crate::host::Stores::Legacy),
             "@me:example.org DEVICE".to_owned(),
             false,
             Some(client.clone()),
@@ -3395,12 +3479,13 @@ mod tests {
         let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
         let owner = "@me:example.org DEVICE".to_owned();
         // A file that is not a database.
-        let corrupt = std::path::PathBuf::from(host.store_location("corrupt")).join(FILE);
+        let location = |slot| host.store_location(slot, crate::host::Stores::Legacy);
+        let corrupt = std::path::PathBuf::from(location("corrupt")).join(FILE);
         std::fs::create_dir_all(corrupt.parent().unwrap()).unwrap();
         std::fs::write(&corrupt, b"not an index at all ".repeat(400)).unwrap();
         // An index a newer version of the app wrote: its schema number, in
         // the file's header, is past this one's.
-        let newer = std::path::PathBuf::from(host.store_location("newer")).join(FILE);
+        let newer = std::path::PathBuf::from(location("newer")).join(FILE);
         drop(open_owned(&newer, &owner).unwrap());
         let mut bytes = std::fs::read(&newer).unwrap();
         bytes[60..64].copy_from_slice(&999u32.to_be_bytes());
@@ -3408,7 +3493,8 @@ mod tests {
 
         for (slot, path) in [("corrupt", &corrupt), ("newer", &newer)] {
             let before = std::fs::read(path).unwrap();
-            let search = SearchIndex::open(&host, slot, owner.clone(), false, None);
+            let search =
+                SearchIndex::open(&host, slot, &location(slot), owner.clone(), false, None);
             for _ in 0..3 {
                 let state = search.run(Op::State).await;
                 assert!(state.is_err(), "{slot}: an index that cannot open answered");

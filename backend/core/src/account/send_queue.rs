@@ -28,7 +28,10 @@ use futures_util::{StreamExt, stream::FuturesUnordered};
 use matrix_sdk::{
     Client, Room,
     executor::spawn,
-    ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId},
+    ruma::{
+        MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId,
+        api::error::ErrorKind,
+    },
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
     sleep::sleep,
 };
@@ -405,7 +408,14 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                         (room_id, restart)
                     });
                 }
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                // A send refused because the account is no longer in the
+                // room, on a homeserver that did not tell the sync.
+                Ok(error) => {
+                    if matches!(error.error.client_api_error_kind(), Some(ErrorKind::Forbidden)) {
+                        active.check_in_background(&error.room_id);
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => return,
             },
             update = updates.recv() => match update {

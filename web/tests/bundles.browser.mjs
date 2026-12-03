@@ -230,7 +230,7 @@ const storedValue = (page, key) =>
 const storesOf = (page, slot) =>
   page.evaluate(
     async (prefix) => (await indexedDB.databases()).filter((d) => d.name.startsWith(prefix)).length,
-    `dirac-${slot}::`
+    `dirac-${slot}:`
   );
 
 /** What a build far in the future announces. */
@@ -616,7 +616,7 @@ try {
               resolve(opening.result);
             };
           });
-        }, `dirac-${slot}::`);
+        }, `dirac-${slot}:`);
         await older.evaluate((a) => {
           window.logout = window.backendHarness.request('auth.logout', {}, a).then(
             () => 'done',
