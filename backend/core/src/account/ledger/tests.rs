@@ -1734,3 +1734,37 @@ async fn a_count_waiting_for_a_room_left_meanwhile_publishes_nothing() {
         "a room left was published"
     );
 }
+
+/// The room read as a whole on a message, and exact up to a newer one;
+/// after a gap, the history brings a thread reply after that newer message
+/// whose sender's clock is behind the read message's: it is unread, by its
+/// place in the timeline.
+#[tokio::test]
+async fn a_reply_found_filling_a_gap_goes_by_its_place() {
+    let mut lab = Lab::new().await;
+    let root = lab.message("$root");
+    let read = lab.message("$read");
+    let read_ts = lab.ts;
+    lab.sync(vec![root, read], (2, 0)).await;
+    let receipt = lab.receipt("$read", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    let newer = lab.message("$newer");
+    lab.sync(vec![newer.clone()], (1, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(1, 0));
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    let mut reply = lab.reply("$reply", "$root");
+    reply["origin_server_ts"] = json!(read_ts - 500);
+    let next = lab.message("$next");
+    lab.history("gap", vec![reply, newer], Some("older")).await;
+    lab.endless_history().await;
+    lab.sync_with(vec![next], (3, 0), Some("gap"), None).await;
+    let counting = lab.settle().await;
+    assert_eq!(counting.counts, counts(3, 0), "{:?}", counting.entries);
+}

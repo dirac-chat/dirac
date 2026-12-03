@@ -192,6 +192,8 @@ struct Reply {
     revision: Option<(u64, OwnedEventId)>,
     counts: Counts,
     encrypted: bool,
+    /// Met before the newest event of the last complete look: newer.
+    fresh: bool,
 }
 
 /// One look at the room; see the module's documentation.
@@ -339,6 +341,7 @@ async fn look(
                         revision: used,
                         counts,
                         encrypted: peek.kind == "m.room.encrypted",
+                        fresh: exact_at.is_some() && !look.met_exact,
                     });
                 }
                 return None;
@@ -1639,13 +1642,20 @@ impl Book {
             reads.insert(root, own_latest.max(thread_read));
         }
         // And by the reads of the room as a whole: by time only where the
-        // order is not known.
+        // order is not known. A reply newer than the newest event of the
+        // last complete look, for the same receipts, is after the read
+        // event too.
         let read_met = look.read_met;
+        let after_exact = look.met_exact && !moved;
         for (root, replies) in look.replies {
             let thread_read = reads.get(&root).copied().flatten();
             for reply in replies {
-                let placed =
-                    read_met || (ordered && reply.id.as_ref().is_some_and(|id| known.contains(id)));
+                let placed = read_met
+                    || (ordered
+                        && reply
+                            .id
+                            .as_ref()
+                            .is_some_and(|id| known.contains(id) || (reply.fresh && after_exact)));
                 let read = if placed {
                     thread_read
                 } else {
