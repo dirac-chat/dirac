@@ -545,6 +545,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
     hold_the_identity(&mut ui, &bob, &accounts[1].password).await;
     an_unverified_device_verifies_a_user(&mut ui, &homeserver, &accounts[0], &alice, &bob).await;
     users_verify_each_other(&mut ui, &alice, &bob).await;
+    a_spare_device_steps_aside(&mut ui, &homeserver, &accounts[1], &alice, &bob).await;
 
     // Removing an account logs it out and deletes what it stored.
     let bob_slot = ui.replica(accounts_sub).keyed[&bob]["slot"]
@@ -786,6 +787,189 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
     }
     ui.unsubscribe(alice_vouches);
     ui.unsubscribe(bob_vouches);
+}
+
+/// Alice asks Bob, who has a second device: that one answers, and the first
+/// closes the request with a line that says so, sending nothing. A second
+/// request from Alice then reaches both, and the first answers it.
+async fn a_spare_device_steps_aside(
+    ui: &mut Ui,
+    homeserver: &str,
+    account: &TestAccount,
+    alice: &str,
+    bob: &str,
+) {
+    let dir = data_dir("talk-second-bob");
+    let backend = start(&dir).await;
+    let mut other = Ui::connect(&backend);
+    assert_eq!(login(&mut other, homeserver, account).await, bob);
+    let session = other
+        .subscribe::<p::SessionStream>(Some(bob), Empty {})
+        .await;
+    other
+        .wait(session, "Bob's second device to load its rooms", |r| {
+            (r.value["roomListLoaded"] == true).then_some(())
+        })
+        .await;
+    let alice_flow = ui
+        .subscribe::<p::VerificationStream>(Some(alice), Empty {})
+        .await;
+    let bob_flow = ui
+        .subscribe::<p::VerificationStream>(Some(bob), Empty {})
+        .await;
+    let second_flow = other
+        .subscribe::<p::VerificationStream>(Some(bob), Empty {})
+        .await;
+
+    // Alice's device may ask before it heard of Bob's new device, which then
+    // cannot read the request: Alice asks again.
+    let ask = async |ui: &mut Ui, other: &mut Ui, what: &str| loop {
+        ui.request::<p::VerificationRequestUser>(
+            Some(alice),
+            RequestUserVerificationParams {
+                user_id: bob.to_owned(),
+                can_scan: false,
+            },
+        )
+        .await;
+        let flow_id = ui
+            .wait(alice_flow, "Alice's request to be out", |r| {
+                (r.value["phase"] == "requested"
+                    && r.value["incoming"] == false
+                    && r.value["otherUserId"] == bob)
+                    .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                    .flatten()
+            })
+            .await;
+        let shown = |r: &support::Replica| {
+            (r.value["flowId"] == flow_id.as_str()
+                && r.value["phase"] == "requested"
+                && r.value["incoming"] == true)
+                .then_some(())
+        };
+        ui.wait(bob_flow, what, shown).await;
+        let reached = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            other.wait(second_flow, what, shown),
+        )
+        .await
+        .is_ok();
+        if reached {
+            break flow_id;
+        }
+        eprintln!("Bob's second device did not get the request, Alice asks again");
+        ui.request::<p::VerificationCancel>(
+            Some(alice),
+            CancelVerificationParams {
+                flow_id,
+                mismatch: false,
+            },
+        )
+        .await;
+    };
+
+    // The second device answers: the first says so, and Alice's request goes
+    // on with the second.
+    let flow_id = ask(ui, &mut other, "the request to reach both of Bob's devices").await;
+    other
+        .request::<p::VerificationAccept>(
+            Some(bob),
+            AcceptVerificationParams {
+                flow_id: flow_id.clone(),
+                can_scan: false,
+            },
+        )
+        .await;
+    ui.wait(bob_flow, "the first device to step aside", |r| {
+        (r.value["flowId"] == flow_id.as_str()
+            && r.value["phase"] == "cancelled"
+            && r.value["endedElsewhere"] == "answered")
+            .then_some(())
+    })
+    .await;
+    // The first device sent no cancel: the verification goes on with the
+    // second, which shows the same emoji as Alice, and she ends it herself.
+    let emojis = |flow_id: String| {
+        move |r: &support::Replica| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "compare")
+                .then(|| r.value["emojis"].clone())
+        }
+    };
+    let on_alice = ui
+        .wait(alice_flow, "emoji for Alice", emojis(flow_id.clone()))
+        .await;
+    let on_second = other
+        .wait(
+            second_flow,
+            "emoji on Bob's second device",
+            emojis(flow_id.clone()),
+        )
+        .await;
+    assert_eq!(on_alice, on_second);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < until {
+        ui.pump(std::time::Duration::from_millis(500)).await;
+    }
+    let shown = &ui.replica(alice_flow).value;
+    assert_eq!(shown["flowId"], flow_id.as_str(), "{shown}");
+    assert_eq!(shown["phase"], "compare", "{shown}");
+    ui.request::<p::VerificationCancel>(
+        Some(alice),
+        CancelVerificationParams {
+            flow_id: flow_id.clone(),
+            mismatch: false,
+        },
+    )
+    .await;
+    other
+        .wait(second_flow, "the second device to be told", |r| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "cancelled").then_some(())
+        })
+        .await;
+
+    // A second request reaches both, and the first device answers it this
+    // time: the two compare emoji, and the second steps aside.
+    let again = ask(ui, &mut other, "the second request to reach both devices").await;
+    assert_ne!(again, flow_id);
+    ui.request::<p::VerificationAccept>(
+        Some(bob),
+        AcceptVerificationParams {
+            flow_id: again.clone(),
+            can_scan: false,
+        },
+    )
+    .await;
+    other
+        .wait(second_flow, "the second device to step aside", |r| {
+            (r.value["flowId"] == again.as_str()
+                && r.value["phase"] == "cancelled"
+                && r.value["endedElsewhere"] == "answered")
+                .then_some(())
+        })
+        .await;
+    let on_alice = ui
+        .wait(alice_flow, "emoji for Alice", emojis(again.clone()))
+        .await;
+    let on_bob = ui
+        .wait(bob_flow, "emoji for Bob", emojis(again.clone()))
+        .await;
+    assert_eq!(on_alice, on_bob);
+    let flow = || VerificationParams {
+        flow_id: again.clone(),
+    };
+    ui.request::<p::VerificationConfirm>(Some(alice), flow())
+        .await;
+    ui.request::<p::VerificationConfirm>(Some(bob), flow())
+        .await;
+    let done = |r: &support::Replica| (r.value["phase"] == "done").then_some(());
+    ui.wait(alice_flow, "Alice to be done", done).await;
+    ui.wait(bob_flow, "Bob to be done", done).await;
+
+    ui.unsubscribe(alice_flow);
+    ui.unsubscribe(bob_flow);
+    drop(other);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Plaintext events in Bob's name in the encrypted direct chat, as if
