@@ -573,21 +573,43 @@ const run = async () => {
     { timeout: 15_000 }
   );
   await page.waitForTimeout(500);
-  await phone.shell('input keyevent 4');
+  // Back by the edge swipe where the emulator navigates by gestures, which
+  // goes through the predictive back callbacks; by the Back key otherwise.
+  const gestures =
+    (await phone.shell('settings get secure navigation_mode')).toString().trim() === '2';
+  const size = (await phone.shell('wm size')).toString().match(/(\d+)x(\d+)\s*$/);
+  assert.ok(size, 'no screen size');
+  const [width, height] = [Number(size[1]), Number(size[2])];
+  const back = () =>
+    gestures
+      ? phone.shell(
+          `input touchscreen swipe 2 ${Math.round(height / 2)} ${Math.round(
+            width * 0.6
+          )} ${Math.round(height / 2)} 300`
+        )
+      : phone.shell('input keyevent 4');
+  console.log(`Back by ${gestures ? 'gesture' : 'key'}`);
+  await back();
   await page.getByTestId('timeline').waitFor({ ...PATIENCE, state: 'detached' });
   await row.waitFor(PATIENCE);
   assert.ok(await inFront(), 'Back from a room left the app');
+  // An entry the router did not make, as one left from before its first
+  // redirect, is not somewhere to go back to: Back used to land on it, the
+  // router sent it straight back to the room list, and it took a second
+  // Back to leave.
+  await page.evaluate(() => window.history.pushState(null, '', window.location.href));
   const history = () =>
     page.evaluate(
       () =>
         `${window.history.length} ${window.location.hash} ${JSON.stringify(window.history.state)}`
     );
-  console.log(`history before leaving: ${await history()}`);
-  await phone.shell('input keyevent 4');
+  await page.waitForTimeout(500);
+  await back();
   await page.waitForTimeout(1000);
   if (await inFront()) console.log(`history after Back: ${await history()}`);
-  await eventually(async () => !(await inFront()), { timeout: 15_000 });
+  await eventually(async () => !(await inFront()), { timeout: 5_000 });
   assert.equal(await running(), appProcess, 'leaving the app ended it');
+
   await phone.shell(
     `am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${pkg}/.MainActivity`
   );

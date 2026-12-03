@@ -293,10 +293,27 @@ test('MainActivity: Back at the root moves the app to the background', (t) => {
   const f = fixture(t);
   prepareAndroid(f.root, 'activity');
   const activity = readFileSync(f.activity, 'utf8');
-  // The callback is added before Tauri's, which is therefore asked first.
+  // Where the system would close the activity, the app goes to the
+  // background instead.
   assert.match(activity, /moveTaskToBack\(true\)/);
-  assert.ok(activity.indexOf('onBackPressedDispatcher.addCallback(') < activity.indexOf('super.onCreate('));
+  assert.ok(activity.indexOf('addCallback(this, leave)') < activity.indexOf('super.onCreate('));
   assert.ok(!activity.includes('finish'));
+});
+
+test('MainActivity: Back stays in the app only while the page has somewhere to go back to', (t) => {
+  const f = fixture(t);
+  prepareAndroid(f.root, 'activity');
+  const activity = readFileSync(f.activity, 'utf8');
+  // Off until the page says otherwise, asked on every change of its
+  // history, and asked before leave.
+  assert.match(activity, /val inApp = object : OnBackPressedCallback\(false\)/);
+  assert.match(activity, /override fun onWebViewHistoryChanged\(webView: WebView\)/);
+  assert.match(activity, /window\.__diracBackInApp/);
+  assert.ok(activity.indexOf('addCallback(this, leave)') < activity.indexOf('addCallback(this, inApp)'));
+  // Tauri's handler, always on, goes; so does leave from Android 12 on,
+  // which lets the system show the way home.
+  assert.match(activity, /startsWith\("app\.tauri\."\)/);
+  assert.match(activity, /leave\.isEnabled = Build\.VERSION\.SDK_INT < Build\.VERSION_CODES\.S/);
 });
 
 test('MainActivity: the page gets the system bars and the cutout', (t) => {

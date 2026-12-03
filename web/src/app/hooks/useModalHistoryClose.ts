@@ -24,6 +24,18 @@ const createModalHistoryToken = (scope: string): string =>
 // at any nesting depth.
 const openModalTokens: string[] = [];
 
+/**
+ * Whether Back has somewhere to go back to in the app from a history entry:
+ * an earlier route the router made, or an open modal to close. An entry the
+ * router did not make, such as one left from before its first redirect, is
+ * not. The Android app asks this to know whether Back stays in the app.
+ */
+export const canGoBackInApp = (state: unknown): boolean => {
+  if (!state || typeof state !== 'object') return false;
+  const entry = state as ModalHistoryState & { idx?: unknown };
+  return (typeof entry.idx === 'number' && entry.idx > 0) || !!entry[MODAL_HISTORY_TOKEN];
+};
+
 let navigationPending = false;
 
 /** Consume temporary surface entries before committing a route navigation. */

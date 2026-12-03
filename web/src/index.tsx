@@ -20,6 +20,7 @@ configureSdkLogging(readSdkLogLevel(import.meta.env.DEV ? 'info' : 'warn'));
 
 import { trimTrailingSlash } from './app/utils/common';
 import { nativeHostAvailable } from './backend/tauriTransport';
+import { canGoBackInApp } from './app/hooks/useModalHistoryClose';
 import App from './app/pages/App';
 
 // import i18n (needs to be bundled ;))
@@ -30,6 +31,10 @@ document.body.classList.add(configClass, varsClass);
 if (/Android/i.test(window.navigator.userAgent)) {
   document.body.dataset.platform = 'android';
 }
+// The Android app asks this on every change of the history, to know whether
+// Back stays in the app (scripts/prepare-android.mjs).
+(window as Window & { __diracBackInApp?: () => boolean }).__diracBackInApp = () =>
+  canGoBackInApp(window.history.state);
 
 // Register Service Worker. The desktop and mobile apps have none: their
 // backend serves media through a protocol of its own.

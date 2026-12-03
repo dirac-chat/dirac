@@ -243,21 +243,34 @@ class MainActivity : TauriActivity() {
   private var webView: WebView? = null
   private var insetsScript: ScriptHandler? = null
   private var insetsJs: String? = null
+  private var tauriBackDropped = false
+
+  // Back goes back in the page's history only while the page has somewhere
+  // to go back to in the app, as it says on every change of its history
+  // (window.__diracBackInApp). Otherwise no callback takes Back: the system
+  // puts the app in the background, as Home does, and the predictive back
+  // gesture shows the way home. An entry the page did not make, such as one
+  // left from before its first redirect, is not somewhere to go back to.
+  private val inApp = object : OnBackPressedCallback(false) {
+    override fun handleOnBackPressed() {
+      webView?.goBack()
+    }
+  }
+
+  // Puts the app in the background instead of closing it, where the system
+  // would close it: before Android 12, and while Tauri's own Back handler is
+  // there, which hands Back on to here. Closing ends the process, which
+  // loses what the page stored just before and takes along the app when it
+  // is opened again too soon.
+  private val leave = object : OnBackPressedCallback(true) {
+    override fun handleOnBackPressed() {
+      moveTaskToBack(true)
+    }
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
-    // Back with nowhere left to go back to in the app puts the app in the
-    // background, as Home does, instead of closing it. Closing ends the
-    // process, which loses what the page stored just before and takes along
-    // the app when it is opened again too soon. Tauri's own Back handler is
-    // added later and so asked first: it goes back in the WebView's history
-    // and hands Back on to this one only when there is none
-    // (scripts/prepare-android.mjs).
-    onBackPressedDispatcher.addCallback(object : OnBackPressedCallback(true) {
-      override fun handleOnBackPressed() {
-        moveTaskToBack(true)
-      }
-    })
+    onBackPressedDispatcher.addCallback(this, leave)
     super.onCreate(savedInstanceState)
 
     // Edge-to-edge makes adjustResize inert. Pad by the IME inset so the
@@ -271,6 +284,25 @@ class MainActivity : TauriActivity() {
         insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
       )
       insets
+    }
+  }
+
+  private fun dropTauriBack() {
+    if (tauriBackDropped) return
+    try {
+      val dispatcher = onBackPressedDispatcher
+      for (field in dispatcher.javaClass.declaredFields) {
+        field.isAccessible = true
+        val callbacks = (field.get(dispatcher) as? Iterable<*>)?.filterIsInstance<OnBackPressedCallback>() ?: continue
+        val tauri = callbacks.filter { it.javaClass.name.startsWith("app.tauri.") }
+        if (tauri.isEmpty()) continue
+        tauri.forEach { it.remove() }
+        tauriBackDropped = true
+        leave.isEnabled = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+        return
+      }
+    } catch (error: Exception) {
+      android.util.Log.w("Dirac", "Tauri's Back handler stays", error)
     }
   }
 
@@ -308,6 +340,8 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     this.webView = webView
+    onBackPressedDispatcher.addCallback(this, inApp)
+    dropTauriBack()
     insetsJs?.let { applyInsets(webView, it) }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     webView.post {
