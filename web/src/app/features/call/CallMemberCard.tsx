@@ -6,12 +6,13 @@ import { UserAvatar } from '../../components/user-avatar';
 import { getMouseEventCords } from '../../utils/dom';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
+import type { CallMember } from '../../../backend/protocol.gen';
 import * as css from './styles.css';
 
 type CallMemberCardProps = {
   roomId: string;
   userId: string;
-  /** Whether the member joined for a voice call. */
+  /** Whether this membership is for a voice call. */
   audioOnly?: boolean;
 };
 export function CallMemberCard({ roomId, userId, audioOnly }: CallMemberCardProps) {
@@ -55,14 +56,11 @@ export function CallMemberCard({ roomId, userId, audioOnly }: CallMemberCardProp
 export function CallMemberRenderer({
   roomId,
   members,
-  audioOnly,
   max = 4,
 }: {
   roomId: string;
-  /** The users in the call. */
-  members: string[];
-  /** Those of them who joined for a voice call. */
-  audioOnly?: string[];
+  /** Each device in the call: a user in it from two devices has two cards. */
+  members: CallMember[];
   max?: number;
 }) {
   const [viewMore, setViewMore] = useState(false);
@@ -72,12 +70,12 @@ export function CallMemberRenderer({
 
   return (
     <>
-      {truncatedMembers.map((userId) => (
+      {truncatedMembers.map((member) => (
         <CallMemberCard
-          key={userId}
+          key={`${member.userId}|${member.deviceId}`}
           roomId={roomId}
-          userId={userId}
-          audioOnly={audioOnly?.includes(userId)}
+          userId={member.userId}
+          audioOnly={member.audioOnly}
         />
       ))}
       {members.length > max && (

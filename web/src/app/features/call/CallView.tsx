@@ -120,7 +120,7 @@ function CallPrescreen({ details, direct }: CallViewProps) {
   const hasPermission = useOwnPermissions(details).stateEvent(StateEvent.GroupCallMemberPrefix);
 
   const call = useRoomCall(roomId);
-  const callMembers = call?.participants ?? [];
+  const callMembers = call?.members ?? [];
   const hasParticipant = callMembers.length > 0;
 
   const callEmbed = useCallEmbed();
@@ -160,7 +160,7 @@ function CallPrescreen({ details, direct }: CallViewProps) {
               </Badge>
             </Header>
           )}
-          <CallMemberRenderer roomId={roomId} members={callMembers} audioOnly={call?.audioOnly} />
+          <CallMemberRenderer roomId={roomId} members={callMembers} />
           <PrescreenControls
             roomId={roomId}
             direct={direct}

@@ -139,6 +139,15 @@ account: string, };
 export type CallIntent = "audio" | "video";
 
 /**
+ * One device in a room's call.
+ */
+export type CallMember = { userId: string, deviceId: string,
+/**
+ * Whether its membership says it joined for a voice call.
+ */
+audioOnly: boolean, };
+
+/**
  * The parameters of the `call` stream.
  */
 export type CallParams = { roomId: string,
@@ -1158,10 +1167,10 @@ mine: boolean,
  */
 intent?: CallIntent,
 /**
- * The participants who joined for a voice call: each of their
- * memberships says so.
+ * Each device in the call, the one that joined first first: a user in
+ * it from two devices is two members.
  */
-audioOnly: Array<string>, };
+members: Array<CallMember>, };
 
 /**
  * The `room` stream: what an open room needs beyond its summary.

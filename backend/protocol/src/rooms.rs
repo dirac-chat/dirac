@@ -93,10 +93,20 @@ pub struct RoomCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub intent: Option<CallIntent>,
-    /// The participants who joined for a voice call: each of their
-    /// memberships says so.
+    /// Each device in the call, the one that joined first first: a user in
+    /// it from two devices is two members.
     #[serde(default)]
-    pub audio_only: Vec<String>,
+    pub members: Vec<CallMember>,
+}
+
+/// One device in a room's call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CallMember {
+    pub user_id: String,
+    pub device_id: String,
+    /// Whether its membership says it joined for a voice call.
+    pub audio_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -23,7 +23,7 @@ use crate::{
 };
 use dirac_protocol::{
     KeyedOp, UserRef,
-    rooms::{CallIntent, Membership, NotificationMode, RoomCall, RoomSummary},
+    rooms::{CallIntent, CallMember, Membership, NotificationMode, RoomCall, RoomSummary},
     timeline::{EventBody, EventSummary},
 };
 use eyeball_im::VectorDiff;
@@ -285,7 +285,7 @@ pub(crate) async fn room_call(room: &Room) -> Option<RoomCall> {
         devices: clamp_u32(devices.len()),
         mine,
         intent: consensus(&devices),
-        audio_only: audio_only(&devices),
+        members: members(&devices),
     })
 }
 
@@ -313,16 +313,15 @@ fn consensus(devices: &[CallDevice]) -> Option<CallIntent> {
     }
 }
 
-/// The users all of whose devices in the call joined for a voice call, in
-/// the order they joined.
-fn audio_only(devices: &[CallDevice]) -> Vec<String> {
-    participants(devices)
-        .into_iter()
-        .filter(|user| {
-            devices
-                .iter()
-                .filter(|d| &d.user_id == user)
-                .all(|d| d.intent.as_deref() == Some("audio"))
+/// Each device in the call, in the order they joined, with whether its
+/// membership says it joined for a voice call.
+fn members(devices: &[CallDevice]) -> Vec<CallMember> {
+    devices
+        .iter()
+        .map(|d| CallMember {
+            user_id: d.user_id.clone(),
+            device_id: d.device_id.clone(),
+            audio_only: d.intent.as_deref() == Some("audio"),
         })
         .collect()
 }
@@ -459,7 +458,7 @@ impl Active {
 
 #[cfg(test)]
 mod tests {
-    use super::{CallDevice, audio_only};
+    use super::{CallDevice, members};
 
     fn device(user: &str, device: &str, intent: Option<&str>) -> CallDevice {
         CallDevice {
@@ -474,14 +473,29 @@ mod tests {
     }
 
     #[test]
-    fn a_participant_is_on_voice_only_when_each_of_their_devices_says_so() {
+    fn each_device_in_the_call_is_a_member_with_its_own_marker() {
         let devices = [
             device("alice", "A1", Some("audio")),
             device("bob", "B1", Some("audio")),
             device("carol", "C1", None),
             device("bob", "B2", Some("video")),
-            device("alice", "A2", Some("audio")),
         ];
-        assert_eq!(audio_only(&devices), ["@alice:example.org"]);
+        let shown: Vec<_> = members(&devices)
+            .into_iter()
+            .map(|m| (m.user_id, m.device_id, m.audio_only))
+            .collect();
+        let member = |user: &str, device: &str, audio: bool| {
+            (format!("@{user}:example.org"), device.to_owned(), audio)
+        };
+        // Bob, on voice from one device and video from another, is two.
+        assert_eq!(
+            shown,
+            [
+                member("alice", "A1", true),
+                member("bob", "B1", true),
+                member("carol", "C1", false),
+                member("bob", "B2", false),
+            ]
+        );
     }
 }
