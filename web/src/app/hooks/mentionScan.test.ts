@@ -5,8 +5,11 @@ import {
   FetchMentions,
   MentionScan,
   emptyScan,
+  ScanStep,
   forgetFound,
+  oneAtATime,
   runScan,
+  scanUntilFound,
   takePage,
 } from './mentionScan';
 
@@ -222,4 +225,81 @@ test('what pages found merges the same in any order', () => {
   assert.equal(olderFirst.changes, 1);
   forgetFound(newerFirst, '$a');
   assert.deepEqual(ids(newerFirst), ['$b']);
+});
+
+test('an empty first page with more behind it moves where the next batch starts', async () => {
+  const calls: Array<string | undefined> = [];
+  const fetch: FetchMentions = async ({ from }) => {
+    calls.push(from);
+    if (from === undefined) {
+      return {
+        found: [],
+        scanned: 0,
+        undecryptable: 0,
+        reached: false,
+        end: 'a',
+        changed: [],
+        names: [],
+      };
+    }
+    return {
+      found: [{ eventId: '$e1', ts: 1 }],
+      scanned: 1,
+      undecryptable: 0,
+      newest: '$e1',
+      oldestTs: 1,
+      reached: false,
+      changed: [],
+      names: [],
+    };
+  };
+  const scan = emptyScan();
+  const first = await run(scan, fetch, 10, false);
+  assert.equal(first.moved, true);
+  const second = await run(scan, fetch, 10);
+  assert.deepEqual(calls, [undefined, 'a'], 'the second batch goes on from the first');
+  assert.deepEqual(ids(scan), ['$e1']);
+  assert.equal(second.hasMore, false);
+});
+
+const autoScan = { smallest: 100, largest: 1500, slowMs: 4000 };
+
+test('scanning until a mention is found, turned on while a scan runs, waits for it', async () => {
+  let runs = 0;
+  let release: () => void = () => undefined;
+  // Asked for a batch, it ignores its size.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars, no-unused-vars
+  const loadMore = oneAtATime(async (batch: number): Promise<ScanStep> => {
+    runs += 1;
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { moved: false, found: false, hasMore: true };
+  });
+  const clicked = loadMore(100);
+  const scanning = scanUntilFound(loadMore, () => true, autoScan);
+  release();
+  await Promise.all([clicked, scanning]);
+  // The scan in flight got nowhere, so the automatic scan stops with it
+  // instead of starting another or going round on its result.
+  assert.equal(runs, 1);
+});
+
+test('scanning until a mention is found grows its batch and stops when it gets nowhere', async () => {
+  const batches: number[] = [];
+  const steps: ScanStep[] = [
+    { moved: true, found: false, hasMore: true },
+    { moved: true, found: false, hasMore: true },
+    { moved: false, found: false, hasMore: true },
+    { moved: true, found: true, hasMore: true },
+  ];
+  await scanUntilFound(
+    async (batch) => {
+      batches.push(batch);
+      return steps.shift()!;
+    },
+    () => true,
+    autoScan
+  );
+  assert.deepEqual(batches, [100, 200, 400]);
 });

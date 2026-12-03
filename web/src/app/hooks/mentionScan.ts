@@ -145,9 +145,13 @@ export const runScan = async (
     progress?.(scan);
   };
 
-  if (scan.topEventId === undefined) {
+  // Not begun, or begun on an empty page and with nothing behind it: from
+  // the newest end. Begun on an empty page with more behind it: the tail
+  // goes on from where that page left off, and the first page with events
+  // gives the range its top.
+  if (scan.names === undefined || (scan.topEventId === undefined && !scan.tailToken)) {
     await first();
-  } else if (scan.healToken === undefined) {
+  } else if (scan.topEventId !== undefined && scan.healToken === undefined) {
     // What arrived since the last scan, down to its top: when it is all in
     // one page the range just moves its top up; otherwise a gap is bridged
     // below.
@@ -199,9 +203,71 @@ export const runScan = async (
     takePage(scan, page);
     // eslint-disable-next-line no-param-reassign
     scan.tailToken = page.end;
+    // eslint-disable-next-line no-param-reassign
+    if (scan.topEventId === undefined && page.newest) scan.topEventId = page.newest;
     moved = true;
     progress?.(scan);
   }
 
   return { hasMore: scan.healToken !== undefined || scan.tailToken !== undefined, moved };
+};
+
+/**
+ * Runs one call at a time: a call while one runs gets that one's result,
+ * when it comes, instead of starting another or returning at once.
+ */
+export const oneAtATime = <A extends unknown[], T>(
+  run: (...args: A) => Promise<T>
+): ((...args: A) => Promise<T>) => {
+  let current: Promise<T> | undefined;
+  return (...args: A) => {
+    if (!current) {
+      current = run(...args).finally(() => {
+        current = undefined;
+      });
+    }
+    return current;
+  };
+};
+
+/** What one batch of an automatic scan did. */
+export type ScanStep = {
+  /** It got somewhere: a token moved, or the range grew. */
+  moved: boolean;
+  /** It found a mention not found before. */
+  found: boolean;
+  hasMore: boolean;
+};
+
+export type AutoScanOptions = {
+  /** The first batch, and the smallest. */
+  smallest: number;
+  /** The largest batch. */
+  largest: number;
+  /** A batch slower than this halves the next. */
+  slowMs: number;
+  now?: () => number;
+};
+
+/**
+ * Scans batch after batch until a new mention turns up, the history ends, a
+ * batch gets nowhere, or `active` says to stop. Every batch here is a miss,
+ * so the batch grows through empty stretches, and halves after a slow one.
+ */
+export const scanUntilFound = async (
+  step: (batch: number) => Promise<ScanStep>,
+  active: () => boolean,
+  { smallest, largest, slowMs, now = Date.now }: AutoScanOptions
+): Promise<void> => {
+  let batch = smallest;
+  while (active()) {
+    const startedAt = now();
+    // eslint-disable-next-line no-await-in-loop
+    const result = await step(batch);
+    if (result.found || !result.hasMore || !result.moved) return;
+    batch =
+      now() - startedAt > slowMs
+        ? Math.max(smallest, Math.floor(batch / 2))
+        : Math.min(largest, batch * 2);
+  }
 };

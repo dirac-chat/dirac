@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAccount, useCommand } from '../../backend/hooks';
 import { EventItem, FoundMention } from '../../backend/protocol.gen';
-import { MentionScan, emptyScan, forgetFound, runScan, takePage } from './mentionScan';
+import {
+  MentionScan,
+  ScanStep,
+  emptyScan,
+  forgetFound,
+  runScan,
+  scanUntilFound,
+  takePage,
+} from './mentionScan';
 import { useSearchIndexState } from '../features/message-search/searchIndex';
 import { mentionSearches, nextIndexedMentions } from './indexedMentions';
 import { matchesRecentMention } from '../notifications/mentions';
@@ -30,8 +38,6 @@ type RoomMentionsState = {
   decryptionFailures: number;
   /** When the oldest event scanned so far was sent: how far back the scan reached. */
   oldestScannedTs?: number;
-  /** Changes when what was found may read differently: cards read again. */
-  changes: number;
 };
 
 /**
@@ -61,7 +67,7 @@ export const forgetMentionScans = (account: string): void => {
 };
 
 type RoomMentionsControls = {
-  loadMore: (count?: number, extend?: boolean) => Promise<void>;
+  loadMore: (count?: number, extend?: boolean) => Promise<ScanStep>;
   /** True while "scan until a new mention is found" is running. */
   autoScanning: boolean;
   startAutoScan: () => Promise<void>;
@@ -73,7 +79,7 @@ type RoomMentionsControls = {
   readMention: (eventId: string) => Promise<EventItem | null>;
 };
 
-const initialState = (encrypted: boolean): RoomMentionsState => ({
+const initialState = (live: boolean): RoomMentionsState => ({
   mentions: [],
   loading: true,
   loadingMore: false,
@@ -81,10 +87,11 @@ const initialState = (encrypted: boolean): RoomMentionsState => ({
   indexedResults: false,
   incomplete: false,
   scannedMessageCount: 0,
-  fallbackActive: encrypted,
+  fallbackActive: live,
   decryptionFailures: 0,
-  changes: 0,
 });
+
+const noStep: ScanStep = { moved: false, found: false, hasMore: true };
 
 /**
  * The messages of others in a room that mention the user, found by looking
@@ -132,147 +139,150 @@ export function useRoomMentions(
   const [state, setState] = useState<RoomMentionsState>(() => initialState(false));
 
   const scanRef = useRef<MentionScan>(undefined);
-  const loadingRef = useRef(false);
-  // Mirrors `state.hasMore` so the auto-scan loop can read it synchronously
-  // between iterations without depending on a re-render.
-  const hasMoreRef = useRef(true);
+  // The scan in flight: a call while it runs waits for it.
+  const inFlightRef = useRef<Promise<ScanStep>>(undefined);
   // Set while "scan until a new mention is found" is running.
   const autoScanRef = useRef(false);
   const [autoScanning, setAutoScanning] = useState(false);
 
+  // Cards read while the menu is open, by event; dropped to be read again.
+  const readsRef = useRef(new Map<string, Promise<EventItem | null>>());
+  const [readVersion, setReadVersion] = useState(0);
+  const readAgain = useCallback((eventIds: string[] | 'all') => {
+    if (eventIds === 'all') readsRef.current.clear();
+    else eventIds.forEach((eventId) => readsRef.current.delete(eventId));
+    setReadVersion((version) => version + 1);
+  }, []);
+  const seenChangesRef = useRef(0);
+
   const show = useCallback(
     (scan: MentionScan, extra: Partial<RoomMentionsState> = {}) => {
       if (!activeRef.current) return;
+      if (scan.changes !== seenChangesRef.current) {
+        // A page said what was found may read differently.
+        seenChangesRef.current = scan.changes;
+        readAgain('all');
+      }
       setState((current) => ({
         ...current,
         mentions: scan.found,
         scannedMessageCount: scan.scanned,
         decryptionFailures: scan.decryptionFailures,
         oldestScannedTs: scan.oldestScannedTs,
-        changes: scan.changes,
         fallbackActive: encrypted && !useIndexRef.current,
         ...extra,
       }));
     },
-    [encrypted]
+    [encrypted, readAgain]
   );
 
-  /** Whether the last scan got anywhere, for the auto-scan. */
-  const movedRef = useRef(true);
+  /** The next page of the index's mentions. */
+  const indexPage = useCallback(
+    async (count: number): Promise<ScanStep> => {
+      indexNamesRef.current ??= includeNames ? await command('room.mentionNames', { roomId }) : [];
+      const names = indexNamesRef.current;
+      const scan = scanRef.current ?? emptyScan();
+      const before = new Set(scan.found.map((found) => found.eventId));
+      const { found, hasMore } = await nextIndexedMentions(
+        mentionSearches(roomId, names),
+        indexCursorsRef.current,
+        (params) => command('search.messages', params),
+        account,
+        (content) => matchesRecentMention(content, account, names),
+        Math.min(count, 100)
+      );
+      takePage(scan, {
+        found: found.map((mention) => ({ eventId: mention.eventId, ts: mention.originServerTs })),
+        scanned: 0,
+        undecryptable: 0,
+        reached: false,
+        changed: [],
+        names,
+      });
+      scanRef.current = scan;
+      show(scan, {
+        loading: false,
+        loadingMore: false,
+        hasMore,
+        indexedResults: true,
+        incomplete: indexedRoomRef.current?.history !== 'complete',
+        fallbackActive: false,
+      });
+      return {
+        moved: found.length > 0,
+        found: scan.found.some((mention) => !before.has(mention.eventId)),
+        hasMore,
+      };
+    },
+    [account, command, includeNames, roomId, show]
+  );
 
-  const loadMore = useCallback(
-    async (count: number = HISTORY_BATCH_SIZE, extend = true) => {
-      if (loadingRef.current || !activeRef.current) return;
-      loadingRef.current = true;
-      setState((current) => ({
-        ...current,
-        error: undefined,
-        loadingMore: !current.loading,
-      }));
-      useIndexRef.current ??= indexedRoomRef.current !== undefined;
-      if (useIndexRef.current) {
-        // From the index: the next page of each search, matched again as
-        // the backend matches; what was found is kept for this menu only.
-        const scan = scanRef.current ?? emptyScan();
-        try {
-          indexNamesRef.current ??= includeNames
-            ? await command('room.mentionNames', { roomId })
-            : [];
-          const names = indexNamesRef.current;
-          const { found, hasMore } = await nextIndexedMentions(
-            mentionSearches(roomId, names),
-            indexCursorsRef.current,
-            (params) => command('search.messages', params),
-            account,
-            (content) => matchesRecentMention(content, account, names),
-            Math.min(count, 100)
-          );
-          takePage(scan, {
-            found: found.map((mention) => ({
-              eventId: mention.eventId,
-              ts: mention.originServerTs,
-            })),
-            scanned: 0,
-            undecryptable: 0,
-            reached: false,
-            changed: [],
-            names,
-          });
-          scanRef.current = scan;
-          movedRef.current = found.length > 0;
-          hasMoreRef.current = hasMore;
-          show(scan, {
-            loading: false,
-            loadingMore: false,
-            hasMore,
-            indexedResults: true,
-            incomplete: indexedRoomRef.current?.history !== 'complete',
-            fallbackActive: false,
-          });
-        } catch (err) {
-          movedRef.current = false;
-          show(scan, {
-            loading: false,
-            loadingMore: false,
-            indexedResults: true,
-            fallbackActive: false,
-            error: err instanceof Error ? err.message : 'Failed to load mentions.',
-          });
-        } finally {
-          loadingRef.current = false;
-        }
-        return;
-      }
+  /** A scan of the room's history from the homeserver. */
+  const livePage = useCallback(
+    async (count: number, extend: boolean): Promise<ScanStep> => {
       // Work on a copy and put it in the cache after every page, so that a
       // closed menu keeps what was scanned so far.
       const scan: MentionScan = { ...(scanRef.current ?? liveScanCache.get(key) ?? emptyScan()) };
+      const before = new Set(scan.found.map((found) => found.eventId));
       const persist = (current: MentionScan) => {
         scanRef.current = { ...current };
         keepScan(key, scanRef.current);
       };
-      try {
-        const { hasMore, moved } = await runScan(
-          scan,
-          (page) =>
-            command('room.mentions', { roomId, names: includeNames, scan: scanName, ...page }),
-          {
-            budget: count,
-            extend,
-            active: () => activeRef.current,
-            progress: (current) => {
-              persist(current);
-              show(current);
-            },
-          }
-        );
-        movedRef.current = moved;
-        hasMoreRef.current = hasMore;
-        persist(scan);
-        show(scan, { loading: false, loadingMore: false, hasMore });
-      } catch (err) {
-        movedRef.current = false;
-        show(scan, {
-          loading: false,
-          loadingMore: false,
-          error: err instanceof Error ? err.message : 'Failed to load mentions.',
-        });
-      } finally {
-        loadingRef.current = false;
-      }
+      const { hasMore, moved } = await runScan(
+        scan,
+        (page) =>
+          command('room.mentions', { roomId, names: includeNames, scan: scanName, ...page }),
+        {
+          budget: count,
+          extend,
+          active: () => activeRef.current,
+          progress: (current) => {
+            persist(current);
+            show(current);
+          },
+        }
+      );
+      persist(scan);
+      show(scan, { loading: false, loadingMore: false, hasMore });
+      return {
+        moved,
+        found: scan.found.some((mention) => !before.has(mention.eventId)),
+        hasMore,
+      };
     },
-    [account, command, includeNames, key, roomId, scanName, show]
+    [command, includeNames, key, roomId, scanName, show]
   );
 
-  // Each mention read once per change of what was found, while the menu is
-  // open: a card scrolled away and back is not read again.
-  const readsRef = useRef(new Map<string, Promise<EventItem | null>>());
-  const readsChangesRef = useRef(state.changes);
+  const loadMore = useCallback(
+    (count: number = HISTORY_BATCH_SIZE, extend = true): Promise<ScanStep> => {
+      // One scan at a time: a call while one runs gets that one's result.
+      if (inFlightRef.current) return inFlightRef.current;
+      if (!activeRef.current) return Promise.resolve(noStep);
+      setState((current) => ({ ...current, error: undefined, loadingMore: !current.loading }));
+      useIndexRef.current ??= indexedRoomRef.current !== undefined;
+      const run = (useIndexRef.current ? indexPage(count) : livePage(count, extend)).catch(
+        (err): ScanStep => {
+          const scan = scanRef.current ?? emptyScan();
+          show(scan, {
+            loading: false,
+            loadingMore: false,
+            indexedResults: useIndexRef.current === true,
+            error: err instanceof Error ? err.message : 'Failed to load mentions.',
+          });
+          return { ...noStep, hasMore: state.hasMore };
+        }
+      );
+      const inFlight = run.finally(() => {
+        inFlightRef.current = undefined;
+      });
+      inFlightRef.current = inFlight;
+      return inFlight;
+    },
+    [indexPage, livePage, show, state.hasMore]
+  );
+
   const readMention = useCallback(
     (eventId: string) => {
-      if (readsChangesRef.current !== state.changes) {
-        readsChangesRef.current = state.changes;
-        readsRef.current.clear();
-      }
       const known = readsRef.current.get(eventId);
       if (known) return known;
       const read = command('room.mention', { roomId, eventId, names: includeNames }).then(
@@ -283,8 +293,8 @@ export function useRoomMentions(
           if (scan) {
             forgetFound(scan, eventId);
             if (!useIndexRef.current) keepScan(key, scan);
-            show(scan);
           }
+          show(scan ?? emptyScan());
           return null;
         }
       );
@@ -292,7 +302,10 @@ export function useRoomMentions(
       read.catch(() => readsRef.current.delete(eventId));
       return read;
     },
-    [command, roomId, includeNames, key, show, state.changes]
+    // `readVersion` gives the cards a new function to read with when they
+    // are to read again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [command, roomId, includeNames, key, show, readVersion]
   );
 
   const stopAutoScan = useCallback(() => {
@@ -301,34 +314,21 @@ export function useRoomMentions(
   }, []);
 
   // Scan batch after batch until a new mention turns up, history is exhausted,
-  // the scan stops getting anywhere, or the user stops it.
-  //
-  // The batch size adapts: since every iteration here is a miss (we break on the
-  // first new mention), it grows through empty stretches to cut round-trips, but
-  // halves after any slow batch so a struggling server doesn't stall the scan. It
-  // never drops below HISTORY_BATCH_SIZE or exceeds SCAN_MAX_BATCH.
+  // a batch gets nowhere, or the user stops it. Turned on while a scan runs,
+  // it starts with the result of that scan.
   const startAutoScan = useCallback(async () => {
     if (autoScanRef.current) return;
     autoScanRef.current = true;
     setAutoScanning(true);
-    let batch = HISTORY_BATCH_SIZE;
     try {
-      while (autoScanRef.current && hasMoreRef.current) {
-        const before = new Set(scanRef.current?.found.map((found) => found.eventId));
-        const startedAt = Date.now();
-        // eslint-disable-next-line no-await-in-loop
-        await loadMore(batch);
-        const elapsed = Date.now() - startedAt;
-        if (scanRef.current?.found.some((found) => !before.has(found.eventId))) break;
-        if (!movedRef.current) break;
-        batch =
-          elapsed > SCAN_SLOW_MS
-            ? Math.max(HISTORY_BATCH_SIZE, Math.floor(batch / 2))
-            : Math.min(SCAN_MAX_BATCH, batch * 2);
-      }
+      await scanUntilFound(
+        (batch) => loadMore(batch),
+        () => autoScanRef.current && activeRef.current,
+        { smallest: HISTORY_BATCH_SIZE, largest: SCAN_MAX_BATCH, slowMs: SCAN_SLOW_MS }
+      );
     } finally {
       autoScanRef.current = false;
-      setAutoScanning(false);
+      if (activeRef.current) setAutoScanning(false);
     }
   }, [loadMore]);
 
@@ -346,32 +346,43 @@ export function useRoomMentions(
     // open of this room (no cache yet). Reopens still scan what arrived
     // since and heal any gap, but skip the deep extend — so a normal reopen
     // stays quick and the scanned count does not creep up.
-    if (!indexKnown) return;
+    if (!indexKnown) return undefined;
     useIndexRef.current = undefined;
     indexCursorsRef.current = [];
     indexNamesRef.current = undefined;
     const cached = indexedRoomRef.current ? undefined : liveScanCache.get(key);
     if (cached) keepScan(key, cached);
     scanRef.current = cached ? { ...cached } : undefined;
+    seenChangesRef.current = cached?.changes ?? 0;
     readsRef.current.clear();
-    hasMoreRef.current = true;
     autoScanRef.current = false;
     setAutoScanning(false);
-    const live = encrypted && !indexedRoomRef.current;
-    setState(
-      cached
-        ? {
-            ...initialState(live),
-            mentions: cached.found,
-            scannedMessageCount: cached.scanned,
-            decryptionFailures: cached.decryptionFailures,
-            oldestScannedTs: cached.oldestScannedTs,
-            changes: cached.changes,
-          }
-        : initialState(live)
-    );
-    loadMore(HISTORY_BATCH_SIZE, !cached).catch(() => undefined);
-  }, [encrypted, key, loadMore, indexKnown]);
+    let cancelled = false;
+    const start = async () => {
+      if (cancelled) return;
+      useIndexRef.current ??= indexedRoomRef.current !== undefined;
+      const live = !useIndexRef.current;
+      setState(
+        cached
+          ? {
+              ...initialState(encrypted && live),
+              mentions: cached.found,
+              scannedMessageCount: cached.scanned,
+              decryptionFailures: cached.decryptionFailures,
+              oldestScannedTs: cached.oldestScannedTs,
+            }
+          : initialState(encrypted && live)
+      );
+      await loadMore(HISTORY_BATCH_SIZE, !cached);
+    };
+    start().catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // `loadMore` changes with the state it reads; the session starts once
+    // per room, kind of scan and index decision.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [encrypted, key, indexKnown]);
 
   return useMemo(
     () => ({
