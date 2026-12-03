@@ -67,6 +67,25 @@ const run = async (page) => {
   await page.getByText('Remember your password?', { exact: false }).waitFor(PATIENCE);
   await page.getByRole('link', { name: 'Login', exact: true }).first().click(PATIENCE);
   await page.waitForURL(/#\/login\//, PATIENCE);
+  // Another homeserver picked from the list, and back: at phone size the
+  // list is a drawer with an entry of its own in the history, which the
+  // page of the homeserver picked used to leave behind it.
+  const pick = async (server) => {
+    await page.locator('button[aria-pressed]').first().click(PATIENCE);
+    await page.locator(`[data-server="${server}"]`).click(PATIENCE);
+    await page.waitForFunction(
+      (path) => window.location.hash.startsWith(path),
+      `#/login/${encodeURIComponent(server)}/`,
+      PATIENCE
+    );
+    await page
+      .locator('[data-server]')
+      .first()
+      .waitFor({ ...PATIENCE, state: 'detached' });
+    await page.waitForTimeout(500);
+  };
+  await pick('example.test');
+  await pick(homeserver);
   // The form is drawn again once the page has looked the homeserver up:
   // what is typed before that is lost.
   await page.waitForFunction(
@@ -146,13 +165,14 @@ try {
     isMobile: browserName !== 'firefox',
     hasTouch: true,
   });
-  // The test homeserver is the app's only and default one, so that no step
-  // of the suite looks up a public homeserver.
+  // The test homeserver is the app's default one, and the other is a name
+  // that cannot exist, so that no step of the suite looks up a public
+  // homeserver.
   await context.route('**/config.json', (route) =>
     route.fulfill({
       json: {
         defaultHomeserver: 0,
-        homeserverList: [homeserver],
+        homeserverList: [homeserver, 'example.test'],
         allowCustomHomeservers: false,
         hashRouter: { enabled: true, basename: '/' },
       },

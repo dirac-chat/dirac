@@ -27,6 +27,7 @@ import {
 import { useDebounce } from '../../hooks/useDebounce';
 import { stopPropagation } from '../../utils/keyboard';
 import { PopOut } from '../../components/popout';
+import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 
 export function ServerPicker({
   server,
@@ -70,10 +71,17 @@ export function ServerPicker({
 
   const handleServerSelect: MouseEventHandler<HTMLButtonElement> = (evt) => {
     const selectedServer = evt.currentTarget.getAttribute('data-server');
-    if (selectedServer) {
-      onServerChange(selectedServer);
+    if (!selectedServer) {
+      setServerMenuAnchor(undefined);
+      return;
     }
-    setServerMenuAnchor(undefined);
+    // Where the menu has an entry of its own in the history, it goes
+    // first: the homeserver's page pushed on top of it would leave it
+    // behind, for Back to land on even after signing in.
+    navigateAfterModalHistory(() => {
+      setServerMenuAnchor(undefined);
+      onServerChange(selectedServer);
+    });
   };
 
   const handleOpenServerMenu: MouseEventHandler<HTMLElement> = (evt) => {
