@@ -31,7 +31,8 @@ use matrix_sdk::{
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId,
         api::client::receipt::create_receipt::v3::ReceiptType,
-        events::room::message::RoomMessageEventContent, serde::Raw,
+        events::{relation::RelationType, room::message::RoomMessageEventContent},
+        serde::Raw,
     },
     store::{DependentQueuedRequestKind, QueuedRequestKind},
 };
@@ -1309,6 +1310,48 @@ impl Active {
             .await
             .context("loading the event")?;
         raw_value(event.raw()).ok_or_else(|| BackendError::internal("the event is not valid JSON"))
+    }
+
+    /// One event as a timeline shows it, as it reads after its latest edit:
+    /// one this device has, else the one the homeserver bundles with it.
+    pub(super) async fn one_event_item(&self, params: EventParams) -> Result<EventItem> {
+        let room = self.room(&params.room_id)?;
+        let id = event_id(&params.event_id)?;
+        let cached = match crate::util::room_event_cache(&room).await {
+            Some((cache, _handles)) => cache
+                .find_event_with_relations(&id, Some(vec![RelationType::Replacement]))
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        let (event, edits) = match cached {
+            Some(found) => found,
+            None => (
+                room.load_or_fetch_event(&id, None)
+                    .await
+                    .context("loading the event")?,
+                Vec::new(),
+            ),
+        };
+        let raw = raw_value(event.raw())
+            .ok_or_else(|| BackendError::internal("the event is not valid JSON"))?;
+        let sender = raw["sender"].as_str().unwrap_or_default();
+        let latest = edits
+            .iter()
+            .filter_map(|edit| raw_value(edit.raw()))
+            .filter(|edit| super::mentions::new_content(edit, sender, id.as_str()).is_some())
+            .max_by_key(|edit| edit["origin_server_ts"].as_u64().unwrap_or_default());
+        let latest = match latest {
+            Some(edit) => Some(edit),
+            None => self.bundled_edit(&room, &raw).await,
+        };
+        let shown = latest
+            .and_then(|edit| super::mentions::new_content(&edit, sender, id.as_str()).cloned());
+        let edited = shown.is_some();
+        self.loose_item(&room, event, shown, edited)
+            .await
+            .ok_or_else(|| BackendError::internal("the event cannot be shown"))
     }
 
     /// An event as a timeline shows it, for a list of events that is not a

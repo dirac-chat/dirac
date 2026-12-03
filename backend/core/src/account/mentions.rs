@@ -83,7 +83,7 @@ fn mentions_me(content: &Value, user_id: &UserId, names: &[String]) -> bool {
 
 /// What an edit makes a message say: its `m.new_content`, if the edit is
 /// one, by the message's own sender.
-fn new_content<'a>(edit: &'a Value, sender: &str, target: &str) -> Option<&'a Value> {
+pub(super) fn new_content<'a>(edit: &'a Value, sender: &str, target: &str) -> Option<&'a Value> {
     if edit["sender"].as_str() != Some(sender) {
         return None;
     }
@@ -95,7 +95,7 @@ fn new_content<'a>(edit: &'a Value, sender: &str, target: &str) -> Option<&'a Va
 
 impl Active {
     /// The latest edit the homeserver bundled with an event, readable.
-    async fn bundled_edit(&self, room: &Room, event: &Value) -> Option<Value> {
+    pub(super) async fn bundled_edit(&self, room: &Room, event: &Value) -> Option<Value> {
         let edit = event.pointer("/unsigned/m.relations/m.replace")?;
         if edit["type"] != ENCRYPTED {
             return Some(edit.clone());

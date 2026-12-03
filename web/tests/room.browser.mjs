@@ -396,6 +396,28 @@ const run = async (page) => {
     return pinned.length === 1 && pinned[0] === entryIds[HISTORY - 1];
   }, PATIENCE);
   await page.keyboard.press('Escape');
+  // With every entry pinned, more than the newest 128 the timeline loads at
+  // once, the oldest pin still shows what it says.
+  await me.setState(archive, 'm.room.pinned_events', '', { pinned: entryIds });
+  await eventually(async () => (await pinButton.innerText()).includes(`${HISTORY}`), PATIENCE);
+  await pinButton.click();
+  await pins.getByText(`entry ${HISTORY}`, { exact: true }).waitFor(PATIENCE);
+  const firstPin = pins.locator(`[data-event-id="${entryIds[0]}"]`);
+  await eventually(
+    async () => {
+      await pins.evaluate((menu) => {
+        menu.querySelectorAll('*').forEach((element) => {
+          // eslint-disable-next-line no-param-reassign
+          if (element.scrollHeight > element.clientHeight + 1) element.scrollTop = 1e9;
+        });
+      });
+      return (await firstPin.getByText('entry 1', { exact: true }).count()) > 0;
+    },
+    { timeout: 60_000, every: 400 }
+  );
+  assert.equal(await pins.getByText('Failed to load message!').count(), 0);
+  await page.keyboard.press('Escape');
+  await me.setState(archive, 'm.room.pinned_events', '', { pinned: [entryIds[HISTORY - 1]] });
 
   // A room's notifications are set from its menu.
   await page.getByRole('button', { name: 'More options' }).click();

@@ -1,4 +1,12 @@
-import React, { forwardRef, MouseEventHandler, useCallback, useMemo, useRef } from 'react';
+import React, {
+  forwardRef,
+  MouseEventHandler,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Box,
   config,
@@ -67,6 +75,46 @@ type RoomPinMenuProps = {
   direct: boolean;
   requestClose: () => void;
 };
+
+/**
+ * A pinned message as the pinned timeline has it: loading (`undefined`), or
+ * missing (`null`). The timeline loads only the newest pins, as many as the
+ * SDK does at once; an older one is loaded on its own when its card is shown,
+ * as it reads now.
+ */
+function usePinnedItem(
+  roomId: string,
+  eventId: string,
+  streamed: EventItem | null | undefined
+): EventItem | null | undefined {
+  const command = useCommand();
+  const [alone, setAlone] = useState<EventItem | null>();
+  useEffect(() => {
+    if (streamed !== null) return undefined;
+    let current = true;
+    command('event.item', { roomId, eventId }).then(
+      (item) => current && setAlone(item),
+      () => current && setAlone(null)
+    );
+    return () => {
+      current = false;
+    };
+  }, [command, roomId, eventId, streamed]);
+  return streamed === null ? alone : streamed;
+}
+
+type PinnedCardProps = {
+  roomId: string;
+  eventId: string;
+  streamed: EventItem | null | undefined;
+  renderer: ReturnType<typeof useRoomEventSummaryRenderer>;
+  onOpen: (threadRootId?: string) => void;
+  action?: React.ReactNode;
+};
+function PinnedCard({ roomId, eventId, streamed, renderer, onOpen, action }: PinnedCardProps) {
+  const item = usePinnedItem(roomId, eventId, streamed);
+  return <RoomEventSummaryCard item={item} renderer={renderer} onOpen={onOpen} action={action} />;
+}
 
 export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
   ({ roomId, encrypted, pinnedEventIds, canPinEvent, direct, requestClose }, ref) => {
@@ -158,8 +206,10 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
                             direction="Column"
                             data-event-id={eventId}
                           >
-                            <RoomEventSummaryCard
-                              item={item}
+                            <PinnedCard
+                              roomId={roomId}
+                              eventId={eventId}
+                              streamed={item}
                               renderer={renderer}
                               onOpen={(threadRootId) => handleOpen(eventId, threadRootId)}
                               action={

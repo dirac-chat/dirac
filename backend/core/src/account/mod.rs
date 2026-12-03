@@ -40,16 +40,16 @@ use dirac_protocol::{
     AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, Command,
     CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDropRecoveryKey,
     CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
-    CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
-    HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
-    NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCreate, RoomEventAt, RoomForget, RoomGetState, RoomHistory,
-    RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMentions, RoomSetState,
-    RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe, TimelineCancel, TimelineEdit,
-    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
-    TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
-    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
-    VerificationRequestUser, VerificationScan, VerificationStartSas,
+    CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode,
+    EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload, MediaUpload,
+    NotificationsList, NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules,
+    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomEventAt,
+    RoomForget, RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
+    RoomMentions, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe,
+    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
+    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
+    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -709,6 +709,9 @@ impl Inner {
                 reply::<TimelineMarkRead>(self.active().await?.mark_read(p).await?)
             }
             Request::EventRaw(p) => reply::<EventRaw>(self.active().await?.event_raw(p).await?),
+            Request::EventItemGet(p) => {
+                reply::<EventItemGet>(self.active().await?.one_event_item(p).await?)
+            }
 
             Request::RoomCreate(p) => reply::<RoomCreate>(self.active().await?.create(p).await?),
             Request::RoomJoin(p) => reply::<RoomJoin>(self.active().await?.join(p).await?),

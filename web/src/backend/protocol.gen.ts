@@ -1681,6 +1681,7 @@ export interface Commands {
   'timeline.cancel': { params: ItemParams; result: Cancelled };
   'timeline.markRead': { params: MarkReadParams; result: null };
   'event.raw': { params: EventParams; result: JsonValue };
+  'event.item': { params: EventParams; result: EventItem };
   'room.create': { params: CreateRoomParams; result: RoomIdResult };
   'room.join': { params: JoinParams; result: RoomIdResult };
   'room.leave': { params: RoomParams; result: null };
@@ -1789,6 +1790,7 @@ export const COMMANDS = {
   'timeline.cancel': { scope: 'account' },
   'timeline.markRead': { scope: 'account' },
   'event.raw': { scope: 'account' },
+  'event.item': { scope: 'account' },
   'room.create': { scope: 'account' },
   'room.join': { scope: 'account' },
   'room.leave': { scope: 'account' },

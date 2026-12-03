@@ -3960,6 +3960,44 @@ async fn a_time_finds_the_first_event_sent_from_then() {
     );
     assert!(!error.message.is_empty());
 
+    // One message on its own, as a list the timeline did not load shows it:
+    // as it reads after its latest edit.
+    let item_of = |event_id: &str| p::timeline::EventParams {
+        room_id: room_id.clone(),
+        event_id: event_id.to_owned(),
+    };
+    let body_of = |item: &p::timeline::EventItem| match &item.body {
+        p::timeline::EventBody::Message { content, .. } => {
+            content["body"].as_str().unwrap_or_default().to_owned()
+        }
+        other => format!("{other:?}"),
+    };
+    let alone = ui
+        .request::<p::EventItemGet>(Some(&ivan), item_of(&first))
+        .await;
+    assert_eq!(alone.event_id.as_deref(), Some(first.as_str()));
+    assert_eq!(body_of(&alone), "first");
+    assert!(!alone.edited);
+    send_edit(
+        &mut ui,
+        &ivan,
+        timeline,
+        &room_id,
+        &second,
+        json!({
+            "msgtype": "m.text",
+            "body": "* second, revised",
+            "m.new_content": { "msgtype": "m.text", "body": "second, revised" },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": second },
+        }),
+    )
+    .await;
+    let revised = ui
+        .request::<p::EventItemGet>(Some(&ivan), item_of(&second))
+        .await;
+    assert_eq!(body_of(&revised), "second, revised");
+    assert!(revised.edited);
+
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
