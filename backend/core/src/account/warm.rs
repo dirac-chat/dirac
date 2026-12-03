@@ -26,9 +26,6 @@ use crate::error::{Context, Result};
 const SCREENFUL: u16 = 50;
 /// How many of the most recently active rooms are readied after startup.
 const RECENT_ROOMS: usize = 8;
-/// How long after the room list has loaded the readying starts. The first
-/// sync responses come first.
-const SETTLE: Duration = Duration::from_secs(3);
 /// How long a timeline is given to take in a sync that skipped history
 /// before it is paged back.
 const AFTER_GAP: Duration = Duration::from_millis(500);
@@ -68,7 +65,9 @@ impl Active {
 }
 
 /// Readies the rooms with the latest activity, one after another, once the
-/// room list is there, and keeps every built live timeline full after that.
+/// room list is there and the sync has settled, and keeps every built live
+/// timeline full after that. Readying sooner competes with the sync
+/// response that brings the whole list, and holds the list back.
 pub(super) async fn warm_task(active: Arc<Active>) {
     let mut loading = active.room_list.loading_state();
     while !matches!(loading.get(), RoomListLoadingState::Loaded { .. }) {
@@ -77,7 +76,7 @@ pub(super) async fn warm_task(active: Arc<Active>) {
         }
     }
     let mut updates = active.client.subscribe_to_all_room_updates();
-    sleep(SETTLE).await;
+    active.book.pacer().settled().await;
 
     // Newest activity first; a room without any known comes last.
     let mut rooms: Vec<_> = active
