@@ -201,6 +201,34 @@ export const setSendsInHand = async (pending: boolean): Promise<void> => {
   }
 };
 
+const updateInstallingEvent = 'update-installing';
+let installingUpdate = false;
+
+/**
+ * Whether the desktop app is installing an update: the installer closes the
+ * app, so nothing new is submitted meanwhile.
+ */
+export const isInstallingUpdate = (): boolean => installingUpdate;
+
+/**
+ * Follows the desktop app installing an update. Submissions stop at once, and
+ * the app is told that this window has stopped them, so that nothing
+ * submitted can fall between its last question about a message being
+ * prepared and the installer closing the app. They start again if the update
+ * is not installed after all. No-op elsewhere.
+ */
+export const followUpdateInstall = (onChange: (installing: boolean) => void): (() => void) => {
+  if (!isDesktopApp()) return () => undefined;
+  const unlisten = listen<boolean>(updateInstallingEvent, ({ payload }) => {
+    installingUpdate = payload;
+    onChange(payload);
+    if (payload) invoke('update_install_blocked').catch(() => undefined);
+  });
+  return () => {
+    unlisten.then((stop) => stop()).catch(() => undefined);
+  };
+};
+
 export const getDesktopSettings = async (): Promise<DesktopSettings> =>
   invoke<DesktopSettings>('get_desktop_settings');
 

@@ -6,8 +6,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex, OnceLock,
+        mpsc, Mutex, OnceLock, PoisonError,
     },
+    time::Duration,
 };
 use tauri::{
     menu::{
@@ -19,6 +20,12 @@ use tauri::{
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
 const DESKTOP_SETTINGS_EVENT: &str = "desktop-settings-changed";
+/// Tells the windows that an update is being installed (`true`), or that its
+/// installation stopped (`false`).
+const UPDATE_INSTALLING_EVENT: &str = "update-installing";
+/// How long the installation waits for the main window to say it stopped
+/// taking submissions. A window that does not answer runs no web client.
+const UPDATE_BLOCK_WAIT: Duration = Duration::from_secs(3);
 const DESKTOP_SETTINGS_FILE: &str = "desktop-settings.json";
 const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_ID: &str = "main";
@@ -109,6 +116,9 @@ pub struct DesktopState {
     // quitting: one this device could not write down, or a file it is
     // uploading straight away.
     sends_in_hand: AtomicBool,
+    // While an update is being installed: where the main window says that it
+    // stopped taking submissions.
+    update_block_ack: Mutex<Option<mpsc::Sender<()>>>,
     quit_prompt_open: AtomicBool,
     tray: Option<TrayState>,
     // The proxy the webview was actually created with; differs from the saved
@@ -188,6 +198,61 @@ pub fn set_sends_in_hand(state: tauri::State<'_, DesktopState>, pending: bool) {
     state.sends_in_hand.store(pending, Ordering::SeqCst);
 }
 
+/// The main window has stopped taking submissions for an update being
+/// installed (see [`hold_submissions`]).
+#[tauri::command]
+pub fn update_install_blocked(state: tauri::State<'_, DesktopState>) {
+    let ack = state
+        .update_block_ack
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(ack) = ack.as_ref() {
+        let _ = ack.send(());
+    }
+}
+
+/// Stops the windows taking submissions while an update is installed, and
+/// waits until the main window says it has, so that nothing submitted can
+/// fall between the last question about a message being prepared and the
+/// installer closing the app.
+#[cfg_attr(debug_assertions, allow(dead_code))]
+pub async fn hold_submissions(app: &AppHandle) {
+    let Some(state) = app.try_state::<DesktopState>() else {
+        return;
+    };
+    let (ack, acked) = mpsc::channel();
+    *state
+        .update_block_ack
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(ack);
+    if let Err(err) = app.emit(UPDATE_INSTALLING_EVENT, true) {
+        eprintln!("failed to stop the windows taking submissions: {err}");
+        return;
+    }
+    let blocked =
+        tauri::async_runtime::spawn_blocking(move || acked.recv_timeout(UPDATE_BLOCK_WAIT).is_ok())
+            .await
+            .unwrap_or(false);
+    if !blocked {
+        eprintln!("the main window did not say it stopped taking submissions");
+    }
+}
+
+/// Lets the windows take submissions again: the update is not installed
+/// after all.
+#[cfg_attr(debug_assertions, allow(dead_code))]
+pub fn release_submissions(app: &AppHandle) {
+    if let Some(state) = app.try_state::<DesktopState>() {
+        *state
+            .update_block_ack
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+    if let Err(err) = app.emit(UPDATE_INSTALLING_EVENT, false) {
+        eprintln!("failed to let the windows take submissions again: {err}");
+    }
+}
+
 #[tauri::command]
 pub fn set_unread_badge(app: AppHandle, unread: bool, ping: u32) -> Result<(), String> {
     apply_unread_badge(&app, unread, ping).map_err(|err| err.to_string())
@@ -222,6 +287,7 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         is_quitting: AtomicBool::new(false),
         close_prompt_open: AtomicBool::new(false),
         sends_in_hand: AtomicBool::new(false),
+        update_block_ack: Mutex::new(None),
         quit_prompt_open: AtomicBool::new(false),
         tray,
         launch_proxy_url,

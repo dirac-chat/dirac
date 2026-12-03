@@ -4,7 +4,11 @@
 //! comes before the question whether to lose a message the web client is
 //! still preparing, and that question comes right before what closes the app:
 //! the installer on Windows, the restart elsewhere. A message submitted while
-//! the update downloads is then asked about too.
+//! the update downloads is then asked about too. Before the question the
+//! windows stop taking submissions, until the app closes, so that nothing is
+//! submitted after it (the Windows installer is checked and unpacked before
+//! it closes the app); they take them again if the update is declined or
+//! fails to install.
 //!
 //! Declined on Windows, the downloaded update is dropped: it is only held in
 //! memory, and keeping it for a later quit would run an installer the person
@@ -19,6 +23,10 @@ pub(crate) trait Steps {
 
     /// Downloads the update and checks its signature.
     async fn download(&mut self) -> Result<Vec<u8>, Self::Error>;
+    /// Stops the windows taking submissions, and waits until they have.
+    async fn hold_submissions(&mut self);
+    /// Lets the windows take submissions again.
+    fn release_submissions(&mut self);
     /// Whether the web client is still preparing a message.
     fn sends_in_hand(&self) -> bool;
     /// Asks whether to go on although that message is then lost.
@@ -50,14 +58,21 @@ pub(crate) async fn install<S: Steps>(
 ) -> Result<Outcome, S::Error> {
     let bytes = steps.download().await?;
     if installer_closes_app {
+        steps.hold_submissions().await;
         if !may_close(steps) {
+            steps.release_submissions();
             return Ok(Outcome::Dropped);
         }
-        steps.install(bytes)?;
+        if let Err(error) = steps.install(bytes) {
+            steps.release_submissions();
+            return Err(error);
+        }
         return Ok(Outcome::Installing);
     }
     steps.install(bytes)?;
+    steps.hold_submissions().await;
     if !may_close(steps) {
+        steps.release_submissions();
         return Ok(Outcome::InstalledForNextStart);
     }
     steps.restart();
@@ -77,6 +92,7 @@ mod tests {
         submitted_while_downloading: bool,
         answer: bool,
         download_fails: bool,
+        install_fails: bool,
     }
 
     impl Steps for Recorded {
@@ -93,6 +109,14 @@ mod tests {
             Ok(vec![1, 2, 3])
         }
 
+        async fn hold_submissions(&mut self) {
+            self.steps.push("hold");
+        }
+
+        fn release_submissions(&mut self) {
+            self.steps.push("release");
+        }
+
         fn sends_in_hand(&self) -> bool {
             self.in_hand
         }
@@ -105,6 +129,9 @@ mod tests {
         fn install(&mut self, bytes: Vec<u8>) -> Result<(), Self::Error> {
             assert_eq!(bytes, vec![1, 2, 3]);
             self.steps.push("install");
+            if self.install_fails {
+                return Err("could not unpack");
+            }
             Ok(())
         }
 
@@ -124,7 +151,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(run(&mut steps, true), Ok(Outcome::Dropped));
-        assert_eq!(steps.steps, ["download", "ask"]);
+        assert_eq!(steps.steps, ["download", "hold", "ask", "release"]);
 
         let mut steps = Recorded {
             submitted_while_downloading: true,
@@ -132,18 +159,33 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(run(&mut steps, true), Ok(Outcome::Installing));
-        assert_eq!(steps.steps, ["download", "ask", "install"]);
+        assert_eq!(steps.steps, ["download", "hold", "ask", "install"]);
+    }
+
+    #[test]
+    fn submissions_stay_stopped_until_the_installer_closes_the_app() {
+        let mut steps = Recorded::default();
+        assert_eq!(run(&mut steps, true), Ok(Outcome::Installing));
+        assert_eq!(steps.steps, ["download", "hold", "install"]);
+
+        // The installer could not be checked or started: the app goes on.
+        let mut steps = Recorded {
+            install_fails: true,
+            ..Default::default()
+        };
+        assert_eq!(run(&mut steps, true), Err("could not unpack"));
+        assert_eq!(steps.steps, ["download", "hold", "install", "release"]);
     }
 
     #[test]
     fn nothing_in_hand_installs_without_asking() {
         let mut steps = Recorded::default();
         assert_eq!(run(&mut steps, true), Ok(Outcome::Installing));
-        assert_eq!(steps.steps, ["download", "install"]);
+        assert_eq!(steps.steps, ["download", "hold", "install"]);
 
         let mut steps = Recorded::default();
         assert_eq!(run(&mut steps, false), Ok(Outcome::Restarted));
-        assert_eq!(steps.steps, ["download", "install", "restart"]);
+        assert_eq!(steps.steps, ["download", "install", "hold", "restart"]);
     }
 
     #[test]
@@ -153,7 +195,10 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(run(&mut steps, false), Ok(Outcome::InstalledForNextStart));
-        assert_eq!(steps.steps, ["download", "install", "ask"]);
+        assert_eq!(
+            steps.steps,
+            ["download", "install", "hold", "ask", "release"]
+        );
     }
 
     #[test]

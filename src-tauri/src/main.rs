@@ -59,6 +59,7 @@ fn main() {
             desktop::set_close_to_tray_enabled,
             desktop::set_unread_badge,
             desktop::set_sends_in_hand,
+            desktop::update_install_blocked,
             desktop::set_proxy_url,
             desktop::set_calls_disabled,
             desktop::restart_app,
@@ -191,8 +192,9 @@ async fn check_for_updates(app: tauri::AppHandle) -> tauri_plugin_updater::Resul
         return Ok(());
     }
 
-    // Downloaded and checked first, then asked about a message still being
-    // prepared, right before what closes the app (see `update`).
+    // Downloaded and checked first; then submissions stop and a message
+    // still being prepared is asked about, right before what closes the app
+    // (see `update`).
     let mut steps = AppUpdate { app, update };
     update::install(&mut steps, cfg!(target_os = "windows")).await?;
     Ok(())
@@ -224,6 +226,14 @@ impl update::Steps for AppUpdate {
 
     fn sends_in_hand(&self) -> bool {
         desktop::sends_in_hand(&self.app)
+    }
+
+    async fn hold_submissions(&mut self) {
+        desktop::hold_submissions(&self.app).await;
+    }
+
+    fn release_submissions(&mut self) {
+        desktop::release_submissions(&self.app);
     }
 
     fn confirm(&mut self) -> bool {
