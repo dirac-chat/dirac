@@ -1140,6 +1140,19 @@ impl Active {
     }
 }
 
+/// The device whose journal an account data type is, if it is one. Older
+/// versions wrote `chat.dirac.emoji_usage.v1.<writer>.<n>` in a format of
+/// their own: a device ID has no dots, so those are left alone.
+fn journal_writer(event_type: &str) -> Option<&str> {
+    event_type
+        .strip_prefix(JOURNAL)
+        .filter(|writer| is_writer(writer))
+}
+
+fn is_writer(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 255 && !name.contains('.')
+}
+
 fn writers_of(content: Option<&Value>) -> HashSet<String> {
     content
         .and_then(|c| c.get("writers"))
@@ -1148,7 +1161,7 @@ fn writers_of(content: Option<&Value>) -> HashSet<String> {
             writers
                 .iter()
                 .filter_map(Value::as_str)
-                .filter(|w| !w.is_empty() && w.len() <= 255)
+                .filter(|w| is_writer(w))
                 .map(ToOwned::to_owned)
                 .collect()
         })
@@ -1171,7 +1184,7 @@ pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<Se
                     .ok()
                     .and_then(|event| event.get("type")?.as_str().map(ToOwned::to_owned));
                 if let Some(event_type) = event_type
-                    && (event_type == INDEX || event_type.starts_with(JOURNAL))
+                    && (event_type == INDEX || journal_writer(&event_type).is_some())
                 {
                     let _ = arrived.send(event_type);
                 }
@@ -1227,7 +1240,7 @@ pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<Se
                         if Some(&event_type) == own_type.as_ref() {
                             continue;
                         }
-                        if let Some(writer) = event_type.strip_prefix(JOURNAL) {
+                        if let Some(writer) = journal_writer(&event_type) {
                             active.emoji.state.lock().unwrap().writers.insert(writer.to_owned());
                             active.read_others(Some(writer)).await;
                         }
@@ -1505,6 +1518,22 @@ mod tests {
         assert!(state.own.iter().any(|op| op.id == "$new"));
         assert!(serde_json::to_vec(&state.own).unwrap().len() <= JOURNAL_BYTES + 2);
         assert_eq!(keys(&rank(&state.own, now).message), ["🎉"]);
+    }
+
+    #[test]
+    fn only_journals_of_devices_are_read() {
+        assert_eq!(
+            journal_writer("chat.dirac.emoji_usage.ABCDEFGHIJ"),
+            Some("ABCDEFGHIJ")
+        );
+        // What older versions wrote under the same prefix.
+        assert_eq!(journal_writer("chat.dirac.emoji_usage.v1.0f3c2a.0"), None);
+        assert_eq!(journal_writer("chat.dirac.emoji_usage."), None);
+        assert_eq!(journal_writer("chat.dirac.emoji_usage"), None);
+        assert_eq!(
+            writers_of(Some(&json!({ "writers": ["ABC", "v1.x.0", "", 5] }))),
+            HashSet::from(["ABC".to_owned()])
+        );
     }
 
     #[test]
