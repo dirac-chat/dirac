@@ -105,12 +105,17 @@ pub(crate) fn refused_redirect(error: &(dyn std::error::Error + 'static)) -> boo
 }
 
 /// Redirects as reqwest does by default (at most ten), but never to an
-/// address that is not [`secure`].
+/// address that is not [`secure`], nor from https down to http.
 fn redirects() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 10 {
+        let downgrade = attempt.url().scheme() == "http"
+            && attempt
+                .previous()
+                .last()
+                .is_some_and(|from| from.scheme() == "https");
+        if attempt.previous().len() > 10 {
             attempt.error("too many redirects")
-        } else if secure(attempt.url()) {
+        } else if secure(attempt.url()) && !downgrade {
             attempt.follow()
         } else {
             attempt.error(InsecureRedirect)
@@ -302,6 +307,13 @@ mod tests {
     /// A homeserver at `localhost` that presents a self-signed certificate,
     /// made for the test, and the port it listens on.
     async fn untrusted_homeserver() -> u16 {
+        tls_homeserver(None).await
+    }
+
+    /// A homeserver at `localhost` with a self-signed certificate made for
+    /// the test, which gives `answer` to every request (or completes the
+    /// handshake, where it is refused, and nothing else), and its port.
+    async fn tls_homeserver(answer: Option<Vec<u8>>) -> u16 {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
         use std::sync::Arc;
         let made = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
@@ -321,8 +333,18 @@ mod tests {
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let acceptor = acceptor.clone();
+                let answer = answer.clone();
                 tokio::spawn(async move {
-                    let _ = acceptor.accept(socket).await;
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let Ok(mut stream) = acceptor.accept(socket).await else {
+                        return;
+                    };
+                    if let Some(answer) = answer {
+                        let mut request = [0u8; 1024];
+                        let _ = stream.read(&mut request).await;
+                        let _ = stream.write_all(&answer).await;
+                        let _ = stream.shutdown().await;
+                    }
                 });
             }
         });
@@ -524,5 +546,75 @@ mod tests {
             1,
             "https did not use the proxy"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_redirect_from_https_down_to_http_is_not_followed_even_to_this_device() {
+        use std::sync::atomic::Ordering;
+        let (plain, reached, _) = watched(std::net::Ipv4Addr::LOCALHOST.into()).await;
+        let answer = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{plain}/_matrix/client/versions\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let port = tls_homeserver(Some(answer.into_bytes())).await;
+        let client = reqwest::Client::builder()
+            .redirect(redirects())
+            // The test's own certificate; the redirect is what is tested.
+            .tls_danger_accept_invalid_certs(true)
+            .build()
+            .unwrap();
+        let error = client
+            .get(format!("https://localhost:{port}/_matrix/client/versions"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(refused_redirect(&error), "{error}");
+        assert_eq!(reached.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ten_redirects_are_followed_as_by_default_and_an_eleventh_is_not() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0u8; 1024];
+                let read = socket.read(&mut request).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                // GET /hop/N: a redirect to /hop/N-1, and /hop/0 answers.
+                let left: u32 = request
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|path| path.strip_prefix("/hop/"))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(0);
+                let answer = if left == 0 {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                } else {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: /hop/{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        left - 1
+                    )
+                };
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        let client = reqwest::Client::builder()
+            .redirect(redirects())
+            .build()
+            .unwrap();
+        let ten = client
+            .get(format!("http://{address}/hop/10"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ten.status(), 200);
+        let eleven = client
+            .get(format!("http://{address}/hop/11"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(eleven.is_redirect());
+        assert!(!refused_redirect(&eleven));
     }
 }
