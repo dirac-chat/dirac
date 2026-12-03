@@ -159,7 +159,16 @@ This section describes `master` as of `306680ab`; the unread counts are being re
 - The unread replies of a room's threads count toward the room.
 - A message counts as its latest edit reads. An edit of a message that was already read counts only for what it adds.
 - An event this device cannot decrypt counts as the homeserver's push rules say.
-- After a gap in the sync, the backend fetches the history back to the read receipt so that the count stays right. In an unencrypted room where the homeserver gives counts of its own, they serve as a floor until the events they count have arrived; in an encrypted room they are not used, since the homeserver cannot see mentions there.
+- After a gap in the sync, the backend fetches the history back to the read receipt so that the count stays right. Until it has, what the homeserver counted beyond the events held shows on top, as v1.9.3 did (see below).
+- A room shows as unread (`dot`) when something counts, when any message is unread (a sealed one too), or when the newest message of its own timeline is read neither by the receipt nor by the fully-read marker.
+- Mark as Read puts the receipt and the fully-read marker on one event: the newest of the room's own latest event and the latest reply of each thread with something that notifies after where it was read (or, while the room is not held back to its receipt, with any reply after it). A marker on a thread reply stands, for Jump to Unread, for the newest event of the room's own timeline at or before it.
+
+What the homeserver counted is one number for the whole room (and one for its highlights). It is taken as one residual: the count minus everything the events held account for, by the homeserver's push rules, the threads' replies included. It is added where v1.9.3 used its fallback: when the room's own timeline is not held back to the receipt or the fully-read marker, or holds something sealed (and the fully-read marker is not on its newest message); and when a thread may not be held whole, which is the case while the room is not held back to its receipt (a thread with an unread reply may not be known yet) or a thread reply is sealed. A count the homeserver leaves out of a sync keeps its value; a receipt of the account's own for the whole room that moves, without a new count, retires it until the homeserver counts again.
+
+v1.9.3 had a count for the room's own timeline and one for each thread. One number cannot always give its results over a gap:
+- a mention in a thread this device has not loaded, while the room's own timeline is read: the residual shows it, as v1.9.3 did, but also anything else the homeserver counts that the events held do not account for;
+- threads held whole and threads not held, mixed in the one count: what the held ones account for is taken off the whole, not off their own part;
+- a receipt for one thread only, or a fully-read marker moved alone, while another part of the room is not held: the count stays as the homeserver gave it until it counts again, the part read included.
 - A room the user marked as unread by hand counts as one message.
 - Muted rooms and rooms the user has not joined have no unread state. In a room set to Ignore, ordinary unread messages show in its own row only; anything that pings still counts and bubbles up.
 

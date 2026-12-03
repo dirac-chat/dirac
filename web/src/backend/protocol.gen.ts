@@ -1873,6 +1873,12 @@ server: ServerUnread,
  */
 markedUnread: boolean,
 /**
+ * The room shows as unread (v1.9.3's predicate): something counted,
+ * something unread by the rules, or the newest message of the room's
+ * own timeline unread. False in a muted room.
+ */
+dot: boolean,
+/**
  * Changes whenever the messages this device counts as unread in the
  * room change, or how they read: a list of them is fetched again then.
  */
@@ -2117,6 +2123,7 @@ export interface Commands {
   'room.via': { params: RoomParams; result: Array<string> };
   'room.eventAt': { params: EventAtParams; result: EventIdResult };
   'room.markRead': { params: MarkRoomReadParams; result: null };
+  'rooms.listShown': { params: Empty; result: null };
   'notifications.list': { params: ListNotificationsParams; result: NotificationsPage };
   'notifications.local': { params: Empty; result: Array<ListedNotification> };
   'notifications.setRules': { params: UnreadRules; result: null };
@@ -2241,6 +2248,7 @@ export const COMMANDS = {
   'room.via': { scope: 'account' },
   'room.eventAt': { scope: 'account' },
   'room.markRead': { scope: 'account' },
+  'rooms.listShown': { scope: 'account' },
   'notifications.list': { scope: 'account' },
   'notifications.local': { scope: 'account' },
   'notifications.setRules': { scope: 'account' },

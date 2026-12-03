@@ -534,11 +534,27 @@ impl<'a> Tally<'a> {
                 .as_ref()
                 .and_then(|(original, related)| Chain::of(original, related));
             let Some(chain) = chain else {
-                // The message is neither held nor stored: nothing tells
-                // whether an edit may replace it, nor who wrote it. The
-                // edits count nothing and give nothing to keep until it is
-                // there (they are looked at again with each count that
-                // holds them); what was kept for it from its chain stands.
+                // The message is neither held nor stored: each edit is
+                // judged on its own content, as v1.9.3 judged it (a mention
+                // of the user or of the room counts where both the edit's
+                // own `m.mentions` and its replacement name them; a keyword
+                // needs the text before, so it counts nothing). They are
+                // judged again by the message's chain once it is there.
+                let these = self.edits_alone(&edits);
+                counts = counts.plus(these);
+                if let Some(edit) = edits.iter().max_by(|a, b| a.order().cmp(&b.order())) {
+                    counted.push(Counted {
+                        id: target.clone(),
+                        root: None,
+                        ts: edit.ts,
+                        counts: these,
+                        revision: Some(edit.id.clone()),
+                        edit: Some((edit.sender.clone(), edit.content.clone())),
+                        unknown_author: true,
+                        encrypted: edit.event_type == "m.room.encrypted",
+                        pushed: Counts::default(),
+                    });
+                }
                 continue;
             };
             let mut unread = false;
@@ -589,6 +605,7 @@ impl<'a> Tally<'a> {
                     counts: these,
                     revision: Some(edit.id.clone()),
                     edit: Some((author, edit.content.clone())),
+                    unknown_author: false,
                     encrypted: edit.event_type == "m.room.encrypted",
                     // The homeserver counts no edit: its default rules
                     // suppress them (`.m.rule.suppress_edits`).
@@ -602,6 +619,35 @@ impl<'a> Tally<'a> {
         }
         *memo = fresh;
         counts
+    }
+
+    /// What edits of a message that is not held count, each on its own
+    /// content (see `edits_of_read`): the latest that counts decides.
+    fn edits_alone(&self, edits: &[Edit]) -> Counts {
+        let mut unread = false;
+        let mut latest: Option<(&Edit, bool)> = None;
+        for edit in edits {
+            let Some(replacement) = edit.content.get("m.new_content") else {
+                continue;
+            };
+            let Some(traits) =
+                matching::traits(&edit.event_type, &edit.content, None, &self.me, self.rules)
+            else {
+                continue;
+            };
+            let traits = matching::from_sender(traits, &edit.sender, self.power.as_deref());
+            let traits = matching::retained(traits, replacement, &self.me, self.rules);
+            let effect = matching::effect(self.rules, self.room_id, self.kind, &traits);
+            unread |= effect.unread;
+            if effect.counted && latest.is_none_or(|(last, _)| edit.order() >= last.order()) {
+                latest = Some((edit, effect.special));
+            }
+        }
+        Counts {
+            messages: u32::from(unread),
+            notifications: u32::from(latest.is_some()),
+            mentions: u32::from(latest.is_some_and(|(_, special)| special)),
+        }
     }
 
     /// What an edit adds that the message still shows.
@@ -931,20 +977,22 @@ pub(crate) fn read_target(
     latest.map(|(event_id, _)| event_id)
 }
 
-/// What `read_target` chooses from, among the events this device has: the
-/// latest event of the room's own timeline (whatever it is: a message, a
-/// change of state, the account's own message, which this device may have
-/// sent and the event cache not have yet), and the latest reply of each of
-/// the threads with something unread, as the room's event cache has them,
-/// the thread's own history included. Where the room's count does not know
-/// these threads yet (`None`: it is behind), the newest thread reply held
-/// is among them too, as v1.9.3 knew a thread unread from the homeserver
-/// whatever it held. Nothing is fetched.
+/// What `read_target` chooses from, among the events this device holds:
+/// the latest event of the room's own timeline, in its order (whatever it
+/// is: a message, a change of state, the account's own message, which this
+/// device may have sent and the event cache not have yet), and the latest
+/// event, in its order, of each thread with something that notifies after
+/// where it was read (v1.9.3: a positive count of the thread's
+/// notifications or highlights). A thread was read up to the later of the
+/// account's receipt for the room as a whole and its own. Where the room is
+/// not held back to where it was read (`behind`), what lies in the gap is
+/// unknown: a thread with a reply after where it was read is taken too.
+/// Nothing is fetched.
 pub(crate) async fn read_target_of(
     room: &Room,
     cache: &RoomEventCache,
-    unread_threads: Option<&HashSet<OwnedEventId>>,
-) -> Option<ReadTarget> {
+    behind: bool,
+) -> Option<OwnedEventId> {
     let mut main = cache
         .rfind_map_event_in_memory_by(|event| {
             let event_id = event.event_id()?;
@@ -963,51 +1011,64 @@ pub(crate) async fn read_target_of(
     {
         main = Some((event_id, value.timestamp.0.into()));
     }
+    // The thread replies held, newest first in the timeline's order.
+    let mut replies: Vec<(OwnedEventId, OwnedEventId, u64, Counts)> = Vec::new();
+    let _ = cache
+        .rfind_map_event_in_memory_by(|event| {
+            if let (Some(event_id), Some(peek)) = (event.event_id(), peek(event))
+                && let Some(root) = thread_root(&peek)
+            {
+                let ts = ts_of(event).unwrap_or_default();
+                replies.push((root, event_id.to_owned(), ts, pushed(event, &peek)));
+            }
+            None::<()>
+        })
+        .await;
+    let user = room.own_user_id();
+    let room_read = read_up_to(room, cache, &ReceiptThread::Unthreaded, user).await;
     let mut threads = Vec::new();
-    if unread_threads.is_none()
-        && let Ok(Some(reply)) = cache
-            .rfind_map_event_in_memory_by(|event| {
-                let event_id = event.event_id()?;
-                peek(event).and_then(|peek| thread_root(&peek))?;
-                Some((event_id.to_owned(), ts_of(event).unwrap_or_default()))
-            })
-            .await
-    {
-        threads.push(reply);
-    }
-    for root in unread_threads.into_iter().flatten() {
-        let replies = cache
-            .find_event_relations(root, Some(vec![RelationType::Thread]))
-            .await
-            .unwrap_or_default();
-        let latest = replies
-            .iter()
-            .filter_map(|reply| Some((reply.event_id()?, ts_of(reply)?)))
-            .max_by_key(|(_, ts)| *ts);
-        if let Some((event_id, ts)) = latest {
-            threads.push((event_id.to_owned(), ts));
+    let mut seen = HashSet::new();
+    for (root, event_id, ts, _) in &replies {
+        if !seen.insert(root.clone()) {
+            continue;
+        }
+        let thread = ReceiptThread::Thread(root.clone());
+        let read = room_read.max(read_up_to(room, cache, &thread, user).await);
+        let after = |reply_ts: u64| read.is_none_or(|read| reply_ts > read);
+        let notifies = replies.iter().any(|(other, _, reply_ts, pushed)| {
+            other == root && after(*reply_ts) && (pushed.notifications > 0 || pushed.mentions > 0)
+        });
+        if notifies || (behind && after(*ts)) {
+            threads.push((event_id.clone(), *ts));
         }
     }
-    let receipt = read_target(main.clone(), threads)?;
-    let fully_read = main.map_or_else(|| receipt.clone(), |(event_id, _)| event_id);
-    Some(ReadTarget {
-        receipt,
-        fully_read,
-    })
+    read_target(main, threads)
 }
 
-/// Where Mark as Read puts the room's marks.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ReadTarget {
-    /// The read receipt, for the room as a whole, as v1.9.3 chose it
-    /// (`read_target`).
-    pub receipt: OwnedEventId,
-    /// The fully-read marker: the latest event of the room's own timeline,
-    /// where it has one. v1.9.3 put it on the receipt's event, a thread reply
-    /// too; a room opened afterwards would not find that reply among its own
-    /// events, would offer to jump back to it, and would not be read while
-    /// the offer stands.
-    pub fully_read: OwnedEventId,
+/// The fully-read marker as the room's own timeline places it: a marker on
+/// a thread reply (v1.9.3's Mark as Read puts it on the newest unread one)
+/// stands for the latest event of the room's own timeline at or before that
+/// reply, so that a room opened afterwards finds it among its events.
+pub(crate) async fn marker_in_main(cache: &RoomEventCache, marker: OwnedEventId) -> OwnedEventId {
+    let Ok(Some(event)) = cache.find_event(&marker).await else {
+        return marker;
+    };
+    if !peek(&event).is_some_and(|peeked| thread_root(&peeked).is_some()) {
+        return marker;
+    }
+    let at = ts_of(&event).unwrap_or_default();
+    cache
+        .rfind_map_event_in_memory_by(|event| {
+            let event_id = event.event_id()?;
+            if peek(event).is_some_and(|peek| thread_root(&peek).is_some()) {
+                return None;
+            }
+            (ts_of(event).unwrap_or_default() <= at).then(|| event_id.to_owned())
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(marker)
 }
 
 /// Up to where the account has read, as the time of the last event read: the
@@ -1050,6 +1111,9 @@ pub(crate) struct Counted {
     /// For edits of a message read before, the sender and the content of
     /// the latest.
     pub edit: Option<(String, serde_json::Value)>,
+    /// The message edited was not there to tell who wrote it: `edit`'s
+    /// sender is the edit's, not known to be the message's.
+    pub unknown_author: bool,
     /// Still waiting to be decrypted: the list of messages shows it again
     /// once it is, though it counts the same.
     pub encrypted: bool,

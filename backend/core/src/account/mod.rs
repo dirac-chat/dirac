@@ -47,8 +47,8 @@ use dirac_protocol::{
     NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan,
     RoomCreate, RoomEventAt, RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave,
     RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState,
-    RoomSetTyping, RoomStopMentions, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji,
-    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
+    RoomSetTyping, RoomStopMentions, RoomUnban, RoomVia, RoomWarm, RoomsListShown, SearchCount,
+    SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
     SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
     TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
     TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
@@ -832,6 +832,10 @@ impl Inner {
             }
             Request::RoomMarkRead(p) => {
                 reply::<RoomMarkRead>(self.active().await?.mark_room_read(p).await?)
+            }
+            Request::RoomsListShown(_) => {
+                self.active().await?.book.pacer().list_shown();
+                reply::<RoomsListShown>(())
             }
             Request::RoomWarm(p) => reply::<RoomWarm>(self.active().await?.warm(p).await?),
             Request::RoomMentions(p) => {

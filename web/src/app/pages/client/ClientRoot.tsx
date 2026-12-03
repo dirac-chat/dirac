@@ -36,6 +36,7 @@ import { useAppBackend } from '../../components/BackendLoader';
 import {
   AccountProvider,
   useAccount,
+  useCommand,
   useStreamItem,
   useStreamItems,
   useStreamSize,
@@ -208,6 +209,34 @@ function SessionEnded({ summary }: { summary: AccountSummary }) {
   );
 }
 
+/**
+ * Tells the backend the room list is on screen, once per account, after the
+ * list it reported loaded has been painted. Until a page says so, the backend
+ * keeps what competes with the first list waiting: reading the stores for
+ * the unread counts, readying rooms, fetching history.
+ */
+function ListShownNotice({ loaded }: { loaded: boolean }) {
+  const command = useCommand();
+  const account = useAccount();
+  useEffect(() => {
+    if (!loaded) return undefined;
+    // After the next paint: the frame that shows the list, then a task.
+    let timer: number | undefined;
+    const frame = window.requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        command('rooms.listShown', {}).catch((error) => {
+          console.warn('[ClientRoot] Could not say the room list is shown:', error);
+        });
+      }, 0);
+    });
+    return () => {
+      window.cancelAnimationFrame(frame);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [loaded, command, account]);
+  return null;
+}
+
 function ClientSession({ children }: { children: ReactNode }) {
   const account = useAccount();
   // Another account's client remounts this, at the same address or not.
@@ -242,6 +271,7 @@ function ClientSession({ children }: { children: ReactNode }) {
   return (
     <MediaClientProvider value={mediaClient}>
       <SyncStatus />
+      <ListShownNotice loaded={!!session.roomListLoaded} />
       {children}
     </MediaClientProvider>
   );

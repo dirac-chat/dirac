@@ -37,6 +37,7 @@ const room = (roomId: string, fields: Partial<RoomSummary> = {}): RoomSummary =>
     server: { notifications: 0, highlights: 0 },
     markedUnread: false,
     listed: 0,
+    dot: false,
   },
   hasActiveCall: false,
   favorite: false,
@@ -68,6 +69,7 @@ const unreadOf = (notifications: number, mentions = 0) => ({
   server: { notifications: 0, highlights: 0 },
   markedUnread: false,
   listed: 0,
+  dot: notifications > 0,
 });
 
 test('an alias leads to its room unless the room was replaced', () => {
@@ -111,10 +113,12 @@ test('unread counts add up into every space above a room', () => {
       room('!quiet:x'),
       room('!invite:x', { membership: 'invited', unread: unreadOf(5) }),
       // The backend counts a marked room as one where messages are counted.
-      room('!marked:x', { unread: { ...unreadOf(1), messages: 0, markedUnread: true } }),
-      room('!markedquiet:x', { unread: { ...unreadOf(0), markedUnread: true } }),
+      room('!marked:x', { unread: { ...unreadOf(1), messages: 0, markedUnread: true, dot: true } }),
+      room('!markedquiet:x', { unread: { ...unreadOf(0), markedUnread: true, dot: true } }),
+      // The newest message unread, though nothing counts: unread all the same.
+      room('!latest:x', { unread: { ...unreadOf(0), dot: true } }),
       room('!muted:x', { unread: { ...unreadOf(0), messages: 7, muted: true } }),
-      room('!ignored:x', { unread: { ...unreadOf(0), messages: 4, local: true } }),
+      room('!ignored:x', { unread: { ...unreadOf(0), messages: 4, local: true, dot: true } }),
     ],
     roomToParentsOf([
       space('!top:x', ['!sub:x', '!muted:x', '!ignored:x']),
@@ -130,6 +134,7 @@ test('unread counts add up into every space above a room', () => {
   assert.equal(unread.get('!marked:x')?.total, 1);
   assert.equal(unread.has('!muted:x'), false, 'a muted room shows nothing unread');
   assert.deepEqual(unread.get('!markedquiet:x'), { total: 0, highlight: 0, from: null });
+  assert.deepEqual(unread.get('!latest:x'), { total: 0, highlight: 0, from: null });
   // A room set to ignore its messages is unread in its own row only.
   assert.deepEqual(unread.get('!ignored:x'), { total: 0, highlight: 0, from: null, local: true });
   assert.equal(unread.get('!top:x')?.from?.has('!ignored:x'), false);

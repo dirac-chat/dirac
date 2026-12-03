@@ -100,16 +100,17 @@ export const sameRoomToParents = (a: RoomToParents, b: RoomToParents): boolean =
 };
 
 /**
- * What a room contributes to badges: nothing when there is nothing unread,
- * or when the room is muted. The counts come with this device's rules already
- * applied by the backend, a room marked as unread included.
+ * What a room contributes to badges: nothing when it does not show as unread
+ * (the backend's `dot`), or when the room is muted. The counts come with this
+ * device's rules already applied by the backend, a room marked as unread
+ * included.
  */
 export const roomUnread = (
   room: RoomSummary
 ): { total: number; highlight: number; local: boolean } | undefined => {
   if (room.membership !== 'joined' || room.unread.muted) return undefined;
-  const { notifications, mentions, messages, markedUnread, local } = room.unread;
-  if (notifications === 0 && mentions === 0 && messages === 0 && !markedUnread) return undefined;
+  const { notifications, mentions, dot, local } = room.unread;
+  if (!dot) return undefined;
   return { total: notifications, highlight: mentions, local };
 };
 

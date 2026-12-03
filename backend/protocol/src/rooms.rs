@@ -113,6 +113,10 @@ pub struct Unread {
     pub server: ServerUnread,
     /// The user marked the room as unread.
     pub marked_unread: bool,
+    /// The room shows as unread (v1.9.3's predicate): something counted,
+    /// something unread by the rules, or the newest message of the room's
+    /// own timeline unread. False in a muted room.
+    pub dot: bool,
     /// Changes whenever the messages this device counts as unread in the
     /// room change, or how they read: a list of them is fetched again then.
     pub listed: u32,

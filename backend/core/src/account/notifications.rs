@@ -637,6 +637,7 @@ impl Active {
                     event["content"].clone(),
                 )
             }),
+            unknown_author: false,
             encrypted: event["type"] == "m.room.encrypted",
             pushed: super::unread::Counts::default(),
         };

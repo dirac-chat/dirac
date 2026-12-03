@@ -222,6 +222,11 @@ pub struct Ui {
     asks: Vec<(u32, u32, AskKind, Value)>,
     /// Questions the backend withdrew.
     pub unasked: Vec<u32>,
+    /// The accounts this UI told it shows their room list, as a page does
+    /// once the list is on screen; see `hold_list`.
+    shown: std::collections::HashSet<String>,
+    /// Whether this UI keeps from saying it shows the room list.
+    holds_list: bool,
 }
 
 impl Ui {
@@ -240,6 +245,26 @@ impl Ui {
             events: Vec::new(),
             asks: Vec::new(),
             unasked: Vec::new(),
+            shown: Default::default(),
+            holds_list: false,
+        }
+    }
+
+    /// Keeps this UI from saying it shows the room list, as a page that has
+    /// not drawn it yet; `show_list` says it.
+    pub fn hold_list(&mut self) {
+        self.holds_list = true;
+    }
+
+    /// Says the room list of the account is shown (an account that is not
+    /// signed in yet is told on a later subscription).
+    pub async fn show_list(&mut self, account: &str) {
+        self.holds_list = false;
+        let said = self
+            .try_request::<dirac_protocol::RoomsListShown>(Some(account), dirac_protocol::Empty {})
+            .await;
+        if said.is_ok() {
+            self.shown.insert(account.to_owned());
         }
     }
 
@@ -523,6 +548,14 @@ impl Ui {
             (replica.snapshots > 0).then_some(())
         })
         .await;
+        // As a page does once it shows the account at all: its room list is
+        // on screen.
+        if let Some(account) = account
+            && !self.holds_list
+            && !self.shown.contains(account)
+        {
+            self.show_list(account).await;
+        }
         id
     }
 

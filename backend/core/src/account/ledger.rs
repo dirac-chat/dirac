@@ -161,21 +161,12 @@ pub(crate) struct Ledger {
     /// found while the events were held: a receipt's own time, which stands
     /// in for an event no longer held, differs.
     read_at: HashMap<OwnedEventId, u64>,
-    /// The receipts for the room as a whole as the last count read them
-    /// last: the next count starts from them, and reads the store once
-    /// after its look, which catches any that moved since.
+    /// The receipts for the room as a whole as the last count read them:
+    /// the times of their events, where it found them, serve the next.
     reads: Option<Vec<WholeRead>>,
     /// The receipts for the room as a whole (sorted) when a look last met
     /// one's event: the thread replies kept since are after it.
     ordered_for: Option<Vec<OwnedEventId>>,
-    /// The homeserver's counts when the room was last published.
-    server_published: Option<ServerUnread>,
-    /// The SDK's own count of unread messages when the room was last
-    /// published.
-    sdk_published: Option<u32>,
-    /// How many counts in a row found nothing unread while the homeserver's
-    /// counts had risen; see `Book::count`.
-    awaited: u32,
 }
 
 /// How far back the room's own timeline was looked at.
@@ -225,6 +216,15 @@ struct Look {
     /// The fully-read marker is at or after the newest message of the
     /// room's own timeline.
     fully_read_newest: bool,
+    /// The look met the fully-read marker's event before it reached the
+    /// receipt: the room's own timeline is read up to it, as v1.9.3 had it
+    /// (`isLocallyUnread`). Thread replies go by their receipts only.
+    fully_read_main: bool,
+    /// v1.9.3's `roomHaveUnread`: the newest message of the room's own
+    /// timeline held (`is_notice`) is read neither by the account's receipt
+    /// nor by the fully-read marker, nor the account's own. `None`: none is
+    /// held.
+    latest_unread: Option<bool>,
     newest: Option<OwnedEventId>,
     stop: Stop,
     /// The look met the newest event of the last complete look.
@@ -263,6 +263,8 @@ async fn look(
         server: ServerUnread::default(),
         fully_read_held: false,
         fully_read_newest: false,
+        fully_read_main: false,
+        latest_unread: None,
         newest: None,
         stop: Stop::Held,
         met_exact: false,
@@ -324,6 +326,18 @@ async fn look(
             if id.is_some() && id == fully_read {
                 look.fully_read_held = true;
                 look.fully_read_newest |= !met_message;
+                look.fully_read_main |= !main_done;
+            }
+            if look.latest_unread.is_none()
+                && let Some(peek) = peeked.as_ref().filter(|peek| is_notice(peek))
+            {
+                let read = main_done
+                    || look.fully_read_main
+                    || peek.sender == user
+                    || id.is_some_and(|id| {
+                        wanted.contains(id) || look.receipt.as_deref() == Some(id)
+                    });
+                look.latest_unread = Some(!read);
             }
             met_message |= peeked.as_ref().is_some_and(is_notice);
             if !main_done && id.is_some() && id == exact_at {
@@ -393,6 +407,9 @@ async fn look(
             if peek.sender == user {
                 look.stop = Stop::Own;
                 main_done = true;
+                return None;
+            }
+            if look.fully_read_main {
                 return None;
             }
             look.main.push(Entry {
@@ -583,6 +600,9 @@ pub(crate) struct Counting {
     /// the room is exact, the count can go down to what the events give.
     pub unknown: Unknown,
     pub server: ServerUnread,
+    /// v1.9.3's `roomHaveUnread`: the newest message of the room's own
+    /// timeline is unread (`Look::latest_unread`).
+    pub latest_unread: bool,
     /// The rules it was counted by.
     pub rules: Arc<Rules>,
 }
@@ -636,10 +656,9 @@ const CHASE_PAGE: u16 = 100;
 const CHASE_PAGES: u32 = 50;
 /// How many rooms are paged back at once.
 const CHASES_AT_ONCE: usize = 2;
-/// How long one call for a page may take at most. The SDK fetches the page
-/// again by itself when a sync replaced the place it was to go, and not
-/// every such request shows from outside: a call that takes longer is given
-/// up and counts as the rest of the position's pages.
+/// How long one call for a page may take at most. A call that takes longer
+/// is given up as a failure (the network): its slot goes to other rooms,
+/// and it is tried again after a while.
 const CALL_AT_MOST: Duration = Duration::from_secs(30);
 /// How long the pacer leaves between two pages of history, across rooms.
 const PAGE_EVERY: Duration = Duration::from_secs(1);
@@ -670,9 +689,14 @@ pub(crate) struct Pacer {
     at_once: usize,
     running: Mutex<usize>,
     open: watch::Sender<bool>,
-    /// Whether the room list is there and the sync has settled since the
-    /// account started: what readies rooms waits for it too.
+    /// Whether the room list has been shown since the account started (or
+    /// waited for long enough): what readies rooms waits for it too.
     settled: watch::Sender<bool>,
+    /// Whether the counts may read the stores: not from the start of the
+    /// account until the room list has been shown (`book_task`).
+    counting: watch::Sender<bool>,
+    /// Whether a page said it shows the room list.
+    shown: watch::Sender<bool>,
     /// Timeline actions under way, by number, with when each started, and
     /// when the last one ended (ms).
     acting: Mutex<(HashMap<u64, u64>, u64)>,
@@ -772,6 +796,8 @@ impl Pacer {
             closed,
             open: watch::channel(true).0,
             settled: watch::channel(false).0,
+            counting: watch::channel(true).0,
+            shown: watch::channel(false).0,
             acting: Mutex::default(),
             actions: std::sync::atomic::AtomicU64::new(0),
             hold_at_most: HOLD_AT_MOST,
@@ -789,13 +815,32 @@ impl Pacer {
         self.changed.notify_one();
     }
 
-    /// Marks the room list there and the sync settled.
+    /// Marks the room list shown: the counts read the stores again, and
+    /// what readies rooms or fetches history may go.
     fn settle(&self) {
+        self.counting.send_replace(true);
         self.settled.send_replace(true);
     }
 
-    /// Waits until the room list is there and the sync has settled once,
-    /// so that nothing fetched competes with the sync that brings the list.
+    /// Closes the counts and the history until the page shows the room
+    /// list (`open_when_shown`): the account just started.
+    pub fn close_for_login(&self) {
+        self.set_open(false);
+        self.counting.send_replace(false);
+    }
+
+    /// A page shows the room list.
+    pub fn list_shown(&self) {
+        self.shown.send_replace(true);
+    }
+
+    /// Whether the counts may read the stores now.
+    fn counting(&self) -> bool {
+        *self.counting.borrow()
+    }
+
+    /// Waits until the room list has been shown once, so that nothing
+    /// fetched or read competes with what brings the list to the screen.
     pub async fn settled(&self) {
         let mut settled = self.settled.subscribe();
         let _ = settled.wait_for(|settled| *settled).await;
@@ -1244,8 +1289,8 @@ async fn work(ctx: WorkerCtx, mut wanted: watch::Receiver<Option<Want>>) {
         }
         // The call counts before it can reach the homeserver. The SDK
         // fetches the page again by itself when a sync replaced the place
-        // it was to go; each try that shows counts too, and a call that
-        // takes too long counts as all the pages left.
+        // it was to go; each try that shows counts too.
+        let pages_before = budget.pages;
         budget.pages += 1;
         let mut retries = 0u32;
         let page = {
@@ -1257,23 +1302,46 @@ async fn work(ctx: WorkerCtx, mut wanted: watch::Receiver<Option<Want>>) {
                     ..before
                 };
                 !now.spent()
-            });
-            let late = sleep(call_at_most);
-            futures_util::pin_mut!(fetch, late);
-            match futures_util::future::select(fetch, late).await {
-                futures_util::future::Either::Left((page, _)) => Some(page),
-                futures_util::future::Either::Right(_) => None,
+            })
+            .map(Fetched::Page);
+            let late = sleep(call_at_most).map(|_| Fetched::Late);
+            let useless =
+                useless(wanted.clone(), want.position.clone(), &cache).map(|_| Fetched::Useless);
+            futures_util::pin_mut!(fetch, late, useless);
+            match futures_util::future::select(fetch, futures_util::future::select(late, useless))
+                .await
+            {
+                futures_util::future::Either::Left((fetched, _))
+                | futures_util::future::Either::Right((
+                    futures_util::future::Either::Left((fetched, _))
+                    | futures_util::future::Either::Right((fetched, _)),
+                    _,
+                )) => fetched,
             }
         };
         budget.pages = budget.pages.saturating_add(retries);
         match page {
-            None => {
+            // Read elsewhere meanwhile, up to what is held: the page, and
+            // the SDK's request with it, is dropped; the room's new
+            // position is looked at.
+            Fetched::Useless => {
+                budget.pages = pages_before;
+            }
+            // The network: the slot goes to other rooms, and the page is
+            // asked for again after a while, without using up what the
+            // position may fetch.
+            Fetched::Late => {
                 tracing::debug!(room = %room_id, "a page of history took too long");
-                budget.pages = CHASE_PAGES;
+                budget.pages = pages_before;
+                budget.failures += 1;
+                let _ = ended.send(room_id.clone());
+                if !wait_after_failure(&mut wanted, &position, retry, budget.failures).await {
+                    return;
+                }
             }
             // Retried until the position's pages were used up.
-            Some(None) => {}
-            Some(Some(Ok(outcome))) => {
+            Fetched::Page(None) => {}
+            Fetched::Page(Some(Ok(outcome))) => {
                 budget.failures = 0;
                 budget.events += outcome.events.len();
                 // The count climbs page by page; a room whose whole history
@@ -1286,36 +1354,108 @@ async fn work(ctx: WorkerCtx, mut wanted: watch::Receiver<Option<Want>>) {
                     return;
                 }
             }
-            Some(Some(Err(error))) => {
+            Fetched::Page(Some(Err(error))) => {
                 tracing::debug!(%error, "could not fetch the history the unread counts need");
                 budget.failures += 1;
                 // The room shows the homeserver's counts meanwhile.
                 let _ = ended.send(room_id.clone());
-                // Not tried again at once: over and over while the network
-                // is gone. A new position starts afresh.
-                let wait = sleep(backoff(retry, budget.failures));
-                futures_util::pin_mut!(wait);
-                loop {
-                    let changed = {
-                        let changed = wanted.changed();
-                        futures_util::pin_mut!(changed);
-                        match futures_util::future::select(wait.as_mut(), changed).await {
-                            futures_util::future::Either::Left(_) => break,
-                            futures_util::future::Either::Right((changed, _)) => changed,
-                        }
-                    };
-                    if changed.is_err() {
-                        return;
-                    }
-                    let moved = wanted
-                        .borrow()
-                        .as_ref()
-                        .is_none_or(|now| Some(&now.position) != position.as_ref());
-                    if moved {
-                        break;
+                if !wait_after_failure(&mut wanted, &position, retry, budget.failures).await {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// How a call for a page of history ended.
+enum Fetched<T> {
+    Page(T),
+    /// It took longer than `CALL_AT_MOST`.
+    Late,
+    /// The room's count asks for another position, whose history is held
+    /// already (`useless`).
+    Useless,
+}
+
+/// Ends once the room's count asks for another position whose target is
+/// held already, so that the page in flight is of no use (the room was read
+/// up to what is held, here or elsewhere), or once the room no longer has
+/// its worker.
+async fn useless(
+    mut wanted: watch::Receiver<Option<Want>>,
+    position: Position,
+    cache: &RoomEventCache,
+) {
+    loop {
+        if wanted.changed().await.is_err() {
+            return;
+        }
+        let now = wanted.borrow_and_update().clone();
+        let Some(now) = now else {
+            return;
+        };
+        if now.position != position && now.target.reached(cache).await {
+            return;
+        }
+    }
+}
+
+/// Waits after a page that failed, or took too long: not over and over
+/// while the network is gone. Until the wait for this many failures in a
+/// row ends, until the room's count asks for another position (which starts
+/// afresh), or, once the first `retry` has passed, until the room changes at
+/// all: a sync brought it something, so the network is back. `false`: the
+/// room no longer has its worker.
+async fn wait_after_failure(
+    wanted: &mut watch::Receiver<Option<Want>>,
+    position: &Option<Position>,
+    retry: Duration,
+    failures: u32,
+) -> bool {
+    let wait = sleep(backoff(retry, failures));
+    let soon = sleep(retry);
+    futures_util::pin_mut!(wait, soon);
+    let mut soon_over = false;
+    loop {
+        let changed = {
+            let changed = wanted.changed();
+            futures_util::pin_mut!(changed);
+            if soon_over {
+                match futures_util::future::select(wait.as_mut(), changed).await {
+                    futures_util::future::Either::Left(_) => return true,
+                    futures_util::future::Either::Right((changed, _)) => changed,
+                }
+            } else {
+                match futures_util::future::select(
+                    wait.as_mut(),
+                    futures_util::future::select(changed, soon.as_mut()),
+                )
+                .await
+                {
+                    futures_util::future::Either::Left(_) => return true,
+                    futures_util::future::Either::Right((
+                        futures_util::future::Either::Left((changed, _)),
+                        _,
+                    )) => changed,
+                    futures_util::future::Either::Right((
+                        futures_util::future::Either::Right(_),
+                        _,
+                    )) => {
+                        soon_over = true;
+                        continue;
                     }
                 }
             }
+        };
+        if changed.is_err() {
+            return false;
+        }
+        let moved = wanted
+            .borrow()
+            .as_ref()
+            .is_none_or(|now| Some(&now.position) != position.as_ref());
+        if moved || soon_over {
+            return true;
         }
     }
 }
@@ -1454,6 +1594,8 @@ impl Book {
         if let Some(counting) = self.published(room.room_id()) {
             return counting;
         }
+        // As of a sync applied whole (see `Book::count`).
+        applied_syncs(&room.client()).await;
         let server = server_counts(room);
         let counts = sdk_counts(room);
         Counting {
@@ -1466,6 +1608,7 @@ impl Book {
             behind: true,
             unknown: sdk_unknown(server, counts),
             server,
+            latest_unread: counts.messages > 0,
             rules: rules.clone(),
         }
     }
@@ -1564,10 +1707,7 @@ impl Book {
             // By rules that have changed: worked out on the side, with
             // nothing kept or published.
             let mut aside = Ledger::default();
-            return match self.count_into(room, rules, &mut aside).await {
-                Some(counting) => counting,
-                None => self.shown(room, rules).await,
-            };
+            return self.count_into(room, rules, &mut aside).await;
         }
         let ledger = self.ledger(room.room_id());
         let mut ledger = ledger.lock().await;
@@ -1581,50 +1721,18 @@ impl Book {
         {
             panic!("a count failed");
         }
-        let counting = self.count_into(room, rules, &mut ledger).await;
-        // The SDK takes a sync in, its counts and its own count of the
-        // unread messages among them, before it hands the sync's events to
-        // the event cache: a count in between finds the room read to the
-        // end while those counts have just risen. Its events are on their
-        // way, so what was shown stands and the room is looked at again in a
-        // moment, a few times at most (the homeserver can count a message
-        // the events do not give, such as a redacted one). The SDK's count
-        // covers a homeserver that gives none (Synapse). Not when neither
-        // rose: a room just read, here or elsewhere, shows that at once.
-        let awaiting = counting.as_ref().is_some_and(|counting| {
-            let server = server_counts(room).notifications.unwrap_or(0);
-            let server_rose = server > 0
-                && ledger
-                    .server_published
-                    .is_none_or(|before| server > before.notifications.unwrap_or(0));
-            let sdk = sdk_counts(room).messages;
-            let sdk_rose = sdk > 0 && ledger.sdk_published.is_none_or(|before| sdk > before);
-            !counting.behind
-                && counting.counts.messages == 0
-                && (server_rose || sdk_rose)
-                && !rules
-                    .room(room.room_id().as_str())
-                    .is_some_and(|rule| rule.muted)
-                && ledger.awaited < AWAIT_EVENTS
-        });
-        if awaiting {
-            ledger.awaited += 1;
-        }
-        let Some(counting) = counting.filter(|_| !awaiting) else {
-            // The receipts kept moving under every look, or the events are
-            // on their way: what was published stands, and the room is
-            // looked at again in a moment.
-            let ended = self.chases.ended.clone();
-            let room_id = room.room_id().to_owned();
-            drop(spawn(async move {
-                sleep(UNSETTLED_AGAIN).await;
-                let _ = ended.send(room_id);
-            }));
-            drop(ledger);
-            return match self.published(room.room_id()) {
-                Some(counting) => counting,
-                None => self.shown(room, rules).await,
-            };
+        // Only what a sync applied whole is counted: the SDK takes a sync's
+        // room infos and receipts in before its event cache takes the
+        // events, and a count in between would find the room read while its
+        // new messages are on their way. A count a sync overlapped is done
+        // again, from what that sync applied.
+        let counting = loop {
+            let before = applied_syncs(&room.client()).await;
+            let counting = self.count_into(room, rules, &mut ledger).await;
+            let now = *room.client().sync_applied().borrow();
+            if now.applying == 0 && now.applied == before {
+                break counting;
+            }
         };
         if self.forgotten.lock().unwrap().remove(room.room_id()) {
             // Gone while it was counted.
@@ -1642,9 +1750,6 @@ impl Book {
             self.published.lock().unwrap().remove(room.room_id());
             return counting;
         }
-        ledger.server_published = Some(server_counts(room));
-        ledger.sdk_published = Some(sdk_counts(room).messages);
-        ledger.awaited = 0;
         #[cfg(test)]
         self.publications.lock().unwrap().push(counting.counts);
         let changed = {
@@ -1666,12 +1771,7 @@ impl Book {
 
     /// Counts the room into its ledger; `None` when the receipts moved under
     /// every look, and the ledger is as it was.
-    async fn count_into(
-        &self,
-        room: &Room,
-        rules: &Arc<Rules>,
-        ledger: &mut Ledger,
-    ) -> Option<Counting> {
+    async fn count_into(&self, room: &Room, rules: &Arc<Rules>, ledger: &mut Ledger) -> Counting {
         let kind = RoomKind {
             direct: room.is_direct().await.unwrap_or(false),
             encrypted: room.encryption_state().is_encrypted(),
@@ -1681,15 +1781,16 @@ impl Book {
             // Nothing to count from: what the SDK counts, and the
             // homeserver's counts it does not account for.
             let counts = sdk_counts(room);
-            return Some(Counting {
+            return Counting {
                 counts,
                 kind,
                 entries: Arc::default(),
                 behind: true,
                 unknown: sdk_unknown(server, counts),
                 server,
+                latest_unread: counts.messages > 0,
                 rules: rules.clone(),
-            });
+            };
         };
         let room_id = room.room_id();
         let name = self.matcher.name(room).await;
@@ -1721,67 +1822,38 @@ impl Book {
             .values()
             .filter_map(|entry| entry.root.clone())
             .collect();
-        // The receipts the look goes by, read again after it: a sync can
-        // store new ones while the look waits for the event cache, and the
-        // look must not count from two of them at once (thread replies from
-        // the old one, the room's own timeline from the new). The SDK stores
-        // a sync's receipts before it hands the sync's events to the event
-        // cache, so receipts unchanged after the look are those of the
-        // events it saw. The threads' receipts are read between the two
-        // reads, and twice: they too are the same for the whole count. The
-        // first read is the last count's second one: receipts that moved
-        // since differ from the read after the look, and the room is looked
-        // at again.
+        // The receipts the look goes by, read once: the count goes by one
+        // sync applied whole, and is done again when another one is taken
+        // in meanwhile (`Book::count`), so they cannot move under it. The
+        // times of their events come from the last count where it knew
+        // them.
         let fully_read = fully_read(room).await;
-        let mut reads = match ledger.reads.take() {
-            Some(reads) => reads,
-            None => {
-                #[cfg(test)]
-                self.receipt_reads
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                whole_reads(room, &cache, &ledger.read_at, &[]).await
-            }
-        };
-        let mut tries = 0;
-        let (look, thread_reads) = loop {
-            #[cfg(test)]
-            self.hold_here().await;
-            let unthreaded = event_ids(&reads);
-            let look = look(
-                room,
-                &cache,
-                &tally,
-                &unthreaded,
-                &known,
-                ledger.exact_at.as_deref(),
-                fully_read.as_deref(),
-            )
-            .await;
-            let roots: Vec<OwnedEventId> = look
-                .replies
-                .keys()
-                .chain(&kept_roots)
-                .cloned()
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .collect();
-            let threads = thread_reads(room, &cache, &roots).await;
-            #[cfg(test)]
-            self.receipt_reads
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let after = whole_reads(room, &cache, &ledger.read_at, &reads).await;
-            let threads_after = thread_reads(room, &cache, &roots).await;
-            tries += 1;
-            let same = event_ids(&after) == unthreaded && threads == threads_after;
-            reads = after;
-            if same {
-                break (look, threads);
-            }
-            if tries == LOOKS_PER_COUNT {
-                ledger.reads = Some(reads);
-                return None;
-            }
-        };
+        let before = ledger.reads.take().unwrap_or_default();
+        #[cfg(test)]
+        self.receipt_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let reads = whole_reads(room, &cache, &ledger.read_at, &before).await;
+        #[cfg(test)]
+        self.hold_here().await;
+        let look = look(
+            room,
+            &cache,
+            &tally,
+            &event_ids(&reads),
+            &known,
+            ledger.exact_at.as_deref(),
+            fully_read.as_deref(),
+        )
+        .await;
+        let roots: Vec<OwnedEventId> = look
+            .replies
+            .keys()
+            .chain(&kept_roots)
+            .cloned()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let thread_reads = thread_reads(room, &cache, &roots).await;
         ledger.reads = Some(reads.clone());
         let mut unthreaded = event_ids(&reads);
         unthreaded.sort();
@@ -1855,6 +1927,7 @@ impl Book {
                             counts,
                             revision: entry.revision.map(|(_, id)| id),
                             edit: None,
+                            unknown_author: false,
                             encrypted: entry.encrypted,
                             pushed: entry.pushed,
                         });
@@ -1865,9 +1938,10 @@ impl Book {
         }
 
         // What the ledger keeps of what the look did not meet: messages of
-        // the room's own timeline while the look did not reach the receipt
-        // (they are older than everything held), thread replies by their
-        // threads' receipts. Nothing a redaction the look met removed.
+        // the room's own timeline while the look reached neither the receipt
+        // nor the fully-read marker (they are older than everything held),
+        // thread replies by their threads' receipts. Nothing a redaction the
+        // look met removed.
         // An edit of a read message is kept by the message it edits, with the
         // edit as its revision: a redaction of the edit takes it back.
         let kept: Vec<Counted> = std::mem::take(&mut ledger.entries)
@@ -1881,7 +1955,7 @@ impl Book {
                         .as_ref()
                         .is_some_and(|edit| look.redacted.contains(edit))
             })
-            .filter(|entry| entry.root.is_some() || !complete)
+            .filter(|entry| entry.root.is_some() || !(complete || look.fully_read_main))
             .collect();
 
         // Edits: of a message unread itself (found now or kept), nothing; of
@@ -1899,6 +1973,7 @@ impl Book {
         // message is no longer held to tell.
         let kept_senders: HashMap<OwnedEventId, String> = kept
             .iter()
+            .filter(|entry| !entry.unknown_author)
             .filter_map(|entry| {
                 let (sender, _) = entry.edit.as_ref()?;
                 Some((entry.id.clone(), sender.clone()))
@@ -2003,6 +2078,7 @@ impl Book {
                         counts: reply.counts,
                         revision: reply.revision.map(|(_, id)| id),
                         edit: None,
+                        unknown_author: false,
                         encrypted: reply.encrypted,
                         pushed: reply.pushed,
                     });
@@ -2055,8 +2131,11 @@ impl Book {
         let unknown = room_fallback(
             look.server,
             ledger.entries.values(),
-            !exact && !look.fully_read_held,
-            !look.fully_read_newest,
+            Scopes {
+                exact,
+                main_covered: exact || look.fully_read_held,
+                main_given: !look.fully_read_newest,
+            },
         )
         .unknown();
         if behind {
@@ -2079,61 +2158,94 @@ impl Book {
         }
         let mut entries: Vec<Counted> = ledger.entries.values().cloned().collect();
         entries.sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
-        Some(Counting {
+        Counting {
             counts,
             kind,
             entries: Arc::new(entries),
             behind,
             unknown,
             server: look.server,
+            latest_unread: look.latest_unread.unwrap_or(false),
             rules: rules.clone(),
-        })
+        }
     }
 }
 
+/// Where a room's own timeline and its threads stand against the events
+/// held, for its unknown counts (`room_fallback`).
+#[derive(Clone, Copy, Debug)]
+struct Scopes {
+    /// The room is held back to where it was read as a whole: every thread
+    /// reply after it is held too.
+    exact: bool,
+    /// v1.9.3's `coversUnread`: the room's own timeline is held back to
+    /// where it was read, or to its fully-read marker.
+    main_covered: bool,
+    /// v1.9.3 had the homeserver's unread info (`getEffectiveUnreadInfo`):
+    /// the fully-read marker is not at or after the newest message.
+    main_given: bool,
+}
+
 /// What v1.9.3 worked out a room's unknown counts from, out of the ledger's
-/// entries (`entries`) and the homeserver's counts (`server`). `behind`:
-/// the room's own timeline is not held back to where it was read (v1.9.3:
-/// not `coversUnread`); `given`: v1.9.3 had the homeserver's unread info
-/// (the fully-read marker is not at or after the newest message).
+/// entries (`entries`) and the homeserver's counts (`server`).
 ///
 /// Sliding sync gives one count for the whole room, where v1.9.3's sync
-/// gave the room's own timeline and each thread apart; so the whole count
-/// stands for the room's own timeline, and what the threads' replies held
-/// account for is taken off it with the rest. A thread is covered here
-/// exactly when the room is: its replies after the read position are in
-/// the room's own event cache with everything else. A count the homeserver
-/// did not give is what its push rules make of the messages held, sealed
-/// ones too (what the SDK counts): Synapse gives none over sliding sync.
+/// gave the room's own timeline and each thread apart. So it stands as one
+/// residual, not attributed to either: what it counted beyond every push
+/// the events held account for (the room's own and every thread's), the
+/// count and its highlights apart. It applies where v1.9.3 used a fallback
+/// for some scope:
+/// - the room's own timeline, where it is not covered or something unread
+///   in it is still sealed, and the homeserver's info was had;
+/// - a thread not covered: one whose replies may not all be held (a thread
+///   with a reply after where the room was read as a whole may not be
+///   known yet while the room is not held back to it, even when its own
+///   timeline is covered by the fully-read marker), or with a reply still
+///   sealed.
+///
+/// A count the homeserver did not give is what its push rules make of the
+/// messages held, sealed ones too (what the SDK counts): Synapse gives none
+/// over sliding sync. One aggregate cannot give v1.9.3's results exactly
+/// over a gap: a read on one thread, or on the room's own timeline by its
+/// fully-read marker only, leaves the count as given until the homeserver
+/// counts again, while another scope is uncovered.
 fn room_fallback<'a>(
     server: ServerUnread,
     entries: impl IntoIterator<Item = &'a Counted>,
-    behind: bool,
-    given: bool,
+    scopes: Scopes,
 ) -> Fallback {
     let mut known = Counts::default();
     let mut pushed = Counts::default();
-    let mut sealed = false;
+    let mut sealed_main = false;
+    let mut sealed_thread = false;
     for entry in entries {
         if entry.edit.is_some() {
             continue;
         }
-        sealed |= entry.encrypted;
+        if entry.encrypted {
+            if entry.root.is_some() {
+                sealed_thread = true;
+            } else {
+                sealed_main = true;
+            }
+        }
         pushed = pushed.plus(entry.pushed);
         if !entry.encrypted {
             known = known.plus(entry.pushed);
         }
     }
+    let main = scopes.main_given && (!scopes.main_covered || sealed_main);
+    let threads = !scopes.exact || sealed_thread;
     Fallback {
         main: (
             server.notifications.unwrap_or(pushed.notifications),
             server.highlights.unwrap_or(pushed.mentions),
         ),
-        main_given: given,
+        main_given: true,
         threads: (0, 0),
         known_main: (known.notifications, known.mentions),
         known_threads: (0, 0),
-        use_fallback: behind || sealed,
+        use_fallback: main || threads,
     }
 }
 
@@ -2206,13 +2318,16 @@ enum Wake {
     All,
 }
 
-/// How many times one count looks at a room whose receipts keep moving
-/// under it, and how long after the room is looked at again.
-const LOOKS_PER_COUNT: u32 = 5;
-const UNSETTLED_AGAIN: Duration = Duration::from_millis(500);
-/// How many times in a row a count waits for the events of a risen
-/// homeserver count (`UNSETTLED_AGAIN` apart).
-const AWAIT_EVENTS: u32 = 6;
+/// Waits until no sync is being taken in, and gives how many were
+/// (`Client::sync_applied`).
+async fn applied_syncs(client: &Client) -> u64 {
+    let mut applied = client.sync_applied();
+    applied
+        .wait_for(|state| state.applying == 0)
+        .await
+        .map(|state| state.applied)
+        .unwrap_or_default()
+}
 
 /// How many rooms are counted at once.
 const COUNTS_AT_ONCE: usize = 8;
@@ -2223,10 +2338,10 @@ const COUNTS_AT_ONCE: usize = 8;
 /// itself only when it has never been counted). `updates` is subscribed to
 /// before the sync starts, so that no sync is missed.
 pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
-    // No history for the counts until the room list is there and the sync
-    // has settled.
-    active.book.pacer().set_open(false);
-    let opener = open_history_when_settled(active.clone());
+    // Nothing read from the stores for the counts, no history and no room
+    // readied, until the room list has been shown.
+    active.book.pacer().close_for_login();
+    let opener = open_when_list_shown(active.clone());
     let driver = Driver {
         client: active.client.clone(),
         book: active.book.clone(),
@@ -2239,47 +2354,43 @@ pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<
     futures_util::future::join(driving, opener).await;
 }
 
-/// How long the sync must bring nothing before history is fetched for the
-/// counts, and how long after the room list is running history waits at
-/// most for that.
-const SETTLED_AFTER: Duration = Duration::from_secs(2);
-const SETTLE_AT_MOST: Duration = Duration::from_secs(15);
+/// How long after the room list is loaded the counts and history wait at
+/// most for a page to say it shows the list (a page that never does, such
+/// as one hidden the whole time, holds them no longer).
+const LIST_SHOWN_AT_MOST: Duration = Duration::from_secs(60);
 
-/// Opens the pacer once the room list is loaded and running, and the sync
-/// has brought nothing for a moment; the rooms are readied from then on as
-/// well (`warm_task`).
-async fn open_history_when_settled(active: Arc<Active>) {
-    use matrix_sdk_ui::room_list_service::{RoomListLoadingState, State};
+/// Opens the counts, the history and the readying of rooms once a page
+/// shows the room list, and no sync is being taken in. Before that, a room
+/// list shows what is in memory: the published counts, or the SDK's.
+async fn open_when_list_shown(active: Arc<Active>) {
+    use matrix_sdk_ui::room_list_service::RoomListLoadingState;
     let mut loading = active.room_list.loading_state();
-    while !matches!(loading.get(), RoomListLoadingState::Loaded { .. }) {
-        if loading.next().await.is_none() {
-            return;
-        }
-    }
-    let mut states = active.sync.room_list_service().state();
-    while !matches!(states.get(), State::Running) {
-        if states.next().await.is_none() {
-            return;
-        }
-    }
-    let mut updates = active.client.subscribe_to_all_room_updates();
-    let settle = async {
-        loop {
-            let next = updates.recv();
-            let quiet = sleep(SETTLED_AFTER);
-            futures_util::pin_mut!(next, quiet);
-            match futures_util::future::select(next, quiet).await {
-                futures_util::future::Either::Left((Err(RecvError::Closed), _)) => return,
-                futures_util::future::Either::Left(_) => {}
-                futures_util::future::Either::Right(_) => return,
+    let bound = async {
+        while !matches!(loading.get(), RoomListLoadingState::Loaded { .. }) {
+            if loading.next().await.is_none() {
+                return;
             }
         }
+        sleep(LIST_SHOWN_AT_MOST).await;
     };
-    let most = sleep(SETTLE_AT_MOST);
-    futures_util::pin_mut!(settle, most);
-    futures_util::future::select(settle, most).await;
-    active.book.pacer().settle();
-    active.book.pacer().set_open(true);
+    open_when_shown(active.book.pacer().clone(), &active.client, bound).await;
+}
+
+/// `open_when_list_shown`, with what bounds the wait for the page.
+pub(super) async fn open_when_shown(
+    pacer: Arc<Pacer>,
+    client: &Client,
+    bound: impl std::future::Future<Output = ()>,
+) {
+    let mut shown = pacer.shown.subscribe();
+    let said = async {
+        let _ = shown.wait_for(|shown| *shown).await;
+    };
+    futures_util::pin_mut!(said, bound);
+    futures_util::future::select(said, bound).await;
+    applied_syncs(client).await;
+    pacer.settle();
+    pacer.set_open(true);
 }
 
 /// What `drive` counts with.
@@ -2393,7 +2504,7 @@ pub(super) async fn drive(
         rx.changed().await.ok()?;
         Some((Wake::All, rx))
     });
-    // Every room once the room list has settled: a room the store brought
+    // Every room once the room list has been shown: a room the store brought
     // back that no sync touches is counted too.
     let pacer = book.pacer().clone();
     let settled = stream::once(async move {
@@ -2426,6 +2537,11 @@ pub(super) async fn drive(
                 }
                 Wake::All => all = true,
             }
+        }
+        // Until the room list has been shown, a list shows what is in
+        // memory; every room is counted once it has been (`settled`).
+        if !book.pacer().counting() {
+            continue;
         }
         if all {
             rooms = client
@@ -2520,6 +2636,15 @@ pub(crate) fn as_unread(rules: &Rules, room: &Room, counting: &Counting) -> Unre
         local: shown.local,
         server: counting.server,
         marked_unread,
+        // v1.9.3's dot: something counted, something unread by the rules
+        // (every message is, at whatever level, and one still sealed), or
+        // the newest message of the room's own timeline unread.
+        dot: !shown.muted
+            && (shown.notifications > 0
+                || shown.mentions > 0
+                || counting.counts.messages > 0
+                || counting.latest_unread
+                || marked_unread),
     }
 }
 
