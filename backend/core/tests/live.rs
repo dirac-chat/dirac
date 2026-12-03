@@ -23,7 +23,6 @@ use dirac_core::protocol::{
         ResetIdentityParams,
     },
     devices::{DeleteDevicesParams, RenameDeviceParams},
-    events::HistoryParams,
     media::{CancelUploadParams, FileRef, UploadParams},
     notifications::ListNotificationsParams,
     profile::{SetAvatarParams, SetDisplayNameParams},
@@ -1501,6 +1500,7 @@ async fn a_new_device_recovers_the_encrypted_history() {
     let first_backend = start(&first_dir).await;
     let mut first = Ui::connect(&first_backend);
     let erin = login(&mut first, &homeserver, account).await;
+    stored_index_choice(&mut first, &erin, true).await;
     let session = first
         .subscribe::<p::SessionStream>(Some(&erin), Empty {})
         .await;
@@ -1526,12 +1526,8 @@ async fn a_new_device_recovers_the_encrypted_history() {
     let second_backend = start(&second_dir).await;
     let mut second = Ui::connect(&second_backend);
     let erin_again = login(&mut second, &homeserver, account).await;
+    stored_index_choice(&mut second, &erin_again, true).await;
     assert_eq!(erin_again, erin);
-    // What its syncs bring for the search index, from the start.
-    let second_feed = second
-        .subscribe::<p::RoomEventsStream>(Some(&erin), Empty {})
-        .await;
-    let feed_opened = tokio::time::Instant::now();
     let session = second
         .subscribe::<p::SessionStream>(Some(&erin), Empty {})
         .await;
@@ -1585,33 +1581,8 @@ async fn a_new_device_recovers_the_encrypted_history() {
         .await;
     assert_eq!(second.replica(members).keyed.len(), 1);
 
-    // The room's history comes back decrypted, page by page, for the search
-    // index: the newest event first.
-    let page = second
-        .request::<p::RoomHistory>(
-            Some(&erin),
-            HistoryParams {
-                room_id: room_id.clone(),
-                from: None,
-                limit: 50,
-            },
-        )
-        .await;
-    let diary = page
-        .events
-        .iter()
-        .find(|event| event["content"]["body"] == "dear diary")
-        .expect("the diary's message in the room's history");
-    assert_eq!(diary["type"], "m.room.message");
-    assert!(diary["event_id"].is_string() && diary["sender"] == erin.as_str());
-
-    // What a sync brings for an encrypted room is handed on decrypted too.
-    let feed = first
-        .subscribe::<p::RoomEventsStream>(Some(&erin), Empty {})
-        .await;
-    // Past the time the second device's feed gives an event that arrived
-    // before its key, so that the diary's message would have come by now.
-    tokio::time::sleep_until(feed_opened + std::time::Duration::from_secs(15)).await;
+    // What a sync brings for an encrypted room goes into each device's
+    // search index, decrypted.
     second
         .request::<p::TimelineSend>(
             Some(&erin),
@@ -1625,43 +1596,52 @@ async fn a_new_device_recovers_the_encrypted_history() {
             },
         )
         .await;
-    first
-        .wait(feed, "the new entry in the feed", |r| {
-            (r.value["roomId"] == room_id.as_str()
-                && r.value["events"].as_array().is_some_and(|events| {
-                    events.iter().any(|event| {
-                        event["type"] == "m.room.message"
-                            && event["content"]["body"] == "second entry"
-                    })
-                }))
-            .then_some(())
-        })
-        .await;
-    // The second device hands on what it wrote, but not the diary's message:
-    // that was sent before the device existed, and is the room's history,
-    // which the index takes from `room.history` for a room picked for it.
-    let bodies = |r: &support::Replica| -> Vec<String> {
-        r.values
-            .iter()
-            .filter(|delivery| delivery["roomId"] == room_id.as_str())
-            .flat_map(|delivery| delivery["events"].as_array().cloned().unwrap_or_default())
-            .filter_map(|event| event["content"]["body"].as_str().map(str::to_owned))
-            .collect()
+    let entry = |terms: &str| p::search::SearchFilter {
+        rooms: vec![room_id.to_string()],
+        terms: terms.to_owned(),
+        ..Default::default()
     };
-    let handed_on = second
-        .wait(
-            second_feed,
-            "the new entry in the second device's feed",
-            |r| {
-                let bodies = bodies(r);
-                bodies
-                    .iter()
-                    .any(|body| body == "second entry")
-                    .then_some(bodies)
+    search_until(
+        &mut first,
+        &erin,
+        entry("entry"),
+        &["second entry"],
+        "the entry, first",
+    )
+    .await;
+    search_until(
+        &mut second,
+        &erin,
+        entry("entry"),
+        &["second entry"],
+        "the entry, second",
+    )
+    .await;
+    // The second device has what it wrote, but not the diary's message: that
+    // was sent before the device existed, and is the room's history, which
+    // the index takes in for a room picked for it.
+    search_until(&mut second, &erin, entry("diary"), &[], "no diary yet").await;
+    second
+        .request::<p::SearchPickRoom>(
+            Some(&erin),
+            p::search::PickRoomParams {
+                room_id: room_id.to_string(),
+                picked: true,
             },
         )
         .await;
-    assert_eq!(handed_on, ["second entry"]);
+    // Picked, the room's history comes in decrypted, with the keys from the
+    // backup.
+    let diary = search_until(
+        &mut second,
+        &erin,
+        entry("diary"),
+        &["dear diary"],
+        "the diary from the history",
+    )
+    .await;
+    assert_eq!(diary[0]["type"], "m.room.message");
+    assert!(diary[0]["event_id"].is_string() && diary[0]["sender"] == erin.as_str());
 
     // The account's devices are listed: this one and the other, both
     // vouched for by the account now.
@@ -5613,6 +5593,16 @@ async fn a_restart_announces_only_what_comes_after_it() {
         (unread_of(r, &room_id)?.0 > AWAY as u64).then_some(())
     })
     .await;
+    // Opening the room subscribes it with a longer timeline, and Synapse
+    // then sends its latest events over: they are no news either.
+    ui.request::<p::RoomWarm>(
+        Some(&me),
+        WarmParams {
+            room_id: room_id.clone(),
+            show_hidden: false,
+        },
+    )
+    .await;
     let after = say(&mut there, "after the night".to_owned()).await;
     ui.wait(notifications, "the message after the restart", |r| {
         heard(r, &after)
@@ -7459,6 +7449,8 @@ async fn attachments_go_through_the_send_queue() {
     let (backend, host) = start_with_host(&dir).await;
     let mut ui = Ui::connect(&backend);
     let bob = login(&mut ui, &gate.url, &accounts[1]).await;
+    // The index below takes in nothing until the account has its choice.
+    stored_index_choice(&mut ui, &bob, true).await;
 
     let room_id = ui
         .request::<p::RoomCreate>(
@@ -7720,20 +7712,15 @@ async fn attachments_go_through_the_send_queue() {
     })
     .await;
 
-    // Nothing of the cancelled or refused files reached the room.
-    let history = ui
-        .request::<p::RoomHistory>(
-            Some(&bob),
-            HistoryParams {
-                room_id: room_id.clone(),
-                from: None,
-                limit: 50,
-            },
-        )
-        .await;
-    let history = serde_json::to_string(&history).unwrap();
+    // Nothing of the canceled or refused files reached the room: the
+    // account's search index, which takes in all the room says, has the text
+    // that came after them and not them.
+    let said = indexed_bodies(&mut ui, &bob, &room_id, "after the refused file").await;
     for gone in ["third.png", "fourth.png"] {
-        assert!(!history.contains(gone), "{gone} is not in the room");
+        assert!(
+            !said.iter().any(|body| body == gone),
+            "{gone} is not in the room"
+        );
     }
 
     // A file the device cannot keep goes up at once, with its progress, and
@@ -7787,19 +7774,9 @@ async fn attachments_go_through_the_send_queue() {
             .then_some(())
     })
     .await;
-    let history = ui
-        .request::<p::RoomHistory>(
-            Some(&bob),
-            HistoryParams {
-                room_id: room_id.clone(),
-                from: None,
-                limit: 50,
-            },
-        )
-        .await;
-    let history = serde_json::to_string(&history).unwrap();
+    let said = indexed_bodies(&mut ui, &bob, &room_id, "direct.png").await;
     assert!(
-        !history.contains("dropped.png"),
+        !said.iter().any(|body| body == "dropped.png"),
         "the cancelled direct file is not in the room"
     );
 
@@ -8029,6 +8006,478 @@ async fn attachments_go_through_the_send_queue() {
         .expect("the media store is readable");
     assert!(kept.is_none(), "the queued file is gone from the device");
     drop(stores);
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Files named `name` anywhere under `dir`.
+fn files_named(dir: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_named(&path, name));
+        } else if path.file_name().is_some_and(|n| n == name) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// The bodies a search finds, newest first, once they are what `want`
+/// says: the index takes in what arrives a moment after it arrives.
+async fn search_until(
+    ui: &mut Ui,
+    account: &str,
+    filter: p::search::SearchFilter,
+    want: &[&str],
+    what: &str,
+) -> Vec<Value> {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let page = ui
+            .request::<p::SearchMessages>(
+                Some(account),
+                p::search::SearchParams {
+                    filter: filter.clone(),
+                    order: p::search::SearchOrder::Newest,
+                    limit: 50,
+                    cursor: None,
+                },
+            )
+            .await;
+        let bodies: Vec<&str> = page
+            .results
+            .iter()
+            .map(|hit| hit.event["content"]["body"].as_str().unwrap_or_default())
+            .collect();
+        if bodies == want {
+            return page.results.iter().map(|hit| hit.event.clone()).collect();
+        }
+        if tokio::time::Instant::now() > deadline {
+            panic!("timed out waiting for {what}: found {bodies:?}, want {want:?}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+/// The bodies of a room's messages in the account's search index, newest
+/// first, once the index has `last`.
+/// Hands the account the app's stored choice to index, as the UI does for
+/// every account; until then it indexes nothing.
+async fn stored_index_choice(ui: &mut Ui, account: &str, enabled: bool) {
+    ui.request::<p::SearchSetIndexing>(
+        Some(account),
+        p::search::SetIndexingParams {
+            enabled,
+            only_if_unset: true,
+        },
+    )
+    .await;
+}
+
+async fn indexed_bodies(ui: &mut Ui, account: &str, room_id: &str, last: &str) -> Vec<String> {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let page = ui
+            .request::<p::SearchMessages>(
+                Some(account),
+                p::search::SearchParams {
+                    filter: p::search::SearchFilter {
+                        rooms: vec![room_id.to_owned()],
+                        ..Default::default()
+                    },
+                    order: p::search::SearchOrder::Newest,
+                    limit: 100,
+                    cursor: None,
+                },
+            )
+            .await;
+        let bodies: Vec<String> = page
+            .results
+            .iter()
+            .filter_map(|hit| hit.event["content"]["body"].as_str().map(str::to_owned))
+            .collect();
+        if bodies.iter().any(|body| body == last) {
+            return bodies;
+        }
+        if tokio::time::Instant::now() > deadline {
+            panic!("timed out waiting for {last:?} in the index: found {bodies:?}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_search_index_keeps_what_the_rooms_say() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 10, "this test needs a tenth account");
+    let dir = data_dir("search");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[9]).await;
+    let index = ui
+        .subscribe::<p::SearchIndexStream>(Some(&me), Empty {})
+        .await;
+    assert_eq!(ui.replica(index).value["enabled"], true);
+    assert!(ui.replica(index).value.get("unavailable").is_none());
+    // Nothing is indexed until the account has its choice to index or not,
+    // and what came meanwhile goes in once it has.
+    assert_eq!(ui.replica(index).value["settled"], false);
+    // The diary waits a few seconds after its message, which the sync
+    // has brought by then.
+    let room_id = diary(&mut ui, &me).await;
+    let early = ui
+        .request::<p::SearchCount>(
+            Some(&me),
+            p::search::SearchFilter {
+                terms: "diary".to_owned(),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert_eq!(early, 0, "indexed before the choice was known");
+    stored_index_choice(&mut ui, &me, true).await;
+    // A later stored choice does not undo the account's own.
+    stored_index_choice(&mut ui, &me, false).await;
+    ui.wait(index, "the choice to be known", |r| {
+        (r.value["settled"] == true && r.value["enabled"] == true).then_some(())
+    })
+    .await;
+    let in_room = |terms: &str| p::search::SearchFilter {
+        rooms: vec![room_id.clone()],
+        terms: terms.to_owned(),
+        ..Default::default()
+    };
+    // What the sync brings of an encrypted room goes in, read: whole words,
+    // in any case.
+    search_until(&mut ui, &me, in_room("DIARY"), &["dear diary"], "the diary").await;
+
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    ui.request::<p::TimelineSend>(Some(&me), send("teh quick brown fox"))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&me), send("a secret to take back"))
+        .await;
+    let fox = ui
+        .wait(timeline, "the fox to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, b)| *b == "teh quick brown fox" && item["eventId"].is_string())
+                .map(|(item, _)| item["id"].as_str().unwrap().to_owned())
+        })
+        .await;
+    let secret = ui
+        .wait(timeline, "the secret to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, b)| *b == "a secret to take back" && item["eventId"].is_string())
+                .map(|(item, _)| item["id"].as_str().unwrap().to_owned())
+        })
+        .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_room("quick"),
+        &["teh quick brown fox"],
+        "the fox",
+    )
+    .await;
+
+    // An edit replaces what the message says; a reaction is counted on it.
+    ui.request::<p::TimelineEdit>(
+        Some(&me),
+        EditParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: fox.clone(),
+            content: json!({ "msgtype": "m.text", "body": "the quick brown fox" }),
+            mentions: None,
+        },
+    )
+    .await;
+    ui.request::<p::TimelineReact>(
+        Some(&me),
+        ReactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: fox.clone(),
+            key: "🦊".to_owned(),
+            shortcode: None,
+        },
+    )
+    .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_room("teh"),
+        &[],
+        "the edit to replace the typo",
+    )
+    .await;
+    let edited = search_until(
+        &mut ui,
+        &me,
+        p::search::SearchFilter {
+            reactions: vec![p::search::ReactionPredicate {
+                keys: vec!["🦊".to_owned()],
+                sender: None,
+            }],
+            ..in_room("the")
+        },
+        &["the quick brown fox"],
+        "the edited fox with its reaction",
+    )
+    .await;
+    assert!(edited[0]["event_id"].is_string());
+
+    // A message taken back is gone from the index.
+    search_until(
+        &mut ui,
+        &me,
+        in_room("secret"),
+        &["a secret to take back"],
+        "the secret",
+    )
+    .await;
+    ui.request::<p::TimelineRedact>(
+        Some(&me),
+        RedactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: secret,
+            reason: None,
+        },
+    )
+    .await;
+    search_until(&mut ui, &me, in_room("secret"), &[], "the secret to go").await;
+
+    // With indexing off nothing goes in, but what is taken back still goes
+    // out; a room picked has its history fetched once it is on again.
+    ui.request::<p::TimelineSend>(Some(&me), send("a note to take back while off"))
+        .await;
+    let note = ui
+        .wait(timeline, "the note to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, b)| {
+                    *b == "a note to take back while off" && item["eventId"].is_string()
+                })
+                .map(|(item, _)| item["id"].as_str().unwrap().to_owned())
+        })
+        .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_room("note"),
+        &["a note to take back while off"],
+        "the note",
+    )
+    .await;
+    ui.request::<p::SearchSetIndexing>(
+        Some(&me),
+        p::search::SetIndexingParams {
+            enabled: false,
+            only_if_unset: false,
+        },
+    )
+    .await;
+    ui.wait(index, "indexing to be off", |r| {
+        (r.value["enabled"] == false).then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineRedact>(
+        Some(&me),
+        RedactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: note,
+            reason: None,
+        },
+    )
+    .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_room("note"),
+        &[],
+        "the note to go while off",
+    )
+    .await;
+    ui.request::<p::TimelineSend>(Some(&me), send("written while nobody indexed"))
+        .await;
+    ui.wait(timeline, "the unindexed message to be sent", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, b)| *b == "written while nobody indexed" && item["eventId"].is_string())
+            .map(|_| ())
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    search_until(&mut ui, &me, in_room("nobody"), &[], "nothing while off").await;
+    ui.request::<p::SearchSetIndexing>(
+        Some(&me),
+        p::search::SetIndexingParams {
+            enabled: true,
+            only_if_unset: false,
+        },
+    )
+    .await;
+    ui.request::<p::SearchPickRoom>(
+        Some(&me),
+        p::search::PickRoomParams {
+            room_id: room_id.clone(),
+            picked: true,
+        },
+    )
+    .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_room("nobody"),
+        &["written while nobody indexed"],
+        "the room's history",
+    )
+    .await;
+    ui.wait(index, "the room's history to be complete", |r| {
+        r.value["rooms"]
+            .as_array()?
+            .iter()
+            .find(|room| room["roomId"] == room_id.as_str())
+            .filter(|room| room["history"] == "complete" && room["picked"] == true)
+            .map(|_| ())
+    })
+    .await;
+    // The history did not bring back what was taken back, nor the edit as
+    // a message of its own.
+    search_until(
+        &mut ui,
+        &me,
+        in_room("secret"),
+        &[],
+        "the secret to stay gone",
+    )
+    .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_room("fox"),
+        &["the quick brown fox"],
+        "one fox",
+    )
+    .await;
+
+    // A room that is not encrypted goes in only when picked.
+    let open_room = ui
+        .request::<p::RoomCreate>(
+            Some(&me),
+            CreateRoomParams {
+                request: json!({ "name": "Open" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the open room", |r| {
+        r.keyed.get(&open_room).map(|_| ())
+    })
+    .await;
+    ui.request::<p::TimelineSend>(
+        Some(&me),
+        SendParams {
+            room_id: open_room.clone(),
+            ..send("an open letter")
+        },
+    )
+    .await;
+    let in_open = p::search::SearchFilter {
+        rooms: vec![open_room.clone()],
+        terms: "letter".to_owned(),
+        ..Default::default()
+    };
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    search_until(
+        &mut ui,
+        &me,
+        in_open.clone(),
+        &[],
+        "nothing of the open room",
+    )
+    .await;
+    ui.request::<p::SearchPickRoom>(
+        Some(&me),
+        p::search::PickRoomParams {
+            room_id: open_room.clone(),
+            picked: true,
+        },
+    )
+    .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_open.clone(),
+        &["an open letter"],
+        "the open room's history",
+    )
+    .await;
+
+    // A room left is not searched, whoever asks for it; a room forgotten
+    // leaves the index.
+    ui.request::<p::RoomLeave>(
+        Some(&me),
+        RoomParams {
+            room_id: open_room.clone(),
+        },
+    )
+    .await;
+    search_until(
+        &mut ui,
+        &me,
+        in_open.clone(),
+        &[],
+        "the left room unsearched",
+    )
+    .await;
+    ui.request::<p::RoomForget>(
+        Some(&me),
+        RoomParams {
+            room_id: open_room.clone(),
+        },
+    )
+    .await;
+    ui.wait(index, "the forgotten room to leave the index", |r| {
+        (!r.value["rooms"]
+            .as_array()?
+            .iter()
+            .any(|room| room["roomId"] == open_room.as_str()))
+        .then_some(())
+    })
+    .await;
+
+    // The index lives with the account's stores and goes with them.
+    assert_eq!(files_named(&dir, "search.sqlite3").len(), 1);
+    ui.request::<p::AuthLogout>(Some(&me), Empty {}).await;
+    assert!(
+        files_named(&dir, "search.sqlite3").is_empty(),
+        "the index is deleted with the stores"
+    );
 
     drop(ui);
     backend.shutdown().await;

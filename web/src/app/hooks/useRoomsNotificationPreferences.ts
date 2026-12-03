@@ -1,10 +1,11 @@
-import { createContext, useContext, useMemo } from 'react';
+import { createContext, useContext, useMemo, useSyncExternalStore } from 'react';
 import { Icons, IconSrc } from 'folds';
 import { useAtomValue } from 'jotai';
 import { mDirectAtom } from '../state/mDirectList';
 import { allRoomsAtom } from '../state/room-list/roomList';
 import { allInvitesAtom } from '../state/room-list/inviteList';
-import { useRooms } from './useRooms';
+import { useAccount, useReplica } from '../../backend/hooks';
+import { encryptedRoomIds } from '../state/rooms';
 import { RoomToUnread, Unread } from '../../types/matrix/room';
 import { useNotificationSettings } from './useNotificationSettings';
 import {
@@ -40,8 +41,11 @@ export const useRoomsNotificationPreferencesContext = (): RoomsNotificationPrefe
 };
 
 export const useRoomsNotificationPreferences = (): RoomsNotificationPreferences => {
-  const rooms = useRooms();
-  // The lookup does not change when rooms do; the lists of room IDs do.
+  const replica = useReplica();
+  const account = useAccount();
+  const store = useMemo(() => replica.store('rooms', {}, account), [replica, account]);
+  // Changes only when a room turns encryption on, not with every room change.
+  const encryptedRooms = useSyncExternalStore(store.subscribe, () => encryptedRoomIds(store));
   const joinedRooms = useAtomValue(allRoomsAtom);
   const invitedRooms = useAtomValue(allInvitesAtom);
   const directRooms = useAtomValue(mDirectAtom);
@@ -52,7 +56,7 @@ export const useRoomsNotificationPreferences = (): RoomsNotificationPreferences 
 
     [...joinedRooms, ...invitedRooms].forEach((roomId) => {
       const direct = directRooms.has(roomId);
-      const encrypted = rooms.get(roomId)?.encrypted === true;
+      const encrypted = encryptedRooms.has(roomId);
       let target: NotificationTarget = 'room';
       if (direct && encrypted) target = 'encrypted_dm';
       else if (direct) target = 'dm';
@@ -77,7 +81,7 @@ export const useRoomsNotificationPreferences = (): RoomsNotificationPreferences 
         return override?.specialMessages ?? maxGlobalSpecialLevel;
       },
     };
-  }, [rooms, joinedRooms, invitedRooms, directRooms, notificationSettings]);
+  }, [encryptedRooms, joinedRooms, invitedRooms, directRooms, notificationSettings]);
 };
 
 export enum RoomNotificationMode {

@@ -33,6 +33,7 @@ declare global {
     freeValues: any;
     heard: any;
     heldDatabase: any;
+    heldIndexFile: any;
     heldStore: any;
     hiddenListWrites: any;
     loginHarness: any;

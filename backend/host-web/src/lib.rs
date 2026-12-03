@@ -20,12 +20,15 @@ use dirac_core::{
     AccountBackend, AppBackend, Connection, Emitter, Host, MediaSession,
     account::{Claim, Claims, wipe_stored},
     app::pending_key,
+    host::IndexFailure,
 };
+use dirac_index::model::{Op, Reply};
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
     AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Capability, Command, Down,
     HostKind, Request, Scope, Subscribe, Up,
     accounts::{AccountSummary, BeginLogin, Removed},
+    search::IndexUnavailable,
 };
 use futures_util::{
     future::{Either, select},
@@ -71,6 +74,37 @@ extern "C" {
     async fn try_lock(name: &str) -> JsValue;
     #[wasm_bindgen(js_name = deletesSettled)]
     async fn deletes_settled() -> JsValue;
+    #[wasm_bindgen(js_name = indexAttach)]
+    fn index_attach(port: JsValue);
+    #[wasm_bindgen(js_name = indexDetach)]
+    fn index_detach();
+    #[wasm_bindgen(js_name = indexRequest, catch)]
+    async fn index_request(op: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(js_name = indexDestroy, catch)]
+    async fn index_destroy(dir: &str) -> Result<(), JsValue>;
+}
+
+/// Takes the port to this account's search index, in the dedicated worker a
+/// tab started for it (see `web/src/backend/indexWorker.ts`).
+#[wasm_bindgen(js_name = attachIndex)]
+pub fn attach_index(port: JsValue) {
+    index_attach(port);
+}
+
+/// The tab ended this account's index worker and starts another.
+#[wasm_bindgen(js_name = detachIndex)]
+pub fn detach_index() {
+    index_detach();
+}
+
+/// Why the index worker could not answer, from its error message.
+fn index_failure(message: String) -> IndexFailure {
+    match message.strip_prefix("unavailable:") {
+        Some("noStorage") => IndexFailure::Unavailable(IndexUnavailable::NoStorage),
+        Some("opening") => IndexFailure::Unavailable(IndexUnavailable::Opening),
+        Some(_) => IndexFailure::Unavailable(IndexUnavailable::Failed),
+        None => IndexFailure::Failed(message),
+    }
 }
 
 /// A wait for the Web Lock a worker holds for as long as it runs, and then
@@ -124,6 +158,12 @@ impl Drop for WorkerLock {
 fn bus_name(build: &str) -> String {
     format!("dirac-backend:{build}")
 }
+/// The directory of the search index of the account in `slot`, in the
+/// origin's private file system: the one `dirac-index-web` keeps it in.
+fn index_directory(slot: &str) -> String {
+    format!(".dirac-search/{slot}")
+}
+
 /// The name of the hub worker. Account workers are named by `ACCOUNT_PREFIX`
 /// and their slot.
 const HUB: &str = "dirac-hub";
@@ -239,10 +279,37 @@ impl Host for WebHost {
         Self::store_prefix(slot)
     }
 
+    fn keeps_search_index(&self) -> bool {
+        true
+    }
+
+    async fn search_index(&self, _slot: &str, op: Op) -> Result<Reply, IndexFailure> {
+        let op = serde_json::to_string(&op).map_err(|e| IndexFailure::Failed(e.to_string()))?;
+        let reply = index_request(&op)
+            .await
+            .map_err(|error| index_failure(js_error(error)))?;
+        serde_json::from_str(&reply.as_string().unwrap_or_default())
+            .map_err(|e| IndexFailure::Failed(e.to_string()))
+    }
+
     async fn delete_stores(&self, slot: &str) -> Result<(), String> {
         // The SDK names its databases `<location>::<store>`.
         self.write(delete_databases(&format!("{}::", Self::store_prefix(slot))))
+            .await?;
+        // The search index, in the origin's private file system. Where the
+        // browser has none there is none to delete. A login on the slot
+        // deletes what may be left anyway, and an index that is not its
+        // account's is never opened (`Op::Claim`).
+        match self.write(index_destroy(&index_directory(slot))).await {
+            Err(error) if error.starts_with("unavailable:noStorage") => Ok(()),
+            other => other,
+        }
+    }
+
+    async fn clear_search_index(&self, slot: &str) -> Result<(), IndexFailure> {
+        self.write(index_destroy(&index_directory(slot)))
             .await
+            .map_err(index_failure)
     }
 
     async fn load(&self, key: &str) -> Result<Option<String>, String> {
@@ -835,10 +902,21 @@ impl Hub {
             let Ok(release) = release.dyn_into::<js_sys::Function>() else {
                 continue;
             };
+            // What the slot holds goes first: a login forgotten while its
+            // stores or search index could not be deleted would leave them
+            // with nothing to delete them later. Until they are gone, the
+            // login stays, and the next start tries again. Its session, if
+            // any, is kept for `prune_abandoned` to move.
+            if let Err(error) = host.delete_stores(&slot).await {
+                tracing::warn!(%error, %slot, "could not delete what an unfinished login left");
+                let _ = release.call0(&JsValue::NULL);
+                continue;
+            }
             match app.prune_abandoned(&slot).await {
                 Ok(true) => {
-                    let _ = host.remove(&format!("session/{slot}")).await;
-                    let _ = host.delete_stores(&slot).await;
+                    if let Err(error) = host.remove(&format!("session/{slot}")).await {
+                        tracing::warn!(%error, %slot, "could not delete an unfinished login's session");
+                    }
                 }
                 Ok(false) => {}
                 Err(error) => tracing::warn!(%error, %slot, "could not forget an unfinished login"),

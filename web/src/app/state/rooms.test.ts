@@ -7,6 +7,7 @@ import {
   allParents,
   byActivity,
   byName,
+  encryptedRoomIds,
   roomAvatarMxc,
   roomIdForAlias,
   roomToParentsOf,
@@ -164,4 +165,28 @@ test('a direct chat shows the other person unless nobody has a picture', () => {
     roomAvatarMxc(room('!dm2:x', { avatarUrl: 'mxc://example.org/room' }), true),
     'mxc://example.org/room'
   );
+});
+
+/** A room list that is a new array after each change, as the replica's is. */
+const listOf = (list: RoomSummary[]) => ({ all: () => list });
+
+test('a room that turns encryption on is counted as encrypted from then on', () => {
+  const before = encryptedRoomIds(listOf([room('!plain:example.org', { encrypted: false })]));
+  assert.equal(before.has('!plain:example.org'), false);
+  const after = encryptedRoomIds(listOf([room('!plain:example.org', { encrypted: true })]));
+  assert.equal(after.has('!plain:example.org'), true);
+  assert.notEqual(after, before, 'a new set, so notification targets are worked out again');
+});
+
+test('a change that leaves encryption alone keeps the same set of encrypted rooms', () => {
+  const first = encryptedRoomIds(
+    listOf([room('!secret:example.org', { encrypted: true }), room('!plain:example.org')])
+  );
+  const renamed = encryptedRoomIds(
+    listOf([
+      room('!secret:example.org', { encrypted: true, name: 'Renamed' }),
+      room('!plain:example.org'),
+    ])
+  );
+  assert.equal(renamed, first);
 });

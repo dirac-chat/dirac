@@ -1,0 +1,228 @@
+// The worker that holds the message search index of one account in the
+// browser. SQLite keeps the index in the origin's private file system,
+// through file handles only a dedicated worker may open, while the account's
+// backend runs in a shared worker. So one tab per account starts this worker
+// (`webTransport.ts`, which elects that tab with a Web Lock) and hands the
+// account's worker a port to it; the account's backend sends its requests
+// through that port (`backend/host-web/src/glue.js`).
+
+import init, { IndexDb, indexDirectory } from 'dirac-index-web';
+
+type Ask = { t: 'op'; id: number; op: string } | { t: 'destroy'; id: number };
+
+/** How often, and how far apart, opening is tried while another worker lets go. */
+const OPEN_TRIES = 40;
+const OPEN_PAUSE_MS = 500;
+/** How long opening may take before the worker stops saying it answers. */
+const OPEN_PATIENCE_MS = 25_000;
+
+const pause = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+const noStorage = (error: unknown) => String(error).startsWith('noStorage');
+
+let slot = '';
+let db: IndexDb | undefined;
+/** Opening the index failed for good here: a new worker may do better. */
+let failed = false;
+/** Since when the index is being opened. */
+let openingSince: number | undefined;
+/** Set by a browser suite: requests are carried out and their answers lost. */
+let holding = false;
+
+/**
+ * Tells the tab a request of the index starts (`on`) or ended. The worker
+ * cannot answer the tab's pings while the index works, which can take a
+ * while for a large room deleted, and the tab waits longer for a worker
+ * that is at work.
+ */
+const busy = (on: boolean) => {
+  // A worker held by a browser suite says nothing at all.
+  if (holding) return;
+  (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
+    t: 'busy',
+    on,
+  });
+};
+
+/**
+ * Opens the index. The worker of a tab that just closed may still hold its
+ * files for a moment: opening is tried again until it lets go.
+ */
+async function openTrying(): Promise<IndexDb> {
+  let last: unknown;
+  for (let attempt = 0; attempt < OPEN_TRIES; attempt += 1) {
+    busy(true);
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      return await IndexDb.open(slot);
+    } catch (error) {
+      if (noStorage(error)) throw error;
+      last = error;
+      // eslint-disable-next-line no-await-in-loop
+      await pause(OPEN_PAUSE_MS);
+    } finally {
+      busy(false);
+    }
+  }
+  throw last;
+}
+
+async function open(): Promise<IndexDb> {
+  openingSince ??= Date.now();
+  try {
+    return await openTrying();
+  } finally {
+    openingSince = undefined;
+  }
+}
+
+/** Removes the index's directory, once nothing holds its files. */
+async function removeDirectory() {
+  const root = await navigator.storage.getDirectory();
+  const [parent, name] = indexDirectory(slot).split('/');
+  try {
+    const directory = await root.getDirectoryHandle(parent);
+    await directory.removeEntry(name, { recursive: true });
+  } catch (error) {
+    if ((error as DOMException)?.name !== 'NotFoundError') throw error;
+  }
+}
+
+async function answer(port: MessagePort, ask: Ask) {
+  busy(true);
+  try {
+    if (ask.t === 'destroy') {
+      db?.destroy();
+      db?.free();
+      db = undefined;
+      await removeDirectory();
+      if (!holding) port.postMessage({ t: 'reply', id: ask.id, ok: true, reply: '"done"' });
+      return;
+    }
+    if (!db) db = await open();
+    const reply = db.handle(ask.op);
+    if (ask.op === '"close"') {
+      db.free();
+      db = undefined;
+    }
+    if (!holding) port.postMessage({ t: 'reply', id: ask.id, ok: true, reply });
+  } catch (error) {
+    port.postMessage({ t: 'reply', id: ask.id, ok: false, error: String(error) });
+  } finally {
+    busy(false);
+  }
+}
+
+/**
+ * Lets go of the index's files once the account's worker is gone, which
+ * its Web Lock tells: the lock is asked for now, behind that worker, so
+ * this worker has it, and has closed the files, before anyone else who
+ * asks for it later, such as a removal of the account. Then this worker
+ * ends, and the tab lets another start when it is wanted.
+ */
+const endWithTheAccount = () => {
+  const locks = (globalThis as unknown as { navigator?: { locks?: LockManager } }).navigator?.locks;
+  if (!locks) return;
+  locks.request(`dirac-worker:dirac-account-${slot}`, () => {
+    db?.free();
+    db = undefined;
+    (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
+      t: 'ended',
+    });
+    (globalThis as unknown as { close: () => void }).close();
+  });
+};
+
+const start = async (port: MessagePort) => {
+  // One request at a time, in the order they came. The index opens with
+  // the first, which comes from the account's worker once it runs: a worker
+  // that is never asked anything holds no files.
+  let queue: Promise<unknown> = init();
+  let asked = false;
+  const opened = async () => {
+    if (db) return;
+    try {
+      db = await open();
+    } catch (error) {
+      if (!noStorage(error)) failed = true;
+      port.postMessage({
+        t: 'unavailable',
+        why: noStorage(error) ? 'noStorage' : 'failed',
+        error: String(error),
+      });
+      throw error;
+    }
+  };
+  // eslint-disable-next-line no-param-reassign
+  port.onmessage = (event: MessageEvent<Ask>) => {
+    const ask = event.data;
+    if (!asked) {
+      asked = true;
+      endWithTheAccount();
+    }
+    queue = queue.then(async () => {
+      if (ask.t === 'op') {
+        try {
+          await opened();
+        } catch {
+          return;
+        }
+      }
+      await answer(port, ask);
+    });
+  };
+};
+
+const scope = globalThis as unknown as {
+  onmessage: ((event: MessageEvent<{ t?: string; slot?: string; ms?: number }>) => void) | null;
+};
+
+scope.onmessage = (event) => {
+  // The tab asks now and then whether this worker still answers.
+  // It answers only once a query of the index went through, or while it
+  // holds none and is not opening one: a worker whose index stopped
+  // answering, or could not be opened, says nothing, and is replaced.
+  if (event.data?.t === 'ping') {
+    if (failed || holding) return;
+    if (db) {
+      try {
+        db.handle('"cuts"');
+      } catch {
+        return;
+      }
+    } else if (openingSince !== undefined && Date.now() - openingSince > OPEN_PATIENCE_MS) {
+      return;
+    }
+    (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
+      t: 'pong',
+      open: !!db,
+    });
+    return;
+  }
+  // The browser suites break this worker on purpose; never in a production
+  // build.
+  if (import.meta.env.DEV && event.data?.t === 'hold') {
+    holding = true;
+    return;
+  }
+  // Works without a pause for as long as a slow request of the index.
+  if (import.meta.env.DEV && event.data?.t === 'stall') {
+    busy(true);
+    const until = Date.now() + Number(event.data.ms);
+    while (Date.now() < until) {
+      // Nothing else runs meanwhile, as in a request.
+    }
+    busy(false);
+    return;
+  }
+  if (import.meta.env.DEV && event.data?.t === 'crash') {
+    throw new Error('broken on purpose by a test');
+  }
+  const [port] = event.ports;
+  if (event.data?.t !== 'open' || typeof event.data.slot !== 'string' || !port) return;
+  slot = event.data.slot;
+  start(port);
+};

@@ -98,33 +98,14 @@ try {
       assert.equal(await pageOverflow(page), 0);
 
       // Rows keep their page as their message counts change.
-      await page.evaluate(() =>
-        window.searchHarness.client.indexEvents(
-          Array.from({ length: 30 }, (_, i) => ({
-            eventId: `$grow-${i}`,
-            roomId: '!e-indexed:test',
-            sender: '@other:test',
-            originServerTs: 100 + i,
-            type: 'm.room.message',
-            contentKind: 'message',
-            msgtype: 'm.text',
-            body: 'grow',
-            searchText: 'grow',
-            effectiveContent: { body: 'grow' },
-            mentionsRoom: false,
-            mentionsUser: false,
-            mentions: [],
-            hasUrl: false,
-            hasMedia: false,
-            hasAttachment: false,
-            hasPoll: false,
-            hasSticker: false,
-            urls: [],
-          }))
-        )
-      );
+      await page.evaluate(() => window.searchHarness.grow('!e-indexed:test', 30));
       await page.getByText('35 indexed messages').waitFor({ timeout: 5000 });
       assert.deepEqual(await rowNames(page), ['!e-indexed:test', '!o-stale:test']);
+
+      // A room renamed while the list is open shows its new name.
+      await page.getByText('Echo indexed', { exact: true }).waitFor();
+      await page.evaluate(() => window.searchHarness.rename('!e-indexed:test', 'Echo renamed'));
+      await page.getByText('Echo renamed', { exact: true }).waitFor({ timeout: 5000 });
 
       // Open the picker; Escape (desktop) or Back (mobile) closes only the picker.
       const indexButton = page.getByRole('button', { name: 'Index a Room', exact: true });
@@ -157,8 +138,8 @@ try {
       await page.getByText('!m-pick:test', { exact: true }).waitFor();
       assert.deepEqual(await rowNames(page), ['!e-indexed:test', '!m-pick:test', '!o-stale:test']);
       const roomStatus = (roomId) =>
-        page.evaluate((id) => window.searchHarness.client.getRoomStatus(id), roomId);
-      assert.equal((await roomStatus('!m-pick:test')).backfetchEnabled, true);
+        page.evaluate((id) => window.searchHarness.roomStatus(id), roomId);
+      assert.equal((await roomStatus('!m-pick:test')).picked, true);
       assert.equal(await page.getByText('0 indexed messages', { exact: true }).count(), 1);
 
       // A toggle error replaces the count line instead of growing the row.
@@ -170,13 +151,15 @@ try {
 
       // Switching backfetch off again keeps a picked room with no messages listed.
       await activate(rowSwitch(page, '!m-pick:test'));
-      await page.waitForFunction(async () => {
-        const status = await window.searchHarness.client.getRoomStatus('!m-pick:test');
-        return status && !status.backfetchEnabled;
+      await page.waitForFunction(() => {
+        const status = window.searchHarness.roomStatus('!m-pick:test');
+        return status && !status.picked;
       });
-      await page.waitForTimeout(3500); // One polling interval.
       assert.deepEqual(await rowNames(page), ['!e-indexed:test', '!m-pick:test', '!o-stale:test']);
-      assert.equal(await rowSwitch(page, '!m-pick:test').getAttribute('aria-checked'), 'false');
+      // The switch follows once the index's new state reaches the page.
+      await rowSwitch(page, '!m-pick:test')
+        .locator('xpath=self::*[@aria-checked="false"]')
+        .waitFor({ timeout: 5_000 });
       await page.getByText('5-7 of 7', { exact: true }).waitFor();
 
       // Picking a room on another page jumps back to it.
@@ -186,7 +169,7 @@ try {
       await search.waitFor({ state: 'detached' });
       await page.getByText('!a-indexed:test', { exact: true }).waitFor();
       assert.equal((await rowNames(page))[0], '!a-indexed:test');
-      assert.equal((await roomStatus('!a-indexed:test')).backfetchEnabled, true);
+      assert.equal((await roomStatus('!a-indexed:test')).picked, true);
 
       // A room whose timeline never loads reports the error in the picker, even
       // when the picker was dismissed while the pick was still running.
@@ -204,6 +187,19 @@ try {
       await search.waitFor({ state: 'detached' });
       assert.equal(await page.getByTestId('settings-state').textContent(), 'open');
 
+      // Switched off, what is indexed stays listed, and can be deleted;
+      // nothing more is picked meanwhile.
+      const indexing = page.getByRole('switch').first();
+      await activate(indexing);
+      await indexButton.waitFor({ state: 'detached' });
+      await page.getByText('!a-indexed:test', { exact: true }).waitFor();
+      assert.equal(await rowSwitch(page, '!a-indexed:test').isDisabled(), true);
+      const deleteButtons = page.getByRole('button', { name: 'Delete', exact: true });
+      assert.ok((await deleteButtons.count()) > 0, 'nothing to delete with while off');
+      assert.equal(await deleteButtons.first().isEnabled(), true);
+      await activate(indexing);
+      await indexButton.waitFor();
+
       // Back from the page still behaves as before on mobile: page -> menu -> closed.
       if (mobile) {
         await page.goBack();
@@ -218,6 +214,7 @@ try {
         await page.getByTestId('settings-state').filter({ hasText: 'closed' }).waitFor();
       }
 
+      assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
       assert.deepEqual(errors, []);
       await context.close();
     }
@@ -236,6 +233,7 @@ try {
       await page.getByText('!z-pick:test', { exact: true }).waitFor();
       await page.getByRole('button', { name: 'Next', exact: true }).waitFor();
       assert.equal(await pageOverflow(page), 0);
+      assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
       assert.deepEqual(errors, []);
       await context.close();
     }

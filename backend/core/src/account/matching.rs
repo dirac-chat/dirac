@@ -534,7 +534,7 @@ fn links_to_user(href: &str) -> Option<matrix_sdk::ruma::OwnedUserId> {
     matrix_sdk::ruma::OwnedUserId::try_from(id).ok()
 }
 
-fn formatted_body(content: &Value) -> Option<&str> {
+pub(crate) fn formatted_body(content: &Value) -> Option<&str> {
     (content.get("format").and_then(Value::as_str) == Some("org.matrix.custom.html"))
         .then(|| content.get("formatted_body").and_then(Value::as_str))
         .flatten()
@@ -654,7 +654,7 @@ fn shown_text(
 /// `> <@user:server>`, up to the empty line after them. A quote later in a
 /// message is the message's own, and so is one whose first line names no
 /// sender between `<` and `>`.
-fn without_reply_quote(body: &str) -> &str {
+pub(crate) fn without_reply_quote(body: &str) -> &str {
     let Some(first) = body.strip_prefix("> <") else {
         return body;
     };
