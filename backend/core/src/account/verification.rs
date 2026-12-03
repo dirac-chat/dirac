@@ -1280,12 +1280,14 @@ impl Verifications {
                     VerificationRequestState::Requested {
                         other_device_data, ..
                     } => {
-                        this.update(&request, |v| other_device!(v, &other_device_data));
+                        this.update_unless_ended(request.flow_id(), |v| {
+                            other_device!(v, &other_device_data)
+                        });
                     }
                     VerificationRequestState::Ready {
                         other_device_data, ..
                     } => {
-                        this.update(&request, |v| {
+                        this.update_unless_ended(request.flow_id(), |v| {
                             other_device!(v, &other_device_data);
                             v.phase = VerificationPhase::Ready;
                         });
@@ -1375,7 +1377,7 @@ impl Verifications {
             .is_some_and(|flow| flow.request.flow_id() == request.flow_id() && flow.can_scan);
         let theirs = request.their_supported_methods().unwrap_or_default();
         let scan = can_scan && theirs.contains(&VerificationMethod::QrCodeShowV1);
-        self.update(request, |v| v.can_scan = scan);
+        self.update_unless_ended(request.flow_id(), |v| v.can_scan = scan);
         if !theirs.contains(&VerificationMethod::QrCodeScanV1) {
             return scan;
         }
@@ -1771,6 +1773,14 @@ impl Verifications {
         change: impl FnOnce(&mut Verification),
     ) -> bool {
         self.update_flow(request.flow_id(), change)
+    }
+
+    /// The same as `update`, by flow ID, unless the UIs were told that the
+    /// verification ended: a state of the request read before an end said
+    /// here, such as another device of the account taking it up, is shown
+    /// only after it, and never takes the end back.
+    fn update_unless_ended(&self, flow_id: &str, change: impl FnOnce(&mut Verification)) -> bool {
+        self.update_flow(flow_id, |v| unless_ended(v, change))
     }
 
     /// The same as `update`, by flow ID.
@@ -2616,6 +2626,44 @@ mod tests {
         let ended = verifications.state.borrow().clone().unwrap();
         assert_eq!(ended.phase, VerificationPhase::Cancelled);
         assert_eq!(ended.ended_elsewhere, Some(EndedElsewhere::Canceled));
+    }
+
+    /// Another device of the account took the request up, which the UIs were
+    /// told. A state of the request read before that, shown after it, does
+    /// not take the end back.
+    #[test]
+    fn a_state_read_before_an_end_said_here_never_takes_it_back() {
+        let verifications = Verifications::new(tokio::sync::broadcast::channel(1).0);
+        verifications.state.send_replace(Some(Verification {
+            flow_id: "$request".to_owned(),
+            incoming: true,
+            other_user_id: "@bob:example.org".to_owned(),
+            room_id: Some("!dm:example.org".to_owned()),
+            other_device_id: None,
+            other_device_name: None,
+            phase: VerificationPhase::Requested,
+            qr_code: None,
+            can_scan: false,
+            scanned: None,
+            emojis: None,
+            decimals: None,
+            cancel_reason: None,
+            cancelled_here: false,
+            keys_mismatched: false,
+            device_only: None,
+            device_verified: false,
+            ended_elsewhere: None,
+        }));
+        let dm = room_id!("!dm:example.org");
+        assert!(verifications.taken_elsewhere(dm, "$request", EndedElsewhere::Answered));
+        let ended = verifications.state.borrow().clone();
+
+        // The request's ready state, read before the end, comes after it.
+        assert!(!verifications.update_unless_ended("$request", |v| {
+            v.phase = VerificationPhase::Ready;
+            v.can_scan = true;
+        }));
+        assert_eq!(verifications.state.borrow().clone(), ended);
     }
 
     /// Another device's answer after this device's own is the spare one: the
