@@ -157,14 +157,20 @@ fn discovery_where(https_only: bool, server: &str, proxy: Option<String>) -> Res
 
 /// An HTTP client as the SDK builds its own (`HttpSettings::make_client`:
 /// the same agent, TLS floor, keep-alive and timeout), with `proxy` if there
-/// is one, and where cleartext is refused, redirects kept [`secure`]. For
-/// requests of the backend's own, such as asking why a homeserver cannot be
-/// reached, it is what the SDK's client would meet.
+/// is one. For requests of the backend's own, such as asking why a
+/// homeserver cannot be reached, it is what the SDK's client would meet.
+///
+/// Where cleartext is refused, redirects are kept [`secure`], and the http
+/// it allows reaches this device and nothing else: `localhost` is this
+/// device's loopback address whatever a name server says, and http goes to
+/// it directly, never through a proxy (neither one from the environment nor
+/// the one given, which carries https only).
 pub(crate) fn client(proxy: Option<String>) -> Result<reqwest::Client> {
     client_where(HTTPS_ONLY, proxy)
 }
 
 fn client_where(https_only: bool, proxy: Option<String>) -> Result<reqwest::Client> {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
     let mut client = reqwest::Client::builder()
         .user_agent("matrix-rust-sdk")
         .min_tls_version(reqwest::tls::Version::TLS_1_2)
@@ -173,12 +179,23 @@ fn client_where(https_only: bool, proxy: Option<String>) -> Result<reqwest::Clie
         .http2_keep_alive_while_idle(true)
         .timeout(std::time::Duration::from_secs(30));
     if https_only {
-        client = client.redirect(redirects());
+        client = client.redirect(redirects()).no_proxy().resolve_to_addrs(
+            "localhost",
+            // Port 0: the URL's port is used.
+            &[
+                SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+            ],
+        );
     }
     if let Some(proxy) = proxy {
-        let proxy = reqwest::Proxy::all(proxy.as_str())
+        let all = reqwest::Proxy::all(proxy.as_str())
             .map_err(|error| BackendError::internal(format!("the proxy: {error}")))?;
-        client = client.proxy(proxy);
+        client = client.proxy(if https_only {
+            reqwest::Proxy::custom(move |url| (url.scheme() != "http").then(|| proxy.clone()))
+        } else {
+            all
+        });
     }
     client
         .build()
@@ -462,5 +479,50 @@ mod tests {
         discover(false, &format!("http:{address}")).await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(cleartext.load(Ordering::SeqCst) > 0, "the SDK sent nothing");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn allowed_cleartext_goes_straight_to_this_device_and_never_through_a_proxy() {
+        use std::sync::atomic::Ordering;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (proxy, proxied, _) = watched(std::net::Ipv4Addr::LOCALHOST.into()).await;
+        let homeserver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = homeserver.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = homeserver.accept().await {
+                let mut request = [0u8; 1024];
+                let _ = socket.read(&mut request).await;
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    )
+                    .await;
+            }
+        });
+        let client = client_where(true, Some(format!("http://{proxy}"))).unwrap();
+        for host in ["localhost", "LOCALHOST", "127.0.0.1"] {
+            let answer = client
+                .get(format!("http://{host}:{port}/_matrix/client/versions"))
+                .send()
+                .await
+                .unwrap_or_else(|error| panic!("{host}: {error}"));
+            assert_eq!(answer.status(), 200, "{host}");
+        }
+        assert_eq!(
+            proxied.load(Ordering::SeqCst),
+            0,
+            "http went through the proxy"
+        );
+        // https still goes through the proxy given.
+        let _ = client
+            .get("https://matrix.example.org/_matrix/client/versions")
+            .timeout(std::time::Duration::from_secs(2))
+            .send()
+            .await;
+        assert_eq!(
+            proxied.load(Ordering::SeqCst),
+            1,
+            "https did not use the proxy"
+        );
     }
 }
