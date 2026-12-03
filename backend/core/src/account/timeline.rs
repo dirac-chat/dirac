@@ -6,7 +6,7 @@
 //! the JSON the SDK kept.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
 };
 
@@ -402,12 +402,13 @@ fn previous_contents(item: &EventTimelineItem, earlier: &Earlier) -> Vec<Json> {
 /// Finds what the edited messages among the items said before their latest
 /// edit: the original content, and the earlier edits by the same sender
 /// that the room's event cache holds. A message is looked up once for each
-/// latest edit it gets.
+/// latest edit it gets. Returns the messages it looked up.
 async fn look_up_earlier(
     room: &matrix_sdk::Room,
     items: &eyeball_im::Vector<Arc<SdkItem>>,
     earlier: &mut Earlier,
-) {
+) -> HashSet<OwnedEventId> {
+    let mut looked_up = HashSet::new();
     let mut cache = None;
     for event in items.iter().filter_map(|item| item.as_event()) {
         let (Some(event_id), Some(edit_id)) = (event.event_id(), latest_edit_id(event)) else {
@@ -451,15 +452,17 @@ async fn look_up_earlier(
             .chain(edits.into_iter().map(|(_, content)| content))
             .collect();
         earlier.insert(event_id.to_owned(), (edit_id, contents));
+        looked_up.insert(event_id.to_owned());
     }
     // Messages that left the timeline are forgotten, now and then.
     if earlier.len() > 2 * items.len() + 64 {
-        let shown: std::collections::HashSet<OwnedEventId> = items
+        let shown: HashSet<OwnedEventId> = items
             .iter()
             .filter_map(|item| Some(item.as_event()?.event_id()?.to_owned()))
             .collect();
         earlier.retain(|event_id, _| shown.contains(event_id));
     }
+    looked_up
 }
 
 fn poll(state: &matrix_sdk_ui::timeline::PollState) -> PollState {
@@ -963,13 +966,17 @@ impl Active {
         let mut marks = marks_now().await;
         let mut earlier = Earlier::new();
         let (mut items, mut diffs) = timeline.subscribe().await;
-        look_up_earlier(&room, &items, &mut earlier).await;
+        // What edited messages said before is looked up in the event cache
+        // after the items are out, so that opening a room never waits for it;
+        // the messages it finds are sent again.
         emitter.snap(
             &items
                 .iter()
                 .map(|item| self.item(item, &marks, &earlier))
                 .collect::<Vec<_>>(),
         );
+        let looked_up = look_up_earlier(&room, &items, &mut earlier).await;
+        self.send_earlier(emitter, &items, &looked_up, &marks, &earlier);
         loop {
             let changed = tokio::select! {
                 batch = diffs.next() => {
@@ -981,13 +988,14 @@ impl Active {
                     for diff in &batch {
                         diff.clone().apply(&mut items);
                     }
-                    look_up_earlier(&room, &items, &mut earlier).await;
                     emitter.diff(
                         &batch
                             .into_iter()
                             .map(|diff| self.list_op(diff, &marks, &earlier))
                             .collect::<Vec<_>>(),
                     );
+                    let looked_up = look_up_earlier(&room, &items, &mut earlier).await;
+                    self.send_earlier(emitter, &items, &looked_up, &marks, &earlier);
                     false
                 }
                 Ok(()) = rules.changed() => true,
@@ -1014,6 +1022,36 @@ impl Active {
                     emitter.diff(&changed);
                 }
             }
+        }
+    }
+
+    /// Sends again the items whose earlier versions were just looked up.
+    fn send_earlier(
+        &self,
+        emitter: &Emitter,
+        items: &eyeball_im::Vector<Arc<SdkItem>>,
+        looked_up: &HashSet<OwnedEventId>,
+        marks: &Marks,
+        earlier: &Earlier,
+    ) {
+        if looked_up.is_empty() {
+            return;
+        }
+        let ops: Vec<ListOp<TimelineItem>> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                item.as_event()
+                    .and_then(|event| event.event_id())
+                    .is_some_and(|event_id| looked_up.contains(event_id))
+            })
+            .map(|(index, item)| ListOp::Set {
+                index: index as u32,
+                value: self.item(item, marks, earlier),
+            })
+            .collect();
+        if !ops.is_empty() {
+            emitter.diff(&ops);
         }
     }
 
