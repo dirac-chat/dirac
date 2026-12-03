@@ -15,6 +15,7 @@ import { dropSearchCache } from '../features/message-search/searchKeys';
 import { deleteLastActivePath } from '../pages/lastActivePath';
 import { announceSessionLeft } from './sessionLeft';
 import { forgetEncUrlPreview } from '../state/encUrlPreview';
+import { forgetHistoryShares } from '../state/historyShare';
 
 export type { SessionLeft } from './sessionLeft';
 export { onSessionLeft } from './sessionLeft';
@@ -47,6 +48,8 @@ export const removeAccount = async (backend: AppBackend, account: string): Promi
   forgetAccountMessages(account);
   // Its answer about link previews in encrypted rooms.
   forgetEncUrlPreview(account);
+  // What came of its invites' history keys.
+  forgetHistoryShares(account);
   if (!removed.sessionEnded) {
     announceSessionLeft({ account, userId, neverReached: removed.neverReached });
   }

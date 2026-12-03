@@ -993,6 +993,11 @@ mod tests {
         joined: impl Fn(usize) -> (u16, Value) + Send + Sync + 'static,
     ) -> Fixture {
         let lists = AtomicUsize::new(0);
+        // The rooms are joined first. After a join the SDK asks for the
+        // account's own member event, to learn whose invite it accepted;
+        // those reads are not the test's, and find no member event.
+        let joining = Arc::new(AtomicBool::new(true));
+        let joined_all = joining.clone();
         let (account, active, dir, log) = signed_in(move |received: &Received| {
             let path = received.path.as_str();
             Some(
@@ -1003,7 +1008,11 @@ mod tests {
                         json!({ "room_id": format!("!{}:example.org", name_in(path)?) }),
                     )
                 } else if path.contains("/state/m.room.member/") {
-                    state(name_in(path)?)
+                    if joining.load(SeqCst) {
+                        refused(404)
+                    } else {
+                        state(name_in(path)?)
+                    }
                 } else if path.contains("/state/m.room.encryption") {
                     (
                         404,
@@ -1032,6 +1041,7 @@ mod tests {
                 .await
                 .expect("joined");
         }
+        joined_all.store(false, SeqCst);
         // The sync has nothing to sync here; failing, it would take the
         // account offline and back every moment.
         assert!(crate::account::stop_sync(&active.sync).await);
@@ -1732,18 +1742,26 @@ mod tests {
         let active = f.active.clone();
         let pass = tokio::spawn(async move { active.reconcile_joined_rooms().await });
         gate.reached().await;
+        // The join asks for the account's own member event, to learn whose
+        // invite it accepted, while the pass is held: that read is not the
+        // pass's.
+        let before = f.asked().len();
         f.active
             .client
             .join_room_by_id(&RoomId::parse(YARD).unwrap())
             .await
             .expect("joined");
+        let joined = f.asked().len();
         gate.open();
         assert_eq!(pass.await.unwrap().unwrap(), marked(0));
         assert_eq!(f.room(YARD).state(), RoomState::Joined);
+        let asked = f.asked();
         assert!(
-            !f.asked().iter().any(|a| a.starts_with("state")),
-            "{:?}",
-            f.asked()
+            !asked[..before]
+                .iter()
+                .chain(&asked[joined..])
+                .any(|a| a.starts_with("state")),
+            "{asked:?}"
         );
         f.end().await;
     }

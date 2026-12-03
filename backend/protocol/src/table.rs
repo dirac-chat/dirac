@@ -304,9 +304,11 @@ commands! {
     /// Invites a user. When the room's history is visible to new members,
     /// its keys are sent to the invitee once the invite is taken (MSC4268).
     "room.invite" => RoomInvite(MemberActionParams) -> InviteResult, Account;
-    /// Sends the keys of the room's history again to a user who is invited
-    /// or in the room, after an invite whose `historyError` was set.
-    "room.shareHistory" => RoomShareHistory(MemberParams) -> (), Account;
+    /// Sends the keys of the room's history to a user again, after an invite
+    /// whose `history` was not done: when the homeserver, asked right before
+    /// they leave, says that this account is in the room and the user is
+    /// invited to it or in it. Any member may.
+    "room.shareHistory" => RoomShareHistory(MemberParams) -> HistoryShare, Account;
     "room.kick" => RoomKick(MemberActionParams) -> (), Account;
     "room.ban" => RoomBan(MemberActionParams) -> (), Account;
     "room.unban" => RoomUnban(MemberActionParams) -> (), Account;

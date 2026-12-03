@@ -45,6 +45,7 @@ import { Drawer } from '../drawer/Drawer';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { HistoryShareNotice } from './HistoryShareNotice';
+import { useInviteSent } from '../../state/hooks/historyShare';
 
 const SEARCH_OPTIONS: UseAsyncSearchOptions = {
   limit: 1000,
@@ -87,16 +88,18 @@ export function InviteUserPrompt({ roomId, requestClose }: InviteUserProps) {
     ? makeHighlightRegex(result.query.split(' '))
     : undefined;
 
-  // An invite that went through without the room's history.
-  const [historyFailure, setHistoryFailure] = useState<{ userId: string; error: string }>();
+  // The last user invited from here, whose history keys the notice follows.
+  const [invited, setInvited] = useState<string>();
+  const inviteSent = useInviteSent();
   const [inviteState, invite] = useAsyncCallback<void, Error, [string, string | undefined]>(
     useCallback(
       async (userId, reason) => {
-        setHistoryFailure(undefined);
-        const { historyError } = await command('room.invite', { roomId, userId, reason });
-        if (historyError) setHistoryFailure({ userId, error: historyError });
+        setInvited(undefined);
+        const { history } = await command('room.invite', { roomId, userId, reason });
+        inviteSent(roomId, userId, history);
+        setInvited(userId);
       },
-      [command, roomId]
+      [command, roomId, inviteSent]
     )
   );
 
@@ -269,14 +272,7 @@ export function InviteUserPrompt({ roomId, requestClose }: InviteUserProps) {
             <b>{inviteState.error.message}</b>
           </Text>
         )}
-        {historyFailure && (
-          <HistoryShareNotice
-            key={historyFailure.userId}
-            roomId={roomId}
-            userId={historyFailure.userId}
-            error={historyFailure.error}
-          />
-        )}
+        {invited && <HistoryShareNotice key={invited} roomId={roomId} userId={invited} />}
         <Button
           type="submit"
           disabled={!validUserId || inviting}

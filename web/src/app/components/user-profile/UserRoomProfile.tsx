@@ -9,6 +9,7 @@ import { IgnoredUserAlert, MutualRoomsChip, OptionsChip, ServerChip, ShareChip }
 import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { PowerChip } from './PowerChip';
 import { VerifyChip } from './VerifyChip';
+import { HistoryShareNotice } from '../invite-user-prompt/HistoryShareNotice';
 import { UserInviteAlert, UserBanAlert, UserModeration, UserKickAlert } from './UserModeration';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
@@ -189,6 +190,8 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
             canBan={canBanUser && membership !== 'banned'}
           />
         )}
+        {/* For whoever sent the invite, whatever their moderation rights. */}
+        {userId !== myUserId && <HistoryShareNotice roomId={roomId} userId={userId} />}
       </Box>
     </Box>
   );

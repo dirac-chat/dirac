@@ -4028,7 +4028,10 @@ async fn an_invite_shares_the_keys_of_the_history() {
             },
         )
         .await;
-    assert!(invited.history_error.is_none(), "{invited:?}");
+    assert!(
+        matches!(invited.history, Some(p::rooms::HistoryShare::Sent { devices }) if devices >= 1),
+        "{invited:?}"
+    );
     let olga_rooms = ui.subscribe::<p::Rooms>(Some(&olga), Empty {}).await;
     // The invite carries its reason.
     ui.wait(olga_rooms, "the invite", |r| {
@@ -4290,7 +4293,10 @@ async fn an_invite_shares_the_keys_of_the_history() {
             },
         )
         .await;
-    assert!(invited.history_error.is_some(), "{invited:?}");
+    assert!(
+        matches!(invited.history, Some(p::rooms::HistoryShare::Failed { .. })),
+        "{invited:?}"
+    );
     ui.wait(olga_rooms, "the invite whose keys were refused", |r| {
         r.keyed
             .get(&late)
@@ -4299,14 +4305,34 @@ async fn an_invite_shares_the_keys_of_the_history() {
     })
     .await;
     refuse_keys.store(false, std::sync::atomic::Ordering::SeqCst);
-    ui.request::<p::RoomShareHistory>(
-        Some(&ivan),
-        MemberParams {
-            room_id: late.clone(),
-            user_id: olga.clone(),
-        },
-    )
-    .await;
+    let shared = ui
+        .request::<p::RoomShareHistory>(
+            Some(&ivan),
+            MemberParams {
+                room_id: late.clone(),
+                user_id: olga.clone(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(shared, p::rooms::HistoryShare::Sent { devices } if devices >= 1),
+        "{shared:?}"
+    );
+    // While the homeserver says Olga is invited, sharing again sends them
+    // again: nothing binds a share to one attempt.
+    let again = ui
+        .request::<p::RoomShareHistory>(
+            Some(&ivan),
+            MemberParams {
+                room_id: late.clone(),
+                user_id: olga.clone(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(again, p::rooms::HistoryShare::Sent { devices } if devices >= 1),
+        "{again:?}"
+    );
     ui.request::<p::RoomJoin>(
         Some(&olga),
         JoinParams {

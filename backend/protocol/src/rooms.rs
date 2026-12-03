@@ -397,12 +397,33 @@ pub struct MemberActionParams {
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteResult {
-    /// Set when the user was invited but the keys of the room's encrypted
-    /// history could not be sent to them: why. `room.shareHistory` tries
-    /// again.
+    /// What became of the keys of the room's encrypted history, when the
+    /// invite was to share them; absent when the room's history is not for
+    /// new members.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub history_error: Option<String>,
+    pub history: Option<HistoryShare>,
+}
+
+/// What became of the keys of a room's encrypted history sent to a user, by
+/// `room.invite` or `room.shareHistory`. Only `sent` and `noKeys` are done;
+/// `room.shareHistory` tries the others again.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "t", rename_all = "camelCase")]
+#[ts(export)]
+pub enum HistoryShare {
+    /// The homeserver took the keys for this many of the user's devices,
+    /// never zero. Whether a device got them, nothing says.
+    Sent { devices: u32 },
+    /// This device holds no keys to the room's history: there were none to
+    /// share.
+    NoKeys,
+    /// The keys went to `devices` of the user's devices, then sending stopped
+    /// (`error`, why).
+    SentInPart { devices: u32, error: String },
+    /// Nothing was sent: why ("none of their devices can receive the keys",
+    /// "the user is neither invited to nor in the room", ...).
+    Failed { error: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

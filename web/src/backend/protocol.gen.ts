@@ -475,22 +475,22 @@ export type EventItem = {
  * Stable and unique within the timeline; survives a local echo becoming
  * a remote event.
  */
-id: string, eventId?: string, txnId?: string, sender: string, senderProfile?: UserRef, 
+id: string, eventId?: string, txnId?: string, sender: string, senderProfile?: UserRef,
 /**
  * Who shared the keys to this event with the user when they invited
  * them to the room (MSC4268): the event's authenticity rests on them.
  */
-keyForwarder?: UserRef, 
+keyForwarder?: UserRef,
 /**
  * Another member of the room has the same display name as the sender.
  */
-senderNameAmbiguous: boolean, ts: number, isOwn: boolean, editable: boolean, edited: boolean, 
+senderNameAmbiguous: boolean, ts: number, isOwn: boolean, editable: boolean, edited: boolean,
 /**
  * What an edited message said before its latest edit, oldest first: its
  * original content, then the `m.new_content` of each earlier edit by its
  * sender that this device has. Empty when it was not edited.
  */
-previousContents: Array<JsonValue>, canReply: boolean, 
+previousContents: Array<JsonValue>, canReply: boolean,
 /**
  * A push rule highlighted this event for the user.
  */
@@ -617,6 +617,13 @@ export type HelloParams = {
  * The protocol version the UI was built against.
  */
 protocolVersion: number, };
+
+/**
+ * What became of the keys of a room's encrypted history sent to a user, by
+ * `room.invite` or `room.shareHistory`. Only `sent` and `noKeys` are done;
+ * `room.shareHistory` tries the others again.
+ */
+export type HistoryShare = { "t": "sent", devices: number, } | { "t": "noKeys" } | { "t": "sentInPart", devices: number, error: string, } | { "t": "failed", error: string, };
 
 /**
  * How far a room's history is indexed.
@@ -764,13 +771,13 @@ missing: number, };
 /**
  * What an invite did besides inviting.
  */
-export type InviteResult = { 
+export type InviteResult = {
 /**
- * Set when the user was invited but the keys of the room's encrypted
- * history could not be sent to them: why. `room.shareHistory` tries
- * again.
+ * What became of the keys of the room's encrypted history, when the
+ * invite was to share them; absent when the room's history is not for
+ * new members.
  */
-historyError?: string, };
+history?: HistoryShare, };
 
 export type ItemParams = { roomId: string, focus: Focus, itemId: string, };
 
@@ -1652,12 +1659,12 @@ inviter?: UserRef,
 /**
  * The reason the inviter gave, for invites.
  */
-inviteReason?: string, heroes: Array<UserRef>, joinedCount: number, invitedCount: number, encrypted: boolean, 
+inviteReason?: string, heroes: Array<UserRef>, joinedCount: number, invitedCount: number, encrypted: boolean,
 /**
  * Whether the room's encryption is known. While it is not, `encrypted`
  * is false, but the room may well be encrypted.
  */
-encryptionKnown: boolean, tombstoned: boolean, 
+encryptionKnown: boolean, tombstoned: boolean,
 /**
  * The room that replaces this one, when it has been upgraded.
  */
@@ -2644,7 +2651,7 @@ export interface Commands {
   'room.leave': { params: RoomParams; result: null };
   'room.forget': { params: RoomParams; result: null };
   'room.invite': { params: MemberActionParams; result: InviteResult };
-  'room.shareHistory': { params: MemberParams; result: null };
+  'room.shareHistory': { params: MemberParams; result: HistoryShare };
   'room.kick': { params: MemberActionParams; result: null };
   'room.ban': { params: MemberActionParams; result: null };
   'room.unban': { params: MemberActionParams; result: null };
