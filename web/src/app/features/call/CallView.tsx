@@ -1,6 +1,6 @@
 import React, { RefObject, useRef } from 'react';
 import { Badge, Box, Button, color, Header, Scroll, Spinner, Text, toRem } from 'folds';
-import { useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
 import {
   useCallAttempt,
   useCallEmbed,
@@ -9,22 +9,21 @@ import {
   useCallErrorMessage,
   useCallRetry,
 } from '../../hooks/useCallEmbed';
-import { callEmbedAtom } from '../../state/callEmbed';
+import { callEmbedAtom, callRefusedAtom } from '../../state/callEmbed';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { PrescreenControls } from './PrescreenControls';
-import { usePowerLevelsContext } from '../../hooks/usePowerLevels';
-import { useRoom } from '../../hooks/useRoom';
-import { useRoomCreators } from '../../hooks/useRoomCreators';
-import { useRoomPermissions } from '../../hooks/useRoomPermissions';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { useOwnPermissions } from '../../hooks/useRoomDetails';
 import { StateEvent } from '../../../types/matrix/room';
-import { useCallMembers, useCallSession } from '../../hooks/useCall';
+import { useOldCallServers, useRoomCall } from '../../hooks/useCall';
+import { memberName, useMember } from '../../hooks/useMembers';
+import { RoomDetails } from '../../../backend/protocol.gen';
 import { CallMemberRenderer } from './CallMemberCard';
 import * as css from './styles.css';
 import { CallControls } from './CallControls';
+import type { CallEmbed } from '../../plugins/call/CallEmbed';
 import { useLivekitSupport } from '../../hooks/useLivekitSupport';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
-import { areCallsDisabled } from '../../utils/desktop';
+import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
 
 // Warning, not a block: joining stays the user's choice, but the proxy setting
 // promises to hide their IP and WebRTC media does not go through an HTTP/SOCKS
@@ -94,23 +93,44 @@ function AlreadyInCallMessage() {
   );
 }
 
-function CallPrescreen() {
-  const mx = useMatrixClient();
-  const room = useRoom();
+function NoWebrtcMessage() {
+  return (
+    <Text style={{ margin: 'auto', color: color.Warning.Main }} size="L400" align="Center">
+      This system&#39;s web engine cannot make calls: it was built without WebRTC.
+    </Text>
+  );
+}
+
+function InOtherWindowMessage() {
+  return (
+    <Text style={{ margin: 'auto', color: color.Warning.Main }} size="L400" align="Center">
+      You are in a call in another window — End it there to join here!
+    </Text>
+  );
+}
+
+type CallViewProps = {
+  details: RoomDetails;
+  direct: boolean;
+};
+
+function CallPrescreen({ details, direct }: CallViewProps) {
+  const { roomId } = details.summary;
   const livekitSupported = useLivekitSupport();
 
-  const powerLevels = usePowerLevelsContext();
-  const creators = useRoomCreators(room);
+  // Joining writes the account's call membership, a state event.
+  const hasPermission = useOwnPermissions(details).stateEvent(StateEvent.GroupCallMemberPrefix);
 
-  const permissions = useRoomPermissions(creators, powerLevels);
-  const hasPermission = permissions.event(StateEvent.GroupCallMemberPrefix, mx.getSafeUserId());
-
-  const callSession = useCallSession(room);
-  const callMembers = useCallMembers(room, callSession);
+  const call = useRoomCall(roomId);
+  const callMembers = call?.members ?? [];
   const hasParticipant = callMembers.length > 0;
 
   const callEmbed = useCallEmbed();
-  const inOtherCall = callEmbed && callEmbed.roomId !== room.roomId;
+  const inOtherCall = callEmbed && callEmbed.roomId !== roomId;
+  const refused = useAtomValue(callRefusedAtom) === roomId && !callEmbed;
+  // This device is in the room's call from another window: a second join
+  // here would be refused.
+  const inOtherWindow = !callEmbed && call?.mine === true;
 
   const desktopSettings = useDesktopSettings();
   // Fail closed while the settings are still loading (areCallsDisabled treats
@@ -118,7 +138,13 @@ function CallPrescreen() {
   // briefly enabled on a calls-disabled build.
   const callsDisabled = desktopSettings ? desktopSettings.callsDisabled : areCallsDisabled();
 
-  const canJoin = !callsDisabled && hasPermission && (livekitSupported || hasParticipant);
+  const noWebrtc = webrtcMissing();
+  const canJoin =
+    !callsDisabled &&
+    !noWebrtc &&
+    hasPermission &&
+    !inOtherWindow &&
+    (livekitSupported || hasParticipant);
 
   return (
     <Scroll variant="Surface" hideTrack>
@@ -136,11 +162,21 @@ function CallPrescreen() {
               </Badge>
             </Header>
           )}
-          <CallMemberRenderer members={callMembers} />
-          <PrescreenControls canJoin={canJoin} />
+          <CallMemberRenderer roomId={roomId} members={callMembers} />
+          <PrescreenControls
+            roomId={roomId}
+            direct={direct}
+            ongoing={hasParticipant}
+            canJoin={canJoin}
+          />
           {desktopSettings?.callsDisabled ? <CallsDisabledMessage /> : <ProxyCallWarning />}
           <Box className={css.PrescreenMessage} alignItems="Center">
+            {noWebrtc && <NoWebrtcMessage />}
+            {!noWebrtc && (refused || inOtherWindow) && <InOtherWindowMessage />}
             {!inOtherCall &&
+              !refused &&
+              !inOtherWindow &&
+              !noWebrtc &&
               (hasPermission ? (
                 <JoinMessage hasParticipant={hasParticipant} livekitSupported={livekitSupported} />
               ) : (
@@ -220,6 +256,38 @@ function CallRetrying({ message }: { message: string }) {
   );
 }
 
+function MemberName({ roomId, userId }: { roomId: string; userId: string }) {
+  const member = useMember(roomId, userId);
+  return <b>{memberName(member, userId)}</b>;
+}
+
+// Element Call asks each participant's call server for their media at the
+// token endpoint of its current versions only: from a server that has just
+// the older one, it gets nothing, and shows nothing about why. The notice
+// names each device the backend found so, not the person: another of their
+// devices may have media.
+function OldCallServersNotice({ callEmbed }: { callEmbed: CallEmbed }) {
+  const old = useOldCallServers(callEmbed.roomId, callEmbed.call);
+  if (old.length === 0) return null;
+  const hosts = [...new Set(old.map((server) => server.host))].join(', ');
+
+  return (
+    <Box justifyContent="Center" style={{ padding: toRem(4) }}>
+      <Text style={{ color: color.Warning.Main }} size="T200" align="Center">
+        No sound or picture from{' '}
+        {old.map((server, index) => (
+          <React.Fragment key={`${server.userId}|${server.deviceId}`}>
+            {index > 0 && ', '}
+            <MemberName roomId={callEmbed.roomId} userId={server.userId} /> (device{' '}
+            {server.deviceId})
+          </React.Fragment>
+        ))}
+        : that call server ({hosts}) only works with older versions of Element Call.
+      </Text>
+    </Box>
+  );
+}
+
 type CallJoinedProps = {
   containerRef: RefObject<HTMLDivElement | null>;
   joined: boolean;
@@ -232,14 +300,16 @@ function CallJoined({ joined, containerRef, errorMessage, canRetry }: CallJoined
   return (
     <Box grow="Yes" direction="Column">
       <Box grow="Yes" ref={containerRef} />
+      {callEmbed && joined && !errorMessage && <OldCallServersNotice callEmbed={callEmbed} />}
       {errorMessage && <CallErrorBar message={errorMessage} canRetry={canRetry} />}
       {callEmbed && joined && !errorMessage && <CallControls callEmbed={callEmbed} />}
     </Box>
   );
 }
 
-export function CallView() {
-  const room = useRoom();
+/** A room's call: the way in to it, or the call itself while the account is in it here. */
+export function CallView({ details, direct }: CallViewProps) {
+  const { roomId } = details.summary;
   const callContainerRef = useRef<HTMLDivElement>(null);
   useCallEmbedPlacementSync(callContainerRef);
 
@@ -247,9 +317,9 @@ export function CallView() {
   const callJoined = useCallJoined(callEmbed);
   const callErrorMessage = useCallErrorMessage(callEmbed);
 
-  const callAttempt = useCallAttempt(room.roomId);
+  const callAttempt = useCallAttempt(roomId);
 
-  const currentCall = callEmbed?.roomId === room.roomId;
+  const currentCall = callEmbed?.roomId === roomId;
   // While retrying EC stays hidden (EC reports the join before it has connected).
   const retrying = currentCall && callAttempt?.phase === 'retrying';
   const currentJoined = currentCall && callJoined && !retrying;
@@ -263,7 +333,9 @@ export function CallView() {
       grow="Yes"
     >
       {retrying && callErrorMessage && <CallRetrying message={callErrorMessage} />}
-      {!retrying && !currentJoined && !currentError && <CallPrescreen />}
+      {!retrying && !currentJoined && !currentError && (
+        <CallPrescreen details={details} direct={direct} />
+      )}
       <CallJoined
         joined={currentJoined}
         errorMessage={currentError}

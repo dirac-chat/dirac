@@ -1,0 +1,724 @@
+// Calls between two accounts of the real app against a real homeserver, with
+// real media: each account in a browser profile of its own, with the fake
+// camera and microphone Chromium offers. One starts a call in a room, the
+// other sees it and joins, both get the other's audio and video, and both
+// hang up. Then a call in a direct chat rings the other, who declines it
+// once and answers it once. It needs what the `app` suite needs, two accounts, and a LiveKit
+// SFU with its JWT service.
+//
+// The JWT service comes from the homeserver (`/rtc/transports`), or from
+// DIRAC_TEST_RTC_FOCUS, the address of a JWT service: a small proxy in front
+// of the homeserver then answers `/rtc/transports` with it and passes
+// everything else on. Without either, the suite checks that a call cannot be
+// started and says why.
+
+import assert from 'node:assert/strict';
+import { chromium, firefox, webkit } from 'playwright-core';
+import { allowCalls, device, eventually } from './support/homeserver.mjs';
+import { startRtcProxy } from './support/rtcProxy.mjs';
+import { scrubber } from './support/scrub.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+const focus = process.env.DIRAC_TEST_RTC_FOCUS;
+const proxyPort = Number(process.env.CALL_TEST_PROXY_PORT ?? 8301);
+if (!homeserver || accounts.length < 2) {
+  // Not a pass: a run that checked nothing must not read as one.
+  console.error('call: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are needed');
+  process.exit(1);
+}
+
+// What the suite prints names no homeserver, call transport, account, room
+// or token, whichever servers it runs against.
+const { scrub, learn } = scrubber(homeserver);
+if (focus) learn(focus);
+
+const PATIENCE = { timeout: 60_000 };
+const MEMBER = 'org.matrix.msc3401.call.member';
+const CALL_LOGS = 'logs-element-call';
+
+// With DIRAC_TEST_RTC_FOCUS, the app signs in through a proxy that offers
+// that JWT service as the homeserver's only call transport.
+const proxy = focus
+  ? await startRtcProxy({ homeserver, focus, port: proxyPort, frontJwt: true })
+  : undefined;
+const appHomeserver = proxy ? `http://127.0.0.1:${proxyPort}` : homeserver;
+const loginUrl = `${base}/#/login/${encodeURIComponent(appHomeserver)}/`;
+
+// The engine (BACKEND_TEST_BROWSER: chromium, the default, firefox, webkit
+// or a Chromium channel), with its own stand-ins for a camera and a
+// microphone where it has them.
+const engines = { chromium, firefox, webkit };
+const engine = process.env.BACKEND_TEST_BROWSER ?? 'chromium';
+const chromiumMedia = {
+  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+};
+const media = {
+  chromium: chromiumMedia,
+  firefox: {
+    firefoxUserPrefs: {
+      'media.navigator.streams.fake': true,
+      'media.navigator.permission.disabled': true,
+      // The test's LiveKit announces 127.0.0.1, which Firefox leaves out of
+      // its connection candidates unless told otherwise.
+      'media.peerconnection.ice.loopback': true,
+      'media.peerconnection.ice.obfuscate_host_addresses': false,
+    },
+  },
+  webkit: {},
+};
+const browser = engines[engine]
+  ? await engines[engine].launch({ headless: true, ...media[engine] })
+  : await chromium.launch({ headless: true, channel: engine, ...chromiumMedia });
+
+const errors = [];
+
+/** A browser profile of its own for one account, signed in. */
+const signIn = async (account, userId) => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    // Only Chromium's contexts take these; the others allow through prefs.
+    permissions: engines[engine] && engine !== 'chromium' ? [] : ['microphone', 'camera'],
+  });
+  // The app's own config (not Element Call's, beside its index.html): the
+  // test homeserver is its only one.
+  await context.route(
+    (url) => url.pathname === '/config.json',
+    (route) =>
+      route.fulfill({
+        json: {
+          defaultHomeserver: 0,
+          homeserverList: [appHomeserver],
+          allowCustomHomeservers: false,
+          hashRouter: { enabled: true, basename: '/' },
+        },
+      })
+  );
+  // Calls start with the camera on, so that video goes both ways too.
+  await context.addInitScript(
+    ([key, value]) => window.localStorage.setItem(key, value),
+    [`callPreferences${userId}`, JSON.stringify({ microphone: true, video: true, sound: true })]
+  );
+  const page = await context.newPage();
+  const lines = [];
+  page.on('pageerror', (error) => errors.push(`${userId}: ${error.message}`));
+  page.on('console', (message) => lines.push(`${message.type()}: ${message.text()}`));
+  await page.goto(loginUrl);
+  await page.locator('input[name="usernameInput"]').fill(account.user);
+  await page.locator('input[name="passwordInput"]').fill(account.password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  return { context, page, lines };
+};
+
+/** What Element Call shows inside the call: its media elements, live or not. */
+const callMedia = (page) =>
+  page
+    .frameLocator('iframe[title="Call Embed"]')
+    .locator('body')
+    .evaluate(() => {
+      const live = (element) =>
+        element.srcObject instanceof MediaStream &&
+        element.srcObject.getTracks().some((track) => track.readyState === 'live');
+      const videos = [...document.querySelectorAll('video')];
+      const audios = [...document.querySelectorAll('audio')];
+      return {
+        playingVideos: videos.filter((video) => live(video) && video.videoWidth > 0).length,
+        liveAudios: audios.filter(live).length,
+      };
+    })
+    .catch(() => ({ playingVideos: 0, liveAudios: 0 }));
+
+/**
+ * How loud the loudest of the other people Element Call plays is, over two
+ * seconds: a live track can be silent, and an encrypted one that could not be
+ * decrypted is.
+ */
+const loudness = (page) =>
+  page
+    .frameLocator('iframe[title="Call Embed"]')
+    .locator('body')
+    .evaluate(async () => {
+      const streams = [...document.querySelectorAll('audio')]
+        .map((audio) => audio.srcObject)
+        .filter(
+          (stream) =>
+            stream instanceof MediaStream &&
+            stream.getAudioTracks().some((track) => track.readyState === 'live')
+        );
+      if (streams.length === 0) return 0;
+      const context = new AudioContext();
+      await context.resume();
+      const analysers = streams.map((stream) => {
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 2048;
+        context.createMediaStreamSource(/** @type {MediaStream} */ (stream)).connect(analyser);
+        return analyser;
+      });
+      const samples = new Float32Array(2048);
+      let loudest = 0;
+      for (let i = 0; i < 40; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => {
+          setTimeout(resolve, 50);
+        });
+        analysers.forEach((analyser) => {
+          analyser.getFloatTimeDomainData(samples);
+          const rms = Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length);
+          loudest = Math.max(loudest, rms);
+        });
+      }
+      await context.close();
+      return loudest;
+    })
+    .catch(() => 0);
+
+/** Whether each one hears the other. */
+const hearEachOther = (pages) =>
+  eventually(async () => (await Promise.all(pages.map(loudness))).every((level) => level > 0.005), {
+    timeout: 30_000,
+    every: 500,
+  });
+
+const results = {
+  browser: engine,
+  focus: focus ? 'test' : 'homeserver',
+};
+
+const run = async (sessions) => {
+  const caller = await device(homeserver, accounts[0]);
+  const callee = await device(homeserver, accounts[1]);
+  (await caller.callTransports()).forEach((transport) =>
+    learn(transport.livekit_service_url ?? transport.url)
+  );
+
+  const roomId = await caller.createRoom({
+    name: 'Call corner',
+    preset: 'private_chat',
+    invite: [callee.userId],
+  });
+  // As Dirac makes rooms: every member may join a call.
+  await allowCalls(caller, roomId);
+  await callee.join(roomId);
+  // A voice room: opening it shows its call.
+  const voiceId = await caller.createRoom({
+    name: 'Voice corner',
+    preset: 'private_chat',
+    invite: [callee.userId],
+    creation_content: { type: 'org.matrix.msc3417.call' },
+  });
+  await allowCalls(caller, voiceId);
+  await callee.join(voiceId);
+  await caller.send(roomId, 'ready when you are');
+
+  // The call memberships someone holds in the room (an empty one is a leave),
+  // leaving out the one of another device of theirs that a step below writes.
+  const OTHER_DEVICE = 'OTHERDEVICE';
+  const memberships = async (who) => {
+    const state = await caller.get(`/rooms/${encodeURIComponent(roomId)}/state`);
+    return state.filter(
+      (each) =>
+        each.type === MEMBER &&
+        (each.state_key === who.userId || each.state_key.startsWith(`_${who.userId}_`)) &&
+        Object.keys(each.content ?? {}).length > 0
+    );
+  };
+  const membership = async (who) =>
+    (await memberships(who)).filter((each) => !each.state_key.includes(OTHER_DEVICE));
+
+  // A direct chat, for the ringing below. Both are in it before they sign
+  // in: Continuwuity does not tell a running client about a join made
+  // elsewhere, so the app would keep it as an invite.
+  // Encrypted, as the app makes direct chats: the call's media keys then go
+  // to each device in to-device messages.
+  const dmId = await caller.createRoom({
+    preset: 'trusted_private_chat',
+    is_direct: true,
+    invite: [callee.userId],
+    initial_state: [
+      {
+        type: 'm.room.encryption',
+        state_key: '',
+        content: { algorithm: 'm.megolm.v1.aes-sha2' },
+      },
+    ],
+  });
+  await callee.join(dmId);
+  // A direct chat as other clients make it, where a member's level does not
+  // let it join calls: the invitee is no creator, and calls need the level
+  // of other state.
+  const lowDmId = await caller.createRoom({
+    preset: 'private_chat',
+    is_direct: true,
+    invite: [callee.userId],
+  });
+  await callee.join(lowDmId);
+  await caller.setAccountData('m.direct', { [callee.userId]: [dmId, lowDmId] });
+  await callee.setAccountData('m.direct', { [caller.userId]: [dmId, lowDmId] });
+  await caller.send(lowDmId, 'no calls for you');
+  await caller.send(dmId, 'calling you');
+
+  const [one, two] = await Promise.all([
+    signIn(accounts[0], caller.userId),
+    signIn(accounts[1], callee.userId),
+  ]);
+  sessions.push(one, two);
+
+  // A room made in the app lets every member join calls, and keeps every
+  // other power level the homeserver gives a room (the admins' hold on the
+  // power levels, history visibility, encryption, ACLs and upgrades).
+  await one.page.evaluate(() => {
+    window.location.hash = '#/home/create/';
+  });
+  await one.page.locator('input[name="nameInput"]').fill('Made here');
+  await one.page.getByRole('button', { name: 'Create', exact: true }).click();
+  const made = await eventually(
+    async () =>
+      /!([^/]+)/.exec(decodeURIComponent(await one.page.evaluate(() => window.location.hash)))?.[0],
+    PATIENCE
+  );
+  const stateOf = (id, type) => caller.get(`/rooms/${encodeURIComponent(id)}/state/${type}/`);
+  const reference = await caller.createRoom({
+    name: 'Made elsewhere',
+    room_version: (await stateOf(made, 'm.room.create')).room_version,
+  });
+  const [levels, expected] = await Promise.all([
+    stateOf(made, 'm.room.power_levels'),
+    stateOf(reference, 'm.room.power_levels'),
+  ]);
+  assert.deepEqual(levels, {
+    ...expected,
+    events: { ...expected.events, [MEMBER]: expected.users_default ?? 0 },
+  });
+  results.powerLevels = 'as the homeserver gives, members join calls';
+
+  const openRoom = async ({ page }) => {
+    await page.locator(`[data-room-id="${roomId}"]`).getByText('Call corner').click(PATIENCE);
+    await page.getByTestId('timeline').getByText('ready when you are').waitFor(PATIENCE);
+  };
+  await openRoom(one);
+  await openRoom(two);
+
+  const callButton = (page) => page.getByTestId('room-call');
+  // How many are in the call: on the call bar of one in it, and on the
+  // room's row in the room list.
+  const callBar = (page, count) =>
+    page.getByRole('button', { name: 'Live' }).filter({ hasText: `${count} Live` });
+  // (A row under the pointer shows the count alone.)
+  const roomRow = (page, count) =>
+    page.locator(`[data-room-id="${roomId}"]`).getByText(new RegExp(`^${count}( Live)?$`));
+
+  // Without a call transport the button says why it cannot call.
+  if ((await callButton(one.page).isDisabled()) && !focus) {
+    await callButton(one.page).hover();
+    await one.page.getByText('Your homeserver does not support calling').waitFor(PATIENCE);
+    results.call = 'no transport';
+    return;
+  }
+
+  // The first account starts the call. Through the test's JWT service, the
+  // service turns down the first two token requests, as a flaky one does:
+  // the start is tried again with a new Element Call, and connects once the
+  // homeserver took its call membership.
+  proxy?.refuseTokens(2);
+  await callButton(one.page).click(PATIENCE);
+  await one.page.locator('iframe[title="Call Embed"]').waitFor({ state: 'attached', ...PATIENCE });
+  if (proxy) {
+    await one.page
+      .getByText(/retrying \(attempt [23] of 3\)/)
+      .first()
+      .waitFor(PATIENCE);
+  }
+  await eventually(async () => (await membership(caller)).length === 1, PATIENCE);
+  if (proxy) {
+    assert.equal(proxy.refusalsLeft(), 0);
+    results.retry = 'two token requests refused, connected on a retry';
+  }
+  // The call bar shows the room and the one person in it.
+  await callBar(one.page, 1).waitFor(PATIENCE);
+
+  // A ring in a room that is not a direct chat with its sender does not
+  // ring, though the sender is in the room's call.
+  await caller.put(
+    `/rooms/${encodeURIComponent(
+      roomId
+    )}/send/org.matrix.msc4075.rtc.notification/ring-${Date.now()}`,
+    {
+      notification_type: 'ring',
+      sender_ts: Date.now(),
+      lifetime: 30_000,
+      'm.mentions': { user_ids: [callee.userId], room: false },
+    }
+  );
+  await two.page.waitForTimeout(4_000);
+  assert.equal(
+    await two.page.getByTestId('incoming-calls').count(),
+    0,
+    'a room that is not a direct chat rang'
+  );
+  results.groupRing = 'not rung';
+
+  // The second account sees the call going on in the room, and joins it.
+  await roomRow(two.page, 1).waitFor(PATIENCE);
+  await eventually(
+    async () => (await callButton(two.page).getAttribute('aria-label')) === 'Join Call',
+    PATIENCE
+  );
+  await callButton(two.page).click();
+  await eventually(async () => (await membership(callee)).length === 1, PATIENCE);
+  await callBar(one.page, 2).waitFor(PATIENCE);
+  await callBar(two.page, 2).waitFor(PATIENCE);
+
+  // Real media both ways: each plays the other's video next to its own, and
+  // hears the other.
+  const both = await eventually(
+    async () => {
+      const [a, b] = await Promise.all([callMedia(one.page), callMedia(two.page)]);
+      return a.playingVideos >= 2 && b.playingVideos >= 2 && a.liveAudios >= 1 && b.liveAudios >= 1
+        ? { caller: a, callee: b }
+        : undefined;
+    },
+    { timeout: 60_000, every: 1_000 }
+  );
+  await hearEachOther([one.page, two.page]);
+  results.media = { ...both, audible: true };
+
+  // What the app's own call controls (CallControl.ts) find in Element
+  // Call's page: its leave, settings, screen share and layout buttons, and
+  // the reactions toggle, which has no test ID and is found by walking back
+  // from the leave button.
+  const controls = await one.page
+    .frameLocator('iframe[title="Call Embed"]')
+    .locator('body')
+    .evaluate(() => {
+      const leave = document.querySelector('[data-testid="incall_leave"]');
+      let reactions = leave?.previousElementSibling;
+      while (reactions && !reactions.hasAttribute('data-testid')) {
+        if (reactions.hasAttribute('aria-haspopup')) break;
+        reactions = reactions.previousElementSibling;
+      }
+      return {
+        leave: !!leave,
+        reactions: !!reactions?.hasAttribute('aria-haspopup'),
+        settings: !!(
+          document.querySelector('[data-testid="settings-bottom-left"]') ??
+          document.querySelector('[data-testid="settings-bottom-center"]')
+        ),
+        screenshare: !!document.querySelector('[data-testid="incall_screenshare"]'),
+        spotlight: !!document.querySelector('input[value="spotlight"]'),
+        grid: !!document.querySelector('input[value="grid"]'),
+      };
+    });
+  results.controls = controls;
+
+  // Element Call keeps what its logger writes, tokens included, in a store of
+  // the app's origin (its frame is the app's): there during the call, gone
+  // once the call is.
+  const stores = (page) =>
+    page.evaluate(async () => (await indexedDB.databases()).map((store) => store.name));
+  await eventually(async () => (await stores(one.page)).includes(CALL_LOGS), PATIENCE);
+
+  // The first account hangs up from the call bar; the second stays.
+  await one.page.getByRole('button', { name: 'End', exact: true }).first().click();
+  await eventually(async () => (await membership(caller)).length === 0, PATIENCE);
+  await one.page
+    .locator('iframe[title="Call Embed"]')
+    .waitFor({ state: 'detached', timeout: 30_000 });
+  await eventually(async () => !(await stores(one.page)).includes(CALL_LOGS), PATIENCE);
+  results.callLogs = 'removed after the call';
+  await callBar(two.page, 1).waitFor(PATIENCE);
+  await roomRow(one.page, 1).waitFor(PATIENCE);
+  // The room is back to its chat for the one who left, with the call still
+  // going on there.
+  await one.page.getByTestId('timeline').waitFor(PATIENCE);
+  await eventually(
+    async () => (await callButton(one.page).getAttribute('aria-label')) === 'Join Call',
+    PATIENCE
+  );
+
+  // Another device of the second account is in the call too (written here
+  // for it), and the second one's Element Call asks to write that device's
+  // membership, which the app refuses: what the app leaves for this device
+  // never comes from what a widget asked for.
+  const otherKey = `_${callee.userId}_${OTHER_DEVICE}_m.call`;
+  await callee.put(
+    `/rooms/${encodeURIComponent(roomId)}/state/${MEMBER}/${encodeURIComponent(otherKey)}`,
+    {
+      application: 'm.call',
+      call_id: '',
+      scope: 'm.room',
+      device_id: OTHER_DEVICE,
+      focus_active: { type: 'livekit', focus_selection: 'oldest_membership' },
+      foci_preferred: [],
+    }
+  );
+  await two.page
+    .frameLocator('iframe[title="Call Embed"]')
+    .locator('body')
+    .evaluate(
+      (element, [type, key, device]) =>
+        window.parent.postMessage(
+          {
+            api: 'fromWidget',
+            widgetId: 'call-embed',
+            requestId: 'test-other-device',
+            action: 'send_event',
+            data: { type, state_key: key, content: { application: 'm.call', device_id: device } },
+          },
+          window.location.origin
+        ),
+      [MEMBER, otherKey, OTHER_DEVICE]
+    );
+
+  // The second one's tab closes in the call while another tab of the same
+  // browser keeps the app: the call is left for it at once, whether the
+  // homeserver has delayed leaves (Continuwuity has none) or not.
+  const spare = await two.context.newPage();
+  spare.on('pageerror', (error) => errors.push(`${callee.userId}: ${error.message}`));
+  spare.on('console', (message) => two.lines.push(`${message.type()}: ${message.text()}`));
+  await spare.goto(`${base}/#/home/`);
+  await spare.locator(`[data-room-id="${roomId}"]`).waitFor(PATIENCE);
+  const closed = Date.now();
+  await two.page.close();
+  await eventually(async () => (await membership(callee)).length === 0, { timeout: 15_000 });
+  results.closedTab = `left in ${((Date.now() - closed) / 1000).toFixed(1)} s`;
+  two.page = spare;
+  // The other device is still in the call; it leaves.
+  assert.equal((await memberships(callee)).length, 1, "the other device's membership stays");
+  await callee.put(
+    `/rooms/${encodeURIComponent(roomId)}/state/${MEMBER}/${encodeURIComponent(otherKey)}`,
+    {}
+  );
+  results.otherDevice = 'kept';
+  // And the call is over.
+  await eventually(
+    async () => (await callButton(one.page).getAttribute('aria-label')) === 'Start Call',
+    PATIENCE
+  );
+  results.call = 'start, join, media, leave';
+
+  // In a voice room's call in one tab, the account's other tab of the same
+  // browser offers no second join: neither the room's Join button nor its
+  // row, clicked again, which the backend would refuse.
+  const voiceRow = (page) => page.locator(`[data-room-id="${voiceId}"]`);
+  await voiceRow(two.page).click(PATIENCE);
+  const voiceJoin = (page) => page.getByRole('button', { name: 'Join', exact: true });
+  await voiceJoin(two.page).click(PATIENCE);
+  const voiceMembership = async () => {
+    const state = await callee.get(`/rooms/${encodeURIComponent(voiceId)}/state`);
+    return state.filter(
+      (each) =>
+        each.type === MEMBER &&
+        (each.state_key === callee.userId || each.state_key.startsWith(`_${callee.userId}_`)) &&
+        Object.keys(each.content ?? {}).length > 0
+    );
+  };
+  await eventually(async () => (await voiceMembership()).length === 1, PATIENCE);
+  const twin = await two.context.newPage();
+  twin.on('pageerror', (error) => errors.push(`${callee.userId}: ${error.message}`));
+  twin.on('console', (message) => two.lines.push(`${message.type()}: ${message.text()}`));
+  await twin.goto(`${base}/#/home/`);
+  await voiceRow(twin).click(PATIENCE);
+  await twin.getByText('You are in a call in another window').waitFor(PATIENCE);
+  assert.ok(await voiceJoin(twin).isDisabled(), 'Join is offered in the other tab');
+  await voiceRow(twin).click();
+  await twin.waitForTimeout(2_000);
+  assert.equal(await twin.locator('iframe[title="Call Embed"]').count(), 0);
+  assert.equal(await twin.getByText(/already in a call|Call failed/i).count(), 0);
+  await twin.close();
+  await two.page.getByRole('button', { name: 'End', exact: true }).first().click();
+  await eventually(async () => (await voiceMembership()).length === 0, PATIENCE);
+  results.otherWindow = 'no second join from another tab';
+
+  // The second account's last tab closes in a call: nothing of the app is
+  // left to leave it then, so the app leaves it when it starts again. (Where
+  // the homeserver has delayed leaves, the homeserver may have done so
+  // first.)
+  await openRoom(two);
+  await callButton(two.page).click(PATIENCE);
+  await eventually(async () => (await membership(callee)).length === 1, PATIENCE);
+  await two.page.close();
+  const stillIn = (await membership(callee)).length === 1;
+  const again = await two.context.newPage();
+  again.on('pageerror', (error) => errors.push(`${callee.userId}: ${error.message}`));
+  again.on('console', (message) => two.lines.push(`${message.type()}: ${message.text()}`));
+  const reopened = Date.now();
+  await again.goto(`${base}/#/home/`);
+  await eventually(async () => (await membership(callee)).length === 0, PATIENCE);
+  results.lastTab = stillIn
+    ? `left ${((Date.now() - reopened) / 1000).toFixed(1)} s after the app started again`
+    : 'left as the tab closed';
+  two.page = again;
+  await two.page.locator(`[data-room-id="${roomId}"]`).waitFor(PATIENCE);
+
+  // A call in a direct chat rings the other account: once it declines, and
+  // once it answers.
+  const dmMembership = async (who, room = dmId) => {
+    const state = await caller.get(`/rooms/${encodeURIComponent(room)}/state`);
+    return state.filter(
+      (each) =>
+        each.type === MEMBER &&
+        (each.state_key === who.userId || each.state_key.startsWith(`_${who.userId}_`)) &&
+        Object.keys(each.content ?? {}).length > 0
+    );
+  };
+  // Direct chats are not in the home list: open it by its address.
+  await one.page.evaluate((id) => {
+    window.location.hash = `#/direct/${encodeURIComponent(id)}/`;
+  }, dmId);
+  await one.page.getByTestId('timeline').getByText('calling you').waitFor(PATIENCE);
+  // The callee looks at another room meanwhile.
+  const ring = two.page.getByTestId('incoming-calls');
+
+  // The ring shows; if it does not, what the room holds says whether it was sent.
+  const rung = async () => {
+    try {
+      await ring.waitFor(PATIENCE);
+    } catch (error) {
+      const events = await caller.latest(dmId, 20);
+      const seen = events.map((event) => `${event.type} ${event.sender}`);
+      // Whether the callee knows of the call once it opens the chat, and
+      // whether the ring shows then.
+      await two.page.evaluate((id) => {
+        window.location.hash = `#/direct/${encodeURIComponent(id)}/`;
+      }, dmId);
+      const button = await callButton(two.page)
+        .getAttribute('aria-label', { timeout: 20_000 })
+        .catch(() => 'none');
+      const later = await ring
+        .waitFor({ timeout: 15_000 })
+        .then(() => 'shown')
+        .catch(() => 'not shown');
+      console.error(scrub(`after opening the chat: button ${button}, ring ${later}`));
+      throw new Error(`no ring shown; the room's latest events: ${JSON.stringify(seen)}`, {
+        cause: error,
+      });
+    }
+  };
+
+  const hangUp = async (who, page) => {
+    const end = page.getByRole('button', { name: 'End', exact: true }).first();
+    if (await end.isVisible()) await end.click();
+    await eventually(async () => (await dmMembership(who)).length === 0, PATIENCE);
+  };
+
+  // While the callee's level does not let it join the chat's calls, the ring
+  // offers no way to answer, and says why; once it does, it does.
+  await one.page.evaluate((id) => {
+    window.location.hash = `#/direct/${encodeURIComponent(id)}/`;
+  }, lowDmId);
+  await one.page.getByTestId('timeline').getByText('no calls for you').waitFor(PATIENCE);
+  await callButton(one.page).click(PATIENCE);
+  await eventually(async () => (await dmMembership(caller, lowDmId)).length === 1, PATIENCE);
+  await rung();
+  await ring.getByText("You don't have permission to join calls here.").waitFor(PATIENCE);
+  assert.ok(await ring.getByRole('button', { name: 'Voice' }).isDisabled());
+  assert.ok(await ring.getByRole('button', { name: 'Video' }).isDisabled());
+  const levelsPath = `/rooms/${encodeURIComponent(lowDmId)}/state/m.room.power_levels/`;
+  const lowLevels = await caller.get(levelsPath);
+  await caller.put(levelsPath, { ...lowLevels, events: { ...lowLevels.events, [MEMBER]: 0 } });
+  await eventually(async () => ring.getByRole('button', { name: 'Voice' }).isEnabled(), PATIENCE);
+  results.ringPermission = 'no answer without the level';
+  await ring.getByRole('button', { name: 'Decline' }).click();
+  await ring.waitFor({ state: 'detached', ...PATIENCE });
+  await eventually(async () => (await dmMembership(caller, lowDmId)).length === 0, PATIENCE);
+  const endLow = one.page.getByRole('button', { name: 'End', exact: true }).first();
+  if (await endLow.isVisible()) await endLow.click();
+  await one.page.evaluate((id) => {
+    window.location.hash = `#/direct/${encodeURIComponent(id)}/`;
+  }, dmId);
+  await one.page.getByTestId('timeline').getByText('calling you').waitFor(PATIENCE);
+
+  await callButton(one.page).click(PATIENCE);
+  await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);
+  await rung();
+  await ring.getByRole('button', { name: 'Decline' }).click();
+  await ring.waitFor({ state: 'detached', ...PATIENCE });
+  // The decline is encrypted in the chat; the caller's Element Call reads it
+  // and ends the call it started.
+  await eventually(async () => (await dmMembership(caller)).length === 0, PATIENCE);
+  await hangUp(caller, one.page);
+
+  await callButton(one.page).click(PATIENCE);
+  await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);
+  await rung();
+  await ring.getByRole('button', { name: 'Voice' }).click();
+  await eventually(async () => (await dmMembership(callee)).length === 1, PATIENCE);
+  await ring.waitFor({ state: 'detached', ...PATIENCE });
+  await callBar(one.page, 2).waitFor(PATIENCE);
+  // Each hears the other through the call's encryption.
+  await hearEachOther([one.page, two.page]);
+  await hangUp(caller, one.page);
+  await hangUp(callee, two.page);
+  results.ring = 'decline, answer (encrypted, heard both ways)';
+
+  // The first account logs out in a call: the call is left before the
+  // session ends, since the session cannot leave it afterwards.
+  await callButton(one.page).click(PATIENCE);
+  await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);
+  const loggingOut = Date.now();
+  await one.page.getByTestId('account-tab').click();
+  await one.page.getByRole('button', { name: 'Logout', exact: true }).click();
+  await one.page
+    .getByTestId('logout-dialog')
+    .getByRole('button', { name: 'Logout', exact: true })
+    .click();
+  await one.page.waitForURL(/#\/login\//, PATIENCE);
+  // Well before a delayed leave, on a homeserver that has them.
+  await eventually(async () => (await dmMembership(caller)).length === 0, { timeout: 8_000 });
+  results.logout = `left in ${((Date.now() - loggingOut) / 1000).toFixed(1)} s`;
+
+  // Signed in again in the same tab, the account is in no call: the one it
+  // left went with the session, embed and all.
+  await one.page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await one.page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await one.page.getByRole('button', { name: 'Login', exact: true }).click();
+  await one.page.waitForURL((url) => !url.hash.startsWith('#/login'), PATIENCE);
+  await one.page.getByText('Call corner').first().waitFor(PATIENCE);
+  assert.equal(await one.page.locator('iframe[title="Call Embed"]').count(), 0);
+  assert.equal(await one.page.getByRole('button', { name: 'End', exact: true }).count(), 0);
+  assert.equal((await dmMembership(caller)).length, 0);
+  results.signedInAgain = 'no call left over';
+
+  // The token requests turned down on purpose are the only errors.
+  assert.deepEqual(
+    errors.filter((error) => !error.includes('refused by the test')),
+    []
+  );
+};
+
+const sessions = [];
+try {
+  try {
+    await run(sessions);
+  } catch (error) {
+    // What each page showed when a step failed says more than the failure.
+    await Promise.all(
+      sessions.map(async (session, index) => {
+        const text = await session.page.evaluate(() => document.body.innerText).catch(() => '');
+        console.error(
+          `${scrub(`PAGE ${index + 1} ${session.page.url()}: ${text}`).slice(0, 1300)}`
+        );
+        const trouble = session.lines.filter((line) => /^(error|warning)/.test(line));
+        console.error(scrub(`TROUBLE ${index + 1}: ${trouble.slice(-30).join(' | ')}`));
+        console.error(scrub(`CONSOLE ${index + 1}: ${session.lines.slice(-20).join(' | ')}`));
+        if (process.env.CALL_TEST_SCREENSHOTS) {
+          await session.page
+            .screenshot({ path: `${process.env.CALL_TEST_SCREENSHOTS}/call-${index + 1}.png` })
+            .catch(() => undefined);
+        }
+      })
+    );
+    console.error(scrub(`ERRORS: ${JSON.stringify(errors)}`));
+    const failure = error instanceof Error ? error : new Error(String(error));
+    console.error(scrub(failure.stack ?? failure.message));
+    process.exitCode = 1;
+  }
+  if (!process.exitCode) console.log(scrub(JSON.stringify(results)));
+} finally {
+  // A run is over once its result is out: nothing left open (a request the
+  // proxy still passes on, a browser slow to close) holds the process.
+  proxy?.close();
+  await Promise.race([browser.close(), new Promise((resolve) => setTimeout(resolve, 10_000))]);
+  process.exit(process.exitCode ?? 0);
+}

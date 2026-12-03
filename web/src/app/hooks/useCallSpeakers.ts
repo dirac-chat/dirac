@@ -2,13 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CallEmbed } from '../plugins/call';
 import { useMutationObserver } from './useMutationObserver';
 import { isUserId } from '../utils/matrix';
-import { useCallMembers, useCallSession } from './useCall';
+import { useRoomCall } from './useCall';
 import { useCallJoined } from './useCallEmbed';
 
 export const useCallSpeakers = (callEmbed: CallEmbed): Set<string> => {
   const [speakers, setSpeakers] = useState(new Set<string>());
-  const callSession = useCallSession(callEmbed.room);
-  const callMembers = useCallMembers(callEmbed.room, callSession);
+  // EC redraws its tiles when someone joins or leaves.
+  const callMembers = useRoomCall(callEmbed.roomId)?.devices;
   const joined = useCallJoined(callEmbed);
 
   const videoContainers = useMemo(() => {

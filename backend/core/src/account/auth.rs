@@ -1325,6 +1325,15 @@ impl Inner {
             restore: eyeball::SharedObservable::new(None),
             restoring: Default::default(),
             presence: Default::default(),
+            calls: Default::default(),
+            memberships: Arc::new(super::membership::Memberships::new(
+                super::membership::Record::new(
+                    self.host.clone(),
+                    user_id.as_str(),
+                    client.device_id().map(|d| d.as_str()).unwrap_or_default(),
+                ),
+            )),
+            rings: Default::default(),
             search: super::search::SearchIndex::open(
                 &self.host,
                 &self.slot,
@@ -1368,8 +1377,15 @@ impl Inner {
             live,
             handle,
         )));
+        active.keep(spawn(super::rings::rings_task(
+            Arc::downgrade(&active),
+            active.rings.clone(),
+        )));
         super::search::start(&active, client.subscribe_to_all_room_updates());
         active.sync.start().await;
+        // Calls an earlier run left behind (the app was quit, the last tab
+        // closed, the network was down) are left now.
+        active.keep(spawn(active.clone().leave_recorded()));
 
         // Refreshed tokens must outlive this run; a token the server no
         // longer knows means the user has to log in again.
@@ -1551,6 +1567,10 @@ impl Inner {
                 .save(&teardown_key(&self.slot), "1")
                 .await
                 .context("starting to sign out")?;
+            // The call is left while the session still works: after the
+            // logout, the others would see this device in it for hours on a
+            // homeserver without delayed leaves.
+            active.end_calls(super::LEAVE_PATIENCE).await;
             super::stop_sync(&active.sync).await;
             // Before the stores go: nothing queued goes out after this.
             super::send_queue::purge(&active.client, &active.queue_gate).await;

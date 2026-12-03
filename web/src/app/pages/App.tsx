@@ -81,7 +81,7 @@ function App() {
                         <MeteredConnectionBinder />
                         <PWAInstallRenderer />
                         <BackendLoader
-                          fallback={() => <ConfigConfigLoading />}
+                          fallback={(wait) => <ConfigConfigLoading wait={wait} />}
                           error={(err, retry) => <BackendLoadError error={err} retry={retry} />}
                         >
                           {(backend) => (

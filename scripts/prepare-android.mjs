@@ -143,13 +143,19 @@ ${everything}
       if (!manifest.includes('android.permission.ACCESS_NETWORK_STATE')) {
         manifest = manifest.replace('</manifest>', '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n</manifest>');
       }
-      // The camera scans the QR code another device shows to verify it. It
-      // is asked for only then, and a device without one installs the app.
-      if (!manifest.includes('android.permission.CAMERA')) {
-        manifest = manifest.replace('</manifest>', '    <uses-permission android:name="android.permission.CAMERA" />\n</manifest>');
+      // Calls use the microphone and the camera, and the camera also scans
+      // the QR code another device shows to verify it. The webview asks for
+      // each only when a page wants it, and only for what is declared here;
+      // a device without a camera or a microphone still installs the app.
+      for (const permission of ['CAMERA', 'RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS']) {
+        if (!manifest.includes(`android.permission.${permission}"`)) {
+          manifest = manifest.replace('</manifest>', `    <uses-permission android:name="android.permission.${permission}" />\n</manifest>`);
+        }
       }
-      if (!manifest.includes('android.hardware.camera"')) {
-        manifest = manifest.replace('</manifest>', '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n</manifest>');
+      for (const feature of ['camera', 'microphone']) {
+        if (!manifest.includes(`android.hardware.${feature}"`)) {
+          manifest = manifest.replace('</manifest>', `    <uses-feature android:name="android.hardware.${feature}" android:required="false" />\n</manifest>`);
+        }
       }
     }
     if (['all', 'manifest', 'share'].includes(mode)) {
@@ -195,13 +201,24 @@ ${everything}
     if (activities.length !== 1) throw new Error(`Expected one MainActivity.kt, found ${activities.length}`);
     const activityPath = join(javaDir, activities[0]);
     const activity = readFileSync(activityPath, 'utf8');
-    if (!activity.includes('setOnApplyWindowInsetsListener')) {
+    if (!activity.includes('const val RECHECK = "chat.dirac.recheck"')) {
       const pkg = activity.match(/^package [^\r\n]+/m)?.[0];
       if (!pkg) throw new Error('MainActivity package declaration missing');
       writeFileSync(activityPath, `${pkg}
 
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.webkit.ConsoleMessage
+import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -220,6 +237,87 @@ class MainActivity : TauriActivity() {
       insets
     }
   }
+
+  // The app decides a capture request before Android's own prompt, whose
+  // answer may come after the call or the scanner it was for has ended. The
+  // webview's client is set right after this; it is wrapped once it is.
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    webView.post {
+      val inner = webView.webChromeClient ?: return@post
+      if (inner !is RecheckingChromeClient) webView.webChromeClient = RecheckingChromeClient(inner)
+    }
+  }
+}
+
+// Asks the app again, once Android has answered its prompt, before a capture
+// request is granted: only what the app still allows then, under the same
+// grant of the call or the scanner the request first came under, is granted
+// (scripts/prepare-android.mjs, src-tauri/src/media_permission.rs). The
+// resources put again are marked first and last with RECHECK, which the app
+// knows them by and never grants.
+class RecheckingChromeClient(private val inner: WebChromeClient) : WebChromeClient() {
+  override fun onPermissionRequest(request: PermissionRequest) {
+    inner.onPermissionRequest(object : PermissionRequest() {
+      override fun getOrigin(): Uri = request.origin
+      override fun getResources(): Array<String> = request.resources
+      override fun deny() = request.deny()
+      override fun grant(resources: Array<String>) {
+        inner.onPermissionRequest(object : PermissionRequest() {
+          override fun getOrigin(): Uri = request.origin
+          override fun getResources(): Array<String> = arrayOf(RECHECK) + resources + arrayOf(RECHECK)
+          override fun deny() = request.deny()
+          override fun grant(again: Array<String>) =
+            request.grant(again.filter { it != RECHECK }.toTypedArray())
+        })
+      }
+    })
+  }
+
+  companion object {
+    const val RECHECK = "chat.dirac.recheck"
+  }
+
+  override fun onPermissionRequestCanceled(request: PermissionRequest) =
+    inner.onPermissionRequestCanceled(request)
+
+  override fun onShowCustomView(view: View, callback: CustomViewCallback) =
+    inner.onShowCustomView(view, callback)
+
+  override fun onHideCustomView() = inner.onHideCustomView()
+
+  override fun getDefaultVideoPoster(): Bitmap? = inner.defaultVideoPoster
+
+  override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean =
+    inner.onJsAlert(view, url, message, result)
+
+  override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean =
+    inner.onJsConfirm(view, url, message, result)
+
+  override fun onJsPrompt(
+    view: WebView,
+    url: String,
+    message: String,
+    defaultValue: String,
+    result: JsPromptResult
+  ): Boolean = inner.onJsPrompt(view, url, message, defaultValue, result)
+
+  override fun onGeolocationPermissionsShowPrompt(
+    origin: String,
+    callback: GeolocationPermissions.Callback
+  ) = inner.onGeolocationPermissionsShowPrompt(origin, callback)
+
+  override fun onShowFileChooser(
+    webView: WebView,
+    filePathCallback: ValueCallback<Array<Uri>>,
+    fileChooserParams: FileChooserParams
+  ): Boolean = inner.onShowFileChooser(webView, filePathCallback, fileChooserParams)
+
+  override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean =
+    inner.onConsoleMessage(consoleMessage)
+
+  override fun onReceivedTitle(view: WebView, title: String) = inner.onReceivedTitle(view, title)
 }
 `);
     }

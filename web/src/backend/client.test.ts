@@ -105,3 +105,28 @@ test('the end of a command withdraws its questions', async () => {
   await assert.rejects(done);
   assert.ok(aborted);
 });
+
+test('a call stream that misses a message ends instead of starting over', () => {
+  const transport = new FakeTransport();
+  const client = new BackendClient(transport);
+  const ended: string[] = [];
+  const updates: unknown[] = [];
+  const sink = {
+    snapshot: (data: unknown) => updates.push(data),
+    diff: (ops: unknown[]) => updates.push(ops),
+    end: (error: Error) => ended.push(error.message),
+  };
+  client.subscribe('call', { roomId: '!room:example.org' } as never, 'acct', sink as never);
+  client.subscribe('rooms', {} as never, 'acct', sink as never);
+  const subs = transport.sent.filter((up) => up.t === 'sub');
+  const [call, rooms] = subs.map((up) => (up as { id: number }).id);
+  transport.onMessage({ t: 'snap', sub: call, seq: 0, data: {} } as Down);
+  transport.onMessage({ t: 'diff', sub: call, seq: 2, ops: [] } as Down);
+  transport.onMessage({ t: 'diff', sub: rooms, seq: 3, ops: [] } as Down);
+  assert.deepEqual(ended, ['the call lost a message']);
+  const reopened = transport.sent.filter((up) => up.t === 'sub').slice(2);
+  assert.deepEqual(
+    reopened.map((up) => (up as { stream: string }).stream),
+    ['rooms']
+  );
+});

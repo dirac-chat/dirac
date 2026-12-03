@@ -5,14 +5,25 @@ function stopTracks(stream: CameraStream | undefined) {
   stream?.getTracks().forEach((track) => track.stop());
 }
 
+/** The shell's grant of the camera to the scanner (`captureGrant`). */
+export type Grant = { end: () => void };
+
 /**
  * The one owner of a scanner's camera stream. However the scanner ends, the
- * camera is let go of, and so is a stream that arrives after it ended.
+ * camera is let go of, and so is a stream that arrives after it ended. The
+ * shell's grant of the camera ends with it: when the scanner ends, and when
+ * it fails and goes on to show why.
  */
 export class CameraHold {
   private stream: CameraStream | undefined;
 
   private over = false;
+
+  private readonly grant: Grant | undefined;
+
+  constructor(grant?: Grant) {
+    this.grant = grant;
+  }
 
   /** Whether the scanner has ended. */
   get ended(): boolean {
@@ -33,10 +44,14 @@ export class CameraHold {
     return true;
   }
 
-  /** Lets go of the camera, after a failure the scanner goes on to show. */
+  /**
+   * Lets go of the camera, and gives the grant back, after a failure the
+   * scanner goes on to show: it captures nothing more.
+   */
   release(): void {
     stopTracks(this.stream);
     this.stream = undefined;
+    this.grant?.end();
   }
 
   /**

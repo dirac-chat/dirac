@@ -407,6 +407,45 @@ try {
       outcome.brokenReplacement = true;
     }
 
+    // A newer build opens while the older one's tab is in a call: the older
+    // one keeps running, the newer tab says that it waits for the call, and
+    // it starts once the call ends, with nothing to reload.
+    {
+      const context = await browser.newContext();
+      try {
+        const older = await context.newPage();
+        older.on('pageerror', buildError);
+        await older.goto(builds.url('a'));
+        await older.waitForFunction(() => window.backendHarness !== undefined);
+        assert.equal((await older.evaluate(() => window.backendHarness.startApp())).host, 'web');
+        await older.evaluate(() => window.backendHarness.holdApp(true));
+        const newer = await context.newPage();
+        newer.on('pageerror', buildError);
+        await newer.goto(builds.url('b'));
+        await newer.waitForFunction(() => window.backendHarness !== undefined);
+        await newer.evaluate(() => {
+          /** @type {any} */ (window).started = window.backendHarness.startApp();
+        });
+        // Told at once, not after the wait for an older version that does
+        // not yield.
+        await newer.waitForFunction(
+          () => window.backendHarness.startWaits.includes('callElsewhere'),
+          null,
+          { timeout: 5_000 }
+        );
+        await newer.waitForTimeout(2_000);
+        assert.deepEqual(await older.evaluate(() => window.backendHarness.appLost), []);
+        assert.ok(await request(older, 'app.state', {}), 'the call keeps the older build');
+        await older.evaluate(() => window.backendHarness.holdApp(false));
+        const started = await newer.evaluate(() => /** @type {any} */ (window).started);
+        assert.equal(started.host, 'web', `the newer start: ${JSON.stringify(started)}`);
+        await older.waitForFunction(() => window.backendHarness.appLost.includes('updated'));
+        outcome.handoverAfterCall = true;
+      } finally {
+        await context.close();
+      }
+    }
+
     // A newer build takes over while the older one is logging out on a
     // homeserver that takes long to answer: the older one lets go after a
     // while, and the logout it had under way, once it is answered, changes

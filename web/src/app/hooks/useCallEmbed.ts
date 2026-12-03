@@ -4,14 +4,13 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useRef,
   useState,
   useSyncExternalStore,
 } from 'react';
-import { MatrixClient, Room } from 'matrix-js-sdk';
 import { useAtomValue } from 'jotai';
 import {
   CallEmbed,
+  CallIdentity,
   ElementCallThemeKind,
   ElementWidgetActions,
   useClientWidgetApiEvent,
@@ -22,10 +21,9 @@ import { useResizeObserver } from './useResizeObserver';
 import { CallControlState } from '../plugins/call/CallControlState';
 import type { CallErrorReason } from '../plugins/call/CallTeardown';
 import { CallAttempt, CallRetry, getCallAttemptMessage } from '../plugins/call/CallRetry';
-import { getCallMembershipsForRoom, useCallMembersChange, useCallSession } from './useCall';
 import { CallPreferences } from '../state/callPreferences';
 import { areCallsDisabled } from '../utils/desktop';
-import { useAutoDiscoveryInfo } from './useAutoDiscoveryInfo';
+import type { BackendClient } from '../../backend/client';
 
 const CallEmbedContext = createContext<CallEmbed | undefined>(undefined);
 
@@ -48,10 +46,11 @@ export const useCallEmbedRef = (): RefObject<HTMLDivElement | null> => {
 };
 
 export type CallStartParams = {
-  room: Room;
+  room: { roomId: string };
   dm: boolean;
+  /** Whether the room has a call going on already: the call joins it then. */
+  ongoing: boolean;
   pref?: CallPreferences;
-  getWellKnown?: () => Record<string, unknown> | undefined;
 };
 
 const CallRetryContext = createContext<CallRetry<CallStartParams> | undefined>(undefined);
@@ -71,13 +70,11 @@ export const useCallAttempt = (roomId?: string): CallAttempt | undefined => {
 };
 
 export const createCallEmbed = (
-  mx: MatrixClient,
-  room: Room,
-  dm: boolean,
+  client: BackendClient,
+  identity: CallIdentity,
+  { room, dm, ongoing, pref }: CallStartParams,
   themeKind: ElementCallThemeKind,
-  container: HTMLElement,
-  pref?: CallPreferences,
-  getWellKnown?: () => Record<string, unknown> | undefined
+  container: HTMLElement
 ): CallEmbed => {
   // Hard stop, not just hidden UI: with calls disabled the Element Call widget
   // must never load, since its WebRTC traffic can reveal the real IP no matter
@@ -88,31 +85,29 @@ export const createCallEmbed = (
     throw new Error('Calls are disabled in Desktop settings.');
   }
 
-  const rtcSession = mx.matrixRTC.getRoomSession(room);
-  const ongoing = getCallMembershipsForRoom(room, rtcSession).length > 0;
-
   const controlState = pref && new CallControlState(pref.microphone, pref.video, pref.sound);
   // Without preferences the embed starts with the camera off (CallEmbed's default state).
   const intent = CallEmbed.getIntent(dm, ongoing, controlState?.video ?? false);
-  const widget = CallEmbed.getWidget(mx, room, intent, themeKind);
 
-  const embed = new CallEmbed(mx, room, widget, container, controlState, getWellKnown);
-
-  return embed;
+  return new CallEmbed({
+    client,
+    identity,
+    roomId: room.roomId,
+    intent,
+    theme: themeKind,
+    container,
+    initialControlState: controlState,
+  });
 };
 
+/** Starts a call in a room, or joins the one going on there. */
 export const useCallStart = (dm = false) => {
   const callRetry = useCallRetry();
-  // `.well-known` rtc_foci is the fallback when the homeserver lacks `/rtc/transports`. The
-  // widget asks for transports after starting, so hand it the latest auto-discovery result.
-  const autoDiscoveryInfo = useAutoDiscoveryInfo();
-  const autoDiscoveryInfoRef = useRef(autoDiscoveryInfo);
-  autoDiscoveryInfoRef.current = autoDiscoveryInfo;
 
   const startCall = useCallback(
-    (room: Room, pref?: CallPreferences) => {
+    (roomId: string, ongoing: boolean, pref?: CallPreferences) => {
       // The embed itself is created (and re-created on retries) by CallEmbedProvider.
-      callRetry.start({ room, dm, pref, getWellKnown: () => autoDiscoveryInfoRef.current });
+      callRetry.start({ room: { roomId }, dm, ongoing, pref });
     },
     [callRetry, dm]
   );
@@ -181,14 +176,6 @@ export const useCallErrorMessage = (embed?: CallEmbed): string | undefined => {
 
 export const useCallTeardown = (embed: CallEmbed, callback: () => void) => {
   useEffect(() => embed.onTeardown(callback), [embed, callback]);
-};
-
-export const useCallMemberSoundSync = (embed: CallEmbed) => {
-  const callSession = useCallSession(embed.room);
-  useCallMembersChange(
-    callSession,
-    useCallback(() => embed.control.applySound(), [embed])
-  );
 };
 
 export const useCallThemeSync = (embed: CallEmbed) => {

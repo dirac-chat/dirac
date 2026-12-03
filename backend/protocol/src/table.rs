@@ -6,7 +6,7 @@ use serde_json::Value;
 use ts_rs::{TS, TypeVisitor};
 
 use crate::{
-    accounts::*, auth::*, common::*, crypto::*, devices::*, media::*, notifications::*,
+    accounts::*, auth::*, calls::*, common::*, crypto::*, devices::*, media::*, notifications::*,
     presence::*, profile::*, rooms::*, search::*, session::Session, timeline::*,
     typescript::Collector, verification::*,
 };
@@ -518,6 +518,20 @@ commands! {
 
     /// What the homeserver offers, as its `/versions` answer says.
     "homeserver.features" => HomeserverFeaturesOf(Empty) -> HomeserverFeatures, Account;
+    /// Hands the driver of a call one message of its widget. A few the
+    /// backend answers itself: the RTC transports (from `call.transports`),
+    /// avatars (as checked thumbnails), and LiveKit token requests for
+    /// another room (refused). Fails `not_found` when the call is over.
+    "call.fromWidget" => CallFromWidget(FromWidgetParams) -> (), Account;
+    /// The RTC transports a call of the account can use.
+    "call.transports" => CallTransports(Empty) -> RtcTransports, Account;
+    /// The devices in the running call whose call server only older
+    /// versions of Element Call can get media through. Only for the window
+    /// whose stream runs the call; fails `not_found` for any other.
+    "call.oldServers" => CallOldServers(CallRefParams) -> OldCallServers, Account;
+    /// Declines a call that rings: it stops ringing on every device of the
+    /// account's, and the caller learns of it.
+    "call.decline" => CallDecline(DeclineParams) -> (), Account;
     "raw.request" => RawRequest(RawRequestParams) -> Json, Account;
 }
 
@@ -573,4 +587,11 @@ streams! {
     /// is a window that shows the account, hidden or not: the account is
     /// online while one is open and the account syncs.
     "ownPresence" => OwnPresenceStream(Empty) -> Shape::Value, OwnPresence, Account;
+    /// Runs the widget driver of Element Call in a room for as long as the
+    /// stream is open; closing it, or the connection, ends the call's Matrix
+    /// side. One call per account: fails `conflict` while another connection
+    /// has one open.
+    "call" => Call(CallParams) -> Shape::Value, CallUpdate, Account;
+    /// The calls that ring the account now, the oldest first.
+    "incomingCalls" => IncomingCalls(Empty) -> Shape::Value, Vec<IncomingCall>, Account;
 }

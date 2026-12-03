@@ -4,6 +4,9 @@
 
 mod auth;
 mod backup;
+mod call;
+mod call_members;
+mod call_scope;
 mod crypto;
 mod devices;
 #[cfg(not(target_family = "wasm"))]
@@ -17,6 +20,7 @@ mod ledger;
 mod loopback;
 mod matching;
 mod media;
+mod membership;
 mod mentions;
 mod notifications;
 mod presence;
@@ -25,6 +29,7 @@ mod profile;
 mod raw;
 mod readers;
 mod reconcile;
+mod rings;
 mod room;
 mod rooms;
 mod search;
@@ -41,8 +46,9 @@ use std::sync::{Arc, Mutex};
 
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
-    AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, Command,
-    CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDisableRecoveryPlan,
+    AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, CallDecline,
+    CallFromWidget, CallOldServers, CallTransports, Command, CryptoBackupInfo,
+    CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDisableRecoveryPlan,
     CryptoDropRecoveryKey, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
     CryptoKeepRecoveryKey, CryptoRecover, CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete,
     DevicesRename, ErrorCode, EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload,
@@ -201,6 +207,12 @@ pub(crate) struct Active {
     pub restoring: tokio::sync::Mutex<()>,
     /// The checks of other users' presence, and the account's own.
     pub presence: presence::Presence,
+    /// The call the account is in, from this device.
+    pub calls: call::Calls,
+    /// Who owns this device's call membership in each room.
+    pub memberships: Arc<membership::Memberships>,
+    /// The calls that ring the account.
+    pub rings: Arc<rings::Rings>,
     /// The message search index of this device.
     pub search: Arc<search::SearchIndex>,
     tasks: Tasks,
@@ -280,6 +292,9 @@ impl Active {
 /// How long stopping an account's sync may take before the account goes on
 /// without it.
 pub(crate) const STOP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long a logout or a stop waits for a call to be left.
+pub(crate) const LEAVE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Stops a sync service, waiting for it for `STOP_PATIENCE` at most, and
 /// says whether it stopped.
@@ -641,6 +656,8 @@ impl AccountBackend {
             .ok();
         let phase = self.inner.phase.borrow().clone();
         if let Phase::Active(active) = phase {
+            // A call is left while the session still works.
+            active.end_calls(LEAVE_PATIENCE).await;
             stop_sync(&active.sync).await;
             active.stop_tasks();
             active.search.close().await;
@@ -1066,6 +1083,24 @@ impl Inner {
             Request::RawRequest(p) => {
                 reply::<RawRequest>(self.active().await?.raw_request(p).await?)
             }
+            Request::CallFromWidget(p) => reply::<CallFromWidget>(
+                self.active()
+                    .await?
+                    .call_from_widget(p, asker.connection())
+                    .await?,
+            ),
+            Request::CallDecline(p) => {
+                reply::<CallDecline>(self.active().await?.call_decline(p).await?)
+            }
+            Request::CallTransports(_) => {
+                reply::<CallTransports>(self.active().await?.rtc_transports().await?)
+            }
+            Request::CallOldServers(p) => reply::<CallOldServers>(
+                self.active()
+                    .await?
+                    .old_call_servers(&p.call_id, asker.connection())
+                    .await?,
+            ),
 
             other => Err(BackendError::bad_request(format!(
                 "{} is not an account command",
@@ -1102,6 +1137,8 @@ impl Inner {
                 Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
                 Subscribe::PresenceStream(p) => active.presence_stream(p, emitter).await,
                 Subscribe::OwnPresenceStream(_) => active.own_presence_stream(emitter).await,
+                Subscribe::Call(p) => active.call_stream(p, emitter).await,
+                Subscribe::IncomingCalls(_) => active.incoming_calls_stream(emitter).await,
                 other => Err(BackendError::bad_request(format!(
                     "{} is not an account stream",
                     other.name()

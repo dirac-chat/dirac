@@ -41,10 +41,11 @@ export type WebTransportOptions = {
   /** Called when a newer version of the app, in another tab, took over. */
   onUpdated?: () => void;
   /**
-   * Called when a worker cannot start because an older version of the app,
-   * in another tab, still runs it.
+   * Called when a worker cannot start yet because an older version of the
+   * app, in another tab, still runs it; with `call` when that version waits
+   * for a call in its tab to end. The worker starts once it lets go.
    */
-  onBlocked?: () => void;
+  onBlocked?: (call: boolean) => void;
 };
 
 /** Whether this browser can run the backend in workers shared by every tab. */
@@ -117,6 +118,9 @@ export class WebTransport implements Transport {
   private readonly closers: Array<() => void> = [];
 
   private closed = false;
+
+  /** Whether this tab is in a call: see `hold`. */
+  private holding = false;
 
   constructor(options: WebTransportOptions = {}) {
     this.options = options;
@@ -260,11 +264,25 @@ export class WebTransport implements Transport {
     }
     // Only once the tab holds its lock: a worker that asked for it earlier
     // would get it at once and take the tab for gone.
-    this.lockHeld.then(() => port.postMessage({ t: 'attach', lock: this.tabLock, build: BUILD }));
+    this.lockHeld.then(() => {
+      port.postMessage({ t: 'attach', lock: this.tabLock, build: BUILD });
+      if (this.holding) port.postMessage({ t: 'hold' });
+    });
     this.ports.set(worker, port);
     if (worker.startsWith(ACCOUNT_PREFIX))
       this.startIndex(worker.slice(ACCOUNT_PREFIX.length), port);
     return port;
+  }
+
+  /**
+   * Asks every worker of this tab to keep running while it is in a call,
+   * also when a newer build of the app starts in another tab, or lets them
+   * go again. A worker stops for the newer build once no tab holds it.
+   */
+  hold(holding: boolean): void {
+    if (this.closed || this.holding === holding) return;
+    this.holding = holding;
+    this.ports.forEach((port) => port.postMessage({ t: holding ? 'hold' : 'release' }));
   }
 
   /**
@@ -383,6 +401,9 @@ export class WebTransport implements Transport {
    */
   close(): void {
     if (this.closed) return;
+    // A tab that lets go in a call no longer keeps the workers from a newer
+    // build.
+    this.hold(false);
     [HUB, ...this.ports.keys()].forEach((each) => this.lose(each, 'the backend stopped'));
     this.closed = true;
     this.closers.splice(0).forEach((closePort) => closePort());
@@ -441,7 +462,7 @@ export class WebTransport implements Transport {
         this.options.onUpdated?.();
         break;
       case 'blocked':
-        this.options.onBlocked?.();
+        this.options.onBlocked?.(control.call === true);
         break;
       case 'index-wanted':
         if (worker.startsWith(ACCOUNT_PREFIX)) this.wantIndex(worker.slice(ACCOUNT_PREFIX.length));

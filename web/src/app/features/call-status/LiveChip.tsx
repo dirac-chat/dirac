@@ -14,30 +14,34 @@ import {
   Text,
   toRem,
 } from 'folds';
-import { CallMembership } from 'matrix-js-sdk/lib/matrixrtc/CallMembership';
 import { FocusTrap } from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
-import { Room } from 'matrix-js-sdk';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../components/drawer/focusTrap';
 import * as css from './styles.css';
 import { stopPropagation } from '../../utils/keyboard';
-import { getMemberAvatarMxc, getMemberDisplayName } from '../../utils/room';
-import { getMxIdLocalPart, mxcUrlToHttp } from '../../utils/matrix';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
+import { memberName, useMembersOf } from '../../hooks/useMembers';
+import type { CallEntry } from './entries';
+import { useMediaUrl } from '../../hooks/useMediaClient';
 import { UserAvatar } from '../../components/user-avatar';
 import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { getMouseEventCords } from '../../utils/dom';
 import { PopOut } from '../../components/popout';
 
 type LiveChipProps = {
-  room: Room;
-  members: CallMembership[];
+  roomId: string;
+  /** The memberships in the call: a user on two devices is in it twice. */
+  members: CallEntry[];
   count: number;
 };
-export function LiveChip({ count, room, members }: LiveChipProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+export function LiveChip({ count, roomId, members }: LiveChipProps) {
+  const mediaUrl = useMediaUrl();
   const openUserProfile = useOpenUserRoomProfile();
+  const lookup = useMembersOf(
+    roomId,
+    members.map((entry) => entry.userId)
+  );
 
   const [cords, setCords] = useState<RectCords>();
   const menuRef = useRef<HTMLDivElement>(null);
@@ -77,26 +81,21 @@ export function LiveChip({ count, room, members }: LiveChipProps) {
             <Box grow="Yes">
               <Scroll size="0" hideTrack visibility="Hover">
                 <Box direction="Column" style={{ padding: config.space.S100 }}>
-                  {members.map((callMember) => {
-                    const { userId } = callMember;
-                    if (!userId) return null;
-                    const name =
-                      getMemberDisplayName(room, userId) ?? getMxIdLocalPart(userId) ?? userId;
-                    const avatarMxc = getMemberAvatarMxc(room, userId);
-                    const avatarUrl = avatarMxc
-                      ? mxcUrlToHttp(mx, avatarMxc, useAuthentication, 96, 96) ?? undefined
-                      : undefined;
+                  {members.map(({ key, userId }) => {
+                    const member = lookup(userId);
+                    const name = memberName(member, userId);
+                    const avatarUrl = mediaUrl(member?.avatarUrl, 96);
 
                     return (
                       <MenuItem
-                        key={callMember.memberId}
+                        key={key}
                         size="400"
                         variant="Surface"
                         radii="300"
                         style={{ paddingLeft: config.space.S200 }}
                         onClick={(evt) =>
                           openUserProfile(
-                            room.roomId,
+                            roomId,
                             undefined,
                             userId,
                             getMouseEventCords(evt.nativeEvent),
