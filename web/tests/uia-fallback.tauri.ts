@@ -12,6 +12,9 @@ type TauriInternals = {
     args?: Record<string, unknown> | Uint8Array,
     options?: { headers?: Record<string, string> }
   ) => Promise<unknown>;
+  // What the plugin's channel hands the callback is untyped JSON.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  transformCallback: (callback: (response: any) => void, once?: boolean) => number;
   convertFileSrc?: (path: string, protocol?: string) => string;
   [key: string]: unknown;
 };
