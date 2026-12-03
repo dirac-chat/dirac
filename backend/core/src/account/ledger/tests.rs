@@ -808,7 +808,8 @@ async fn redacting_an_evicted_edit_clears_its_ping() {
             "rel_type": "m.annotation", "event_id": "$original", "key": "+1",
         } },
     });
-    lab.sync(vec![edit, reaction.clone()], (1, 1)).await;
+    // The homeserver's default rules suppress edits: it counts nothing.
+    lab.sync(vec![edit, reaction.clone()], (0, 0)).await;
     assert_eq!(lab.count().await.counts.mentions, 1);
     // A gap unloads the edit; its redaction comes with the gap's sync.
     let redaction = lab.redaction("$unsaid", "$edit");
@@ -1615,6 +1616,85 @@ async fn a_page_that_takes_too_long_uses_up_the_position() {
     assert!(super::chase_spent(chase), "{chase:?}");
 }
 
+/// A room behind after a gap: one message held names one of the account's
+/// keywords (a mention here, which the homeserver's push rules do not
+/// know), and the homeserver highlights one of the messages the gap
+/// skipped. Both show, as in v1.9.3, which added what the homeserver
+/// counted that the events held do not account for to what they give.
+#[tokio::test]
+async fn the_floor_adds_the_homeservers_highlights_the_events_held_do_not_account_for() {
+    let mut lab = Lab::new().await;
+    lab.rules = Arc::new(Rules::new(UnreadRules {
+        keywords: vec!["banana".to_owned()],
+        ..UnreadRules::default()
+    }));
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.book.pacer().set_open(false);
+    lab.endless_history().await;
+    let keyword = lab.message_from(
+        FRIEND,
+        "$keyword",
+        json!({ "msgtype": "m.text", "body": "a banana" }),
+    );
+    lab.sync_with(vec![keyword], (2, 1), Some("gap"), None)
+        .await;
+    let counting = lab.count().await;
+    assert!(counting.behind);
+    assert_eq!(counting.counts.mentions, 2, "{:?}", counting.counts);
+    assert_eq!(counting.counts.notifications, 2, "{:?}", counting.counts);
+}
+
+/// With every kind of message that names the user turned off, the floor
+/// shows none of the homeserver's highlights as mentions, as v1.9.3's
+/// fallback did not; its notifications still count.
+#[tokio::test]
+async fn the_floor_shows_no_highlight_where_mentions_are_turned_off() {
+    use dirac_protocol::notifications::{SpecialLevel::Disable, SpecialLevels};
+    let mut lab = Lab::new().await;
+    lab.rules = Arc::new(Rules::new(UnreadRules {
+        specials: SpecialLevels {
+            user_mention: Disable,
+            display_name: Disable,
+            username: Disable,
+            room_mention: Disable,
+            at_room: Disable,
+            keyword: Disable,
+        },
+        ..UnreadRules::default()
+    }));
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.book.pacer().set_open(false);
+    lab.endless_history().await;
+    let two = lab.message("$two");
+    lab.sync_with(vec![two], (2, 1), Some("gap"), None).await;
+    let counting = lab.count().await;
+    assert!(counting.behind);
+    assert_eq!(counting.counts.mentions, 0, "{:?}", counting.counts);
+    assert_eq!(counting.counts.messages, 2, "{:?}", counting.counts);
+}
+
 /// A room that is behind, whose held events count nothing (a reaction)
 /// while the homeserver counts nothing either: Mark as Read still sends a
 /// receipt on its newest event, since the room is not known to be read.
@@ -1761,7 +1841,8 @@ async fn a_replacement_by_someone_else_leaves_a_kept_mention() {
     lab.why = Why::Read;
     assert_eq!(lab.count().await.counts, counts(0, 0));
     let edit = lab.edit_from(FRIEND, "$edit", "$original", true);
-    lab.sync(vec![edit], (1, 1)).await;
+    // The homeserver's default rules suppress edits: it counts nothing.
+    lab.sync(vec![edit], (0, 0)).await;
     assert_eq!(lab.count().await.counts.mentions, 1);
     lab.book.pacer().set_open(false);
     // What the device held is gone (the edit with it).
@@ -1806,7 +1887,8 @@ async fn an_edit_is_worked_out_again_when_an_earlier_one_arrives() {
     lab.history("older", vec![], None).await;
     lab.book.pacer().set_open(false);
     let receipt = lab.receipt("$first", None);
-    lab.sync_with(vec![second], (1, 1), Some("gap"), Some(receipt))
+    // The homeserver's default rules suppress edits: it counts nothing.
+    lab.sync_with(vec![second], (0, 0), Some("gap"), Some(receipt))
         .await;
     lab.why = Why::Read;
     let counting = lab.count().await;

@@ -55,11 +55,14 @@
 //! they deliver only with the next sync), so they never raise a count the
 //! events give once they are all there. Until then (a room that is behind,
 //! encrypted or not, waiting for its history or past the most one receipt
-//! may fetch, and a room not counted yet) a room shows at least the
-//! homeserver's notification and highlight counts as the SDK holds them:
-//! what earlier versions showed, so no unread room shows zero and no mention
-//! is hidden while the history is missing. When the history makes the room
-//! exact, a homeserver that counted more gives way to the exact count.
+//! may fetch, and a room not counted yet) a room shows what its events give
+//! and, on top of that, the homeserver's notification and highlight counts
+//! as the SDK holds them less what the events held account for (what the
+//! homeserver's push rules make of them), its highlights only where
+//! messages that name the user show at all (`unread::floor`): v1.9.3's
+//! fallback, so no unread room shows zero and no mention is hidden while
+//! the history is missing. When the history makes the room exact, a
+//! homeserver that counted more gives way to the exact count.
 //!
 //! # One writer per room
 //!
@@ -102,8 +105,8 @@ use super::{
     matching::{Matcher, Me, same_room_notifiers},
     unread::{
         self, Counted, Counts, Edit, EditMemo, Revision, RoomKind, Rules, SCAN_LIMIT, Tallied,
-        Tally, latest_revision, peek, read_up_to, redaction_target, sdk_counts, server_counts,
-        thread_root, ts_of,
+        Tally, floor, latest_revision, peek, pushed, read_up_to, redaction_target, sdk_counts,
+        server_counts, specials_shown, thread_root, ts_of,
     },
 };
 use crate::util::{BoxStream, boxed, clamp_u32};
@@ -188,6 +191,8 @@ struct Entry {
     tallied: Tallied,
     revision: Option<(u64, OwnedEventId)>,
     encrypted: bool,
+    /// What the homeserver's push rules make of it.
+    pushed: Counts,
 }
 
 /// A reply in a thread, as the look found it.
@@ -198,6 +203,8 @@ struct Reply {
     revision: Option<(u64, OwnedEventId)>,
     counts: Counts,
     encrypted: bool,
+    /// What the homeserver's push rules make of it.
+    pushed: Counts,
     /// Met before the newest event of the last complete look: newer.
     fresh: bool,
 }
@@ -347,6 +354,11 @@ async fn look(
                         revision: used,
                         counts,
                         encrypted: peek.kind == "m.room.encrypted",
+                        pushed: if own {
+                            Counts::default()
+                        } else {
+                            pushed(event, &peek)
+                        },
                         fresh: exact_at.is_some() && !look.met_exact,
                     });
                 }
@@ -366,6 +378,7 @@ async fn look(
                 tallied: tally.event(event, &peek, revision),
                 revision: used,
                 encrypted: peek.kind == "m.room.encrypted",
+                pushed: pushed(event, &peek),
             });
             None
         })
@@ -571,8 +584,9 @@ impl Target {
 }
 
 /// How many events of history are fetched at most for one receipt of a
-/// room: past it, the room shows what was found, and at least the
-/// homeserver's counts, until it is read or the user scrolls back.
+/// room: past it, the room shows what was found, and the homeserver's
+/// counts it does not account for, until it is read or the user scrolls
+/// back.
 const CHASE_EVENTS: usize = 1000;
 /// How many events one page asks for. Homeservers may send fewer.
 const CHASE_PAGE: u16 = 100;
@@ -1330,7 +1344,12 @@ impl Book {
         }
         let unread = room.unread_notification_counts();
         let held = sdk_counts(room);
-        let counts = held.at_least(self.server_high(room, server_counts(room), None));
+        let counts = sdk_floor(
+            room,
+            rules,
+            held,
+            self.server_high(room, server_counts(room), None),
+        );
         Counting {
             counts,
             kind: RoomKind {
@@ -1582,10 +1601,15 @@ impl Book {
             highlights: clamp_u32(unread.highlight_count),
         };
         let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
-            // Nothing to count from: what the SDK counts, and at least the
-            // homeserver's counts.
+            // Nothing to count from: what the SDK counts, and the
+            // homeserver's counts it does not account for.
             let held = sdk_counts(room);
-            let counts = held.at_least(self.server_high(room, server_counts(room), None));
+            let counts = sdk_floor(
+                room,
+                rules,
+                held,
+                self.server_high(room, server_counts(room), None),
+            );
             return Some(Counting {
                 counts,
                 kind,
@@ -1743,6 +1767,7 @@ impl Book {
                             revision: entry.revision.map(|(_, id)| id),
                             edit: None,
                             encrypted: entry.encrypted,
+                            pushed: entry.pushed,
                         });
                     }
                 }
@@ -1890,6 +1915,7 @@ impl Book {
                         revision: reply.revision.map(|(_, id)| id),
                         edit: None,
                         encrypted: reply.encrypted,
+                        pushed: reply.pushed,
                     });
                 }
             }
@@ -1910,9 +1936,11 @@ impl Book {
         });
 
         // The look's findings are newer than what the ledger kept; one that
-        // counts nothing takes the place of what was kept for the event.
+        // counts nothing takes the place of what was kept for the event. One
+        // that counts nothing by the rules here but that the homeserver
+        // counts stays: it is part of the homeserver's counts.
         for entry in kept.into_iter().chain(found) {
-            if entry.counts == Counts::default() {
+            if entry.counts == Counts::default() && entry.pushed == Counts::default() {
                 ledger.entries.remove(&entry.id);
             } else {
                 ledger.entries.insert(entry.id.clone(), entry);
@@ -1931,15 +1959,20 @@ impl Book {
             let receipt = ledger.position.as_ref().and_then(|p| p.receipt.clone());
             // Until the history is there (it is fetched, it waits for its
             // turn, it failed, or it reached the most one receipt may
-            // fetch), at least the homeserver's counts, encrypted or not, as
-            // it sends them now (it lowers them when it counted too much).
-            // Taken as they are: which redacted message it still counts
-            // (Tuwunel and Continuwuity count one until it is read, Synapse
-            // does not) cannot be told, and taking one off the wrong message
-            // could hide a mention.
+            // fetch), what the events give and the homeserver's counts they
+            // do not account for, encrypted or not, as it sends them now (it
+            // lowers them when it counted too much): v1.9.3's fallback
+            // (`unread::floor`). Taken as they are: which redacted message
+            // it still counts (Tuwunel and Continuwuity count one until it
+            // is read, Synapse does not) cannot be told, and taking one off
+            // the wrong message could hide a mention.
             let held = counts;
-            counts =
-                counts.at_least(self.server_high(room, look.server, Some(look.redacted.len())));
+            let known = ledger
+                .entries
+                .values()
+                .fold(Counts::default(), |sum, entry| sum.plus(entry.pushed));
+            let server = self.server_high(room, look.server, Some(look.redacted.len()));
+            counts = floor(held, known, server, specials_shown(rules, room_id.as_str()));
             floored = counts != held;
             if muted {
                 self.chases.stop(room_id);
@@ -2265,6 +2298,18 @@ pub(super) async fn drive(
             })
             .await;
     }
+}
+
+/// `unread::floor` over what the SDK counts from the events it holds: it
+/// counts them by the homeserver's push rules, so they account for as much
+/// of the homeserver's counts.
+fn sdk_floor(room: &Room, rules: &Rules, held: Counts, server: Counts) -> Counts {
+    floor(
+        held,
+        held,
+        server,
+        specials_shown(rules, room.room_id().as_str()),
+    )
 }
 
 /// The unread state of a room as the protocol carries it, from a count.

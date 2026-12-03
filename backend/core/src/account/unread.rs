@@ -112,14 +112,6 @@ impl Counts {
             mentions: self.mentions.saturating_add(other.mentions),
         }
     }
-
-    pub(super) fn at_least(self, other: Counts) -> Counts {
-        Counts {
-            messages: self.messages.max(other.messages),
-            notifications: self.notifications.max(other.notifications),
-            mentions: self.mentions.max(other.mentions),
-        }
-    }
 }
 
 /// The level a room's messages are at: the room's own, or the default for
@@ -566,6 +558,9 @@ impl<'a> Tally<'a> {
                     revision: Some(edit.id.clone()),
                     edit: Some((edit.sender.clone(), edit.content.clone())),
                     encrypted: edit.event_type == "m.room.encrypted",
+                    // The homeserver counts no edit: its default rules
+                    // suppress them (`.m.rule.suppress_edits`).
+                    pushed: Counts::default(),
                 };
                 if settled {
                     fresh.insert(target, (key, done.clone()));
@@ -1055,6 +1050,66 @@ pub(crate) struct Counted {
     /// Still waiting to be decrypted: the list of messages shows it again
     /// once it is, though it counts the same.
     pub encrypted: bool,
+    /// What the homeserver's push rules make of it (`pushed`): the part of
+    /// the homeserver's counts it accounts for.
+    pub pushed: Counts,
+}
+
+/// What the homeserver's push rules make of an event, as the SDK worked it
+/// out with the account's push rules: what the homeserver's counts take in
+/// for it. A redacted event takes in nothing here.
+pub(crate) fn pushed(event: &TimelineEvent, peek: &Peek) -> Counts {
+    if peek.unsigned.redacted_because.is_some() {
+        return Counts::default();
+    }
+    let actions = event.push_actions().unwrap_or_default();
+    let notify = actions.iter().any(|a| a.should_notify());
+    Counts {
+        messages: u32::from(notify),
+        notifications: u32::from(notify),
+        mentions: u32::from(actions.iter().any(|a| a.is_highlight())),
+    }
+}
+
+/// Whether messages that name the user show at all in the room by the
+/// rules: the room's own level for them, or any of the account's.
+pub(crate) fn specials_shown(rules: &Rules, room_id: &str) -> bool {
+    use dirac_protocol::notifications::SpecialLevel::Disable;
+    match rules.room(room_id).and_then(|rule| rule.special) {
+        Some(level) => level != Disable,
+        None => {
+            let specials = &rules.rules.specials;
+            [
+                specials.user_mention,
+                specials.display_name,
+                specials.username,
+                specials.room_mention,
+                specials.at_room,
+                specials.keyword,
+            ]
+            .into_iter()
+            .any(|level| level != Disable)
+        }
+    }
+}
+
+/// The counts of a room whose events do not reach back to where it was
+/// read, as v1.9.3 made them: what its events give (`held`), and on top of
+/// that what the homeserver counted that they do not account for (`known`:
+/// what its push rules make of them). Its highlights only where messages
+/// that name the user show at all (`specials`).
+pub(crate) fn floor(held: Counts, known: Counts, server: Counts, specials: bool) -> Counts {
+    let notifications = server.notifications.saturating_sub(known.notifications);
+    let mentions = if specials {
+        server.mentions.saturating_sub(known.mentions)
+    } else {
+        0
+    };
+    held.plus(Counts {
+        messages: notifications,
+        notifications,
+        mentions,
+    })
 }
 
 /// What a message as it reads now (`content`: its latest revision) adds to
