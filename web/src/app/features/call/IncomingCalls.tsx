@@ -20,6 +20,7 @@ import { notificationPermission } from '../../utils/dom';
 import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { ringToneSwitch } from './ringtone';
+import { answerBlocked } from './answer';
 import * as css from './IncomingCalls.css';
 
 /**
@@ -111,11 +112,13 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
     });
   };
 
-  let reason: string | undefined;
-  if (callsDisabled) reason = 'Calls are disabled in Desktop settings.';
-  else if (webrtcMissing()) reason = "This system's web engine cannot make calls.";
-  else if (details && !canCall) reason = "You don't have permission to join calls here.";
-  else if (inOtherCall) reason = 'End the current call to answer.';
+  const { blocked, reason } = answerBlocked({
+    callsDisabled,
+    webrtcMissing: webrtcMissing(),
+    permissionsKnown: details !== undefined,
+    canCall,
+    inOtherCall,
+  });
 
   return (
     <div className={css.IncomingCall} role="alertdialog" aria-label={`Call from ${name}`}>
@@ -165,7 +168,7 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
           fill="Soft"
           size="300"
           radii="Pill"
-          disabled={reason !== undefined}
+          disabled={blocked}
           onClick={() => join(false)}
           before={<Icon size="100" src={Icons.Phone} filled />}
         >
@@ -176,7 +179,7 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
           fill="Solid"
           size="300"
           radii="Pill"
-          disabled={reason !== undefined}
+          disabled={blocked}
           onClick={() => join(true)}
           before={<Icon size="100" src={Icons.VideoCamera} filled />}
         >
