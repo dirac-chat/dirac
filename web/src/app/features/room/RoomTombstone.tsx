@@ -9,6 +9,7 @@ import { RoomInputPlaceholder } from './RoomInputPlaceholder';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useAccount, useCommand, useStreamItem } from '../../../backend/hooks';
 import { StateEvent } from '../../../types/matrix/room';
+import { tombstoneText } from '../../utils/tombstone';
 import { useRoomSummary } from '../../hooks/useRooms';
 
 type RoomTombstoneProps = { roomId: string; body?: string; replacementRoomId?: string };
@@ -24,7 +25,7 @@ export function RoomTombstone({ roomId, body, replacementRoomId }: RoomTombstone
     ''
   );
   const tombstoneBody = (tombstone?.content as { body?: unknown } | undefined)?.body;
-  const text = body || (typeof tombstoneBody === 'string' ? tombstoneBody : undefined);
+  const text = tombstoneText(body, tombstoneBody);
 
   const [joinState, handleJoin] = useAsyncCallback(
     useCallback(async () => {
