@@ -110,6 +110,39 @@ const holdScript = () => {
     window.held.delete(method);
     (held.get(method) ?? []).splice(0).forEach((send) => send());
   };
+  // What the backend says of the message `window.unloadReplyOf` answers is
+  // replaced by "not loaded", as for a message far back in the history,
+  // whatever the backend happens to hold.
+  window.unloadReplyOf = undefined;
+  const unload = (value) => {
+    if (!value || typeof value !== 'object' || !window.unloadReplyOf) return;
+    if (Array.isArray(value)) {
+      value.forEach(unload);
+      return;
+    }
+    if (value.eventId === window.unloadReplyOf && value.inReplyTo?.event) {
+      // eslint-disable-next-line no-param-reassign
+      value.inReplyTo = { ...value.inReplyTo, event: { t: 'unavailable' } };
+    }
+    Object.values(value).forEach(unload);
+  };
+  [window.MessagePort, window.Worker].forEach((kind) => {
+    const handler = Object.getOwnPropertyDescriptor(kind.prototype, 'onmessage');
+    if (!handler?.set) return;
+    Object.defineProperty(kind.prototype, 'onmessage', {
+      ...handler,
+      set(listener) {
+        handler.set.call(
+          this,
+          listener &&
+            ((event) => {
+              unload(event.data);
+              return listener.call(this, event);
+            })
+        );
+      },
+    });
+  });
   [window.MessagePort, window.Worker].forEach((kind) => {
     const original = kind.prototype.postMessage;
     // eslint-disable-next-line no-param-reassign
@@ -123,6 +156,9 @@ const holdScript = () => {
     };
   });
 };
+
+/** The phone's page, once there is one: its picture is taken on a failure too. */
+let phonePage;
 
 const run = async (page) => {
   const me = await device(homeserver, accounts[0]);
@@ -489,7 +525,10 @@ const run = async (page) => {
   assert.ok(await page.getByTestId('upload-board').getByText('frame.png').isVisible());
   assert.equal((await friend.latest(gallery, 20)).length, galleryBefore, 'something was sent');
   // One file: its button says "Remove".
-  await page.getByTestId('upload-board').getByRole('button', { name: 'Remove', exact: true }).click();
+  await page
+    .getByTestId('upload-board')
+    .getByRole('button', { name: 'Remove', exact: true })
+    .click();
   await composer.click();
   await page.keyboard.press('End');
   await clearCommand();
@@ -580,14 +619,11 @@ const run = async (page) => {
   });
   await phone.addInitScript(holdScript);
   const mobile = await phone.newPage();
+  phonePage = mobile;
   mobile.on('pageerror', (error) => errors.push(error.message));
-  // A notice that answers a message far back, which the phone has not
-  // loaded: its reply mention is implicit (no pill in the text).
+  // A notice that answers a message the phone has not loaded (see
+  // `unloadReplyOf`): its reply mention is implicit (no pill in the text).
   const farTarget = await friend.send(workshop, 'measure twice');
-  for (let index = 0; index < 60; index += 1) {
-    // eslint-disable-next-line no-await-in-loop
-    await friend.send(workshop, `offcut ${index + 1}`);
-  }
   const farNotice = await me.sendEvent(workshop, 'm.room.message', {
     msgtype: 'm.notice',
     body: 'cut once',
@@ -595,6 +631,9 @@ const run = async (page) => {
     'm.relates_to': { 'm.in_reply_to': { event_id: farTarget } },
   });
   const doomed = await me.send(workshop, 'the oak is curing');
+  await mobile.addInitScript((eventId) => {
+    window.unloadReplyOf = eventId;
+  }, farNotice);
   await login(mobile, accounts[0]);
   await mobile
     .locator(`[data-room-id="${workshop}"]`)
@@ -724,6 +763,9 @@ try {
     console.error(['CONSOLE', ...lines].join(' | '));
     if (process.env.ROOM_TEST_SCREENSHOT) {
       await page.screenshot({ path: process.env.ROOM_TEST_SCREENSHOT }).catch(() => undefined);
+      await phonePage
+        ?.screenshot({ path: process.env.ROOM_TEST_SCREENSHOT.replace(/\.png$/, '-phone.png') })
+        .catch(() => undefined);
     }
     throw error;
   }

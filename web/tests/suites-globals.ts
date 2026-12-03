@@ -90,5 +90,6 @@ declare global {
     testSounds: any;
     timelineTests: any;
     tokenTapFocuses: any;
+    unloadReplyOf: any;
   }
 }
