@@ -140,20 +140,20 @@ test('offline members follow everyone else under their own heading', () => {
 test('offline members found by a search keep the chosen order', () => {
   // A search hands the members over by how well they match.
   const found = [
-    member('@vex:example.org'),
-    member('@gru:example.org'),
-    member('@hal:example.org'),
-    member('@qin:example.org'),
+    member('@w9:example.org'),
+    member('@d1:example.org'),
+    member('@b2:example.org'),
+    member('@r4:example.org'),
   ];
-  const online = new Set(['@hal:example.org']);
+  const online = new Set(['@b2:example.org']);
   const isOffline = (userId: string) => !online.has(userId);
   const zToA = MEMBER_ORDERS[1].compare;
   assert.deepEqual(describe(memberListItems(found, new Set(), () => MEMBER, isOffline, zToA)), [
     'Member — 1',
-    '@hal:example.org',
+    '@b2:example.org',
     'Offline — 3',
-    '@vex:example.org',
-    '@qin:example.org',
-    '@gru:example.org',
+    '@w9:example.org',
+    '@r4:example.org',
+    '@d1:example.org',
   ]);
 });
