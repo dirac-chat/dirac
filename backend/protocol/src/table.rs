@@ -6,8 +6,9 @@ use serde_json::Value;
 use ts_rs::{TS, TypeVisitor};
 
 use crate::{
-    accounts::*, auth::*, common::*, crypto::*, devices::*, media::*, notifications::*, profile::*,
-    rooms::*, search::*, session::Session, timeline::*, typescript::Collector, verification::*,
+    accounts::*, auth::*, common::*, crypto::*, devices::*, media::*, notifications::*,
+    presence::*, profile::*, rooms::*, search::*, session::Session, timeline::*,
+    typescript::Collector, verification::*,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -335,6 +336,17 @@ commands! {
     "search.reset" => SearchReset(ResetIndexParams) -> (), Account;
     /// Turns indexing on this device on or off.
     "search.setIndexing" => SearchSetIndexing(SetIndexingParams) -> (), Account;
+    /// Asks the homeserver whether the account is still in a room the
+    /// backend has as joined, and if it is not, records the room as left or
+    /// banned, as the sync would have. For the room on screen, which the UI
+    /// asks about from time to time: some homeservers never tell the sync
+    /// that the account was kicked or banned. A room command the homeserver
+    /// refuses in a way that may mean the same is followed by this check
+    /// without being asked. Asks nothing while the room is being checked or
+    /// within half a minute of its last check, while the account is offline,
+    /// or while the homeserver limits these reads; a refusal alone hides a
+    /// room only when two checks in a row, half a minute apart, find it.
+    "room.checkMembership" => RoomCheckMembership(RoomParams) -> (), Account;
 
     "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
     /// Opens the account's recovery with its key or passphrase: this device
@@ -406,7 +418,15 @@ commands! {
     /// secrets recovery keeps there, and records the backup as turned off,
     /// so that no client of the account makes a new one by itself. The
     /// account's identity and this device's keys stay.
-    "crypto.disableRecovery" => CryptoDisableRecovery(Empty) -> (), Account;
+    /// Takes the plan the user was told, from `crypto.disableRecoveryPlan`,
+    /// and fails `bad_request` without turning anything off when the
+    /// homeserver's key backup is no longer the one it names, or it named
+    /// none and the homeserver has one now.
+    "crypto.disableRecovery" => CryptoDisableRecovery(DisableRecoveryPlan) -> (), Account;
+    /// What `crypto.disableRecovery`, sent now, would delete, read from the
+    /// homeserver: its key backup, unless it has none or recovery is turned
+    /// off already.
+    "crypto.disableRecoveryPlan" => CryptoDisableRecoveryPlan(Empty) -> DisableRecoveryPlan, Account;
     /// The homeserver's latest key backup, and whether this device's key
     /// opens it and it is trusted.
     "crypto.backupInfo" => CryptoBackupInfo(Empty) -> BackupInfo, Account;
@@ -503,6 +523,10 @@ streams! {
     /// it, again whenever the user's identity or the account's own changes,
     /// and when a verification is done.
     "userVerification" => UserVerificationStream(UserParams) -> Shape::Value, UserVerification, Account;
+    /// Everyone who has read an event or anything after it, the account
+    /// included, in the timeline the event belongs to: a thread's own, or
+    /// the room's live one. Again whenever that changes.
+    "readers" => ReadersStream(ReadersParams) -> Shape::Value, Vec<String>, Account;
     /// The state of the search index: whether it runs, and its rooms.
     "searchIndex" => SearchIndexStream(Empty) -> Shape::Value, IndexState, Account;
     /// The latest event to notify about, once one arrived after the first
@@ -510,4 +534,11 @@ streams! {
     "notifications" => Notifications(Empty) -> Shape::Value, Option<Notification>, Account;
     /// The content of one account data event; `null` while it does not exist.
     "accountData" => AccountData(AccountDataParams) -> Shape::Value, Option<Json>, Account;
+    /// The presence of users shown on screen; see `PresenceParams`. While no
+    /// subscription is open, the backend asks the homeserver nothing.
+    "presence" => PresenceStream(PresenceParams) -> Shape::Keyed { key: "userId" }, UserPresence, Account;
+    /// What the account tells its homeserver about itself. A subscription
+    /// is a window that shows the account, hidden or not: the account is
+    /// online while one is open and the account syncs.
+    "ownPresence" => OwnPresenceStream(Empty) -> Shape::Value, OwnPresence, Account;
 }

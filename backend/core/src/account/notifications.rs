@@ -638,6 +638,7 @@ impl Active {
                 )
             }),
             encrypted: event["type"] == "m.room.encrypted",
+            pushed: super::unread::Counts::default(),
         };
         let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
             return event;

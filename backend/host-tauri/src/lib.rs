@@ -802,6 +802,19 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             } => {
                 app.state::<HostState>().disconnect(label);
             }
+            // Android pauses the activity on its way to the background, and
+            // freezes the page before it can say it is hidden.
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            RunEvent::WindowEvent {
+                event: event @ (WindowEvent::Suspended | WindowEvent::Resumed),
+                ..
+            } => {
+                let background = matches!(event, WindowEvent::Suspended);
+                match app.state::<HostState>().backend.get() {
+                    Some(backend) => backend.set_in_background(background),
+                    None => dirac_core::set_in_background(background),
+                }
+            }
             RunEvent::Exit => {
                 let state = app.state::<HostState>();
                 if let Some(backend) = state.backend.get().cloned() {

@@ -1,9 +1,11 @@
 // Drives the member list and user profiles of the real app against a real
 // homeserver: the list under its power tags, search, a profile opened from
-// the list and from a message, a power change, kicking, inviting, banning and
-// their undoing. It needs what the `app` suite needs, and three accounts.
+// the list and from a message, a power change, presence, kicking, inviting,
+// banning and their undoing. It needs what the `app` suite needs, and three
+// accounts, on a homeserver that keeps presence.
 
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually } from './support/homeserver.mjs';
 
@@ -21,17 +23,96 @@ const browser = engines[browserName]
   ? await engines[browserName].launch({ headless: true })
   : await chromium.launch({ channel: browserName, headless: true });
 
-const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
+// The app reaches the homeserver through a proxy that counts its presence
+// requests: the backend runs in a shared worker, whose requests the browser
+// does not report.
+const presenceRequests = [];
+let appHomeserver = '';
+const proxy = http.createServer((request, response) => {
+  if (/\/_matrix\/client\/[^/]+\/presence\//.test(request.url)) {
+    presenceRequests.push({ method: request.method, url: request.url, at: Date.now() });
+  }
+  const target = new URL(request.url, homeserver);
+  // A homeserver that names its address in `.well-known` would send the app
+  // around the proxy: it names the proxy instead.
+  if (request.url.startsWith('/.well-known/matrix/client')) {
+    response.writeHead(200, {
+      'Content-Type': 'application/json',
+      'Access-Control-Allow-Origin': '*',
+    });
+    response.end(JSON.stringify({ 'm.homeserver': { base_url: appHomeserver } }));
+    return;
+  }
+  const upstream = http.request(
+    target,
+    { method: request.method, headers: { ...request.headers, host: target.host } },
+    (answer) => {
+      response.writeHead(answer.statusCode, answer.headers);
+      answer.pipe(response);
+    }
+  );
+  upstream.on('error', () => response.destroy());
+  request.pipe(upstream);
+});
+await new Promise((resolve) => {
+  proxy.listen(0, '127.0.0.1', () => resolve(undefined));
+});
+appHomeserver = `http://127.0.0.1:${
+  /** @type {import('node:net').AddressInfo} */ (proxy.address()).port
+}`;
+
+const loginUrl = `${base}/#/login/${encodeURIComponent(appHomeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
+// The app asks again about someone shown online every 30 seconds, and about
+// someone offline every two minutes.
+const PRESENCE_PATIENCE = { timeout: 150_000 };
 
 const errors = [];
 const consoleLines = [];
+/** @type {ReturnType<typeof keepPresence> | undefined} */
+let friendPresence;
+
+/**
+ * Keeps another account's presence at `state` as a client of theirs would:
+ * it says so now and every 15 seconds, since a homeserver takes someone who
+ * stopped saying anything for gone. A homeserver that limits how often it is
+ * told is asked again after a pause.
+ */
+const keepPresence = (account) => {
+  let state = 'online';
+  let timer;
+  const tell = async (attempt = 0) => {
+    clearTimeout(timer);
+    try {
+      await account.put(`/presence/${encodeURIComponent(account.userId)}/status`, {
+        presence: state,
+      });
+    } catch (error) {
+      if (attempt >= 3) throw error;
+      await new Promise((resolve) => {
+        setTimeout(resolve, 11_000);
+      });
+      await tell(attempt + 1);
+      return;
+    }
+    timer = setTimeout(() => tell().catch(() => undefined), 15_000);
+  };
+  return {
+    set: (next) => {
+      state = next;
+      return tell();
+    },
+    stop: () => clearTimeout(timer),
+  };
+};
 
 const run = async (page) => {
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
   const stranger = await device(homeserver, accounts[2]);
   const localpart = (userId) => userId.slice(1).split(':')[0];
+  friendPresence = keepPresence(friend);
+  await friendPresence.set('online');
 
   // A room with a moderator in it, who has said something.
   const hall = await me.createRoom({
@@ -74,8 +155,13 @@ const run = async (page) => {
   if ((await drawer.count()) === 0) await membersButton.click();
   await drawer.getByText('2 Members').waitFor(PATIENCE);
   const row = (userId) => drawer.locator(`[data-user-id="${userId}"]`);
+  const presenceIn = (locator, state) => locator.locator(`[data-presence="${state}"]`);
   await row(me.userId).waitFor(PATIENCE);
   await row(friend.userId).waitFor(PATIENCE);
+  // Both are online: the account because the app is in use, the friend
+  // because their client says so.
+  await presenceIn(row(me.userId), 'online').waitFor(PATIENCE);
+  await presenceIn(row(friend.userId), 'online').waitFor(PATIENCE);
   await drawer.getByText(/^(Founder|Admin) — 1$/).waitFor(PATIENCE);
   await drawer.getByText('Moderator — 1').waitFor(PATIENCE);
   const order = await drawer
@@ -110,6 +196,115 @@ const run = async (page) => {
   await eventually(async () => !(await powerLevels()).users?.[friend.userId], PATIENCE);
   await profile.getByRole('button', { name: 'Member', exact: true }).waitFor(PATIENCE);
   await drawer.getByText('Member — 1').waitFor(PATIENCE);
+
+  // The profile shows their presence too.
+  await presenceIn(profile, 'online').waitFor(PATIENCE);
+
+  // A hidden page asks nothing about anyone else, and the account stays
+  // online for as long as the app syncs, longer than a homeserver keeps a
+  // device it does not hear from, as Dirac 1.9 stayed online while it ran.
+  // Tuwunel takes that from the sync after the first tell; elsewhere the
+  // app tells it again every 25 seconds, reading the status message first.
+  const setHidden = (hidden) =>
+    page.evaluate((value) => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => (value ? 'hidden' : 'visible'),
+      });
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+  const requestsSince = (since, method, about) =>
+    presenceRequests.filter(
+      (request) =>
+        request.at >= since &&
+        request.method === method &&
+        (!about || request.url.includes(encodeURIComponent(about)) || request.url.includes(about))
+    ).length;
+  const othersSince = (since) =>
+    presenceRequests.filter(
+      (request) =>
+        request.at >= since &&
+        request.method === 'GET' &&
+        !request.url.includes(encodeURIComponent(me.userId)) &&
+        !request.url.includes(me.userId)
+    ).length;
+  assert.ok(requestsSince(0, 'GET') > 0, 'the presence checks are seen');
+  const tuwunel = await fetch(`${homeserver}/_tuwunel/server_version`)
+    .then((answer) => (answer.ok ? answer.text() : ''))
+    .then((text) => text.includes('Tuwunel'))
+    .catch(() => false);
+  await setHidden(true);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 2_000);
+  });
+  const hiddenFrom = Date.now();
+  const myPresence = () => friend.get(`/presence/${encodeURIComponent(me.userId)}/status`);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 45_000);
+  });
+  const seen = await myPresence();
+  assert.equal(seen.presence, 'online', `the account while hidden: ${JSON.stringify(seen)}`);
+  assert.equal(othersSince(hiddenFrom), 0, 'presence checks while hidden');
+  const told = requestsSince(hiddenFrom, 'PUT');
+  if (tuwunel) {
+    assert.equal(told, 0, 'presence told on Tuwunel');
+  } else {
+    assert.ok(told >= 1, 'the heartbeat while hidden');
+  }
+  assert.ok(
+    requestsSince(hiddenFrom, 'GET', me.userId) <= told + 1,
+    'own presence read once for each heartbeat'
+  );
+  await setHidden(false);
+
+  // Their presence follows them: away from the keyboard, then gone, each
+  // in the list and on the profile.
+  await friendPresence.set('unavailable');
+  await presenceIn(row(friend.userId), 'unavailable').waitFor(PRESENCE_PATIENCE);
+  await presenceIn(profile, 'unavailable').waitFor(PRESENCE_PATIENCE);
+  await friendPresence.set('offline');
+  await eventually(
+    async () => (await row(friend.userId).locator('[data-presence]').count()) === 0,
+    PRESENCE_PATIENCE
+  );
+  // They alone are under "Offline": the account itself is still here.
+  await drawer.getByText('Offline — 1').waitFor(PATIENCE);
+  assert.equal(await row(me.userId).locator('[data-presence]').count(), 1);
+  // The profile follows too: away, as the homeserver last saw them.
+  await presenceIn(profile, 'offline').waitFor(PRESENCE_PATIENCE);
+  assert.equal(await profile.locator('[data-presence="unavailable"]').count(), 0);
+  friendPresence.stop();
+
+  // Presence turned off in the settings: the list shows nobody's, groups
+  // and dims nobody by it, and nothing is asked about anyone else.
+  const setShowPresence = async (value) => {
+    await page.evaluate((show) => {
+      const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
+      settings.showPresence = show;
+      localStorage.setItem('settings', JSON.stringify(settings));
+    }, value);
+    await page.reload();
+    await timeline.getByText('reporting for duty').waitFor(PATIENCE);
+    if ((await drawer.count()) === 0) await membersButton.click();
+    await row(friend.userId).waitFor(PATIENCE);
+  };
+  await setShowPresence(false);
+  const offFrom = Date.now();
+  await row(friend.userId).click();
+  await profile.getByText(`@${localpart(friend.userId)}`).waitFor(PATIENCE);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 10_000);
+  });
+  assert.equal(await drawer.locator('[data-presence]').count(), 0, 'presence in the list');
+  assert.equal(await profile.locator('[data-presence]').count(), 0, 'presence in the profile');
+  assert.equal(await drawer.getByText(/^Offline — /).count(), 0, 'an Offline heading');
+  assert.equal(othersSince(offFrom), 0, 'presence checks with presence off');
+  await page.keyboard.press('Escape');
+  await setShowPresence(true);
+  await drawer.getByText('Offline — 1').waitFor(PRESENCE_PATIENCE);
+  await row(friend.userId).click();
+  await presenceIn(profile, 'offline').waitFor(PRESENCE_PATIENCE);
 
   // They are kicked, with a reason the profile then shows.
   await profile.getByPlaceholder('Reason').fill('left the gate open');
@@ -200,7 +395,7 @@ try {
     route.fulfill({
       json: {
         defaultHomeserver: 0,
-        homeserverList: [homeserver],
+        homeserverList: [appHomeserver],
         allowCustomHomeservers: false,
         hashRouter: { enabled: true, basename: '/' },
       },
@@ -232,11 +427,15 @@ try {
       browser: browserName,
       list: true,
       profile: true,
+      presence: true,
       moderation: true,
       commands: true,
     })
   );
   await context.close();
 } finally {
+  friendPresence?.stop();
+  proxy.close();
+  proxy.closeAllConnections();
   await browser.close();
 }

@@ -46,6 +46,13 @@ pub(super) fn recovery_error(error: RecoveryError) -> BackendError {
             "the key backup changed on another device; verify this device again \
              with your recovery key first",
         ),
+        // The backup the user was told a turn off deletes, or that none is,
+        // is no longer what the homeserver has.
+        RecoveryError::BackupNotExpected => BackendError::new(
+            ErrorCode::BadRequest,
+            "the key backup changed on another device since you were told what this deletes, \
+             and nothing was turned off",
+        ),
         // Another device set recovery up with a new key while this one turned
         // it off, or kept a new key: that device's recovery stays.
         RecoveryError::KeyChangeSuperseded => BackendError::new(
