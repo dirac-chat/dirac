@@ -36,8 +36,8 @@ use matrix_sdk::{
     executor::spawn,
     room::MessagesOptions,
     ruma::{
-        DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId,
-        RoomId, UserId,
+        DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId,
+        OwnedUserId, RoomId, UserId,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
             key::verification::{
@@ -46,6 +46,7 @@ use matrix_sdk::{
                 done::OriginalSyncKeyVerificationDoneEvent,
                 ready::OriginalSyncKeyVerificationReadyEvent,
                 request::ToDeviceKeyVerificationRequestEvent,
+                start::OriginalSyncKeyVerificationStartEvent,
             },
             room::{
                 member::{MembershipChange, OriginalSyncRoomMemberEvent},
@@ -242,6 +243,27 @@ fn settles(
     }
 }
 
+/// What a room event of a verification that settles a request says another
+/// device of the account did with it, see `settles`, with the device the event
+/// names, if any.
+fn ended_how(event: &AnySyncMessageLikeEvent) -> Option<(EndedElsewhere, Option<&DeviceId>)> {
+    match event {
+        AnySyncMessageLikeEvent::KeyVerificationReady(SyncMessageLikeEvent::Original(e)) => {
+            Some((EndedElsewhere::Answered, Some(&e.content.from_device)))
+        }
+        AnySyncMessageLikeEvent::KeyVerificationStart(SyncMessageLikeEvent::Original(e)) => {
+            Some((EndedElsewhere::Answered, Some(&e.content.from_device)))
+        }
+        AnySyncMessageLikeEvent::KeyVerificationCancel(SyncMessageLikeEvent::Original(_)) => {
+            Some((EndedElsewhere::Canceled, None))
+        }
+        AnySyncMessageLikeEvent::KeyVerificationDone(SyncMessageLikeEvent::Original(_)) => {
+            Some((EndedElsewhere::Verified, None))
+        }
+        _ => None,
+    }
+}
+
 /// Whether a room event of a verification comes from another device of the
 /// account: sent by the account, and, where the event says which device sent
 /// it, not by this one.
@@ -250,9 +272,10 @@ fn from_other_own_device(client: &Client, sender: &UserId, device: Option<&Devic
         && device.is_none_or(|device| client.device_id() != Some(device))
 }
 
-/// Whether a room event of a verification, in the given room, comes from
-/// another device of the account, as far as it can be told, see
-/// [`from_other_own_device`]. In an encrypted room, only an event that was
+/// The device of the account that sent a room event of a verification, in
+/// the given room, if it comes from another device of the account as far as
+/// it can be told, see [`from_other_own_device`]; empty for a plaintext event
+/// that does not name it. In an encrypted room, only an event that was
 /// decrypted counts, with a room key from a device of the account this device
 /// knows, which the event names if it names one: the homeserver could make up
 /// a plaintext event in the account's name. A plaintext event counts only in
@@ -265,19 +288,18 @@ async fn from_own_device_in(
     sender: &UserId,
     device: Option<&DeviceId>,
     info: Option<&EncryptionInfo>,
-) -> bool {
+) -> Option<OwnedDeviceId> {
     if !from_other_own_device(client, sender, device) {
-        return false;
+        return None;
     }
     let Some(info) = info else {
-        return matches!(
+        let plain = matches!(
             room.latest_encryption_state().await,
             Ok(state) if !state.is_encrypted() && !state.is_unknown()
         );
+        return plain.then(|| device.map_or_else(|| "".into(), ToOwned::to_owned));
     };
-    let Some(sent_by) = info.sender_device.as_deref() else {
-        return false;
-    };
+    let sent_by = info.sender_device.as_deref()?;
     if *info.sender != *sender
         || device.is_some_and(|device| device != sent_by)
         || client.device_id() == Some(sent_by)
@@ -288,12 +310,13 @@ async fn from_own_device_in(
             )
         )
     {
-        return false;
+        return None;
     }
     matches!(
         client.encryption().get_device(sender, sent_by).await,
         Ok(Some(_))
     )
+    .then(|| sent_by.to_owned())
 }
 
 /// Whether the event is a request to verify the account, sent by another
@@ -546,6 +569,10 @@ pub(crate) struct Verifications {
     look_again: Mutex<Remembered<OwnedRoomId>>,
     /// The requests from others shown so far, see `Shown`.
     shown: Mutex<Shown>,
+    /// The requests, by room and event ID, that another device of the
+    /// account took up or ended, until they could no longer be answered: one
+    /// shown only later asks nothing, see `ended_on_another_device`.
+    ended_elsewhere: Mutex<Remembered<(OwnedRoomId, OwnedEventId)>>,
 }
 
 impl Verifications {
@@ -559,6 +586,7 @@ impl Verifications {
             requests_handed: Mutex::new(Remembered::new()),
             look_again: Mutex::new(Remembered::new()),
             shown: Mutex::new(Shown(Remembered::new())),
+            ended_elsewhere: Mutex::new(Remembered::new()),
         })
     }
 
@@ -703,11 +731,12 @@ impl Verifications {
                         info.as_ref(),
                     )
                     .await;
-                    if ours {
-                        this.taken_elsewhere(
+                    if let Some(device) = ours {
+                        this.ended_on_another_device(
                             room.room_id(),
-                            event.content.relates_to.event_id.as_str(),
+                            &event.content.relates_to.event_id,
                             EndedElsewhere::Answered,
+                            &device,
                         );
                     }
                 }
@@ -724,11 +753,12 @@ impl Verifications {
                     let ours =
                         from_own_device_in(&client, &room, &event.sender, None, info.as_ref())
                             .await;
-                    if ours {
-                        this.taken_elsewhere(
+                    if let Some(device) = ours {
+                        this.ended_on_another_device(
                             room.room_id(),
-                            event.content.relates_to.event_id.as_str(),
+                            &event.content.relates_to.event_id,
                             EndedElsewhere::Canceled,
+                            &device,
                         );
                     }
                 }
@@ -745,11 +775,39 @@ impl Verifications {
                     let ours =
                         from_own_device_in(&client, &room, &event.sender, None, info.as_ref())
                             .await;
-                    if ours {
-                        this.taken_elsewhere(
+                    if let Some(device) = ours {
+                        this.ended_on_another_device(
                             room.room_id(),
-                            event.content.relates_to.event_id.as_str(),
+                            &event.content.relates_to.event_id,
                             EndedElsewhere::Verified,
+                            &device,
+                        );
+                    }
+                }
+            },
+        );
+        let this = self.clone();
+        client.add_event_handler(
+            move |event: OriginalSyncKeyVerificationStartEvent,
+                  room: Room,
+                  info: Option<EncryptionInfo>,
+                  client: Client| {
+                let this = this.clone();
+                async move {
+                    let ours = from_own_device_in(
+                        &client,
+                        &room,
+                        &event.sender,
+                        Some(&event.content.from_device),
+                        info.as_ref(),
+                    )
+                    .await;
+                    if let Some(device) = ours {
+                        this.ended_on_another_device(
+                            room.room_id(),
+                            &event.content.relates_to.event_id,
+                            EndedElsewhere::Answered,
+                            &device,
                         );
                     }
                 }
@@ -846,17 +904,19 @@ impl Verifications {
             }
         };
         // Oldest first, so that a cancel or done comes after its request.
-        let events: Vec<AnySyncMessageLikeEvent> = messages
+        let events: Vec<(AnySyncMessageLikeEvent, Option<Arc<EncryptionInfo>>)> = messages
             .chunk
             .iter()
             .rev()
             .filter_map(|event| match event.raw().deserialize() {
-                Ok(AnySyncTimelineEvent::MessageLike(event)) => Some(event),
+                Ok(AnySyncTimelineEvent::MessageLike(raw)) => {
+                    Some((raw, event.encryption_info().cloned()))
+                }
                 _ => None,
             })
             .collect();
         let mut unfinished = false;
-        for (index, event) in events.iter().enumerate() {
+        for (index, (event, _)) in events.iter().enumerate() {
             // A request may be among the events that cannot be read yet,
             // unless it is too old to be answered anyway.
             if matches!(event, AnySyncMessageLikeEvent::RoomEncrypted(_)) {
@@ -878,9 +938,33 @@ impl Verifications {
             // Ended, or answered on another device of the account, later in
             // the same history: there is nothing left to ask.
             let own = client.user_id();
-            if events[index + 1..].iter().any(|later| {
-                own.is_some_and(|own| settles(later, &message.event_id, &message.sender, own))
-            }) {
+            let settling: Vec<_> = events[index + 1..]
+                .iter()
+                .filter(|(later, _)| {
+                    own.is_some_and(|own| settles(later, &message.event_id, &message.sender, own))
+                })
+                .collect();
+            if !settling.is_empty() {
+                // What another device of the account did, as far as it can be
+                // told, closes the request here should it be shown already,
+                // and is remembered for one the SDK hands over only later.
+                for (later, info) in settling.into_iter().rev() {
+                    let Some((how, named)) = ended_how(later) else {
+                        continue;
+                    };
+                    if let Some(device) =
+                        from_own_device_in(client, room, later.sender(), named, info.as_deref())
+                            .await
+                    {
+                        self.ended_on_another_device(
+                            room.room_id(),
+                            &message.event_id,
+                            how,
+                            &device,
+                        );
+                        break;
+                    }
+                }
                 self.requests_handed
                     .lock()
                     .unwrap()
@@ -969,8 +1053,15 @@ impl Verifications {
             }
             if incoming {
                 // One cancelled or done before it could be shown asks
-                // nothing.
+                // nothing, nor one another device of the account took up or
+                // ended before, which the SDK does not know of.
                 if request.is_cancelled() || request.is_done() {
+                    return;
+                }
+                if let Some(room_id) = request.room_id()
+                    && self.ended_on_another_device_before(room_id, request.flow_id())
+                {
+                    request.answered_elsewhere("".into());
                     return;
                 }
                 let key = (
@@ -1412,6 +1503,45 @@ impl Verifications {
                 }
             });
         }));
+    }
+
+    /// Another device of the account took up or ended, in the given room,
+    /// the request with the given event ID, which the caller made sure of.
+    /// It is remembered until the request can no longer be answered, so that
+    /// one shown only later asks nothing; one shown here ends, saying so. The
+    /// SDK's request, which does not learn of it by itself, becomes passive:
+    /// it can no longer be accepted, and sends no cancel, also when it times
+    /// out.
+    fn ended_on_another_device(
+        &self,
+        room_id: &RoomId,
+        event_id: &EventId,
+        how: EndedElsewhere,
+        device: &DeviceId,
+    ) {
+        self.ended_elsewhere.lock().unwrap().insert(
+            (room_id.to_owned(), event_id.to_owned()),
+            now() + REQUEST_LIFETIME,
+        );
+        if let Some(flow) = self.flow.lock().unwrap().as_ref()
+            && flow.request.flow_id() == event_id.as_str()
+            && flow.request.room_id() == Some(room_id)
+        {
+            flow.request.answered_elsewhere(device);
+        }
+        self.taken_elsewhere(room_id, event_id.as_str(), how);
+    }
+
+    /// Whether another device of the account took up or ended the request,
+    /// see `ended_on_another_device`.
+    fn ended_on_another_device_before(&self, room_id: &RoomId, flow_id: &str) -> bool {
+        let Ok(event_id) = EventId::parse(flow_id) else {
+            return false;
+        };
+        self.ended_elsewhere
+            .lock()
+            .unwrap()
+            .contains(&(room_id.to_owned(), event_id))
     }
 
     /// Ends the request with the given flow ID, sent in the given room, while
@@ -2246,6 +2376,60 @@ mod tests {
             assert!(!verifications.taken_elsewhere(dm, "$request", EndedElsewhere::Answered));
             assert_eq!(verifications.state.borrow().clone(), Some(before));
         }
+    }
+
+    /// A request another device of the account took up or ended before this
+    /// device could show it is remembered by room and event ID, so that it
+    /// asks nothing once the SDK hands it over.
+    #[test]
+    fn a_request_ended_on_another_device_before_it_shows_asks_nothing() {
+        let verifications = Verifications::new(tokio::sync::broadcast::channel(1).0);
+        let dm = room_id!("!dm:example.org");
+        assert!(!verifications.ended_on_another_device_before(dm, "$request"));
+        verifications.ended_on_another_device(
+            dm,
+            event_id!("$request"),
+            EndedElsewhere::Canceled,
+            "OTHER".into(),
+        );
+        assert!(verifications.ended_on_another_device_before(dm, "$request"));
+        assert!(!verifications.ended_on_another_device_before(dm, "$other"));
+        assert!(
+            !verifications
+                .ended_on_another_device_before(room_id!("!other:example.org"), "$request")
+        );
+        assert!(!verifications.ended_on_another_device_before(dm, "not an event ID"));
+    }
+
+    #[test]
+    fn what_an_end_from_another_device_says() {
+        let ready: AnySyncMessageLikeEvent = serde_json::from_value(json!({
+            "type": "m.key.verification.ready",
+            "event_id": "$ready",
+            "sender": "@alice:example.org",
+            "origin_server_ts": 2,
+            "content": {
+                "from_device": "OTHER",
+                "methods": ["m.sas.v1"],
+                "m.relates_to": { "rel_type": "m.reference", "event_id": "$request" },
+            },
+        }))
+        .unwrap();
+        let done: AnySyncMessageLikeEvent = serde_json::from_value(json!({
+            "type": "m.key.verification.done",
+            "event_id": "$done",
+            "sender": "@alice:example.org",
+            "origin_server_ts": 3,
+            "content": {
+                "m.relates_to": { "rel_type": "m.reference", "event_id": "$request" },
+            },
+        }))
+        .unwrap();
+        assert_eq!(
+            ended_how(&ready),
+            Some((EndedElsewhere::Answered, Some(<&DeviceId>::from("OTHER"))))
+        );
+        assert_eq!(ended_how(&done), Some((EndedElsewhere::Verified, None)));
     }
 
     #[test]
