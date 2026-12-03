@@ -269,6 +269,16 @@ impl Index {
         if version == SCHEMA {
             return Ok(());
         }
+        // A newer version of the app wrote it: this one cannot read it,
+        // and leaves it as it is.
+        if version > SCHEMA {
+            return Err(Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+                Some(format!(
+                    "the search index was written by a newer version of the app (schema {version})"
+                )),
+            ));
+        }
         // The word index keeps no text, and is told a message's words when
         // it is deleted, so that they leave it at once (`unindex`).
         let fts = format!(

@@ -1201,6 +1201,97 @@ fn an_index_from_before_rooms_were_kept_apart_drops_what_other_rooms_edited() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn an_index_from_a_newer_version_is_left_alone() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-newer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    {
+        let mut index = Index::open(&path, Journal::Wal).unwrap();
+        apply(
+            &mut index,
+            vec![Change::Message(message("$1", ROOM, BOB, 1, "kept words"))],
+        );
+        index
+            .conn
+            .execute_batch(&format!("PRAGMA user_version = {}", super::SCHEMA + 1))
+            .unwrap();
+    }
+    let error = Index::open(&path, Journal::Wal).err().expect("refused");
+    assert!(error.to_string().contains("newer version"), "{error}");
+    // Still the newer version's, with what it had.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, super::SCHEMA + 1);
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+    drop(conn);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_full_disk_fails_writes_and_keeps_what_the_index_has() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-full-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    let mut index = Index::open(&path, Journal::Wal).unwrap();
+    apply(
+        &mut index,
+        vec![Change::Message(message("$1", ROOM, BOB, 1, "kept words"))],
+    );
+    // No room for one more page, as on a full disk.
+    index
+        .conn
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    let pages: i64 = index
+        .conn
+        .query_row("PRAGMA page_count", [], |r| r.get(0))
+        .unwrap();
+    index
+        .conn
+        .execute_batch(&format!("PRAGMA max_page_count = {pages}"))
+        .unwrap();
+    let many: Vec<Change> = (0..500)
+        .map(|i| {
+            Change::Message(message(
+                &format!("$m{i}"),
+                ROOM,
+                BOB,
+                10 + i,
+                &format!("more words {i:0>200}"),
+            ))
+        })
+        .collect();
+    let written = index.handle(Op::Apply {
+        changes: many,
+        heads: Vec::new(),
+        progress: None,
+        joined: Vec::new(),
+        seen: None,
+    });
+    assert!(written.is_err(), "a write past the limit went through");
+    // Nothing of the batch, all of what was there, and searches answer.
+    assert_eq!(find(&index, filter("more")), Vec::<String>::new());
+    assert_eq!(find(&index, filter("kept")), ids(&["$1"]));
+    // Once there is room again, writes go through.
+    index
+        .conn
+        .execute_batch("PRAGMA max_page_count = 1073741823")
+        .unwrap();
+    apply(
+        &mut index,
+        vec![Change::Message(message("$2", ROOM, BOB, 2, "kept again"))],
+    );
+    assert_eq!(find(&index, filter("kept")).len(), 2);
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Whether `marker` is anywhere in the bytes of the index's files: the
 /// database, its write-ahead log and its journal.
 fn on_disk(path: &std::path::Path, marker: &str) -> bool {
