@@ -356,6 +356,11 @@ id: string, };
  */
 export type Focus = { "t": "live" } | { "t": "event", eventId: string, } | { "t": "thread", rootId: string, } | { "t": "pinned" };
 
+/**
+ * A message that mentions the user, where it is in the room.
+ */
+export type FoundMention = { eventId: string, ts: number, };
+
 export type GetStateParams = { roomId: string, type: string, 
 /**
  * One event when set, every event of the type otherwise.
@@ -645,15 +650,31 @@ export type MemberActionParams = { roomId: string, userId: string, reason?: stri
 export type Membership = "joined" | "invited" | "knocked" | "left" | "banned";
 
 /**
+ * The message as a timeline shows it, while it mentions the user; absent
+ * once it was deleted, edited not to, or its sender is ignored.
+ */
+export type Mention = { item?: EventItem, };
+
+/**
+ * One message that `room.mentions` found, to read as it is now.
+ */
+export type MentionParams = { roomId: string, eventId: string, 
+/**
+ * As for `room.mentions`.
+ */
+names: boolean, };
+
+/**
  * What a page of history held for `room.mentions`.
  */
 export type Mentions = { 
 /**
- * The messages of others in the page that mention the user as they read
- * now (with their latest edit), newest first, each as a timeline shows
- * it. Edits are not listed apart from what they edit.
+ * The messages of others that mention the user as they read now (with
+ * their latest edit), newest first: those of the page, and those older
+ * than it that one of its edits makes mention the user. Edits are not
+ * listed apart from what they edit. `room.mention` reads one.
  */
-mentions: Array<EventItem>, 
+found: Array<FoundMention>, 
 /**
  * How many events the page held, short of `until`.
  */
@@ -671,8 +692,9 @@ newest?: string,
  */
 oldestTs?: number, 
 /**
- * Where the next page goes on from; absent once the page held the
- * room's first event or nothing at all, and when it got to `until`.
+ * Where the next page goes on from. Absent when the page got to
+ * `until`, and at the start of the room's history: a page may hold
+ * nothing and still have more behind it.
  */
 end?: string, 
 /**
@@ -680,11 +702,15 @@ end?: string,
  */
 reached: boolean, 
 /**
- * Messages that no longer mention the user because of what the page
- * holds: deleted, or edited so that they do not. They may be older than
- * the page, and found by an earlier look.
+ * Events the page deletes or edits that it does not hold, or that are
+ * edits themselves: what was found before may read differently now.
  */
-gone: Array<string>, };
+changed: Array<string>, 
+/**
+ * The names that counted besides the user ID: the user's display name in
+ * the room and their user name, with `names`; none without.
+ */
+names: Array<string>, };
 
 /**
  * A page of a room's history to look through for messages that mention the
@@ -710,7 +736,11 @@ until?: string,
  * How many events to ask the homeserver for, 1000 at most. It may
  * answer with fewer.
  */
-limit: number, };
+limit: number, 
+/**
+ * A name for this look, by which `room.stopMentions` stops it.
+ */
+scan?: string, };
 
 /**
  * What an ordinary message (one that does not mention the user) does.
@@ -1357,6 +1387,11 @@ redirectUrl: string, idpId?: string,
  */
 action?: SsoAction, };
 
+/**
+ * A look through history to stop, by its `scan` name.
+ */
+export type StopMentionsParams = { scan: string, };
+
 export type SyncState = "idle" | "running" | "error" | "offline";
 
 export type ThreadSummary = { count: number, latest: Embedded, };
@@ -1702,6 +1737,8 @@ export interface Commands {
   'notifications.muteRoom': { params: MuteRoomParams; result: null };
   'room.history': { params: HistoryParams; result: History };
   'room.mentions': { params: MentionsParams; result: Mentions };
+  'room.mention': { params: MentionParams; result: Mention };
+  'room.stopMentions': { params: StopMentionsParams; result: null };
   'room.warm': { params: WarmParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
   'crypto.recover': { params: RecoverParams; result: null };
@@ -1811,6 +1848,8 @@ export const COMMANDS = {
   'notifications.muteRoom': { scope: 'account' },
   'room.history': { scope: 'account' },
   'room.mentions': { scope: 'account' },
+  'room.mention': { scope: 'account' },
+  'room.stopMentions': { scope: 'account' },
   'room.warm': { scope: 'account' },
   'account.setData': { scope: 'account' },
   'crypto.recover': { scope: 'account' },

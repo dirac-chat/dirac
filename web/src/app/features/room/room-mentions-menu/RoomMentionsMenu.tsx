@@ -1,4 +1,4 @@
-import React, { forwardRef, useCallback, useEffect, useRef } from 'react';
+import React, { forwardRef, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Button,
   Box,
@@ -34,7 +34,7 @@ import {
   RoomEventSummaryCard,
   useRoomEventSummaryRenderer,
 } from '../room-event-summary/RoomEventSummary';
-import { RoomSummary } from '../../../../backend/protocol.gen';
+import { EventItem, RoomSummary } from '../../../../backend/protocol.gen';
 
 type RoomMentionsMenuProps = {
   room: RoomSummary;
@@ -131,6 +131,29 @@ function NoticeState({ description, action, stack }: NoticeStateProps) {
   );
 }
 
+type MentionCardProps = {
+  eventId: string;
+  readMention: (eventId: string) => Promise<EventItem | null>;
+  renderer: ReturnType<typeof useRoomEventSummaryRenderer>;
+  onOpen: (threadRootId?: string) => void;
+};
+/** A mention as it reads now: loading until read, failed when it cannot be. */
+function MentionCard({ eventId, readMention, renderer, onOpen }: MentionCardProps) {
+  const [item, setItem] = useState<EventItem | null>();
+  useEffect(() => {
+    let current = true;
+    setItem(undefined);
+    readMention(eventId).then(
+      (read) => current && read && setItem(read),
+      () => current && setItem(null)
+    );
+    return () => {
+      current = false;
+    };
+  }, [eventId, readMention]);
+  return <RoomEventSummaryCard item={item} renderer={renderer} onOpen={onOpen} />;
+}
+
 const RoomMentionsContent = forwardRef<
   HTMLDivElement,
   RoomMentionsMenuProps & {
@@ -160,6 +183,7 @@ const RoomMentionsContent = forwardRef<
     autoScanning,
     startAutoScan,
     stopAutoScan,
+    readMention,
   } = useRoomMentions(room.roomId, room.encrypted, includeNames);
   const renderer = useRoomEventSummaryRenderer(room.roomId, room.encrypted, direct);
 
@@ -288,7 +312,7 @@ const RoomMentionsContent = forwardRef<
                       virtualItem={vItem}
                       style={{ paddingBottom: config.space.S200 }}
                       ref={virtualizer.measureElement}
-                      key={mention.id}
+                      key={mention.eventId}
                     >
                       <SequenceCard
                         style={{ padding: config.space.S400, borderRadius: config.radii.R300 }}
@@ -296,12 +320,11 @@ const RoomMentionsContent = forwardRef<
                         direction="Column"
                         data-event-id={mention.eventId}
                       >
-                        <RoomEventSummaryCard
-                          item={mention}
+                        <MentionCard
+                          eventId={mention.eventId}
+                          readMention={readMention}
                           renderer={renderer}
-                          onOpen={(threadRootId) =>
-                            mention.eventId && handleOpen(mention.eventId, threadRootId)
-                          }
+                          onOpen={(threadRootId) => handleOpen(mention.eventId, threadRootId)}
                         />
                       </SequenceCard>
                     </VirtualTile>

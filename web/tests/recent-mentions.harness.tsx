@@ -54,15 +54,27 @@ const history = Array.from({ length: 10 }, (_, index) => {
     body: textBody(n % 2 === 0 ? `@me:example.org mention ${n}` : `Me mention ${n}`),
   }) as EventItem;
 });
+const mentionsUser = (n: number, names: boolean) => names || n % 2 === 0;
 backend.handle('room.mentions', async (params) => ({
-  mentions: history.filter((item, index) => params.names || (9 - index) % 2 === 0),
+  found: history
+    .filter((_, index) => mentionsUser(9 - index, params.names ?? false))
+    .map((item) => ({ eventId: item.eventId ?? item.id, ts: item.ts })),
   scanned: history.length,
   undecryptable: 0,
   newest: history[0].eventId,
   oldestTs: history[history.length - 1].ts,
   reached: params.until !== undefined,
-  gone: [],
+  changed: [],
+  names: params.names ? ['Me', 'me'] : [],
 }));
+backend.handle('room.mention', async (params) => {
+  const index = history.findIndex((item) => item.eventId === params.eventId);
+  return {
+    item:
+      index !== -1 && mentionsUser(9 - index, params.names ?? false) ? history[index] : undefined,
+  };
+});
+backend.handle('room.stopMentions', async () => null);
 exposeMockBackend(backend);
 
 const store = createStore();

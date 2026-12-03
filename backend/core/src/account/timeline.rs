@@ -245,7 +245,7 @@ impl Timelines {
     }
 }
 
-fn event_id(event_id: &str) -> Result<OwnedEventId> {
+pub(super) fn event_id(event_id: &str) -> Result<OwnedEventId> {
     EventId::parse(event_id).map_err(|e| BackendError::bad_request(format!("event ID: {e}")))
 }
 
@@ -1312,14 +1312,17 @@ impl Active {
         raw_value(event.raw()).ok_or_else(|| BackendError::internal("the event is not valid JSON"))
     }
 
-    /// One event as a timeline shows it, as it reads after its latest edit:
-    /// one this device has, else the one the homeserver bundles with it.
-    pub(super) async fn one_event_item(&self, params: EventParams) -> Result<EventItem> {
-        let room = self.room(&params.room_id)?;
-        let id = event_id(&params.event_id)?;
-        let cached = match crate::util::room_event_cache(&room).await {
+    /// One event of a room, and what it reads after its latest edit when it
+    /// has one: an edit this device has, else the one the homeserver bundles
+    /// with it. A deleted edit is not one.
+    pub(super) async fn with_latest_edit(
+        &self,
+        room: &matrix_sdk::Room,
+        id: &EventId,
+    ) -> Result<(TimelineEvent, Value, Option<Value>)> {
+        let cached = match crate::util::room_event_cache(room).await {
             Some((cache, _handles)) => cache
-                .find_event_with_relations(&id, Some(vec![RelationType::Replacement]))
+                .find_event_with_relations(id, Some(vec![RelationType::Replacement]))
                 .await
                 .ok()
                 .flatten(),
@@ -1328,7 +1331,7 @@ impl Active {
         let (event, edits) = match cached {
             Some(found) => found,
             None => (
-                room.load_or_fetch_event(&id, None)
+                room.load_or_fetch_event(id, None)
                     .await
                     .context("loading the event")?,
                 Vec::new(),
@@ -1336,18 +1339,26 @@ impl Active {
         };
         let raw = raw_value(event.raw())
             .ok_or_else(|| BackendError::internal("the event is not valid JSON"))?;
-        let sender = raw["sender"].as_str().unwrap_or_default();
+        let sender = raw["sender"].as_str().unwrap_or_default().to_owned();
         let latest = edits
             .iter()
             .filter_map(|edit| raw_value(edit.raw()))
-            .filter(|edit| super::mentions::new_content(edit, sender, id.as_str()).is_some())
+            .filter(|edit| super::mentions::new_content(edit, &sender, id.as_str()).is_some())
             .max_by_key(|edit| edit["origin_server_ts"].as_u64().unwrap_or_default());
         let latest = match latest {
             Some(edit) => Some(edit),
-            None => self.bundled_edit(&room, &raw).await,
+            None => self.bundled_edit(room, &raw).await,
         };
         let shown = latest
-            .and_then(|edit| super::mentions::new_content(&edit, sender, id.as_str()).cloned());
+            .and_then(|edit| super::mentions::new_content(&edit, &sender, id.as_str()).cloned());
+        Ok((event, raw, shown))
+    }
+
+    /// One event as a timeline shows it, as it reads after its latest edit.
+    pub(super) async fn one_event_item(&self, params: EventParams) -> Result<EventItem> {
+        let room = self.room(&params.room_id)?;
+        let id = event_id(&params.event_id)?;
+        let (event, _, shown) = self.with_latest_edit(&room, &id).await?;
         let edited = shown.is_some();
         self.loose_item(&room, event, shown, edited)
             .await

@@ -325,6 +325,11 @@ commands! {
     /// that mention the user. It comes straight from the homeserver and
     /// touches no timeline.
     "room.mentions" => RoomMentions(MentionsParams) -> Mentions, Account;
+    /// One message `room.mentions` found, as it reads now.
+    "room.mention" => RoomMention(MentionParams) -> Mention, Account;
+    /// Stops a `room.mentions` look by its `scan` name, which then fails
+    /// `cancelled`.
+    "room.stopMentions" => RoomStopMentions(StopMentionsParams) -> (), Account;
     /// Gets a room ready before it is opened: its live timeline is built and
     /// holds a screenful of events, so that opening it shows them at once.
     /// The UI asks when the pointer or the keyboard focus reaches a room; the

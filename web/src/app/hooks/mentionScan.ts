@@ -1,0 +1,207 @@
+import type { FoundMention, Mentions } from '../../backend/protocol.gen';
+
+/** The most events one request asks the homeserver for. */
+export const PAGE_LIMIT = 1000;
+/** The most pages one scan asks for, however many come back empty. */
+export const PAGES_PER_SCAN = 10;
+
+/**
+ * How far a look through a room's history for mentions got, and where what
+ * it found is: event IDs and times, never what the messages say. Each is
+ * read as it is when it is shown (`room.mention`).
+ *
+ * The scanned history is ONE contiguous range: `topEventId` is its newest
+ * event and `tailToken` where the history below it goes on. New messages
+ * extend the top; explicit scans extend the bottom. When messages arrived
+ * since the last scan, every scan first HEALS the gap from the newest end
+ * down to the old top (`healToken`, `pendingTopEventId`) before it goes
+ * deeper, so the range is continuous again through scanning alone.
+ */
+export type MentionScan = {
+  /** Newest first, each once. */
+  found: FoundMention[];
+  /** The names the scan matched besides the user ID; undefined before its first page. */
+  names: string[] | undefined;
+  scanned: number;
+  tailToken: string | undefined;
+  topEventId: string | undefined;
+  healToken: string | undefined;
+  pendingTopEventId: string | undefined;
+  decryptionFailures: number;
+  oldestScannedTs: number | undefined;
+  /** Counts the pages that said what was found may read differently now. */
+  changes: number;
+};
+
+export const emptyScan = (): MentionScan => ({
+  found: [],
+  names: undefined,
+  scanned: 0,
+  tailToken: undefined,
+  topEventId: undefined,
+  healToken: undefined,
+  pendingTopEventId: undefined,
+  decryptionFailures: 0,
+  oldestScannedTs: undefined,
+  changes: 0,
+});
+
+const byNewest = (a: FoundMention, b: FoundMention): number => {
+  if (a.ts !== b.ts) return b.ts - a.ts;
+  if (a.eventId === b.eventId) return 0;
+  return a.eventId < b.eventId ? 1 : -1;
+};
+
+const sameNames = (a: string[] | undefined, b: string[]): boolean =>
+  a !== undefined && a.length === b.length && a.every((name, index) => name === b[index]);
+
+/** Takes what a page found into the scan, whatever order the pages come in. */
+export const takePage = (scan: MentionScan, page: Mentions): void => {
+  if (page.found.length > 0) {
+    const byId = new Map(scan.found.map((found) => [found.eventId, found]));
+    page.found.forEach((found) => byId.set(found.eventId, found));
+    // eslint-disable-next-line no-param-reassign
+    scan.found = Array.from(byId.values()).sort(byNewest);
+  }
+  // eslint-disable-next-line no-param-reassign
+  if (page.changed.length > 0) scan.changes += 1;
+  // eslint-disable-next-line no-param-reassign
+  scan.scanned += page.scanned;
+  // eslint-disable-next-line no-param-reassign
+  scan.decryptionFailures += page.undecryptable;
+  if (
+    page.oldestTs !== undefined &&
+    (scan.oldestScannedTs === undefined || page.oldestTs < scan.oldestScannedTs)
+  ) {
+    // eslint-disable-next-line no-param-reassign
+    scan.oldestScannedTs = page.oldestTs;
+  }
+  // eslint-disable-next-line no-param-reassign
+  scan.names = page.names;
+};
+
+/** Drops what reads as no mention any more. */
+export const forgetFound = (scan: MentionScan, eventId: string): void => {
+  // eslint-disable-next-line no-param-reassign
+  scan.found = scan.found.filter((found) => found.eventId !== eventId);
+};
+
+export type FetchMentions = (page: {
+  from?: string;
+  until?: string;
+  limit: number;
+}) => Promise<Mentions>;
+
+export type ScanOptions = {
+  /** Events to ask the homeserver for, over all pages. */
+  budget: number;
+  /** Whether to go deeper than the range once it is continuous. */
+  extend: boolean;
+  /** False once the scan should stop between pages. */
+  active: () => boolean;
+  /** Called after every page, with the scan as it stands. */
+  progress?: (scan: MentionScan) => void;
+};
+
+export type ScanResult = {
+  /** Whether there is more history to look at. */
+  hasMore: boolean;
+  /** Whether the scan got anywhere: a token moved, or the range grew. */
+  moved: boolean;
+};
+
+/**
+ * Looks at what arrived since the last scan, bridges any gap below it, and
+ * with `extend` goes deeper. A page with other names than the scan's (the
+ * user was renamed) starts the scan over: what was found matched names that
+ * no longer count, and what was looked at may hold the new ones.
+ */
+export const runScan = async (
+  scan: MentionScan,
+  fetchPage: FetchMentions,
+  { budget: total, extend, active, progress }: ScanOptions
+): Promise<ScanResult> => {
+  let budget = total;
+  let pages = 0;
+  let moved = false;
+  const fetch = async (from: string | undefined, until: string | undefined) => {
+    pages += 1;
+    const page = await fetchPage({ from, until, limit: Math.min(budget, PAGE_LIMIT) });
+    // A page always costs something, so that empty pages end too.
+    budget -= Math.max(page.scanned, 1);
+    return page;
+  };
+  const room = () => active() && budget > 0 && pages < PAGES_PER_SCAN;
+
+  const first = async () => {
+    const page = await fetch(undefined, undefined);
+    Object.assign(scan, emptyScan());
+    takePage(scan, page);
+    // eslint-disable-next-line no-param-reassign
+    scan.topEventId = page.newest;
+    // eslint-disable-next-line no-param-reassign
+    scan.tailToken = page.end;
+    moved = true;
+    progress?.(scan);
+  };
+
+  if (scan.topEventId === undefined) {
+    await first();
+  } else if (scan.healToken === undefined) {
+    // What arrived since the last scan, down to its top: when it is all in
+    // one page the range just moves its top up; otherwise a gap is bridged
+    // below.
+    const page = await fetch(undefined, scan.topEventId);
+    if (!sameNames(scan.names, page.names)) {
+      await first();
+    } else {
+      takePage(scan, page);
+      if (page.reached || page.end === undefined) {
+        // eslint-disable-next-line no-param-reassign
+        if (page.scanned > 0 && page.newest) scan.topEventId = page.newest;
+      } else {
+        // eslint-disable-next-line no-param-reassign
+        scan.healToken = page.end;
+        // eslint-disable-next-line no-param-reassign
+        scan.pendingTopEventId = page.newest;
+      }
+      moved = moved || page.scanned > 0;
+      progress?.(scan);
+    }
+  }
+
+  // Heal: bridge any gap between the newest end and the old top before
+  // going deeper. Resumes across scans via `healToken`.
+  while (room() && scan.healToken) {
+    // eslint-disable-next-line no-await-in-loop
+    const page = await fetch(scan.healToken, scan.topEventId);
+    takePage(scan, page);
+    if (page.reached || page.end === undefined) {
+      // eslint-disable-next-line no-param-reassign
+      scan.topEventId = scan.pendingTopEventId ?? scan.topEventId;
+      // eslint-disable-next-line no-param-reassign
+      scan.healToken = undefined;
+      // eslint-disable-next-line no-param-reassign
+      scan.pendingTopEventId = undefined;
+    } else {
+      // eslint-disable-next-line no-param-reassign
+      scan.healToken = page.end;
+    }
+    moved = true;
+    progress?.(scan);
+  }
+
+  // Deeper, from the tail, once the range is continuous. An empty page with
+  // more behind it is not the start of the history.
+  while (room() && extend && !scan.healToken && scan.tailToken) {
+    // eslint-disable-next-line no-await-in-loop
+    const page = await fetch(scan.tailToken, undefined);
+    takePage(scan, page);
+    // eslint-disable-next-line no-param-reassign
+    scan.tailToken = page.end;
+    moved = true;
+    progress?.(scan);
+  }
+
+  return { hasMore: scan.healToken !== undefined || scan.tailToken !== undefined, moved };
+};

@@ -45,11 +45,12 @@ use dirac_protocol::{
     NotificationsList, NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules,
     ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomEventAt,
     RoomForget, RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
-    RoomMentions, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe,
-    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
-    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
-    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
-    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
+    RoomMention, RoomMentions, RoomSetState, RoomSetTyping, RoomStopMentions, RoomUnban, RoomVia,
+    RoomWarm, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate,
+    TimelineReact, TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore,
+    UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel,
+    VerificationConfirm, VerificationRequest, VerificationRequestUser, VerificationScan,
+    VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -273,6 +274,8 @@ pub(crate) struct Inner {
     /// Stops each upload in flight that has a progress name, by name:
     /// `media.upload`, and `timeline.sendAttachment` with `direct`.
     uploads: Mutex<std::collections::HashMap<String, futures_util::future::AbortHandle>>,
+    /// Stops each `room.mentions` look that has a `scan` name, by name.
+    scans: Mutex<std::collections::HashMap<String, futures_util::future::AbortHandle>>,
 }
 
 #[derive(Clone)]
@@ -316,6 +319,7 @@ impl AccountBackend {
             summary: SharedObservable::new(summary),
             sso_waiting: Mutex::new(None),
             uploads: Default::default(),
+            scans: Default::default(),
         });
         let starting = inner.clone();
         spawn(async move {
@@ -373,6 +377,39 @@ impl AccountBackend {
                 if let Some(name) = name {
                     inner.uploads.lock().unwrap().remove(&name);
                 }
+                conn.respond(id, result);
+            });
+            return;
+        }
+        if let Request::RoomStopMentions(params) = request {
+            if let Some(abort) = inner.scans.lock().unwrap().remove(&params.scan) {
+                abort.abort();
+            }
+            conn.respond(id, reply::<RoomStopMentions>(()));
+            return;
+        }
+        if let Request::RoomMentions(params) = &request
+            && let Some(name) = params.scan.clone()
+        {
+            let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+            if let Some(old) = inner.scans.lock().unwrap().insert(name.clone(), abort) {
+                old.abort();
+            }
+            spawn(async move {
+                let asker = Asker::new(conn.clone(), id);
+                // Stopping drops the look, and with it its requests.
+                let result = futures_util::future::Abortable::new(
+                    inner.dispatch(request, &asker),
+                    registration,
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    Err(BackendError::new(
+                        ErrorCode::Cancelled,
+                        "the look through the history was stopped",
+                    ))
+                });
+                inner.scans.lock().unwrap().remove(&name);
                 conn.respond(id, result);
             });
             return;
@@ -742,6 +779,9 @@ impl Inner {
             Request::RoomMentions(p) => {
                 reply::<RoomMentions>(self.active().await?.mentions(p).await?)
             }
+            Request::RoomMention(p) => reply::<RoomMention>(self.active().await?.mention(p).await?),
+            // Answered before dispatch.
+            Request::RoomStopMentions(_) => reply::<RoomStopMentions>(()),
             Request::NotificationsLocal(_) => {
                 reply::<NotificationsLocal>(self.active().await?.local_notifications().await)
             }

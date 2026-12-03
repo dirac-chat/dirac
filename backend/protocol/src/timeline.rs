@@ -564,16 +564,28 @@ pub struct MentionsParams {
     /// How many events to ask the homeserver for, 1000 at most. It may
     /// answer with fewer.
     pub limit: u32,
+    /// A name for this look, by which `room.stopMentions` stops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scan: Option<String>,
+}
+
+/// A look through history to stop, by its `scan` name.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct StopMentionsParams {
+    pub scan: String,
 }
 
 /// What a page of history held for `room.mentions`.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Mentions {
-    /// The messages of others in the page that mention the user as they read
-    /// now (with their latest edit), newest first, each as a timeline shows
-    /// it. Edits are not listed apart from what they edit.
-    pub mentions: Vec<EventItem>,
+    /// The messages of others that mention the user as they read now (with
+    /// their latest edit), newest first: those of the page, and those older
+    /// than it that one of its edits makes mention the user. Edits are not
+    /// listed apart from what they edit. `room.mention` reads one.
+    pub found: Vec<FoundMention>,
     /// How many events the page held, short of `until`.
     pub scanned: u32,
     /// How many of them this device could not decrypt.
@@ -586,16 +598,50 @@ pub struct Mentions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub oldest_ts: Option<u64>,
-    /// Where the next page goes on from; absent once the page held the
-    /// room's first event or nothing at all, and when it got to `until`.
+    /// Where the next page goes on from. Absent when the page got to
+    /// `until`, and at the start of the room's history: a page may hold
+    /// nothing and still have more behind it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub end: Option<String>,
     /// The page got to `until`.
     pub reached: bool,
-    /// Messages that no longer mention the user because of what the page
-    /// holds: deleted, or edited so that they do not. They may be older than
-    /// the page, and found by an earlier look.
+    /// Events the page deletes or edits that it does not hold, or that are
+    /// edits themselves: what was found before may read differently now.
     #[serde(default)]
-    pub gone: Vec<String>,
+    pub changed: Vec<String>,
+    /// The names that counted besides the user ID: the user's display name in
+    /// the room and their user name, with `names`; none without.
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+/// A message that mentions the user, where it is in the room.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundMention {
+    pub event_id: String,
+    #[ts(type = "number")]
+    pub ts: u64,
+}
+
+/// One message that `room.mentions` found, to read as it is now.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MentionParams {
+    pub room_id: String,
+    pub event_id: String,
+    /// As for `room.mentions`.
+    #[serde(default)]
+    pub names: bool,
+}
+
+/// The message as a timeline shows it, while it mentions the user; absent
+/// once it was deleted, edited not to, or its sender is ignored.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Mention {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub item: Option<EventItem>,
 }
