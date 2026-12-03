@@ -202,8 +202,10 @@ export function RoomView({
           />
         </PanelErrorBoundary>
       )}
+      {/* Above the measured area, as in v1.9.3: the upload board's share is of
+          the timeline itself. */}
+      {threadRootId && <ThreadRootHeader roomName={room.name} onBack={handleCloseThread} />}
       <Box ref={timelineAreaRef} grow="Yes" direction="Column" style={{ minHeight: 0 }}>
-        {threadRootId && <ThreadRootHeader roomName={room.name} onBack={handleCloseThread} />}
         <PanelErrorBoundary label="Timeline" resetKeys={[roomId, threadRootId]}>
           <PerfProfiler id="RoomTimeline">
             <RoomTimeline

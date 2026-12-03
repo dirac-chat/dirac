@@ -317,6 +317,22 @@ const run = async (page) => {
   await starter.hover();
   await starter.getByRole('button', { name: 'Reply in thread' }).click();
   await page.getByTestId('thread-header').waitFor(PATIENCE);
+  // In a thread the upload board's share is of the timeline below the
+  // thread's header, as in v1.9.3.
+  const measured = await page.evaluate(() => {
+    const view = document.querySelector('[style*="--room-timeline-height"]');
+    const header = document.querySelector('[data-testid="thread-header"]');
+    const input = document.querySelector('[data-editable-name="RoomInput"]');
+    return {
+      published: parseFloat(getComputedStyle(view).getPropertyValue('--room-timeline-height')),
+      header: header.getBoundingClientRect(),
+      inputTop: input.getBoundingClientRect().top,
+    };
+  });
+  assert.ok(
+    measured.published + measured.header.height <= measured.inputTop - measured.header.top + 1,
+    `the measured timeline includes the thread's header: ${JSON.stringify(measured)}`
+  );
   await page.getByRole('button', { name: 'Poll', exact: true }).click();
   await page.getByPlaceholder('Ask a question…').fill('Which glue?');
   await page.getByPlaceholder('Option 1').fill('Hide');
