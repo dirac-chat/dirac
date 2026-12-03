@@ -454,6 +454,11 @@ impl Schedule {
     /// now if it changed.
     fn answered(&mut self, user: &UserId, outcome: Outcome, now: Instant) -> Option<UserPresence> {
         self.in_flight.remove(user);
+        if self.disabled {
+            // Asked before the homeserver was found to keep no presence:
+            // nothing it answers now is kept or shown.
+            return None;
+        }
         if matches!(outcome, Outcome::Disabled) {
             self.disable();
             return None;
@@ -2403,6 +2408,35 @@ mod tests {
         schedule.entries.insert(user(KEPT + 1), later());
         schedule.trim(start + RECHECK.per);
         assert!(!schedule.entries.contains_key(&user(0)));
+    }
+
+    #[test]
+    fn an_answer_after_presence_was_found_off_is_dropped() {
+        let mut schedule = Schedule::default();
+        let start = Instant::now();
+        demand(&mut schedule, vec![user(1), user(2)], vec![]);
+        let mut asked = Vec::new();
+        for at in [start, start + FILL.gap] {
+            let Next::Check(u, kind) = schedule.next(at, OwnView::default()) else {
+                panic!("a check");
+            };
+            schedule.sent(&u, kind, at);
+            asked.push(u);
+        }
+        assert!(
+            schedule
+                .answered(&asked[0], Outcome::Disabled, start)
+                .is_none()
+        );
+        let late = schedule.answered(&asked[1], state(PresenceState::Online), start);
+        assert!(late.is_none(), "{late:?}");
+        assert!(
+            schedule.entries.values().all(|e| e
+                .known
+                .as_ref()
+                .is_none_or(|k| k.presence == PresenceState::Unknown)),
+            "a late answer was kept"
+        );
     }
 
     #[test]
