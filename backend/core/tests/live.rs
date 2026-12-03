@@ -5628,11 +5628,13 @@ async fn a_thread_keeps_its_replies_together() {
         ),
     )
     .await;
+    // A removed reply loses its thread relation: the thread's timeline shows
+    // it removed, or no longer at all.
     ui.wait(thread_timeline, "the sails removed", |r| {
-        r.list
+        (!r.list
             .iter()
-            .any(|item| item["eventId"] == sails.as_str() && item["body"]["t"] == "redacted")
-            .then_some(())
+            .any(|item| item["eventId"] == sails.as_str() && item["body"]["t"] != "redacted"))
+        .then_some(())
     })
     .await;
     /// The event of the message `body` once the timeline shows it sent, as
