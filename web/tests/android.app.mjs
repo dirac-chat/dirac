@@ -135,7 +135,13 @@ const asRoot = async (commands) => {
     .map((line) => line.trim().split(/\s+/).slice(-2))
     .filter((pair) => pair.length === 2 && pair.every((end) => end.startsWith('tcp:')));
   const restartAdbd = async (command, root) => {
-    adb(command);
+    // adb can report an error for a restart that happened (the connection
+    // closes under it): what counts is the shell it comes back with.
+    try {
+      adb(command);
+    } catch {
+      // Checked below.
+    }
     await eventually(
       async () => {
         try {
@@ -147,8 +153,8 @@ const asRoot = async (commands) => {
       { timeout: 30_000 }
     );
   };
-  await restartAdbd('root', true);
   try {
+    await restartAdbd('root', true);
     return adb('shell', commands);
   } finally {
     // Always an ordinary shell after, even if a run before left it root: the
