@@ -4199,24 +4199,25 @@ async fn a_time_finds_the_first_event_sent_from_then() {
     assert_eq!(alone.event_id.as_deref(), Some(first.as_str()));
     assert_eq!(body_of(&alone), "first");
     assert!(!alone.edited);
+    // The first message, as the second was deleted above.
     send_edit(
         &mut ui,
         &ivan,
         timeline,
         &room_id,
-        &second,
+        &first,
         json!({
             "msgtype": "m.text",
-            "body": "* second, revised",
-            "m.new_content": { "msgtype": "m.text", "body": "second, revised" },
-            "m.relates_to": { "rel_type": "m.replace", "event_id": second },
+            "body": "* first, revised",
+            "m.new_content": { "msgtype": "m.text", "body": "first, revised" },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": first },
         }),
     )
     .await;
     let revised = ui
-        .request::<p::EventItemGet>(Some(&ivan), item_of(&second))
+        .request::<p::EventItemGet>(Some(&ivan), item_of(&first))
         .await;
-    assert_eq!(body_of(&revised), "second, revised");
+    assert_eq!(body_of(&revised), "first, revised");
     assert!(revised.edited);
 
     drop(ui);
