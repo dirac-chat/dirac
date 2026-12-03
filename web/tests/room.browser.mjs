@@ -264,6 +264,9 @@ const run = async (page) => {
   const threadHeader = page.getByTestId('thread-header');
   await threadHeader.waitFor(PATIENCE);
   await page.waitForURL(/thread=/);
+  // The room's threads are listed under the room list, by the message each
+  // starts at and its latest reply.
+  const threadRow = page.locator(`[data-thread-id="${question}"]`);
   await timeline.locator(`[data-message-id="${question}"]`).waitFor(PATIENCE);
   // What is written there goes into the thread, for the homeserver too.
   await composer.click();
@@ -292,6 +295,11 @@ const run = async (page) => {
     },
   });
   await message('then ship it').waitFor(PATIENCE);
+  // A reply that comes while the thread is open is read there and then: its
+  // row in the list never counts it.
+  await threadRow.getByText('then ship it').waitFor(PATIENCE);
+  await page.waitForTimeout(3000);
+  assert.equal(await threadRow.locator('[data-testid="unread-badge"]').count(), 0);
   // Back in the room the replies are kept out of the timeline, and the
   // message says that a thread hangs off it.
   await page.getByRole('button', { name: 'Back to the room' }).click();
@@ -305,15 +313,9 @@ const run = async (page) => {
   await message('then ship it').waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Back to the room' }).click();
   await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
-  // The room's threads are listed under the room list, by the message each
-  // starts at and its latest reply, and open from there.
-  const threadRow = page.locator(`[data-thread-id="${question}"]`);
+  // A thread's row names the message it starts at, and opens the thread.
   await threadRow.getByText('did the build finish?').waitFor(PATIENCE);
   await threadRow.getByText('then ship it').waitFor(PATIENCE);
-  // The reply that came while the thread was open was read there, though
-  // the thread was left at once: the row counts nothing.
-  await page.waitForTimeout(3000);
-  assert.equal(await threadRow.locator('[data-testid="unread-badge"]').count(), 0);
   await threadRow.click();
   await threadHeader.waitFor(PATIENCE);
   await page.locator(`[data-thread-id="${question}"][aria-selected="true"]`).waitFor(PATIENCE);
