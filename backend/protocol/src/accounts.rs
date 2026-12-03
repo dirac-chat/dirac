@@ -88,6 +88,12 @@ pub struct Removed {
     /// session ended: it may still be listed among the account's devices.
     /// The backend tries again each time it starts.
     pub session_ended: bool,
+    /// True when the session can never be ended from this device, and is
+    /// not tried again: its homeserver would be reached in cleartext, which
+    /// the app refuses. It stays among the account's devices until it is
+    /// signed out from another session.
+    #[serde(default)]
+    pub never_reached: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

@@ -74,7 +74,7 @@ use crate::{
     host::Host,
 };
 
-pub use auth::{end_unended, has_unended, stranded_key, wipe_stored};
+pub use auth::{end_unended, has_unended, stored_never_reached, stranded_key, wipe_stored};
 
 /// What an account needs from the registry that lists it: the registry
 /// decides which slot an MXID names, and names one slot at most.

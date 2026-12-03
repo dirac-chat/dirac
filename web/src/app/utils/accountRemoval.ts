@@ -4,9 +4,9 @@ import { clearAvatarMediaStore } from './avatar-media-store';
 import { clearMediaCache } from './media-cache';
 import { clearPackMediaStore } from './pack-media-store';
 import { purgeJournal } from '../state/outbox/journal';
+import type { SessionLeft } from './sessionLeft';
 
-/** A removed account whose session the homeserver did not take the end of. */
-export type SessionLeft = { account: string; userId?: string };
+export type { SessionLeft } from './sessionLeft';
 
 const sessionLeftListeners = new Set<(left: SessionLeft) => void>();
 
@@ -30,7 +30,8 @@ export const removeAccount = async (backend: AppBackend, account: string): Promi
   // Messages it had not handed to the backend yet, files included.
   await purgeJournal(account).catch(() => undefined);
   if (!removed.sessionEnded) {
-    sessionLeftListeners.forEach((listener) => listener({ account, userId }));
+    const left = { account, userId, neverReached: removed.neverReached };
+    sessionLeftListeners.forEach((listener) => listener(left));
   }
 
   const others = loggedInAccounts(backend.accounts.all()).filter((a) => a.account !== account);

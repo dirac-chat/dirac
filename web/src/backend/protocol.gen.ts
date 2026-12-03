@@ -868,7 +868,14 @@ export type Removed = {
  * session ended: it may still be listed among the account's devices.
  * The backend tries again each time it starts.
  */
-sessionEnded: boolean, };
+sessionEnded: boolean, 
+/**
+ * True when the session can never be ended from this device, and is
+ * not tried again: its homeserver would be reached in cleartext, which
+ * the app refuses. It stays among the account's devices until it is
+ * signed out from another session.
+ */
+neverReached: boolean, };
 
 export type RenameDeviceParams = { deviceId: string, displayName: string, };
 

@@ -1104,6 +1104,8 @@ impl Hub {
                     .ok_or_else(|| BackendError::not_found(format!("no account {}", p.account)))?;
                 reply::<AccountsRemove>(Removed {
                     session_ended: self.remove(&slot).await?,
+                    // A browser reaches whatever homeserver its page can.
+                    never_reached: false,
                 })
             }
             Request::AccountsReorder(p) => {

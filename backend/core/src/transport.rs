@@ -100,6 +100,13 @@ pub(crate) fn check(homeserver: &str) -> Result<()> {
     check_where(HTTPS_ONLY, homeserver)
 }
 
+/// Whether this device can never reach `homeserver` ([`check`]), so a
+/// session stored for it can never be ended from here. Tests take the
+/// Android app's rule, which is the one that refuses anything.
+pub(crate) fn never_reached(homeserver: &str) -> bool {
+    check_where(HTTPS_ONLY || cfg!(test), homeserver).is_err()
+}
+
 fn check_where(https_only: bool, homeserver: &str) -> Result<()> {
     if !https_only || destinations(homeserver).iter().all(may_send) {
         Ok(())

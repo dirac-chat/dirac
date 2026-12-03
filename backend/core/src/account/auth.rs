@@ -205,8 +205,35 @@ async fn end_session_now(host: &dyn Host, homeserver: &str, session: MatrixSessi
 /// list, changes it and writes it back.
 static UNENDED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Records a session the homeserver was not told had ended, to try again.
+/// Whether this device can never tell `homeserver` that a session ended:
+/// the app refuses to reach it (in cleartext, off the device, on Android).
+fn never_reached(homeserver: &str) -> bool {
+    #[cfg(not(target_family = "wasm"))]
+    return crate::transport::never_reached(homeserver);
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = homeserver;
+        false
+    }
+}
+
+/// Whether the session stored for `slot` is one this device can never end
+/// on its homeserver ([`never_reached`]).
+pub async fn stored_never_reached(host: &dyn Host, slot: &str) -> bool {
+    matches!(
+        host.load(&format!("session/{slot}")).await,
+        Ok(Some(json)) if serde_json::from_str::<StoredSession>(&json)
+            .is_ok_and(|stored| never_reached(&stored.homeserver))
+    )
+}
+
+/// Records a session the homeserver was not told had ended, to try again;
+/// not one whose homeserver is never reached, which no retry would end.
 async fn keep_unended(host: &dyn Host, slot: &str, session: StoredSession) -> Result<()> {
+    if never_reached(&session.homeserver) {
+        tracing::warn!("a session whose homeserver this device does not reach is not ended");
+        return Ok(());
+    }
     let _turn = UNENDED.lock().await;
     let key = unended_key(slot);
     let mut sessions: Vec<StoredSession> = match host
@@ -275,7 +302,10 @@ pub async fn wipe_stored(host: &dyn Host, slot: &str) -> Result<bool> {
         && let Ok(stored) = serde_json::from_str::<StoredSession>(&json)
     {
         let StoredAuth::Matrix(session) = &stored.auth;
-        if let Err(error) = end_session(host, &stored.homeserver, session.clone()).await {
+        if never_reached(&stored.homeserver) {
+            // Nothing to try now or later; the removal says so.
+            ended = false;
+        } else if let Err(error) = end_session(host, &stored.homeserver, session.clone()).await {
             tracing::warn!(%error, "could not end the account's stored session");
             keep_unended(host, slot, stored).await?;
             ended = false;
@@ -324,6 +354,11 @@ pub async fn end_unended(host: &dyn Host, slot: &str) -> bool {
     let mut ended = Vec::new();
     for stored in &sessions {
         let StoredAuth::Matrix(session) = &stored.auth;
+        // Recorded before such sessions were left out: dropped.
+        if never_reached(&stored.homeserver) {
+            ended.push(session_device(stored));
+            continue;
+        }
         match end_session(host, &stored.homeserver, session.clone()).await {
             Ok(()) => ended.push(session_device(stored)),
             Err(error) => {
@@ -1362,10 +1397,14 @@ impl Inner {
         match self.teardown(true).await {
             Ok(None) => Ok(Removed {
                 session_ended: true,
+                never_reached: false,
             }),
             Ok(Some(session_ended)) => {
                 self.blank_summary();
-                Ok(Removed { session_ended })
+                Ok(Removed {
+                    session_ended,
+                    never_reached: false,
+                })
             }
             Err(error) => {
                 self.teardown_failed(&error);
@@ -2140,6 +2179,36 @@ mod tests {
             "tried again later"
         );
         assert_eq!(host.load("session/slot").await.unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_session_on_a_homeserver_never_reached_is_not_kept_to_end() {
+        let (host, dir) = native_host();
+        let off = stored_session("http://matrix.example.org", "CLEAR");
+        host.save("session/slot", &serde_json::to_string(&off).unwrap())
+            .await
+            .unwrap();
+        assert!(stored_never_reached(host.as_ref(), "slot").await);
+        let ended = wipe_stored(host.as_ref(), "slot").await.expect("wiped");
+        assert!(!ended, "the user is told");
+        assert!(
+            !has_unended(host.as_ref(), "slot").await,
+            "never tried again"
+        );
+        assert_eq!(host.load("session/slot").await.unwrap(), None);
+        // One recorded before: dropped, without asking anyone.
+        host.save(
+            &unended_key("slot"),
+            &serde_json::to_string(&vec![off]).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(end_unended(host.as_ref(), "slot").await);
+        assert!(!has_unended(host.as_ref(), "slot").await);
+        // A session on this device's own homeserver is kept as before.
+        assert!(!never_reached("http://127.0.0.1:8008"));
+        assert!(!never_reached("https://matrix.example.org"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

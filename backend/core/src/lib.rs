@@ -323,8 +323,13 @@ impl Inner {
                 // longer switches to it, and a removal that stops part way
                 // is finished, by the next or at the next start.
                 self.app.mark_removing(&slot).await?;
+                // Read before the removal deletes the session.
+                let never_reached = account::stored_never_reached(self.host.as_ref(), &slot).await;
                 let session_ended = self.finish_removal(&slot).await?;
-                reply::<AccountsRemove>(Removed { session_ended })
+                reply::<AccountsRemove>(Removed {
+                    session_ended,
+                    never_reached: never_reached && !session_ended,
+                })
             }
             Request::AccountsReorder(p) => {
                 reply::<AccountsReorder>(self.app.reorder(&p.accounts).await?)
