@@ -275,10 +275,11 @@ fn client_where(https_only: bool, proxy: Option<String>) -> Result<reqwest::Clie
 /// a reason the user can act on: its certificate was refused, or it would
 /// be reached in cleartext. Asks it for its versions over `client`.
 pub(crate) async fn why_unreachable(client: &reqwest::Client, base: &str) -> Option<BackendError> {
-    if let Err(refused) = check(base) {
-        return Some(refused);
-    }
-    let url = format!("{}/_matrix/client/versions", base.trim_end_matches('/'));
+    let url = match versions_url(HTTPS_ONLY, base) {
+        Ok(Some(url)) => url,
+        Ok(None) => return None,
+        Err(refused) => return Some(refused),
+    };
     let error = client.get(url).send().await.err()?;
     if let Some(why) = crate::error::certificate_problem(&error) {
         return Some(BackendError::new(ErrorCode::Certificate, why));
@@ -286,9 +287,68 @@ pub(crate) async fn why_unreachable(client: &reqwest::Client, base: &str) -> Opt
     refused_redirect(&error).then(not_secure)
 }
 
+/// The address of the versions endpoint of the homeserver at `base`, built
+/// from `base` parsed as a URL (never by appending text, which can turn a
+/// path into a host), and refused where cleartext is refused (`https_only`)
+/// and it is not [`secure`]. None when `base` is not a URL with a host.
+fn versions_url(https_only: bool, base: &str) -> Result<Option<Url>> {
+    check_where(https_only, base)?;
+    let Ok(mut url) = Url::parse(base.trim()) else {
+        return Ok(None);
+    };
+    if url.cannot_be_a_base() || url.host().is_none() {
+        return Ok(None);
+    }
+    if !url.path().ends_with('/') {
+        let path = format!("{}/", url.path());
+        url.set_path(&path);
+    }
+    let Ok(url) = url.join("_matrix/client/versions") else {
+        return Ok(None);
+    };
+    if https_only && !may_send(&url) {
+        return Err(not_secure());
+    }
+    Ok(Some(url))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_versions_probe_goes_to_the_parsed_homeserver_and_nowhere_else() {
+        let at = |base: &str| versions_url(true, base).unwrap().map(String::from);
+        assert_eq!(
+            at("https://matrix.example.org").as_deref(),
+            Some("https://matrix.example.org/_matrix/client/versions")
+        );
+        assert_eq!(
+            at("https://example.org/matrix/").as_deref(),
+            Some("https://example.org/matrix/_matrix/client/versions")
+        );
+        assert_eq!(
+            at("http://localhost:8008").as_deref(),
+            Some("http://localhost:8008/_matrix/client/versions")
+        );
+        // No host: nothing is asked (appending the endpoint as text would
+        // have made `_matrix` the host of a cleartext request).
+        for hostless in ["http://", "http:", "https://", "http:///", "mailto:a@b"] {
+            assert_eq!(at(hostless), None, "{hostless}");
+        }
+        assert_eq!(
+            versions_url(true, "http://matrix.example.org")
+                .unwrap_err()
+                .code,
+            ErrorCode::Insecure
+        );
+        // The desktop app asks what its user named.
+        assert!(
+            versions_url(false, "http://matrix.example.org")
+                .unwrap()
+                .is_some()
+        );
+    }
 
     fn url(text: &str) -> Url {
         Url::parse(text).unwrap()
