@@ -23,9 +23,20 @@ const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
 const focus = process.env.DIRAC_TEST_RTC_FOCUS;
 const proxyPort = Number(process.env.CALL_TEST_PROXY_PORT ?? 8301);
 if (!homeserver || accounts.length < 2) {
-  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set');
-  process.exit(0);
+  // Not a pass: a run that checked nothing must not read as one.
+  console.error('call: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are needed');
+  process.exit(1);
 }
+
+// What the suite prints names no homeserver, account or room, whichever
+// homeserver it runs against.
+const homeserverHost = new URL(homeserver).host;
+const scrub = (text) =>
+  String(text)
+    .replaceAll(homeserverHost, '<homeserver>')
+    .replaceAll(encodeURIComponent(homeserverHost), '<homeserver>')
+    .replace(/(@|%40)[\w.=/+-]+(:|%3A)[\w.:%[\]-]+/gi, '<user>')
+    .replace(/(!|%21)[\w-]{6,}((:|%3A)[\w.:%[\]-]+)?/gi, '<room>');
 
 const PATIENCE = { timeout: 60_000 };
 const MEMBER = 'org.matrix.msc3401.call.member';
@@ -170,7 +181,6 @@ const hearEachOther = (pages) =>
   });
 
 const results = {
-  server: homeserver.replace(/^https?:\/\//, ''),
   browser: engine,
   focus: focus ? 'test' : 'homeserver',
 };
@@ -303,20 +313,24 @@ const run = async (sessions) => {
     return;
   }
 
-  // The first account starts the call, while the JWT service turns down
-  // the first two token requests, as a flaky one does: the start is tried
-  // again with a new Element Call, and connects once the homeserver took
-  // its call membership.
-  proxy.refuseTokens(2);
+  // The first account starts the call. Through the test's JWT service, the
+  // service turns down the first two token requests, as a flaky one does:
+  // the start is tried again with a new Element Call, and connects once the
+  // homeserver took its call membership.
+  proxy?.refuseTokens(2);
   await callButton(one.page).click(PATIENCE);
   await one.page.locator('iframe[title="Call Embed"]').waitFor({ state: 'attached', ...PATIENCE });
-  await one.page
-    .getByText(/retrying \(attempt [23] of 3\)/)
-    .first()
-    .waitFor(PATIENCE);
+  if (proxy) {
+    await one.page
+      .getByText(/retrying \(attempt [23] of 3\)/)
+      .first()
+      .waitFor(PATIENCE);
+  }
   await eventually(async () => (await membership(caller)).length === 1, PATIENCE);
-  assert.equal(proxy.refusalsLeft(), 0);
-  results.retry = 'two token requests refused, connected on a retry';
+  if (proxy) {
+    assert.equal(proxy.refusalsLeft(), 0);
+    results.retry = 'two token requests refused, connected on a retry';
+  }
   // The call bar shows the room and the one person in it.
   await callBar(one.page, 1).waitFor(PATIENCE);
 
@@ -572,7 +586,7 @@ const run = async (sessions) => {
         .waitFor({ timeout: 15_000 })
         .then(() => 'shown')
         .catch(() => 'not shown');
-      console.error(`after opening the chat: button ${button}, ring ${later}`);
+      console.error(scrub(`after opening the chat: button ${button}, ring ${later}`));
       throw new Error(`no ring shown; the room's latest events: ${JSON.stringify(seen)}`, {
         cause: error,
       });
@@ -679,10 +693,10 @@ try {
     await Promise.all(
       sessions.map(async (session, index) => {
         const text = await session.page.evaluate(() => document.body.innerText).catch(() => '');
-        console.error(`PAGE ${index + 1} ${session.page.url()}: ${text.slice(0, 1200)}`);
+        console.error(scrub(`PAGE ${index + 1} ${session.page.url()}: ${text.slice(0, 1200)}`));
         const trouble = session.lines.filter((line) => /^(error|warning)/.test(line));
-        console.error(`TROUBLE ${index + 1}: ${trouble.slice(-30).join(' | ')}`);
-        console.error(`CONSOLE ${index + 1}: ${session.lines.slice(-20).join(' | ')}`);
+        console.error(scrub(`TROUBLE ${index + 1}: ${trouble.slice(-30).join(' | ')}`));
+        console.error(scrub(`CONSOLE ${index + 1}: ${session.lines.slice(-20).join(' | ')}`));
         if (process.env.CALL_TEST_SCREENSHOTS) {
           await session.page
             .screenshot({ path: `${process.env.CALL_TEST_SCREENSHOTS}/call-${index + 1}.png` })
@@ -690,11 +704,16 @@ try {
         }
       })
     );
-    console.error(`ERRORS: ${JSON.stringify(errors)}`);
-    throw error;
+    console.error(scrub(`ERRORS: ${JSON.stringify(errors)}`));
+    const failure = error instanceof Error ? error : new Error(String(error));
+    console.error(scrub(failure.stack ?? failure.message));
+    process.exitCode = 1;
   }
-  console.log(JSON.stringify(results));
+  if (!process.exitCode) console.log(scrub(JSON.stringify(results)));
 } finally {
-  await browser.close();
+  // A run is over once its result is out: nothing left open (a request the
+  // proxy still passes on, a browser slow to close) holds the process.
   proxy?.close();
+  await Promise.race([browser.close(), new Promise((resolve) => setTimeout(resolve, 10_000))]);
+  process.exit(process.exitCode ?? 0);
 }
