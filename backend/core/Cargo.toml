@@ -54,7 +54,8 @@ matrix-sdk-ui = { workspace = true, features = ["js"] }
 matrix-sdk = { workspace = true, features = ["testing"] }
 # Reads the QR codes verifications show back, as a camera would.
 rqrr = { version = "0.11", default-features = false }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
+# Paused time, for what must not give up however long it waits.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "test-util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # A homeserver whose certificate nobody trusts (`transport.rs`).
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "aws_lc_rs"] }

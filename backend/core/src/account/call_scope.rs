@@ -8,6 +8,9 @@
 //!   and come from a member of it.
 //! - A redaction only takes back an event the call itself sent (a lowered
 //!   hand, a reaction).
+//! - A call membership is written only under this device's one key, and is
+//!   this device's own membership in the room's call or the empty one it
+//!   leaves with (`membership::writable`).
 //! - A delayed event is only the empty membership a call leaves with, under
 //!   this device's own key, and only the delayed events the call scheduled
 //!   are changed or handed to the homeserver.
@@ -22,7 +25,10 @@ use std::collections::{HashSet, VecDeque};
 
 use serde_json::Value;
 
-use super::{call_members::CallDevice, membership::MEMBERSHIP};
+use super::{
+    call_members::CallDevice,
+    membership::{MEMBERSHIP, writable},
+};
 
 /// The most event and delay IDs a call remembers.
 const REMEMBERED: usize = 512;
@@ -77,8 +83,8 @@ pub(crate) struct Call<'a> {
     pub room_id: &'a str,
     pub user_id: &'a str,
     pub device_id: &'a str,
-    /// The keys of this device's own memberships.
-    pub own_keys: &'a [String],
+    /// The key of this device's membership in the room's call.
+    pub own_key: &'a str,
 }
 
 /// The room as the checks need it: the devices in its call and the
@@ -213,16 +219,23 @@ impl Scope {
                 _ => Err("only an event the call sent can be redacted"),
             };
         }
-        if data.get("delay").is_some() || data.get("parent_delay_id").is_some() {
-            let own_key = text(data, "/state_key")
-                .is_some_and(|key| call.own_keys.iter().any(|own| own == key));
-            let empty = data
-                .get("content")
-                .and_then(Value::as_object)
-                .is_some_and(serde_json::Map::is_empty);
-            if kind != MEMBERSHIP || !own_key || !empty {
+        let delayed = data.get("delay").is_some() || data.get("parent_delay_id").is_some();
+        if kind == MEMBERSHIP && data.get("state_key").is_some() {
+            if text(data, "/state_key") != Some(call.own_key) {
+                return Err("a call writes only this device's membership");
+            }
+            let content = data.get("content").unwrap_or(&Value::Null);
+            let empty = content.as_object().is_some_and(serde_json::Map::is_empty);
+            if delayed && !empty {
                 return Err("a delayed event can only be this device's leave");
             }
+            if !writable(content, call.user_id, call.device_id, call.own_key) {
+                return Err("a call writes only this device's own membership in the room's call");
+            }
+            return Ok(());
+        }
+        if delayed {
+            return Err("a delayed event can only be this device's leave");
         }
         Ok(())
     }
@@ -417,17 +430,17 @@ mod tests {
     const ME: &str = "@alice:example.org";
     const DEVICE: &str = "ALICEDEVICE";
 
-    fn keys() -> Vec<String> {
-        super::super::membership::own_keys(ME, DEVICE).to_vec()
+    fn key() -> String {
+        super::super::membership::own_key(ME, DEVICE, "11")
     }
 
     fn check(scope: &Scope, room: &Room, action: &str, data: Value) -> Result<(), &'static str> {
-        let keys = keys();
+        let key = key();
         let call = Call {
             room_id: ROOM,
             user_id: ME,
             device_id: DEVICE,
-            own_keys: &keys,
+            own_key: &key,
         };
         scope.check(
             &call,
@@ -619,11 +632,50 @@ mod tests {
                 json!({ "type": kind, "state_key": key, "content": content, "delay": 8000 }),
             )
         };
-        let own = &keys()[0];
+        let own = &key();
         assert!(delayed(MEMBERSHIP, own, json!({})).is_ok());
         assert!(delayed(MEMBERSHIP, own, json!({ "application": "m.call" })).is_err());
         assert!(delayed(MEMBERSHIP, "_@bob:example.org_BOBDEVICE_m.call", json!({})).is_err());
         assert!(delayed("io.element.call.encryption_keys", "", json!({ "keys": [] })).is_err());
+    }
+
+    #[test]
+    fn a_membership_is_written_under_this_devices_one_key_and_names_it() {
+        let scope = Scope::default();
+        let write = |key: &str, content: Value| {
+            check(
+                &scope,
+                &Room::default(),
+                "send_event",
+                json!({ "type": MEMBERSHIP, "state_key": key, "content": content }),
+            )
+        };
+        let own = json!({
+            "application": "m.call", "call_id": "", "scope": "m.room",
+            "device_id": DEVICE, "membershipID": format!("{ME}:{DEVICE}"),
+            "expires": 14_400_000,
+            "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+            "foci_preferred": [],
+        });
+        assert!(write(&key(), own.clone()).is_ok());
+        assert!(write(&key(), json!({})).is_ok());
+        // No other form of the key, not the bare user ID.
+        for other in [
+            ME.to_owned(),
+            format!("{ME}_{DEVICE}_m.call"),
+            format!("_{ME}_{DEVICE}"),
+            format!("{ME}_{DEVICE}"),
+        ] {
+            assert!(write(&other, json!({})).is_err(), "{other}");
+        }
+        // Only its own membership in the room's call.
+        let mut other_device = own.clone();
+        other_device["device_id"] = json!("OTHERDEVICE");
+        let mut other_call = own.clone();
+        other_call["call_id"] = json!("elsewhere");
+        for content in [other_device, other_call, json!({ "memberships": [] })] {
+            assert!(write(&key(), content.clone()).is_err(), "{content}");
+        }
     }
 
     #[test]

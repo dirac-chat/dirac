@@ -56,7 +56,7 @@ use tokio::sync::mpsc;
 use super::{
     Active, call_members,
     call_scope::{self, Scope},
-    membership::{Owner, own_keys},
+    membership::{MEMBERSHIP, Owner},
 };
 use crate::{
     conn::{Connection, Emitter},
@@ -300,12 +300,7 @@ impl Active {
                 }
             }
             let provider = Provider {
-                user_id: self.user_id.to_string(),
-                device_id: self
-                    .client
-                    .device_id()
-                    .map(ToString::to_string)
-                    .unwrap_or_default(),
+                own_key: self.own_call_key(&room).unwrap_or_default(),
             };
             let run_room = room.clone();
             let started = ready.clone();
@@ -332,11 +327,9 @@ impl Active {
             owner: None,
         };
         // The room's membership is this call's once the leave of a call that
-        // ended there is done; it is recorded before anything is written.
+        // ended there is done. What the call writes there is recorded as it
+        // writes it.
         let owner = self.memberships.take(room.room_id()).await;
-        if let Err(error) = self.record_membership(room.room_id()).await {
-            tracing::warn!(%error, "could not record a call membership");
-        }
         ending.owner = Some(owner);
 
         // Element Call takes the room's members and call memberships from
@@ -424,6 +417,24 @@ impl Active {
             let _ = answers.send(answer(request.clone(), error_response(reason)));
             return Ok(());
         }
+        // A membership is recorded before it goes out, so that it is left
+        // whatever becomes of its answer.
+        if let Some((key, _)) = request.as_ref().and_then(membership_written)
+            && let Err(error) = self
+                .memberships
+                .record
+                .writing(&room_id, &key, self.device_id().as_str())
+                .await
+        {
+            tracing::warn!(%error, "could not record a call membership");
+            if let Some(request) = &request {
+                let _ = answers.send(answer(
+                    request.clone(),
+                    error_response("the membership could not be recorded"),
+                ));
+            }
+            return Ok(());
+        }
         let action = request
             .as_ref()
             .and_then(|r| r.get("action"))
@@ -490,17 +501,17 @@ impl Active {
         scope: &Mutex<Scope>,
         request: &Value,
     ) -> std::result::Result<(), &'static str> {
-        let device_id = self
+        let device_id = self.device_id();
+        let own_key = self
             .client
-            .device_id()
-            .map(ToString::to_string)
+            .get_room(room_id)
+            .and_then(|room| self.own_call_key(&room))
             .unwrap_or_default();
-        let keys = own_keys(self.user_id.as_str(), &device_id);
         let call = call_scope::Call {
             room_id: room_id.as_str(),
             user_id: self.user_id.as_str(),
             device_id: &device_id,
-            own_keys: &keys,
+            own_key: &own_key,
         };
         let room = match Scope::needs(request) {
             call_scope::Needs::Nothing => call_scope::Room::default(),
@@ -532,6 +543,15 @@ impl Active {
             && parsed.get("response").is_some()
         {
             scope.lock().unwrap().answered(&parsed);
+            if let Some((key, Some(event_id))) = membership_written(&parsed)
+                && let Err(error) = self
+                    .memberships
+                    .record
+                    .wrote(room.room_id(), &key, &event_id)
+                    .await
+            {
+                tracing::warn!(%error, "could not record a call membership");
+            }
             let request_id = parsed
                 .get("requestId")
                 .and_then(Value::as_str)
@@ -913,11 +933,37 @@ fn error_response(message: &str) -> Value {
     json!({ "error": { "message": message } })
 }
 
-/// Grants Element Call what it asks for within a fixed list, scoped to the
-/// account's own user and device.
+/// A membership a widget request writes, or the driver's answer says was
+/// written: its key, and the event the homeserver made of it. Only one that
+/// is sent at once and is not the empty membership, which a leave has no
+/// need to clear.
+fn membership_written(message: &Value) -> Option<(String, Option<String>)> {
+    if message.get("action").and_then(Value::as_str) != Some("send_event") {
+        return None;
+    }
+    let data = message.get("data")?;
+    let written = data.get("type").and_then(Value::as_str) == Some(MEMBERSHIP)
+        && data.get("delay").is_none()
+        && data.get("parent_delay_id").is_none()
+        && data
+            .get("content")
+            .and_then(Value::as_object)
+            .is_some_and(|content| !content.is_empty());
+    if !written {
+        return None;
+    }
+    let key = data.get("state_key").and_then(Value::as_str)?.to_owned();
+    let event_id = message
+        .pointer("/response/event_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Some((key, event_id))
+}
+
+/// Grants Element Call what it asks for within a fixed list: of state, only
+/// this device's own membership in the room's call.
 struct Provider {
-    user_id: String,
-    device_id: String,
+    own_key: String,
 }
 
 impl Provider {
@@ -926,7 +972,6 @@ impl Provider {
         let state = |kind: &str| StateEventType::from(kind).to_string();
         let message = |kind: &str| MessageLikeEventType::from(kind).to_string();
         let to_device = |kind: &str| ToDeviceEventType::from(kind).to_string();
-        let (user, device) = (&self.user_id, &self.device_id);
 
         let mut allowed: Vec<String> = [
             "io.element.requires_client",
@@ -953,19 +998,13 @@ impl Provider {
                 state(kind)
             ));
         }
-        // Writing the account's own call memberships, and no one else's.
-        let member = state("org.matrix.msc3401.call.member");
-        for key in [
-            user.clone(),
-            format!("_{user}_{device}_m.call"),
-            format!("{user}_{device}_m.call"),
-            format!("_{user}_{device}"),
-            format!("{user}_{device}"),
-        ] {
-            allowed.push(format!(
-                "org.matrix.msc2762.send.state_event:{member}#{key}"
-            ));
-        }
+        // Writing this device's membership in the room's call, under the one
+        // key Element Call writes it under, and no one else's.
+        allowed.push(format!(
+            "org.matrix.msc2762.send.state_event:{}#{}",
+            state(MEMBERSHIP),
+            self.own_key
+        ));
         // Ringing, which is only sent.
         for kind in [
             "org.matrix.msc4075.call.notify",
@@ -1226,8 +1265,7 @@ mod tests {
 
     fn provider() -> Provider {
         Provider {
-            user_id: "@alice:example.org".to_owned(),
-            device_id: "ALICEDEVICE".to_owned(),
+            own_key: super::super::membership::own_key("@alice:example.org", "ALICEDEVICE", "11"),
         }
     }
 
@@ -1243,7 +1281,15 @@ mod tests {
         let other = "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#_@bob:example.org_BOBDEVICE_m.call";
         let any = "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member";
         let name = "org.matrix.msc2762.send.state_event:m.room.name";
-        assert_eq!(granted(&[own, other, any, name]), vec![own.to_owned()]);
+        // Not the bare user ID, nor another form of the key.
+        let bare =
+            "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@alice:example.org";
+        let unprefixed = "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@alice:example.org_ALICEDEVICE_m.call";
+        let short = "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#_@alice:example.org_ALICEDEVICE";
+        assert_eq!(
+            granted(&[own, other, any, name, bare, unprefixed, short]),
+            vec![own.to_owned()]
+        );
     }
 
     #[test]

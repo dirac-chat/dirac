@@ -1283,7 +1283,9 @@ impl Inner {
             restore: eyeball::SharedObservable::new(None),
             restoring: Default::default(),
             calls: Default::default(),
-            memberships: Default::default(),
+            memberships: Arc::new(super::membership::Memberships::new(
+                super::membership::Record::new(self.host.clone(), user_id.as_str()),
+            )),
             rings: Default::default(),
             search: super::search::SearchIndex::open(
                 &self.host,
