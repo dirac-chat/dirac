@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually } from './support/homeserver.mjs';
+import { device, eventually, say } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -30,11 +30,19 @@ const pause = (ms) =>
     setTimeout(resolve, ms);
   });
 
+// A tombstone text longer than the bar, ending in one word too long for a line.
+const MOVED = `${'We moved next door, where there is more room for everyone. '.repeat(
+  8
+)}${'x'.repeat(400)}`;
+
 const errors = [];
 const consoleLines = [];
 
-const run = async (page) => {
+const run = async (page, restore) => {
   const me = await device(homeserver, accounts[0]);
+  // The suite rewrites the account's direct chats; other suites' stay theirs.
+  const directBefore = await me.getAccountData('m.direct').catch(() => null);
+  restore.push(() => me.setAccountData('m.direct', directBefore ?? {}));
   const friend = await device(homeserver, accounts[1]);
   const stranger = await device(homeserver, accounts[2]);
 
@@ -43,7 +51,7 @@ const run = async (page) => {
   const newHall = await me.createRoom({ name: 'New hall', preset: 'private_chat' });
   await me.send(oldHall, 'last words in the old hall');
   await me.setState(oldHall, 'm.room.tombstone', '', {
-    body: 'We moved next door.',
+    body: MOVED,
     replacement_room: newHall,
   });
 
@@ -80,8 +88,15 @@ const run = async (page) => {
     preset: 'private_chat',
     invite: [me.userId],
   });
+  const bench = await friend.createRoom({
+    name: 'Bench',
+    preset: 'private_chat',
+    invite: [me.userId],
+  });
   await me.join(porch);
   await me.join(gate);
+  await me.join(bench);
+  await friend.send(bench, 'wet paint');
   await friend.send(porch, 'mind the steps');
   await friend.send(gate, 'gate closes at nine');
 
@@ -108,7 +123,16 @@ const run = async (page) => {
   await page.locator(`[data-room-id="${oldHall}"]`).getByText('Old hall').click(PATIENCE);
   await timeline.getByText('last words in the old hall').waitFor(PATIENCE);
   const tombstoneBar = page.getByTestId('room-tombstone');
-  await tombstoneBar.getByText('We moved next door.', { exact: true }).waitFor(PATIENCE);
+  const moved = tombstoneBar.getByText(MOVED, { exact: true });
+  await moved.waitFor(PATIENCE);
+  // Wrapped, cut after three lines, and whole when pointed at.
+  assert.equal(await moved.getAttribute('title'), MOVED);
+  const shape = await moved.evaluate((element) => ({
+    clamp: getComputedStyle(element).webkitLineClamp,
+    cut: element.scrollHeight > element.clientHeight + 1,
+    wraps: element.scrollWidth <= element.clientWidth + 1,
+  }));
+  assert.deepEqual(shape, { clamp: '3', cut: true, wraps: true });
   await tombstoneBar.getByRole('button', { name: 'Open New Room' }).click(PATIENCE);
   await page.getByTestId('room-title').getByText('New hall').waitFor(PATIENCE);
 
@@ -148,13 +172,13 @@ const run = async (page) => {
     page.evaluate(() => {
       window.location.hash = '#/home/';
     });
-  const removedWhileOpen = async (roomId, name, said, remove) => {
+  const removedWhileOpen = async (roomId, name, said, remove, patience = PATIENCE) => {
     await goHome();
     await page.locator(`[data-room-id="${roomId}"]`).getByText(name).click(PATIENCE);
     await timeline.getByText(said).waitFor(PATIENCE);
     await remove();
-    await page.getByText(said).waitFor({ state: 'detached', ...PATIENCE });
-    await page.getByRole('button', { name: 'Join', exact: true }).waitFor(PATIENCE);
+    await page.getByText(said).waitFor({ state: 'detached', ...patience });
+    await page.getByRole('button', { name: 'Join', exact: true }).waitFor(patience);
     await page.locator(`[data-room-id="${roomId}"]`).waitFor({ state: 'detached', ...PATIENCE });
   };
   await removedWhileOpen(porch, 'Porch', 'mind the steps', () =>
@@ -165,6 +189,19 @@ const run = async (page) => {
   );
   await removedWhileOpen(gate, 'Gate', 'gate closes at nine', () =>
     friend.post(`/rooms/${encodeURIComponent(gate)}/ban`, { user_id: me.userId, reason: 'spam' })
+  );
+  // Banned, and trying to say something: the refusal shows the join screen
+  // at once, sooner than the half-minute check of the room on screen.
+  await removedWhileOpen(
+    bench,
+    'Bench',
+    'wet paint',
+    async () => {
+      await friend.post(`/rooms/${encodeURIComponent(bench)}/ban`, { user_id: me.userId });
+      // Where the sync brings the ban, the composer may be gone already.
+      await say(page, 'can I sit here?').catch(() => undefined);
+    },
+    { timeout: 20_000 }
   );
 
   // An upgrade through the room's settings: the old room says it was
@@ -225,8 +262,9 @@ try {
   const page = await context.newPage();
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
+  const restore = [];
   try {
-    await run(page);
+    await run(page, restore);
   } catch (error) {
     // What the page showed when a step failed says more than the failure.
     const text = await page.evaluate(() => document.body.innerText).catch(() => '');
@@ -239,6 +277,8 @@ try {
       await page.screenshot({ path: process.env.ROOM_TEST_SCREENSHOT }).catch(() => undefined);
     }
     throw error;
+  } finally {
+    await Promise.all(restore.map((undo) => undo()));
   }
   console.log(
     JSON.stringify({
