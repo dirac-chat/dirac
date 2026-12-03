@@ -319,6 +319,27 @@ async fn from_own_device_in(
     .then(|| sent_by.to_owned())
 }
 
+/// Whether an answer to a request, in a room, is this device's own, as the
+/// sync brings it back: in an encrypted room, only one this device encrypted.
+async fn from_this_device(
+    client: &Client,
+    room: &Room,
+    sender: &UserId,
+    device: &DeviceId,
+    info: Option<&EncryptionInfo>,
+) -> bool {
+    if client.user_id() != Some(sender) || client.device_id() != Some(device) {
+        return false;
+    }
+    match info {
+        Some(info) => *info.sender == *sender && info.sender_device.as_deref() == Some(device),
+        None => matches!(
+            room.latest_encryption_state().await,
+            Ok(state) if !state.is_encrypted() && !state.is_unknown()
+        ),
+    }
+}
+
 /// Whether the event is a request to verify the account, sent by another
 /// user.
 fn is_request_to(client: &Client, event: &OriginalSyncRoomMessageEvent) -> bool {
@@ -573,6 +594,11 @@ pub(crate) struct Verifications {
     /// account took up or ended, until they could no longer be answered: one
     /// shown only later asks nothing, see `ended_on_another_device`.
     ended_elsewhere: Mutex<Remembered<(OwnedRoomId, OwnedEventId)>>,
+    /// The requests, by room and event ID, that this device answered before
+    /// any other device of the account did, as the room's events show:
+    /// another device's answer after it is the spare one, see
+    /// `ended_on_another_device`.
+    answered_here: Mutex<Remembered<(OwnedRoomId, OwnedEventId)>>,
 }
 
 impl Verifications {
@@ -587,6 +613,7 @@ impl Verifications {
             look_again: Mutex::new(Remembered::new()),
             shown: Mutex::new(Shown(Remembered::new())),
             ended_elsewhere: Mutex::new(Remembered::new()),
+            answered_here: Mutex::new(Remembered::new()),
         })
     }
 
@@ -723,6 +750,23 @@ impl Verifications {
                   client: Client| {
                 let this = this.clone();
                 async move {
+                    // This device's own answer, before any other's: it is
+                    // the one the user who asked takes up.
+                    if from_this_device(
+                        &client,
+                        &room,
+                        &event.sender,
+                        &event.content.from_device,
+                        info.as_ref(),
+                    )
+                    .await
+                    {
+                        this.answered_here_first(
+                            room.room_id(),
+                            &event.content.relates_to.event_id,
+                        );
+                        return;
+                    }
                     let ours = from_own_device_in(
                         &client,
                         &room,
@@ -1508,10 +1552,14 @@ impl Verifications {
     /// Another device of the account took up or ended, in the given room,
     /// the request with the given event ID, which the caller made sure of.
     /// It is remembered until the request can no longer be answered, so that
-    /// one shown only later asks nothing; one shown here ends, saying so. The
-    /// SDK's request, which does not learn of it by itself, becomes passive:
-    /// it can no longer be accepted, and sends no cancel, also when it times
-    /// out.
+    /// one shown only later asks nothing; one shown here ends, saying so,
+    /// also one this device accepted whose answer came after the other's.
+    /// What it says is published first: the SDK's request, which does not
+    /// learn of it by itself, then ends too, sending nothing, also when it
+    /// would have timed out, and the SDK's end says nothing else.
+    ///
+    /// An answer from another device after this device's own is the spare
+    /// one, and changes nothing here.
     fn ended_on_another_device(
         &self,
         room_id: &RoomId,
@@ -1519,17 +1567,34 @@ impl Verifications {
         how: EndedElsewhere,
         device: &DeviceId,
     ) {
-        self.ended_elsewhere.lock().unwrap().insert(
-            (room_id.to_owned(), event_id.to_owned()),
-            now() + REQUEST_LIFETIME,
-        );
+        let key = (room_id.to_owned(), event_id.to_owned());
+        if how == EndedElsewhere::Answered && self.answered_here.lock().unwrap().contains(&key) {
+            return;
+        }
+        self.ended_elsewhere
+            .lock()
+            .unwrap()
+            .insert(key, now() + REQUEST_LIFETIME);
+        self.taken_elsewhere(room_id, event_id.as_str(), how);
         if let Some(flow) = self.flow.lock().unwrap().as_ref()
             && flow.request.flow_id() == event_id.as_str()
             && flow.request.room_id() == Some(room_id)
         {
             flow.request.answered_elsewhere(device);
         }
-        self.taken_elsewhere(room_id, event_id.as_str(), how);
+    }
+
+    /// This device's answer to the request with the given event ID, in the
+    /// given room, came before any other device's, see
+    /// `ended_on_another_device`.
+    fn answered_here_first(&self, room_id: &RoomId, event_id: &EventId) {
+        let key = (room_id.to_owned(), event_id.to_owned());
+        if !self.ended_elsewhere.lock().unwrap().contains(&key) {
+            self.answered_here
+                .lock()
+                .unwrap()
+                .insert(key, now() + REQUEST_LIFETIME);
+        }
     }
 
     /// Whether another device of the account took up or ended the request,
@@ -1545,16 +1610,20 @@ impl Verifications {
     }
 
     /// Ends the request with the given flow ID, sent in the given room, while
-    /// this device shows it unanswered, saying what another device of the
-    /// account did with it: nothing is sent. A request this device answered,
-    /// or one from another room, is left alone. Says whether it ended one.
+    /// this device shows it unanswered, or accepted and not taken up yet,
+    /// saying what another device of the account did with it: nothing is
+    /// sent. A request the verification went on with here, or one from
+    /// another room, is left alone. Says whether it ended one.
     fn taken_elsewhere(&self, room_id: &RoomId, flow_id: &str, how: EndedElsewhere) -> bool {
         let ended = self.state.send_if_modified(|state| match state {
             Some(verification)
                 if verification.flow_id == flow_id
                     && verification.room_id.as_deref() == Some(room_id.as_str())
                     && verification.incoming
-                    && verification.phase == VerificationPhase::Requested =>
+                    && matches!(
+                        verification.phase,
+                        VerificationPhase::Requested | VerificationPhase::Ready
+                    ) =>
             {
                 verification.phase = VerificationPhase::Cancelled;
                 verification.ended_elsewhere = Some(how);
@@ -2368,7 +2437,7 @@ mod tests {
         );
 
         for (incoming, phase) in [
-            (true, VerificationPhase::Ready),
+            (true, VerificationPhase::Compare),
             (false, VerificationPhase::Requested),
         ] {
             let before = shown("$request", incoming, phase);
@@ -2376,11 +2445,53 @@ mod tests {
             assert!(!verifications.taken_elsewhere(dm, "$request", EndedElsewhere::Answered));
             assert_eq!(verifications.state.borrow().clone(), Some(before));
         }
+
+        // Accepted here, while another device's answer came first: it ends
+        // here, saying so.
+        verifications
+            .state
+            .send_replace(Some(shown("$request", true, VerificationPhase::Ready)));
+        assert!(verifications.taken_elsewhere(dm, "$request", EndedElsewhere::Canceled));
+        let ended = verifications.state.borrow().clone().unwrap();
+        assert_eq!(ended.phase, VerificationPhase::Cancelled);
+        assert_eq!(ended.ended_elsewhere, Some(EndedElsewhere::Canceled));
     }
 
-    /// A request another device of the account took up or ended before this
-    /// device could show it is remembered by room and event ID, so that it
-    /// asks nothing once the SDK hands it over.
+    /// Another device's answer after this device's own is the spare one: the
+    /// request accepted here goes on. One before it ends the request here.
+    #[test]
+    fn an_answer_from_another_device_after_ours_changes_nothing() {
+        let verifications = Verifications::new(tokio::sync::broadcast::channel(1).0);
+        let dm = room_id!("!dm:example.org");
+        verifications.answered_here_first(dm, event_id!("$ours_first"));
+        verifications.ended_on_another_device(
+            dm,
+            event_id!("$ours_first"),
+            EndedElsewhere::Answered,
+            "OTHER".into(),
+        );
+        assert!(!verifications.ended_on_another_device_before(dm, "$ours_first"));
+
+        verifications.ended_on_another_device(
+            dm,
+            event_id!("$theirs_first"),
+            EndedElsewhere::Answered,
+            "OTHER".into(),
+        );
+        verifications.answered_here_first(dm, event_id!("$theirs_first"));
+        assert!(verifications.ended_on_another_device_before(dm, "$theirs_first"));
+        verifications.ended_on_another_device(
+            dm,
+            event_id!("$theirs_first"),
+            EndedElsewhere::Verified,
+            "OTHER".into(),
+        );
+        assert!(verifications.ended_on_another_device_before(dm, "$theirs_first"));
+    }
+
+    /// The room of a request shown here unanswered is looked through again
+    /// when keys arrive, for another device's answer that could not be read
+    /// before; one the verification went on with here is not.
     #[test]
     fn a_request_ended_on_another_device_before_it_shows_asks_nothing() {
         let verifications = Verifications::new(tokio::sync::broadcast::channel(1).0);
