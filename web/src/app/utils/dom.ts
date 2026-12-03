@@ -1,3 +1,5 @@
+import { hostFileUrl } from '../../backend/hostFile';
+
 export const targetFromEvent = (evt: Event, selector: string): Element | undefined => {
   const targets = evt.composedPath() as Element[];
   return targets.find((target) => target.matches?.(selector));
@@ -95,15 +97,31 @@ export const getImageUrlBlob = async (url: string) => {
   return blob;
 };
 
-export const getImageFileUrl = (fileOrBlob: File | Blob) => URL.createObjectURL(fileOrBlob);
+/**
+ * The address a file to show loads from: an object URL, or for a file the
+ * app's host keeps (a shared file) the address it serves it at, which
+ * `URL.revokeObjectURL` leaves alone.
+ */
+export const getImageFileUrl = (fileOrBlob: File | Blob) =>
+  hostFileUrl(fileOrBlob) ?? URL.createObjectURL(fileOrBlob);
 
-export const getVideoFileUrl = (fileOrBlob: File | Blob) => URL.createObjectURL(fileOrBlob);
+export const getVideoFileUrl = (fileOrBlob: File | Blob) =>
+  hostFileUrl(fileOrBlob) ?? URL.createObjectURL(fileOrBlob);
+
+/**
+ * Lets the page draw what `url` loads (a thumbnail, a blurhash): the app's
+ * host serves a file it keeps from another origin, with CORS headers, which
+ * an element must ask for to keep a canvas it is drawn on readable.
+ */
+const crossOriginFor = (url: string): string | null =>
+  /^(blob|data):/i.test(url) ? null : 'anonymous';
 
 export const loadImageElement = (url: string): Promise<HTMLImageElement> =>
   new Promise((resolve, reject) => {
     const img = document.createElement('img');
     img.onload = () => resolve(img);
     img.onerror = (err) => reject(err);
+    img.crossOrigin = crossOriginFor(url);
     img.src = url;
   });
 
@@ -122,6 +140,7 @@ export const loadVideoElement = (url: string): Promise<HTMLVideoElement> =>
       reject(e);
     };
 
+    video.crossOrigin = crossOriginFor(url);
     video.src = url;
     video.load();
     video.play();
@@ -201,6 +220,35 @@ export const copyToClipboard = (text: string) => {
     copyInput.select();
     copyInput.setSelectionRange(0, 99999);
     document.execCommand('Copy');
+    copyInput.remove();
+  }
+};
+
+/**
+ * Copies `text` to the clipboard and says whether the clipboard took it:
+ * the browser's clipboard first, then the older copy command.
+ */
+export const copyText = async (text: string): Promise<boolean> => {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // The older way below may still work.
+    }
+  }
+  const copyInput = document.createElement('input');
+  copyInput.style.position = 'fixed';
+  copyInput.style.opacity = '0';
+  copyInput.value = text;
+  document.body.append(copyInput);
+  try {
+    copyInput.select();
+    copyInput.setSelectionRange(0, text.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
     copyInput.remove();
   }
 };

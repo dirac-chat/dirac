@@ -1,7 +1,7 @@
 {
     "$schema": "../gen/schemas/desktop-schema.json",
     "identifier": "main-window",
-    "description": "Allows the desktop app's main window to use core Tauri APIs, run the backend, and open safe external links in the system browser. The page has no file system access and opens no dialog: the backend saves files itself, where the user picks in the Save dialog it opens or in the download folder.",
+    "description": "Allows the desktop app's main window to use core Tauri APIs, run the backend, and open safe external links in the system browser. Its page may fetch from other sites natively for one thing: a linked picture saved from a site, on the internet or the home network, whose CORS headers keep the page from reading it. The page has no file system access and opens no dialog: the backend saves files itself, where the user picks in the Save dialog it opens or in the download folder.",
     "platforms": [
         "linux",
         "macOS",
@@ -13,7 +13,8 @@
     "permissions": [
         "core:default",
         "dirac-host-tauri:default",
-        "opener:default",
+        "opener:allow-open-url",
+        "opener:allow-default-urls",
         {
             "identifier": "http:default",
             "allow": [

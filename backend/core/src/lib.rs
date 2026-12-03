@@ -29,7 +29,7 @@ use std::{
 
 pub use account::AccountBackend;
 #[cfg(not(target_family = "wasm"))]
-pub use account::{MediaDownload, Session, Within};
+pub use account::{Budget, MediaDownload, Session, Within};
 pub use app::AppBackend;
 pub use conn::{Connection, Emitter, Sink};
 pub use dirac_protocol as protocol;
@@ -227,15 +227,17 @@ impl Backend {
     /// A whole file of an account, named by its MXID, as
     /// [`Self::media_content`] answers it, if it has at most `limit` bytes:
     /// a larger one is not fetched, and its size is answered when known.
+    /// With a `budget`, the read takes its share of it first.
     #[cfg(not(target_family = "wasm"))]
     pub async fn media_content_within(
         &self,
         account: &str,
         request: &matrix_sdk::media::MediaRequestParameters,
         limit: u64,
+        budget: Option<&Budget>,
     ) -> Result<Within> {
         let account = self.inner.account(Some(account))?;
-        account.media_content_within(request, limit).await
+        account.media_content_within(request, limit, budget).await
     }
 
     /// Whether an account, named by its MXID, is logged in or being

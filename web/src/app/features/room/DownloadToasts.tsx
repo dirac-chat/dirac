@@ -2,32 +2,17 @@ import React, { useCallback } from 'react';
 import { Box, Icon, IconButton, Icons, Text, Spinner } from 'folds';
 import classNames from 'classnames';
 import { useAtom } from 'jotai';
-import {
-  DownloadTask,
-  abortDownload,
-  downloadTasksAtom,
-} from '../../state/downloads';
+import { DownloadTask, abortDownload, downloadTasksAtom } from '../../state/downloads';
 import * as css from './DownloadToasts.css';
+import { statusText } from './downloadStatusText';
 
-const statusText = (task: DownloadTask): string => {
-  switch (task.status) {
-    case 'done':
-      return `Downloaded ${task.filename}`;
-    case 'error':
-      return `Failed to download ${task.filename}`;
-    case 'cancelled':
-      return `Cancelled ${task.filename}`;
-    default: {
-      if (typeof task.total === 'number' && task.total > 0) {
-        const pct = Math.min(100, Math.round((task.received / task.total) * 100));
-        return `Downloading ${task.filename} — ${pct}%`;
-      }
-      return `Downloading ${task.filename}`;
-    }
-  }
-};
-
-function DownloadToastBar({ task, onDismiss }: { task: DownloadTask; onDismiss: (id: string) => void }) {
+function DownloadToastBar({
+  task,
+  onDismiss,
+}: {
+  task: DownloadTask;
+  onDismiss: (id: string) => void;
+}) {
   const downloading = task.status === 'downloading';
   const determinate = typeof task.total === 'number' && task.total > 0;
   const percent = determinate
