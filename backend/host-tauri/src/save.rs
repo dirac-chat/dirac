@@ -72,6 +72,9 @@ pub(crate) struct Part {
     /// A handle to the file, through which its access is set before it is
     /// published: the path is never opened again for that.
     file: std::fs::File,
+    /// The extension the saved file takes whatever name the page gives:
+    /// that of the picture a linked download turned out to be.
+    extension: Option<&'static str>,
 }
 
 impl Drop for Part {
@@ -327,7 +330,7 @@ impl Saves {
         let Step::Begun { source, declared } = begun else {
             unreachable!()
         };
-        let (part, file) = self.new_part().map_err(|e| format!("making a file: {e}"))?;
+        let (mut part, file) = self.new_part().map_err(|e| format!("making a file: {e}"))?;
         let work = write_download(backend, &source, declared, file, progress);
         let result = tokio::select! {
             result = work => result,
@@ -335,9 +338,10 @@ impl Saves {
         };
         let mut ops = self.ops.lock().unwrap();
         match (result, ops.get_mut(handle)) {
-            (Ok(downloaded), Some(op))
+            (Ok((downloaded, extension)), Some(op))
                 if op.owner == *owner && matches!(op.step, Step::Downloading) =>
             {
+                part.extension = extension;
                 op.step = Step::Ready(part);
                 Ok(downloaded)
             }
@@ -366,10 +370,14 @@ impl Saves {
         let Step::Ready(part) = ready else {
             unreachable!()
         };
+        let name = match part.extension {
+            Some(extension) => with_extension(name, extension),
+            None => name.to_owned(),
+        };
         let result = save(
             webview,
             Content::Downloaded(part),
-            name,
+            &name,
             destination,
             stopped,
         )
@@ -385,7 +393,14 @@ impl Saves {
         let path = self.dir.join(format!("{}.part", new_handle()));
         let file = private_file(&path)?;
         let kept = file.try_clone()?;
-        Ok((Part { path, file: kept }, file))
+        Ok((
+            Part {
+                path,
+                file: kept,
+                extension: None,
+            },
+            file,
+        ))
     }
 }
 
@@ -507,6 +522,9 @@ fn url_of(src: &str) -> Result<tauri::Url, String> {
     }
 }
 
+/// How many first bytes are kept to tell what a file is.
+const HEAD: usize = 64;
+
 /// A file being written, with what was learned on the way.
 struct Writer {
     file: std::fs::File,
@@ -517,7 +535,6 @@ struct Writer {
 
 impl Writer {
     fn write(&mut self, part: &[u8]) -> Result<(), String> {
-        const HEAD: usize = 64;
         if self.head.len() < HEAD {
             let more = part.len().min(HEAD - self.head.len());
             self.head.extend_from_slice(&part[..more]);
@@ -537,7 +554,8 @@ async fn write_download(
     declared: Option<u64>,
     file: std::fs::File,
     progress: impl Fn(Progress),
-) -> Result<Downloaded, String> {
+) -> Result<(Downloaded, Option<&'static str>), String> {
+    let linked = matches!(source, Source::Linked(_));
     let mut writer = Writer {
         file,
         head: Vec::new(),
@@ -553,6 +571,11 @@ async fn write_download(
     let mut reported = Instant::now();
     while let Some(bytes) = download.next_part().await.map_err(|e| e.message)? {
         writer.write(&bytes)?;
+        // A linked file is refused as soon as its first bytes show it is not
+        // a picture.
+        if linked && writer.head.len() >= HEAD && picture_kind(&writer.head).is_none() {
+            return Err(NOT_A_PICTURE.to_owned());
+        }
         if reported.elapsed() >= PROGRESS_EVERY {
             reported = Instant::now();
             progress(Progress {
@@ -569,10 +592,37 @@ async fn write_download(
         received: writer.written,
         total: Some(writer.written),
     });
-    Ok(Downloaded {
-        size: writer.written,
-        content_type: media::playable_type(&writer.head).map(str::to_owned),
-    })
+    let (content_type, extension) = if linked {
+        let (mime, extension) = picture_kind(&writer.head).ok_or(NOT_A_PICTURE)?;
+        (Some(mime.to_owned()), Some(extension))
+    } else {
+        (media::playable_type(&writer.head).map(str::to_owned), None)
+    };
+    Ok((
+        Downloaded {
+            size: writer.written,
+            content_type,
+        },
+        extension,
+    ))
+}
+
+/// What the user sees for a linked file that is not a picture.
+const NOT_A_PICTURE: &str = "This link does not lead to a picture, so Dirac did not save it.";
+
+/// The media type and extension of a picture, read from its first bytes;
+/// `None` for anything else.
+fn picture_kind(head: &[u8]) -> Option<(&'static str, &'static str)> {
+    infer::get(head)
+        .filter(|kind| matches!(kind.matcher_type(), infer::MatcherType::Image))
+        .map(|kind| (kind.mime_type(), kind.extension()))
+}
+
+/// `name` with `extension` in place of its own.
+fn with_extension(name: &str, extension: &str) -> String {
+    let (stem, _) = split_extension(name.trim());
+    let stem = if stem.is_empty() { "image" } else { stem };
+    format!("{stem}.{extension}")
 }
 
 /// What `save` writes.
@@ -985,7 +1035,11 @@ mod tests {
         let path = dir.join(format!("{}.part", new_handle()));
         let mut file = private_file(&path).unwrap();
         file.write_all(bytes).unwrap();
-        Content::Downloaded(Part { path, file })
+        Content::Downloaded(Part {
+            path,
+            file,
+            extension: None,
+        })
     }
 
     fn owner(label: &str, connection: u64) -> Owner {
@@ -1287,6 +1341,30 @@ mod tests {
         assert!(url_of("http://dirac-media.localhost/%40a%3Ab/download/b/c").is_ok());
         assert!(url_of("https://example.org/_matrix/media/v3/download/b/c").is_err());
         assert!(url_of("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn a_linked_file_is_saved_only_as_the_picture_its_bytes_show() {
+        let png = [
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d,
+        ];
+        assert_eq!(picture_kind(&png), Some(("image/png", "png")));
+        let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 0x10, b'J', b'F', b'I', b'F'];
+        assert_eq!(picture_kind(&jpeg).map(|(_, e)| e), Some("jpg"));
+        // Not pictures: text, a program, a sound.
+        assert_eq!(picture_kind(b"image"), None);
+        assert_eq!(picture_kind(b"MZ\x90\x00\x03\x00\x00\x00\x04\x00"), None);
+        assert_eq!(
+            picture_kind(b"<html><script>alert(1)</script></html>"),
+            None
+        );
+        assert_eq!(picture_kind(b"ID3\x03\x00\x00\x00\x00\x00\x00"), None);
+        // The extension follows the bytes, not the name the address gave.
+        assert_eq!(with_extension("cat.exe", "png"), "cat.png");
+        assert_eq!(with_extension("cat.png", "jpg"), "cat.jpg");
+        assert_eq!(with_extension("cat", "webp"), "cat.webp");
+        assert_eq!(with_extension(".exe", "png"), ".exe.png");
+        assert_eq!(with_extension("", "png"), "image.png");
     }
 
     #[test]
