@@ -258,6 +258,14 @@ pub enum Op {
     ForgetSent {
         room_id: String,
     },
+    /// The account joined `room_id` again itself (its own join, or a pick
+    /// of a room it is in): a room left or forgotten takes text again,
+    /// under a new cut, so that nothing read before goes in. A sync that
+    /// says the account is in a room (`Apply::joined`) reopens only one it
+    /// left, never one it forgot. Answers the latest cut.
+    Reopen {
+        room_id: String,
+    },
     /// Redactions of the room were too many to keep one by one: what the
     /// index has of it goes, except its pick and what it knows redacted,
     /// and a picked room's history is fetched again from its newest event.
@@ -277,6 +285,12 @@ pub enum Op {
     /// The rooms left, which take only removals until a sync has the
     /// account in them again (`Apply::joined`).
     Closed,
+    /// Which of `event_ids` of `room_id` the index knows redacted:
+    /// `Reply::Strings`.
+    Redacted {
+        room_id: String,
+        event_ids: Vec<String>,
+    },
     /// The rooms picked for their history.
     Picked,
     Pick {

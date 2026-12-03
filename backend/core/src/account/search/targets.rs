@@ -108,9 +108,17 @@ pub(crate) trait TargetStore: SendOutsideWasm + SyncOutsideWasm {
     /// places from the start (`Op::Invalidate::source`).
     fn source(&self) -> String;
 
-    /// Records that `event_ids` of `room_id` were redacted. Recording one
-    /// again changes nothing.
-    async fn record(&self, room_id: &str, event_ids: &[String]) -> Result<(), String>;
+    /// Records that these events of these rooms were redacted: every room
+    /// is withheld at once, before anything is written. Recording one again
+    /// changes nothing.
+    async fn record_many(&self, batch: &[(String, Vec<String>)]) -> Result<(), String>;
+
+    /// Records that `event_ids` of `room_id` were redacted.
+    #[cfg(test)]
+    async fn record(&self, room_id: &str, event_ids: &[String]) -> Result<(), String> {
+        self.record_many(&[(room_id.to_owned(), event_ids.to_vec())])
+            .await
+    }
 
     /// The first `limit` targets not acknowledged, in order.
     async fn read(&self, limit: usize) -> Result<Vec<Target>, String>;
@@ -119,26 +127,29 @@ pub(crate) trait TargetStore: SendOutsideWasm + SyncOutsideWasm {
     async fn acknowledge(&self, seq: u64) -> Result<(), String>;
 
     /// The rooms withheld: those with targets not acknowledged, and those
-    /// with a redaction of this account's waiting to be sent. `None` until
-    /// the store said which: until then nothing is read.
+    /// with a redaction of this account's waiting for its answer. `None`
+    /// until the store said which: until then nothing is read.
     fn pending_rooms(&self) -> Option<HashSet<String>>;
 
-    /// A redaction of `event_id` this account queued as `key`: its room is
-    /// withheld while it waits, and nothing is applied before the
+    /// A redaction of `event_id` this account sends as `key`: its room is
+    /// withheld from now on, and that it waits is written down before this
+    /// returns, so before it is sent. Nothing is applied before the
     /// homeserver accepted it.
-    fn queue(&self, key: &str, room_id: &str, event_id: &str);
+    async fn queue(&self, key: &str, room_id: &str, event_id: &str) -> Result<(), String>;
 
-    /// The homeserver accepted the redaction queued as `key`: it is a
-    /// target from now on, recorded before it stops waiting.
+    /// The homeserver accepted the redaction queued as `key`, or may have:
+    /// it is a target from now on, written down before it stops waiting.
     async fn accepted(&self, key: &str) -> Result<(), String>;
 
-    /// The redaction queued as `key` will not be sent.
-    fn dropped(&self, key: &str);
+    /// The redaction queued as `key` will not be applied by the homeserver.
+    async fn dropped(&self, key: &str) -> Result<(), String>;
 
-    /// The redactions the send queue held at the start were told
-    /// (`queue`): until then, and until the targets kept were read, no
-    /// room is known to be readable.
-    fn queue_known(&self);
+    /// The redactions the send queue holds at the start were told
+    /// (`queue`). Until then, and until the targets kept were read, no room
+    /// is known to be readable. One an earlier run wrote down as waiting
+    /// that the queue no longer holds was sent, or may have been: it is a
+    /// target.
+    async fn queue_known(&self) -> Result<(), String>;
 
     /// Reads what an earlier run kept; nothing is readable before.
     async fn load(&self) -> Result<(), String>;
@@ -147,12 +158,17 @@ pub(crate) trait TargetStore: SendOutsideWasm + SyncOutsideWasm {
 /// The place of the targets kept in the state store.
 const META: &[u8] = b"dirac.search.targets";
 
+/// The redactions of this account's waiting for their answer.
+const QUEUED: &[u8] = b"dirac.search.queued";
+
 fn place(seq: u64) -> Vec<u8> {
     format!("dirac.search.target.{seq}").into_bytes()
 }
 
 /// What `META` holds: the store's name, and the places in use, from
-/// `first` up to and without `next`. Places in between may be empty.
+/// `first` up to at least `next`. Places in between may be empty; places
+/// from `next` on that hold a target were written before `META` could say
+/// so, and count too.
 #[derive(Serialize, Deserialize)]
 struct Places {
     source: String,
@@ -185,8 +201,11 @@ struct Kept {
     places: HashMap<(String, What), u64>,
     counts: HashMap<String, usize>,
     queued: HashMap<String, (String, String)>,
-    /// The places changed since the last write.
+    /// Waiting in an earlier run, and not told again by the send queue.
+    restored: HashSet<String>,
+    /// The places changed since the last write, and whether `queued` did.
     touched: Vec<u64>,
+    queued_changed: bool,
     /// The targets kept were read, and the send queue's told.
     loaded: bool,
     queue_known: bool,
@@ -207,8 +226,10 @@ impl Kept {
         // A redaction of this account's waiting for its answer is a target
         // now: it waits no more.
         if let What::Event(event_id) = &what {
+            let before = self.queued.len();
             self.queued
                 .retain(|_, (room, event)| !(room == room_id && event == event_id));
+            self.queued_changed |= self.queued.len() != before;
         }
         self.entries.insert(seq, (room_id.to_owned(), what));
         self.places.insert(key, seq);
@@ -228,6 +249,27 @@ impl Kept {
                 }
             }
         }
+    }
+
+    /// The redaction waiting as `key` is a target. Whether one was added.
+    fn accept(&mut self, key: &str) -> bool {
+        let Some((room_id, event_id)) = self.queued.remove(key) else {
+            return false;
+        };
+        self.queued_changed = true;
+        self.restored.remove(key);
+        self.insert(&room_id, What::Event(event_id))
+    }
+
+    /// What an earlier run left waiting and the send queue did not tell
+    /// again: sent, or perhaps sent. Whether a target was added.
+    fn accept_restored(&mut self) -> bool {
+        let keys: Vec<String> = self.restored.drain().collect();
+        let mut added = false;
+        for key in keys {
+            added |= self.accept(&key);
+        }
+        added
     }
 
     /// Past [`CAP`], the room with the most targets has them replaced by
@@ -289,9 +331,9 @@ impl MemoryTargets {
         }
     }
 
-    /// Reads the targets an earlier run kept, and writes those counted
-    /// meanwhile after them. On a failure nothing is readable, and it is
-    /// tried again.
+    /// Reads the targets and the waiting redactions an earlier run kept,
+    /// and writes those counted meanwhile after them. On a failure nothing
+    /// is readable, and it is tried again.
     async fn load_now(&self) -> Result<(), String> {
         let Some(client) = &self.store else {
             return Ok(());
@@ -321,16 +363,34 @@ impl MemoryTargets {
             }
         };
         let mut found = Vec::new();
-        for seq in places.first..places.next {
-            if let Some(bytes) = store
+        let mut seq = places.first;
+        // Past `next`, as long as places hold something: written before
+        // `META` was.
+        loop {
+            let value = store
                 .get_custom_value(&place(seq))
                 .await
-                .map_err(|e| e.to_string())?
-                && let Ok(kept) = serde_json::from_slice::<Kept1>(&bytes)
-            {
-                found.push((seq, kept));
+                .map_err(|e| e.to_string())?;
+            match value {
+                Some(bytes) => match serde_json::from_slice::<Kept1>(&bytes) {
+                    Ok(kept) => found.push((seq, kept)),
+                    Err(error) => {
+                        tracing::error!(%error, seq, "a redaction waiting for the search index could not be read")
+                    }
+                },
+                None if seq >= places.next => break,
+                None => {}
             }
+            seq += 1;
         }
+        let waiting: HashMap<String, (String, String)> = match store
+            .get_custom_value(QUEUED)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            Some(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
+            None => HashMap::new(),
+        };
         *self.source.lock().unwrap() = places.source;
         {
             let mut kept = self.inner.lock().unwrap();
@@ -343,10 +403,20 @@ impl MemoryTargets {
             for (seq, one) in found {
                 kept.insert_at(seq, &one.room_id, one.what);
             }
-            kept.next = kept.next.max(places.next.saturating_sub(1));
+            kept.next = kept.next.max(seq.saturating_sub(1));
             kept.touched.clear();
             for (room_id, what) in early {
                 kept.insert(&room_id, what);
+            }
+            for (key, entry) in waiting {
+                if !kept.queued.contains_key(&key) {
+                    kept.queued.insert(key.clone(), entry);
+                    kept.restored.insert(key);
+                }
+            }
+            kept.queued_changed = true;
+            if kept.queue_known {
+                kept.accept_restored();
             }
             kept.hold();
             kept.loaded = true;
@@ -358,39 +428,41 @@ impl MemoryTargets {
             }
         }
         self.persist().await?;
-        self.revision.widen();
+        self.revision.bump();
         Ok(())
     }
 
     /// Writes what changed since the last write: the targets first, then
-    /// the places in use, so that a place is never named before it holds
-    /// its target. Called under `writing`.
+    /// the places in use, then what waits for its answer, and only then
+    /// deletes what was applied. A write that fails leaves what it was to
+    /// write for the next. Called under `writing`.
     async fn persist(&self) -> Result<(), String> {
         let Some(client) = &self.store else {
-            self.inner.lock().unwrap().touched.clear();
+            let mut kept = self.inner.lock().unwrap();
+            kept.touched.clear();
+            kept.queued_changed = false;
             return Ok(());
         };
-        let (writes, places) = {
+        let (touched, writes, places, queued) = {
             let mut kept = self.inner.lock().unwrap();
             if !kept.loaded {
-                // Kept in memory meanwhile, and written by the next change
-                // once loaded.
+                // Kept in memory meanwhile, and written once loaded.
                 return Ok(());
             }
             let mut touched = std::mem::take(&mut kept.touched);
             touched.sort_unstable();
             touched.dedup();
             let writes: Vec<(u64, Option<Vec<u8>>)> = touched
-                .into_iter()
+                .iter()
                 .map(|seq| {
-                    let value = kept.entries.get(&seq).map(|(room_id, what)| {
+                    let value = kept.entries.get(seq).map(|(room_id, what)| {
                         serde_json::to_vec(&Kept1 {
                             room_id: room_id.clone(),
                             what: what.clone(),
                         })
                         .unwrap()
                     });
-                    (seq, value)
+                    (*seq, value)
                 })
                 .collect();
             let places = Places {
@@ -398,28 +470,48 @@ impl MemoryTargets {
                 first: kept.entries.keys().next().copied().unwrap_or(kept.next + 1),
                 next: kept.next + 1,
             };
-            (writes, places)
+            let queued = std::mem::take(&mut kept.queued_changed)
+                .then(|| serde_json::to_vec(&kept.queued).unwrap());
+            (touched, writes, places, queued)
         };
-        let store = client.state_store();
-        let (added, removed): (Vec<_>, Vec<_>) =
-            writes.into_iter().partition(|(_, value)| value.is_some());
-        for (seq, value) in added {
+        let written = async {
+            let store = client.state_store();
+            for (seq, value) in &writes {
+                if let Some(value) = value {
+                    store
+                        .set_custom_value(&place(*seq), value.clone())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+            }
             store
-                .set_custom_value(&place(seq), value.unwrap())
+                .set_custom_value(META, serde_json::to_vec(&places).unwrap())
                 .await
                 .map_err(|e| e.to_string())?;
-        }
-        store
-            .set_custom_value(META, serde_json::to_vec(&places).unwrap())
-            .await
-            .map_err(|e| e.to_string())?;
-        // Out of the places in use already: one left behind is never read.
-        for (seq, _) in removed {
-            if let Err(error) = store.remove_custom_value(&place(seq)).await {
-                tracing::debug!(%error, seq, "could not delete an applied redaction's record");
+            if let Some(queued) = &queued {
+                store
+                    .set_custom_value(QUEUED, queued.clone())
+                    .await
+                    .map_err(|e| e.to_string())?;
             }
+            // Out of the places in use already: one left behind is never
+            // read.
+            for (seq, value) in &writes {
+                if value.is_none()
+                    && let Err(error) = store.remove_custom_value(&place(*seq)).await
+                {
+                    tracing::debug!(%error, seq, "could not delete an applied redaction's record");
+                }
+            }
+            Ok::<(), String>(())
         }
-        Ok(())
+        .await;
+        if written.is_err() {
+            let mut kept = self.inner.lock().unwrap();
+            kept.touched.extend(touched);
+            kept.queued_changed |= queued.is_some();
+        }
+        written
     }
 
     /// Replaces `room_id`'s targets by one invalidation, as past the cap.
@@ -437,19 +529,6 @@ impl MemoryTargets {
         }
         kept.insert(room_id, What::Room);
         self.revision.bump();
-    }
-
-    fn record_now(&self, room_id: &str, event_ids: &[String]) {
-        let mut kept = self.inner.lock().unwrap();
-        let mut added = false;
-        for event_id in event_ids {
-            added |= kept.insert(room_id, What::Event(event_id.clone()));
-        }
-        kept.hold();
-        // Published with the write, under the same lock.
-        if added {
-            self.revision.bump();
-        }
     }
 }
 
@@ -472,9 +551,23 @@ impl TargetStore for MemoryTargets {
         self.source.lock().unwrap().clone()
     }
 
-    async fn record(&self, room_id: &str, event_ids: &[String]) -> Result<(), String> {
+    async fn record_many(&self, batch: &[(String, Vec<String>)]) -> Result<(), String> {
         let _writing = self.writing.lock().await;
-        self.record_now(room_id, event_ids);
+        {
+            let mut kept = self.inner.lock().unwrap();
+            let mut added = false;
+            for (room_id, event_ids) in batch {
+                for event_id in event_ids {
+                    added |= kept.insert(room_id, What::Event(event_id.clone()));
+                }
+            }
+            kept.hold();
+            // Published with the count, under the same lock, before the
+            // write.
+            if added {
+                self.revision.bump();
+            }
+        }
         self.persist().await
     }
 
@@ -519,15 +612,22 @@ impl TargetStore for MemoryTargets {
         Some(rooms)
     }
 
-    fn queue(&self, key: &str, room_id: &str, event_id: &str) {
-        let mut kept = self.inner.lock().unwrap();
-        let fresh = kept
-            .queued
-            .insert(key.to_owned(), (room_id.to_owned(), event_id.to_owned()))
-            .is_none();
-        if fresh {
+    async fn queue(&self, key: &str, room_id: &str, event_id: &str) -> Result<(), String> {
+        let _writing = self.writing.lock().await;
+        {
+            let mut kept = self.inner.lock().unwrap();
+            kept.restored.remove(key);
+            let fresh = kept
+                .queued
+                .insert(key.to_owned(), (room_id.to_owned(), event_id.to_owned()))
+                .is_none();
+            if !fresh {
+                return Ok(());
+            }
+            kept.queued_changed = true;
             self.revision.bump();
         }
+        self.persist().await
     }
 
     async fn accepted(&self, key: &str) -> Result<(), String> {
@@ -536,25 +636,40 @@ impl TargetStore for MemoryTargets {
             let mut kept = self.inner.lock().unwrap();
             // Counted before it stops waiting: the room stays withheld
             // through the handoff.
-            if let Some((room_id, event_id)) = kept.queued.get(key).cloned() {
-                let added = kept.insert(&room_id, What::Event(event_id));
+            if kept.accept(key) {
                 kept.hold();
-                kept.queued.remove(key);
-                if added {
-                    self.revision.bump();
-                }
+                self.revision.bump();
             }
         }
         self.persist().await
     }
 
-    fn dropped(&self, key: &str) {
-        self.inner.lock().unwrap().queued.remove(key);
+    async fn dropped(&self, key: &str) -> Result<(), String> {
+        let _writing = self.writing.lock().await;
+        {
+            let mut kept = self.inner.lock().unwrap();
+            kept.restored.remove(key);
+            if kept.queued.remove(key).is_none() {
+                return Ok(());
+            }
+            kept.queued_changed = true;
+        }
+        self.revision.widen();
+        self.persist().await
     }
 
-    fn queue_known(&self) {
-        self.inner.lock().unwrap().queue_known = true;
+    async fn queue_known(&self) -> Result<(), String> {
+        let _writing = self.writing.lock().await;
+        {
+            let mut kept = self.inner.lock().unwrap();
+            kept.queue_known = true;
+            if kept.loaded && kept.accept_restored() {
+                kept.hold();
+                self.revision.bump();
+            }
+        }
         self.revision.widen();
+        self.persist().await
     }
 
     async fn load(&self) -> Result<(), String> {
@@ -605,7 +720,7 @@ mod tests {
     async fn an_own_redaction_withholds_its_room_while_it_waits_and_after() {
         let revision = Arc::new(Revision::new());
         let store = MemoryTargets::new(revision.clone());
-        store.queue("txn1", "!a:x", "$1");
+        store.queue("txn1", "!a:x", "$1").await.unwrap();
         assert_eq!(
             store.pending_rooms().unwrap(),
             HashSet::from(["!a:x".to_owned()])
@@ -622,8 +737,8 @@ mod tests {
             What::Event("$1".to_owned())
         );
         // One dropped is never applied.
-        store.queue("txn2", "!b:x", "$2");
-        store.dropped("txn2");
+        store.queue("txn2", "!b:x", "$2").await.unwrap();
+        store.dropped("txn2").await.unwrap();
         assert_eq!(store.read(10).await.unwrap().len(), 1);
     }
 
@@ -642,5 +757,83 @@ mod tests {
         // leaves it.
         let first = *kept.entries.keys().next().unwrap();
         assert!(*last.0 > first);
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("dirac-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// A redaction of this account's waiting for its answer outlasts the
+    /// run: at the next start, one the send queue still holds waits on, and
+    /// one it no longer holds was sent, or may have been, and is a target.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn an_own_redaction_waiting_outlasts_the_run() {
+        let dir = temp_dir("targets-queued");
+        let client = super::super::tests::stored_client(&dir.join("state")).await;
+        let first = MemoryTargets::stored(Arc::new(Revision::new()), client.clone());
+        first.load().await.unwrap();
+        first.queue_known().await.unwrap();
+        first.queue("txn-gone", "!a:x", "$1").await.unwrap();
+        first.queue("txn-still", "!b:x", "$2").await.unwrap();
+        drop(first);
+
+        let second = MemoryTargets::stored(Arc::new(Revision::new()), client);
+        second.load().await.unwrap();
+        assert!(second.pending_rooms().is_none());
+        second.queue("txn-still", "!b:x", "$2").await.unwrap();
+        second.queue_known().await.unwrap();
+        assert_eq!(
+            second.pending_rooms().unwrap(),
+            HashSet::from(["!a:x".to_owned(), "!b:x".to_owned()])
+        );
+        let read = second.read(10).await.unwrap();
+        assert_eq!(read.len(), 1);
+        assert_eq!(
+            (read[0].room_id.as_str(), &read[0].what),
+            ("!a:x", &What::Event("$1".to_owned()))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A target written before the record of the places in use could say
+    /// so is read at the next start all the same.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_target_written_before_its_place_was_recorded_is_kept() {
+        let dir = temp_dir("targets-past-next");
+        let client = super::super::tests::stored_client(&dir.join("state")).await;
+        let first = MemoryTargets::stored(Arc::new(Revision::new()), client.clone());
+        first.load().await.unwrap();
+        first.queue_known().await.unwrap();
+        first.record("!a:x", &ids(&["$1"])).await.unwrap();
+        first.record("!b:x", &ids(&["$2"])).await.unwrap();
+        drop(first);
+        // As if the app stopped between the second target and the record.
+        let store = client.state_store();
+        let mut places: serde_json::Value =
+            serde_json::from_slice(&store.get_custom_value(META).await.unwrap().unwrap()).unwrap();
+        let next = places["next"].as_u64().unwrap();
+        places["next"] = serde_json::json!(next - 1);
+        store
+            .set_custom_value(META, serde_json::to_vec(&places).unwrap())
+            .await
+            .unwrap();
+
+        let second = MemoryTargets::stored(Arc::new(Revision::new()), client);
+        second.load().await.unwrap();
+        second.queue_known().await.unwrap();
+        assert_eq!(
+            second.pending_rooms().unwrap(),
+            HashSet::from(["!a:x".to_owned(), "!b:x".to_owned()])
+        );
+        let read = second.read(10).await.unwrap();
+        assert_eq!(read.len(), 2);
+        // Counted after them, not over them.
+        second.record("!c:x", &ids(&["$3"])).await.unwrap();
+        assert_eq!(second.read(10).await.unwrap().len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

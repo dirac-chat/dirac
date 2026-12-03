@@ -143,11 +143,14 @@ type MentionCardProps = {
  * read differently; what it showed stays until then.
  */
 function MentionCard({ eventId, readMention, renderer, onOpen }: MentionCardProps) {
-  const [read, setRead] = useState<{ eventId: string; item: EventItem | null }>();
+  const [read, setRead] = useState<{ eventId: string; item: EventItem | null | undefined }>();
   useEffect(() => {
     let current = true;
+    // Nothing to show now (withheld, or no mention any more) replaces what
+    // was shown with the placeholder: a card never keeps text it may no
+    // longer show.
     readMention(eventId).then(
-      (item) => current && item && setRead({ eventId, item }),
+      (item) => current && setRead({ eventId, item: item ?? undefined }),
       () => current && setRead({ eventId, item: null })
     );
     return () => {

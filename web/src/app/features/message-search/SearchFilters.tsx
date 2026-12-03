@@ -987,7 +987,11 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
       if (!cancelled) setCustomReactionLoading(true);
 
       try {
-        const aliases = await command('search.emoji', { query: trimmedQuery, limit: 12 });
+        const aliases = await command('search.emoji', {
+          rooms: roomScope,
+          query: trimmedQuery,
+          limit: 12,
+        });
         if (!cancelled) {
           setCustomReactionOptions(
             aliases.items.map(customEmojiAlias).map(createCustomReactionOption),

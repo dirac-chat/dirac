@@ -310,6 +310,9 @@ impl Active {
         page: Vec<(Value, TimelineEvent)>,
         names: &[String],
     ) -> (Vec<FoundMention>, Vec<String>) {
+        // A page fetched here may be the first to say what was redacted.
+        self.search_saw_all(room.room_id().as_str(), page.iter().map(|(raw, _)| raw))
+            .await;
         // Edits the page holds, by the event they edit, and what is left of
         // the events its deletions name: copies of edits for `latest_content`.
         let mut edits: HashMap<&str, Vec<Value>> = HashMap::new();
@@ -542,7 +545,23 @@ impl Active {
         let room = self.room(&params.room_id)?;
         let id = super::timeline::event_id(&params.event_id)?;
         let (event, raw, shown) = self.with_latest_edit(&room, &id).await?;
-        self.search_saw(room.room_id().as_str(), &raw).await;
+        // The search index may know it redacted before the SDK's copy does:
+        // then it is no mention; and while the index cannot say, it is not
+        // shown.
+        match self
+            .search_known_redacted(room.room_id().as_str(), vec![id.to_string()])
+            .await
+        {
+            None => return Ok(withheld(stamp)),
+            Some(redacted) if !redacted.is_empty() => {
+                return Ok(Mention {
+                    item: None,
+                    stamp,
+                    withheld: false,
+                });
+            }
+            Some(_) => {}
+        }
         let names = self.mention_names(&room, params.names).await;
         if !self.still_mentions(&raw, shown.as_ref(), &names).await {
             return Ok(Mention {

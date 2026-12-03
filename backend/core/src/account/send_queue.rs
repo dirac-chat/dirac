@@ -360,34 +360,44 @@ async fn may_restart(gate: &Gate, room_id: &RoomId, pause: Duration, limit: Dura
 
 /// Sets `redactions` to the redactions the queue holds, by transaction, and
 /// tells the search index: each withholds its room while it waits. One that
-/// left the queue unseen was sent or given up; if sent, its sync brings it.
+/// left the queue unseen was sent, or may have been: it counts as accepted,
+/// which takes it out of the index; its sync would bring it anyway. Says
+/// whether the queue could be read.
 async fn queued_redactions(
     active: &Active,
     queue: &matrix_sdk::send_queue::SendQueue,
     redactions: &mut HashMap<OwnedTransactionId, OwnedEventId>,
-) {
+) -> bool {
     match queue.local_echoes().await {
         Ok(echoes) => {
             let before = std::mem::take(redactions);
             for (room_id, echoes) in echoes {
                 for echo in echoes {
                     if let LocalEchoContent::Redaction { redacts, .. } = echo.content {
-                        active.search_redaction_queued(
-                            echo.transaction_id.as_str(),
-                            room_id.as_str(),
-                            redacts.as_str(),
-                        );
+                        active
+                            .search_redaction_queued(
+                                echo.transaction_id.as_str(),
+                                room_id.as_str(),
+                                redacts.as_str(),
+                            )
+                            .await;
                         redactions.insert(echo.transaction_id, redacts);
                     }
                 }
             }
             for transaction_id in before.keys() {
                 if !redactions.contains_key(transaction_id) {
-                    active.search_redaction_dropped(transaction_id.as_str());
+                    active
+                        .search_redaction_accepted(transaction_id.as_str())
+                        .await;
                 }
             }
+            true
         }
-        Err(error) => tracing::warn!(%error, "could not read the send queue's redactions"),
+        Err(error) => {
+            tracing::warn!(%error, "could not read the send queue's redactions");
+            false
+        }
     }
 }
 
@@ -406,10 +416,14 @@ pub(super) async fn keep_going(active: Arc<Active>) {
     // earlier run queued are read from the queue's store, after subscribing,
     // so that none is missed between the two.
     let mut redactions: HashMap<OwnedTransactionId, OwnedEventId> = HashMap::new();
-    queued_redactions(&active, &queue, &mut redactions).await;
-    // Told even when they could not be read: their redactions' syncs take
-    // them out as they come, as another device's would.
-    active.search_queue_known();
+    // Search waits until they are known: a room with one waiting is not
+    // to be read meanwhile.
+    let mut wait = Duration::from_secs(1);
+    while !queued_redactions(&active, &queue, &mut redactions).await {
+        sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(60));
+    }
+    active.search_queue_known().await;
     loop {
         tokio::select! {
             error = errors.recv() => match error {
@@ -439,11 +453,13 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                 Ok(update) => match update.update {
                     RoomSendQueueUpdate::NewLocalEvent(echo) => {
                         if let LocalEchoContent::Redaction { redacts, .. } = &echo.content {
-                            active.search_redaction_queued(
-                                echo.transaction_id.as_str(),
-                                update.room_id.as_str(),
-                                redacts.as_str(),
-                            );
+                            active
+                                .search_redaction_queued(
+                                    echo.transaction_id.as_str(),
+                                    update.room_id.as_str(),
+                                    redacts.as_str(),
+                                )
+                                .await;
                             redactions.insert(echo.transaction_id.clone(), redacts.clone());
                         }
                         if let Some(content) = echo_content(&echo) {
@@ -452,7 +468,7 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                     }
                     RoomSendQueueUpdate::CancelledLocalEvent { transaction_id } => {
                         if redactions.remove(&transaction_id).is_some() {
-                            active.search_redaction_dropped(transaction_id.as_str());
+                            active.search_redaction_dropped(transaction_id.as_str()).await;
                         }
                     }
                     RoomSendQueueUpdate::ReplacedLocalEvent { transaction_id, new_content } => {
@@ -474,7 +490,7 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                 // again. One sent meanwhile is taken out when its own sync
                 // brings it, as another device's would be.
                 Err(RecvError::Lagged(_)) => {
-                    queued_redactions(&active, &queue, &mut redactions).await;
+                    let _ = queued_redactions(&active, &queue, &mut redactions).await;
                 }
                 Err(RecvError::Closed) => return,
             },

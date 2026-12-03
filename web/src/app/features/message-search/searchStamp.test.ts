@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { IndexState } from '../../../backend/protocol.gen';
-import { stampHolds, stampKey } from './searchIndex';
+import { heldHit, stampHolds, stampKey } from './searchIndex';
 
 const state = (revision: number, session = 'a', extra: Partial<IndexState> = {}): IndexState =>
   ({
@@ -29,4 +29,14 @@ test('what is kept under a stamp is not kept while the index cannot be read', ()
   assert.notEqual(stampKey(state(4)), stampKey(state(3)));
   assert.equal(stampKey(state(3, 'a', { unavailable: 'busy' })), undefined);
   assert.equal(stampKey(undefined), undefined);
+});
+
+test("a result's own copy counts only while it is read under what holds", () => {
+  const hit = { event: { event_id: '$1' }, reactions: [] };
+  // Found, under the state of now.
+  assert.equal(heldHit({ hit, stamp: { revision: 3, session: 'a' } }, state(3)), hit);
+  // Gone from the index: nothing of it is shown.
+  assert.equal(heldHit({ stamp: { revision: 3, session: 'a' } }, state(3)), null);
+  // Read before its room was withheld: not to be trusted, found or not.
+  assert.equal(heldHit({ hit, stamp: { revision: 2, session: 'a' } }, state(3)), undefined);
 });

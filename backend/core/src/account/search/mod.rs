@@ -105,7 +105,7 @@ const TARGETS_BATCH: usize = 500;
 /// How many times a read is tried when what it may show changed while it
 /// ran: past them it answers busy.
 /// How long a redaction whose answer said nothing keeps its room
-/// withheld, unless something says more (`redaction_answers`).
+/// withheld, unless something says more (`unknown_answers`).
 const UNKNOWN_ANSWER: Duration = Duration::from_secs(600);
 const GATE_TRIES: usize = 3;
 /// How long a key that arrived counts as recent: a sealed event of its
@@ -551,9 +551,18 @@ impl SearchIndex {
                 path,
                 owner,
             },
+            // Not "no storage": an index may be on disk, which is neither
+            // read nor taken as absent. A reset starts it again.
             Err(error) => {
                 tracing::error!(%error, "could not start the search index");
-                Transport::None
+                *failed.lock().unwrap() = Some(error.to_string());
+                Transport::Thread {
+                    requests: Mutex::new(None),
+                    closed: Mutex::new(None),
+                    failed,
+                    path,
+                    owner,
+                }
             }
         }
     }
@@ -693,7 +702,10 @@ impl SearchIndex {
 
     /// Runs a request that changes the index.
     async fn change(&self, op: Op) -> std::result::Result<Reply, IndexError> {
-        let cuts = matches!(op, Op::Leave { .. } | Op::Forget { .. } | Op::Reset { .. });
+        let cuts = matches!(
+            op,
+            Op::Leave { .. } | Op::Forget { .. } | Op::Reset { .. } | Op::Reopen { .. }
+        );
         let reply = self.run(op).await;
         if cuts && let Ok(Reply::Count(cut)) = &reply {
             self.cuts
@@ -757,7 +769,7 @@ impl SearchIndex {
     #[cfg(test)]
     async fn known_for_tests(&self) {
         self.targets.load().await.unwrap();
-        self.targets.queue_known();
+        self.targets.queue_known().await.unwrap();
     }
 
     /// The revision a read is stamped with (`targets::Revision`).
@@ -767,14 +779,14 @@ impl SearchIndex {
 
     /// Withholds `room_id` from now on, until its text was applied: the
     /// index saw its last read as it was.
-    fn narrowed(&self) {
+    pub(crate) fn narrowed(&self) {
         self.revision.bump();
         self.changed.send_modify(|n| *n += 1);
     }
 
-    /// Records the targets among `changes` (`targets.rs`), each room's
-    /// together, and wakes the drainer: a failure to record is logged, and
-    /// the redaction stays in `changes` for the index.
+    /// Records the targets among `changes` (`targets.rs`), every room at
+    /// once, and wakes the drainer: a failure to write them down is logged,
+    /// and they stay counted, and their rooms withheld, for this run.
     async fn record_targets(&self, changes: &[Change]) {
         let mut rooms: HashMap<&str, Vec<String>> = HashMap::new();
         for change in changes {
@@ -782,10 +794,15 @@ impl SearchIndex {
                 rooms.entry(room_id).or_default().push(event_id.clone());
             }
         }
-        for (room_id, event_ids) in rooms {
-            if let Err(error) = self.targets.record(room_id, &event_ids).await {
-                tracing::error!(%error, "could not record redactions for the search index");
-            }
+        if rooms.is_empty() {
+            return;
+        }
+        let batch: Vec<(String, Vec<String>)> = rooms
+            .into_iter()
+            .map(|(room_id, event_ids)| (room_id.to_owned(), event_ids))
+            .collect();
+        if let Err(error) = self.targets.record_many(&batch).await {
+            tracing::error!(%error, "could not write down redactions for the search index");
         }
     }
 
@@ -907,8 +924,29 @@ impl SearchIndex {
     }
 
     /// Opens `room_id` again to text, after the account joined it again
-    /// (`Op::Apply::joined`): what was read before its last cut stays out.
+    /// itself (`Op::Reopen`): left or forgotten, it takes text again under
+    /// a new cut. Whether the index took it.
     async fn reopen(&self, room_id: &str) -> bool {
+        let reopened = self
+            .change(Op::Reopen {
+                room_id: room_id.to_owned(),
+            })
+            .await;
+        self.load_closed().await;
+        match reopened {
+            Ok(_) => true,
+            Err(IndexError::Unavailable(_)) => false,
+            Err(IndexError::Failed(error)) => {
+                tracing::warn!(%error, "could not open a room to the search index again");
+                false
+            }
+        }
+    }
+
+    /// A sync, or the room list, has the account in `room_id` again
+    /// (`Op::Apply::joined`): a room it left takes text again, one it
+    /// forgot does not. What was read before its last cut stays out.
+    async fn joined_again(&self, room_id: &str) -> bool {
         self.apply(
             Vec::new(),
             Vec::new(),
@@ -1128,13 +1166,15 @@ impl Active {
         Err(IndexError::Unavailable(IndexUnavailable::Busy).into())
     }
 
-    /// Of `hits`, those of `scope` the SDK's own stores do not hold
-    /// redacted. One they do is recorded as a target, which withholds its
-    /// room until the index applied it, and moves the revision: the read is
-    /// made again without it. An event the SDK does not hold is kept: the
-    /// index is all there is to go by.
-    async fn still_true(&self, hits: Vec<SearchHit>) -> Vec<SearchHit> {
+    /// Of `hits`, those the SDK's own stores do not hold redacted, nor
+    /// the edit that gave them their text. One they do is recorded as a
+    /// target, which withholds its room until the index applied it, and
+    /// moves the revision: the read is made again without it. An event the
+    /// SDK does not hold is kept: the index is all there is to go by. A
+    /// store that cannot be read answers busy: nothing is shown unchecked.
+    async fn still_true(&self, hits: Vec<SearchHit>) -> Result<Vec<SearchHit>> {
         let mut checked = Vec::with_capacity(hits.len());
+        let mut lookups = Vec::new();
         for hit in hits {
             let ids = |key| {
                 hit.event
@@ -1145,16 +1185,23 @@ impl Active {
             let (Some(room_id), Some(event_id)) = (ids("room_id"), ids("event_id")) else {
                 continue;
             };
-            checked.push((hit, room_id, event_id));
+            let at = checked.len();
+            lookups.push((at, room_id.clone(), event_id));
+            if let Some(edit_id) = &hit.edited_by {
+                lookups.push((at, room_id, edit_id.clone()));
+            }
+            checked.push(hit);
         }
-        let redacted = self.redacted_in_sdk(&checked).await;
-        let mut kept = Vec::with_capacity(checked.len());
+        let redacted = self
+            .redacted_in_sdk(&lookups)
+            .await
+            .map_err(|()| BackendError::from(IndexError::Unavailable(IndexUnavailable::Busy)))?;
+        let mut dropped = vec![false; checked.len()];
         let mut noticed = Vec::new();
-        for ((hit, room_id, event_id), redacted) in checked.into_iter().zip(redacted) {
+        for ((at, room_id, event_id), redacted) in lookups.into_iter().zip(redacted) {
             if redacted {
+                dropped[at] = true;
                 noticed.push(Change::Redaction { room_id, event_id });
-            } else {
-                kept.push(hit);
             }
         }
         if !noticed.is_empty() {
@@ -1164,18 +1211,25 @@ impl Active {
             );
             self.search.record_targets(&noticed).await;
         }
-        kept
+        Ok(checked
+            .into_iter()
+            .zip(dropped)
+            .filter_map(|(hit, dropped)| (!dropped).then_some(hit))
+            .collect())
     }
 
     /// Whether the SDK's event store holds each of these events redacted.
     /// It is read directly, without loading the rooms' event caches, which
     /// write what they apply to it: a page of hits from many rooms costs a
-    /// look-up per hit. An event it does not hold is taken as it is.
-    async fn redacted_in_sdk<T>(&self, events: &[(T, String, String)]) -> Vec<bool> {
+    /// look-up per hit. An event it does not hold is taken as it is; a
+    /// store that cannot be read is an error.
+    async fn redacted_in_sdk<T>(
+        &self,
+        events: &[(T, String, String)],
+    ) -> std::result::Result<Vec<bool>, ()> {
         use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
-        let none = || vec![false; events.len()];
         if events.is_empty() {
-            return none();
+            return Ok(Vec::new());
         }
         let store = match self.client.event_cache_store().lock().await {
             Ok(EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store)) => {
@@ -1183,7 +1237,7 @@ impl Active {
             }
             Err(error) => {
                 tracing::warn!(%error, "could not read the event store to check search results");
-                return none();
+                return Err(());
             }
         };
         let store = &store;
@@ -1192,18 +1246,24 @@ impl Active {
                 matrix_sdk::ruma::RoomId::parse(room_id.as_str()),
                 OwnedEventId::try_from(event_id.as_str()),
             ) else {
-                return false;
+                return Ok(false);
             };
             match store.find_event(&room_id, &event_id).await {
-                Ok(Some(event)) => raw_value(event.raw()).is_some_and(|e| {
+                Ok(Some(event)) => Ok(raw_value(event.raw()).is_some_and(|e| {
                     e.get("unsigned")
                         .and_then(|u| u.get("redacted_because"))
                         .is_some_and(|r| !r.is_null())
-                }),
-                _ => false,
+                })),
+                Ok(None) => Ok(false),
+                Err(error) => {
+                    tracing::warn!(%error, "could not read the event store to check a search result");
+                    Err(())
+                }
             }
         }))
         .await
+        .into_iter()
+        .collect()
     }
 
     pub(crate) async fn search_messages(&self, params: SearchParams) -> Result<SearchPage> {
@@ -1214,7 +1274,7 @@ impl Active {
                 async move {
                     match self.search.run(Op::Search(params)).await? {
                         Reply::Page(mut page) => {
-                            page.results = self.still_true(page.results).await;
+                            page.results = self.still_true(page.results).await?;
                             Ok(page)
                         }
                         _ => Err(unexpected()),
@@ -1258,15 +1318,10 @@ impl Active {
     }
 
     pub(crate) async fn search_emoji(&self, params: EmojiParams) -> Result<EmojiAliases> {
-        // Only what the rooms the account is in were reacted with.
-        let joined: Vec<String> = self
-            .client
-            .joined_rooms()
-            .iter()
-            .map(|room| room.room_id().to_string())
-            .collect();
+        // Only what the rooms searched that the account is in were reacted
+        // with.
         let (items, stamp) = self
-            .gate(&joined, |rooms| {
+            .gate(&params.rooms, |rooms| {
                 let params = params.clone();
                 async move {
                     match self.search.run(Op::Emoji { params, rooms }).await? {
@@ -1289,7 +1344,7 @@ impl Active {
                     }
                     match self.search.run(Op::Message(params)).await? {
                         Reply::Hit(hit) => {
-                            Ok(self.still_true(hit.into_iter().collect()).await.pop())
+                            Ok(self.still_true(hit.into_iter().collect()).await?.pop())
                         }
                         _ => Err(unexpected()),
                     }
@@ -1348,12 +1403,12 @@ impl Active {
     /// The comparison with the homeserver recorded the account's membership
     /// of `room_id`, which no sync brings (`reconcile.rs`): a room left takes
     /// no more text, as one the sync says was left, and one joined again
-    /// takes it again. Reads leave a room left out at once whatever the
-    /// index took: they ask the SDK.
+    /// takes it again, unless forgotten here. Reads leave a room left out at
+    /// once whatever the index took: they ask the SDK.
     pub(crate) async fn search_membership_recorded(&self, room_id: &str, joined: bool) {
         self.search.narrowed();
         if joined {
-            self.search.reopen(room_id).await;
+            self.search.joined_again(room_id).await;
         } else {
             self.search.left(room_id).await;
         }
@@ -1363,15 +1418,60 @@ impl Active {
     /// notification, a mention card, an event looked up by time): if it
     /// says something was redacted, that is recorded as a target.
     pub(crate) async fn search_saw(&self, room_id: &str, event: &Value) {
-        if let Some(change @ Change::Redaction { .. }) = read_event(room_id, event, &self.user_id) {
-            self.search.record_targets(&[change]).await;
+        self.search_saw_all(room_id, [event]).await;
+    }
+
+    /// Which of `event_ids` of `room_id` the search index knows redacted,
+    /// for what is shown from the SDK's copies, which may not know yet.
+    /// `None` when the index cannot say now; empty where there is none.
+    pub(crate) async fn search_known_redacted(
+        &self,
+        room_id: &str,
+        event_ids: Vec<String>,
+    ) -> Option<HashSet<String>> {
+        if event_ids.is_empty() {
+            return Some(HashSet::new());
+        }
+        let op = Op::Redacted {
+            room_id: room_id.to_owned(),
+            event_ids,
+        };
+        match self.search.run(op).await {
+            Ok(Reply::Strings(list)) => Some(list.into_iter().collect()),
+            // Not yet, or not now.
+            Err(IndexError::Unavailable(IndexUnavailable::Opening | IndexUnavailable::Busy))
+            | Err(IndexError::Failed(_))
+            | Ok(_) => None,
+            // No index that can be read here: none knows anything more.
+            Err(IndexError::Unavailable(_)) => Some(HashSet::new()),
         }
     }
 
-    /// This client queued a redaction of `event_id` as `key`: its room is
-    /// withheld while it waits.
-    pub(crate) fn search_redaction_queued(&self, key: &str, room_id: &str, event_id: &str) {
-        self.search.targets.queue(key, room_id, event_id);
+    /// [`Self::search_saw`] for a page of events, recorded together.
+    pub(crate) async fn search_saw_all<'a>(
+        &self,
+        room_id: &str,
+        events: impl IntoIterator<Item = &'a Value>,
+    ) {
+        let changes: Vec<Change> = events
+            .into_iter()
+            .filter_map(|event| match read_event(room_id, event, &self.user_id) {
+                Some(change @ Change::Redaction { .. }) => Some(change),
+                _ => None,
+            })
+            .collect();
+        if !changes.is_empty() {
+            self.search.record_targets(&changes).await;
+        }
+    }
+
+    /// This client queued a redaction of `event_id` as `key`, or is about
+    /// to send it: its room is withheld while it waits, and that it waits
+    /// is written down before this returns.
+    pub(crate) async fn search_redaction_queued(&self, key: &str, room_id: &str, event_id: &str) {
+        if let Err(error) = self.search.targets.queue(key, room_id, event_id).await {
+            tracing::error!(%error, "could not write down a redaction waiting for its answer");
+        }
         self.search.changed.send_modify(|n| *n += 1);
     }
 
@@ -1383,15 +1483,20 @@ impl Active {
         }
     }
 
-    /// The redaction queued as `key` will not be sent.
-    pub(crate) fn search_redaction_dropped(&self, key: &str) {
-        self.search.targets.dropped(key);
+    /// The redaction queued as `key` will not be applied: canceled, or
+    /// refused by the homeserver.
+    pub(crate) async fn search_redaction_dropped(&self, key: &str) {
+        if let Err(error) = self.search.targets.dropped(key).await {
+            tracing::error!(%error, "could not write down a redaction given up");
+        }
         self.search.changed.send_modify(|n| *n += 1);
     }
 
     /// The redactions the send queue held at the start were told.
-    pub(crate) fn search_queue_known(&self) {
-        self.search.targets.queue_known();
+    pub(crate) async fn search_queue_known(&self) {
+        if let Err(error) = self.search.targets.queue_known().await {
+            tracing::error!(%error, "could not write down the redactions waiting at the start");
+        }
         self.search.changed.send_modify(|n| *n += 1);
     }
 
@@ -1459,11 +1564,13 @@ impl Active {
     }
 
     /// The rooms whose forget was recorded and not confirmed: asked again
-    /// at the start.
-    pub(crate) async fn search_forgets_waiting(&self) -> Vec<String> {
+    /// at the start. Where there is no index, none.
+    pub(crate) async fn search_forgets_waiting(&self) -> Result<Vec<String>> {
         match self.search.run(Op::Forgotten).await {
-            Ok(Reply::Rooms(rooms)) => rooms,
-            _ => Vec::new(),
+            Ok(Reply::Rooms(rooms)) => Ok(rooms),
+            Ok(_) => Err(unexpected()),
+            Err(IndexError::Unavailable(IndexUnavailable::NoStorage)) => Ok(Vec::new()),
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -1589,12 +1696,10 @@ impl Active {
     /// stamp of now.
     async fn index_state(&self) -> IndexState {
         let revision = self.search.revision();
-        let mut state = self.search.state().await;
-        let pending = self.search.targets.pending_rooms().unwrap_or_default();
-        state.withheld = pending.len() as u64;
-        state
-            .rooms
-            .retain(|room| !pending.contains(&room.room_id) && self.is_joined(&room.room_id));
+        let state = self.search.state().await;
+        let mut state = shown_state(state, self.search.targets.pending_rooms(), |room_id| {
+            self.is_joined(room_id)
+        });
         state.stamp = self.search.stamp(revision);
         state
     }
@@ -1643,6 +1748,28 @@ impl Active {
             }
         }
     }
+}
+
+/// What the state may name of `state`: the rooms joined and not withheld
+/// (`pending`). Until the redactions waiting are known (`None`), no room is
+/// known to be one a read may show: none is named, and the index is
+/// opening.
+fn shown_state(
+    mut state: IndexState,
+    pending: Option<HashSet<String>>,
+    is_joined: impl Fn(&str) -> bool,
+) -> IndexState {
+    let Some(pending) = pending else {
+        state.rooms.clear();
+        state.withheld = 0;
+        state.unavailable.get_or_insert(IndexUnavailable::Opening);
+        return state;
+    };
+    state.withheld = pending.len() as u64;
+    state
+        .rooms
+        .retain(|room| !pending.contains(&room.room_id) && is_joined(&room.room_id));
+    state
 }
 
 /// Waits until the host's index came or went (`Host::search_index_events`);
@@ -1744,10 +1871,23 @@ impl SearchIndex {
 
     /// What an earlier version left of the removals it kept itself: with
     /// any still waiting, the index is deleted, keeping its picks, since it
-    /// cannot tell which were applied. Then they go.
+    /// cannot tell which were applied. Then they go: a stop in between
+    /// deletes it once more at the next start, which costs a new fill and
+    /// leaves nothing behind. Tried until done, before anything is read:
+    /// only where there is no index that can be opened is it left for a
+    /// later start.
     async fn settle_old_removals(&self) {
+        let mut pause = Duration::from_secs(1);
+        while !self.settle_old_removals_once().await {
+            sleep(pause).await;
+            pause = (pause * 2).min(Duration::from_secs(60));
+        }
+    }
+
+    /// One try of [`Self::settle_old_removals`]: whether it is settled.
+    async fn settle_old_removals_once(&self) -> bool {
         let Some(client) = &self.store else {
-            return;
+            return true;
         };
         let mut waiting = false;
         let mut found = Vec::new();
@@ -1763,8 +1903,8 @@ impl SearchIndex {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    tracing::warn!(%error, "could not read what an earlier version kept of the search index");
-                    return;
+                    tracing::warn!(%error, "could not read what an earlier version kept of the search index; trying again");
+                    return false;
                 }
             }
         }
@@ -1780,8 +1920,14 @@ impl SearchIndex {
                     }
                     self.narrowed();
                 }
-                // Tried again at the next start.
-                Err(_) => return,
+                // Not now: tried again.
+                Err(IndexError::Unavailable(
+                    IndexUnavailable::Opening | IndexUnavailable::Busy,
+                ))
+                | Err(IndexError::Failed(_)) => return false,
+                // No index that can be opened here, which nothing reads:
+                // the removals are kept for a start that has one.
+                Err(IndexError::Unavailable(_)) => return true,
             }
         }
         for key in found {
@@ -1789,6 +1935,7 @@ impl SearchIndex {
                 tracing::warn!(%error, "could not delete what an earlier version kept of the search index");
             }
         }
+        true
     }
 }
 
@@ -1799,12 +1946,12 @@ impl SearchIndex {
 pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
     // Every redaction the SDK sends withholds its room from the moment it
     // goes, whatever sent it; its answer is taken in below.
-    let (answers, answered) = tokio::sync::mpsc::unbounded_channel();
+    let (unknown, answered) = tokio::sync::mpsc::unbounded_channel();
     active
         .client
         .set_redaction_observer(Some(Arc::new(Redactions {
             active: Arc::downgrade(active),
-            answers,
+            unknown,
         })));
     let setup = active.clone();
     // On the heap, and so is each part that runs alongside the others: a
@@ -1818,7 +1965,6 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
             search.load().await;
             search.settle_fresh(&setup.client).await;
             search.settle_old_removals().await;
-            setup.forget_again().await;
             // The app was closed, or the index off: what came meanwhile is
             // fetched for the picked rooms.
             if search.indexing() {
@@ -1830,68 +1976,98 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
                 Box::pin(keys(setup.clone())),
                 Box::pin(drainer(setup.clone())),
                 Box::pin(memberships(setup.clone())),
-                Box::pin(redaction_answers(setup.clone(), answered))
+                Box::pin(unknown_answers(setup.clone(), answered)),
+                Box::pin(forgets(setup.clone()))
             );
         })
         .await;
     })));
 }
 
-/// What hears of the redactions the SDK sends (`RedactionObserver`).
+/// Asks again the forgets an earlier run recorded and did not see
+/// confirmed (`Active::forget_again`), once the first sync of this run told
+/// what the account is in now: a room joined again or invited to meanwhile
+/// is never deleted for it. Beside the rest, so that a slow homeserver holds
+/// up nothing else; tried again until the index says which wait.
+async fn forgets(active: Arc<Active>) {
+    active.first_sync().await;
+    let mut pause = Duration::from_secs(1);
+    while let Err(error) = active.forget_again().await {
+        tracing::warn!(?error, "could not read the forgets waiting; tried again");
+        sleep(pause).await;
+        pause = (pause * 2).min(Duration::from_secs(300));
+    }
+}
+
+/// What hears of the redactions the SDK sends (`RedactionObserver`). The
+/// SDK waits for each call: what it is told is written down before the
+/// request goes, and its answer before the send queue retires it.
 struct Redactions {
     active: std::sync::Weak<Active>,
-    answers: tokio::sync::mpsc::UnboundedSender<(String, matrix_sdk::room::RedactionOutcome)>,
+    /// Those whose answer said nothing, for [`unknown_answers`].
+    unknown: tokio::sync::mpsc::UnboundedSender<String>,
 }
 
 impl matrix_sdk::room::RedactionObserver for Redactions {
-    fn sending(
-        &self,
-        room_id: &matrix_sdk::ruma::RoomId,
-        event_id: &matrix_sdk::ruma::EventId,
-        txn_id: &matrix_sdk::ruma::TransactionId,
-    ) {
-        if let Some(active) = self.active.upgrade() {
-            active.search_redaction_queued(txn_id.as_str(), room_id.as_str(), event_id.as_str());
-        }
+    fn sending<'a>(
+        &'a self,
+        room_id: &'a matrix_sdk::ruma::RoomId,
+        event_id: &'a matrix_sdk::ruma::EventId,
+        txn_id: &'a matrix_sdk::ruma::TransactionId,
+    ) -> matrix_sdk_base::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(active) = self.active.upgrade() {
+                active
+                    .search_redaction_queued(txn_id.as_str(), room_id.as_str(), event_id.as_str())
+                    .await;
+            }
+        })
     }
 
-    fn answered(
-        &self,
-        txn_id: &matrix_sdk::ruma::TransactionId,
+    fn answered<'a>(
+        &'a self,
+        txn_id: &'a matrix_sdk::ruma::TransactionId,
         outcome: matrix_sdk::room::RedactionOutcome,
-    ) {
-        let _ = self.answers.send((txn_id.to_string(), outcome));
+    ) -> matrix_sdk_base::BoxFuture<'a, ()> {
+        use matrix_sdk::room::RedactionOutcome;
+        Box::pin(async move {
+            let Some(active) = self.active.upgrade() else {
+                return;
+            };
+            match outcome {
+                RedactionOutcome::Accepted => {
+                    active.search_redaction_accepted(txn_id.as_str()).await
+                }
+                RedactionOutcome::Refused => active.search_redaction_dropped(txn_id.as_str()).await,
+                RedactionOutcome::Unknown => {
+                    let _ = self.unknown.send(txn_id.to_string());
+                }
+            }
+        })
     }
 }
 
-/// Takes in how the redactions the SDK sent were answered: one taken is a
-/// target; one refused releases its room. One whose answer says neither
-/// keeps its room withheld until it is answered again (the send queue tries
-/// again), its sync brings it (`Kept::insert`), or [`UNKNOWN_ANSWER`]
-/// passed: then it is taken as applied. The send queue's own are told
-/// again when it says (`send_queue`), which changes nothing then.
-async fn redaction_answers(
+/// A redaction whose answer said neither yes nor no keeps its room withheld
+/// until it is answered again (the send queue tries again), its sync brings
+/// it (`Kept::insert`), the next start finds it no longer queued
+/// (`TargetStore::queue_known`), or [`UNKNOWN_ANSWER`] passed: then it is
+/// taken as applied.
+async fn unknown_answers(
     active: Arc<Active>,
-    mut answered: tokio::sync::mpsc::UnboundedReceiver<(
-        String,
-        matrix_sdk::room::RedactionOutcome,
-    )>,
+    mut unknown: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) {
     use futures_util::stream::FuturesUnordered;
-    use matrix_sdk::room::RedactionOutcome;
-    let mut unknown = FuturesUnordered::new();
+    let mut waiting = FuturesUnordered::new();
     loop {
         tokio::select! {
-            answer = answered.recv() => match answer {
+            key = unknown.recv() => match key {
                 None => return,
-                Some((key, RedactionOutcome::Accepted)) => active.search_redaction_accepted(&key).await,
-                Some((key, RedactionOutcome::Refused)) => active.search_redaction_dropped(&key),
-                Some((key, RedactionOutcome::Unknown)) => unknown.push(async move {
+                Some(key) => waiting.push(async move {
                     sleep(UNKNOWN_ANSWER).await;
                     key
                 }),
             },
-            Some(key) = unknown.next() => active.search_redaction_accepted(&key).await,
+            Some(key) = waiting.next() => active.search_redaction_accepted(&key).await,
         }
     }
 }
@@ -2975,7 +3151,7 @@ mod tests {
 
     /// A client of `@me` whose state store is in `dir`, as after a restart.
     #[cfg(not(target_family = "wasm"))]
-    async fn stored_client(dir: &std::path::Path) -> matrix_sdk::Client {
+    pub(super) async fn stored_client(dir: &std::path::Path) -> matrix_sdk::Client {
         use matrix_sdk::{
             SessionMeta, SessionTokens,
             authentication::matrix::MatrixSession,
@@ -3392,7 +3568,9 @@ mod tests {
         assert_eq!(count_of(&active.search, &[HALL], "zqxaround").await, 1);
 
         // No answer that says: withheld until the sync brings it.
-        active.search_redaction_queued("lost", HALL, "$refused");
+        active
+            .search_redaction_queued("lost", HALL, "$refused")
+            .await;
         assert!(!active.search.targets.pending_rooms().unwrap().is_empty());
         active
             .search
@@ -3571,6 +3749,7 @@ mod tests {
                 assert!(
                     !active
                         .search_emoji(EmojiParams {
+                            rooms: vec![HALL.to_owned()],
                             query: "parrot".to_owned(),
                             limit: 12,
                         })
@@ -3789,6 +3968,99 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The custom emoji offered are those reacted with in the rooms
+    /// searched, never a name used only in another room the account is in.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn custom_emoji_come_from_the_rooms_searched() {
+        use dirac_index::model::Reaction;
+        use matrix_sdk::ruma::RoomId;
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        const SIDE: &str = "!side:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            (received.method == "POST" && received.path.contains("/join")).then(|| {
+                let room = if received.path.contains("hall") {
+                    HALL
+                } else {
+                    SIDE
+                };
+                (200, json!({ "room_id": room }))
+            })
+        })
+        .await;
+        for room in [HALL, SIDE] {
+            active
+                .client
+                .join_room_by_id(&RoomId::parse(room).unwrap())
+                .await
+                .expect("joined");
+        }
+        active.search.known_for_tests().await;
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        let reacted = |id: &str, room: &str, target: &str, shortcode: &str| {
+            Change::Reaction(Reaction {
+                event_id: id.to_owned(),
+                room_id: room.to_owned(),
+                target: target.to_owned(),
+                sender: "@reactor:example.org".to_owned(),
+                ts: 3,
+                key: "mxc://example.org/party".to_owned(),
+                shortcode: Some(shortcode.to_owned()),
+            })
+        };
+        let seen = active.search.seen();
+        assert!(
+            active
+                .search
+                .apply(
+                    vec![
+                        said("$hall", HALL, "zqxemoji"),
+                        said("$side", SIDE, "zqxemoji"),
+                        reacted("$r1", HALL, "$hall", "partyhall"),
+                        reacted("$r2", SIDE, "$side", "partyside"),
+                    ],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    seen,
+                    None,
+                )
+                .await
+        );
+        let names = |rooms: &[&str]| {
+            let active = &active;
+            let rooms: Vec<String> = rooms.iter().map(|room| (*room).to_owned()).collect();
+            async move {
+                let mut names: Vec<String> = active
+                    .search_emoji(EmojiParams {
+                        rooms,
+                        query: "party".to_owned(),
+                        limit: 12,
+                    })
+                    .await
+                    .unwrap()
+                    .items
+                    .into_iter()
+                    .map(|alias| alias.shortcode)
+                    .collect();
+                names.sort();
+                names
+            }
+        };
+        assert_eq!(names(&[HALL]).await, ["partyhall"]);
+        assert_eq!(names(&[HALL, SIDE]).await, ["partyhall", "partyside"]);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A read is answered for what it may show when it ends: a room left or
     /// withheld is left out, and what narrowed while it ran makes it read
     /// again, up to a point.
@@ -3848,11 +4120,13 @@ mod tests {
         assert_eq!(first.stamp.session, active.search.session);
         // A redaction of its own waiting withholds the room, and the stamp
         // moves on.
-        active.search_redaction_queued("txn", HALL, "$elsewhere");
+        active
+            .search_redaction_queued("txn", HALL, "$elsewhere")
+            .await;
         let withheld = count().await;
         assert_eq!(withheld.count, 0);
         assert!(withheld.stamp.revision > first.stamp.revision);
-        active.search_redaction_dropped("txn");
+        active.search_redaction_dropped("txn").await;
         // What narrows while a read runs makes it read again...
         let tries = std::sync::atomic::AtomicUsize::new(0);
         let (scope, _) = active
@@ -3899,6 +4173,8 @@ mod tests {
         const HALL: &str = "!hall:example.org";
         let confirm = Arc::new(AtomicBool::new(false));
         let confirming = confirm.clone();
+        let forgets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked = forgets.clone();
         let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
             let path = received.path.as_str();
             if received.method != "POST" {
@@ -3909,6 +4185,7 @@ mod tests {
             } else if path.ends_with("/leave") {
                 Some((200, json!({})))
             } else if path.ends_with("/forget") {
+                asked.fetch_add(1, Ordering::SeqCst);
                 Some(if confirming.load(Ordering::SeqCst) {
                     (200, json!({}))
                 } else {
@@ -3949,6 +4226,18 @@ mod tests {
         let params = || RoomParams {
             room_id: HALL.to_owned(),
         };
+        // A room this device does not know says nothing of the account's
+        // membership: nothing is deleted, nothing recorded, nothing asked.
+        assert!(
+            active
+                .forget(RoomParams {
+                    room_id: "!nowhere:example.org".to_owned(),
+                })
+                .await
+                .is_err()
+        );
+        assert!(active.search_forgets_waiting().await.unwrap().is_empty());
+        assert_eq!(forgets.load(Ordering::SeqCst), 0);
         assert!(active.forget(params()).await.is_err());
         assert_eq!(count_of(&active.search, &[HALL], "zqxforget").await, 1);
         room.leave().await.expect("left");
@@ -3957,7 +4246,7 @@ mod tests {
         // waits, recorded.
         assert!(active.forget(params()).await.is_err());
         assert_eq!(count_of(&active.search, &[HALL], "zqxforget").await, 0);
-        assert_eq!(active.search_forgets_waiting().await, [HALL]);
+        assert_eq!(active.search_forgets_waiting().await.unwrap(), [HALL]);
         assert!(active.search.revision() > revision);
         // What was read before it never comes back.
         active
@@ -3974,8 +4263,8 @@ mod tests {
         assert_eq!(count_of(&active.search, &[HALL], "zqxforget").await, 0);
         // Asked again, as at the next start.
         confirm.store(true, Ordering::SeqCst);
-        active.forget_again().await;
-        assert!(active.search_forgets_waiting().await.is_empty());
+        active.forget_again().await.unwrap();
+        assert!(active.search_forgets_waiting().await.unwrap().is_empty());
         assert!(
             active
                 .client
@@ -3984,6 +4273,47 @@ mod tests {
         );
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Until the redactions waiting are known, the index's state names no
+    /// room, and says it is opening; then it names the rooms joined and not
+    /// withheld.
+    #[test]
+    fn the_state_names_no_room_before_the_redactions_waiting_are_known() {
+        let room = |room_id: &str| dirac_protocol::search::IndexedRoom {
+            room_id: room_id.to_owned(),
+            messages: 1,
+            picked: false,
+            history: dirac_protocol::search::HistoryState::NotPicked,
+            oldest: None,
+            newest: None,
+            waiting_for_keys: 0,
+            error: None,
+            missing: 0,
+        };
+        let state = || IndexState {
+            enabled: true,
+            settled: true,
+            unavailable: None,
+            rooms: vec![room("!a:x"), room("!b:x"), room("!left:x")],
+            stamp: SearchStamp::default(),
+            withheld: 0,
+        };
+        let joined = |room_id: &str| room_id != "!left:x";
+        let unknown = shown_state(state(), None, joined);
+        assert!(unknown.rooms.is_empty());
+        assert_eq!(unknown.unavailable, Some(IndexUnavailable::Opening));
+        let known = shown_state(state(), Some(HashSet::from(["!b:x".to_owned()])), joined);
+        assert_eq!(known.unavailable, None);
+        assert_eq!(known.withheld, 1);
+        assert_eq!(
+            known
+                .rooms
+                .iter()
+                .map(|r| r.room_id.as_str())
+                .collect::<Vec<_>>(),
+            ["!a:x"]
+        );
     }
 
     /// Removals an earlier version kept and the index had not taken: the
@@ -4076,7 +4406,7 @@ mod tests {
         assert!(first.pending_rooms().is_none());
         first.load().await.unwrap();
         assert!(first.pending_rooms().is_none());
-        first.queue_known();
+        first.queue_known().await.unwrap();
         first.record("!b:x", &ids(&["$1", "$2"])).await.unwrap();
         let read = first.read(10).await.unwrap();
         assert_eq!(read.len(), 3);
@@ -4088,7 +4418,7 @@ mod tests {
         let second = MemoryTargets::stored(Arc::new(Revision::new()), client.clone());
         second.load().await.unwrap();
         assert!(second.pending_rooms().is_none());
-        second.queue_known();
+        second.queue_known().await.unwrap();
         assert_eq!(
             second.pending_rooms().unwrap(),
             HashSet::from(["!b:x".to_owned()])
@@ -4105,7 +4435,7 @@ mod tests {
 
         let third = MemoryTargets::stored(Arc::new(Revision::new()), client);
         third.load().await.unwrap();
-        third.queue_known();
+        third.queue_known().await.unwrap();
         assert!(third.read(10).await.unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1411,7 +1411,11 @@ impl Active {
             .load_or_fetch_event(&event_id(&params.event_id)?, None)
             .await
             .context("loading the event")?;
-        raw_value(event.raw()).ok_or_else(|| BackendError::internal("the event is not valid JSON"))
+        let raw = raw_value(event.raw())
+            .ok_or_else(|| BackendError::internal("the event is not valid JSON"))?;
+        // A copy fetched now may be the first to say it was redacted.
+        self.search_saw(room.room_id().as_str(), &raw).await;
+        Ok(raw)
     }
 
     /// One event of a room, and what it reads after its latest edit when it
@@ -1458,6 +1462,30 @@ impl Active {
                 copies.extend(raw_value(copy.raw()));
             }
             copies.push(bundled);
+        }
+        // A copy fetched now may be the first to say it, or an edit of it,
+        // was redacted.
+        self.search_saw_all(
+            room.room_id().as_str(),
+            std::iter::once(&raw).chain(&copies),
+        )
+        .await;
+        // An edit the search index knows redacted, which the SDK's copy may
+        // not know yet, is not one.
+        let edit_ids: Vec<String> = copies
+            .iter()
+            .filter_map(|copy| copy["event_id"].as_str().map(str::to_owned))
+            .collect();
+        if let Some(redacted) = self
+            .search_known_redacted(room.room_id().as_str(), edit_ids)
+            .await
+            && !redacted.is_empty()
+        {
+            copies.retain(|copy| {
+                copy["event_id"]
+                    .as_str()
+                    .is_none_or(|id| !redacted.contains(id))
+            });
         }
         let shown = super::mentions::latest_content(&raw, &copies);
         Ok((event, raw, shown))

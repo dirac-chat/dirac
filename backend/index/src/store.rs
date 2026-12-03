@@ -177,8 +177,9 @@ CREATE INDEX gaps_room ON gaps (room_id);
 
 /// Rooms the account left: they take no changes but redactions until a sync
 /// says the account is in them again. `forgotten` marks one the account
-/// forgot whose forget the homeserver has not confirmed yet: the forget is
-/// tried again from it.
+/// forgot: 1 while the homeserver has not confirmed the forget, which is
+/// tried again from it, 2 once it did. A forgotten room is opened again
+/// only by the account's own join (`Op::Reopen`), never by a sync.
 const CLOSED_SQL: &str = "CREATE TABLE closed (room_id TEXT PRIMARY KEY, \
      forgotten INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;";
 /// The latest invalidation of each room applied (`Op::Invalidate`).
@@ -425,7 +426,7 @@ impl Index {
             }
             Op::ForgetSent { room_id } => {
                 self.conn.execute(
-                    "UPDATE closed SET forgotten = 0 WHERE room_id = ?1",
+                    "UPDATE closed SET forgotten = 2 WHERE room_id = ?1 AND forgotten = 1",
                     [room_id],
                 )?;
                 Reply::Done
@@ -469,6 +470,19 @@ impl Index {
                 let rooms = stmt.query_map([], |r| r.get(0))?.collect::<Result<_>>()?;
                 Reply::Rooms(rooms)
             }
+            Op::Redacted { room_id, event_ids } => {
+                let mut stmt = self.conn.prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM redacted WHERE event_id = ?1 AND room_id = ?2)",
+                )?;
+                let mut redacted = Vec::new();
+                for event_id in event_ids {
+                    if stmt.query_row([&event_id, &room_id], |r| r.get::<_, bool>(0))? {
+                        redacted.push(event_id);
+                    }
+                }
+                Reply::Strings(redacted)
+            }
+            Op::Reopen { room_id } => Reply::Count(self.reopen(&room_id)?),
             Op::Picked => Reply::Rooms(self.picked()?),
             Op::Pick { room_id, picked } => {
                 self.pick(&room_id, picked)?;
@@ -704,7 +718,8 @@ impl Index {
             if cut_since(&tx, room)? {
                 continue;
             }
-            tx.prepare_cached("DELETE FROM closed WHERE room_id = ?1")?
+            // A room forgotten waits for the account's own join.
+            tx.prepare_cached("DELETE FROM closed WHERE room_id = ?1 AND forgotten = 0")?
                 .execute([room])?;
         }
         let mut removed = false;
@@ -835,6 +850,28 @@ impl Index {
         }
         tx.commit()?;
         self.next_epoch()
+    }
+
+    /// See [`Op::Reopen`]. A room not closed keeps its cut: what is on
+    /// its way to it stays good.
+    fn reopen(&mut self, room_id: &str) -> Result<u64> {
+        let tx = self.conn.transaction()?;
+        let closed = tx.execute("DELETE FROM closed WHERE room_id = ?1", [room_id])? > 0;
+        let cut = if closed {
+            // A cut that removes nothing: no scrub is due for it.
+            let seq = next_in(&tx, "cut_seq")?;
+            set_meta_in(&tx, "cut_seq", &seq.to_string())?;
+            tx.execute(
+                "INSERT INTO cuts (room_id, seq) VALUES (?1, ?2) \
+                 ON CONFLICT (room_id) DO UPDATE SET seq = excluded.seq",
+                params![room_id, seq as i64],
+            )?;
+            seq
+        } else {
+            number_in(&tx, "cut_seq")?
+        };
+        tx.commit()?;
+        Ok(cut)
     }
 
     fn add_gap(&mut self, room_id: &str, token: Option<&str>) -> Result<()> {

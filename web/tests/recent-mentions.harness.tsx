@@ -96,13 +96,16 @@ const indexedEvents: IndexedEvent[] = indexed
           : { msgtype: 'm.text', body: `unrelated ${i}` },
     }))
   : [];
-// The index's one session, and nothing narrowed: replies hold.
-const stamp = { revision: 1, session: 'harness' };
+// The index's one session, and nothing narrowed: replies hold. Once
+// `withholdMentions` was called, the room waits for a deletion to be applied:
+// the stamp moves on and every card is withheld.
+let withheldNow = false;
+let stamp = { revision: 1, session: 'harness' };
 const indexState = (): IndexState => ({
   enabled: true,
   settled: true,
   stamp,
-  withheld: 0,
+  withheld: withheldNow ? 1 : 0,
   rooms: indexed
     ? [
         {
@@ -168,6 +171,7 @@ backend.handle('room.mentions', async (params) => {
   };
 });
 backend.handle('room.mention', async (params) => {
+  if (withheldNow) return { item: undefined, stamp, withheld: true };
   if (indexed) return { item: indexedItem(params.eventId), stamp, withheld: false };
   const index = history.findIndex((item) => item.eventId === params.eventId);
   return {
@@ -200,6 +204,11 @@ Object.assign(window, {
     deleted.add(eventId);
     const seq = deleted.size;
     eventChanges.set({ seq, recent: [{ seq, eventId }], missed: 0 });
+  },
+  withholdMentions: () => {
+    withheldNow = true;
+    stamp = { revision: 2, session: 'harness' };
+    searchIndex.set(indexState());
   },
 });
 backend.value('accountData', { type: 'm.ignored_user_list' }, null);

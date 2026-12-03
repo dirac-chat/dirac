@@ -1542,6 +1542,7 @@ impl Inner {
         let session_client = client.clone();
         let sync = active.sync.clone();
         let ended = active.ended.clone();
+        let search = active.search.clone();
         let queue_gate = active.queue_gate.clone();
         active.keep(spawn(async move {
             let store = async || {
@@ -1572,6 +1573,9 @@ impl Inner {
                             // The SDK may leave its sync in an error state
                             // for this: the session shows it as stopped.
                             ended.set(true);
+                            // Nothing read before is shown on: the search
+                            // index's stamp moves on with it.
+                            search.narrowed();
                         }
                     }
                     // The channel holds a single change, and several requests

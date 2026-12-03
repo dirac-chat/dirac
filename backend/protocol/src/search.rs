@@ -246,6 +246,8 @@ pub struct SuggestParams {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EmojiParams {
+    /// The rooms searched: only what was reacted there counts.
+    pub rooms: Vec<String>,
     /// Part of a shortcode, in any case.
     pub query: String,
     /// 100 at most.

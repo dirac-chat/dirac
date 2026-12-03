@@ -907,22 +907,37 @@ impl Active {
             .map(|s| OwnedServerName::try_from(s.as_str()))
             .collect::<std::result::Result<_, _>>()
             .map_err(|e| BackendError::bad_request(format!("via: {e}")))?;
-        if let Ok(room_id) = <&RoomId>::try_from(target.as_str()) {
+        // A join by room ID waits for a forget of the room under way, and
+        // the forget for it: the homeserver never has the two at once. One
+        // by alias learns the room only from the answer (a window).
+        let by_id = <&RoomId>::try_from(target.as_str())
+            .ok()
+            .map(ToOwned::to_owned);
+        let lock = by_id
+            .as_ref()
+            .map(|room_id| membership_lock(&self.user_id, room_id));
+        let held = match &lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+        if let Some(room_id) = &by_id {
             self.note_membership_action(room_id);
         }
         let joined = self.client.join_room_by_id_or_alias(&target, &via).await;
-        if let Ok(room_id) = <&RoomId>::try_from(target.as_str()) {
+        if let Some(room_id) = &by_id {
             self.note_membership_action(room_id);
         }
         let room = joined.context("joining")?;
         self.note_membership_action(room.room_id());
-        // After a forget of the room under way, never during it: the room
-        // takes text again from here.
-        {
+        // The room takes text again from here, under a new cut.
+        if held.is_some() {
+            self.search_joined_here(room.room_id().as_str()).await;
+        } else {
             let lock = membership_lock(&self.user_id, room.room_id());
             let _held = lock.lock().await;
             self.search_joined_here(room.room_id().as_str()).await;
         }
+        drop(held);
         Ok(RoomIdResult {
             room_id: room.room_id().to_string(),
         })
@@ -948,13 +963,21 @@ impl Active {
         let room_id = Active::room_id(&params.room_id)?;
         let lock = membership_lock(&self.user_id, &room_id);
         let _held = lock.lock().await;
-        self.forget_held(&room_id).await
+        self.forget_held(&room_id, false).await
     }
 
-    async fn forget_held(&self, room_id: &RoomId) -> Result<()> {
+    /// `again` for a forget recorded earlier: a room the SDK no longer has
+    /// was forgotten by the homeserver after that record. Asked first, a
+    /// room unknown here says nothing of the account's membership, and
+    /// nothing is done.
+    async fn forget_held(&self, room_id: &RoomId, again: bool) -> Result<()> {
         let Some(room) = self.client.get_room(room_id) else {
-            // Gone from the SDK's stores: the homeserver forgot it, and only
-            // the index may still hold something of it.
+            if !again {
+                return Err(BackendError::bad_request("the room is not known here"));
+            }
+            // Gone from the SDK's stores since the forget was recorded: the
+            // homeserver forgot it, and only the index may still hold
+            // something of it.
             self.search_forget_closing(room_id.as_str()).await?;
             self.search_forget_sent(room_id.as_str()).await;
             return Ok(());
@@ -978,8 +1001,8 @@ impl Active {
     /// Asks again the forgets recorded and not confirmed. A room the
     /// account is in again, or invited to, keeps what it has: the record
     /// goes, and the room is never deleted again for it.
-    pub(super) async fn forget_again(&self) {
-        for room_id in self.search_forgets_waiting().await {
+    pub(super) async fn forget_again(&self) -> Result<()> {
+        for room_id in self.search_forgets_waiting().await? {
             let Ok(room_id) = Active::room_id(&room_id) else {
                 continue;
             };
@@ -993,10 +1016,11 @@ impl Active {
                 self.search_forget_sent(room_id.as_str()).await;
                 continue;
             }
-            if let Err(error) = self.forget_held(&room_id).await {
+            if let Err(error) = self.forget_held(&room_id, true).await {
                 tracing::warn!(%room_id, ?error, "could not finish forgetting a room; asked again at the next start");
             }
         }
+        Ok(())
     }
 
     pub(super) async fn invite(&self, params: MemberActionParams) -> Result<()> {
@@ -1151,6 +1175,13 @@ impl Active {
             .event_with_context(&found, true, UInt::from(PAGE * 2), None)
             .await
             .map_err(IntoBackendError::into_backend_error)?;
+        let seen: Vec<Value> = context
+            .events_before
+            .iter()
+            .chain(&context.events_after)
+            .filter_map(|event| raw_value(event.raw()))
+            .collect();
+        self.search_saw_all(room.room_id().as_str(), &seen).await;
         if let Some(next) = first_shown(&context.events_after) {
             return Ok(EventIdResult {
                 event_id: next.to_string(),
@@ -1167,6 +1198,12 @@ impl Active {
                 .messages(options)
                 .await
                 .map_err(IntoBackendError::into_backend_error)?;
+            let seen: Vec<Value> = page
+                .chunk
+                .iter()
+                .filter_map(|event| raw_value(event.raw()))
+                .collect();
+            self.search_saw_all(room.room_id().as_str(), &seen).await;
             if let Some(next) = first_shown(&page.chunk) {
                 return Ok(EventIdResult {
                     event_id: next.to_string(),

@@ -58,7 +58,7 @@ import { PowerIcon } from '../../components/power';
 import { copyToClipboard } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
 import type { ReactionCount, SearchHit } from '../../../backend/protocol.gen';
-import { SearchEvent } from './searchIndex';
+import { SearchEvent, heldHit, useSearchIndexStateRef } from './searchIndex';
 import { useSetting } from '../../state/hooks/settings';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
 import { settingsAtom } from '../../state/settings';
@@ -194,6 +194,7 @@ export function SearchResultGroup({
 }: SearchResultGroupProps) {
   const account = useAccount();
   const command = useCommand();
+  const indexStateRef = useSearchIndexStateRef();
   const rooms = useRooms();
   const media = useMediaClient();
   const mediaUrl = useMediaUrl();
@@ -376,10 +377,17 @@ export function SearchResultGroup({
     const { event, item, mainEventId, openThreadRootId, roomId, roomName } = debugSelection;
     let indexed: SearchHit | null | undefined;
     try {
-      indexed = (await command('search.message', { roomId, eventId: event.event_id })).hit ?? null;
+      indexed = heldHit(
+        await command('search.message', { roomId, eventId: event.event_id }),
+        indexStateRef.current
+      );
     } catch {
       // Preserve the rest of the debug payload if the index cannot answer.
     }
+    // What a result of the device's index showed is copied only while the
+    // index still has it: a message deleted, or a room withheld, since
+    // leaves only its IDs.
+    const shown = !item.indexed || !!indexed;
 
     copyToClipboard(
       JSON.stringify(
@@ -389,10 +397,10 @@ export function SearchResultGroup({
           eventId: event.event_id,
           mainEventId,
           openThreadRootId: openThreadRootId ?? null,
-          highlights,
+          highlights: shown ? highlights : null,
           result: {
             rank: item.rank,
-            context: item.context,
+            context: shown ? item.context : null,
           },
           event: {
             event_id: event.event_id,
@@ -400,7 +408,7 @@ export function SearchResultGroup({
             sender: event.sender,
             origin_server_ts: event.origin_server_ts,
             type: event.type,
-            content: event.content,
+            content: shown ? event.content : null,
           },
           searchTerm: searchTerm ?? null,
           indexed: indexed ?? null,
@@ -410,7 +418,7 @@ export function SearchResultGroup({
       )
     );
     closeDebugMenu();
-  }, [command, closeDebugMenu, debugSelection, highlights, searchTerm]);
+  }, [command, closeDebugMenu, debugSelection, highlights, indexStateRef, searchTerm]);
 
   return (
     <Box direction="Column" gap="200" data-testid="search-result-group" data-room-id={room.roomId}>

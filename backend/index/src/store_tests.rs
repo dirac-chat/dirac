@@ -247,6 +247,19 @@ fn a_redacted_message_goes_and_stays_gone() {
         ],
     );
     assert_eq!(find(&index, filter("oops")), Vec::<String>::new());
+    // Asked by ID, in its own room only.
+    let asked = |index: &mut Index, room: &str| match index
+        .handle(Op::Redacted {
+            room_id: room.to_owned(),
+            event_ids: ids(&["$1", "$5", "$9"]),
+        })
+        .unwrap()
+    {
+        Reply::Strings(list) => list,
+        _ => panic!("not a list"),
+    };
+    assert_eq!(asked(&mut index, ROOM), ids(&["$1", "$5"]));
+    assert!(asked(&mut index, "!other:example.org").is_empty());
 }
 
 #[test]
@@ -719,6 +732,7 @@ fn suggestions_and_custom_emoji() {
         index
             .emoji(
                 &EmojiParams {
+                    rooms: Vec::new(),
                     query: "parrot".to_owned(),
                     limit: 10,
                 },
@@ -2242,6 +2256,49 @@ fn a_forget_is_recorded_until_the_homeserver_confirms_it() {
         index.handle(Op::Closed).unwrap(),
         Reply::Rooms(rooms) if rooms == ids(&[ROOM])
     ));
+    // A sync that has the account in it again, from another device, does
+    // not open it again.
+    let before = index.meta_number("cut_seq").unwrap();
+    let joined = |index: &mut Index, id: &str, seen: u64| {
+        index
+            .handle(Op::Apply {
+                changes: vec![Change::Message(message(id, ROOM, BOB, 2, "zqxagain"))],
+                heads: Vec::new(),
+                progress: None,
+                joined: ids(&[ROOM]),
+                seen,
+                choice: None,
+            })
+            .unwrap();
+    };
+    joined(&mut index, "$sync", before);
+    assert_eq!(find(&index, filter("zqxagain")), Vec::<String>::new());
+    assert!(matches!(
+        index.handle(Op::Closed).unwrap(),
+        Reply::Rooms(rooms) if rooms == ids(&[ROOM])
+    ));
+    // The account's own join does, under a new cut: what was read before
+    // it stays out, what comes after goes in.
+    let cut = match index
+        .handle(Op::Reopen {
+            room_id: ROOM.to_owned(),
+        })
+        .unwrap()
+    {
+        Reply::Count(cut) => cut,
+        other => panic!("{other:?}"),
+    };
+    assert!(cut > before);
+    assert!(matches!(index.handle(Op::Closed).unwrap(), Reply::Rooms(rooms) if rooms.is_empty()));
+    joined(&mut index, "$stale", before);
+    assert_eq!(find(&index, filter("zqxagain")), Vec::<String>::new());
+    joined(&mut index, "$fresh", cut);
+    assert_eq!(find(&index, filter("zqxagain")), ids(&["$fresh"]));
+    // A room not closed keeps its cut.
+    assert!(matches!(
+        index.handle(Op::Reopen { room_id: ROOM.to_owned() }).unwrap(),
+        Reply::Count(same) if same == cut
+    ));
 }
 
 #[test]
@@ -2280,6 +2337,7 @@ fn a_custom_emoji_is_named_from_the_rooms_searched_only() {
     let aliases = index
         .emoji(
             &EmojiParams {
+                rooms: Vec::new(),
                 query: "zqxsecret".to_owned(),
                 limit: 10,
             },

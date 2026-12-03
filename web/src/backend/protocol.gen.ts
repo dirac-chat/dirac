@@ -315,6 +315,10 @@ export type EmojiAliases = { items: Array<EmojiAlias>, stamp: SearchStamp, };
 
 export type EmojiParams = {
 /**
+ * The rooms searched: only what was reacted there counts.
+ */
+rooms: Array<string>,
+/**
  * Part of a shortcode, in any case.
  */
 query: string,

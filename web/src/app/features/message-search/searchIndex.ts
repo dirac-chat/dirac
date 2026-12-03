@@ -8,7 +8,9 @@ import type {
   HasKind,
   IndexState,
   IndexedRoom,
+  MessageHit,
   ReactionPredicate,
+  SearchHit,
   SearchStamp,
 } from '../../../backend/protocol.gen';
 
@@ -130,6 +132,16 @@ export const stampHolds = (stamp: SearchStamp, state: IndexState | undefined): b
   state !== undefined &&
   stamp.session === state.stamp.session &&
   stamp.revision >= state.stamp.revision;
+
+/**
+ * The index's own copy of a result it found (`search.message`), as far as
+ * it may be shown now: `undefined` when the reply was read under what no
+ * longer holds, `null` when the index has it no longer.
+ */
+export const heldHit = (
+  reply: MessageHit,
+  state: IndexState | undefined
+): SearchHit | null | undefined => (stampHolds(reply.stamp, state) ? reply.hit ?? null : undefined);
 
 /** A reply of the index read under a stamp that no longer holds. */
 export class StaleSearchReply extends Error {
