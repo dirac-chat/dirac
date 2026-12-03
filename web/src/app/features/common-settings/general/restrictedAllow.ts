@@ -75,7 +75,14 @@ export const joinRulesToSave = async (
   subspaces: readonly string[]
 ): Promise<JoinRulesContent> => {
   const spaces = followsSpaces(joinRule) ? await allowedSpaces(io, spaceId, subspaces) : [];
-  const now = (await io.readJoinRules()) ?? {};
+  const stored = await io.readJoinRules();
+  // An event without a rule, such as an empty one, does not say who may join.
+  if (stored && typeof stored.join_rule !== 'string') {
+    throw new Error(
+      'Who may join this room now could not be told from what the homeserver has, so its access was left as it was.'
+    );
+  }
+  const now = stored ?? {};
   const content: JoinRulesContent = { ...now, join_rule: joinRule };
   if (followsSpaces(joinRule)) {
     // Entries of a rule that did not follow its spaces were not in force:

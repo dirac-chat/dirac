@@ -129,3 +129,9 @@ test('who may change the join rule is decided by the join rule event, not histor
   });
   assert.equal(canChangeJoinRule(strict, '@mod:example.org'), false);
 });
+
+test('a join rule event without a rule is not taken for one, and nothing is saved', async () => {
+  const io = homeserver({ parents: { '!wing': VIA }, children: { '!wing': VIA }, rules: {} });
+  await assert.rejects(joinRulesToSave(io, 'restricted', '!guild', []), /could not be told/);
+  await assert.rejects(joinRulesToSave(io, 'invite', '!guild', []), /could not be told/);
+});

@@ -151,6 +151,11 @@ export const moveRoom = async (
       )})`
     );
   }
+  if (rules && typeof rules.join_rule !== 'string') {
+    throw new Error(
+      `Who may join ${room} could not be told from what the homeserver has, so it was not moved.`
+    );
+  }
   if (!rules && followsSpaces(joinRule)) {
     throw new Error(
       `Who may join ${room} could not be found, though it was last seen open to members of its spaces, so it was not moved.`
