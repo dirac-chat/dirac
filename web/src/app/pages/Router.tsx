@@ -60,7 +60,7 @@ import { SpaceSettingsRenderer } from '../features/space-settings';
 import { OutboxManager } from '../features/outbox';
 import { ShareTargetManager } from '../features/share/ShareTargetManager';
 import { DeviceVerification } from '../features/verification/DeviceVerification';
-import { EncryptedRoomIndexer } from '../features/message-index/EncryptedRoomIndexer';
+import { OldSearchIndex } from '../features/message-search/OldSearchIndex';
 import { ConnectionStateBinder } from '../state/hooks/connectionState';
 import { CreateSpaceModalRenderer } from '../features/create-space';
 import { RouteSpaceProvider, Space } from './client/space';
@@ -198,7 +198,7 @@ export const createRouter = (
                         <DeviceVerification />
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Search index">
-                        <EncryptedRoomIndexer />
+                        <OldSearchIndex />
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Message sending">
                         <OutboxManager />

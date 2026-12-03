@@ -1,0 +1,1663 @@
+use dirac_protocol::search::{ReactionPredicate, SearchFilter};
+use serde_json::json;
+
+use super::*;
+
+const ROOM: &str = "!a:example.org";
+const OTHER: &str = "!b:example.org";
+const ALICE: &str = "@alice:example.org";
+const BOB: &str = "@bob:example.org";
+
+fn body(text: &str) -> Body {
+    Body {
+        content: json!({ "msgtype": "m.text", "body": text }),
+        text: text.to_owned(),
+        msgtype: Some("m.text".to_owned()),
+        ..Body::default()
+    }
+}
+
+fn message(id: &str, room: &str, sender: &str, ts: u64, text: &str) -> Message {
+    Message {
+        event_id: id.to_owned(),
+        room_id: room.to_owned(),
+        sender: sender.to_owned(),
+        ts,
+        event_type: "m.room.message".to_owned(),
+        kind: MessageKind::Message,
+        thread_root: None,
+        reply_to: None,
+        body: body(text),
+    }
+}
+
+fn edit(id: &str, target: &str, sender: &str, ts: u64, text: &str) -> Edit {
+    Edit {
+        event_id: id.to_owned(),
+        room_id: ROOM.to_owned(),
+        target: target.to_owned(),
+        sender: sender.to_owned(),
+        ts,
+        body: body(text),
+    }
+}
+
+fn reaction(id: &str, target: &str, sender: &str, ts: u64, key: &str) -> Reaction {
+    Reaction {
+        event_id: id.to_owned(),
+        room_id: ROOM.to_owned(),
+        target: target.to_owned(),
+        sender: sender.to_owned(),
+        ts,
+        key: key.to_owned(),
+        shortcode: None,
+    }
+}
+
+fn apply(index: &mut Index, changes: Vec<Change>) {
+    index.apply(&changes, &[], None).unwrap();
+}
+
+fn filter(terms: &str) -> SearchFilter {
+    SearchFilter {
+        rooms: vec![ROOM.to_owned(), OTHER.to_owned()],
+        terms: terms.to_owned(),
+        ..SearchFilter::default()
+    }
+}
+
+fn find(index: &Index, filter: SearchFilter) -> Vec<String> {
+    index
+        .search(&SearchParams {
+            filter,
+            order: SearchOrder::Newest,
+            limit: 100,
+            cursor: None,
+        })
+        .unwrap()
+        .results
+        .into_iter()
+        .map(|hit| hit.event["event_id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn ids(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn text_of(index: &Index, id: &str) -> Option<String> {
+    index
+        .message(&MessageParams {
+            room_id: ROOM.to_owned(),
+            event_id: id.to_owned(),
+        })
+        .unwrap()
+        .map(|hit| hit.event["content"]["body"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn words_are_found_whole_in_any_case_and_accent() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$1", ROOM, ALICE, 1, "Meet at the Café tonight")),
+            Change::Message(message("$2", ROOM, BOB, 2, "cafeteria is closed")),
+            Change::Message(message("$3", OTHER, BOB, 3, "東京都に行きます")),
+        ],
+    );
+    assert_eq!(find(&index, filter("cafe")), ids(&["$1"]));
+    assert_eq!(find(&index, filter("CAFÉ tonight")), ids(&["$1"]));
+    assert_eq!(find(&index, filter("cafe closed")), Vec::<String>::new());
+    assert_eq!(find(&index, filter("京都")), ids(&["$3"]));
+    assert_eq!(find(&index, filter("都京")), Vec::<String>::new());
+    assert_eq!(find(&index, filter("")), ids(&["$3", "$2", "$1"]));
+    assert_eq!(find(&index, filter("!!!")), Vec::<String>::new());
+    // A room not asked for is not searched.
+    let mut only = filter("");
+    only.rooms = vec![ROOM.to_owned()];
+    assert_eq!(find(&index, only), ids(&["$2", "$1"]));
+    only = filter("");
+    only.rooms.clear();
+    assert_eq!(find(&index, only), Vec::<String>::new());
+}
+
+#[test]
+fn an_edit_counts_in_either_order() {
+    for edit_first in [false, true] {
+        let mut index = Index::in_memory().unwrap();
+        let original = Change::Message(message("$1", ROOM, ALICE, 1, "teh cat"));
+        let fix = Change::Edit(edit("$2", "$1", ALICE, 2, "the cat"));
+        let changes = if edit_first {
+            vec![fix, original]
+        } else {
+            vec![original, fix]
+        };
+        apply(&mut index, changes);
+        assert_eq!(text_of(&index, "$1").as_deref(), Some("the cat"));
+        assert_eq!(find(&index, filter("the")), ids(&["$1"]));
+        assert_eq!(find(&index, filter("teh")), Vec::<String>::new());
+        // The edit is no message of its own.
+        assert_eq!(index.count(&filter("")).unwrap(), 1);
+    }
+}
+
+#[test]
+fn only_the_latest_edit_by_the_sender_counts() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$1", ROOM, ALICE, 1, "one")),
+            Change::Edit(edit("$3", "$1", ALICE, 3, "three")),
+            Change::Edit(edit("$2", "$1", ALICE, 2, "two")),
+            Change::Edit(edit("$4", "$1", BOB, 4, "hijacked")),
+        ],
+    );
+    assert_eq!(text_of(&index, "$1").as_deref(), Some("three"));
+    // Redacting the latest edit brings back the one before it, then the
+    // original.
+    apply(
+        &mut index,
+        vec![Change::Redaction {
+            room_id: ROOM.to_owned(),
+            event_id: "$3".to_owned(),
+        }],
+    );
+    assert_eq!(text_of(&index, "$1").as_deref(), Some("two"));
+    assert_eq!(find(&index, filter("three")), Vec::<String>::new());
+    apply(
+        &mut index,
+        vec![Change::Redaction {
+            room_id: ROOM.to_owned(),
+            event_id: "$2".to_owned(),
+        }],
+    );
+    assert_eq!(text_of(&index, "$1").as_deref(), Some("one"));
+    assert_eq!(find(&index, filter("one")), ids(&["$1"]));
+}
+
+#[test]
+fn an_edited_reply_keeps_its_relation() {
+    let mut index = Index::in_memory().unwrap();
+    let mut reply = message("$2", ROOM, ALICE, 2, "yes");
+    reply.reply_to = Some("$1".to_owned());
+    reply.body.content["m.relates_to"] = json!({ "m.in_reply_to": { "event_id": "$1" } });
+    apply(
+        &mut index,
+        vec![
+            Change::Message(reply),
+            Change::Edit(edit("$3", "$2", ALICE, 3, "yes indeed")),
+        ],
+    );
+    let hit = index
+        .message(&MessageParams {
+            room_id: ROOM.to_owned(),
+            event_id: "$2".to_owned(),
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(hit.edited_by.as_deref(), Some("$3"));
+    assert_eq!(hit.event["content"]["body"], "yes indeed");
+    assert_eq!(
+        hit.event["content"]["m.relates_to"]["m.in_reply_to"]["event_id"],
+        "$1"
+    );
+}
+
+#[test]
+fn a_redacted_message_goes_and_stays_gone() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$1", ROOM, ALICE, 1, "secret plans")),
+            Change::Reaction(reaction("$r", "$1", BOB, 2, "👍")),
+            Change::Redaction {
+                room_id: ROOM.to_owned(),
+                event_id: "$1".to_owned(),
+            },
+        ],
+    );
+    assert_eq!(find(&index, filter("secret")), Vec::<String>::new());
+    // Fetched again from history: still gone.
+    apply(
+        &mut index,
+        vec![Change::Message(message(
+            "$1",
+            ROOM,
+            ALICE,
+            1,
+            "secret plans",
+        ))],
+    );
+    assert_eq!(find(&index, filter("")), Vec::<String>::new());
+    let state = index.state().unwrap();
+    assert_eq!(state.rooms.len(), 0);
+    // A redaction before its event (history comes newest first).
+    apply(
+        &mut index,
+        vec![
+            Change::Redaction {
+                room_id: ROOM.to_owned(),
+                event_id: "$5".to_owned(),
+            },
+            Change::Message(message("$5", ROOM, ALICE, 5, "oops")),
+        ],
+    );
+    assert_eq!(find(&index, filter("oops")), Vec::<String>::new());
+}
+
+#[test]
+fn filters_narrow_the_search() {
+    let mut index = Index::in_memory().unwrap();
+    let mut link = message("$1", ROOM, ALICE, 1, "see https://Example.com/x");
+    link.body.domains = vec!["example.com".to_owned()];
+    link.body.has_url = true;
+    let mut image = message("$2", ROOM, BOB, 2, "cat.png");
+    image.body.msgtype = Some("m.image".to_owned());
+    let mut ping = message("$3", ROOM, BOB, 3, "hey");
+    ping.body.mentioned = vec![ALICE.to_owned()];
+    ping.body.mentions_me = true;
+    let mut everyone = message("$4", ROOM, ALICE, 4, "all hands");
+    everyone.body.mentions_room = true;
+    let mut poll = message("$5", ROOM, ALICE, 5, "lunch?");
+    poll.kind = MessageKind::Poll;
+    apply(
+        &mut index,
+        vec![
+            Change::Message(link),
+            Change::Message(image),
+            Change::Message(ping),
+            Change::Message(everyone),
+            Change::Message(poll),
+            Change::Reaction(reaction("$r1", "$2", ALICE, 6, "👍")),
+            Change::Reaction(reaction("$r2", "$3", BOB, 7, "🎉")),
+        ],
+    );
+    let with = |f: fn(&mut SearchFilter)| {
+        let mut filter = filter("");
+        f(&mut filter);
+        find(&index, filter)
+    };
+    assert_eq!(
+        with(|f| f.senders = vec![BOB.to_owned()]),
+        ids(&["$3", "$2"])
+    );
+    assert_eq!(with(|f| f.mentions_me = true), ids(&["$3"]));
+    assert_eq!(with(|f| f.mentions_room = true), ids(&["$4"]));
+    assert_eq!(with(|f| f.mentioned = vec![ALICE.to_owned()]), ids(&["$3"]));
+    assert_eq!(
+        with(|f| f.domains = vec!["EXAMPLE.com".to_owned()]),
+        ids(&["$1"])
+    );
+    assert_eq!(with(|f| f.has = vec![HasKind::Image]), ids(&["$2"]));
+    assert_eq!(
+        with(|f| f.has = vec![HasKind::Url, HasKind::Poll]),
+        ids(&["$5", "$1"])
+    );
+    assert_eq!(
+        with(|f| f.reactions = vec![ReactionPredicate {
+            keys: vec!["👍".to_owned()],
+            sender: None,
+        }]),
+        ids(&["$2"])
+    );
+    assert_eq!(
+        with(|f| f.reactions = vec![ReactionPredicate {
+            keys: Vec::new(),
+            sender: Some(BOB.to_owned()),
+        }]),
+        ids(&["$3"])
+    );
+    assert_eq!(
+        with(|f| {
+            f.after = Some(2);
+            f.before = Some(4);
+        }),
+        ids(&["$4", "$3", "$2"])
+    );
+    assert_eq!(index.count(&filter("")).unwrap(), 5);
+}
+
+#[test]
+fn pages_follow_on_in_every_order() {
+    let mut index = Index::in_memory().unwrap();
+    let mut changes = Vec::new();
+    for i in 0..25u64 {
+        // Pairs share a time.
+        let text = if i % 2 == 0 {
+            "apple apple apple"
+        } else {
+            "apple pie"
+        };
+        changes.push(Change::Message(message(
+            &format!("$m{i:02}"),
+            ROOM,
+            ALICE,
+            i / 2,
+            text,
+        )));
+    }
+    apply(&mut index, changes);
+    for (order, terms) in [
+        (SearchOrder::Newest, "apple"),
+        (SearchOrder::Oldest, "apple"),
+        (SearchOrder::Rank, "apple"),
+        (SearchOrder::Newest, ""),
+        (SearchOrder::Oldest, ""),
+    ] {
+        let mut seen = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = index
+                .search(&SearchParams {
+                    filter: filter(terms),
+                    order,
+                    limit: 7,
+                    cursor: cursor.take(),
+                })
+                .unwrap();
+            assert!(page.results.len() <= 7);
+            seen.extend(
+                page.results
+                    .iter()
+                    .map(|h| h.event["event_id"].as_str().unwrap().to_owned()),
+            );
+            match page.next {
+                Some(next) => cursor = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(seen.len(), 25, "{order:?}");
+        let mut unique = seen.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 25, "{order:?}");
+        match order {
+            SearchOrder::Newest => assert_eq!(seen[0], "$m24"),
+            SearchOrder::Oldest => assert_eq!(seen[0], "$m00"),
+            // The messages that say it most come first.
+            SearchOrder::Rank => assert!(
+                seen[..13]
+                    .iter()
+                    .all(|id| { id[2..].parse::<u32>().unwrap() % 2 == 0 })
+            ),
+        }
+    }
+}
+
+#[test]
+fn history_that_comes_later_still_sorts_by_time() {
+    let mut index = Index::in_memory().unwrap();
+    // New messages first, then the history before them, then one from a
+    // clock far in the future.
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$c", ROOM, ALICE, 3_000, "tea")),
+            Change::Message(message("$d", ROOM, ALICE, 4_000, "tea")),
+        ],
+    );
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$a", ROOM, ALICE, 1_000, "tea")),
+            Change::Message(message("$b", ROOM, ALICE, 3_000, "tea")),
+            // The largest time a Matrix event can carry.
+            Change::Message(message("$z", ROOM, ALICE, (1 << 53) - 1, "tea")),
+        ],
+    );
+    for terms in ["tea", ""] {
+        assert_eq!(
+            find(&index, filter(terms))[..4],
+            // Of two messages of the same millisecond, the one indexed later
+            // counts as the later.
+            ids(&["$z", "$d", "$b", "$c"])[..],
+            "{terms:?}"
+        );
+        let oldest = index
+            .search(&SearchParams {
+                filter: filter(terms),
+                order: SearchOrder::Oldest,
+                limit: 3,
+                cursor: None,
+            })
+            .unwrap();
+        assert_eq!(
+            oldest.results[0].event["event_id"],
+            json!("$a"),
+            "{terms:?}"
+        );
+    }
+}
+
+#[test]
+fn called_off_pages_and_left_rooms_write_nothing() {
+    let mut index = Index::in_memory().unwrap();
+    let page = |id: &str, epoch: u64| Op::Apply {
+        changes: vec![Change::Message(message(id, ROOM, ALICE, 5, "late page"))],
+        heads: Vec::new(),
+        progress: Some(Progress::Back {
+            room_id: ROOM.to_owned(),
+            token: Some("t".to_owned()),
+            done: false,
+            epoch,
+        }),
+        joined: Vec::new(),
+        seen: None,
+    };
+    let epoch_of = |job: Option<Job>| match job {
+        Some(Job::Back { epoch, .. } | Job::Gap { epoch, .. }) => epoch,
+        None => panic!("a job"),
+    };
+    // Un-picked while its page was fetched.
+    index.pick(ROOM, true).unwrap();
+    let epoch = epoch_of(index.next_job(0).unwrap());
+    index.pick(ROOM, false).unwrap();
+    index.handle(page("$1", epoch)).unwrap();
+    // Reset, keeping the pick, while its page was fetched.
+    index.pick(ROOM, true).unwrap();
+    let epoch = epoch_of(index.next_job(0).unwrap());
+    index.handle(Op::Reset { keep_picks: true }).unwrap();
+    index.handle(page("$2", epoch)).unwrap();
+    // Turned off while its page was fetched.
+    let epoch = epoch_of(index.next_job(0).unwrap());
+    index.handle(Op::SetEnabled(false)).unwrap();
+    index.handle(Op::SetEnabled(true)).unwrap();
+    index.handle(page("$3", epoch)).unwrap();
+    assert_eq!(find(&index, filter("late")), Vec::<String>::new());
+    // A page of the job as it stands is written.
+    let epoch = epoch_of(index.next_job(0).unwrap());
+    index.handle(page("$4", epoch)).unwrap();
+    assert_eq!(find(&index, filter("late")), ids(&["$4"]));
+
+    // While indexing is off, only redactions are taken.
+    index.handle(Op::SetEnabled(false)).unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$5", ROOM, ALICE, 6, "while off")),
+            Change::Redaction {
+                room_id: ROOM.to_owned(),
+                event_id: "$4".to_owned(),
+            },
+        ],
+    );
+    index.handle(Op::SetEnabled(true)).unwrap();
+    assert_eq!(find(&index, filter("off")), Vec::<String>::new());
+    assert_eq!(find(&index, filter("late")), Vec::<String>::new());
+
+    // A room left takes nothing more until a sync has the account in it.
+    apply(
+        &mut index,
+        vec![Change::Message(message(
+            "$6",
+            OTHER,
+            BOB,
+            7,
+            "before leaving",
+        ))],
+    );
+    index
+        .handle(Op::Leave {
+            room_id: OTHER.to_owned(),
+            forget: false,
+        })
+        .unwrap();
+    apply(
+        &mut index,
+        vec![Change::Message(message(
+            "$7",
+            OTHER,
+            BOB,
+            8,
+            "after leaving",
+        ))],
+    );
+    assert_eq!(find(&index, filter("leaving")), ids(&["$6"]));
+    index
+        .handle(Op::Apply {
+            changes: vec![Change::Message(message(
+                "$8",
+                OTHER,
+                BOB,
+                9,
+                "back leaving",
+            ))],
+            heads: Vec::new(),
+            progress: None,
+            joined: vec![OTHER.to_owned()],
+            seen: None,
+        })
+        .unwrap();
+    assert_eq!(find(&index, filter("leaving")), ids(&["$8", "$6"]));
+    // Forgotten: all of it goes.
+    index
+        .handle(Op::Leave {
+            room_id: OTHER.to_owned(),
+            forget: true,
+        })
+        .unwrap();
+    assert_eq!(find(&index, filter("leaving")), Vec::<String>::new());
+}
+
+#[test]
+fn relations_count_in_their_room_and_not_after_a_redaction() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$1", ROOM, ALICE, 1, "original words")),
+            Change::Message(message("$2", ROOM, ALICE, 2, "taken back")),
+        ],
+    );
+    // The same sender, in another room, naming the message.
+    let mut elsewhere = edit("$e1", "$1", ALICE, 3, "hijacked words");
+    elsewhere.room_id = OTHER.to_owned();
+    let mut far_reaction = reaction("$r1", "$1", BOB, 3, "👍");
+    far_reaction.room_id = OTHER.to_owned();
+    apply(
+        &mut index,
+        vec![Change::Edit(elsewhere), Change::Reaction(far_reaction)],
+    );
+    assert_eq!(find(&index, filter("hijacked")), Vec::<String>::new());
+    assert_eq!(find(&index, filter("original")), ids(&["$1"]));
+    let hit = index
+        .message(&MessageParams {
+            room_id: ROOM.to_owned(),
+            event_id: "$1".to_owned(),
+        })
+        .unwrap()
+        .unwrap();
+    assert!(hit.reactions.is_empty(), "{:?}", hit.reactions);
+    // A redaction in another room does not take the message.
+    apply(
+        &mut index,
+        vec![Change::Redaction {
+            room_id: OTHER.to_owned(),
+            event_id: "$1".to_owned(),
+        }],
+    );
+    assert_eq!(find(&index, filter("original")), ids(&["$1"]));
+
+    // An edit or a reaction that arrives after its message was taken back
+    // puts nothing back.
+    apply(
+        &mut index,
+        vec![Change::Redaction {
+            room_id: ROOM.to_owned(),
+            event_id: "$2".to_owned(),
+        }],
+    );
+    apply(
+        &mut index,
+        vec![
+            Change::Edit(edit("$e2", "$2", ALICE, 4, "taken back zqxlateedit")),
+            Change::Reaction(reaction("$r2", "$2", BOB, 4, "🎉")),
+        ],
+    );
+    let kept = |table: &str| {
+        index
+            .conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE target = '$2'"),
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!((kept("edits"), kept("reactions")), (0, 0));
+    assert_eq!(find(&index, filter("zqxlateedit")), Vec::<String>::new());
+}
+
+#[test]
+fn results_carry_their_reactions() {
+    let mut index = Index::in_memory().unwrap();
+    let mut changes = vec![Change::Message(message("$1", ROOM, ALICE, 1, "hello"))];
+    for (n, key) in ["a", "b", "b", "c", "c", "c", "d", "d", "d", "d"]
+        .iter()
+        .enumerate()
+    {
+        changes.push(Change::Reaction(reaction(
+            &format!("$r{n}"),
+            "$1",
+            &format!("@u{n}:example.org"),
+            10 + n as u64,
+            key,
+        )));
+    }
+    apply(&mut index, changes);
+    let page = |index: &Index, keys: Vec<String>| {
+        let mut filter = filter("hello");
+        if !keys.is_empty() {
+            filter.reactions = vec![ReactionPredicate { keys, sender: None }];
+        }
+        index
+            .search(&SearchParams {
+                filter,
+                order: SearchOrder::Newest,
+                limit: 10,
+                cursor: None,
+            })
+            .unwrap()
+            .results
+            .remove(0)
+            .reactions
+            .into_iter()
+            .map(|r| (r.key, r.count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        page(&index, Vec::new()),
+        vec![("d".into(), 4), ("c".into(), 3), ("b".into(), 2)]
+    );
+    assert_eq!(
+        page(&index, vec!["a".to_owned()]),
+        vec![
+            ("d".into(), 4),
+            ("c".into(), 3),
+            ("b".into(), 2),
+            ("a".into(), 1)
+        ]
+    );
+    // A redacted reaction no longer counts.
+    apply(
+        &mut index,
+        vec![Change::Redaction {
+            room_id: ROOM.to_owned(),
+            event_id: "$r9".to_owned(),
+        }],
+    );
+    assert_eq!(page(&index, Vec::new())[0], ("d".into(), 3));
+}
+
+#[test]
+fn suggestions_and_custom_emoji() {
+    let mut index = Index::in_memory().unwrap();
+    let mut link = message("$1", ROOM, ALICE, 1, "x");
+    link.body.domains = vec!["matrix.org".to_owned()];
+    let mut custom = reaction("$r1", "$1", BOB, 5, "mxc://example.org/party");
+    custom.shortcode = Some("PartyParrot".to_owned());
+    let mut again = reaction("$r2", "$1", ALICE, 6, "mxc://example.org/party");
+    again.shortcode = Some("partyparrot".to_owned());
+    apply(
+        &mut index,
+        vec![
+            Change::Message(link),
+            Change::Message(message("$2", ROOM, BOB, 2, "y")),
+            Change::Reaction(custom),
+            Change::Reaction(again),
+        ],
+    );
+    let suggest = |kind, query: &str| {
+        index
+            .suggest(&SuggestParams {
+                kind,
+                rooms: vec![ROOM.to_owned()],
+                query: query.to_owned(),
+                limit: 10,
+            })
+            .unwrap()
+    };
+    assert_eq!(suggest(SuggestKind::Senders, ""), ids(&[BOB, ALICE]));
+    assert_eq!(suggest(SuggestKind::Senders, "ALI"), ids(&[ALICE]));
+    assert_eq!(
+        suggest(SuggestKind::Domains, "MATRIX"),
+        ids(&["matrix.org"])
+    );
+    assert_eq!(
+        suggest(SuggestKind::ReactionSenders, ""),
+        ids(&[ALICE, BOB])
+    );
+    assert_eq!(suggest(SuggestKind::Senders, "%"), Vec::<String>::new());
+    let emoji = index
+        .emoji(&EmojiParams {
+            query: "parrot".to_owned(),
+            limit: 10,
+        })
+        .unwrap();
+    assert_eq!(emoji.len(), 1);
+    assert_eq!(emoji[0].uses, 2);
+    assert_eq!(emoji[0].shortcode, "partyparrot");
+    apply(
+        &mut index,
+        vec![Change::Redaction {
+            room_id: ROOM.to_owned(),
+            event_id: "$1".to_owned(),
+        }],
+    );
+    let emoji = index
+        .emoji(&EmojiParams {
+            query: "parrot".to_owned(),
+            limit: 10,
+        })
+        .unwrap();
+    assert!(emoji.is_empty());
+}
+
+#[test]
+fn a_picked_room_walks_back_then_fills_what_syncs_skip() {
+    let mut index = Index::in_memory().unwrap();
+    index.pick(ROOM, true).unwrap();
+    // No head yet: the walk back starts at the newest event.
+    assert_eq!(
+        index.next_job(0).unwrap(),
+        Some(Job::Back {
+            room_id: ROOM.to_owned(),
+            token: None,
+            epoch: 1,
+        })
+    );
+    index
+        .apply(
+            &[Change::Message(message(
+                "$9", ROOM, ALICE, 9_000_000, "new",
+            ))],
+            &[Head {
+                room_id: ROOM.to_owned(),
+                event_id: "$9".to_owned(),
+                ts: 9_000_000,
+            }],
+            Some(&Progress::Back {
+                room_id: ROOM.to_owned(),
+                token: Some("t1".to_owned()),
+                done: false,
+                epoch: 1,
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        index.state().unwrap().rooms[0].history,
+        HistoryState::Fetching
+    );
+    // A sync skipped messages: the stretch from its token back to the head
+    // comes before the walk back.
+    index.add_gap(ROOM, Some("s5")).unwrap();
+    let Some(Job::Gap {
+        id,
+        token,
+        stop_event,
+        ..
+    }) = index.next_job(0).unwrap()
+    else {
+        panic!("a stretch to fill");
+    };
+    assert_eq!(token.as_deref(), Some("s5"));
+    assert_eq!(stop_event, "$9");
+    index
+        .apply(
+            &[],
+            &[],
+            Some(&Progress::Gap {
+                id,
+                token: None,
+                done: true,
+                epoch: 1,
+            }),
+        )
+        .unwrap();
+    // A failure puts the room off until its retry.
+    index
+        .handle(Op::JobFailed {
+            room_id: ROOM.to_owned(),
+            error: "timeout".to_owned(),
+            retry_at: 100,
+        })
+        .unwrap();
+    assert_eq!(index.next_job(50).unwrap(), None);
+    assert_eq!(index.next_retry().unwrap(), Some(100));
+    assert_eq!(
+        index.state().unwrap().rooms[0].history,
+        HistoryState::Retrying
+    );
+    assert_eq!(
+        index.next_job(100).unwrap(),
+        Some(Job::Back {
+            room_id: ROOM.to_owned(),
+            token: Some("t1".to_owned()),
+            epoch: 1,
+        })
+    );
+    index
+        .apply(
+            &[],
+            &[],
+            Some(&Progress::Back {
+                room_id: ROOM.to_owned(),
+                token: None,
+                done: true,
+                epoch: 1,
+            }),
+        )
+        .unwrap();
+    assert_eq!(index.next_job(1000).unwrap(), None);
+    let room = &index.state().unwrap().rooms[0];
+    assert_eq!(room.history, HistoryState::Complete);
+    assert_eq!(room.messages, 1);
+    // Taken back and picked again: what came meanwhile is fetched.
+    index.pick(ROOM, false).unwrap();
+    assert_eq!(
+        index.state().unwrap().rooms[0].history,
+        HistoryState::NotPicked
+    );
+    index.pick(ROOM, true).unwrap();
+    assert!(matches!(
+        index.next_job(1000).unwrap(),
+        Some(Job::Gap { token: None, .. })
+    ));
+    // Picking again while that is pending adds nothing.
+    index.pick(ROOM, true).unwrap();
+    assert_eq!(
+        index
+            .conn
+            .query_row("SELECT COUNT(*) FROM gaps", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn sealed_events_wait_for_their_keys() {
+    let mut index = Index::in_memory().unwrap();
+    let sealed = |id: &str, session: &str| Sealed {
+        event_id: id.to_owned(),
+        room_id: ROOM.to_owned(),
+        session_id: session.to_owned(),
+        ts: 1,
+        raw: "{}".to_owned(),
+    };
+    apply(
+        &mut index,
+        vec![
+            Change::Sealed(sealed("$1", "s1")),
+            Change::Sealed(sealed("$2", "s2")),
+        ],
+    );
+    assert_eq!(index.state().unwrap().rooms[0].waiting_for_keys, 2);
+    let of = index.sealed_of(&["s1".to_owned()], None, 0).unwrap();
+    assert_eq!(of.len(), 1);
+    assert_eq!(of[0].event_id, "$1");
+    // Read at last: it is a message and waits no more.
+    apply(
+        &mut index,
+        vec![Change::Message(message("$1", ROOM, ALICE, 1, "finally"))],
+    );
+    assert_eq!(index.sealed_to_retry(10).unwrap().len(), 1);
+    // Already in: sealed again (seen again in a sync) changes nothing.
+    apply(&mut index, vec![Change::Sealed(sealed("$1", "s1"))]);
+    assert_eq!(index.sealed_to_retry(10).unwrap().len(), 1);
+    index
+        .handle(Op::SealedTried {
+            event_ids: vec!["$2".to_owned()],
+            at: 0,
+        })
+        .unwrap();
+    apply(
+        &mut index,
+        vec![Change::Unsealed {
+            event_id: "$2".to_owned(),
+        }],
+    );
+    assert!(index.sealed_to_retry(10).unwrap().is_empty());
+}
+
+#[test]
+fn sealed_events_wait_a_while_and_come_a_page_at_a_time() {
+    let mut index = Index::in_memory().unwrap();
+    let sealed = |id: &str, ts: u64| {
+        Change::Sealed(Sealed {
+            event_id: id.to_owned(),
+            room_id: ROOM.to_owned(),
+            session_id: "s".to_owned(),
+            ts,
+            raw: "{}".to_owned(),
+        })
+    };
+    apply(
+        &mut index,
+        (1..=5).map(|n| sealed(&format!("$e{n}"), n)).collect(),
+    );
+    let session = ["s".to_owned()];
+    let first = index.sealed_of(&session, None, 2).unwrap();
+    let second = index
+        .sealed_of(&session, Some(&first[1].event_id), 2)
+        .unwrap();
+    let third = index
+        .sealed_of(&session, Some(&second[1].event_id), 2)
+        .unwrap();
+    let ids_of = |page: &[Sealed]| page.iter().map(|s| s.event_id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids_of(&first), ids(&["$e1", "$e2"]));
+    assert_eq!(ids_of(&second), ids(&["$e3", "$e4"]));
+    assert_eq!(ids_of(&third), ids(&["$e5"]));
+
+    // One waited past the limit: it goes. Of the rest, the newest stay.
+    index
+        .conn
+        .execute("UPDATE sealed SET stored = 0 WHERE event_id = '$e5'", [])
+        .unwrap();
+    index.prune_sealed_past(1_000_000, 2).unwrap();
+    assert_eq!(
+        ids_of(&index.sealed_to_retry(10).unwrap()),
+        ids(&["$e4", "$e3"])
+    );
+    // The limits as they are let both stay.
+    index.handle(Op::SealedToRetry { limit: 10 }).unwrap();
+    assert_eq!(index.sealed_to_retry(10).unwrap().len(), 2);
+}
+
+/// Requests a worker that went away may have written are asked again of
+/// the next one: each changes nothing the second time.
+#[test]
+fn a_request_asked_twice_counts_once() {
+    let mut index = Index::in_memory().unwrap();
+    index.pick(ROOM, true).unwrap();
+    let changes = vec![
+        Change::Message(message("$1", ROOM, ALICE, 1, "once")),
+        Change::Edit(edit("$2", "$1", ALICE, 2, "once edited")),
+        Change::Reaction(reaction("$3", "$1", BOB, 3, "👍")),
+        Change::Sealed(Sealed {
+            event_id: "$4".to_owned(),
+            room_id: ROOM.to_owned(),
+            session_id: "s".to_owned(),
+            ts: 4,
+            raw: "{}".to_owned(),
+        }),
+    ];
+    let heads = vec![Head {
+        room_id: ROOM.to_owned(),
+        event_id: "$1".to_owned(),
+        ts: 1,
+    }];
+    for _ in 0..2 {
+        index
+            .handle(Op::Apply {
+                changes: changes.clone(),
+                heads: heads.clone(),
+                progress: None,
+                joined: Vec::new(),
+                seen: None,
+            })
+            .unwrap();
+    }
+    assert_eq!(find(&index, filter("once")), ids(&["$1"]));
+    let count =
+        |index: &Index, sql: &str| -> i64 { index.conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(count(&index, "SELECT COUNT(*) FROM reactions"), 1);
+    assert_eq!(count(&index, "SELECT COUNT(*) FROM edits"), 1);
+    assert_eq!(count(&index, "SELECT COUNT(*) FROM sealed"), 1);
+
+    for op in [
+        Op::AddGap {
+            room_id: ROOM.to_owned(),
+            token: Some("t1".to_owned()),
+        },
+        Op::SealedTried {
+            event_ids: vec!["$4".to_owned()],
+            at: 1000,
+        },
+        Op::JobFailed {
+            room_id: ROOM.to_owned(),
+            error: "no".to_owned(),
+            retry_at: 2000,
+        },
+    ] {
+        index.handle(op.clone()).unwrap();
+        index.handle(op).unwrap();
+    }
+    assert_eq!(
+        count(&index, "SELECT COUNT(*) FROM gaps WHERE token = 't1'"),
+        1
+    );
+    assert_eq!(count(&index, "SELECT tries FROM sealed"), 1);
+    assert_eq!(count(&index, "SELECT failures FROM rooms"), 1);
+}
+
+#[test]
+fn forget_reset_and_the_switch() {
+    let mut index = Index::in_memory().unwrap();
+    index.pick(ROOM, true).unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$1", ROOM, ALICE, 1, "one")),
+            Change::Message(message("$2", OTHER, ALICE, 2, "two")),
+        ],
+    );
+    assert!(index.enabled().unwrap());
+    index.handle(Op::SetEnabled(false)).unwrap();
+    assert!(!index.state().unwrap().enabled);
+    index.forget(OTHER).unwrap();
+    assert_eq!(find(&index, filter("")), ids(&["$1"]));
+    index.reset(true).unwrap();
+    assert_eq!(find(&index, filter("")), Vec::<String>::new());
+    assert_eq!(index.picked().unwrap(), ids(&[ROOM]));
+    // Indexing stays off after a reset.
+    assert!(!index.enabled().unwrap());
+    index.reset(false).unwrap();
+    assert!(index.picked().unwrap().is_empty());
+    // The words of removed messages are gone too.
+    index.handle(Op::SetEnabled(true)).unwrap();
+    apply(
+        &mut index,
+        vec![Change::Message(message("$3", ROOM, ALICE, 3, "three"))],
+    );
+    assert_eq!(find(&index, filter("one")), Vec::<String>::new());
+    assert_eq!(find(&index, filter("three")), ids(&["$3"]));
+}
+
+#[test]
+fn the_stored_choice_counts_only_until_one_is_made() {
+    let mut index = Index::in_memory().unwrap();
+    assert!(!index.state().unwrap().settled);
+    index.handle(Op::SetDefault(false)).unwrap();
+    let state = index.state().unwrap();
+    assert!(state.settled && !state.enabled);
+    // A choice made stays, whatever default comes after it.
+    index.handle(Op::SetDefault(true)).unwrap();
+    assert!(!index.enabled().unwrap());
+    index.handle(Op::SetEnabled(true)).unwrap();
+    index.handle(Op::SetDefault(false)).unwrap();
+    assert!(index.enabled().unwrap());
+    // A reset keeps it.
+    index.reset(false).unwrap();
+    assert!(index.state().unwrap().settled);
+}
+
+#[test]
+fn the_file_opens_again() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    {
+        let mut index = Index::open(&path, Journal::Wal).unwrap();
+        apply(
+            &mut index,
+            vec![Change::Message(message("$1", ROOM, ALICE, 1, "kept"))],
+        );
+    }
+    let index = Index::open(&path, Journal::Wal).unwrap();
+    assert_eq!(find(&index, filter("kept")), ids(&["$1"]));
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_redaction_counts_in_its_own_room_whatever_another_room_redacted() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Redaction {
+                room_id: OTHER.to_owned(),
+                event_id: "$same".to_owned(),
+            },
+            Change::Redaction {
+                room_id: ROOM.to_owned(),
+                event_id: "$same".to_owned(),
+            },
+        ],
+    );
+    // The redacted message of the second room comes with its history later.
+    apply(
+        &mut index,
+        vec![Change::Message(message(
+            "$same",
+            ROOM,
+            BOB,
+            5,
+            "never again",
+        ))],
+    );
+    assert_eq!(find(&index, filter("never")), Vec::<String>::new());
+}
+
+#[test]
+fn an_index_of_an_earlier_schema_is_made_again() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-earlier-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    {
+        let mut index = Index::open(&path, Journal::Wal).unwrap();
+        assert!(index.claim("@owner:test DEVICE").unwrap());
+        index.handle(Op::SetEnabled(false)).unwrap();
+        index
+            .handle(Op::Pick {
+                room_id: ROOM.to_owned(),
+                picked: true,
+            })
+            .unwrap();
+        apply(
+            &mut index,
+            vec![Change::Message(message(
+                "$1",
+                ROOM,
+                BOB,
+                1,
+                "old zqxearliermark",
+            ))],
+        );
+        // As a development build left it.
+        index
+            .conn
+            .execute_batch("DROP TABLE cuts; PRAGMA user_version = 3;")
+            .unwrap();
+    }
+    let mut index = Index::open(&path, Journal::Wal).unwrap();
+    // Nothing of what it held, but whose it is, the choice and the picks.
+    assert_eq!(find(&index, filter("zqxearliermark")), Vec::<String>::new());
+    assert!(!on_disk(&path, "zqxearliermark"));
+    assert!(index.claim("@owner:test DEVICE").unwrap());
+    assert!(index.settled().unwrap());
+    let state = match index.handle(Op::State).unwrap() {
+        Reply::State(state) => state,
+        other => panic!("{other:?}"),
+    };
+    assert!(!state.enabled);
+    assert_eq!(index.picked().unwrap(), vec![ROOM.to_owned()]);
+    assert!(matches!(
+        index.next_job(0).unwrap(),
+        Some(Job::Back { token: None, .. })
+    ));
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_index_from_a_newer_version_is_left_alone() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-newer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    {
+        let mut index = Index::open(&path, Journal::Wal).unwrap();
+        apply(
+            &mut index,
+            vec![Change::Message(message("$1", ROOM, BOB, 1, "kept words"))],
+        );
+        index
+            .conn
+            .execute_batch(&format!("PRAGMA user_version = {}", super::SCHEMA + 1))
+            .unwrap();
+    }
+    let error = Index::open(&path, Journal::Wal).err().expect("refused");
+    assert!(error.to_string().contains("newer version"), "{error}");
+    // Still the newer version's, with what it had.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, super::SCHEMA + 1);
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+    drop(conn);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_full_disk_fails_writes_and_keeps_what_the_index_has() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-full-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    let mut index = Index::open(&path, Journal::Wal).unwrap();
+    apply(
+        &mut index,
+        vec![Change::Message(message("$1", ROOM, BOB, 1, "kept words"))],
+    );
+    // No room for one more page, as on a full disk.
+    index
+        .conn
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    let pages: i64 = index
+        .conn
+        .query_row("PRAGMA page_count", [], |r| r.get(0))
+        .unwrap();
+    index
+        .conn
+        .execute_batch(&format!("PRAGMA max_page_count = {pages}"))
+        .unwrap();
+    let many: Vec<Change> = (0..500)
+        .map(|i| {
+            Change::Message(message(
+                &format!("$m{i}"),
+                ROOM,
+                BOB,
+                10 + i,
+                &format!("more words {i:0>200}"),
+            ))
+        })
+        .collect();
+    let written = index.handle(Op::Apply {
+        changes: many,
+        heads: Vec::new(),
+        progress: None,
+        joined: Vec::new(),
+        seen: None,
+    });
+    assert!(written.is_err(), "a write past the limit went through");
+    // Nothing of the batch, all of what was there, and searches answer.
+    assert_eq!(find(&index, filter("more")), Vec::<String>::new());
+    assert_eq!(find(&index, filter("kept")), ids(&["$1"]));
+    // Once there is room again, writes go through.
+    index
+        .conn
+        .execute_batch("PRAGMA max_page_count = 1073741823")
+        .unwrap();
+    apply(
+        &mut index,
+        vec![Change::Message(message("$2", ROOM, BOB, 2, "kept again"))],
+    );
+    assert_eq!(find(&index, filter("kept")).len(), 2);
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Whether `marker` is anywhere in the bytes of the index's files: the
+/// database, its write-ahead log and its journal.
+fn on_disk(path: &std::path::Path, marker: &str) -> bool {
+    ["", "-wal", "-journal"].iter().any(|suffix| {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        std::fs::read(file)
+            .map(|bytes| bytes.windows(marker.len()).any(|w| w == marker.as_bytes()))
+            .unwrap_or(false)
+    })
+}
+
+#[test]
+fn deleted_text_leaves_the_files() {
+    for journal in [Journal::Wal, Journal::Truncate] {
+        let dir = std::env::temp_dir().join(format!(
+            "dirac-index-scrub-{}-{journal:?}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("search.sqlite3");
+        let mut index = Index::open(&path, journal).unwrap();
+        // Enough messages around the markers that pages are shared.
+        let filler: Vec<Change> = (0..300)
+            .map(|i| {
+                Change::Message(message(
+                    &format!("$f{i}"),
+                    if i % 2 == 0 { ROOM } else { OTHER },
+                    BOB,
+                    10 + i,
+                    "plain filler words",
+                ))
+            })
+            .collect();
+        apply(&mut index, filler);
+        apply(
+            &mut index,
+            vec![
+                Change::Message(message("$said", ROOM, ALICE, 1_000, "hello zqxbodymark")),
+                Change::Edit(edit("$edit", "$said", ALICE, 1_001, "hello zqxeditmark")),
+                Change::Message(message("$gone", OTHER, ALICE, 1_002, "bye zqxroommark")),
+                Change::Message(message("$last", ROOM, BOB, 1_003, "see zqxresetmark")),
+            ],
+        );
+        for marker in ["zqxbodymark", "zqxeditmark", "zqxroommark", "zqxresetmark"] {
+            assert!(on_disk(&path, marker), "{journal:?} {marker} written");
+        }
+
+        apply(
+            &mut index,
+            vec![Change::Redaction {
+                room_id: ROOM.to_owned(),
+                event_id: "$said".to_owned(),
+            }],
+        );
+        for marker in ["zqxbodymark", "zqxeditmark"] {
+            assert!(!on_disk(&path, marker), "{journal:?} {marker} redacted");
+        }
+        index
+            .conn
+            .execute("INSERT INTO fts (fts) VALUES ('integrity-check')", [])
+            .unwrap();
+        assert_eq!(find(&index, filter("hello")), Vec::<String>::new());
+        assert_eq!(find(&index, filter("filler")).len(), 100);
+        assert!(on_disk(&path, "zqxroommark"), "{journal:?} the rest stays");
+
+        index
+            .handle(Op::Forget {
+                room_id: OTHER.to_owned(),
+            })
+            .unwrap();
+        assert!(!on_disk(&path, "zqxroommark"), "{journal:?} forgotten");
+        assert!(on_disk(&path, "zqxresetmark"), "{journal:?} the rest stays");
+
+        index
+            .conn
+            .execute("INSERT INTO fts (fts) VALUES ('integrity-check')", [])
+            .unwrap();
+        index.handle(Op::Reset { keep_picks: true }).unwrap();
+        assert!(!on_disk(&path, "zqxresetmark"), "{journal:?} reset");
+        drop(index);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
+fn a_large_room_deleted_at_once_leaves_no_words() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-bulk-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    let mut index = Index::open(&path, Journal::Wal).unwrap();
+    let count = super::BULK_FORGET + 10;
+    let changes: Vec<Change> = (0..count * 2)
+        .map(|i| {
+            let (room, text) = if i % 2 == 0 {
+                (OTHER, format!("gone zqxbulk{i}mark"))
+            } else {
+                (ROOM, "kept words".to_owned())
+            };
+            Change::Message(message(&format!("$b{i}"), room, BOB, 10 + i as u64, &text))
+        })
+        .collect();
+    apply(&mut index, changes);
+    assert!(on_disk(&path, "zqxbulk0mark"));
+    index
+        .handle(Op::Forget {
+            room_id: OTHER.to_owned(),
+        })
+        .unwrap();
+    for i in [0, 2, count, count * 2 - 2] {
+        assert!(!on_disk(&path, &format!("zqxbulk{i}mark")), "{i} forgotten");
+    }
+    index
+        .conn
+        .execute("INSERT INTO fts (fts) VALUES ('integrity-check')", [])
+        .unwrap();
+    assert_eq!(find(&index, filter("gone")), Vec::<String>::new());
+    assert_eq!(find(&index, filter("kept")).len(), 100);
+    // Deletes one by one again afterwards.
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$late", ROOM, BOB, 1, "later zqxlatemark")),
+            Change::Redaction {
+                room_id: ROOM.to_owned(),
+                event_id: "$late".to_owned(),
+            },
+        ],
+    );
+    let secure: i64 = index
+        .conn
+        .query_row(
+            "SELECT v FROM fts_config WHERE k = 'secure-delete'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(secure, 1);
+    assert!(!on_disk(&path, "zqxlatemark"));
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_index_is_its_owners_alone() {
+    let mut index = Index::in_memory().unwrap();
+    assert!(
+        index.claim("@alice:test DEVICEA").unwrap(),
+        "a new index is claimed"
+    );
+    assert!(index.claim("@alice:test DEVICEA").unwrap());
+    assert!(
+        !index.claim("@bob:test DEVICEB").unwrap(),
+        "another account's"
+    );
+    assert!(
+        !index.claim("@alice:test DEVICEC").unwrap(),
+        "another login's"
+    );
+    // Destroyed, it is nobody's.
+    index.handle(Op::Destroy).unwrap();
+    assert!(index.claim("@bob:test DEVICEB").unwrap());
+
+    // What an index holds that nobody claimed is nobody's to take.
+    let mut unowned = Index::in_memory().unwrap();
+    apply(
+        &mut unowned,
+        vec![Change::Message(message(
+            "$1",
+            ROOM,
+            ALICE,
+            1,
+            "left behind",
+        ))],
+    );
+    assert!(!unowned.claim("@bob:test DEVICEB").unwrap());
+    let mut chosen = Index::in_memory().unwrap();
+    chosen.handle(Op::SetEnabled(false)).unwrap();
+    assert!(!chosen.claim("@bob:test DEVICEB").unwrap());
+}
+
+#[test]
+fn what_was_read_before_a_room_was_cut_stays_out() {
+    let mut index = Index::in_memory().unwrap();
+    let cuts = |index: &mut Index| match index.handle(Op::Cuts).unwrap() {
+        Reply::Count(n) => n,
+        other => panic!("{other:?}"),
+    };
+    let write = |index: &mut Index, seen: u64, changes: Vec<Change>, joined: Vec<String>| {
+        index
+            .handle(Op::Apply {
+                changes,
+                heads: vec![],
+                progress: None,
+                joined,
+                seen: Some(seen),
+            })
+            .unwrap();
+    };
+    let first = cuts(&mut index);
+    write(
+        &mut index,
+        first,
+        vec![Change::Message(message("$1", ROOM, ALICE, 1, "kept apart"))],
+        vec![],
+    );
+    // A message decrypted from before the room's deletion, written after
+    // it, does not bring its text back; one read after it is taken.
+    let before = cuts(&mut index);
+    let Reply::Count(cut) = index
+        .handle(Op::Forget {
+            room_id: ROOM.to_owned(),
+        })
+        .unwrap()
+    else {
+        panic!("a forget answers its cut");
+    };
+    assert_eq!(cut, before + 1);
+    write(
+        &mut index,
+        before,
+        vec![Change::Message(message(
+            "$2",
+            ROOM,
+            ALICE,
+            2,
+            "kept apart again",
+        ))],
+        vec![],
+    );
+    assert_eq!(find(&index, filter("kept")), Vec::<String>::new());
+    write(
+        &mut index,
+        cut,
+        vec![Change::Message(message("$3", ROOM, ALICE, 3, "kept anew"))],
+        vec![],
+    );
+    assert_eq!(find(&index, filter("kept")), ids(&["$3"]));
+
+    // A sync that said the account was in a room, read before it left,
+    // does not open it again.
+    let before = cuts(&mut index);
+    index
+        .handle(Op::Leave {
+            room_id: ROOM.to_owned(),
+            forget: false,
+        })
+        .unwrap();
+    write(
+        &mut index,
+        before,
+        vec![Change::Message(message("$4", ROOM, ALICE, 4, "kept late"))],
+        vec![ROOM.to_owned()],
+    );
+    let after = cuts(&mut index);
+    write(
+        &mut index,
+        after,
+        vec![Change::Message(message(
+            "$5",
+            ROOM,
+            ALICE,
+            5,
+            "kept closed",
+        ))],
+        vec![],
+    );
+    assert_eq!(text_of(&index, "$4"), None);
+    assert_eq!(text_of(&index, "$5"), None, "the room stayed open");
+
+    // Nothing read before a reset is written after it, but a redaction is
+    // taken whenever it was read.
+    let mut index = Index::in_memory().unwrap();
+    let before = cuts(&mut index);
+    index.handle(Op::Reset { keep_picks: false }).unwrap();
+    write(
+        &mut index,
+        before,
+        vec![Change::Message(message(
+            "$6",
+            OTHER,
+            ALICE,
+            6,
+            "kept reset",
+        ))],
+        vec![],
+    );
+    assert_eq!(text_of(&index, "$6"), None);
+    let after = cuts(&mut index);
+    write(
+        &mut index,
+        after,
+        vec![Change::Message(message(
+            "$7",
+            ROOM,
+            ALICE,
+            7,
+            "kept redacted",
+        ))],
+        vec![],
+    );
+    index
+        .handle(Op::Forget {
+            room_id: ROOM.to_owned(),
+        })
+        .unwrap();
+    write(
+        &mut index,
+        after,
+        vec![Change::Redaction {
+            room_id: ROOM.to_owned(),
+            event_id: "$8".to_owned(),
+        }],
+        vec![],
+    );
+    let last = cuts(&mut index);
+    write(
+        &mut index,
+        last,
+        vec![Change::Message(message(
+            "$8",
+            ROOM,
+            ALICE,
+            8,
+            "kept redacted",
+        ))],
+        vec![],
+    );
+    assert_eq!(
+        text_of(&index, "$8"),
+        None,
+        "the redaction read before the cut was lost"
+    );
+}
+
+#[test]
+fn only_a_redaction_that_removes_text_scrubs_the_files() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-scrub-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    let wal = dir.join("search.sqlite3-wal");
+    let log = || std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+    let mut index = Index::open(&path, Journal::Wal).unwrap();
+    let redaction = |event_id: &str| Change::Redaction {
+        room_id: ROOM.to_owned(),
+        event_id: event_id.to_owned(),
+    };
+    apply(
+        &mut index,
+        vec![Change::Message(message(
+            "$1",
+            ROOM,
+            ALICE,
+            1,
+            "scrubbed soon",
+        ))],
+    );
+    assert!(log() > 0);
+    // Nothing to remove: the log is left as it is.
+    apply(&mut index, vec![redaction("$unknown")]);
+    assert!(log() > 0, "a redaction of nothing scrubbed the files");
+    // Text removed: written out of the log at once.
+    apply(&mut index, vec![redaction("$1")]);
+    assert_eq!(log(), 0);
+    // The same redaction again removes nothing more.
+    apply(
+        &mut index,
+        vec![Change::Message(message("$2", ROOM, ALICE, 2, "kept"))],
+    );
+    apply(&mut index, vec![redaction("$1")]);
+    assert!(log() > 0, "a repeated redaction scrubbed the files");
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn removals_are_counted_for_the_results_shown() {
+    let mut index = Index::in_memory().unwrap();
+    let removals = |index: &mut Index| match index.handle(Op::State).unwrap() {
+        Reply::State(state) => state.removals,
+        other => panic!("{other:?}"),
+    };
+    apply(
+        &mut index,
+        vec![Change::Message(message("$1", ROOM, ALICE, 1, "shown"))],
+    );
+    assert_eq!(removals(&mut index), 0);
+    let redaction = |id: &str| Change::Redaction {
+        room_id: ROOM.to_owned(),
+        event_id: id.to_owned(),
+    };
+    // A redaction of nothing shown changes nothing.
+    apply(&mut index, vec![redaction("$unknown")]);
+    assert_eq!(removals(&mut index), 0);
+    apply(&mut index, vec![redaction("$1")]);
+    assert_eq!(removals(&mut index), 1);
+    index
+        .handle(Op::Forget {
+            room_id: OTHER.to_owned(),
+        })
+        .unwrap();
+    assert_eq!(removals(&mut index), 2);
+    index.handle(Op::Reset { keep_picks: false }).unwrap();
+    assert_eq!(removals(&mut index), 3);
+    index.handle(Op::Destroy).unwrap();
+    assert!(removals(&mut index) > 3);
+}

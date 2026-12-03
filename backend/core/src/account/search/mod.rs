@@ -1,0 +1,1949 @@
+//! Message search on this device: the index of what the homeserver cannot
+//! search for the account, kept by the backend.
+//!
+//! Every encrypted room's messages go in as the sync brings them, read with
+//! this device's keys; what was sent before this device existed is a room's
+//! history and goes in only for a room the user picked. A picked room (an
+//! unencrypted one too) has its history fetched from the homeserver, page by
+//! page from its newest event back to its first, and is kept complete from
+//! then on: what a sync skips is fetched back to the newest event the index
+//! had. An event this device cannot read yet is kept as it came and read
+//! again when its key arrives.
+//!
+//! Nothing here relies on the SDK's event cache: the index keeps where each
+//! room's history got to itself, so an update of the SDK that drops its
+//! caches costs the index nothing.
+//!
+//! On native hosts the index is a SQLite file among the account's stores,
+//! run on a thread of its own. On the web the host keeps it, in a worker that
+//! can hold the browser's file handle, and is sent the same requests.
+
+mod extract;
+
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    future::IntoFuture,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use dirac_index::model::{Change, Head, Job, Op, Progress, Reply, Sealed};
+use dirac_protocol::{
+    BackendError, ErrorCode,
+    search::{
+        EmojiAlias, EmojiParams, ForgetRoomParams, IndexState, IndexUnavailable, MessageParams,
+        PickRoomParams, ResetIndexParams, SearchFilter, SearchHit, SearchPage, SearchParams,
+        SetIndexingParams, SuggestParams,
+    },
+};
+use futures_util::StreamExt;
+use matrix_sdk::{
+    Room, RoomState,
+    ruma::{
+        MilliSecondsSinceUnixEpoch, OwnedUserId,
+        api::{Direction, client::message::get_message_events},
+        events::{AnySyncTimelineEvent, AnyTimelineEvent},
+        serde::Raw,
+    },
+    sleep::sleep,
+    sync::RoomUpdates,
+};
+use serde_json::Value;
+#[cfg(not(target_family = "wasm"))]
+use tokio::sync::oneshot;
+use tokio::sync::{Notify, broadcast, watch};
+
+use self::extract::{ENCRYPTED, change_of, sealed_of};
+use super::Active;
+use crate::{conn::Emitter, error::Result, host::Host, util::raw_value};
+
+/// The file of the index, among the account's stores.
+#[cfg(not(target_family = "wasm"))]
+const FILE: &str = "search.sqlite3";
+/// The most events a page of history asks the homeserver for.
+const PAGE_LIMIT: u32 = 100;
+/// The pause between two pages of history, so that fetching history never
+/// crowds out the sync and the user's own requests.
+/// How long a page of history may take: one try, then the job's own
+/// back-off, so that one room's trouble does not hold up the others.
+const PAGE_DEADLINE: Duration = Duration::from_secs(60);
+const PAGE_PAUSE: Duration = Duration::from_millis(250);
+/// How long the history fetcher sleeps when it has nothing to do, at most.
+const IDLE: Duration = Duration::from_secs(60);
+/// How long a key that was asked of the backup is given to arrive.
+const BACKUP_WAIT: Duration = Duration::from_secs(2);
+/// How often the events that still wait for their keys are tried again, and
+/// how many at a time: a try asks the backup for keys it may have.
+const RETRY_SEALED_EVERY: Duration = Duration::from_secs(5 * 60);
+const RETRY_SEALED: u32 = 100;
+/// How long the state stream lets changes gather before it reads the state
+/// again.
+const STATE_PAUSE: Duration = Duration::from_millis(500);
+/// How many syncs' worth of updates wait for the index at most: while the
+/// account's choice to index is not known, or the index is slow. What comes
+/// beyond them is fetched again for the picked rooms.
+const QUEUED_UPDATES: usize = 1000;
+/// How long a request to the index's own thread may take at most.
+#[cfg(not(target_family = "wasm"))]
+const INDEX_ANSWER: Duration = Duration::from_secs(60);
+/// Redactions of batches that could not be written, kept for the next.
+const HELD_REDACTIONS: usize = 100_000;
+/// How many sealed events of the sessions whose keys arrived are read again
+/// at a time.
+const SEALED_PAGE: u32 = 200;
+
+fn now_ms() -> u64 {
+    MilliSecondsSinceUnixEpoch::now().get().into()
+}
+
+/// How long a room whose history failed `failures` times in a row waits
+/// before the next try: half a minute, doubling up to an hour.
+fn backoff(failures: u32) -> u64 {
+    let base: u64 = 30_000;
+    base.saturating_mul(1 << failures.saturating_sub(1).min(7))
+        .min(3_600_000)
+}
+
+/// Why a page of history could not be fetched, and how long the homeserver
+/// asked to wait before the next try, where it said.
+struct FetchFailure {
+    message: String,
+    wait_ms: Option<u64>,
+}
+
+impl From<String> for FetchFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            wait_ms: None,
+        }
+    }
+}
+
+/// When a room whose history failed `failures` times in a row is tried
+/// again: after its back-off, or after the wait the homeserver asked for
+/// when that is longer.
+fn retry_at(now: u64, failures: u32, wait_ms: Option<u64>) -> u64 {
+    now + backoff(failures).max(wait_ms.unwrap_or(0))
+}
+
+/// Why a request to the index failed.
+enum IndexError {
+    /// There is no index here.
+    Unavailable(IndexUnavailable),
+    Failed(String),
+}
+
+impl From<IndexError> for BackendError {
+    fn from(error: IndexError) -> Self {
+        match error {
+            IndexError::Unavailable(IndexUnavailable::NoStorage) => BackendError::new(
+                ErrorCode::Unsupported,
+                "this device cannot keep a search index",
+            ),
+            IndexError::Unavailable(IndexUnavailable::Opening) => BackendError::new(
+                ErrorCode::Storage,
+                "the search index is starting again; try again in a moment",
+            ),
+            IndexError::Unavailable(_) => {
+                BackendError::new(ErrorCode::Storage, "the search index could not be opened")
+            }
+            IndexError::Failed(message) => {
+                BackendError::new(ErrorCode::Storage, format!("search index: {message}"))
+            }
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+type Pending = (Op, oneshot::Sender<std::result::Result<Reply, String>>);
+
+/// Where requests to the index go.
+enum Transport {
+    /// A thread of the backend's own that holds the database.
+    #[cfg(not(target_family = "wasm"))]
+    Thread {
+        requests: Mutex<Option<std::sync::mpsc::Sender<Pending>>>,
+        /// Told when the thread has closed the database.
+        closed: Mutex<Option<oneshot::Receiver<()>>>,
+        /// Set when the database could not be opened.
+        failed: Arc<Mutex<Option<String>>>,
+    },
+    /// The host keeps the index.
+    Host {
+        host: Arc<dyn Host>,
+        slot: String,
+        /// The account the index is for (see [`owner_of`]).
+        owner: String,
+        /// A login's: whatever the slot holds is deleted before the claim.
+        fresh: bool,
+        /// Whether the index is known to be this account's (`Op::Claim`);
+        /// nothing else is asked of it before.
+        claimed: tokio::sync::Mutex<bool>,
+    },
+    /// This host cannot keep one.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    None,
+}
+
+/// Makes the folder of the index file at `path`, and the file, readable by
+/// the user alone, as the saved key exports are. SQLite gives the journals
+/// it makes the file's mode.
+#[cfg(not(target_family = "wasm"))]
+fn private_index(path: &std::path::Path) -> std::io::Result<()> {
+    let mut folder = std::fs::DirBuilder::new();
+    folder.recursive(true);
+    let Some(dir) = path.parent() else {
+        return Ok(());
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        folder.mode(0o700);
+        folder.create(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        // Journals left by a version that did not do this.
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut journal = path.as_os_str().to_owned();
+            journal.push(suffix);
+            match std::fs::set_permissions(&journal, std::fs::Permissions::from_mode(0o600)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    folder.create(dir)
+}
+
+/// Opens the index at `path` for `owner`, made private to the user. One
+/// that is not `owner`'s is deleted unread and made again.
+#[cfg(not(target_family = "wasm"))]
+fn open_owned(
+    path: &std::path::Path,
+    owner: &str,
+) -> std::result::Result<dirac_index::Index, String> {
+    let open = || -> std::result::Result<dirac_index::Index, String> {
+        private_index(path).map_err(|e| e.to_string())?;
+        dirac_index::Index::open(path, dirac_index::Journal::Wal).map_err(|e| e.to_string())
+    };
+    let mut index = open()?;
+    if index.claim(owner).map_err(|e| e.to_string())? {
+        return Ok(index);
+    }
+    tracing::info!("deleting a search index another account left");
+    drop(index);
+    remove_index_files(path).map_err(|e| e.to_string())?;
+    index = open()?;
+    if index.claim(owner).map_err(|e| e.to_string())? {
+        Ok(index)
+    } else {
+        Err("the index of another account could not be deleted".to_owned())
+    }
+}
+
+/// Deletes the index file at `path` and its journals, where they are.
+#[cfg(not(target_family = "wasm"))]
+fn remove_index_files(path: &std::path::Path) -> std::io::Result<()> {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match std::fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The index of one account.
+pub(crate) struct SearchIndex {
+    transport: Transport,
+    /// Bumped whenever the index changed, for the state stream.
+    changed: watch::Sender<u64>,
+    /// Wakes the history fetcher.
+    wake: Notify,
+    /// Whether indexing is on, as the index says.
+    enabled: watch::Sender<bool>,
+    /// Whether a choice to index or not was made for the account. Until it
+    /// is, nothing is written: what the sync brings waits.
+    settled: watch::Sender<bool>,
+    /// Messages sent before this time are the history of their room, and
+    /// go in only for a room picked for it: when this device came to be,
+    /// or, while that is unknown, when the live feed started.
+    cutoff: Mutex<Option<u64>>,
+    /// The rooms picked for their history.
+    picked: Mutex<HashSet<String>>,
+    /// The latest cut (`Op::Cuts`) this backend knows of: what is read
+    /// from now on is written under it.
+    cuts: std::sync::atomic::AtomicU64,
+    /// Rooms forgotten whose rows the index could not delete yet: tried
+    /// again with every sync.
+    unpurged: Mutex<HashSet<String>>,
+    /// Redactions of batches the index could not write: written with the
+    /// next one. What else those batches had is fetched again for the
+    /// picked rooms (`missed`).
+    unapplied: Mutex<Vec<Change>>,
+    /// A batch of the live feed could not be written.
+    missed: std::sync::atomic::AtomicBool,
+}
+
+/// Who an index is for: the account's user ID and this device. A login
+/// on the slot of an account that was removed, or a new login of the same
+/// user, is someone else, and the index it finds is deleted unread.
+pub(crate) fn owner_of(client: &matrix_sdk::Client) -> String {
+    format!(
+        "{} {}",
+        client.user_id().map(|id| id.as_str()).unwrap_or_default(),
+        client.device_id().map(|id| id.as_str()).unwrap_or_default()
+    )
+}
+
+impl SearchIndex {
+    /// Opens the index of the account in `slot`, for `owner`: on its own
+    /// thread on a native host, through the host where it keeps the index.
+    /// An index that is not `owner`'s, as a former account of the slot may
+    /// have left, is deleted before anything is read from it; for a `fresh`
+    /// login, whatever the slot holds is.
+    pub(crate) fn open(host: &Arc<dyn Host>, slot: &str, owner: String, fresh: bool) -> Arc<Self> {
+        let transport = if host.keeps_search_index() {
+            Transport::Host {
+                host: host.clone(),
+                slot: slot.to_owned(),
+                owner,
+                fresh,
+                claimed: tokio::sync::Mutex::new(false),
+            }
+        } else {
+            Self::own_transport(host.as_ref(), slot, owner, fresh)
+        };
+        Arc::new(Self {
+            transport,
+            changed: watch::channel(0).0,
+            wake: Notify::new(),
+            enabled: watch::channel(true).0,
+            settled: watch::channel(false).0,
+            cutoff: Mutex::new(None),
+            picked: Mutex::new(HashSet::new()),
+            cuts: std::sync::atomic::AtomicU64::new(0),
+            unpurged: Mutex::new(HashSet::new()),
+            unapplied: Mutex::new(Vec::new()),
+            missed: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn own_transport(host: &dyn Host, slot: &str, owner: String, fresh: bool) -> Transport {
+        let path = std::path::PathBuf::from(host.store_location(slot)).join(FILE);
+        let (requests, received) = std::sync::mpsc::channel::<Pending>();
+        let (closed_tx, closed) = oneshot::channel();
+        let failed = Arc::new(Mutex::new(None));
+        let failure = failed.clone();
+        let started = std::thread::Builder::new()
+            .name("search-index".to_owned())
+            .spawn(move || {
+                let opened = if fresh {
+                    remove_index_files(&path).map_err(|e| e.to_string())
+                } else {
+                    Ok(())
+                }
+                .and_then(|()| open_owned(&path, &owner));
+                match opened {
+                    Ok(mut index) => {
+                        for (op, reply) in received {
+                            let _ = reply.send(index.handle(op).map_err(|e| e.to_string()));
+                        }
+                        if let Err(error) = index.tidy() {
+                            tracing::warn!(%error, "could not tidy the search index");
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "could not open the search index");
+                        *failure.lock().unwrap() = Some(error.clone());
+                        for (_, reply) in received {
+                            let _ = reply.send(Err(error.clone()));
+                        }
+                    }
+                }
+                let _ = closed_tx.send(());
+            });
+        if let Err(error) = started {
+            tracing::error!(%error, "could not start the search index");
+            return Transport::None;
+        }
+        Transport::Thread {
+            requests: Mutex::new(Some(requests)),
+            closed: Mutex::new(Some(closed)),
+            failed,
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn own_transport(_host: &dyn Host, _slot: &str, _owner: String, _fresh: bool) -> Transport {
+        Transport::None
+    }
+
+    /// Answers one request.
+    async fn run(&self, op: Op) -> std::result::Result<Reply, IndexError> {
+        match &self.transport {
+            #[cfg(not(target_family = "wasm"))]
+            Transport::Thread {
+                requests, failed, ..
+            } => {
+                if failed.lock().unwrap().is_some() {
+                    return Err(IndexError::Unavailable(IndexUnavailable::Failed));
+                }
+                let (tx, rx) = oneshot::channel();
+                let sent = requests
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|requests| requests.send((op, tx)).is_ok());
+                if !sent {
+                    return Err(IndexError::Failed("the index is closed".to_owned()));
+                }
+                // The thread answers in order; one stuck on a request is not
+                // waited for without end.
+                match matrix_sdk::timeout::timeout(rx, INDEX_ANSWER).await {
+                    Ok(Ok(reply)) => reply.map_err(IndexError::Failed),
+                    Ok(Err(_)) => Err(IndexError::Failed("the index is closed".to_owned())),
+                    Err(_) => Err(IndexError::Failed(
+                        "the search index did not answer in time".to_owned(),
+                    )),
+                }
+            }
+            Transport::Host {
+                host,
+                slot,
+                owner,
+                fresh,
+                claimed,
+            } => {
+                let failure = |e| match e {
+                    crate::host::IndexFailure::Unavailable(why) => IndexError::Unavailable(why),
+                    crate::host::IndexFailure::Failed(message) => IndexError::Failed(message),
+                };
+                let claim = || async {
+                    let op = Op::Claim {
+                        owner: owner.clone(),
+                    };
+                    match host.search_index(slot, op).await.map_err(failure)? {
+                        Reply::Owned(owned) => Ok(owned),
+                        _ => Err(IndexError::Failed(
+                            "the index answered something else".to_owned(),
+                        )),
+                    }
+                };
+                {
+                    let mut claimed = claimed.lock().await;
+                    if !*claimed {
+                        if *fresh || !claim().await? {
+                            tracing::info!("deleting what the slot's search index held");
+                            host.clear_search_index(slot).await.map_err(failure)?;
+                            if !claim().await? {
+                                return Err(IndexError::Failed(
+                                    "the index of another account could not be deleted".to_owned(),
+                                ));
+                            }
+                        }
+                        *claimed = true;
+                    }
+                }
+                host.search_index(slot, op).await.map_err(failure)
+            }
+            Transport::None => Err(IndexError::Unavailable(IndexUnavailable::NoStorage)),
+        }
+    }
+
+    /// Runs a request that changes the index.
+    async fn change(&self, op: Op) -> std::result::Result<Reply, IndexError> {
+        let cuts = matches!(op, Op::Leave { .. } | Op::Forget { .. } | Op::Reset { .. });
+        let reply = self.run(op).await;
+        if cuts && let Ok(Reply::Count(cut)) = &reply {
+            self.cuts
+                .fetch_max(*cut, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.changed.send_modify(|n| *n += 1);
+        reply
+    }
+
+    /// Deletes what the index has of a forgotten room.
+    async fn purge(&self, room_id: &str) -> std::result::Result<(), IndexError> {
+        self.change(Op::Leave {
+            room_id: room_id.to_owned(),
+            forget: true,
+        })
+        .await?;
+        self.unpurged.lock().unwrap().remove(room_id);
+        Ok(())
+    }
+
+    /// Tries again to delete forgotten rooms the index kept.
+    async fn purge_again(&self) {
+        let rooms: Vec<String> = self.unpurged.lock().unwrap().iter().cloned().collect();
+        for room_id in rooms {
+            if let Err(error) = self.purge(&room_id).await {
+                let error = BackendError::from(error);
+                tracing::warn!(
+                    ?error,
+                    "could not delete a forgotten room from the search index"
+                );
+            }
+        }
+    }
+
+    /// Deletes what the index keeps of rooms the account forgot while a
+    /// deletion of them could not finish, as when the app closed before it
+    /// was tried again: the account no longer knows them.
+    async fn purge_forgotten(&self, client: &matrix_sdk::Client) {
+        let Ok(Reply::State(state)) = self.run(Op::State).await else {
+            return;
+        };
+        let indexed: Vec<String> = state.rooms.into_iter().map(|room| room.room_id).collect();
+        let known: HashSet<String> = client
+            .rooms()
+            .iter()
+            .map(|room| room.room_id().to_string())
+            .collect();
+        let gone = forgotten(&indexed, &known);
+        if gone.is_empty() {
+            return;
+        }
+        tracing::info!(
+            rooms = gone.len(),
+            "deleting forgotten rooms from the search index"
+        );
+        self.unpurged.lock().unwrap().extend(gone);
+        self.purge_again().await;
+    }
+
+    /// The cut what is read now is written under (`Op::Apply::seen`).
+    fn seen(&self) -> Option<u64> {
+        Some(self.cuts.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Reads what the rest of the backend keeps of the index: whether it is
+    /// on, and the rooms picked.
+    async fn load(&self) {
+        if let Ok(Reply::State(state)) = self.run(Op::State).await {
+            self.enabled.send_replace(state.enabled);
+            self.settled.send_replace(state.settled);
+        }
+        if let Ok(Reply::Rooms(rooms)) = self.run(Op::Picked).await {
+            *self.picked.lock().unwrap() = rooms.into_iter().collect();
+        }
+        if let Ok(Reply::Count(cut)) = self.run(Op::Cuts).await {
+            self.cuts
+                .fetch_max(cut, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn is_enabled(&self) -> bool {
+        *self.enabled.borrow()
+    }
+
+    /// Whether the account indexes: its choice is known, and it is on.
+    fn indexing(&self) -> bool {
+        *self.settled.borrow() && self.is_enabled()
+    }
+
+    /// See `cutoff`; before the live feed has one, now, which leaves out
+    /// the most.
+    fn cutoff(&self) -> u64 {
+        self.cutoff.lock().unwrap().unwrap_or_else(now_ms)
+    }
+
+    fn is_picked(&self, room_id: &str) -> bool {
+        self.picked.lock().unwrap().contains(room_id)
+    }
+
+    fn picked_rooms(&self) -> Vec<String> {
+        self.picked.lock().unwrap().iter().cloned().collect()
+    }
+
+    async fn apply(
+        &self,
+        changes: Vec<Change>,
+        heads: Vec<Head>,
+        progress: Option<Progress>,
+        joined: Vec<String>,
+        seen: Option<u64>,
+    ) -> bool {
+        let mut changes = changes;
+        let held = std::mem::take(&mut *self.unapplied.lock().unwrap());
+        if !held.is_empty() {
+            changes.splice(0..0, held);
+        }
+        if changes.is_empty() && heads.is_empty() && progress.is_none() {
+            return true;
+        }
+        let redactions: Vec<Change> = changes
+            .iter()
+            .filter(|change| matches!(change, Change::Redaction { .. }))
+            .cloned()
+            .collect();
+        let live = progress.is_none();
+        match self
+            .change(Op::Apply {
+                changes,
+                heads,
+                progress,
+                joined,
+                seen,
+            })
+            .await
+        {
+            Ok(_) => true,
+            // There is no index to write to.
+            Err(IndexError::Unavailable(_)) => false,
+            Err(IndexError::Failed(error)) => {
+                tracing::warn!(%error, "could not add to the search index");
+                // What removes text is never let go; the rest is fetched
+                // again where it can be.
+                let mut unapplied = self.unapplied.lock().unwrap();
+                if unapplied.len() + redactions.len() <= HELD_REDACTIONS {
+                    unapplied.extend(redactions);
+                }
+                if live {
+                    self.missed
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                false
+            }
+        }
+    }
+
+    /// Has every picked room brought up to date, for when what the sync
+    /// brought may have been missed.
+    async fn fill_picked(&self) {
+        for room_id in self.picked_rooms() {
+            let _ = self
+                .change(Op::AddGap {
+                    room_id,
+                    token: None,
+                })
+                .await;
+        }
+        self.wake.notify_one();
+    }
+
+    /// The state of the index, as the stream shows it.
+    async fn state(&self) -> IndexState {
+        match self.run(Op::State).await {
+            Ok(Reply::State(state)) => state,
+            Err(IndexError::Unavailable(why)) => IndexState {
+                enabled: self.is_enabled(),
+                settled: *self.settled.borrow(),
+                unavailable: Some(why),
+                rooms: Vec::new(),
+                removals: 0,
+            },
+            _ => IndexState {
+                enabled: self.is_enabled(),
+                settled: *self.settled.borrow(),
+                unavailable: Some(IndexUnavailable::Failed),
+                rooms: Vec::new(),
+                removals: 0,
+            },
+        }
+    }
+
+    /// Closes the index, for the end of the account's run: what is queued
+    /// is written first. Its stores can be deleted after this.
+    pub(crate) async fn close(&self) {
+        match &self.transport {
+            #[cfg(not(target_family = "wasm"))]
+            Transport::Thread {
+                requests, closed, ..
+            } => {
+                requests.lock().unwrap().take();
+                let closed = closed.lock().unwrap().take();
+                if let Some(closed) = closed
+                    && matrix_sdk::timeout::timeout(closed, Duration::from_secs(5))
+                        .await
+                        .is_err()
+                {
+                    tracing::warn!("the search index did not close in time");
+                }
+            }
+            // The index's worker may be gone, or stuck: the account does
+            // not wait on it for long.
+            Transport::Host { host, slot, .. } => {
+                if matrix_sdk::timeout::timeout(
+                    host.search_index(slot, Op::Close),
+                    Duration::from_secs(5),
+                )
+                .await
+                .is_err()
+                {
+                    tracing::warn!("the search index did not close in time");
+                }
+            }
+            Transport::None => {}
+        }
+    }
+}
+
+fn unexpected() -> BackendError {
+    BackendError::internal("the search index answered something else")
+}
+
+// Commands and the stream.
+impl Active {
+    /// Of `rooms`, those the account is in: nothing of another room is
+    /// searched, whatever the caller asks for.
+    fn joined_only(&self, rooms: Vec<String>) -> Vec<String> {
+        rooms
+            .into_iter()
+            .filter(|room_id| {
+                matrix_sdk::ruma::RoomId::parse(room_id.as_str())
+                    .ok()
+                    .and_then(|id| self.client.get_room(&id))
+                    .is_some_and(|room| room.state() == RoomState::Joined)
+            })
+            .collect()
+    }
+
+    pub(crate) async fn search_messages(&self, mut params: SearchParams) -> Result<SearchPage> {
+        params.filter.rooms = self.joined_only(params.filter.rooms);
+        match self.search.run(Op::Search(params)).await? {
+            // A room left while the index searched is not shown either.
+            Reply::Page(mut page) => {
+                page.results.retain(|hit| {
+                    hit.event
+                        .get("room_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|room_id| {
+                            !self.joined_only(vec![room_id.to_owned()]).is_empty()
+                        })
+                });
+                Ok(page)
+            }
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub(crate) async fn search_count(&self, mut filter: SearchFilter) -> Result<u64> {
+        filter.rooms = self.joined_only(filter.rooms);
+        match self.search.run(Op::Count(filter)).await? {
+            Reply::Count(n) => Ok(n),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub(crate) async fn search_suggest(&self, mut params: SuggestParams) -> Result<Vec<String>> {
+        params.rooms = self.joined_only(params.rooms);
+        match self.search.run(Op::Suggest(params)).await? {
+            Reply::Strings(list) => Ok(list),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub(crate) async fn search_emoji(&self, params: EmojiParams) -> Result<Vec<EmojiAlias>> {
+        match self.search.run(Op::Emoji(params)).await? {
+            Reply::Emoji(list) => Ok(list),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub(crate) async fn search_message(&self, params: MessageParams) -> Result<Option<SearchHit>> {
+        if self.joined_only(vec![params.room_id.clone()]).is_empty() {
+            return Ok(None);
+        }
+        match self.search.run(Op::Message(params)).await? {
+            Reply::Hit(hit) => Ok(hit),
+            _ => Err(unexpected()),
+        }
+    }
+
+    pub(crate) async fn search_pick_room(&self, params: PickRoomParams) -> Result<()> {
+        let room_id = Active::room_id(&params.room_id)?.to_string();
+        self.search
+            .change(Op::Pick {
+                room_id: room_id.clone(),
+                picked: params.picked,
+            })
+            .await?;
+        {
+            let mut picked = self.search.picked.lock().unwrap();
+            if params.picked {
+                picked.insert(room_id);
+            } else {
+                picked.remove(&room_id);
+            }
+        }
+        self.search.wake.notify_one();
+        Ok(())
+    }
+
+    /// The account forgot `room_id`: what the index has of it goes. If it
+    /// cannot now, it is tried again with every sync until it does.
+    pub(crate) async fn search_room_forgotten(&self, room_id: &str) -> Result<()> {
+        self.search.picked.lock().unwrap().remove(room_id);
+        match self.search.purge(room_id).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.search
+                    .unpurged
+                    .lock()
+                    .unwrap()
+                    .insert(room_id.to_owned());
+                Err(error.into())
+            }
+        }
+    }
+
+    pub(crate) async fn search_forget_room(&self, params: ForgetRoomParams) -> Result<()> {
+        self.search
+            .change(Op::Forget {
+                room_id: params.room_id.clone(),
+            })
+            .await?;
+        self.search.picked.lock().unwrap().remove(&params.room_id);
+        Ok(())
+    }
+
+    pub(crate) async fn search_reset(&self, params: ResetIndexParams) -> Result<()> {
+        self.search
+            .change(Op::Reset {
+                keep_picks: params.keep_picks,
+            })
+            .await?;
+        if !params.keep_picks {
+            self.search.picked.lock().unwrap().clear();
+        }
+        self.search.wake.notify_one();
+        Ok(())
+    }
+
+    pub(crate) async fn search_set_indexing(&self, params: SetIndexingParams) -> Result<()> {
+        let was = self.search.indexing();
+        if params.only_if_unset {
+            self.search.change(Op::SetDefault(params.enabled)).await?;
+            self.search.load().await;
+        } else {
+            self.search.change(Op::SetEnabled(params.enabled)).await?;
+            self.search.enabled.send_replace(params.enabled);
+            self.search.settled.send_replace(true);
+        }
+        if self.search.indexing() && !was {
+            // What came while it was off is fetched for the picked rooms.
+            self.search.fill_picked().await;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn search_index_stream(&self, emitter: &Emitter) -> Result<()> {
+        let mut changed = self.search.changed.subscribe();
+        let mut enabled = self.search.enabled.subscribe();
+        let mut settled = self.search.settled.subscribe();
+        let mut last: Option<IndexState> = None;
+        loop {
+            let state = self.search.state().await;
+            if last.as_ref() != Some(&state) {
+                emitter.snap(&state);
+                last = Some(state);
+            }
+            tokio::select! {
+                result = changed.changed() => if result.is_err() { return Ok(()) },
+                result = enabled.changed() => if result.is_err() { return Ok(()) },
+                result = settled.changed() => if result.is_err() { return Ok(()) },
+            }
+            sleep(STATE_PAUSE).await;
+            changed.borrow_and_update();
+            enabled.borrow_and_update();
+            settled.borrow_and_update();
+        }
+    }
+}
+
+/// The newest event of a room the index has seen, from the event as given.
+fn head_of(room_id: &str, event: &Value) -> Option<Head> {
+    Some(Head {
+        room_id: room_id.to_owned(),
+        event_id: event.get("event_id")?.as_str()?.to_owned(),
+        ts: event.get("origin_server_ts")?.as_u64()?,
+    })
+}
+
+fn is_sealed(event: &Value) -> bool {
+    event.get("type").and_then(Value::as_str) == Some(ENCRYPTED)
+}
+
+/// What one event changes in the index, as given; `None` for one it does
+/// not take.
+fn read_event(room_id: &str, event: &Value, me: &OwnedUserId) -> Option<Change> {
+    if is_sealed(event) {
+        sealed_of(room_id, event)
+            .map(Change::Sealed)
+            .or_else(|| extract::redacted_copy(room_id, event))
+    } else {
+        change_of(room_id, event, me)
+    }
+}
+
+/// The rooms of `indexed` the account does not know, `known`, which it
+/// forgot. None while it knows no room at all, as before its rooms load.
+fn forgotten(indexed: &[String], known: &HashSet<String>) -> Vec<String> {
+    if known.is_empty() {
+        return Vec::new();
+    }
+    indexed
+        .iter()
+        .filter(|room| !known.contains(*room))
+        .cloned()
+        .collect()
+}
+
+/// Starts what keeps the index: the live feed, the history fetcher and the
+/// second reading of sealed events. `updates` is subscribed before the sync
+/// starts, so that nothing it brings is missed.
+pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
+    use matrix_sdk::executor::spawn;
+    let setup = active.clone();
+    active.keep(spawn(async move {
+        setup.search.load().await;
+        setup.search.purge_forgotten(&setup.client).await;
+        // The app was closed, or the index off: what came meanwhile is
+        // fetched for the picked rooms.
+        if setup.search.indexing() {
+            setup.search.fill_picked().await;
+        }
+        let live = live(setup.clone(), updates);
+        let history = history(setup.clone());
+        let keys = keys(setup);
+        futures_util::join!(live, history, keys);
+    }));
+}
+
+/// Takes in what each sync brings.
+/// What the sync brought and the index has not taken in yet, in order.
+#[derive(Default)]
+struct Feed {
+    queue: Mutex<VecDeque<Received>>,
+    /// Some updates were let go: the queue was full.
+    lost: std::sync::atomic::AtomicBool,
+    /// The sync is over: nothing more comes.
+    closed: std::sync::atomic::AtomicBool,
+    ready: Notify,
+}
+
+/// Of a sync's updates, only the redactions and the rooms left.
+fn removals_only(mut updates: RoomUpdates) -> RoomUpdates {
+    let is_redaction = |event: &matrix_sdk::deserialized_responses::TimelineEvent| {
+        raw_value(event.raw()).is_some_and(|event| {
+            event.get("type").and_then(Value::as_str) == Some("m.room.redaction")
+        })
+    };
+    for update in updates.joined.values_mut() {
+        update.timeline.events.retain(|event| is_redaction(event));
+        update.timeline.limited = false;
+        update.account_data.clear();
+        update.ephemeral.clear();
+    }
+    for update in updates.left.values_mut() {
+        update.timeline.events.retain(|event| is_redaction(event));
+        update.account_data.clear();
+    }
+    updates.invited.clear();
+    updates.knocked.clear();
+    updates
+}
+
+/// One sync's updates, with the cut they were received under, and the
+/// account's choice to index then, where it was known.
+struct Received {
+    updates: RoomUpdates,
+    seen: Option<u64>,
+    enabled: Option<bool>,
+}
+
+/// Whether a sync's text is taken: only if indexing was on when it came,
+/// or the choice was not known yet, and is on now.
+fn takes_text(at_receipt: Option<bool>, now: bool) -> bool {
+    now && at_receipt != Some(false)
+}
+
+/// Moves what each sync brings into `feed` as it comes: the SDK keeps only
+/// a few syncs' worth for a reader that falls behind, and writing to the
+/// index can take a while.
+async fn drain(
+    feed: &Feed,
+    mut updates: broadcast::Receiver<RoomUpdates>,
+    seen: impl Fn() -> (Option<u64>, Option<bool>),
+) {
+    use std::sync::atomic::Ordering;
+    loop {
+        match updates.recv().await {
+            Ok(updates) => {
+                let (seen, enabled) = seen();
+                let mut queue = feed.queue.lock().unwrap();
+                // Past the limit a sync keeps only what removes text and
+                // the rooms left, which are small: they are never let go.
+                let updates = if queue.len() < QUEUED_UPDATES {
+                    updates
+                } else {
+                    feed.lost.store(true, Ordering::Relaxed);
+                    removals_only(updates)
+                };
+                queue.push_back(Received {
+                    updates,
+                    seen,
+                    enabled,
+                });
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                feed.lost.store(true, Ordering::Relaxed);
+            }
+            Err(broadcast::error::RecvError::Closed) => {
+                feed.closed.store(true, Ordering::Relaxed);
+                feed.ready.notify_one();
+                return;
+            }
+        }
+        feed.ready.notify_one();
+    }
+}
+
+async fn live(active: Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
+    let feed = Feed::default();
+    futures_util::join!(
+        drain(&feed, updates, || {
+            let search = &active.search;
+            let enabled = (*search.settled.borrow()).then(|| search.is_enabled());
+            (search.seen(), enabled)
+        }),
+        take_in(&active, &feed)
+    );
+}
+
+/// Takes in what each sync brings, from `feed`.
+async fn take_in(active: &Arc<Active>, feed: &Feed) {
+    use std::sync::atomic::Ordering;
+    let search = &active.search;
+    let started = now_ms();
+    // Unknown until the crypto store has this device; meanwhile the start
+    // of this feed stands in, which leaves out more, never less.
+    let mut created = device_creation(&active.client).await;
+    *search.cutoff.lock().unwrap() = Some(created.unwrap_or(started));
+    let mut settled = search.settled.subscribe();
+    loop {
+        // Until the account's choice is known nothing is written: what comes
+        // meanwhile waits in the feed.
+        if !*settled.borrow_and_update() {
+            tokio::select! {
+                changed = settled.changed() => if changed.is_err() { return },
+                () = feed.ready.notified() => if feed.closed.load(Ordering::Relaxed) { return },
+            }
+            continue;
+        }
+        // What was let go is fetched for the picked rooms; for the others it
+        // is lost, as it would be on a device that was off.
+        if feed.lost.swap(false, Ordering::Relaxed) | search.missed.swap(false, Ordering::Relaxed) {
+            tracing::warn!("the search index fell behind the sync, and missed some of it");
+            if search.indexing() {
+                search.fill_picked().await;
+            }
+        }
+        let next = feed.queue.lock().unwrap().pop_front();
+        search.purge_again().await;
+        let Some(Received {
+            updates,
+            seen,
+            enabled: at_receipt,
+        }) = next
+        else {
+            if feed.closed.load(Ordering::Relaxed) {
+                return;
+            }
+            feed.ready.notified().await;
+            continue;
+        };
+        // What a room left says last can still remove text: its redactions
+        // go in first.
+        let mut changes = Vec::new();
+        for (room_id, update) in &updates.left {
+            changes.extend(update.timeline.events.iter().filter_map(|event| {
+                let event = raw_value(event.raw())?;
+                read_event(room_id.as_str(), &event, &active.user_id)
+                    .filter(|change| matches!(change, Change::Redaction { .. }))
+            }));
+        }
+        // A room left takes nothing more; its picks and pending work go.
+        for room_id in updates.left.keys() {
+            let _ = search
+                .change(Op::Leave {
+                    room_id: room_id.to_string(),
+                    forget: false,
+                })
+                .await;
+            search.picked.lock().unwrap().remove(room_id.as_str());
+        }
+        // While indexing is off, and in rooms it does not take, redactions
+        // still go in: a room's rows may be from before.
+        let enabled = takes_text(at_receipt, search.is_enabled());
+        if enabled && created.is_none() {
+            created = device_creation(&active.client).await;
+            *search.cutoff.lock().unwrap() = Some(created.unwrap_or(started));
+        }
+        let cutoff = created.unwrap_or(started);
+        let mut heads = Vec::new();
+        let mut joined = Vec::new();
+        let mut gaps = false;
+        for (room_id, update) in updates.joined {
+            let room_id = room_id.as_str();
+            joined.push(room_id.to_owned());
+            let picked = search.is_picked(room_id);
+            let taken = enabled
+                && (picked
+                    || active
+                        .client
+                        .get_room(&update_room_id(room_id))
+                        .is_some_and(|room| room.encryption_state().is_encrypted()));
+            if !taken {
+                changes.extend(update.timeline.events.iter().filter_map(|event| {
+                    let event = raw_value(event.raw())?;
+                    read_event(room_id, &event, &active.user_id)
+                        .filter(|change| matches!(change, Change::Redaction { .. }))
+                }));
+                continue;
+            }
+            if picked && update.timeline.limited {
+                // Recorded against the head before the events below move it.
+                let _ = search
+                    .change(Op::AddGap {
+                        room_id: room_id.to_owned(),
+                        token: update.timeline.prev_batch.clone(),
+                    })
+                    .await;
+                gaps = true;
+            }
+            for event in &update.timeline.events {
+                let Some(event) = raw_value(event.raw()) else {
+                    continue;
+                };
+                if picked && let Some(head) = head_of(room_id, &event) {
+                    heads.push(head);
+                }
+                let Some(change) = read_event(room_id, &event, &active.user_id) else {
+                    continue;
+                };
+                let ts = event.get("origin_server_ts").and_then(Value::as_u64);
+                if taken_live(&change, ts, picked, cutoff) {
+                    changes.push(change);
+                }
+            }
+        }
+        search.apply(changes, heads, None, joined, seen).await;
+        if gaps {
+            search.wake.notify_one();
+        }
+    }
+}
+
+fn update_room_id(room_id: &str) -> matrix_sdk::ruma::OwnedRoomId {
+    matrix_sdk::ruma::OwnedRoomId::try_from(room_id).expect("the SDK gave a valid room ID")
+}
+
+/// What a page of history changes. Events this device cannot read are read
+/// at once with the keys it has, and once more a moment later with what the
+/// backup had.
+async fn read_page(
+    active: &Active,
+    room: &Room,
+    chunk: &[Raw<AnyTimelineEvent>],
+) -> Vec<(Value, Option<Change>)> {
+    let room_id = room.room_id().as_str();
+    let mut events: Vec<(Value, &Raw<AnyTimelineEvent>)> = chunk
+        .iter()
+        .filter_map(|raw| Some((raw_value(raw)?, raw)))
+        .collect();
+    let decrypt = async |events: &mut Vec<(Value, &Raw<AnyTimelineEvent>)>| {
+        for (event, source) in events.iter_mut() {
+            if !is_sealed(event) {
+                continue;
+            }
+            if let Ok(read) = room.decrypt_event(source.cast_ref_unchecked(), None).await
+                && let Some(read) = raw_value(read.raw())
+                && !is_sealed(&read)
+            {
+                *event = read;
+            }
+        }
+    };
+    decrypt(&mut events).await;
+    // A key this device lacks may be in the account's backup, and the
+    // failed attempt asked for it.
+    if events.iter().any(|(event, _)| is_sealed(event))
+        && active.client.encryption().backups().are_enabled().await
+    {
+        sleep(BACKUP_WAIT).await;
+        decrypt(&mut events).await;
+    }
+    events
+        .into_iter()
+        .map(|(event, _)| {
+            let change = read_event(room_id, &event, &active.user_id);
+            (event, change)
+        })
+        .collect()
+}
+
+/// Why a page of history could not be fetched.
+fn not_there(room: Option<&Room>) -> Option<String> {
+    match room.map(|room| room.state()) {
+        None => Some("This account is not in the room.".to_owned()),
+        Some(RoomState::Joined) => None,
+        Some(_) => Some("This account is not in the room.".to_owned()),
+    }
+}
+
+/// Asks the homeserver for one page of a room's history from `token`,
+/// backwards, once: a homeserver that limits the rate, or does not answer,
+/// gets the job's back-off rather than holding every room up.
+async fn page_of(
+    client: &matrix_sdk::Client,
+    room_id: &matrix_sdk::ruma::RoomId,
+    token: Option<String>,
+) -> std::result::Result<get_message_events::v3::Response, FetchFailure> {
+    let mut request = get_message_events::v3::Request::new(room_id.to_owned(), Direction::Backward);
+    request.from = token;
+    request.limit = PAGE_LIMIT.into();
+    let sent = client
+        .send(request)
+        .with_request_config(super::auth::at_once().timeout(PAGE_DEADLINE))
+        .into_future();
+    matrix_sdk::timeout::timeout(sent, PAGE_DEADLINE)
+        .await
+        .map_err(|_| FetchFailure::from("The homeserver did not answer in time.".to_owned()))?
+        .map_err(|e| {
+            let error = crate::error::IntoBackendError::into_backend_error(e);
+            FetchFailure {
+                wait_ms: error
+                    .matrix
+                    .as_ref()
+                    .and_then(|m| m.retry_after_ms)
+                    .map(u64::from),
+                message: error.message,
+            }
+        })
+}
+
+/// Fetches one page of a job.
+async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), FetchFailure> {
+    let seen = active.search.seen();
+    let (room_id, token, epoch) = match job {
+        Job::Back {
+            room_id,
+            token,
+            epoch,
+        } => (room_id, token, *epoch),
+        Job::Gap {
+            room_id,
+            token,
+            epoch,
+            ..
+        } => (room_id, token, *epoch),
+    };
+    let room = active.client.get_room(&update_room_id(room_id));
+    if let Some(error) = not_there(room.as_ref()) {
+        return Err(error.into());
+    }
+    let room = room.expect("checked above");
+    let response = page_of(&active.client, room.room_id(), token.clone()).await?;
+    let page = read_page(active, &room, &response.chunk).await;
+    // The first page from a room's newest event says where its head is.
+    let head = if token.is_none() {
+        page.first().and_then(|(event, _)| head_of(room_id, event))
+    } else {
+        None
+    };
+    let walked = walk(job, page, response.end)?;
+    let progress = match job {
+        Job::Back { .. } => Progress::Back {
+            room_id: room_id.clone(),
+            token: walked.token,
+            done: walked.done,
+            epoch,
+        },
+        Job::Gap { id, .. } => Progress::Gap {
+            id: *id,
+            token: walked.token,
+            done: walked.done,
+            epoch,
+        },
+    };
+    let changes = walked.changes;
+    active
+        .search
+        .apply(
+            changes,
+            head.into_iter().collect(),
+            Some(progress),
+            Vec::new(),
+            seen,
+        )
+        .await
+        .then_some(())
+        .ok_or_else(|| {
+            "the page could not be written to the index"
+                .to_owned()
+                .into()
+        })
+}
+
+/// What a page of history does for its job.
+#[derive(Debug, PartialEq)]
+struct Walked {
+    changes: Vec<Change>,
+    /// Where the next page starts; `None` when `done`.
+    token: Option<String>,
+    done: bool,
+}
+
+/// Takes a page of a job's history, which goes on at `end`. The history
+/// ends only where the homeserver gives no `end`: a page can be empty with
+/// more behind it. A stretch to fill ends at the event it was to reach,
+/// never by time: the times of a room's events need not follow its order.
+fn walk(
+    job: &Job,
+    page: Vec<(Value, Option<Change>)>,
+    end: Option<String>,
+) -> std::result::Result<Walked, String> {
+    let (token, stop_event) = match job {
+        Job::Back { token, .. } => (token, None),
+        Job::Gap {
+            token, stop_event, ..
+        } => (token, Some(stop_event.as_str())),
+    };
+    if end.is_some() && end == *token {
+        return Err("The homeserver gave the same page of history again.".to_owned());
+    }
+    let mut changes = Vec::new();
+    let mut reached = false;
+    for (event, change) in page {
+        if stop_event.is_some() && event.get("event_id").and_then(Value::as_str) == stop_event {
+            reached = true;
+            break;
+        }
+        changes.extend(change);
+    }
+    let done = reached || end.is_none();
+    Ok(Walked {
+        changes,
+        token: if done { None } else { end },
+        done,
+    })
+}
+
+/// Fetches the history of the picked rooms, a page at a time, taking turns.
+async fn history(active: Arc<Active>) {
+    let search = &active.search;
+    let mut enabled = search.enabled.subscribe();
+    let mut settled = search.settled.subscribe();
+    let mut failures: HashMap<String, u32> = HashMap::new();
+    loop {
+        if !(*enabled.borrow_and_update() && *settled.borrow_and_update()) {
+            tokio::select! {
+                changed = enabled.changed() => if changed.is_err() { return },
+                changed = settled.changed() => if changed.is_err() { return },
+            }
+            continue;
+        }
+        let now = now_ms();
+        let job = match search.run(Op::NextJob { now }).await {
+            Ok(Reply::Job(job)) => job,
+            // The index cannot be used: nothing to fetch for.
+            _ => None,
+        };
+        let Some(job) = job else {
+            tokio::select! {
+                _ = search.wake.notified() => {}
+                _ = sleep(IDLE) => {}
+            }
+            continue;
+        };
+        let room_id = match &job {
+            Job::Back { room_id, .. } | Job::Gap { room_id, .. } => room_id.clone(),
+        };
+        match fetch(&active, &job).await {
+            Ok(()) => {
+                failures.remove(&room_id);
+            }
+            Err(FetchFailure { message, wait_ms }) => {
+                let count = failures.entry(room_id.clone()).or_default();
+                *count += 1;
+                let count = *count;
+                tracing::info!(%room_id, error = %message, "could not fetch a page of history to index");
+                let recorded = search
+                    .change(Op::JobFailed {
+                        room_id,
+                        error: message,
+                        retry_at: retry_at(now_ms(), count, wait_ms),
+                    })
+                    .await;
+                if recorded.is_err() {
+                    // The index takes no writes, as when the disk is full,
+                    // and would hand out the same job at once: the fetcher
+                    // waits out the back-off itself rather than ask the
+                    // homeserver again and again.
+                    sleep(Duration::from_millis(retry_at(0, count, wait_ms))).await;
+                }
+            }
+        }
+        sleep(PAGE_PAUSE).await;
+    }
+}
+
+/// Reads again the events that waited for their keys.
+/// Reads sealed events that were read from the index under the cut
+/// `seen`.
+async fn unseal(active: &Active, sealed: Vec<Sealed>, seen: Option<u64>) {
+    if sealed.is_empty() {
+        return;
+    }
+    let mut changes = Vec::new();
+    let mut still = Vec::new();
+    let cutoff = active.search.cutoff();
+    for event in sealed {
+        // What was sent before this device existed goes in only for a
+        // picked room, however late it can be read.
+        if !active.search.is_picked(&event.room_id) && is_history(Some(event.ts), cutoff) {
+            changes.push(Change::Unsealed {
+                event_id: event.event_id,
+            });
+            continue;
+        }
+        let Some(room) = active.client.get_room(&update_room_id(&event.room_id)) else {
+            changes.push(Change::Unsealed {
+                event_id: event.event_id,
+            });
+            continue;
+        };
+        let Ok(raw) = Raw::<AnySyncTimelineEvent>::from_json_string(event.raw.clone()) else {
+            changes.push(Change::Unsealed {
+                event_id: event.event_id,
+            });
+            continue;
+        };
+        let read = match room.decrypt_event(raw.cast_ref_unchecked(), None).await {
+            Ok(read) => raw_value(read.raw()).filter(|read| !is_sealed(read)),
+            Err(_) => None,
+        };
+        match read {
+            Some(read) => match change_of(&event.room_id, &read, &active.user_id) {
+                Some(change) => changes.push(change),
+                None => changes.push(Change::Unsealed {
+                    event_id: event.event_id,
+                }),
+            },
+            None => still.push(event.event_id),
+        }
+    }
+    active
+        .search
+        .apply(changes, Vec::new(), None, Vec::new(), seen)
+        .await;
+    // Sealed events that could not be written stay sealed, and are read
+    // again with the next try.
+    if !still.is_empty() {
+        let _ = active
+            .search
+            .change(Op::SealedTried {
+                event_ids: still,
+                at: now_ms(),
+            })
+            .await;
+    }
+}
+
+/// Reads sealed events again when keys arrive, and now and then whatever
+/// still waits, which asks the backup for its keys.
+async fn keys(active: Arc<Active>) {
+    let search = &active.search;
+    let Some(received) = active.client.encryption().room_keys_received_stream().await else {
+        return;
+    };
+    futures_util::pin_mut!(received);
+    loop {
+        let sessions = tokio::select! {
+            batch = received.next() => match batch {
+                Some(Ok(keys)) => Some(keys.into_iter().map(|key| key.session_id).collect::<Vec<_>>()),
+                // Some were missed: everything waiting is tried.
+                Some(Err(_)) => None,
+                None => return,
+            },
+            _ = sleep(RETRY_SEALED_EVERY) => None,
+        };
+        if !search.indexing() {
+            continue;
+        }
+        match sessions {
+            // A page at a time: a key can open many events.
+            Some(sessions) => {
+                let mut after = None;
+                loop {
+                    let op = Op::SealedOf {
+                        session_ids: sessions.clone(),
+                        after: after.clone(),
+                        limit: SEALED_PAGE,
+                    };
+                    let seen = search.seen();
+                    let Ok(Reply::Sealed(page)) = search.run(op).await else {
+                        break;
+                    };
+                    let more = page.len() == SEALED_PAGE as usize;
+                    after = page.last().map(|sealed| sealed.event_id.clone());
+                    unseal(&active, page, seen).await;
+                    if !more {
+                        break;
+                    }
+                }
+            }
+            None => {
+                let op = Op::SealedToRetry {
+                    limit: RETRY_SEALED,
+                };
+                let seen = search.seen();
+                if let Ok(Reply::Sealed(sealed)) = search.run(op).await {
+                    unseal(&active, sealed, seen).await;
+                }
+            }
+        }
+    }
+}
+
+/// When this device came to be, as the crypto store recorded it, in
+/// milliseconds since the epoch.
+async fn device_creation(client: &matrix_sdk::Client) -> Option<u64> {
+    let device = client.encryption().get_own_device().await.ok()??;
+    Some(device.first_time_seen_ts().get().into())
+}
+
+/// Whether an event sent at `ts` was sent before `cutoff`: a new device's
+/// first sync hands over each room's newest events, which are the room's
+/// history, not news. One without a time is taken as new.
+fn is_history(ts: Option<u64>, cutoff: u64) -> bool {
+    ts.is_some_and(|ts| ts < cutoff)
+}
+
+/// Whether the live feed takes `change`, sent at `ts`: the history of a room
+/// goes in only when it is picked, and whatever removes a message always.
+fn taken_live(change: &Change, ts: Option<u64>, picked: bool, cutoff: u64) -> bool {
+    picked || matches!(change, Change::Redaction { .. }) || !is_history(ts, cutoff)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_sent_before_the_device_existed_is_history() {
+        assert!(is_history(Some(999), 1000));
+        assert!(!is_history(Some(1000), 1000));
+        assert!(!is_history(Some(1001), 1000));
+        assert!(!is_history(None, 1000));
+    }
+
+    #[test]
+    fn the_history_of_a_room_not_picked_stays_out_whatever_it_is() {
+        use serde_json::json;
+        let me = OwnedUserId::try_from("@me:x").unwrap();
+        let read = |event: Value| change_of("!r:x", &event, &me).expect("a change");
+        let message = read(json!({
+            "type": "m.room.message", "event_id": "$m", "sender": "@a:x",
+            "origin_server_ts": 500, "content": { "msgtype": "m.text", "body": "old" }
+        }));
+        let edit = read(json!({
+            "type": "m.room.message", "event_id": "$e", "sender": "@a:x",
+            "origin_server_ts": 500, "content": {
+                "msgtype": "m.text", "body": "* old, edited",
+                "m.new_content": { "msgtype": "m.text", "body": "old, edited" },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": "$m" }
+            }
+        }));
+        let reaction = read(json!({
+            "type": "m.reaction", "event_id": "$re", "sender": "@a:x",
+            "origin_server_ts": 500, "content": {
+                "m.relates_to": { "rel_type": "m.annotation", "event_id": "$m", "key": "👍" }
+            }
+        }));
+        assert!(matches!(edit, Change::Edit(_)), "{edit:?}");
+        assert!(matches!(reaction, Change::Reaction(_)), "{reaction:?}");
+        let redaction = Change::Redaction {
+            room_id: "!r:x".to_owned(),
+            event_id: "$m".to_owned(),
+        };
+        let (before, after) = (Some(500), Some(1500));
+        for change in [message, edit, reaction] {
+            assert!(!taken_live(&change, before, false, 1000), "{change:?}");
+            assert!(taken_live(&change, after, false, 1000), "{change:?}");
+            assert!(taken_live(&change, before, true, 1000), "{change:?}");
+        }
+        assert!(taken_live(&redaction, before, false, 1000));
+    }
+
+    fn page(events: &[(&str, u64)]) -> Vec<(Value, Option<Change>)> {
+        events
+            .iter()
+            .map(|(id, ts)| {
+                let event = serde_json::json!({ "event_id": id, "origin_server_ts": ts });
+                let change = Change::Unsealed {
+                    event_id: (*id).to_owned(),
+                };
+                (event, Some(change))
+            })
+            .collect()
+    }
+
+    fn ids(walked: &Walked) -> Vec<&str> {
+        walked
+            .changes
+            .iter()
+            .map(|change| match change {
+                Change::Unsealed { event_id } => event_id.as_str(),
+                _ => unreachable!(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn history_ends_only_where_the_homeserver_says() {
+        let back = |token: Option<&str>| Job::Back {
+            room_id: "!r:x".to_owned(),
+            token: token.map(str::to_owned),
+            epoch: 1,
+        };
+        // An empty page with more behind it is not the end.
+        let walked = walk(&back(Some("t1")), Vec::new(), Some("t2".to_owned())).unwrap();
+        assert_eq!((walked.done, walked.token.as_deref()), (false, Some("t2")));
+        let walked = walk(&back(Some("t2")), page(&[("$a", 1)]), None).unwrap();
+        assert_eq!((walked.done, walked.token), (true, None));
+        // The same place again is a failure, retried later, not the end.
+        assert!(walk(&back(Some("t2")), Vec::new(), Some("t2".to_owned())).is_err());
+    }
+
+    #[test]
+    fn a_stretch_to_fill_ends_at_its_event_whatever_the_times() {
+        let gap = Job::Gap {
+            id: 1,
+            room_id: "!r:x".to_owned(),
+            token: None,
+            stop_event: "$head".to_owned(),
+            stop_ts: 10_000_000,
+            epoch: 1,
+        };
+        // Times out of order, far before the head's: the walk goes on.
+        let walked = walk(
+            &gap,
+            page(&[("$new", 10_000_100), ("$federated", 5)]),
+            Some("t1".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(ids(&walked), ["$new", "$federated"]);
+        assert_eq!((walked.done, walked.token.as_deref()), (false, Some("t1")));
+        let walked = walk(
+            &gap,
+            page(&[("$late", 7), ("$head", 10_000_000), ("$old", 1)]),
+            Some("t2".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(ids(&walked), ["$late"]);
+        assert_eq!((walked.done, walked.token), (true, None));
+    }
+
+    #[tokio::test]
+    async fn the_feed_keeps_what_the_sync_brings_while_the_index_is_busy() {
+        use std::sync::atomic::Ordering;
+        // The SDK keeps a few syncs for a reader that falls behind.
+        let (sync, updates) = broadcast::channel(4);
+        let feed = Feed::default();
+        let syncs = async {
+            for _ in 0..50 {
+                sync.send(RoomUpdates::default()).unwrap();
+                tokio::task::yield_now().await;
+            }
+            drop(sync);
+        };
+        // Nothing takes from the feed meanwhile, as when the index is busy.
+        futures_util::join!(drain(&feed, updates, || (None, None)), syncs);
+        assert_eq!(feed.queue.lock().unwrap().len(), 50);
+        assert!(!feed.lost.load(Ordering::Relaxed));
+        assert!(feed.closed.load(Ordering::Relaxed));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_index_is_the_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dirac-private-index-{}", std::process::id()));
+        let path = dir.join("slot").join(FILE);
+        private_index(&path).unwrap();
+        let mut index = dirac_index::Index::open(&path, dirac_index::Journal::Wal).unwrap();
+        index.handle(Op::SetEnabled(true)).unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+        assert_eq!(mode(&path), 0o600);
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
+        assert_eq!(mode(std::path::Path::new(&wal)), 0o600);
+        drop(index);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_index_another_account_left_is_deleted_unread() {
+        let dir = std::env::temp_dir().join(format!("dirac-owned-index-{}", std::process::id()));
+        let path = dir.join("slot").join(FILE);
+        let alice = "@alice:test DEVICEA";
+        let mut index = open_owned(&path, alice).unwrap();
+        index.handle(Op::SetEnabled(false)).unwrap();
+        index
+            .handle(Op::Pick {
+                room_id: "!r:test".to_owned(),
+                picked: true,
+            })
+            .unwrap();
+        drop(index);
+        let state = |index: &mut dirac_index::Index| match index.handle(Op::State).unwrap() {
+            Reply::State(state) => state,
+            other => panic!("{other:?}"),
+        };
+        // The same account opening it again, as after a restart, keeps it.
+        let again = open_owned(&path, alice).unwrap();
+        assert!(again.settled().unwrap());
+        drop(again);
+        // A login of another account, or a new login of the same user, on
+        // the slot finds nothing of it: not its rooms, nor its choice.
+        let mut other = open_owned(&path, "@alice:test DEVICEB").unwrap();
+        let found = state(&mut other);
+        assert!(found.rooms.is_empty(), "{found:?}");
+        assert!(!other.settled().unwrap());
+        drop(other);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_full_feed_keeps_what_removes_text() {
+        use matrix_sdk::{
+            deserialized_responses::TimelineEvent,
+            ruma::owned_room_id,
+            sync::{JoinedRoomUpdate, LeftRoomUpdate},
+        };
+        use std::sync::atomic::Ordering;
+        let event = |kind: &str, id: &str| {
+            TimelineEvent::from_plaintext(
+                Raw::from_json_string(
+                    serde_json::json!({
+                        "type": kind, "event_id": id, "sender": "@a:example.org",
+                        "origin_server_ts": 1, "redacts": "$said",
+                        "content": { "msgtype": "m.text", "body": "said" },
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+            )
+        };
+        let sync = || {
+            let mut joined = JoinedRoomUpdate::default();
+            joined.timeline.events = vec![
+                event("m.room.message", "$said"),
+                event("m.room.redaction", "$gone"),
+            ];
+            let mut updates = RoomUpdates::default();
+            updates
+                .joined
+                .insert(owned_room_id!("!in:example.org"), joined);
+            updates.left.insert(
+                owned_room_id!("!out:example.org"),
+                LeftRoomUpdate::default(),
+            );
+            updates
+        };
+        let (sender, updates) = broadcast::channel(QUEUED_UPDATES + 8);
+        let feed = Feed::default();
+        for _ in 0..QUEUED_UPDATES + 1 {
+            sender.send(sync()).unwrap();
+        }
+        drop(sender);
+        drain(&feed, updates, || (None, None)).await;
+        let queue = feed.queue.lock().unwrap();
+        // Every sync is there; the one past the limit without its text.
+        assert_eq!(queue.len(), QUEUED_UPDATES + 1);
+        assert!(feed.lost.load(Ordering::Relaxed));
+        assert_eq!(
+            queue[0]
+                .updates
+                .joined
+                .values()
+                .next()
+                .unwrap()
+                .timeline
+                .events
+                .len(),
+            2
+        );
+        let last = &queue[QUEUED_UPDATES].updates;
+        let kept = &last.joined.values().next().unwrap().timeline.events;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            raw_value(kept[0].raw()).unwrap()["type"],
+            "m.room.redaction"
+        );
+        assert!(last.left.contains_key("!out:example.org"));
+    }
+
+    #[test]
+    fn a_sync_received_while_indexing_was_off_stays_out() {
+        // Taken in after indexing was turned on again: still out.
+        assert!(!takes_text(Some(false), true));
+        assert!(takes_text(Some(true), true));
+        // Received before the choice was known: the choice decides.
+        assert!(takes_text(None, true));
+        assert!(!takes_text(None, false));
+        // Turned off since: out.
+        assert!(!takes_text(Some(true), false));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_rate_limited_page_is_asked_for_once_and_waits_as_told() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use matrix_sdk::{
+            SessionMeta, SessionTokens,
+            authentication::matrix::MatrixSession,
+            ruma::{owned_device_id, owned_user_id, room_id},
+        };
+        use serde_json::json;
+
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        let homeserver = crate::account::fake::homeserver(move |received| {
+            if received.path.ends_with("/messages") {
+                counted.fetch_add(1, Ordering::SeqCst);
+                return (
+                    429,
+                    json!({
+                        "errcode": "M_LIMIT_EXCEEDED",
+                        "error": "Too many requests",
+                        "retry_after_ms": 90_000,
+                    }),
+                );
+            }
+            crate::account::fake::basics(received)
+                .unwrap_or_else(|| (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })))
+        })
+        .await;
+        let client = matrix_sdk::Client::builder()
+            .homeserver_url(&homeserver)
+            .build()
+            .await
+            .unwrap();
+        client
+            .restore_session(MatrixSession {
+                meta: SessionMeta {
+                    user_id: owned_user_id!("@me:example.org"),
+                    device_id: owned_device_id!("DEVICE"),
+                },
+                tokens: SessionTokens {
+                    access_token: "token".to_owned(),
+                    refresh_token: None,
+                },
+            })
+            .await
+            .unwrap();
+        let failure = tokio::time::timeout(
+            Duration::from_secs(10),
+            page_of(&client, room_id!("!r:example.org"), Some("t1".to_owned())),
+        )
+        .await
+        .expect("the limit was not waited out behind the scenes");
+        let Err(failure) = failure else {
+            panic!("a limit is a failure");
+        };
+        // One request, no storm of them.
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(failure.wait_ms, Some(90_000));
+        // The room is tried again once the homeserver's wait is over, when
+        // that is longer than its back-off; the job starts from the same
+        // token then (`a_picked_room_walks_back_then_fills_what_syncs_skip`
+        // in the index).
+        assert_eq!(retry_at(1_000, 1, failure.wait_ms), 91_000);
+        assert_eq!(retry_at(1_000, 1, Some(5_000)), 31_000);
+        assert_eq!(retry_at(1_000, 1, None), 31_000);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn an_index_that_cannot_be_opened_says_so_and_is_kept() {
+        let dir = std::env::temp_dir().join(format!("dirac-unopenable-{}", std::process::id()));
+        let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+        let owner = "@me:example.org DEVICE".to_owned();
+        // A file that is not a database.
+        let corrupt = std::path::PathBuf::from(host.store_location("corrupt")).join(FILE);
+        std::fs::create_dir_all(corrupt.parent().unwrap()).unwrap();
+        std::fs::write(&corrupt, b"not an index at all ".repeat(400)).unwrap();
+        // An index a newer version of the app wrote: its schema number, in
+        // the file's header, is past this one's.
+        let newer = std::path::PathBuf::from(host.store_location("newer")).join(FILE);
+        drop(open_owned(&newer, &owner).unwrap());
+        let mut bytes = std::fs::read(&newer).unwrap();
+        bytes[60..64].copy_from_slice(&999u32.to_be_bytes());
+        std::fs::write(&newer, &bytes).unwrap();
+
+        for (slot, path) in [("corrupt", &corrupt), ("newer", &newer)] {
+            let before = std::fs::read(path).unwrap();
+            let search = SearchIndex::open(&host, slot, owner.clone(), false);
+            for _ in 0..3 {
+                let state = search.run(Op::State).await;
+                assert!(state.is_err(), "{slot}: an index that cannot open answered");
+            }
+            // The next request is told at once, without opening it again.
+            assert!(matches!(
+                search.run(Op::NextJob { now: 0 }).await,
+                Err(IndexError::Unavailable(IndexUnavailable::Failed))
+            ));
+            assert!(matches!(
+                search.state().await.unavailable,
+                Some(IndexUnavailable::Failed)
+            ));
+            // Nothing is deleted unless the user asks. (Opening it may count
+            // a change in the file's header, at bytes 24 and 92.)
+            let after = std::fs::read(path).unwrap();
+            assert_eq!(after.len(), before.len(), "{slot} kept");
+            assert_eq!(after[60..64], before[60..64], "{slot} schema kept");
+            assert!(after[100..] == before[100..], "{slot} contents kept");
+            search.close().await;
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rooms_forgotten_while_their_deletion_waited_are_deleted_at_start() {
+        let indexed = vec!["!kept:test".to_owned(), "!forgotten:test".to_owned()];
+        let known: HashSet<String> = ["!kept:test".to_owned(), "!other:test".to_owned()].into();
+        assert_eq!(
+            forgotten(&indexed, &known),
+            vec!["!forgotten:test".to_owned()]
+        );
+        // Nothing is taken for forgotten before the account's rooms load.
+        assert!(forgotten(&indexed, &HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn retries_back_off_up_to_an_hour() {
+        assert_eq!(backoff(1), 30_000);
+        assert_eq!(backoff(2), 60_000);
+        assert_eq!(backoff(3), 120_000);
+        assert_eq!(backoff(20), 3_600_000);
+    }
+}

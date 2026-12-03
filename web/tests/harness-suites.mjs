@@ -33,6 +33,9 @@ const SUITES = {
   'emoji-usage': 'EMOJI',
   'login-switch': 'LOGIN',
   'uia-fallback': 'UIA',
+  'search-settings': 'SEARCH_SETTINGS',
+  'recent-mentions': 'MENTIONS',
+  'indexed-mentions': 'MENTIONS',
 };
 
 /**

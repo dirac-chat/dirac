@@ -102,6 +102,8 @@ const login = async (page, account, homeserver = upstream) => {
     { server: homeserver, user: account.user, password: account.password },
     pending
   );
+  // The app's stored choice to index, which the app hands every account.
+  await request(page, 'search.setIndexing', { enabled: true, onlyIfUnset: true }, loggedIn.account);
   return loggedIn.account;
 };
 
@@ -126,6 +128,81 @@ const messages = (state) =>
     .filter((item) => item.kind === 'event' && item.body.t === 'message')
     .map((item) => item.body.content.body);
 
+/**
+ * Searches the account's message index until the bodies found satisfy
+ * `check`, and returns them.
+ */
+const searchUntil = async (page, account, rooms, terms, what, check) => {
+  const deadline = Date.now() + PATIENCE;
+  for (;;) {
+    const found = await request(
+      page,
+      'search.messages',
+      { rooms, terms, order: 'newest', limit: 20 },
+      account
+    ).then(
+      (result) => result.results.map((hit) => hit.event.content?.body),
+      (error) => [`error: ${error.message}`]
+    );
+    if (check(found)) return found;
+    if (Date.now() > deadline) {
+      throw new Error(`timed out waiting for ${what}; found ${JSON.stringify(found)}`);
+    }
+    await page.waitForTimeout(250);
+  }
+};
+
+/** Whether the account's search index still has a directory in the tab's origin. */
+const indexKept = (page, slot) =>
+  page.evaluate(async (s) => {
+    try {
+      const root = await navigator.storage.getDirectory();
+      const all = await root.getDirectoryHandle('.dirac-search');
+      await all.getDirectoryHandle(s);
+      return true;
+    } catch {
+      return false;
+    }
+  }, slot);
+
+/** Waits for the search index of an account's slot to be deleted. */
+const indexGone = async (page, slot) => {
+  const deadline = Date.now() + 5_000;
+  while (await indexKept(page, slot)) {
+    if (Date.now() > deadline) throw new Error(`the search index of ${slot} is still there`);
+    await page.waitForTimeout(100);
+  }
+};
+
+/**
+ * Leaves a file in the search index directory of a slot, as an index that
+ * could not be deleted would have left one.
+ */
+const plantIndex = (page, slot) =>
+  page.evaluate(async (s) => {
+    const root = await navigator.storage.getDirectory();
+    const all = await root.getDirectoryHandle('.dirac-search', { create: true });
+    const dir = await all.getDirectoryHandle(s, { create: true });
+    const file = await dir.getFileHandle('planted-by-the-suite', { create: true });
+    const writable = await file.createWritable();
+    await writable.write('zqxplantedmark');
+    await writable.close();
+  }, slot);
+
+/** Whether the file `plantIndex` left is still there. */
+const plantedKept = (page, slot) =>
+  page.evaluate(async (s) => {
+    try {
+      const root = await navigator.storage.getDirectory();
+      const all = await root.getDirectoryHandle('.dirac-search');
+      const dir = await all.getDirectoryHandle(s);
+      await dir.getFileHandle('planted-by-the-suite');
+      return true;
+    } catch {
+      return false;
+    }
+  }, slot);
+
 const send = (page, roomId, body, account) =>
   request(
     page,
@@ -145,6 +222,7 @@ try {
   const hello = await request(first, 'app.hello', { protocolVersion: PROTOCOL_VERSION });
   assert.equal(hello.host, 'web');
   const accountsSub = await open(first, 'accounts', {});
+  const slotOf = (state, account) => state.items.find((a) => a.account === account).slot;
   await until(first, accountsSub, 'the account list', (s) => s.status === 'ready');
   const helloMs = Date.now() - started;
 
@@ -177,6 +255,47 @@ try {
       (i) => i.kind === 'event' && i.eventId && i.body.content?.body === 'from the first tab'
     )
   );
+
+  // The message search index: kept in this origin's private file system by
+  // a dedicated worker that one tab runs for each account.
+  const { roomId: sealedId } = await request(
+    first,
+    'room.create',
+    {
+      request: {
+        name: 'Sealed',
+        invite: [bob],
+        preset: 'private_chat',
+        initial_state: [
+          {
+            type: 'm.room.encryption',
+            state_key: '',
+            content: { algorithm: 'm.megolm.v1.aes-sha2' },
+          },
+        ],
+      },
+    },
+    alice
+  );
+  await until(first, aliceRooms, 'the encrypted room', (s) =>
+    s.items.some((r) => r.name === 'Sealed' && r.membership === 'joined')
+  );
+  await request(first, 'room.join', { idOrAlias: sealedId, via: [] }, bob);
+  const sealedParams = { roomId: sealedId, focus: { t: 'live' }, showHidden: false };
+  const aliceSealed = await open(first, 'timeline', sealedParams, alice);
+  await send(first, sealedId, 'lanterns over the harbor', alice);
+  await until(first, aliceSealed, 'the encrypted message to be sent', (s) =>
+    s.items.some(
+      (i) => i.kind === 'event' && i.eventId && i.body.content?.body?.startsWith('lanterns')
+    )
+  );
+  await searchUntil(first, alice, [sealedId], 'Harbor', 'the indexed message', (found) =>
+    found.includes('lanterns over the harbor')
+  );
+  await searchUntil(first, bob, [sealedId], 'lanterns', "the message in Bob's index", (found) =>
+    found.includes('lanterns over the harbor')
+  );
+  const searchMs = Date.now() - started;
 
   // Carol signs in through the gate, for the upload steps.
   const carol = await login(first, accounts[2], uploads.url);
@@ -364,6 +483,36 @@ try {
     s.items.some((i) => i.kind === 'event' && i.body.content?.body === 'from the second tab')
   );
 
+  // The index worker of Alice runs in the first tab. It goes on writing but
+  // its answers are lost, and it no longer says it answers: within seconds
+  // the tab ends it and starts another, and a search asked meanwhile is told
+  // at once that the index is starting again. A message that comes
+  // meanwhile is written, and asked again of the next index worker: it is
+  // in the index once.
+  const holdSlot = slotOf(await until(first, accountsSub, 'the slots', () => true), alice);
+  await first.evaluate(
+    (slot) => globalThis.diracIndexWorkers.get(slot).postMessage({ t: 'hold' }),
+    holdSlot
+  );
+  const heldAsked = Date.now();
+  const heldSearch = await request(
+    second,
+    'search.messages',
+    { rooms: [sealedId], terms: 'lanterns', order: 'newest', limit: 20 },
+    alice
+  ).then(
+    () => 'answered',
+    (error) => error.message
+  );
+  const heldMs = Date.now() - heldAsked;
+  assert.match(heldSearch, /starting again/);
+  assert.ok(heldMs < 20_000, `a search of a stuck index took ${heldMs} ms`);
+  await send(second, sealedId, 'gulls along the pier', bob);
+  await until(first, aliceSealed, 'the message while answers are lost', (s) =>
+    s.items.some((i) => i.kind === 'event' && i.body.content?.body === 'gulls along the pier')
+  );
+  await first.waitForTimeout(2_000);
+
   // The first tab closes; the workers and the second tab carry on.
   await first.close();
   await send(second, roomId, 'after the first tab closed', bob);
@@ -372,6 +521,73 @@ try {
       (i) =>
         i.kind === 'event' && i.eventId && i.body.content?.body === 'after the first tab closed'
     )
+  );
+
+  // The tab that ran the index workers is gone: this one takes them over,
+  // on the same files.
+  await send(second, sealedId, 'kites above the dunes', bob);
+  await searchUntil(
+    second,
+    alice,
+    [sealedId],
+    'kites lanterns',
+    'nothing with both words',
+    (found) => found.length === 0
+  );
+  await searchUntil(
+    second,
+    alice,
+    [sealedId],
+    '',
+    'both encrypted messages after the first tab closed',
+    (found) => found.includes('kites above the dunes') && found.includes('lanterns over the harbor')
+  );
+  const gulls = await searchUntil(
+    second,
+    alice,
+    [sealedId],
+    'gulls',
+    'the message whose answer was lost',
+    (found) => found.includes('gulls along the pier')
+  );
+  assert.deepEqual(gulls, ['gulls along the pier']);
+  assert.equal(
+    await request(second, 'search.count', { rooms: [sealedId], terms: 'gulls' }, alice),
+    1
+  );
+
+  // An index worker busy with one long request, such as deleting a large
+  // room, is not taken for a stuck one: it is still the same worker after
+  // longer than a silent one is given, and answers afterwards.
+  const stalledWorker = await second.evaluateHandle(
+    (slot) => globalThis.diracIndexWorkers.get(slot),
+    holdSlot
+  );
+  await second.evaluate(
+    (slot) => globalThis.diracIndexWorkers.get(slot).postMessage({ t: 'stall', ms: 16_000 }),
+    holdSlot
+  );
+  await second.waitForTimeout(20_000);
+  assert.ok(
+    await second.evaluate(
+      ([slot, worker]) => globalThis.diracIndexWorkers.get(slot) === worker,
+      [holdSlot, stalledWorker]
+    ),
+    'a busy index worker was replaced'
+  );
+  await searchUntil(second, alice, [sealedId], 'gulls', 'the index after a long request', (found) =>
+    found.includes('gulls along the pier')
+  );
+
+  // An index worker that breaks is replaced, and the next search finds what
+  // it had.
+  await second.evaluate(
+    (slot) => globalThis.diracIndexWorkers.get(slot).postMessage({ t: 'crash' }),
+    holdSlot
+  );
+  await second.waitForTimeout(1_000);
+  await searchUntil(second, alice, [sealedId], 'gulls', 'the index after a crash', (found) =>
+    found.includes('gulls along the pier')
   );
 
   // A reload restores both sessions from storage.
@@ -394,6 +610,9 @@ try {
     'from the second tab',
     'after the first tab closed',
   ]);
+  await searchUntil(second, alice, [sealedId], 'dunes', 'the index after a reload', (found) =>
+    found.includes('kites above the dunes')
+  );
 
   // A room key export, and the import of it, run their 500,000 rounds of
   // PBKDF2 without stalling the account's worker: a request sent while one
@@ -457,17 +676,23 @@ try {
 
   // Removing an account takes it out of every tab's list, and its stores
   // with it.
-  const slotOf = (state, account) => state.items.find((a) => a.account === account).slot;
   const bobSlot = slotOf(await until(second, reloaded, 'the slots', () => true), bob);
   await request(second, 'accounts.remove', { account: bob });
   await until(second, reloaded, 'one account left', (s) => s.items.length === 1);
   await storesGone(second, bobSlot);
+  await indexGone(second, bobSlot);
+  assert.equal(
+    await indexKept(second, slotOf(await until(second, reloaded, 'the slots', () => true), alice)),
+    true,
+    "Alice's search index went with Bob's"
+  );
 
   // A logout deletes the account's stores as well, and the same account
   // signs in again on the slot it leaves, on new stores.
   const aliceSlot = slotOf(await until(second, reloaded, 'the slots', () => true), alice);
   await request(second, 'auth.logout', {}, alice);
   await storesGone(second, aliceSlot);
+  await indexGone(second, aliceSlot);
   // Only this slot is left, so the checks, which run in the page, need no
   // names from here.
   const blank = `pending:${aliceSlot}`;
@@ -478,6 +703,9 @@ try {
     (s) => s.items.length === 1 && s.items[0].phase === 'pending'
   );
   assert.equal(loggedOut.items[0].account, blank);
+  // What an index the slot's last account could not delete left behind is
+  // not the next login's: it is deleted before that login's index opens.
+  await plantIndex(second, aliceSlot);
   await request(second, 'auth.discover', { server: upstream }, blank);
   const startedAgain = Date.now();
   const signedInAgain = await request(
@@ -497,6 +725,10 @@ try {
     (s) => s.items.length === 1 && s.items[0].phase === 'ready' && s.items[0].sync === 'running'
   );
   assert.equal(syncing.items[0].account, alice);
+  await searchUntil(second, alice, [sealedId], 'zqxplantedmark', 'the new index', (found) =>
+    found.every((body) => !String(body).startsWith('error'))
+  );
+  assert.equal(await plantedKept(second, aliceSlot), false, 'a left index was opened');
 
   // Just after a login the SDK still has work under way on the account,
   // which keeps its stores open for up to half a minute. Signing out and in
@@ -781,6 +1013,35 @@ try {
   await releaseLocks();
   await holdLock('dirac-worker:dirac-hub');
   await releaseLocks();
+  // The hub deletes the slot's search index itself: no account's worker
+  // runs there to do it. While it cannot, the login is not forgotten, and
+  // the next start tries again: forgotten, nothing would delete it later.
+  await plantIndex(holder, unfinishedSlot);
+  await holder.evaluate(async (s) => {
+    const root = await navigator.storage.getDirectory();
+    const all = await root.getDirectoryHandle('.dirac-search');
+    const dir = await all.getDirectoryHandle(s);
+    const file = await dir.getFileHandle('planted-by-the-suite');
+    window.heldIndexFile = await file.createWritable({ keepExistingData: true });
+  }, unfinishedSlot);
+  const blocked = await openTab(context, errors);
+  await until(
+    blocked,
+    await open(blocked, 'accounts', {}),
+    'the hub started',
+    (s) => s.status === 'ready'
+  );
+  assert.equal(
+    await registered(blocked),
+    true,
+    'a login whose search index could not be deleted was forgotten'
+  );
+  assert.equal(await plantedKept(blocked, unfinishedSlot), true);
+  await blocked.close();
+  await holder.evaluate(() => window.heldIndexFile.close());
+  await releaseLocks();
+  await holdLock('dirac-worker:dirac-hub');
+  await releaseLocks();
   const fifth = await openTab(context, errors);
   await until(
     fifth,
@@ -794,6 +1055,7 @@ try {
     await fifth.waitForTimeout(100);
   }
   await storesGone(fifth, unfinishedSlot);
+  await indexGone(fifth, unfinishedSlot);
   await holder.close();
   await fifth.close();
 
@@ -804,6 +1066,7 @@ try {
       browser: browserName,
       sharedWorkers,
       helloMs,
+      searchMs,
       twoTabs: true,
       reload: true,
       remove: true,
@@ -816,6 +1079,8 @@ try {
       removalRecordedFirst: true,
       twoRemovalsAtOnce: true,
       unfinishedLoginKeptWhileRun: true,
+      leftIndexCleared: true,
+      hubDeletesIndex: true,
       localMedia: true,
       uploadProgress: progress,
       cancelAborts: true,

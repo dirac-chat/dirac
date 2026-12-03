@@ -99,6 +99,8 @@ jobs:
       - name: The web host builds for WebAssembly
         run: |
           cargo clippy -p dirac-host-web --target wasm32-unknown-unknown -- -D warnings
+          # SQLite in it is compiled from C, with the runner's clang.
+          cargo clippy -p dirac-index-web --target wasm32-unknown-unknown -- -D warnings
       - name: The UI's generated types are current
         run: |
           cargo run -p dirac-protocol --bin gen_ts -- "$RUNNER_TEMP/protocol.gen.ts"

@@ -88,6 +88,12 @@ pub struct Removed {
     /// session ended: it may still be listed among the account's devices.
     /// The backend tries again each time it starts.
     pub session_ended: bool,
+    /// True when the session can never be ended from this device, and is
+    /// not tried again: its homeserver would be reached in cleartext, which
+    /// the app refuses. It stays among the account's devices until it is
+    /// signed out from another session.
+    #[serde(default)]
+    pub never_reached: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -119,6 +125,29 @@ pub struct SetLabelParams {
     pub label: Option<String>,
 }
 
+/// A removed account whose session the homeserver was not told had ended,
+/// from a removal the app finished at its start (one that stopped part way
+/// before), for the UI to tell the user once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLeft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user_id: Option<String>,
+    /// As [`Removed::never_reached`].
+    #[serde(default)]
+    pub never_reached: bool,
+}
+
+/// The sessions left that the UI told the user about
+/// (`app.dismissSessionsLeft`): only these are forgotten, not one the backend
+/// noted after the UI read the state.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DismissSessionsLeft {
+    pub told: Vec<SessionLeft>,
+}
+
 /// App-level state that is not per account.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -127,4 +156,8 @@ pub struct AppState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_active: Option<String>,
+    /// Sessions left by removals finished at the start, not told to the
+    /// user yet: `app.dismissSessionsLeft` forgets them once told.
+    #[serde(default)]
+    pub sessions_left: Vec<SessionLeft>,
 }

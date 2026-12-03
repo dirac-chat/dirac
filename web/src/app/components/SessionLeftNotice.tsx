@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Box, Button, Text, config } from 'folds';
 import { Modal500 } from './Modal500';
-import { SessionLeft, onSessionLeft } from '../utils/accountRemoval';
+import { onSessionLeft } from '../utils/accountRemoval';
+import { SessionLeft, sessionLeftText } from '../utils/sessionLeft';
 
 /**
  * Says so when the homeserver did not take the end of a removed account's
@@ -24,11 +25,7 @@ export function SessionLeftNotice() {
         data-testid="session-left-notice"
       >
         <Text size="H4">Session Still Open</Text>
-        <Text size="T300">
-          {`${
-            current.userId ?? 'The account'
-          } was removed from this device, but its homeserver could not be told that the session ended. Until it is, the session may still be listed among the account's devices. Dirac tries again each time it starts; you can also sign the device out from another session.`}
-        </Text>
+        <Text size="T300">{sessionLeftText(current)}</Text>
         <Button variant="Primary" onClick={close}>
           <Text size="B400">OK</Text>
         </Button>

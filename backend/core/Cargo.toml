@@ -10,8 +10,11 @@ publish.workspace = true
 
 [dependencies]
 dirac-protocol.workspace = true
+dirac-index.workspace = true
 matrix-sdk.workspace = true
 matrix-sdk-ui.workspace = true
+# For `RoomInfoNotableUpdateReasons`, which `matrix-sdk` does not re-export.
+matrix-sdk-base.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 futures-util.workspace = true
@@ -30,6 +33,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["stream"] 
 matrix-sdk = { workspace = true, features = ["bundled-sqlite", "rustls-aws-lc-rs", "socks"] }
 tokio = { version = "1", default-features = false, features = ["fs", "net", "io-util", "time", "rt"] }
 getrandom = "0.4"
+dirac-index = { workspace = true, features = ["bundled"] }
 matrix-sdk-ui = { workspace = true, features = ["rustls-aws-lc-rs"] }
 # Downloads decrypted a part at a time (`account/download.rs`): the versions
 # the SDK's own attachment decryption uses.
@@ -45,8 +49,13 @@ matrix-sdk = { workspace = true, features = ["js", "indexeddb"] }
 matrix-sdk-ui = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
-matrix-sdk-base.workspace = true
+# Sync responses and pages of history in the order a test chooses, against a
+# mocked homeserver (`account/ledger/tests.rs`).
+matrix-sdk = { workspace = true, features = ["testing"] }
 # Reads the QR codes verifications show back, as a camera would.
 rqrr = { version = "0.11", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# A homeserver whose certificate nobody trusts (`transport.rs`).
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "aws_lc_rs"] }
+tokio-rustls = { version = "0.26", default-features = false }

@@ -53,16 +53,6 @@ const copyFiles = {
       rename: { stripBase: 2 },
     },
     {
-      src: 'node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm',
-      dest: '',
-      rename: { stripBase: true },
-    },
-    {
-      src: 'node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3-opfs-async-proxy.js',
-      dest: '',
-      rename: { stripBase: true },
-    },
-    {
       src: 'config.json',
       dest: '',
     },
@@ -214,6 +204,9 @@ export default defineConfig(({ mode }) => ({
     alias: [
       // The backend's web host, built from backend/host-web into backend-pkg.
       { find: /^dirac-host-web$/, replacement: path.resolve('backend-pkg/dirac_host_web.js') },
+      // Its search index, from backend/index-web, which runs in a worker of
+      // its own.
+      { find: /^dirac-index-web$/, replacement: path.resolve('backend-pkg/dirac_index_web.js') },
       ...(appBuild
         ? [
             {
@@ -270,7 +263,6 @@ export default defineConfig(({ mode }) => ({
     }),
   ],
   optimizeDeps: {
-    exclude: ['@sqlite.org/sqlite-wasm'],
     // Found late, inside a worker and in generated styles. Naming them here
     // keeps the dev server from reloading the page when they are first used.
     include: [

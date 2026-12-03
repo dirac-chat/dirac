@@ -16,27 +16,28 @@ import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SettingTile } from '../../../components/setting-tile';
-import { useAccount } from '../../../../backend/hooks';
-import { useRooms } from '../../../hooks/useRooms';
+import { useCommand } from '../../../../backend/hooks';
+import type { IndexedRoom } from '../../../../backend/protocol.gen';
+import { useRooms, useRoomSummary } from '../../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
-import { enableRoomBackfetch } from '../../message-index/EncryptedRoomIndexer';
-import { getMessageIndexClient } from '../../message-index/MessageIndexClient';
-import type { IndexedRoomStatus } from '../../message-index/types';
-import { ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON } from '../../message-index/useEncryptedSearchAvailability';
+import {
+  ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON,
+  useSearchIndexState,
+} from '../../message-search/searchIndex';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { IndexRoomPick, IndexRoomPicker } from './IndexRoomPicker';
 
 type IndexedRoomsSectionProps = {
-  rooms: IndexedRoomStatus[];
+  rooms: IndexedRoom[];
   totalRooms: number;
   page: number;
   pageSize: number;
   loading: boolean;
   canIndex: boolean;
   developerTools: boolean;
-  databaseAction: 'delete' | 'reset' | 'rebuild-fts' | null;
+  databaseAction: 'delete' | 'reset' | null;
   deletingRoomId: string | null;
   togglingRoomId: string | null;
   roomToggleErrors: Record<string, string>;
@@ -45,13 +46,12 @@ type IndexedRoomsSectionProps = {
   onIndexRoom: () => void;
   onDeleteDatabase: () => Promise<void>;
   onResetIndex: () => Promise<void>;
-  onRebuildEventsFts: () => Promise<void>;
   onToggleBackfetch: (roomId: string, enabled: boolean) => Promise<void>;
   onDeleteRoom: (roomId: string) => Promise<void>;
 };
 
 type IndexedRoomRowProps = {
-  status: IndexedRoomsSectionProps['rooms'][number] & { name: string };
+  status: IndexedRoomsSectionProps['rooms'][number];
   toggling: boolean;
   deleting: boolean;
   toggleError?: string;
@@ -102,8 +102,12 @@ function IndexedRoomRow({
   onDeleteRoom,
 }: IndexedRoomRowProps) {
   const buttonText = deleting ? 'Deleting...' : 'Delete';
+  // The backend's last fetching error, while it tries again.
+  const shownError = toggleError ?? status.error;
 
   const layout = useRowLayout();
+  // Follows a rename while the list is open.
+  const name = useRoomSummary(status.roomId)?.name ?? status.roomId;
 
   return (
     <Box
@@ -115,17 +119,17 @@ function IndexedRoomRow({
     >
       <Box style={layout.grid}>
         <Box direction="Column" gap="100" style={{ minWidth: 0, ...layout.info }}>
-          <Text size="T300" truncate title={status.name}>
-            {status.name}
+          <Text size="T300" truncate title={name}>
+            {name}
           </Text>
           {/* An error replaces the count so the row keeps its height. */}
-          {toggleError ? (
-            <Text size="T200" truncate title={toggleError} style={{ color: color.Critical.Main }}>
-              {toggleError}
+          {shownError ? (
+            <Text size="T200" truncate title={shownError} style={{ color: color.Critical.Main }}>
+              {shownError}
             </Text>
           ) : (
             <Text size="T200" priority="300" truncate>
-              {status.eventCount} indexed messages
+              {status.messages} indexed messages
             </Text>
           )}
           <Text size="T200" priority="300" truncate title={status.roomId}>
@@ -150,7 +154,7 @@ function IndexedRoomRow({
                 <Text size="T300">Backfetch</Text>
                 <Switch
                   variant="Primary"
-                  value={status.backfetchEnabled}
+                  value={status.picked}
                   onChange={(enabled) => onToggleBackfetch(status.roomId, enabled)}
                   disabled={toggling}
                 />
@@ -249,28 +253,14 @@ function IndexedRoomsSection({
   onIndexRoom,
   onDeleteDatabase,
   onResetIndex,
-  onRebuildEventsFts,
   onToggleBackfetch,
   onDeleteRoom,
 }: IndexedRoomsSectionProps) {
-  const roomStore = useRooms();
-
-  const roomItems = useMemo(
-    () =>
-      rooms.map((status) => {
-        const room = roomStore.get(status.roomId);
-        return {
-          ...status,
-          name: room?.name ?? status.roomId,
-        };
-      }),
-    [roomStore, rooms]
-  );
   const pageStart = totalRooms === 0 ? 0 : page * pageSize + 1;
   const pageEnd = Math.min((page + 1) * pageSize, totalRooms);
   const hasPrevPage = page > 0;
   const hasNextPage = pageEnd < totalRooms;
-  const placeholderCount = Math.max(0, pageSize - roomItems.length);
+  const placeholderCount = Math.max(0, pageSize - rooms.length);
   const placeholderSlots = Array.from(
     { length: placeholderCount },
     (_value, offset) => `slot-${offset + 1}`
@@ -300,7 +290,7 @@ function IndexedRoomsSection({
         <Spinner size="200" variant="Secondary" />
       </Box>
     );
-  } else if (roomItems.length === 0) {
+  } else if (rooms.length === 0) {
     content = (
       <Box
         direction="Column"
@@ -318,11 +308,11 @@ function IndexedRoomsSection({
   } else {
     content = (
       <Box direction="Column" gap="200">
-        {roomItems.map((status) => (
+        {rooms.map((status) => (
           <IndexedRoomRow
             key={status.roomId}
             status={status}
-            toggling={togglingRoomId === status.roomId}
+            toggling={togglingRoomId === status.roomId || !canIndex}
             deleting={deletingRoomId === status.roomId}
             toggleError={roomToggleErrors[status.roomId]}
             onToggleBackfetch={onToggleBackfetch}
@@ -414,37 +404,6 @@ function IndexedRoomsSection({
                 </Button>
               )}
             </TooltipProvider>
-            <TooltipProvider
-              position="Top"
-              offset={4}
-              tooltip={
-                <Tooltip style={{ maxWidth: toRem(240) }}>
-                  <Text size="T200">
-                    Rebuilds the encrypted search FTS index from the stored event rows without
-                    deleting the search database.
-                  </Text>
-                </Tooltip>
-              }
-            >
-              {(triggerRef) => (
-                <Button
-                  ref={triggerRef}
-                  size="400"
-                  variant="Secondary"
-                  fill="Soft"
-                  outlined
-                  radii="300"
-                  disabled={databaseAction !== null}
-                  onClick={onRebuildEventsFts}
-                >
-                  <Text size="T300">
-                    {databaseAction === 'rebuild-fts'
-                      ? 'Rebuilding Search FTS...'
-                      : 'Rebuild Search FTS'}
-                  </Text>
-                </Button>
-              )}
-            </TooltipProvider>
           </Box>
         )}
         {content}
@@ -486,124 +445,53 @@ type SearchProps = {
 
 export function Search({ requestClose }: SearchProps) {
   const PAGE_SIZE = 4;
-  const userId = useAccount();
+  const command = useCommand();
   const roomStore = useRooms();
-  const [encryptedSearchIndex, setEncryptedSearchIndex] = useSetting(
-    settingsAtom,
-    'encryptedSearchIndex'
-  );
+  const indexState = useSearchIndexState();
+  const encryptedSearchIndex = indexState?.enabled ?? true;
+  const opfsSupported = indexState?.unavailable === 'noStorage' ? false : indexState && true;
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
-  const [opfsSupported, setOpfsSupported] = useState<boolean | null>(null);
-  const [roomsLoading, setRoomsLoading] = useState(false);
-  const [roomsLoaded, setRoomsLoaded] = useState(false);
-  const [indexedRooms, setIndexedRooms] = useState<IndexedRoomStatus[]>([]);
-  const [indexedRoomTotal, setIndexedRoomTotal] = useState(0);
   const [page, setPage] = useState(0);
   const [deletingRoomId, setDeletingRoomId] = useState<string | null>(null);
   const [togglingRoomId, setTogglingRoomId] = useState<string | null>(null);
   const [roomToggleErrors, setRoomToggleErrors] = useState<Record<string, string>>({});
-  const [databaseAction, setDatabaseAction] = useState<'delete' | 'reset' | 'rebuild-fts' | null>(
-    null
-  );
+  const [databaseAction, setDatabaseAction] = useState<'delete' | 'reset' | null>(null);
   const [indexRoomPickerOpen, setIndexRoomPickerOpen] = useState(false);
   const [indexRoomPick, setIndexRoomPick] = useState<IndexRoomPick>();
-  const [refreshKey, setRefreshKey] = useState(0);
 
-  const refreshIndexedRooms = useCallback(() => {
-    const client = getMessageIndexClient();
-    if (!client.isInitialized() || !encryptedSearchIndex) {
-      setIndexedRooms([]);
-      setIndexedRoomTotal(0);
-      setRoomsLoading(false);
-      setRoomsLoaded(false);
-      return;
-    }
+  // Rooms keep their place in the list as their counts change.
+  const allRooms = useMemo(
+    () =>
+      [...(indexState?.rooms ?? [])].sort((a, b) =>
+        a.roomId < b.roomId ? -1 : Number(a.roomId > b.roomId)
+      ),
+    [indexState]
+  );
+  const indexedRoomTotal = allRooms.length;
+  const maxPage = Math.max(0, Math.ceil(indexedRoomTotal / PAGE_SIZE) - 1);
+  const currentPage = Math.min(page, maxPage);
+  const indexedRooms = useMemo(
+    () => allRooms.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE),
+    [allRooms, currentPage]
+  );
 
-    if (!roomsLoaded) {
-      setRoomsLoading(true);
-    }
-    client
-      .listIndexedRooms(PAGE_SIZE, page * PAGE_SIZE)
-      .then(({ rooms, total }) => {
-        const maxPage = total > 0 ? Math.max(0, Math.ceil(total / PAGE_SIZE) - 1) : 0;
-        if (page > maxPage) {
-          setPage(maxPage);
-          return;
-        }
-        setIndexedRooms(rooms);
-        setIndexedRoomTotal(total);
-        setRoomsLoading(false);
-        setRoomsLoaded(true);
-      })
-      .catch(() => {
-        setRoomsLoading(false);
-      });
-  }, [PAGE_SIZE, encryptedSearchIndex, page, roomsLoaded]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const client = getMessageIndexClient();
-    client
-      .init(userId)
-      .then(() => {
-        if (cancelled) return;
-        const supported = client.isPersistentStorageAvailable();
-        setOpfsSupported(supported);
-        if (!supported) {
-          setIndexedRooms([]);
-          setIndexedRoomTotal(0);
-          setRoomsLoaded(false);
-          return;
-        }
-
-        if (encryptedSearchIndex) {
-          refreshIndexedRooms();
-        }
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setOpfsSupported(null);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [userId, encryptedSearchIndex, setEncryptedSearchIndex, refreshIndexedRooms]);
-
-  useEffect(() => {
-    if (!encryptedSearchIndex) {
-      setRoomsLoaded(false);
-      setRoomsLoading(false);
-      setIndexedRoomTotal(0);
-      setPage(0);
-      return undefined;
-    }
-
-    refreshIndexedRooms();
-    const timer = window.setInterval(refreshIndexedRooms, 3000);
-    return () => {
-      window.clearInterval(timer);
-    };
-    // refreshKey requests an immediate refresh of whatever page is current.
-  }, [encryptedSearchIndex, refreshIndexedRooms, refreshKey]);
+  const setEncryptedSearchIndex = useCallback(
+    (enabled: boolean) => {
+      command('search.setIndexing', { enabled, onlyIfUnset: false }).catch(() => undefined);
+    },
+    [command]
+  );
 
   const handleDeleteRoom = useCallback(
     async (roomId: string) => {
-      const client = getMessageIndexClient();
       setDeletingRoomId(roomId);
       try {
-        await client.deleteRoomIndex(roomId);
-        const nextPage = indexedRooms.length === 1 && page > 0 ? page - 1 : page;
-        if (nextPage !== page) {
-          setPage(nextPage);
-        } else {
-          refreshIndexedRooms();
-        }
+        await command('search.forgetRoom', { roomId });
       } finally {
         setDeletingRoomId(null);
       }
     },
-    [indexedRooms.length, page, refreshIndexedRooms]
+    [command]
   );
 
   const clearRoomToggleError = useCallback((roomId: string) => {
@@ -616,11 +504,10 @@ export function Search({ requestClose }: SearchProps) {
   }, []);
 
   const setRoomBackfetch = useCallback(
-    async (roomId: string, enabled: boolean) => {
-      if (enabled) await enableRoomBackfetch(roomId);
-      else await getMessageIndexClient().setBackfetchEnabled(roomId, false);
+    async (roomId: string, picked: boolean) => {
+      await command('search.pickRoom', { roomId, picked });
     },
-    []
+    [command]
   );
 
   const handleToggleBackfetch = useCallback(
@@ -630,7 +517,6 @@ export function Search({ requestClose }: SearchProps) {
 
       try {
         await setRoomBackfetch(roomId, enabled);
-        refreshIndexedRooms();
       } catch (err) {
         setRoomToggleErrors((current) => ({
           ...current,
@@ -640,8 +526,18 @@ export function Search({ requestClose }: SearchProps) {
         setTogglingRoomId((current) => (current === roomId ? null : current));
       }
     },
-    [clearRoomToggleError, refreshIndexedRooms, setRoomBackfetch]
+    [clearRoomToggleError, setRoomBackfetch]
   );
+
+  // The page a picked room lands on, once the index lists it.
+  const [jumpTo, setJumpTo] = useState<string>();
+  useEffect(() => {
+    if (!jumpTo) return;
+    const position = allRooms.findIndex((room) => room.roomId === jumpTo);
+    if (position < 0) return;
+    setPage(Math.floor(position / PAGE_SIZE));
+    setJumpTo(undefined);
+  }, [allRooms, jumpTo]);
 
   const handlePickRoom = useCallback(
     async (roomId: string) => {
@@ -662,16 +558,9 @@ export function Search({ requestClose }: SearchProps) {
       clearRoomToggleError(roomId);
       setIndexRoomPick(undefined);
       setIndexRoomPickerOpen(false);
-
-      // Show the page the picked room landed on. Backfetch is already enabled,
-      // so a failed lookup only skips the jump.
-      const position = await getMessageIndexClient()
-        .getIndexedRoomPosition(roomId)
-        .catch(() => null);
-      if (position !== null) setPage(Math.floor(position / PAGE_SIZE));
-      setRefreshKey((key) => key + 1);
+      setJumpTo(roomId);
     },
-    [PAGE_SIZE, clearRoomToggleError, roomStore, setRoomBackfetch]
+    [clearRoomToggleError, roomStore, setRoomBackfetch]
   );
 
   const closeIndexRoomPicker = useCallback(() => {
@@ -680,76 +569,30 @@ export function Search({ requestClose }: SearchProps) {
     setIndexRoomPick((current) => (current?.error ? undefined : current));
   }, []);
 
-  const reinitializeDatabase = useCallback(async () => {
-    const client = getMessageIndexClient();
-    await client.close();
-    await client.init(userId);
-  }, [userId]);
-
-  const handleDeleteDatabase = useCallback(async () => {
-    const client = getMessageIndexClient();
-    setDatabaseAction('delete');
-    setRoomToggleErrors({});
-    try {
-      await client.deleteDatabase();
-      await reinitializeDatabase();
-      setIndexedRooms([]);
-      setIndexedRoomTotal(0);
-      setPage(0);
-      setRoomsLoaded(false);
-    } finally {
-      setDatabaseAction(null);
-    }
-  }, [reinitializeDatabase]);
-
-  const handleResetIndex = useCallback(async () => {
-    const client = getMessageIndexClient();
-    setDatabaseAction('reset');
-    setRoomToggleErrors({});
-    try {
-      // Size the query from a fresh total; the polled one can be stale.
-      const { total } = await client.listIndexedRooms(1, 0);
-      const { rooms } = await client.listIndexedRooms(Math.max(total, 1), 0);
-      const enabledRoomIds = rooms
-        .filter((room) => room.backfetchEnabled)
-        .map((room) => room.roomId);
-
-      await client.deleteDatabase();
-      await reinitializeDatabase();
-
-      // A room that cannot be turned back on now stays off; its switch says so.
-      await Promise.all(
-        enabledRoomIds.map((roomId) => enableRoomBackfetch(roomId).catch(() => undefined))
-      );
-
-      setIndexedRooms([]);
-      setIndexedRoomTotal(0);
-      setPage(0);
-      setRoomsLoaded(false);
-      refreshIndexedRooms();
-    } finally {
-      setDatabaseAction(null);
-    }
-  }, [reinitializeDatabase, refreshIndexedRooms]);
-
-  const handleRebuildEventsFts = useCallback(async () => {
-    const client = getMessageIndexClient();
-    setDatabaseAction('rebuild-fts');
-    try {
-      await client.rebuildEventsFts();
-      refreshIndexedRooms();
-    } finally {
-      setDatabaseAction(null);
-    }
-  }, [refreshIndexedRooms]);
+  const resetIndex = useCallback(
+    async (action: 'delete' | 'reset') => {
+      setDatabaseAction(action);
+      setRoomToggleErrors({});
+      try {
+        // A reset keeps the picked rooms, whose history is fetched again.
+        await command('search.reset', { keepPicks: action === 'reset' });
+        setPage(0);
+      } finally {
+        setDatabaseAction(null);
+      }
+    },
+    [command]
+  );
+  const handleDeleteDatabase = useCallback(() => resetIndex('delete'), [resetIndex]);
+  const handleResetIndex = useCallback(() => resetIndex('reset'), [resetIndex]);
 
   const handleNextPage = useCallback(() => {
-    setPage((current) => current + 1);
-  }, []);
+    setPage(Math.min(maxPage, currentPage + 1));
+  }, [currentPage, maxPage]);
 
   const handlePrevPage = useCallback(() => {
-    setPage((current) => Math.max(0, current - 1));
-  }, []);
+    setPage(Math.max(0, currentPage - 1));
+  }, [currentPage]);
 
   const description =
     opfsSupported === false
@@ -795,14 +638,16 @@ export function Search({ requestClose }: SearchProps) {
                 </SequenceCard>
               </Box>
 
-              {encryptedSearchIndex && (
+              {/* Shown while indexing is off too, as in v1.9.3 it kept what was
+                  indexed: what is kept can still be deleted. */}
+              {opfsSupported !== false && (
                 <IndexedRoomsSection
                   rooms={indexedRooms}
                   totalRooms={indexedRoomTotal}
-                  page={page}
+                  page={currentPage}
                   pageSize={PAGE_SIZE}
-                  loading={roomsLoading && !roomsLoaded}
-                  canIndex={opfsSupported === true}
+                  loading={indexState === undefined}
+                  canIndex={opfsSupported === true && encryptedSearchIndex}
                   developerTools={developerTools}
                   databaseAction={databaseAction}
                   deletingRoomId={deletingRoomId}
@@ -813,7 +658,6 @@ export function Search({ requestClose }: SearchProps) {
                   onIndexRoom={() => setIndexRoomPickerOpen(true)}
                   onDeleteDatabase={handleDeleteDatabase}
                   onResetIndex={handleResetIndex}
-                  onRebuildEventsFts={handleRebuildEventsFts}
                   onToggleBackfetch={handleToggleBackfetch}
                   onDeleteRoom={handleDeleteRoom}
                 />

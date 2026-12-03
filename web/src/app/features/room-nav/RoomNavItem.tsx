@@ -63,6 +63,8 @@ import { RoomSummary } from '../../../backend/protocol.gen';
 import { useRoomSummary, useRooms } from '../../hooks/useRooms';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { aliasOrRoomId, isCallRoom, roomAvatarMxc } from '../../state/rooms';
+import { RoomSettingsPage } from '../../state/roomSettings';
+import { useEncryptedSearchAvailability } from '../message-search/searchIndex';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { StackedAvatar } from '../../components/stacked-avatar';
@@ -138,6 +140,8 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
       openSettings(room.roomId, spaceId ?? undefined);
       requestClose();
     };
+    const { encryptedSearchEnabled, unavailableReason: searchUnavailable } =
+      useEncryptedSearchAvailability();
 
     const handleInvite = () => {
       setInvitePrompt(true);
@@ -186,6 +190,21 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
             )}
           </RoomNotificationModeSwitcher>
           <RoomMediaAutoLoadItem roomId={room.roomId} onClose={requestClose} />
+          {room.encrypted && encryptedSearchEnabled && (
+            <MenuItem
+              onClick={() => {
+                openSettings(room.roomId, undefined, RoomSettingsPage.SearchIndexPage);
+                requestClose();
+              }}
+              size="300"
+              after={<Icon size="100" src={searchUnavailable ? Icons.Warning : Icons.Search} />}
+              radii="300"
+            >
+              <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+                {searchUnavailable ? 'Search Index Unavailable' : 'Search Index'}
+              </Text>
+            </MenuItem>
+          )}
         </Box>
         <Line variant="Surface" size="300" />
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>

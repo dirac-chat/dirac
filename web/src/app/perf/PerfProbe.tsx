@@ -6,7 +6,6 @@ import { useMatrixClient } from '../hooks/useMatrixClient';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { outboxAtom } from '../state/outbox';
 import { mDirectAtom } from '../state/mDirectList';
-import { getMessageIndexClient } from '../features/message-index/MessageIndexClient';
 import {
   perfCommit,
   perfEnabled,
@@ -41,19 +40,7 @@ function PerfProbeInner() {
 
   useEffect(() => {
     perfInstall();
-    // Test hook: turn on continuous backfetching for a room without the UI.
-    const api = (window as Window & { __diracPerf?: Record<string, unknown> }).__diracPerf;
-    if (api) {
-      api.enableBackfetch = async (roomId: string, enabled = true) => {
-        const room = mx.getRoom(roomId);
-        const events = room?.getLiveTimeline().getEvents();
-        const latest = events?.[events.length - 1]?.getId();
-        if (!room || !latest) return 'room or latest event missing';
-        await getMessageIndexClient().setBackfetchEnabled(roomId, enabled, latest);
-        return 'ok';
-      };
-    }
-  }, [mx]);
+  }, []);
 
   // Route change: mark the start of a room switch. RoomTimeline completes the
   // measure when its first items are on screen.

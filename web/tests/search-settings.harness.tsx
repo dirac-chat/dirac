@@ -1,4 +1,5 @@
-// Real Search settings page, room picker and message-index worker; synthetic rooms, no account.
+// Real Search settings page and room picker on the mock backend, which
+// keeps a synthetic search index in memory; synthetic rooms, no account.
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createClient, Room, MatrixEvent } from 'matrix-js-sdk';
@@ -8,11 +9,18 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { configClass, varsClass, OverlayContainerProvider } from 'folds';
 import 'folds/dist/style.css';
 import '../src/index.css';
-import { getMessageIndexClient } from '../src/app/features/message-index/MessageIndexClient';
-import { buildIndexableEvent } from '../src/app/features/message-index/eventIndexUtils';
+import type { IndexState, IndexedRoom, RoomSummary } from '../src/backend/protocol.gen';
+import {
+  MockBackend,
+  MockBackendProvider,
+  backendError,
+  exposeMockBackend,
+} from './support/mockBackend';
+import { roomSummary } from './support/fixtures';
 import { settingsAtom } from '../src/app/state/settings';
 import { allRoomsAtom } from '../src/app/state/room-list/roomList';
 import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
+import { MediaClientProvider } from '../src/app/hooks/useMediaClient';
 import { SpecVersionsProvider } from '../src/app/hooks/useSpecVersions';
 import { ThemeContextProvider, LightTheme } from '../src/app/hooks/useTheme';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
@@ -89,32 +97,110 @@ const store = createStore();
 store.set(settingsAtom, { ...store.get(settingsAtom), encryptedSearchIndex: true });
 store.set(allRoomsAtom, { type: 'INITIALIZE', rooms: fixtures.map((f) => f.id) });
 
-const client = getMessageIndexClient();
+/**
+ * The backend of the page, on the mock backend: the rooms of the fixtures,
+ * and an index that keeps counts only. Picking a room that has no timeline
+ * fails, a while later.
+ */
+const backend = new MockBackend({ account: me });
+const index = new Map<string, IndexedRoom>();
+let enabled = true;
 
-async function prepare() {
-  await client.init(me);
-  if (!client.isPersistentStorageAvailable()) throw new Error('OPFS unavailable');
-  if (empty) return;
-  const seed = fixtures.flatMap((fixture) =>
-    Array.from(
-      { length: fixture.indexed ?? 0 },
-      (_, i) =>
-        buildIndexableEvent({
-          eventId: `$seed-${fixture.id}-${i}`,
-          roomId: fixture.id,
-          sender: '@other:test',
-          originServerTs: i,
-          type: 'm.room.message',
-          content: { msgtype: 'm.text', body: `seed ${i}` },
-          myUserId: me,
-        })!
-    )
-  );
-  await client.indexEvents(seed);
+const row = (roomId: string, messages: number, picked = false): IndexedRoom => ({
+  roomId,
+  messages,
+  picked,
+  history: picked ? 'fetching' : 'notPicked',
+  waitingForKeys: 0,
+});
+if (!empty) {
+  fixtures.forEach((fixture) => {
+    if (fixture.indexed) index.set(fixture.id, row(fixture.id, fixture.indexed));
+  });
 }
 
+const indexState = (): IndexState => ({
+  enabled,
+  settled: true,
+  rooms: [...index.values()],
+  removals: 0,
+});
+const summary = (fixture: Fixture): RoomSummary =>
+  roomSummary({
+    roomId: fixture.id,
+    name: fixture.name,
+    joinedCount: 1,
+    encrypted: fixture.encrypted !== false && !fixture.space,
+    isSpace: !!fixture.space,
+  });
+
+const rooms = backend.keyed('rooms', {}, fixtures.map(summary));
+const searchIndex = backend.value('searchIndex', {}, indexState());
+/** Sends the index's state again, as the backend does after every change. */
+const changed = () => searchIndex.set(indexState());
+
+backend
+  .handle('search.pickRoom', async ({ roomId, picked }) => {
+    const fixture = fixtures.find((f) => f.id === roomId);
+    if (fixture?.liveEvent === false) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 1500);
+      });
+      throw backendError('bad_request', 'the room timeline is not ready');
+    }
+    index.set(roomId, row(roomId, index.get(roomId)?.messages ?? 0, picked));
+    changed();
+    return null;
+  })
+  .handle('search.forgetRoom', ({ roomId }) => {
+    index.delete(roomId);
+    changed();
+    return null;
+  })
+  .handle('search.reset', ({ keepPicks }) => {
+    [...index.values()].forEach((room) => {
+      if (keepPicks && room.picked) index.set(room.roomId, row(room.roomId, 0, true));
+      else index.delete(room.roomId);
+    });
+    changed();
+    return null;
+  })
+  .handle('search.setIndexing', (choice) => {
+    enabled = choice.enabled;
+    changed();
+    return null;
+  });
+exposeMockBackend(backend);
+
+/** Adds messages to a room's index, as the backend would while indexing. */
+const grow = (roomId: string, count: number) => {
+  const room = index.get(roomId);
+  if (!room) return;
+  index.set(roomId, { ...room, messages: room.messages + count });
+  changed();
+};
+
 document.body.classList.add(configClass, varsClass, ...LightTheme.classNames);
-Object.assign(window, { searchHarness: { client, longName: LONG_NAME } });
+/** Renames a room, as a sync would while the page is open. */
+const rename = (roomId: string, name: string) => {
+  const fixture = fixtures.find((f) => f.id === roomId);
+  if (!fixture) return;
+  fixture.name = name;
+  rooms.upsert(summary(fixture));
+};
+
+const searchHarness = {
+  grow,
+  rename,
+  roomStatus: (roomId: string) => index.get(roomId) ?? null,
+  longName: LONG_NAME,
+};
+declare global {
+  interface Window {
+    searchHarness: typeof searchHarness;
+  }
+}
+window.searchHarness = searchHarness;
 
 function Harness() {
   const [open, setOpen] = useState(true);
@@ -130,24 +216,27 @@ function Harness() {
   );
 }
 
-prepare().then(() =>
-  createRoot(document.getElementById('root')!).render(
+createRoot(document.getElementById('root')!).render(
+  // The mock backend keeps the room list open, as the client root does.
+  <MockBackendProvider backend={backend}>
     <Provider store={store}>
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter>
           <MatrixClientProvider value={mx}>
-            <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
-              <ThemeContextProvider value={LightTheme}>
-                <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
-                  <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
-                    <Harness />
-                  </OverlayContainerProvider>
-                </ScreenSizeProvider>
-              </ThemeContextProvider>
-            </SpecVersionsProvider>
+            <MediaClientProvider value={mx}>
+              <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
+                <ThemeContextProvider value={LightTheme}>
+                  <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
+                    <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
+                      <Harness />
+                    </OverlayContainerProvider>
+                  </ScreenSizeProvider>
+                </ThemeContextProvider>
+              </SpecVersionsProvider>
+            </MediaClientProvider>
           </MatrixClientProvider>
         </MemoryRouter>
       </QueryClientProvider>
     </Provider>
-  )
+  </MockBackendProvider>
 );

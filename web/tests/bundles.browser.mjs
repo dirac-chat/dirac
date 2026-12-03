@@ -517,6 +517,65 @@ try {
       }
     }
 
+    // A newer build takes over while the older one's index worker carries
+    // requests out and loses its answers: the older one's request to close
+    // the index goes unanswered, and it lets go all the same, so that the
+    // newer one starts, with the index.
+    if (homeserver && accounts.length > 0) {
+      const context = await browser.newContext();
+      try {
+        const older = await context.newPage();
+        older.on('pageerror', buildError);
+        await older.goto(builds.url('a'));
+        await older.waitForFunction(() => window.backendHarness !== undefined);
+        await request(older, 'app.hello', { protocolVersion: PROTOCOL_VERSION });
+        const { account: pending } = await request(older, 'accounts.beginLogin', {});
+        const slot = pending.slice('pending:'.length);
+        await request(older, 'auth.discover', { server: homeserver }, pending);
+        const { account } = await request(
+          older,
+          'auth.loginPassword',
+          { server: homeserver, user: accounts[0].user, password: accounts[0].password },
+          pending
+        );
+        await request(older, 'search.setIndexing', { enabled: true, onlyIfUnset: true }, account);
+        await until('the account syncing', async () =>
+          (await listed(older)).some((a) => a.account === account && a.phase === 'ready')
+        );
+        // The index worker runs once it is asked something.
+        await request(older, 'search.count', { rooms: [], terms: 'anything' }, account);
+        await older.evaluate(
+          (s) => globalThis.diracIndexWorkers.get(s).postMessage({ t: 'hold' }),
+          slot
+        );
+
+        const newer = await context.newPage();
+        newer.on('pageerror', buildError);
+        await newer.goto(builds.url('b'));
+        await newer.waitForFunction(() => window.backendHarness !== undefined);
+        const asked = Date.now();
+        await request(newer, 'app.hello', { protocolVersion: PROTOCOL_VERSION });
+        await until(
+          'the account running in the newer build',
+          async () =>
+            (await listed(newer)).some((a) => a.account === account && a.phase === 'ready'),
+          60_000
+        );
+        const count = await request(
+          newer,
+          'search.count',
+          { rooms: [], terms: 'anything' },
+          account
+        );
+        assert.equal(typeof count, 'number');
+        const takeoverMs = Date.now() - asked;
+        await request(newer, 'accounts.remove', { account });
+        outcome.handoverWithIndexStuck = { takeoverMs };
+      } finally {
+        await context.close();
+      }
+    }
+
     // A newer build takes over while the older one's deletion of an
     // account's stores waits on a connection something else holds open.
     // The older one keeps its lock until the deletion settles, however long

@@ -184,9 +184,9 @@ async fn end_session_now(host: &dyn Host, homeserver: &str, session: MatrixSessi
         // end of the session.
         .handle_refresh_tokens();
     #[cfg(not(target_family = "wasm"))]
-    let builder = match host.proxy() {
-        Some(proxy) => builder.proxy(proxy),
-        None => builder,
+    let builder = {
+        crate::transport::check(homeserver)?;
+        crate::transport::configure(builder, host.proxy())?
     };
     #[cfg(target_family = "wasm")]
     let _ = host;
@@ -205,8 +205,46 @@ async fn end_session_now(host: &dyn Host, homeserver: &str, session: MatrixSessi
 /// list, changes it and writes it back.
 static UNENDED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Records a session the homeserver was not told had ended, to try again.
+/// Whether this device can never tell `homeserver` that a session ended:
+/// the app refuses to reach it (in cleartext, off the device, on Android).
+fn never_reached(homeserver: &str) -> bool {
+    #[cfg(not(target_family = "wasm"))]
+    return crate::transport::never_reached(homeserver);
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = homeserver;
+        false
+    }
+}
+
+/// Set while a removal of `slot` whose session could never be ended
+/// ([`never_reached`]) is under way, after the session itself was deleted:
+/// a removal finished later still says why.
+fn never_reached_key(slot: &str) -> String {
+    format!("never-reached/{slot}")
+}
+
+/// Whether the session stored for `slot` is one this device can never end
+/// on its homeserver ([`never_reached`]), or was, for a removal that
+/// stopped part way after deleting it.
+pub async fn stored_never_reached(host: &dyn Host, slot: &str) -> bool {
+    if matches!(host.load(&never_reached_key(slot)).await, Ok(Some(_))) {
+        return true;
+    }
+    matches!(
+        host.load(&format!("session/{slot}")).await,
+        Ok(Some(json)) if serde_json::from_str::<StoredSession>(&json)
+            .is_ok_and(|stored| never_reached(&stored.homeserver))
+    )
+}
+
+/// Records a session the homeserver was not told had ended, to try again;
+/// not one whose homeserver is never reached, which no retry would end.
 async fn keep_unended(host: &dyn Host, slot: &str, session: StoredSession) -> Result<()> {
+    if never_reached(&session.homeserver) {
+        tracing::warn!("a session whose homeserver this device does not reach is not ended");
+        return Ok(());
+    }
     let _turn = UNENDED.lock().await;
     let key = unended_key(slot);
     let mut sessions: Vec<StoredSession> = match host
@@ -267,7 +305,9 @@ async fn forget_unended(host: &dyn Host, slot: &str, session: &StoredSession) ->
 /// recorded to try again. Can be called again after it fails.
 pub async fn wipe_stored(host: &dyn Host, slot: &str) -> Result<bool> {
     let session_key = format!("session/{slot}");
-    let mut ended = true;
+    // A removal that stopped part way after deleting a session it could
+    // never end: still not ended.
+    let mut ended = !matches!(host.load(&never_reached_key(slot)).await, Ok(Some(_)));
     if let Some(json) = host
         .load(&session_key)
         .await
@@ -275,7 +315,14 @@ pub async fn wipe_stored(host: &dyn Host, slot: &str) -> Result<bool> {
         && let Ok(stored) = serde_json::from_str::<StoredSession>(&json)
     {
         let StoredAuth::Matrix(session) = &stored.auth;
-        if let Err(error) = end_session(host, &stored.homeserver, session.clone()).await {
+        if never_reached(&stored.homeserver) {
+            // Nothing to try now or later; the removal says so, also when
+            // it is finished later.
+            host.save(&never_reached_key(slot), "1")
+                .await
+                .context("recording the removal")?;
+            ended = false;
+        } else if let Err(error) = end_session(host, &stored.homeserver, session.clone()).await {
             tracing::warn!(%error, "could not end the account's stored session");
             keep_unended(host, slot, stored).await?;
             ended = false;
@@ -295,6 +342,9 @@ pub async fn wipe_stored(host: &dyn Host, slot: &str) -> Result<bool> {
         .await
         .context("removing the account")?;
     host.remove(&teardown_key(slot))
+        .await
+        .context("removing the account")?;
+    host.remove(&never_reached_key(slot))
         .await
         .context("removing the account")?;
     Ok(ended)
@@ -324,6 +374,11 @@ pub async fn end_unended(host: &dyn Host, slot: &str) -> bool {
     let mut ended = Vec::new();
     for stored in &sessions {
         let StoredAuth::Matrix(session) = &stored.auth;
+        // Recorded before such sessions were left out: dropped.
+        if never_reached(&stored.homeserver) {
+            ended.push(session_device(stored));
+            continue;
+        }
         match end_session(host, &stored.homeserver, session.clone()).await {
             Ok(()) => ended.push(session_device(stored)),
             Err(error) => {
@@ -402,9 +457,9 @@ impl Inner {
                 auto_enable_backups: true,
             });
         #[cfg(not(target_family = "wasm"))]
-        let builder = match self.host.proxy() {
-            Some(proxy) => builder.proxy(proxy),
-            None => builder,
+        let builder = {
+            crate::transport::check(homeserver)?;
+            crate::transport::configure(builder, self.host.proxy())?
         };
         #[cfg(not(target_family = "wasm"))]
         let builder = builder.sqlite_store(&location, None);
@@ -513,7 +568,7 @@ impl Inner {
             .restore_session(session)
             .await
             .context("restoring the session")?;
-        self.activate(client).await?;
+        self.activate(client, false).await?;
         Ok(())
     }
 
@@ -525,24 +580,49 @@ impl Inner {
         // Someone waits on the login screen for this. A homeserver that
         // limits it (Continuwuity limits asking how to log in, with no time
         // given) is answered at once, as a login is.
-        let probe = Client::builder()
-            .server_name_or_homeserver_url(server)
-            .request_config(at_once());
+        // Refused before anything is sent where the SDK would reach the
+        // address in cleartext.
         #[cfg(not(target_family = "wasm"))]
-        let probe = match self.host.proxy() {
-            Some(proxy) => probe.proxy(proxy),
-            None => probe,
-        };
-        let probe = probe.build().await.map_err(|e| {
-            #[cfg(not(target_family = "wasm"))]
-            if let Some(why) = crate::error::certificate_problem(&e) {
-                return BackendError::new(ErrorCode::Certificate, why);
+        let probe = crate::transport::discovery(server, self.host.proxy())?;
+        #[cfg(target_family = "wasm")]
+        let probe = Client::builder().server_name_or_homeserver_url(server);
+        let probe = match probe.request_config(at_once()).build().await {
+            Ok(probe) => probe,
+            Err(e) => {
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    if let Some(why) = crate::error::certificate_problem(&e) {
+                        return Err(BackendError::new(ErrorCode::Certificate, why));
+                    }
+                    if crate::transport::refused_redirect(&e) {
+                        return Err(BackendError::new(
+                            ErrorCode::Insecure,
+                            crate::transport::NOT_SECURE,
+                        ));
+                    }
+                    // The SDK keeps the error of the `.well-known` lookup, not
+                    // that of asking the address itself for its versions: a
+                    // certificate refused there would read as no homeserver.
+                    let base = if server.contains("://") {
+                        server.to_owned()
+                    } else {
+                        format!("https://{server}")
+                    };
+                    if let Ok(client) = crate::transport::client(self.host.proxy())
+                        && let Some(why) = crate::transport::why_unreachable(&client, &base).await
+                    {
+                        return Err(why);
+                    }
+                }
+                return Err(BackendError::new(
+                    ErrorCode::NotFound,
+                    format!("no homeserver at {server}: {e}"),
+                ));
             }
-            BackendError::new(
-                ErrorCode::NotFound,
-                format!("no homeserver at {server}: {e}"),
-            )
-        })?;
+        };
+        // Where discovery led, `.well-known` included.
+        #[cfg(not(target_family = "wasm"))]
+        crate::transport::check(probe.homeserver().as_str())?;
 
         let versions = probe
             .supported_versions()
@@ -1043,7 +1123,7 @@ impl Inner {
                 .await
                 .context("starting the session")?;
             self.save_session(&client).await?;
-            self.activate(client).await
+            self.activate(client, true).await
         }
         .await;
         if let Err(error) = started {
@@ -1145,8 +1225,9 @@ impl Inner {
             .context("storing the session")
     }
 
-    /// Starts syncing and everything else a logged-in account does.
-    async fn activate(self: &Arc<Self>, client: Client) -> Result<Arc<Active>> {
+    /// Starts syncing and everything else a logged-in account does;
+    /// `fresh` for a login, as opposed to a session restored.
+    async fn activate(self: &Arc<Self>, client: Client, fresh: bool) -> Result<Arc<Active>> {
         // Before anything here sends a request: the homeserver can end the
         // session in answer to the very first.
         let mut changes = client.subscribe_to_session_changes();
@@ -1191,17 +1272,25 @@ impl Inner {
                 self.load_unread_rules().await,
             )))
             .0,
-            chases: Default::default(),
+            book: Default::default(),
             resetting: Default::default(),
             reset_unfinished: eyeball::SharedObservable::new(false),
             resets_done: Default::default(),
+            membership_actions: Default::default(),
             ended: eyeball::SharedObservable::new(false),
+            unreachable: eyeball::SharedObservable::new(None),
             queue_gate: Default::default(),
             restore: eyeball::SharedObservable::new(None),
             restoring: Default::default(),
             calls: Default::default(),
             memberships: Default::default(),
             rings: Default::default(),
+            search: super::search::SearchIndex::open(
+                &self.host,
+                &self.slot,
+                super::search::owner_of(&client),
+                fresh,
+            ),
             tasks: Default::default(),
         });
 
@@ -1225,9 +1314,9 @@ impl Inner {
         });
 
         self.publish_media_session(&client).await;
-        // The homeserver's counts are taken in from the first sync on, and
-        // what comes after it is announced.
-        active.keep(spawn(super::unread::sync_task(
+        // Rooms are counted from the first sync on, and what comes after it
+        // is announced.
+        active.keep(spawn(super::ledger::book_task(
             active.clone(),
             client.subscribe_to_all_room_updates(),
         )));
@@ -1242,6 +1331,7 @@ impl Inner {
             Arc::downgrade(&active),
             active.rings.clone(),
         )));
+        super::search::start(&active, client.subscribe_to_all_room_updates());
         active.sync.start().await;
         // Calls an earlier run left behind (the app was quit, the last tab
         // closed, the network was down) are left now.
@@ -1328,6 +1418,7 @@ impl Inner {
         if closed {
             super::stop_sync(&active.sync).await;
             active.stop_tasks();
+            active.search.close().await;
             return Err(shut_down());
         }
         Ok(active)
@@ -1346,10 +1437,14 @@ impl Inner {
         match self.teardown(true).await {
             Ok(None) => Ok(Removed {
                 session_ended: true,
+                never_reached: false,
             }),
             Ok(Some(session_ended)) => {
                 self.blank_summary();
-                Ok(Removed { session_ended })
+                Ok(Removed {
+                    session_ended,
+                    never_reached: false,
+                })
             }
             Err(error) => {
                 self.teardown_failed(&error);
@@ -1448,6 +1543,8 @@ impl Inner {
                 tracing::warn!(%error, "could not record that the session ended");
             }
             active.stop_tasks();
+            // Closed before its file goes with the stores.
+            active.search.close().await;
             // Streams end once they see the phase change; this was the last
             // hold on the client the commands had.
             self.phase.send_replace(Phase::NoSession);
@@ -1526,7 +1623,7 @@ impl Inner {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Mutex;
 
     use dirac_protocol::Down;
@@ -1753,6 +1850,45 @@ mod tests {
             .await
             .expect("discovered");
         (account, claims)
+    }
+
+    /// An account signed in on a fake homeserver that answers the login and
+    /// passes every other request to `answer` (404 when it has none), with
+    /// the homeserver's log of every request. For tests of what an account
+    /// does once it is signed in.
+    pub(in crate::account) async fn signed_in(
+        answer: impl Fn(&fake::Received) -> Option<(u16, serde_json::Value)> + Send + Sync + 'static,
+    ) -> (AccountBackend, Arc<Active>, std::path::PathBuf, fake::Log) {
+        let (url, log) = fake::homeserver_logged(move |received| {
+            fake::basics(received)
+                .or_else(|| {
+                    (received.method == "POST" && received.path == "/_matrix/client/v3/login").then(
+                        || {
+                            (
+                                200,
+                                json!({
+                                    "user_id": "@me:example.org",
+                                    "access_token": "token",
+                                    "device_id": "DEVICE",
+                                }),
+                            )
+                        },
+                    )
+                })
+                .or_else(|| answer(received))
+                .unwrap_or_else(|| (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })))
+        })
+        .await;
+        let (account, _, dir) = test_account(&url).await;
+        account
+            .inner
+            .login_password(password(&url))
+            .await
+            .expect("signed in");
+        let Phase::Active(active) = account.inner.phase.borrow().clone() else {
+            panic!("the account is not signed in");
+        };
+        (account, active, dir, log)
     }
 
     fn password(homeserver: &str) -> LoginPasswordParams {
@@ -2128,6 +2264,49 @@ mod tests {
             "tried again later"
         );
         assert_eq!(host.load("session/slot").await.unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_session_on_a_homeserver_never_reached_is_not_kept_to_end() {
+        let (host, dir) = native_host();
+        let off = stored_session("http://matrix.example.org", "CLEAR");
+        host.save("session/slot", &serde_json::to_string(&off).unwrap())
+            .await
+            .unwrap();
+        assert!(stored_never_reached(host.as_ref(), "slot").await);
+        // A removal that stopped after deleting the session, and is
+        // finished later, still says why.
+        host.save(&never_reached_key("slot"), "1").await.unwrap();
+        host.remove("session/slot").await.unwrap();
+        assert!(stored_never_reached(host.as_ref(), "slot").await);
+        assert!(!wipe_stored(host.as_ref(), "slot").await.expect("wiped"));
+        assert!(
+            !stored_never_reached(host.as_ref(), "slot").await,
+            "done with it"
+        );
+        host.save("session/slot", &serde_json::to_string(&off).unwrap())
+            .await
+            .unwrap();
+        let ended = wipe_stored(host.as_ref(), "slot").await.expect("wiped");
+        assert!(!ended, "the user is told");
+        assert!(
+            !has_unended(host.as_ref(), "slot").await,
+            "never tried again"
+        );
+        assert_eq!(host.load("session/slot").await.unwrap(), None);
+        // One recorded before: dropped, without asking anyone.
+        host.save(
+            &unended_key("slot"),
+            &serde_json::to_string(&vec![off]).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(end_unended(host.as_ref(), "slot").await);
+        assert!(!has_unended(host.as_ref(), "slot").await);
+        // A session on this device's own homeserver is kept as before.
+        assert!(!never_reached("http://127.0.0.1:8008"));
+        assert!(!never_reached("https://matrix.example.org"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

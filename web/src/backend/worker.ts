@@ -8,7 +8,7 @@
 // builds. The older build yields: its workers stop, let go of their stores
 // and their locks, and tell their tabs, which offer to reload.
 
-import init, { Worker as Backend } from 'dirac-host-web';
+import init, { Worker as Backend, attachIndex, detachIndex } from 'dirac-host-web';
 import {
   BUILD,
   WAITS_FOR_CALL,
@@ -39,6 +39,8 @@ let backend: Backend | undefined;
 /** Why the backend is not there, once that is settled. */
 let failure: WorkerControl | undefined;
 let nextId = 1;
+/** The WebAssembly loading, then loaded. */
+let loading: Promise<unknown> | undefined;
 /** Tabs that connected before the backend was ready. */
 const early: Array<() => void> = [];
 /** Every tab, to tell them when the worker stops. */
@@ -61,6 +63,9 @@ const breakDown = (error: unknown) => {
   // After the messages above have gone out.
   setTimeout(() => scope.close(), 0);
 };
+
+/** How long a shutdown for a newer build may take at most. */
+const SHUTDOWN_PATIENCE_MS = 60_000;
 
 /** Gives the lock up, once the backend has let go of its stores. */
 let releaseLock: (() => void) | undefined;
@@ -111,9 +116,15 @@ function supersede(now = false) {
   giveUpLock.abort();
   const stopping = backend;
   backend = undefined;
+  // The backend bounds each step of its shutdown. Should it still not end,
+  // this worker does, and its lock goes with it: nothing of it writes on.
+  const stuck = setTimeout(() => scope.close(), SHUTDOWN_PATIENCE_MS);
   (stopping ? stopping.shutdown() : Promise.resolve())
     .catch(() => undefined)
-    .finally(() => releaseLock?.());
+    .finally(() => {
+      clearTimeout(stuck);
+      releaseLock?.();
+    });
   early.splice(0).forEach((start) => start());
 }
 
@@ -187,6 +198,17 @@ const attach = (port: TabPort) => {
     }
     if (message?.t === 'release') {
       release(port);
+      return;
+    }
+    if (message?.t === 'index-lost') {
+      loading?.then(() => detachIndex()).catch(() => undefined);
+      return;
+    }
+    if (message?.t === 'index') {
+      // The port to this account's search index, in a worker the tab
+      // started (see `indexWorker.ts`).
+      const [indexPort] = event.ports;
+      if (indexPort) loading?.then(() => attachIndex(indexPort)).catch(() => undefined);
       return;
     }
     if (connected) handle(message);
@@ -288,7 +310,8 @@ const takeOver = () => {
     });
 };
 
-init().then(
+loading = init();
+loading.then(
   () => {
     if (failure !== undefined) {
       started();

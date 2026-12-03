@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
-const browser = await chromium.launch({ channel: 'msedge', headless: true });
+import { chromium, firefox, webkit } from 'playwright-core';
+
+const engines = { chromium, firefox, webkit };
+const browserName = process.env.MENTIONS_TEST_BROWSER ?? 'msedge';
+const browser = engines[browserName]
+  ? await engines[browserName].launch({ headless: true })
+  : await chromium.launch({ channel: browserName, headless: true });
 try {
   for (const mobile of [false, true]) {
     const context = await browser.newContext(
@@ -56,6 +61,7 @@ try {
     if (mobile) await page.locator('[data-vaul-overlay]').tap({ position: { x: 10, y: 10 } });
     else await page.mouse.click(1200, 700); // Desktop popout backdrop, outside the menu.
     await tabs.waitFor({ state: 'detached' });
+    assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ mobile, repeatedSwitches: 6, keyboard: true, dismissal: true }));
     await context.close();

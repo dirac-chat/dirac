@@ -13,6 +13,23 @@ const ACCOUNT_PREFIX = 'dirac-account-';
 const PENDING_PREFIX = 'pending:';
 /** The subscription the transport itself keeps on the `accounts` stream. */
 const ACCOUNTS_SUB = 0;
+/** How often the tab asks its index worker whether it still answers. */
+const INDEX_BEAT_MS = 2_000;
+/**
+ * How long an index worker may go without a word before it counts as
+ * stuck. Longer than any one request takes: the worker answers between
+ * them.
+ */
+const INDEX_STUCK_MS = 10_000;
+/**
+ * How long a worker that said a request of the index started may go
+ * without a word: deleting a large room, or upgrading a large index, takes
+ * longer than the pause between pings, and ending the worker would only
+ * undo it and start it again.
+ */
+const INDEX_BUSY_MS = 120_000;
+// How many index workers in a row may be ended without one opening the index.
+const INDEX_RESTARTS = 3;
 
 type Port = {
   postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -47,6 +64,14 @@ export class WebTransport implements Transport {
 
   /** MXID to slot, as far as known. */
   private readonly slots = new Map<string, string>();
+
+  /**
+   * Index workers ended in a row, by slot, without any of them having had
+   * the index open: past `INDEX_RESTARTS`, the index is taken to fail here
+   * (a damaged file, say), and the last worker says so instead of being
+   * replaced again and again.
+   */
+  private readonly indexRestarts = new Map<string, number>();
 
   private accountsKnown = false;
 
@@ -238,6 +263,8 @@ export class WebTransport implements Transport {
       if (this.holding) port.postMessage({ t: 'hold' });
     });
     this.ports.set(worker, port);
+    if (worker.startsWith(ACCOUNT_PREFIX))
+      this.startIndex(worker.slice(ACCOUNT_PREFIX.length), port);
     return port;
   }
 
@@ -250,6 +277,85 @@ export class WebTransport implements Transport {
     if (this.closed || this.holding === holding) return;
     this.holding = holding;
     this.ports.forEach((port) => port.postMessage({ t: holding ? 'hold' : 'release' }));
+  }
+
+  /**
+   * Starts the worker that holds the account's search index, if this tab is
+   * the one to: of all the tabs, the one holding the account's index lock.
+   * When it closes, the lock passes to another tab, which starts the worker
+   * anew. The account's worker gets a port to it.
+   */
+  private startIndex(slot: string, port: Port) {
+    if (
+      !navigator.locks ||
+      typeof Worker === 'undefined' ||
+      typeof MessageChannel === 'undefined'
+    ) {
+      return;
+    }
+    let release: ((again?: boolean) => void) | undefined;
+    this.closers.push(() => release?.());
+    navigator.locks.request(`dirac-index-${slot}`, () => {
+      if (this.closed) return undefined;
+      const index = new Worker(
+        new URL('./indexWorker.ts', import.meta.url),
+        /* @vite-ignore */ { type: 'module', name: `dirac-index-${slot}` }
+      );
+      // The browser suites reach the index workers to break them; never in
+      // a production build.
+      if (import.meta.env.DEV) {
+        globalThis.diracIndexWorkers ??= new Map();
+        globalThis.diracIndexWorkers.set(slot, index);
+      }
+      const channel = new MessageChannel();
+      index.postMessage({ t: 'open', slot }, [channel.port1]);
+      port.postMessage({ t: 'index' }, [channel.port2]);
+      // Held while this tab runs the backend, and while the account's
+      // worker runs; let go when either stops. A worker that broke, or
+      // stopped answering, is ended and the lock asked for again: this tab
+      // or another starts a new one, and the account's worker asks it
+      // what the old one left unanswered.
+      return new Promise<void>((resolve) => {
+        let heard = Date.now();
+        let working = false;
+        const beat = setInterval(() => {
+          const restarts = this.indexRestarts.get(slot) ?? 0;
+          const patience = working ? INDEX_BUSY_MS : INDEX_STUCK_MS;
+          if (Date.now() - heard > patience && restarts < INDEX_RESTARTS) {
+            this.indexRestarts.set(slot, restarts + 1);
+            release?.(true);
+          } else index.postMessage({ t: 'ping' });
+        }, INDEX_BEAT_MS);
+        release = (again = false) => {
+          release = undefined;
+          clearInterval(beat);
+          index.terminate();
+          // The account's worker answers searches at once meanwhile.
+          if (again && !this.closed) port.postMessage({ t: 'index-lost' });
+          resolve();
+          if (again && !this.closed) this.startIndex(slot, port);
+        };
+        // Only a pong says the index answers: the worker sends one once a
+        // query of the index went through, or while it holds no index.
+        index.onmessage = (event: MessageEvent<{ t?: string; open?: boolean; on?: boolean }>) => {
+          if (event.data?.t === 'busy') {
+            heard = Date.now();
+            working = !!event.data.on;
+          }
+          if (event.data?.t === 'pong') {
+            heard = Date.now();
+            working = false;
+            if (event.data.open) this.indexRestarts.delete(slot);
+          }
+          if (event.data?.t === 'ended') release?.();
+        };
+        index.onerror = () => {
+          const restarts = this.indexRestarts.get(slot) ?? 0;
+          this.indexRestarts.set(slot, restarts + 1);
+          release?.(restarts < INDEX_RESTARTS);
+        };
+      });
+    });
   }
 
   /**

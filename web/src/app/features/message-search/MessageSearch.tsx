@@ -1,4 +1,12 @@
-import React, { RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   Text,
   Box,
@@ -15,12 +23,13 @@ import {
 } from 'folds';
 import { useAtomValue } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page';
 import { SettingsModal } from '../../components/SettingsModal';
 import { useRooms } from '../../hooks/useRooms';
-import { useAccount, useStreamValue } from '../../../backend/hooks';
+import { useAccount, useReplica, useStreamValue } from '../../../backend/hooks';
+import { searchCountKey, searchKey } from './searchKeys';
 import { _SearchPathSearchParams } from '../../pages/paths';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -43,22 +52,56 @@ import {
 } from './useMessageSearch';
 import {
   ENCRYPTED_SEARCH_DISABLED_REASON,
+  ReactionKind,
+  ReactionSearchFilter,
+  ReactionSearchPredicate,
   useEncryptedSearchAvailability,
-} from '../message-index/useEncryptedSearchAvailability';
+  useSearchIndexState,
+} from './searchIndex';
 import { SearchResultGroup } from './SearchResultGroup';
 import { SearchInput } from './SearchInput';
 import { SearchFilters } from './SearchFilters';
 import { VirtualTile } from '../../components/virtualizer';
-import type {
-  ReactionKind,
-  ReactionSearchFilter,
-  ReactionSearchPredicate,
-} from '../message-index/types';
 
 const SEARCH_MODE_STORAGE_KEY = 'message_search_mode';
 const ENCRYPTED_COUNT_STORAGE_KEY = 'message_search_encrypted_show_count';
 
 type SearchMode = 'unencrypted' | 'encrypted';
+
+type RoomKind = { encrypted: boolean; isSpace: boolean };
+
+/**
+ * Whether each room is encrypted and whether it is a space: what decides
+ * which search a room goes to. A new copy comes only when one of them
+ * changes, or a room comes or goes, not with every new message.
+ */
+const useRoomKinds = (): ReadonlyMap<string, RoomKind> => {
+  const replica = useReplica();
+  const account = useAccount();
+  const store = useMemo(() => replica.store('rooms', {}, account), [replica, account]);
+  const get = useCallback(
+    () =>
+      store
+        .all()
+        .map((room) => `${room.roomId} ${room.encrypted} ${room.isSpace}`)
+        .join('\n'),
+    [store]
+  );
+  const key = useSyncExternalStore(store.subscribe, get);
+  return useMemo(
+    () =>
+      new Map(
+        key
+          .split('\n')
+          .filter(Boolean)
+          .map((line): [string, RoomKind] => {
+            const [roomId, encrypted, isSpace] = line.split(' ');
+            return [roomId, { encrypted: encrypted === 'true', isSpace: isSpace === 'true' }];
+          })
+      ),
+    [key]
+  );
+};
 
 const useSearchPathSearchParams = (searchParams: URLSearchParams): _SearchPathSearchParams =>
   useMemo(
@@ -278,23 +321,24 @@ export function MessageSearch({
 }: MessageSearchProps) {
   const account = useAccount();
   const roomStore = useRooms();
+  const roomKinds = useRoomKinds();
   const mDirects = useAtomValue(mDirectAtom);
   const joinedRooms = useAtomValue(allRoomsAtom);
   // Everything that is a room and not a direct chat.
   const allRooms = useMemo(
     () =>
       joinedRooms.filter((roomId) => {
-        const room = roomStore.get(roomId);
+        const room = roomKinds.get(roomId);
         return !!room && !room.isSpace && !mDirects.has(roomId);
       }),
-    [joinedRooms, roomStore, mDirects]
+    [joinedRooms, roomKinds, mDirects]
   );
   const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
   const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
-  const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
   const {
+    encryptedSearchEnabled: encryptedSearchIndex,
     loading: encryptedSearchAvailabilityLoading,
     unavailableReason: encryptedSearchUnavailableReason,
   } = useEncryptedSearchAvailability();
@@ -311,20 +355,20 @@ export function MessageSearch({
   }, [showResultCount]);
 
   const encryptedRoomsInScope = useMemo(
-    () => rooms.filter((roomId) => roomStore.get(roomId)?.encrypted === true),
-    [roomStore, rooms]
+    () => rooms.filter((roomId) => roomKinds.get(roomId)?.encrypted === true),
+    [roomKinds, rooms]
   );
   const unencryptedRoomsInScope = useMemo(
-    () => rooms.filter((roomId) => roomStore.get(roomId)?.encrypted !== true),
-    [roomStore, rooms]
+    () => rooms.filter((roomId) => roomKinds.get(roomId)?.encrypted !== true),
+    [roomKinds, rooms]
   );
   const allEncryptedRooms = useMemo(
-    () => allRooms.filter((roomId) => roomStore.get(roomId)?.encrypted === true),
-    [roomStore, allRooms]
+    () => allRooms.filter((roomId) => roomKinds.get(roomId)?.encrypted === true),
+    [roomKinds, allRooms]
   );
   const allUnencryptedRooms = useMemo(
-    () => allRooms.filter((roomId) => roomStore.get(roomId)?.encrypted !== true),
-    [roomStore, allRooms]
+    () => allRooms.filter((roomId) => roomKinds.get(roomId)?.encrypted !== true),
+    [roomKinds, allRooms]
   );
 
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -470,6 +514,19 @@ export function MessageSearch({
 
   const searchMessages = useMessageSearch(msgSearchParams);
   const searchCount = useMessageSearchCount(msgSearchParams);
+  // Text that left the index leaves the results shown: they are read again,
+  // every page shown, when the index removes something.
+  const queryClient = useQueryClient();
+  const removals = useSearchIndexState()?.removals;
+  const removalsShown = useRef(removals);
+  useEffect(() => {
+    if (removals === undefined || removals === removalsShown.current) return;
+    const first = removalsShown.current === undefined;
+    removalsShown.current = removals;
+    if (first) return;
+    queryClient.invalidateQueries({ queryKey: searchKey(account) });
+    queryClient.invalidateQueries({ queryKey: searchCountKey(account) });
+  }, [removals, account, queryClient]);
   const searchEnabled =
     !encryptedSearchDisabled &&
     !encryptedSearchUnavailable &&
@@ -481,8 +538,8 @@ export function MessageSearch({
   const { status, data, error, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } =
     useInfiniteQuery({
       enabled: searchEnabled,
-      queryKey: [
-        'search',
+      queryKey: searchKey(
+        account,
         msgSearchParams.kind,
         msgSearchParams.term,
         msgSearchParams.order,
@@ -495,8 +552,8 @@ export function MessageSearch({
         msgSearchParams.mentionedRoom,
         msgSearchParams.hasTypes,
         msgSearchParams.afterTs,
-        msgSearchParams.beforeTs,
-      ],
+        msgSearchParams.beforeTs
+      ),
       queryFn: ({ pageParam, signal }) => searchMessages(pageParam, signal),
       initialPageParam: '',
       getNextPageParam: (lastPage) => lastPage.nextToken,
@@ -508,8 +565,8 @@ export function MessageSearch({
     refetch: refetchCount,
   } = useQuery({
     enabled: showResultCount && searchEnabled && status === 'success',
-    queryKey: [
-      'search-count',
+    queryKey: searchCountKey(
+      account,
       msgSearchParams.kind,
       msgSearchParams.term,
       msgSearchParams.rooms,
@@ -521,8 +578,8 @@ export function MessageSearch({
       msgSearchParams.mentionedRoom,
       msgSearchParams.hasTypes,
       msgSearchParams.afterTs,
-      msgSearchParams.beforeTs,
-    ],
+      msgSearchParams.beforeTs
+    ),
     queryFn: ({ signal }) => searchCount(signal),
   });
 

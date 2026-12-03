@@ -1,0 +1,29 @@
+[package]
+name = "dirac-index"
+description = "The message search index of the Dirac backend: SQLite with full-text search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["store"]
+# The store itself. Without it the crate has only the types and the text
+# rules, which is what the backend needs where the store runs elsewhere (on
+# the web, in a worker of its own).
+store = ["dep:rusqlite"]
+# SQLite built in, as the SDK's native stores have it.
+bundled = ["store", "rusqlite/bundled"]
+
+[dependencies]
+dirac-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-normalization = "0.1"
+# The version matrix-sdk-sqlite uses, so that native builds link one SQLite.
+rusqlite = { version = "0.41", optional = true, default-features = false, features = ["cache"] }
+
+[dev-dependencies]
+rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }

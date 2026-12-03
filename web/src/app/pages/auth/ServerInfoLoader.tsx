@@ -5,7 +5,7 @@ import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useAuthServer } from '../../hooks/useAuthServer';
 import { DiscoveredServer, ServerInfoProvider } from '../../hooks/useServerInfo';
 import { AuthLayoutError, AuthLayoutLoading } from './AuthLayout';
-import { certificateRefused, pendingAccount } from './login/loginUtil';
+import { certificateRefused, notSecure, pendingAccount } from './login/loginUtil';
 import { tryAgainIn } from './tryAgainIn';
 
 /**
@@ -55,6 +55,9 @@ export function ServerInfoLoader({ children }: { children: ReactNode }) {
           }}
         />
       );
+    }
+    if (error instanceof BackendError && error.code === 'insecure') {
+      return <AuthLayoutError message={notSecure} />;
     }
     const notFound = error instanceof BackendError && error.code === 'not_found';
     return (
