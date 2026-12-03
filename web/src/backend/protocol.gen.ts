@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -1928,6 +1928,7 @@ export interface Commands {
   'search.forgetRoom': { params: ForgetRoomParams; result: null };
   'search.reset': { params: ResetIndexParams; result: null };
   'search.setIndexing': { params: SetIndexingParams; result: null };
+  'room.checkMembership': { params: RoomParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
@@ -2043,6 +2044,7 @@ export const COMMANDS = {
   'search.forgetRoom': { scope: 'account' },
   'search.reset': { scope: 'account' },
   'search.setIndexing': { scope: 'account' },
+  'room.checkMembership': { scope: 'account' },
   'account.setData': { scope: 'account' },
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },

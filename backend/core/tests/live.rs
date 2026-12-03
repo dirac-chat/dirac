@@ -3005,6 +3005,117 @@ async fn membership(ui: &mut Ui, members: u32, user_id: &str, wanted: &'static s
     .await
 }
 
+/// A kick or a ban takes the room away from an account that has it open,
+/// also on a homeserver whose sync never says so (Continuwuity): when the UI
+/// checks the room on screen, and when something the account does there is
+/// refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_account_loses_the_room_it_has_open() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 5, "this test needs a fifth account");
+    let dir = data_dir("removed");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let boss = login(&mut ui, &homeserver, &accounts[3]).await;
+    let me = login(&mut ui, &homeserver, &accounts[4]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+
+    // Kicked or banned, found by the check of the room on screen (the room
+    // idle) or by a message that the homeserver refuses.
+    let cases = [
+        ("Porch", "kick", "check"),
+        ("Gate", "ban", "check"),
+        ("Bench", "ban", "send"),
+        ("Yard", "kick", "send"),
+    ];
+    let mut room_ids = Vec::new();
+    for (name, _, _) in cases {
+        let room_id = ui
+            .request::<p::RoomCreate>(
+                Some(&boss),
+                CreateRoomParams {
+                    request: json!({ "name": name, "preset": "private_chat", "invite": [me] }),
+                },
+            )
+            .await
+            .room_id;
+        ui.request::<p::RoomJoin>(
+            Some(&me),
+            JoinParams {
+                id_or_alias: room_id.clone(),
+                via: vec![],
+            },
+        )
+        .await;
+        ui.wait(rooms, "the room joined", |r| {
+            (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+        })
+        .await;
+        room_ids.push(room_id);
+    }
+    // Past the first comparison of every room with the homeserver's list,
+    // which would find these too, and the next is minutes away.
+    tokio::time::sleep(std::time::Duration::from_secs(25)).await;
+
+    for ((name, how, found_by), room_id) in cases.iter().zip(&room_ids) {
+        let open = ui
+            .subscribe::<p::Timeline>(Some(&me), live_timeline(room_id))
+            .await;
+        let action = MemberActionParams {
+            room_id: room_id.clone(),
+            user_id: me.clone(),
+            reason: Some("closing time".to_owned()),
+        };
+        if *how == "kick" {
+            ui.request::<p::RoomKick>(Some(&boss), action).await;
+        } else {
+            ui.request::<p::RoomBan>(Some(&boss), action).await;
+        }
+        if *found_by == "check" {
+            ui.request::<p::RoomCheckMembership>(
+                Some(&me),
+                RoomParams {
+                    room_id: room_id.clone(),
+                },
+            )
+            .await;
+        } else {
+            // Queued at once; the homeserver refuses it in the background.
+            ui.request::<p::TimelineSend>(
+                Some(&me),
+                SendParams {
+                    room_id: room_id.clone(),
+                    focus: Focus::Live,
+                    content: json!({ "msgtype": "m.text", "body": "still here?" }),
+                    event_type: None,
+                    reply_to: None,
+                    txn_id: None,
+                },
+            )
+            .await;
+        }
+        let what = format!("{name} to be no longer joined after the {how}");
+        let membership = ui
+            .wait(rooms, &what, |r| match r.keyed.get(room_id) {
+                Some(room) if room["membership"] == "joined" => None,
+                Some(room) => Some(room["membership"].as_str().unwrap_or("").to_owned()),
+                None => Some("gone".to_owned()),
+            })
+            .await;
+        assert!(
+            ["left", "banned", "gone"].contains(&membership.as_str()),
+            "{name}: {membership}"
+        );
+        ui.unsubscribe(open);
+    }
+
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_member_list_follows_moderation() {
     let Some((homeserver, accounts)) = live() else {
