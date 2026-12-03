@@ -2167,14 +2167,17 @@ async fn recovery_and_backup_are_managed(
         .as_str()
         .expect("the other client's backup")
         .to_owned();
-    let plan = ui
-        .request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
-        .await;
-    assert_eq!(
-        plan.backup.as_deref(),
-        Some(other_backup.as_str()),
-        "{plan:?}"
-    );
+    // No plan promises to delete a backup this device has no key of.
+    let refused = ui
+        .try_request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
+        .await
+        .expect_err("no plan over another device's backup");
+    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    assert!(refused.message.contains("another device"), "{refused:?}");
+    let plan = DisableRecoveryPlan {
+        backup: Some(other_backup.clone()),
+        ..Default::default()
+    };
     let refused = ui
         .try_request::<p::CryptoDisableRecovery>(Some(account), plan)
         .await
@@ -7538,13 +7541,22 @@ async fn reset_across_a_key_query(homeserver: &str, account: &TestAccount, recov
 
     // A homeserver can still answer with the old identity for a moment after
     // it took the new one, as Continuwuity does under load. The proxy gives
-    // such an answer, recorded before the reset, and it is left out too.
+    // such an answer, recorded before the reset. The device decides on each
+    // answer with no memory of earlier ones: two answers served the new
+    // identity already, so the old one's keys left the kept set, and the
+    // outdated answer leaves the device without keys in use for a moment, as
+    // upstream does. The new identity's keys stay kept, and the next answer,
+    // which serves it, puts them back.
     proxy.replay_next();
     encryption
         .request_user_identity(&user_id)
         .await
         .expect("the key query");
     assert!(proxy.replayed(), "the proxy gave the old answer");
+    encryption
+        .request_user_identity(&user_id)
+        .await
+        .expect("the key query");
     assert_eq!(
         whole_identity(&client, "after an answer with the old identity").await,
         new_master
