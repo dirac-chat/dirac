@@ -1504,9 +1504,12 @@ impl Inner {
             return Err(shut_down());
         }
 
-        for (txn_id, content) in queued {
+        for (txn_id, content) in queued.events {
             active.emoji.queued(&txn_id, content.clone());
             active.timelines.remember(&txn_id, content);
+        }
+        for (txn_id, redacts) in queued.redactions {
+            active.emoji.queued_redaction(&txn_id, &redacts);
         }
 
         self.update_summary(|s| {

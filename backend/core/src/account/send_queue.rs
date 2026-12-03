@@ -261,11 +261,18 @@ pub(super) fn echo_content(echo: &LocalEcho) -> Option<Value> {
     }
 }
 
-/// Holds the queue, drops what is stale, and returns what is left as the
-/// content of each local echo by transaction ID. Runs before anything opens a
-/// room's queue: a queue opened while the whole queue is enabled starts
-/// sending at once.
-pub(super) async fn prepare(client: &Client) -> Vec<(String, Value)> {
+/// What the queue holds from an earlier run: the content of each local echo
+/// of an event, and what each deletion deletes, by transaction ID.
+#[derive(Default)]
+pub(super) struct Queued {
+    pub events: Vec<(String, Value)>,
+    pub redactions: Vec<(String, String)>,
+}
+
+/// Holds the queue, drops what is stale, and returns what is left. Runs
+/// before anything opens a room's queue: a queue opened while the whole
+/// queue is enabled starts sending at once.
+pub(super) async fn prepare(client: &Client) -> Queued {
     let queue = client.send_queue();
     queue.set_enabled(false).await;
     queue.enable_upload_progress(true);
@@ -274,11 +281,11 @@ pub(super) async fn prepare(client: &Client) -> Vec<(String, Value)> {
         Ok(echoes) => echoes,
         Err(error) => {
             tracing::warn!(%error, "could not read the send queue");
-            return Vec::new();
+            return Queued::default();
         }
     };
     let now = MilliSecondsSinceUnixEpoch::now();
-    let mut kept = Vec::new();
+    let mut kept = Queued::default();
     let mut dropped = 0;
     for echo in echoes.into_values().flatten() {
         let handle = match &echo.content {
@@ -292,7 +299,10 @@ pub(super) async fn prepare(client: &Client) -> Vec<(String, Value)> {
                 Err(error) => tracing::warn!(%error, "could not drop a stale request"),
             }
         } else if let Some(content) = echo_content(&echo) {
-            kept.push((echo.transaction_id.to_string(), content));
+            kept.events.push((echo.transaction_id.to_string(), content));
+        } else if let LocalEchoContent::Redaction { redacts, .. } = &echo.content {
+            kept.redactions
+                .push((echo.transaction_id.to_string(), redacts.to_string()));
         }
     }
     if dropped > 0 {

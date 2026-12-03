@@ -13,7 +13,8 @@ dirac-protocol.workspace = true
 dirac-index.workspace = true
 matrix-sdk.workspace = true
 matrix-sdk-ui.workspace = true
-# For `RoomInfoNotableUpdateReasons`, which `matrix-sdk` does not re-export.
+# For `RoomInfoNotableUpdateReasons`, which `matrix-sdk` does not re-export,
+# and the key backup's key and secret storage's encrypted data, by name.
 matrix-sdk-base.workspace = true
 serde.workspace = true
 serde_json.workspace = true
