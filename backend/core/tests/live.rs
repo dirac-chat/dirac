@@ -3589,6 +3589,44 @@ async fn a_thread_root_removed_later_reads_as_removed() {
         "a reply that stays",
     )
     .await;
+    // A thread whose reply was edited before the new device came: its row
+    // reads as edited, though some homeservers bundle no edit with a
+    // thread's latest reply.
+    let (edited_root, _) = say_in(
+        &mut ui,
+        &me,
+        &room_id,
+        Focus::Live,
+        "a root with an edited reply",
+    )
+    .await;
+    let (edited_reply, _) = say_in(
+        &mut ui,
+        &me,
+        &room_id,
+        Focus::Thread {
+            root_id: edited_root.clone(),
+        },
+        "an answer before its edit",
+    )
+    .await;
+    ui.request::<p::RawRequest>(
+        Some(&me),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: format!(
+                "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/thread-early-edit"
+            ),
+            query: None,
+            body: Some(json!({
+                "msgtype": "m.text",
+                "body": "* an answer after its edit",
+                "m.new_content": { "msgtype": "m.text", "body": "an answer after its edit" },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": edited_reply },
+            })),
+        },
+    )
+    .await;
     // More messages than a device loads of a room it opens.
     let timeline = ui
         .subscribe::<p::Timeline>(
@@ -3644,6 +3682,11 @@ async fn a_thread_root_removed_later_reads_as_removed() {
         (summary_text(&listed["root"]) == Some("a root to remove")
             && summary_text(&listed["latest"]) == Some("a reply that stays"))
         .then_some(())
+    })
+    .await;
+    new.wait(threads, "the reply edited before the device came", |r| {
+        (summary_text(&r.keyed.get(&edited_root)?["latest"]) == Some("an answer after its edit"))
+            .then_some(())
     })
     .await;
     ui.request::<p::TimelineRedact>(

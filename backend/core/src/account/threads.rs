@@ -49,6 +49,10 @@ const LISTED: u32 = 30;
 /// reply the stream knows of was removed.
 const REFETCHED: u32 = 20;
 
+/// How many of an event's newest edits are asked for where the homeserver
+/// bundled none.
+const EDITS_FETCHED: u32 = 5;
+
 /// What the stream knows of one thread besides what the event cache holds.
 #[derive(Default)]
 struct Known {
@@ -76,6 +80,10 @@ struct Known {
     /// The edits of the root and of the latest reply the list read, so that
     /// removing one has the thread looked at again.
     edits: Vec<OwnedEventId>,
+    /// The events whose edits the homeserver was asked for, once each.
+    edits_asked: HashSet<OwnedEventId>,
+    /// The edits the homeserver gave of the root and of the latest reply.
+    edits_fetched: Vec<Value>,
     /// What the stream shows for the thread; `None` while it has no reply
     /// to show.
     shown: Option<RoomThread>,
@@ -295,6 +303,10 @@ enum Job {
     Root(OwnedEventId),
     /// The newest replies of a thread that are not removed.
     Replies(OwnedEventId),
+    /// The edits of a thread's root or latest reply (the thread's root
+    /// first), where the event cache holds none and the homeserver bundled
+    /// none: some homeservers bundle no edit with a thread's latest reply.
+    Edits(OwnedEventId, OwnedEventId),
 }
 
 /// What the homeserver answered to a [`Job`].
@@ -303,6 +315,8 @@ enum Fetched {
     Root(OwnedEventId, Option<TimelineEvent>),
     /// `None` when asking failed.
     Replies(OwnedEventId, Option<Vec<TimelineEvent>>),
+    /// The thread's root, and the edits found (none when asking failed).
+    Edits(OwnedEventId, Vec<Value>),
 }
 
 /// Asks the homeserver.
@@ -355,7 +369,55 @@ async fn fetch(room: Room, gone: HashSet<OwnedEventId>, job: Job) -> Fetched {
                 from = page.next_batch_token;
             }
         }
+        Job::Edits(root_id, id) => {
+            let options = RelationsOptions {
+                dir: Direction::Backward,
+                limit: Some(UInt::from(EDITS_FETCHED)),
+                include_relations: IncludeRelations::RelationsOfType(RelationType::Replacement),
+                ..Default::default()
+            };
+            let edits = match room.relations(id, options).await {
+                Ok(page) => page
+                    .chunk
+                    .iter()
+                    .filter_map(|edit| raw_value(edit.raw()))
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
+            Fetched::Edits(root_id, edits)
+        }
     }
+}
+
+/// The edits of an event the list shows: those the event cache holds, the
+/// one the homeserver bundled, and those it gave when asked. Where the
+/// event cache does not hold the event and there is no edit to go on, the
+/// homeserver is asked, once.
+#[allow(clippy::too_many_arguments)]
+async fn edits_for(
+    cache: &RoomEventCache,
+    root_id: &EventId,
+    event: &Value,
+    id: &EventId,
+    held_event: bool,
+    known: &mut Known,
+    gone: &HashSet<OwnedEventId>,
+    jobs: &mut Vec<Job>,
+) -> Vec<Value> {
+    let held = edits_of(cache, id).await;
+    if !held_event
+        && held.is_empty()
+        && event.pointer("/unsigned/m.relations/m.replace").is_none()
+        && known.edits_asked.insert(id.to_owned())
+    {
+        jobs.push(Job::Edits(root_id.to_owned(), id.to_owned()));
+    }
+    let fetched = known
+        .edits_fetched
+        .iter()
+        .filter(|edit| relation(edit).is_some_and(|relation| relation.event_id == id))
+        .cloned();
+    edits_with_bundled(event, held.into_iter().chain(fetched).collect(), gone)
 }
 
 /// Works out what the list shows for a thread, from the event cache and
@@ -371,6 +433,7 @@ async fn refresh(
 ) {
     // The root: the event cache's copy, or the homeserver's.
     let mut root = cache.find_event(root_id).await.ok().flatten();
+    let held_root = root.is_some();
     if root.is_none() {
         if known.root.is_none() && !known.fetched {
             known.fetched = true;
@@ -408,8 +471,17 @@ async fn refresh(
         return;
     };
     let latest_id = event_id_of(&latest);
+    // Edits the homeserver gave of events the list no longer shows go.
+    known.edits_fetched.retain(|edit| {
+        relation(edit).is_some_and(|relation| {
+            relation.event_id == root_id || Some(&relation.event_id) == latest_id.as_ref()
+        })
+    });
     let latest_edits = match &latest_id {
-        Some(id) => edits_with_bundled(&latest, edits_of(cache, id).await, gone),
+        Some(id) => {
+            let held_latest = cache.find_event(id).await.ok().flatten().is_some();
+            edits_for(cache, root_id, &latest, id, held_latest, known, gone, jobs).await
+        }
         None => Vec::new(),
     };
     let root = root
@@ -425,7 +497,7 @@ async fn refresh(
             }
         });
     let root_edits = match &root {
-        Some(json) => edits_with_bundled(json, edits_of(cache, root_id).await, gone),
+        Some(json) => edits_for(cache, root_id, json, root_id, held_root, known, gone, jobs).await,
         None => Vec::new(),
     };
     known.edits = latest_edits
@@ -717,6 +789,14 @@ fn take_fetched(
                     }
                     None => known.failed = true,
                 }
+                changes.dirty.insert(id);
+            }
+        }
+        Fetched::Edits(id, edits) => {
+            if let Some(known) = threads.get_mut(&id)
+                && !edits.is_empty()
+            {
+                known.edits_fetched.extend(edits);
                 changes.dirty.insert(id);
             }
         }
