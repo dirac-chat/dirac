@@ -271,10 +271,9 @@ const run = async (page) => {
   // They alone are under "Offline": the account itself is still here.
   await drawer.getByText('Offline — 1').waitFor(PATIENCE);
   assert.equal(await row(me.userId).locator('[data-presence]').count(), 1);
-  await eventually(
-    async () => (await profile.locator('[data-presence="unavailable"]').count()) === 0,
-    PATIENCE
-  );
+  // The profile follows too: away, as the homeserver last saw them.
+  await presenceIn(profile, 'offline').waitFor(PRESENCE_PATIENCE);
+  assert.equal(await profile.locator('[data-presence="unavailable"]').count(), 0);
   friendPresence.stop();
 
   // They are kicked, with a reason the profile then shows.
