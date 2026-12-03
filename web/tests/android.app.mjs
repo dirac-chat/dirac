@@ -395,7 +395,11 @@ const run = async () => {
       await shot('0-certificate-refused');
       assert.ok(adb('shell', 'pidof', pkg).trim(), 'the app stopped');
       // The form shows once the homeserver was found, over TLS throughout:
-      // the address's well-known names itself.
+      // the address's well-known names itself. Its certificate comes from
+      // the authority this suite installed as a user's (decided: the app
+      // trusts authorities the user or a device administrator installed),
+      // so this fails if a change of the verifier or of the network
+      // security configuration stops trusting them.
       await openLogin(trustedTls);
       await page.waitForFunction(
         () =>
@@ -405,10 +409,18 @@ const run = async () => {
         null,
         PATIENCE
       );
-      console.log(`https: ${trustedTls} trusted, ${untrustedTls} refused on the login screen`);
+      console.log(
+        `https: ${trustedTls} trusted (user-installed authority), ${untrustedTls} refused on the login screen`
+      );
     } else {
       const trusted = await discoverInApp(trustedTls);
-      assert.deepEqual(trusted, { ok: true, baseUrl: `${trustedTls}/` }, JSON.stringify(trusted));
+      assert.deepEqual(
+        trusted,
+        { ok: true, baseUrl: `${trustedTls}/` },
+        `a homeserver whose certificate comes from a user-installed authority must work: ${JSON.stringify(
+          trusted
+        )}`
+      );
       const refused = await discoverInApp(untrustedTls);
       assert.equal(refused.error?.code, 'certificate', JSON.stringify(refused));
       assert.ok(adb('shell', 'pidof', pkg).trim(), 'the app stopped');
