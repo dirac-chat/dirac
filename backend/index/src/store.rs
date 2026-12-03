@@ -38,7 +38,7 @@ pub use rusqlite::Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// The version of the schema this code writes.
-const SCHEMA: i64 = 5;
+const SCHEMA: i64 = 6;
 /// How often a checkpoint that is kept busy is tried (`Index::scrub`).
 const CHECKPOINT_TRIES: u64 = 50;
 /// From how many messages, at least, a deleted room's words leave the word
@@ -146,8 +146,9 @@ CREATE TABLE edits (
 ) WITHOUT ROWID;
 CREATE INDEX edits_target ON edits (target);
 CREATE TABLE redacted (
-    event_id TEXT PRIMARY KEY,
-    room_id TEXT NOT NULL
+    room_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    PRIMARY KEY (room_id, event_id)
 ) WITHOUT ROWID;
 CREATE TABLE sealed (
     event_id TEXT PRIMARY KEY,
@@ -308,12 +309,33 @@ impl Index {
         if (1..=4).contains(&version) {
             tx.execute_batch(CUTS_SQL)?;
         }
+        if (1..=5).contains(&version) {
+            // A redaction is kept for its room: the same event ID redacted
+            // in another room is a redaction of its own.
+            tx.execute_batch(
+                "CREATE TABLE redacted_in_room (
+                     room_id TEXT NOT NULL,
+                     event_id TEXT NOT NULL,
+                     PRIMARY KEY (room_id, event_id)
+                 ) WITHOUT ROWID;
+                 INSERT INTO redacted_in_room (room_id, event_id)
+                     SELECT room_id, event_id FROM redacted;
+                 DROP TABLE redacted;
+                 ALTER TABLE redacted_in_room RENAME TO redacted;",
+            )?;
+        }
+        if (1..=3).contains(&version) {
+            drop_edits_from_other_rooms(&tx)?;
+        }
         tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()?;
         // Version 1 freed pages before deletions overwrote them: the whole
-        // file is written anew, once, and the log emptied.
+        // file is written anew, once. What the steps above deleted is
+        // written out of the log.
         if version == 1 {
             self.conn.execute_batch("VACUUM")?;
+        }
+        if (1..=3).contains(&version) {
             self.scrub()?;
         }
         Ok(())
@@ -1938,6 +1960,33 @@ fn add_sealed(tx: &Transaction<'_>, sealed: &Sealed) -> Result<()> {
         sealed.ts as i64,
         sealed.raw
     ])?;
+    Ok(())
+}
+
+/// Versions up to 3 let an edit change a message of another room with the
+/// same event ID. Such a message is deleted, and a picked room it was in
+/// walks its history again, which brings it back as its own room edited it.
+fn drop_edits_from_other_rooms(tx: &Transaction<'_>) -> Result<()> {
+    let changed: Vec<(i64, String)> = tx
+        .prepare(
+            "SELECT m.id, m.room_id FROM messages m WHERE m.edited_by IS NOT NULL \
+             AND NOT EXISTS (SELECT 1 FROM edits e \
+                 WHERE e.event_id = m.edited_by AND e.room_id = m.room_id)",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_>>()?;
+    for (id, room) in &changed {
+        unindex(tx, *id)?;
+        tx.execute("DELETE FROM mentions WHERE message = ?1", [id])?;
+        tx.execute("DELETE FROM domains WHERE message = ?1", [id])?;
+        tx.execute("DELETE FROM messages WHERE id = ?1", [id])?;
+        count_out(tx, room)?;
+        tx.execute(
+            "UPDATE rooms SET back_state = 0, back_token = NULL \
+             WHERE room_id = ?1 AND picked = 1",
+            [room],
+        )?;
+    }
     Ok(())
 }
 

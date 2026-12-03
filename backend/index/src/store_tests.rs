@@ -1115,6 +1115,92 @@ fn an_index_from_before_the_waiting_limit_opens() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_redaction_counts_in_its_own_room_whatever_another_room_redacted() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Redaction {
+                room_id: OTHER.to_owned(),
+                event_id: "$same".to_owned(),
+            },
+            Change::Redaction {
+                room_id: ROOM.to_owned(),
+                event_id: "$same".to_owned(),
+            },
+        ],
+    );
+    // The redacted message of the second room comes with its history later.
+    apply(
+        &mut index,
+        vec![Change::Message(message(
+            "$same",
+            ROOM,
+            BOB,
+            5,
+            "never again",
+        ))],
+    );
+    assert_eq!(find(&index, filter("never")), Vec::<String>::new());
+}
+
+#[test]
+fn an_index_from_before_rooms_were_kept_apart_drops_what_other_rooms_edited() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-v3-edits-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    {
+        let mut index = Index::open(&path, Journal::Wal).unwrap();
+        index
+            .handle(Op::Pick {
+                room_id: ROOM.to_owned(),
+                picked: true,
+            })
+            .unwrap();
+        apply(
+            &mut index,
+            vec![
+                Change::Message(message("$own", ROOM, ALICE, 1, "first draft")),
+                Change::Edit(edit("$fix", "$own", ALICE, 2, "second draft")),
+                Change::Message(message("$hit", ROOM, ALICE, 3, "plain words")),
+                Change::Edit(edit("$wrong", "$hit", ALICE, 4, "zqxforeignmark")),
+                Change::Message(message("$calm", ROOM, BOB, 5, "calm words")),
+            ],
+        );
+        // As version 3 left it: the second edit came from another room and
+        // changed the message all the same.
+        index
+            .conn
+            .execute_batch(
+                "UPDATE edits SET room_id = '!elsewhere:test' WHERE event_id = '$wrong';
+                 UPDATE rooms SET back_state = 2;
+                 ALTER TABLE sealed DROP COLUMN stored; DROP TABLE cuts;
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        assert_eq!(find(&index, filter("zqxforeignmark")), ids(&["$hit"]));
+    }
+    let index = Index::open(&path, Journal::Wal).unwrap();
+    assert_eq!(find(&index, filter("zqxforeignmark")), Vec::<String>::new());
+    // The edit itself stays, waiting for a message of its own room.
+    assert_eq!(text_of(&index, "$hit"), None);
+    assert_eq!(find(&index, filter("second")), ids(&["$own"]));
+    assert_eq!(find(&index, filter("calm")), ids(&["$calm"]));
+    // The room walks its history again, which brings the message back.
+    let back: i64 = index
+        .conn
+        .query_row(
+            "SELECT back_state FROM rooms WHERE room_id = ?1",
+            [ROOM],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(back, 0);
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Whether `marker` is anywhere in the bytes of the index's files: the
 /// database, its write-ahead log and its journal.
 fn on_disk(path: &std::path::Path, marker: &str) -> bool {
