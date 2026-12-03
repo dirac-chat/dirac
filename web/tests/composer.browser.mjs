@@ -227,6 +227,58 @@ const run = async (page) => {
   await page.getByTestId('thread-header').waitFor({ state: 'detached', ...PATIENCE });
   done.stickerReplyInThread = true;
 
+  // The user's own notices are edited like their other messages, mention
+  // and formatting included.
+  const friendName = friend.userId.slice(1).split(':')[0];
+  await composer.click();
+  await page.keyboard.type('/notice');
+  await page.locator('button').getByText('/notice', { exact: true }).click(PATIENCE);
+  await page.keyboard.type(`@${friendName}`);
+  // The suggestion shows the user ID; the name alone also labels the friend's
+  // messages, and some homeservers add to a new user's name.
+  await page
+    .locator('button')
+    .filter({ has: page.getByText(friend.userId, { exact: true }) })
+    .click(PATIENCE);
+  await page.keyboard.type(' the yard opens at **eight** sharp');
+  await page.keyboard.press('Enter');
+  // Once sent: its local echo's row is replaced when the event comes back.
+  const notice = timeline
+    .locator('[data-message-id^="$"]')
+    .filter({ hasText: 'the yard opens at eight sharp' });
+  await notice.waitFor(PATIENCE);
+  await notice.hover();
+  await notice.getByRole('button', { name: 'Edit message' }).click(PATIENCE);
+  await timeline.locator('[contenteditable="true"]').click();
+  await page.keyboard.press('ControlOrMeta+End');
+  for (let index = 0; index < 'sharp'.length; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await page.keyboard.press('Backspace');
+  }
+  await page.keyboard.type('today');
+  await page.keyboard.press('Enter');
+  await message('the yard opens at eight today').getByText('(edited)').waitFor(PATIENCE);
+  const noticeEdit = await eventually(async () =>
+    (
+      await friend.latest(workshop, 20)
+    ).find(
+      (event) =>
+        event.content?.['m.relates_to']?.rel_type === 'm.replace' &&
+        // The plain body keeps the markdown.
+        event.content['m.new_content']?.body?.includes('today')
+    )
+  );
+  const replaced = noticeEdit.content['m.new_content'];
+  assert.equal(replaced.msgtype, 'm.notice');
+  assert.match(replaced.formatted_body ?? '', /<strong[^>]*>eight<\/strong> today/);
+  assert.ok(
+    (replaced.formatted_body ?? '').includes(`https://matrix.to/#/${friend.userId}`),
+    `the mention is gone: ${replaced.formatted_body}`
+  );
+  const mentioned = replaced['m.mentions'] ?? noticeEdit.content['m.mentions'] ?? {};
+  assert.ok(mentioned.user_ids?.includes(friend.userId), JSON.stringify(noticeEdit.content));
+  done.noticeEdit = true;
+
   assert.deepEqual(errors, []);
 };
 
