@@ -16,11 +16,9 @@
 //!   list sees them leave; members of an open list who are not shown are due
 //!   too, only less often.
 //! - **Activity first**: a member who sends a message, a receipt or a typing
-//!   notice in an open list's room goes ahead of everyone else once their
-//!   answer is older than [`NUDGE_AFTER`], within the pace of a minute. A
-//!   user whose profile opens is asked again at the filling pace, first, once
-//!   their answer is that old; so is everyone in a list that opens once their
-//!   answer is older than [`REFRESH`].
+//!   notice in an open list's room, and a user whose profile opens, goes
+//!   ahead of the other rechecks once their answer is older than
+//!   [`NUDGE_AFTER`], within the same pace of a minute.
 //!
 //! Checks of every kind together never exceed [`FILL`] a second.
 //!
@@ -109,8 +107,6 @@ const DUE_LISTED_ACTIVE: Duration = Duration::from_secs(2 * 60);
 const DUE_LISTED_OFFLINE: Duration = Duration::from_secs(10 * 60);
 /// Activity puts a member first in line once their answer is this old.
 pub(crate) const NUDGE_AFTER: Duration = Duration::from_secs(30);
-/// An answer this old is asked again when a list or profile opens.
-pub(crate) const REFRESH: Duration = Duration::from_secs(10 * 60);
 /// A subscription with no more users shown than this is a profile, or the
 /// like: its users go first in line.
 const PROFILE_USERS: usize = 3;
@@ -478,19 +474,15 @@ impl Schedule {
         self.uses += 1;
         let uses = self.uses;
         // A profile is a look the user asked for: an answer older than
-        // `NUDGE_AFTER` is asked again at the pace of a second, first.
+        // `NUDGE_AFTER` is rechecked first, at the pace of every recheck.
         let profile = shown.len() <= PROFILE_USERS;
         for user in &shown {
             let entry = self.entries.entry(user.clone()).or_default();
             entry.used = uses;
             if profile {
                 entry.nudge(now);
-                if entry.nudged {
-                    entry.answered = None;
-                }
             }
         }
-        self.refresh(shown.iter().chain(&roster), now);
         self.demands.push((id, Demand { shown, roster }));
         id
     }
@@ -504,21 +496,6 @@ impl Schedule {
             any |= entry.nudged;
         }
         any
-    }
-
-    /// Counts answers older than [`REFRESH`] about these users as never
-    /// given, so that they are filled in again; what they said is still
-    /// shown meanwhile.
-    fn refresh<'u>(&mut self, users: impl IntoIterator<Item = &'u OwnedUserId>, now: Instant) {
-        for user in users {
-            if let Some(entry) = self.entries.get_mut(user)
-                && entry
-                    .answered
-                    .is_some_and(|at| now.saturating_duration_since(at) >= REFRESH)
-            {
-                entry.answered = None;
-            }
-        }
     }
 
     /// Drops the answers about users nobody wants once there are too many.
@@ -1697,10 +1674,13 @@ mod tests {
         // The profile of a member answered for minutes ago, out of view.
         schedule.open(vec![user(250)], vec![], later);
         let sent = run(&mut schedule, later, Duration::from_secs(60), answer);
+        // First of the rechecks, counted with them: no sooner than the pace
+        // of a minute allows.
         let first = sent.first().expect("something is checked");
         assert_eq!(first.1, user(250));
-        assert_eq!(first.2, Kind::Fill);
-        assert!(first.0 <= Duration::from_secs(1), "{:?}", first.0);
+        assert_eq!(first.2, Kind::Recheck);
+        assert!(first.0 <= RECHECK.per, "{:?}", first.0);
+        assert!(most_in_any(&sent, Kind::Recheck, RECHECK.per) <= RECHECK.max);
         // Opened again at once, it costs nothing.
         let again = later + first.0 + Duration::from_secs(5);
         schedule.open(vec![user(250)], vec![], again);
@@ -1746,7 +1726,7 @@ mod tests {
     }
 
     #[test]
-    fn old_answers_are_asked_again_when_a_list_opens() {
+    fn old_answers_are_rechecked_at_the_pace_when_a_list_opens() {
         let mut schedule = Schedule::default();
         let roster: Vec<_> = (0..50).map(user).collect();
         let first = demand(&mut schedule, vec![], roster.clone());
@@ -1755,16 +1735,17 @@ mod tests {
             state(PresenceState::Offline)
         });
         schedule.demands.retain(|(id, _)| *id != first);
-        // The list opens again eleven minutes later: everyone is filled in
-        // again at the pace of a second, and still shown meanwhile.
+        // The list opens again eleven minutes later: everyone is overdue,
+        // and rechecked at the pace of a minute, still shown meanwhile.
         let later = start + Duration::from_secs(11 * 60);
         schedule.open(vec![], roster, later);
         assert!(schedule.entries[&user(7)].known.is_some());
-        let sent = run(&mut schedule, later, Duration::from_secs(15), |_| {
+        let sent = run(&mut schedule, later, Duration::from_secs(90), |_| {
             state(PresenceState::Offline)
         });
-        let fills = sent.iter().filter(|s| s.2 == Kind::Fill).count();
-        assert_eq!(fills, 50, "{sent:?}");
+        assert!(sent.iter().all(|s| s.2 == Kind::Recheck), "{sent:?}");
+        assert!(sent.len() >= RECHECK.max, "{sent:?}");
+        assert!(most_in_any(&sent, Kind::Recheck, RECHECK.per) <= RECHECK.max);
     }
 
     #[test]
