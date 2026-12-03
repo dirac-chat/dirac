@@ -304,7 +304,14 @@ impl Index {
             tx.execute_batch(CUTS_SQL)?;
         }
         tx.pragma_update(None, "user_version", SCHEMA)?;
-        tx.commit()
+        tx.commit()?;
+        // Version 1 freed pages before deletions overwrote them: the whole
+        // file is written anew, once, and the log emptied.
+        if version == 1 {
+            self.conn.execute_batch("VACUUM")?;
+            self.scrub()?;
+        }
+        Ok(())
     }
 
     /// Answers one request.

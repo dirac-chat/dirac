@@ -1453,10 +1453,55 @@ fn removals_are_counted_for_the_results_shown() {
     assert_eq!(removals(&mut index), 0);
     apply(&mut index, vec![redaction("$1")]);
     assert_eq!(removals(&mut index), 1);
-    index.handle(Op::Forget { room_id: OTHER.to_owned() }).unwrap();
+    index
+        .handle(Op::Forget {
+            room_id: OTHER.to_owned(),
+        })
+        .unwrap();
     assert_eq!(removals(&mut index), 2);
     index.handle(Op::Reset { keep_picks: false }).unwrap();
     assert_eq!(removals(&mut index), 3);
     index.handle(Op::Destroy).unwrap();
     assert!(removals(&mut index) > 3);
+}
+
+#[test]
+fn an_index_of_the_first_version_keeps_no_deleted_text() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-v1-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    let holds = |marker: &[u8]| {
+        ["", "-wal"].iter().any(|suffix| {
+            let mut file = path.as_os_str().to_owned();
+            file.push(suffix);
+            std::fs::read(&file)
+                .map(|bytes| bytes.windows(marker.len()).any(|w| w == marker))
+                .unwrap_or(false)
+        })
+    };
+    {
+        let index = Index::open(&path, Journal::Wal).unwrap();
+        // As version 1 deleted: freed pages kept what they held.
+        index
+            .conn
+            .execute_batch(
+                "PRAGMA secure_delete = OFF;
+                 CREATE TABLE junk (t TEXT);
+                 INSERT INTO junk VALUES ('zqxdeletedbeforemark');
+                 DELETE FROM junk; DROP TABLE junk;
+                 ALTER TABLE sealed DROP COLUMN stored;
+                 DROP TABLE closed; DROP TABLE cuts;
+                 PRAGMA user_version = 1;
+                 PRAGMA wal_checkpoint(TRUNCATE);",
+            )
+            .unwrap();
+    }
+    assert!(holds(b"zqxdeletedbeforemark"), "the fixture keeps the text");
+    let index = Index::open(&path, Journal::Wal).unwrap();
+    assert!(
+        !holds(b"zqxdeletedbeforemark"),
+        "deleted text survived the upgrade"
+    );
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

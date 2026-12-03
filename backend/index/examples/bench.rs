@@ -194,6 +194,50 @@ fn main() {
             cursor: first.next.clone(),
         })
     });
+    // Deletion: a redaction batch that removes text is written out of the
+    // files at once (incremental vacuum and a truncating checkpoint); one
+    // that removes nothing is not.
+    let next = std::cell::Cell::new(1usize);
+    let redactions = |count: usize| {
+        let first = next.get();
+        next.set(first + count * 2);
+        Op::Apply {
+            changes: (0..count)
+                .map(|n| Change::Redaction {
+                    room_id: "!room".to_owned(),
+                    // The messages up to `size` are in "!room".
+                    event_id: format!("${}", first + n * 2),
+                })
+                .collect(),
+            heads: Vec::new(),
+            progress: None,
+            joined: Vec::new(),
+            seen: None,
+        }
+    };
+    measure(&mut index, "redact/one", || redactions(1));
+    measure(&mut index, "redact/hundred", || redactions(100));
+    measure(&mut index, "redact/unknown", || Op::Apply {
+        changes: vec![Change::Redaction {
+            room_id: "!room".to_owned(),
+            event_id: "$unknown".to_owned(),
+        }],
+        heads: Vec::new(),
+        progress: None,
+        joined: Vec::new(),
+        seen: None,
+    });
+    // Deleting a whole room, once.
+    let start = Instant::now();
+    index
+        .handle(Op::Forget {
+            room_id: "!other".to_owned(),
+        })
+        .expect("a room deleted");
+    log(json!({
+        "label": "forget/room",
+        "ms": (start.elapsed().as_secs_f64() * 100_000.0).round() / 100.0,
+    }));
     drop(index);
     std::fs::remove_dir_all(&dir).unwrap();
 }
