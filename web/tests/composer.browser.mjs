@@ -338,6 +338,36 @@ const run = async (page) => {
   await timeline.getByTestId('poll').getByText('Which glue?').waitFor(PATIENCE);
   done.pollFromThreadInRoom = true;
 
+  // Where the room does not let the user start a poll, none is offered. The
+  // friend owns this room (a creator may always start one) and lets everyone
+  // start polls until the user is there; then only those at 50.
+  const gallery = await friend.createRoom({ name: 'Gallery', preset: 'public_chat' });
+  await me.join(gallery);
+  await page
+    .locator(`[data-room-id="${gallery}"]`)
+    .getByText('Gallery', { exact: true })
+    .click(PATIENCE);
+  const pollButton = page.getByRole('button', { name: 'Poll', exact: true });
+  await pollButton.waitFor(PATIENCE);
+  const levelsPath = `/rooms/${encodeURIComponent(gallery)}/state/m.room.power_levels/`;
+  const levels = await friend.get(levelsPath);
+  const restricted = { ...levels, events: { ...levels.events, 'm.poll.start': 50 } };
+  await friend.put(levelsPath, restricted);
+  // The composer redraws when the levels change, so the button being gone
+  // for a moment proves nothing: it has to stay gone.
+  await pollButton.waitFor({ state: 'detached', ...PATIENCE });
+  await page.waitForTimeout(2000);
+  assert.equal(await pollButton.count(), 0, 'the Poll button came back');
+  await friend.put(levelsPath, { ...restricted, users: { ...levels.users, [me.userId]: 50 } });
+  await pollButton.waitFor(PATIENCE);
+  await page
+    .locator(`[data-room-id="${workshop}"]`)
+    .getByText('Workshop', { exact: true })
+    .click(PATIENCE);
+  // The room's newest message: the switch is done before typing goes on.
+  await timeline.getByTestId('poll').getByText('Which glue?').waitFor(PATIENCE);
+  done.pollOnlyWhereAllowed = true;
+
   // The user's own notices are edited like their other messages, mention
   // and formatting included.
   const friendName = friend.userId.slice(1).split(':')[0];

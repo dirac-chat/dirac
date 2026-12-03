@@ -114,7 +114,7 @@ import { isInstallingUpdate } from '../../utils/desktop';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { ReplyLayout } from '../../components/message';
 import { useSenderLook } from '../../hooks/usePowerTags';
-import { useRoomDetails } from '../../hooks/useRoomDetails';
+import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import { useComposingCheck } from '../../hooks/useComposingCheck';
 import { PopOut } from '../../components/popout';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -169,6 +169,9 @@ interface RoomInputProps {
    */
   onInlineEmojiOpenChange?: (open: boolean) => void;
 }
+// The type of event the poll dialog sends.
+const POLL_START = 'm.poll.start';
+
 export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
   (
     {
@@ -227,7 +230,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     }, [onEdit]);
 
     // The same color the timeline gives the name.
-    const senderLook = useSenderLook(roomId, useRoomDetails(roomId), legacyUsernameColor || direct);
+    const details = useRoomDetails(roomId);
+    const senderLook = useSenderLook(roomId, details, legacyUsernameColor || direct);
+    // The homeserver refuses a poll from someone the room does not let start
+    // one, after the dialog would have closed; so it is not offered then.
+    const canPoll = useOwnPermissions(details).event(POLL_START);
     const replyUsernameColor = replyUserID ? senderLook(replyUserID).color : undefined;
 
     const [toolbar, setToolbar] = useSetting(settingsAtom, 'editorToolbar');
@@ -762,6 +769,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         plainText = `${UNFLIP} ${plainText}`;
         customHtml = `${UNFLIP} ${customHtml}`;
       } else if (commandName === Command.Poll) {
+        if (!canPoll) {
+          pushNotice('You are not allowed to start a poll in this room.', 'error');
+          return;
+        }
         setPollDialog(true);
         composerSent(ownUserId, movedTextsRoom);
         resetEditor(editor);
@@ -862,6 +873,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       setOutbox,
       sendMessage,
       threadFor,
+      canPoll,
       maxUploadSize,
     ]);
 
@@ -1264,7 +1276,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               disabled={editing}
               onPickFile={() => pickFile('*')}
               onPickPhoto={() => pickFile('image/*,video/*')}
-              onCreatePoll={() => setPollDialog(true)}
+              onCreatePoll={canPoll ? () => setPollDialog(true) : undefined}
             />
           }
           top={
@@ -1337,7 +1349,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           }
           after={
             <>
-              {!mobileScreen && (
+              {!mobileScreen && canPoll && (
                 <IconButton
                   variant="SurfaceVariant"
                   size="300"
