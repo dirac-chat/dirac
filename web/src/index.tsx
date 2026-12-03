@@ -31,6 +31,12 @@ document.body.classList.add(configClass, varsClass);
 if (/Android/i.test(window.navigator.userAgent)) {
   document.body.dataset.platform = 'android';
 }
+// A page restored from the back-forward cache holds what the app knew when
+// it was left: signed out, when single sign-on went back to the sign-in
+// page it started from. It starts again instead.
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) window.location.reload();
+});
 // The Android app asks this on every change of the history, to know whether
 // Back stays in the app (scripts/prepare-android.mjs).
 (window as Window & { __diracBackInApp?: () => boolean }).__diracBackInApp = () =>

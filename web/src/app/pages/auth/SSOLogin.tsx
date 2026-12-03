@@ -1,5 +1,6 @@
 import { Avatar, AvatarImage, Box, Button, Text } from 'folds';
 import React from 'react';
+import { noteSsoDeparture } from './authHistory';
 
 export type SSOProvider = {
   id: string;
@@ -26,7 +27,11 @@ export function SSOLogin({ providers, ssoUrl, onStart, iconUrl, saveScreenSpace 
       onStart(providerId);
       return;
     }
-    if (ssoUrl) window.location.assign(await ssoUrl(providerId));
+    if (ssoUrl) {
+      const url = await ssoUrl(providerId);
+      noteSsoDeparture();
+      window.location.assign(url);
+    }
   };
 
   const icons = new Map(

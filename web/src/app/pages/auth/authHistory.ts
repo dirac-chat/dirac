@@ -58,11 +58,68 @@ export const authEntryDepth = (): number => {
 };
 
 /**
+ * Single sign-on in a browser tab leaves the app for the homeserver's pages
+ * and comes back in a new document, at the end of the history, with the
+ * sign-in run that led there further back. Where it stood is noted on the
+ * way out.
+ */
+const SSO_DEPARTURE = 'dirac.ssoDeparture';
+
+type SsoDeparture = { length: number; depth: number };
+
+/** Notes where the sign-in run stands, as the tab leaves for single sign-on. */
+export const noteSsoDeparture = (): void => {
+  const departure: SsoDeparture = {
+    length: window.history.length,
+    depth: Math.max(authEntryDepth(), 1),
+  };
+  try {
+    window.sessionStorage.setItem(SSO_DEPARTURE, JSON.stringify(departure));
+  } catch {
+    // Without storage, Back after signing in may come by the sign-in pages.
+  }
+};
+
+const takeSsoDeparture = (): unknown => {
+  try {
+    const noted = window.sessionStorage.getItem(SSO_DEPARTURE);
+    window.sessionStorage.removeItem(SSO_DEPARTURE);
+    return noted ? JSON.parse(noted) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * How far back the first sign-in page of the run is, for a tab that came
+ * back from single sign-on to the end of a history of `length` entries;
+ * 0 when it did not. The tab left from the last entry, which held the
+ * run's last page; the homeserver's pages and the page it came back to
+ * followed it. A tab that came back by Back has gone no further: what was
+ * noted is stale then.
+ */
+export const ssoReturnDistance = (departure: unknown, length: number): number => {
+  if (!departure || typeof departure !== 'object') return 0;
+  const { length: left, depth } = departure as Partial<SsoDeparture>;
+  if (typeof left !== 'number' || typeof depth !== 'number' || depth < 1) return 0;
+  if (length <= left) return 0;
+  return length - left + depth - 1;
+};
+
+/**
  * Leaves the sign-in flow for the app: goes back to the first sign-in page
  * of the run, if the current one is not it, and then has `open` replace it
- * with the app's page.
+ * with the app's page. After single sign-on in a browser tab, that page is
+ * in an earlier document: loaded again there, it finds the account signed
+ * in and leads on to the app in its own place.
  */
 export const leaveAuthHistory = (open: () => void): void => {
+  const across = ssoReturnDistance(takeSsoDeparture(), window.history.length);
+  if (across > 0) {
+    leaveAuthFlow();
+    window.history.go(-across);
+    return;
+  }
   const extra = authEntryDepth() - 1;
   leaveAuthFlow();
   if (extra <= 0) {
