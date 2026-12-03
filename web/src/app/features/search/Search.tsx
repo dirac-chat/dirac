@@ -28,6 +28,7 @@ import React, {
 import { isKeyHotkey } from 'is-hotkey';
 import { useAtom, useAtomValue } from 'jotai';
 import { useRooms } from '../../hooks/useRooms';
+import { normalize } from '../../utils/AsyncSearch';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import {
   Rooms as RoomSummaries,
@@ -168,6 +169,9 @@ export function SearchContent({
   const roomToUnread = useAtomValue(roomToUnreadAtom);
 
   const [searchRoomType, setSearchRoomType] = useState<SearchRoomType>();
+  // What is typed after the prefix. It is searched in the list the prefix
+  // names, also when the prefix changes along with it.
+  const [query, setQuery] = useState('');
 
   const getRoom = useCallback((roomId: string) => summaries.get(roomId), [summaries]);
 
@@ -211,7 +215,16 @@ export function SearchContent({
   );
 
   const [result, search, resetSearch] = useAsyncSearch(targetRooms, getTargetStr, SEARCH_OPTIONS);
-  const roomsToRender = result ? result.items : topActiveRooms;
+  useEffect(() => {
+    if (query === '') resetSearch();
+    else search(query);
+  }, [query, search, resetSearch]);
+  // Only a result for what is typed now, in the list it names, is offered:
+  // never the default list under a query.
+  const current =
+    result !== undefined && result.query === normalize(query, SEARCH_OPTIONS.normalizeOptions);
+  let roomsToRender = topActiveRooms;
+  if (query !== '') roomsToRender = current ? result.items : [];
   const listFocus = useListFocusIndex(roomsToRender.length, 0);
 
   const queryHighlighRegex = result?.query
@@ -245,12 +258,7 @@ export function SearchContent({
     } else {
       setSearchRoomType(undefined);
     }
-
-    if (value === '') {
-      resetSearch();
-      return;
-    }
-    search(value);
+    setQuery(value);
   };
 
   const handleInputKeyDown: KeyboardEventHandler<HTMLInputElement> = (evt) => {

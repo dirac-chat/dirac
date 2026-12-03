@@ -156,6 +156,20 @@ const run = async (context, page) => {
   await finder.fill(`@${friend.userId.slice(1).split(':')[0]}`);
   await found(chat).waitFor(PATIENCE);
   assert.equal(await found(lounge).count(), 0);
+  // A query is searched in the kind its prefix names, also when the prefix
+  // comes or changes with it: no direct chat is called "lounge", so nothing
+  // is offered, and Enter opens nothing.
+  await finder.fill('lounge');
+  await found(lounge).waitFor(PATIENCE);
+  await finder.fill('@lounge');
+  await found(lounge).waitFor({ state: 'detached', ...PATIENCE });
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  assert.equal(await page.locator('[data-focus-index]').count(), 0);
+  const before = page.url();
+  await finder.press('Enter');
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  assert.equal(page.url(), before);
+  await finder.waitFor();
   // The hotkey closes it again.
   await page.keyboard.press('Control+k');
   await finder.waitFor({ state: 'detached' });
