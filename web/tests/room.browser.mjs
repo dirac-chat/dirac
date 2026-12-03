@@ -429,16 +429,29 @@ const run = async (page) => {
   await unpinOf(HISTORY - 1).waitFor(PATIENCE);
   await unpinOf(HISTORY - 1).click();
   await unpinOf(HISTORY - 2).click();
+  let lastPins;
   await eventually(async () => {
     const { pinned } = await me.get(
       `/rooms/${encodeURIComponent(archive)}/state/m.room.pinned_events/`
     );
+    lastPins = pinned;
     return (
       pinned.length === HISTORY - 2 &&
       !pinned.includes(entryIds[HISTORY - 1]) &&
       !pinned.includes(entryIds[HISTORY - 2])
     );
-  }, PATIENCE);
+  }, PATIENCE).catch(async (error) => {
+    console.log(
+      'PINS',
+      JSON.stringify({
+        count: lastPins?.length,
+        newest: lastPins?.includes(entryIds[HISTORY - 1]),
+        second: lastPins?.includes(entryIds[HISTORY - 2]),
+        failed: await pins.getByRole('button', { name: 'Unpinning failed, try again' }).count(),
+      })
+    );
+    throw error;
+  });
   await page.keyboard.press('Escape');
   await me.setState(archive, 'm.room.pinned_events', '', { pinned: [entryIds[HISTORY - 1]] });
 
