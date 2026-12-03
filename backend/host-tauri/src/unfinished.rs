@@ -20,9 +20,10 @@
 
 use std::{
     fs::File,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -150,8 +151,10 @@ impl Journal {
                 continue;
             }
             let lock_path = self.base.join(format!("{name}.lock"));
-            let lock = match File::open(&lock_path) {
-                Ok(lock) => Some(lock),
+            let lock = match open_regular(&lock_path) {
+                Ok(Some(lock)) => Some(lock),
+                // Not a file this app made: neither waited on nor touched.
+                Ok(None) => continue,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(_) => continue,
             };
@@ -168,13 +171,43 @@ impl Journal {
     }
 }
 
+/// The most a note can hold; one larger is not one this app wrote.
+const NOTE_LIMIT: u64 = 64 * 1024;
+
+/// A note's content, when it is a regular file.
+fn read_note(path: &Path) -> Option<Vec<u8>> {
+    let file = open_regular(path).ok()??;
+    let mut bytes = Vec::new();
+    file.take(NOTE_LIMIT).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Opens `path` to read when it is a regular file, and answers `None` for
+/// anything else. A link is not followed, and a FIFO someone put there is
+/// opened without waiting for a writer, so a start never hangs on one.
+fn open_regular(path: &Path) -> std::io::Result<Option<File>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(not(unix))]
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Ok(None);
+    }
+    let file = options.open(path)?;
+    Ok(file.metadata()?.is_file().then_some(file))
+}
+
 /// Removes what the notes in `run` name, where each may be removed.
 fn remove_noted(run: &Path) {
     let Ok(notes) = std::fs::read_dir(run) else {
         return;
     };
     for note in notes.filter_map(Result::ok) {
-        let Ok(bytes) = std::fs::read(note.path()) else {
+        let Some(bytes) = read_note(&note.path()) else {
             continue;
         };
         let Ok(content) = serde_json::from_slice::<Note>(&bytes) else {
@@ -468,6 +501,35 @@ mod tests {
         assert!(!made.exists());
         #[cfg(not(unix))]
         assert!(made.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_in_the_journal_is_never_waited_on() {
+        fn fifo(path: &Path) {
+            use std::os::unix::ffi::OsStrExt;
+            let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            // SAFETY: a valid, terminated path.
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        }
+        let root = dir();
+        let base = root.join("unfinished-saves");
+        // A FIFO as an ended run's note, and as another run's lock.
+        std::fs::create_dir_all(base.join("old")).unwrap();
+        fifo(&base.join("old").join(crate::save::new_handle()));
+        std::fs::create_dir_all(base.join("odd")).unwrap();
+        fifo(&base.join("odd.lock"));
+        let (done, finished) = std::sync::mpsc::channel();
+        let cleaning = base.clone();
+        std::thread::spawn(move || {
+            Journal::new(cleaning, "new".to_owned()).clean();
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the start waited on a FIFO");
+        assert!(!base.join("old").exists());
         let _ = std::fs::remove_dir_all(root);
     }
 }
