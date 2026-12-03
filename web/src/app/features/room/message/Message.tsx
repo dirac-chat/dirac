@@ -147,8 +147,8 @@ export const MessageAllReactionItem = as<'button', ItemProps>(
   }
 );
 
-export const MessageReadReceiptItem = as<'button', ItemProps>(
-  ({ roomId, item, onClose, ...props }, ref) => {
+export const MessageReadReceiptItem = as<'button', ItemProps & { focus: Focus }>(
+  ({ roomId, focus, item, onClose, ...props }, ref) => {
     const setViewer = useSetAtom(messageViewerAtom);
 
     // See MessageAllReactionItem: close the menu, then open the viewer after the
@@ -161,7 +161,7 @@ export const MessageReadReceiptItem = as<'button', ItemProps>(
         onClick={() => {
           onClose?.();
           setTimeout(() => {
-            setViewer({ kind: 'readReceipts', roomId, item });
+            setViewer({ kind: 'readReceipts', roomId, focus, item });
           }, 100);
         }}
         {...props}
@@ -1262,6 +1262,7 @@ export const Message = as<'div', MessageProps>(
                           {!localEcho && !hideReadReceipts && (
                             <MessageReadReceiptItem
                               roomId={roomId}
+                              focus={focus}
                               item={item}
                               onClose={closeMenu}
                             />
@@ -1475,6 +1476,7 @@ export const Event = as<'div', EventProps>(
                           {!localEcho && !hideReadReceipts && (
                             <MessageReadReceiptItem
                               roomId={roomId}
+                              focus={focus}
                               item={item}
                               onClose={closeMenu}
                             />

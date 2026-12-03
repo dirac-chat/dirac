@@ -231,6 +231,28 @@ test('stores are shared by equal parameters and closed with their last user', ()
   );
 });
 
+test('a store released with a shorter wait closes after it, unless used again', async () => {
+  const transport = new FakeTransport();
+  const replica = new Replica(new BackendClient(transport), {
+    schedule: () => undefined,
+    linger: 60_000,
+  });
+  const unsubs = () => transport.sent.filter((up) => up.t === 'unsub').length;
+  const store = replica.store('presence', { users: ['@a:b'] }, '@a:b');
+  replica.retain(store);
+  replica.release(store, 5);
+  replica.retain(store);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 20);
+  });
+  assert.equal(unsubs(), 0, 'used again within the wait');
+  replica.release(store, 5);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 20);
+  });
+  assert.equal(unsubs(), 1);
+});
+
 test('an ended stream reports its error', () => {
   const { transport, replica } = setup();
   const store = replica.store('session', {}, '@a:b');

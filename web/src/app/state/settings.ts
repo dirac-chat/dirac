@@ -49,6 +49,9 @@ export interface Settings {
   roundAvatars: boolean;
   pageZoom: number;
   hideActivity: boolean;
+  // Whether member lists and profiles show presence. Turned off, nothing is
+  // asked about anyone's presence. Per-device.
+  showPresence: boolean;
   followingConversationAvatarStack: boolean;
 
   isPeopleDrawer: boolean;
@@ -144,6 +147,7 @@ const defaultSettings: Settings = {
   roundAvatars: true,
   pageZoom: 100,
   hideActivity: false,
+  showPresence: true,
   followingConversationAvatarStack: true,
 
   isPeopleDrawer: true,

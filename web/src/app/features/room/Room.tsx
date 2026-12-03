@@ -15,6 +15,7 @@ import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useRoomDetails } from '../../hooks/useRoomDetails';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
+import { useCheckMembership } from '../../hooks/useCheckMembership';
 import { mDirectAtom } from '../../state/mDirectList';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { BackRouteHandler } from '../../components/BackRouteHandler';
@@ -62,6 +63,7 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
   const details = useRoomDetails(roomId);
   const direct = useAtomValue(mDirectAtom).has(roomId);
   const markAsRead = useMarkAsRead();
+  useCheckMembership(roomId);
 
   // A wide window has room for the member list beside the room, and keeps
   // it there from room to room. Elsewhere it opens over the room.

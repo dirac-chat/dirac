@@ -292,9 +292,27 @@ try {
   await searchUntil(first, alice, [sealedId], 'Harbor', 'the indexed message', (found) =>
     found.includes('lanterns over the harbor')
   );
-  await searchUntil(first, bob, [sealedId], 'lanterns', "the message in Bob's index", (found) =>
-    found.includes('lanterns over the harbor')
-  );
+  try {
+    await searchUntil(first, bob, [sealedId], 'lanterns', "the message in Bob's index", (found) =>
+      found.includes('lanterns over the harbor')
+    );
+  } catch (error) {
+    // Seen only inside the full verification, on Continuwuity: whether Bob
+    // is in the room, holds the message (readable or sealed), or has it but
+    // not in the index.
+    const read = (handle) => first.evaluate((h) => window.backendHarness.read(h), handle);
+    const bobRooms = await open(first, 'rooms', {}, bob);
+    const bobSealed = await open(first, 'timeline', sealedParams, bob);
+    await first.waitForTimeout(5_000);
+    const room = (await read(bobRooms))?.items?.find((r) => r.roomId === sealedId);
+    console.log("Bob's room:", JSON.stringify(room ?? null));
+    const items = (await read(bobSealed))?.items ?? [];
+    console.log(
+      "Bob's timeline:",
+      JSON.stringify(items.filter((i) => i.kind === 'event').map((i) => i.body)).slice(0, 2_000)
+    );
+    throw error;
+  }
   const searchMs = Date.now() - started;
 
   // Carol signs in through the gate, for the upload steps.
