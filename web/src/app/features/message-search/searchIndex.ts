@@ -1,7 +1,7 @@
 // The message search index lives in the backend (`search.*` commands and the
 // `searchIndex` stream). This is the UI's side of it: the index's state, and
 // the search page's filters as the backend takes them.
-import { useMemo } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useAccount, useStreamValue } from '../../../backend/hooks';
 import type {
   EmojiAlias,
@@ -9,6 +9,7 @@ import type {
   IndexState,
   IndexedRoom,
   ReactionPredicate,
+  SearchStamp,
 } from '../../../backend/protocol.gen';
 
 export const ENCRYPTED_SEARCH_DISABLED_REASON =
@@ -114,6 +115,66 @@ export const customEmojiAlias = (alias: EmojiAlias): CustomEmojiAlias => ({
 export const useSearchIndexState = (): IndexState | undefined =>
   useStreamValue('searchIndex', {}, useAccount());
 
+/**
+ * What reads of the index are shown under (`SearchStamp`): it changes with
+ * every new revision or session of the index's state, and is absent while
+ * the index cannot be read. Results, counts, cards and menus are kept under
+ * it, so that nothing read before what may be shown narrowed is shown
+ * again.
+ */
+export const stampKey = (state: IndexState | undefined): string | undefined =>
+  state && !state.unavailable ? `${state.stamp.session}:${state.stamp.revision}` : undefined;
+
+/** Whether a reply read under `stamp` may be shown under `state`. */
+export const stampHolds = (stamp: SearchStamp, state: IndexState | undefined): boolean =>
+  state !== undefined &&
+  stamp.session === state.stamp.session &&
+  stamp.revision >= state.stamp.revision;
+
+/** A reply of the index read under a stamp that no longer holds. */
+export class StaleSearchReply extends Error {
+  constructor() {
+    super('The search index changed while it was read.');
+    this.name = 'StaleSearchReply';
+  }
+}
+
+/** The index's latest state, for checking replies as they come. */
+export const useSearchIndexStateRef = () => {
+  const state = useSearchIndexState();
+  const ref = useRef(state);
+  ref.current = state;
+  return ref;
+};
+
+/**
+ * State read from the index and shown under the stamp it was read under:
+ * once the index's state moves past that stamp, `empty` is shown instead,
+ * until the next read. The setter takes the reply's stamp, and drops a
+ * reply whose stamp no longer holds; without one (an empty or failed read)
+ * the value is kept under the current stamp. The third value is the current
+ * stamp's key, for effects to read again when it changes.
+ */
+export const useStampedState = <T>(empty: T) => {
+  const stateRef = useSearchIndexStateRef();
+  const key = stampKey(stateRef.current);
+  const emptyRef = useRef(empty);
+  const [kept, setKept] = useState<{ key?: string; value: T }>({ value: empty });
+  const set = useCallback(
+    (value: T, stamp?: SearchStamp) => {
+      const state = stateRef.current;
+      if (stamp && !stampHolds(stamp, state)) return;
+      setKept({
+        key: stamp ? `${stamp.session}:${stamp.revision}` : stampKey(state),
+        value,
+      });
+    },
+    [stateRef]
+  );
+  const shown = kept.key !== undefined && kept.key === key ? kept.value : emptyRef.current;
+  return [shown, set, key] as const;
+};
+
 /** Whether messages are indexed on this device; yes until the backend says. */
 export const useSearchIndexEnabled = (): boolean => useSearchIndexState()?.enabled ?? true;
 
@@ -139,7 +200,9 @@ export type EncryptedSearchAvailability = {
 
 export function useEncryptedSearchAvailability(): EncryptedSearchAvailability {
   const state = useSearchIndexState();
-  const loading = state === undefined || state.unavailable === 'opening';
+  // Opening, or behind on its requests: either passes by itself.
+  const loading =
+    state === undefined || state.unavailable === 'opening' || state.unavailable === 'busy';
   const encryptedSearchEnabled = state?.enabled ?? true;
   const persistentStorageAvailable = !loading && state?.unavailable === undefined;
   let unavailableReason: string | undefined;

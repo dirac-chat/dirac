@@ -376,7 +376,7 @@ export function SearchResultGroup({
     const { event, item, mainEventId, openThreadRootId, roomId, roomName } = debugSelection;
     let indexed: SearchHit | null | undefined;
     try {
-      indexed = await command('search.message', { roomId, eventId: event.event_id });
+      indexed = (await command('search.message', { roomId, eventId: event.event_id })).hit ?? null;
     } catch {
       // Preserve the rest of the debug payload if the index cannot answer.
     }
@@ -537,8 +537,8 @@ export function SearchResultGroup({
                 </Box>
                 {renderBody(event, displayName)}
                 {item.indexed && item.indexed.reactions.length > 0 && (
-                    <SearchResultReactions reactions={item.indexed.reactions} />
-                  )}
+                  <SearchResultReactions reactions={item.indexed.reactions} />
+                )}
               </ModernLayout>
             </SequenceCard>
           );

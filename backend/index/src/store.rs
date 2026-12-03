@@ -28,7 +28,8 @@ use serde_json::json;
 
 use crate::{
     model::{
-        Body, Change, Edit, Head, Job, Message, MessageKind, Op, Progress, Reaction, Reply, Sealed,
+        Body, Change, Choice, Edit, Head, Job, Message, MessageKind, Op, Progress, Reaction, Reply,
+        Sealed,
     },
     text,
 };
@@ -38,7 +39,7 @@ pub use rusqlite::Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// The version of the schema this code writes.
-const SCHEMA: i64 = 7;
+const SCHEMA: i64 = 8;
 /// How often a checkpoint that is kept busy is tried (`Index::scrub`).
 const CHECKPOINT_TRIES: u64 = 50;
 /// From how many messages, at least, a deleted room's words leave the word
@@ -175,8 +176,14 @@ CREATE INDEX gaps_room ON gaps (room_id);
 ";
 
 /// Rooms the account left: they take no changes but redactions until a sync
-/// says the account is in them again.
-const CLOSED_SQL: &str = "CREATE TABLE closed (room_id TEXT PRIMARY KEY) WITHOUT ROWID;";
+/// says the account is in them again. `forgotten` marks one the account
+/// forgot whose forget the homeserver has not confirmed yet: the forget is
+/// tried again from it.
+const CLOSED_SQL: &str = "CREATE TABLE closed (room_id TEXT PRIMARY KEY, \
+     forgotten INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;";
+/// The latest invalidation of each room applied (`Op::Invalidate`).
+const INVALIDATED_SQL: &str = "CREATE TABLE invalidated (room_id TEXT PRIMARY KEY, \
+     source TEXT NOT NULL, seq INTEGER NOT NULL) WITHOUT ROWID;";
 /// The latest cut (`Op::Cuts`) of each room left, forgotten or deleted.
 const CUTS_SQL: &str =
     "CREATE TABLE cuts (room_id TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;";
@@ -194,6 +201,10 @@ pub struct Index {
     conn: Connection,
     /// Requests since the sealed events were last pruned (`PRUNE_EVERY`).
     since_pruned: u32,
+    /// The choice to index (`Op::Choice`) when this index was opened: what
+    /// the sync brought before the backend knew the choice was read under
+    /// it, unless it changed since.
+    opened_choice: u64,
 }
 
 /// How many requests go by between two prunings of the sealed events, which
@@ -265,8 +276,10 @@ impl Index {
         let mut index = Self {
             conn,
             since_pruned: 0,
+            opened_choice: 0,
         };
         index.migrate()?;
+        index.opened_choice = index.meta_number(CHOICE)?;
         // Words of a deleted message leave the word index at once, instead
         // of at its next merge. The setting is kept in the table.
         index.conn.execute(
@@ -288,6 +301,17 @@ impl Index {
             return Ok(());
         }
         refuse_newer(&self.conn)?;
+        // The forget not confirmed yet, and the invalidations applied, are
+        // new: the rest stays as it is.
+        if version == 7 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE closed ADD COLUMN forgotten INTEGER NOT NULL DEFAULT 0;",
+            )?;
+            tx.execute_batch(INVALIDATED_SQL)?;
+            tx.pragma_update(None, "user_version", SCHEMA)?;
+            return tx.commit();
+        }
         // The word index keeps no text, and is told a message's words when
         // it is deleted, so that they leave it at once (`unindex`).
         let fts = format!(
@@ -325,6 +349,7 @@ impl Index {
         tx.execute_batch(&fts)?;
         tx.execute_batch(CLOSED_SQL)?;
         tx.execute_batch(CUTS_SQL)?;
+        tx.execute_batch(INVALIDATED_SQL)?;
         for (key, value) in &kept {
             tx.execute(
                 "INSERT INTO meta (key, value) VALUES (?1, ?2)",
@@ -357,7 +382,14 @@ impl Index {
             Op::Claim { owner } => Reply::Owned(self.claim(&owner)?),
             Op::State => Reply::State(self.state()?),
             Op::SetEnabled(enabled) => {
-                self.set_meta("enabled", if enabled { "1" } else { "0" })?;
+                let changes = !self.settled()? || self.enabled()? != enabled;
+                let tx = self.conn.transaction()?;
+                set_meta_in(&tx, "enabled", if enabled { "1" } else { "0" })?;
+                if changes {
+                    let next = next_in(&tx, CHOICE)?;
+                    set_meta_in(&tx, CHOICE, &next.to_string())?;
+                }
+                tx.commit()?;
                 if !enabled {
                     self.next_epoch()?;
                 }
@@ -365,18 +397,43 @@ impl Index {
             }
             Op::SetDefault(enabled) => {
                 if !self.settled()? {
-                    self.set_meta("enabled", if enabled { "1" } else { "0" })?;
+                    let tx = self.conn.transaction()?;
+                    set_meta_in(&tx, "enabled", if enabled { "1" } else { "0" })?;
+                    let next = next_in(&tx, CHOICE)?;
+                    set_meta_in(&tx, CHOICE, &next.to_string())?;
+                    tx.commit()?;
                 }
                 Reply::Done
             }
+            Op::Choice => Reply::Count(self.meta_number(CHOICE)?),
+            Op::Forgotten => {
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT room_id FROM closed WHERE forgotten = 1 ORDER BY room_id")?;
+                let rooms = stmt.query_map([], |r| r.get(0))?.collect::<Result<_>>()?;
+                Reply::Rooms(rooms)
+            }
+            Op::ForgetSent { room_id } => {
+                self.conn.execute(
+                    "UPDATE closed SET forgotten = 0 WHERE room_id = ?1",
+                    [room_id],
+                )?;
+                Reply::Done
+            }
+            Op::Invalidate {
+                room_id,
+                source,
+                seq,
+            } => Reply::Count(self.invalidate(&room_id, &source, seq)?),
             Op::Apply {
                 changes,
                 heads,
                 progress,
                 joined,
                 seen,
+                choice,
             } => {
-                self.apply_in(&changes, &heads, progress.as_ref(), &joined, seen)?;
+                self.apply_in(&changes, &heads, progress.as_ref(), &joined, seen, choice)?;
                 Reply::Done
             }
             Op::Remove { changes } => {
@@ -504,7 +561,7 @@ impl Index {
             return Ok(current == owner);
         }
         let used: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM meta WHERE key NOT IN ('cut_seq', 'reset_seq', 'removals', 'scrub_pending')) \
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key NOT IN ('cut_seq', 'reset_seq', 'removals', 'scrub_pending', 'choice_epoch')) \
              OR EXISTS (SELECT 1 FROM rooms) \
              OR EXISTS (SELECT 1 FROM messages) OR EXISTS (SELECT 1 FROM sealed) \
              OR EXISTS (SELECT 1 FROM redacted) OR EXISTS (SELECT 1 FROM gaps)",
@@ -553,7 +610,22 @@ impl Index {
         progress: Option<&Progress>,
     ) -> Result<()> {
         let seen = self.meta_number("cut_seq")?;
-        self.apply_in(changes, heads, progress, &[], seen)
+        self.apply_in(changes, heads, progress, &[], seen, None)
+    }
+
+    /// Whether text read under `choice` may be written now: indexing is on,
+    /// and the choice is the one it was read under. Before the backend
+    /// knew the choice, the one the index opened with, or the first choice
+    /// made after it opened without one.
+    fn takes_text(&self, choice: Option<Choice>, enabled: bool) -> Result<bool> {
+        let current = self.meta_number(CHOICE)?;
+        let first = |at: u64| at == current || (at == 0 && current == 1);
+        Ok(enabled
+            && match choice {
+                None => true,
+                Some(Choice::Known(at)) => first(at),
+                Some(Choice::Unknown) => first(self.opened_choice),
+            })
     }
 
     fn apply_in(
@@ -563,13 +635,14 @@ impl Index {
         progress: Option<&Progress>,
         joined: &[String],
         seen: u64,
+        choice: Option<Choice>,
     ) -> Result<()> {
         // What was read before the index was reset is dropped whole.
         if seen < self.meta_number("reset_seq")? {
             return Ok(());
         }
         let epoch = self.epoch()?;
-        let enabled = self.enabled()?;
+        let enabled = self.takes_text(choice, self.enabled()?)?;
         let tx = self.conn.transaction()?;
         // A room forgotten or deleted after the changes were read takes
         // none of them: they say what it said before.
@@ -787,93 +860,57 @@ impl Index {
     }
 
     /// Deletes what the index has of `room_id`, and with `leave` takes it
-    /// as left, in one transaction with its cut and the mark that the
-    /// files still hold its text; answers the cut.
+    /// as forgotten, the forget not confirmed yet, in one transaction with
+    /// its cut and the mark that the files still hold its text; answers the
+    /// cut once the text is written out of the files.
     fn forget(&mut self, room_id: &str, leave: bool) -> Result<u64> {
         let tx = self.conn.transaction()?;
-        {
-            let mut ids = tx.prepare("SELECT id FROM messages WHERE room_id = ?1")?;
-            let ids: Vec<i64> = ids
-                .query_map([room_id], |r| r.get(0))?
-                .collect::<Result<_>>()?;
-            // The rewrite costs about two microseconds for every message
-            // in the index, a delete one by one about a millisecond. For a
-            // room that is most of the index, making the word index again
-            // from what stays costs less than either.
-            let total: i64 = tx.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))?;
-            let rebuild = ids.len() >= BULK_FORGET && ids.len() * 2 >= total as usize;
-            let bulk = !rebuild && ids.len() >= BULK_FORGET.max(total as usize / 500);
-            if rebuild {
-                // All of the word index goes (`secure_delete` zeroes its
-                // pages), and what stays is written to it again.
-                tx.execute("INSERT INTO fts (fts) VALUES ('delete-all')", [])?;
-                tx.execute(
-                    "DELETE FROM mentions WHERE message IN \
-                     (SELECT id FROM messages WHERE room_id = ?1)",
-                    [room_id],
-                )?;
-                tx.execute(
-                    "DELETE FROM domains WHERE message IN \
-                     (SELECT id FROM messages WHERE room_id = ?1)",
-                    [room_id],
-                )?;
-                let mut kept = tx.prepare("SELECT id, text FROM messages WHERE room_id <> ?1")?;
-                let mut put = tx.prepare("INSERT INTO fts (rowid, text) VALUES (?1, ?2)")?;
-                let rows = kept.query_map([room_id], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
-                })?;
-                for row in rows {
-                    if let (id, Some(text)) = row? {
-                        put.execute(params![id, text::normalize(&text)])?;
-                    }
-                }
-            } else {
-                if bulk {
-                    // Deletes are recorded as markers, and the rewrite below
-                    // merges the whole word index into one segment without
-                    // the deleted entries; `secure_delete` zeroes the old one.
-                    tx.execute(
-                        "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 0)",
-                        [],
-                    )?;
-                }
-                let mut mentions = tx.prepare_cached("DELETE FROM mentions WHERE message = ?1")?;
-                let mut domains = tx.prepare_cached("DELETE FROM domains WHERE message = ?1")?;
-                for id in ids {
-                    unindex(&tx, id)?;
-                    mentions.execute([id])?;
-                    domains.execute([id])?;
-                }
-                if bulk {
-                    tx.execute("INSERT INTO fts (fts) VALUES ('optimize')", [])?;
-                    tx.execute(
-                        "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 1)",
-                        [],
-                    )?;
-                }
-            }
-        }
-        for table in [
-            "messages",
-            "reactions",
-            "edits",
-            "redacted",
-            "sealed",
-            "gaps",
-            "rooms",
-        ] {
-            tx.execute(
-                &format!("DELETE FROM {table} WHERE room_id = ?1"),
-                [room_id],
-            )?;
-        }
-        rebuild_emoji(&tx)?;
+        purge(&tx, room_id, true)?;
         if leave {
             tx.execute(
-                "INSERT INTO closed (room_id) VALUES (?1) ON CONFLICT DO NOTHING",
+                "INSERT INTO closed (room_id, forgotten) VALUES (?1, 1) \
+                 ON CONFLICT (room_id) DO UPDATE SET forgotten = 1",
                 [room_id],
             )?;
         }
+        let cut = cut_in(&tx, Some(room_id))?;
+        tx.commit()?;
+        self.next_epoch()?;
+        self.finish_removal(true)?;
+        Ok(cut)
+    }
+
+    /// See [`Op::Invalidate`]: one transaction with the room's cut, so that
+    /// nothing read before it is written after it.
+    fn invalidate(&mut self, room_id: &str, source: &str, seq: u64) -> Result<u64> {
+        let tx = self.conn.transaction()?;
+        let applied: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT source, seq FROM invalidated WHERE room_id = ?1",
+                [room_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if applied.is_some_and(|(s, q)| s == source && q as u64 >= seq) {
+            drop(tx);
+            return self.meta_number("cut_seq");
+        }
+        let picked: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM rooms WHERE room_id = ?1 AND picked = 1)",
+            [room_id],
+            |r| r.get(0),
+        )?;
+        purge(&tx, room_id, false)?;
+        if picked {
+            // From its newest event, as a room picked anew.
+            ensure_room(&tx, room_id)?;
+            tx.execute("UPDATE rooms SET picked = 1 WHERE room_id = ?1", [room_id])?;
+        }
+        tx.execute(
+            "INSERT INTO invalidated (room_id, source, seq) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (room_id) DO UPDATE SET source = excluded.source, seq = excluded.seq",
+            params![room_id, source, seq as i64],
+        )?;
         let cut = cut_in(&tx, Some(room_id))?;
         tx.commit()?;
         self.next_epoch()?;
@@ -1059,9 +1096,7 @@ impl Index {
             settled: self.settled()?,
             unavailable: None,
             rooms,
-            generation: None,
-            waiting: 0,
-            unsaved: false,
+            ..IndexState::default()
         })
     }
 
@@ -1341,7 +1376,11 @@ impl Index {
             .flat_map(|p| p.keys.iter().cloned())
             .collect();
         let results = self.hits(rows, &forced)?;
-        Ok(SearchPage { results, next })
+        Ok(SearchPage {
+            results,
+            next,
+            ..SearchPage::default()
+        })
     }
 
     pub fn count(&self, filter: &SearchFilter) -> Result<u64> {
@@ -1396,8 +1435,10 @@ impl Index {
                 .collect();
             let query = format!(
                 "SELECT r.target, r.key, COUNT(*), MAX(r.ts), \
-                 (SELECT e.shortcode FROM emoji e WHERE e.key = r.key \
-                  ORDER BY e.uses DESC, e.latest DESC, e.shortcode_lc LIMIT 1) \
+                 (SELECT o.shortcode FROM reactions o WHERE o.key = r.key \
+                  AND o.room_id = r.room_id AND o.shortcode IS NOT NULL \
+                  GROUP BY lower(o.shortcode) \
+                  ORDER BY COUNT(*) DESC, MAX(o.ts) DESC, lower(o.shortcode) LIMIT 1) \
                  FROM reactions r WHERE (r.target, r.room_id) IN (VALUES {}) \
                  GROUP BY r.target, r.key \
                  ORDER BY r.target, COUNT(*) DESC, MAX(r.ts) DESC, r.key",
@@ -1487,14 +1528,16 @@ impl Index {
 
     /// The shortcodes matching `params` of what was reacted with in
     /// `rooms`: the table of all of them finds the candidates, the
-    /// reactions in those rooms count them.
+    /// reactions in those rooms count them, and name them: the spelling is
+    /// that of the latest of them (SQLite takes a bare column from the row
+    /// `MAX` picked), never one used only elsewhere.
     fn emoji(&self, params: &EmojiParams, rooms: &[String]) -> Result<Vec<EmojiAlias>> {
         let query = params.query.trim().to_lowercase();
         if query.is_empty() || rooms.is_empty() {
             return Ok(Vec::new());
         }
         let sql = format!(
-            "SELECT e.key, e.shortcode, COUNT(*), MAX(r.ts) FROM emoji e \
+            "SELECT e.key, r.shortcode, COUNT(*), MAX(r.ts) FROM emoji e \
              JOIN reactions r ON r.key = e.key AND lower(r.shortcode) = e.shortcode_lc \
              WHERE e.shortcode_lc LIKE ? ESCAPE '\\' AND r.room_id IN ({}) \
              GROUP BY e.key, e.shortcode_lc \
@@ -2102,6 +2145,8 @@ fn refuse_newer(conn: &Connection) -> Result<()> {
 
 /// Marks that deleted text waits to be written out of the files.
 const SCRUB_PENDING: &str = "scrub_pending";
+/// The account's choice to index, as a number (`Op::Choice`).
+const CHOICE: &str = "choice_epoch";
 
 fn meta_in(conn: &Connection, key: &str) -> Result<Option<String>> {
     conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
@@ -2134,7 +2179,7 @@ fn next_in(conn: &Connection, key: &str) -> Result<u64> {
 
 /// Records, with the deletion it belongs to, that the files still hold
 /// deleted text (`Index::finish_removal`). Which results stay true is the
-/// backend's to count (`IndexState::generation`), not the file's: a file
+/// backend's to count (`IndexState::stamp`), not the file's: a file
 /// made again would count from zero.
 fn mark_removed(conn: &Connection) -> Result<()> {
     set_meta_in(conn, SCRUB_PENDING, "1")
@@ -2157,6 +2202,84 @@ fn cut_in(conn: &Connection, room: Option<&str>) -> Result<u64> {
         None => set_meta_in(conn, "reset_seq", &seq.to_string())?,
     }
     Ok(seq)
+}
+
+/// Deletes what the index has of `room_id`, and with `tombstones` what it
+/// knows redacted there too.
+fn purge(tx: &Transaction<'_>, room_id: &str, tombstones: bool) -> Result<()> {
+    {
+        let mut ids = tx.prepare("SELECT id FROM messages WHERE room_id = ?1")?;
+        let ids: Vec<i64> = ids
+            .query_map([room_id], |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        // The rewrite costs about two microseconds for every message
+        // in the index, a delete one by one about a millisecond. For a
+        // room that is most of the index, making the word index again
+        // from what stays costs less than either.
+        let total: i64 = tx.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))?;
+        let rebuild = ids.len() >= BULK_FORGET && ids.len() * 2 >= total as usize;
+        let bulk = !rebuild && ids.len() >= BULK_FORGET.max(total as usize / 500);
+        if rebuild {
+            // All of the word index goes (`secure_delete` zeroes its
+            // pages), and what stays is written to it again.
+            tx.execute("INSERT INTO fts (fts) VALUES ('delete-all')", [])?;
+            tx.execute(
+                "DELETE FROM mentions WHERE message IN \
+                 (SELECT id FROM messages WHERE room_id = ?1)",
+                [room_id],
+            )?;
+            tx.execute(
+                "DELETE FROM domains WHERE message IN \
+                 (SELECT id FROM messages WHERE room_id = ?1)",
+                [room_id],
+            )?;
+            let mut kept = tx.prepare("SELECT id, text FROM messages WHERE room_id <> ?1")?;
+            let mut put = tx.prepare("INSERT INTO fts (rowid, text) VALUES (?1, ?2)")?;
+            let rows = kept.query_map([room_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+            })?;
+            for row in rows {
+                if let (id, Some(text)) = row? {
+                    put.execute(params![id, text::normalize(&text)])?;
+                }
+            }
+        } else {
+            if bulk {
+                // Deletes are recorded as markers, and the rewrite below
+                // merges the whole word index into one segment without
+                // the deleted entries; `secure_delete` zeroes the old one.
+                tx.execute(
+                    "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 0)",
+                    [],
+                )?;
+            }
+            let mut mentions = tx.prepare_cached("DELETE FROM mentions WHERE message = ?1")?;
+            let mut domains = tx.prepare_cached("DELETE FROM domains WHERE message = ?1")?;
+            for id in ids {
+                unindex(tx, id)?;
+                mentions.execute([id])?;
+                domains.execute([id])?;
+            }
+            if bulk {
+                tx.execute("INSERT INTO fts (fts) VALUES ('optimize')", [])?;
+                tx.execute(
+                    "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 1)",
+                    [],
+                )?;
+            }
+        }
+    }
+    for table in ["messages", "reactions", "edits", "sealed", "gaps", "rooms"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE room_id = ?1"),
+            [room_id],
+        )?;
+    }
+    if tombstones {
+        tx.execute("DELETE FROM redacted WHERE room_id = ?1", [room_id])?;
+    }
+    rebuild_emoji(tx)?;
+    Ok(())
 }
 
 fn redact(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<bool> {

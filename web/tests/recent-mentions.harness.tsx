@@ -96,12 +96,13 @@ const indexedEvents: IndexedEvent[] = indexed
           : { msgtype: 'm.text', body: `unrelated ${i}` },
     }))
   : [];
+// The index's one session, and nothing narrowed: replies hold.
+const stamp = { revision: 1, session: 'harness' };
 const indexState = (): IndexState => ({
   enabled: true,
   settled: true,
-  generation: 0,
-  waiting: 0,
-  unsaved: false,
+  stamp,
+  withheld: 0,
   rooms: indexed
     ? [
         {
@@ -135,6 +136,7 @@ backend.handle('search.messages', async (args: SearchParams): Promise<SearchPage
   return {
     results: found.slice(start, end).map((event) => ({ event, reactions: [] })),
     next: end < found.length ? String(end) : undefined,
+    stamp,
   };
 });
 backend.handle('room.mentionNames', async () => ['Me', 'me']);
@@ -166,11 +168,13 @@ backend.handle('room.mentions', async (params) => {
   };
 });
 backend.handle('room.mention', async (params) => {
-  if (indexed) return { item: indexedItem(params.eventId) };
+  if (indexed) return { item: indexedItem(params.eventId), stamp, withheld: false };
   const index = history.findIndex((item) => item.eventId === params.eventId);
   return {
     item:
       index !== -1 && mentionsUser(9 - index, params.names ?? false) ? history[index] : undefined,
+    stamp,
+    withheld: false,
   };
 });
 backend.handle('room.stopMentions', async () => null);

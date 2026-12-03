@@ -542,6 +542,7 @@ impl Active {
                     event = read;
                 }
             }
+            self.search_saw(room_id, &event).await;
             let kind = RoomKind {
                 direct: room.is_direct().await.unwrap_or(false),
                 encrypted: room.encryption_state().is_encrypted(),

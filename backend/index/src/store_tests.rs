@@ -447,6 +447,7 @@ fn called_off_pages_and_left_rooms_write_nothing() {
         }),
         joined: Vec::new(),
         seen: u64::MAX,
+        choice: None,
     };
     let epoch_of = |job: Option<Job>| match job {
         Some(Job::Back { epoch, .. } | Job::Gap { epoch, .. }) => epoch,
@@ -530,6 +531,7 @@ fn called_off_pages_and_left_rooms_write_nothing() {
             progress: None,
             joined: vec![OTHER.to_owned()],
             seen: u64::MAX,
+            choice: None,
         })
         .unwrap();
     assert_eq!(find(&index, filter("leaving")), ids(&["$8", "$6"]));
@@ -1137,6 +1139,7 @@ fn a_request_asked_twice_counts_once() {
                 progress: None,
                 joined: Vec::new(),
                 seen: u64::MAX,
+                choice: None,
             })
             .unwrap();
     }
@@ -1403,6 +1406,7 @@ fn a_full_disk_fails_writes_and_keeps_what_the_index_has() {
         progress: None,
         joined: Vec::new(),
         seen: u64::MAX,
+        choice: None,
     });
     assert!(written.is_err(), "a write past the limit went through");
     // Nothing of the batch, all of what was there, and searches answer.
@@ -1473,6 +1477,7 @@ fn a_room_left_and_joined_again_takes_text_in_the_syncs_order() {
         progress: None,
         joined: joined.iter().map(|room| (*room).to_owned()).collect(),
         seen,
+        choice: None,
     };
     // Two syncs wait: one that leaves the room, one that joins it again.
     // The second was received before the first was written.
@@ -1505,6 +1510,7 @@ fn a_room_left_and_joined_again_takes_text_in_the_syncs_order() {
             progress: None,
             joined: vec![ROOM.to_owned()],
             seen: received,
+            choice: None,
         })
         .unwrap();
     index
@@ -1549,6 +1555,7 @@ fn a_head_moves_only_where_its_changes_could_go() {
         progress: None,
         joined: Vec::new(),
         seen,
+        choice: None,
     };
     index.pick(ROOM, true).unwrap();
     let received = match index.handle(Op::Cuts).unwrap() {
@@ -1897,6 +1904,7 @@ fn what_was_read_before_a_room_was_cut_stays_out() {
                 progress: None,
                 joined,
                 seen,
+                choice: None,
             })
             .unwrap();
     };
@@ -2064,6 +2072,249 @@ fn only_a_redaction_that_removes_text_scrubs_the_files() {
     );
     apply(&mut index, vec![redaction("$1")]);
     assert!(log() > 0, "a repeated redaction scrubbed the files");
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What the sync brought, read under `choice`.
+fn live(index: &mut Index, id: &str, text: &str, choice: Choice) {
+    index
+        .handle(Op::Apply {
+            changes: vec![Change::Message(message(id, ROOM, BOB, 1, text))],
+            heads: Vec::new(),
+            progress: None,
+            joined: Vec::new(),
+            seen: u64::MAX,
+            choice: Some(choice),
+        })
+        .unwrap();
+}
+
+fn choice(index: &mut Index) -> u64 {
+    match index.handle(Op::Choice).unwrap() {
+        Reply::Count(n) => n,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn text_received_while_indexing_was_off_never_goes_in() {
+    let mut index = Index::in_memory().unwrap();
+    // Before any choice: the first one made counts for what came before.
+    let unset = choice(&mut index);
+    index.handle(Op::SetDefault(true)).unwrap();
+    live(&mut index, "$early", "zqxearly", Choice::Known(unset));
+    assert_eq!(find(&index, filter("zqxearly")), ids(&["$early"]));
+    // Off, then on again: what came while off, written late, stays out,
+    // however it is stamped.
+    index.handle(Op::SetEnabled(false)).unwrap();
+    let off = choice(&mut index);
+    index.handle(Op::SetEnabled(true)).unwrap();
+    live(&mut index, "$off", "zqxwhileoff", Choice::Known(off));
+    live(&mut index, "$unknown", "zqxwhileoff", Choice::Unknown);
+    assert_eq!(find(&index, filter("zqxwhileoff")), Vec::<String>::new());
+    // Under the choice in force it goes in; turning on what is on moves
+    // nothing.
+    let on = choice(&mut index);
+    index.handle(Op::SetEnabled(true)).unwrap();
+    assert_eq!(choice(&mut index), on);
+    live(&mut index, "$on", "zqxwhileon", Choice::Known(on));
+    assert_eq!(find(&index, filter("zqxwhileon")), ids(&["$on"]));
+}
+
+#[test]
+fn what_came_before_the_choice_was_known_counts_only_under_the_one_opened_with() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-choice-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    {
+        let mut index = Index::open(&path, Journal::Wal).unwrap();
+        index.handle(Op::SetDefault(true)).unwrap();
+    }
+    let mut index = Index::open(&path, Journal::Wal).unwrap();
+    live(&mut index, "$1", "zqxopened", Choice::Unknown);
+    assert_eq!(find(&index, filter("zqxopened")), ids(&["$1"]));
+    index.handle(Op::SetEnabled(false)).unwrap();
+    index.handle(Op::SetEnabled(true)).unwrap();
+    live(&mut index, "$2", "zqxlater", Choice::Unknown);
+    assert_eq!(find(&index, filter("zqxlater")), Vec::<String>::new());
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_invalidation_applies_once_and_fetches_a_picked_room_again() {
+    let mut index = Index::in_memory().unwrap();
+    index.pick(ROOM, true).unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$1", ROOM, BOB, 1, "zqxbefore")),
+            Change::Redaction {
+                room_id: ROOM.to_owned(),
+                event_id: "$gone".to_owned(),
+            },
+            Change::Message(message("$2", OTHER, BOB, 2, "zqxbefore")),
+        ],
+    );
+    let invalidate = |index: &mut Index, source: &str, seq: u64| match index
+        .handle(Op::Invalidate {
+            room_id: ROOM.to_owned(),
+            source: source.to_owned(),
+            seq,
+        })
+        .unwrap()
+    {
+        Reply::Count(cut) => cut,
+        other => panic!("{other:?}"),
+    };
+    let cut = invalidate(&mut index, "store", 5);
+    assert_eq!(find(&index, filter("zqxbefore")), ids(&["$2"]));
+    // The pick stays, its history starts over, and what is known redacted
+    // stays known.
+    assert_eq!(index.picked().unwrap(), ids(&[ROOM]));
+    assert!(matches!(
+        index.next_job(0).unwrap(),
+        Some(Job::Back { token: None, .. })
+    ));
+    apply(
+        &mut index,
+        vec![Change::Message(message("$gone", ROOM, BOB, 3, "zqxgone"))],
+    );
+    assert_eq!(find(&index, filter("zqxgone")), Vec::<String>::new());
+    // What was read before it is not written after it.
+    index
+        .handle(Op::Apply {
+            changes: vec![Change::Message(message("$old", ROOM, BOB, 4, "zqxstale"))],
+            heads: Vec::new(),
+            progress: None,
+            joined: Vec::new(),
+            seen: cut - 1,
+            choice: None,
+        })
+        .unwrap();
+    assert_eq!(find(&index, filter("zqxstale")), Vec::<String>::new());
+    // Replayed after a crash, or an older one of the same store, it
+    // changes nothing: what came after it stays.
+    apply(
+        &mut index,
+        vec![Change::Message(message("$3", ROOM, BOB, 5, "zqxafter"))],
+    );
+    assert_eq!(invalidate(&mut index, "store", 5), cut);
+    assert_eq!(invalidate(&mut index, "store", 4), cut);
+    assert_eq!(find(&index, filter("zqxafter")), ids(&["$3"]));
+    // Another store's counts on their own.
+    assert!(invalidate(&mut index, "another", 1) > cut);
+    assert_eq!(find(&index, filter("zqxafter")), Vec::<String>::new());
+}
+
+#[test]
+fn a_forget_is_recorded_until_the_homeserver_confirms_it() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![Change::Message(message("$1", ROOM, BOB, 1, "zqxforgotten"))],
+    );
+    index
+        .handle(Op::Leave {
+            room_id: ROOM.to_owned(),
+            forget: true,
+        })
+        .unwrap();
+    assert_eq!(find(&index, filter("zqxforgotten")), Vec::<String>::new());
+    let forgotten = |index: &mut Index| match index.handle(Op::Forgotten).unwrap() {
+        Reply::Rooms(rooms) => rooms,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(forgotten(&mut index), ids(&[ROOM]));
+    index
+        .handle(Op::ForgetSent {
+            room_id: ROOM.to_owned(),
+        })
+        .unwrap();
+    assert!(forgotten(&mut index).is_empty());
+    // Still closed: nothing more is written to it.
+    assert!(matches!(
+        index.handle(Op::Closed).unwrap(),
+        Reply::Rooms(rooms) if rooms == ids(&[ROOM])
+    ));
+}
+
+#[test]
+fn a_custom_emoji_is_named_from_the_rooms_searched_only() {
+    let mut index = Index::in_memory().unwrap();
+    let custom = |id: &str, room: &str, target: &str, shortcode: &str| {
+        Change::Reaction(Reaction {
+            room_id: room.to_owned(),
+            shortcode: Some(shortcode.to_owned()),
+            ..reaction(id, target, ALICE, 2, "mxc://example.org/zqx")
+        })
+    };
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$1", ROOM, BOB, 1, "zqxreacted")),
+            custom("$r1", ROOM, "$1", "visible"),
+            custom("$r2", OTHER, "$o", "zqxsecretname"),
+            custom("$r3", OTHER, "$o", "zqxsecretname"),
+        ],
+    );
+    let hits = index
+        .search(&SearchParams {
+            filter: SearchFilter {
+                rooms: ids(&[ROOM]),
+                terms: "zqxreacted".to_owned(),
+                ..SearchFilter::default()
+            },
+            order: SearchOrder::Newest,
+            limit: 10,
+            cursor: None,
+        })
+        .unwrap()
+        .results;
+    assert_eq!(hits[0].reactions[0].shortcode.as_deref(), Some("visible"));
+    let aliases = index
+        .emoji(
+            &EmojiParams {
+                query: "zqxsecret".to_owned(),
+                limit: 10,
+            },
+            &ids(&[ROOM]),
+        )
+        .unwrap();
+    assert!(aliases.is_empty(), "{aliases:?}");
+}
+
+#[test]
+fn an_index_of_the_last_schema_keeps_what_it_holds() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-seven-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    {
+        let mut index = Index::open(&path, Journal::Wal).unwrap();
+        apply(
+            &mut index,
+            vec![Change::Message(message("$1", ROOM, BOB, 1, "zqxkept"))],
+        );
+        index.leave(OTHER, false).unwrap();
+        index
+            .conn
+            .execute_batch(
+                "DROP TABLE invalidated; CREATE TABLE closed2 (room_id TEXT PRIMARY KEY) WITHOUT ROWID; \
+                 INSERT INTO closed2 SELECT room_id FROM closed; DROP TABLE closed; \
+                 ALTER TABLE closed2 RENAME TO closed; PRAGMA user_version = 7;",
+            )
+            .unwrap();
+    }
+    let mut index = Index::open(&path, Journal::Wal).unwrap();
+    assert_eq!(find(&index, filter("zqxkept")), ids(&["$1"]));
+    assert!(matches!(
+        index.handle(Op::Closed).unwrap(),
+        Reply::Rooms(rooms) if rooms == ids(&[OTHER])
+    ));
+    assert!(
+        matches!(index.handle(Op::Forgotten).unwrap(), Reply::Rooms(rooms) if rooms.is_empty())
+    );
     drop(index);
     std::fs::remove_dir_all(&dir).unwrap();
 }

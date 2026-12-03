@@ -727,6 +727,15 @@ pub struct Mention {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub item: Option<EventItem>,
+    /// As for the reads of the search index: a card is shown under the
+    /// stamp its message was read under only (`SearchStamp`).
+    #[serde(default)]
+    pub stamp: crate::search::SearchStamp,
+    /// The room is not to be shown now: left, or withheld until the search
+    /// index applied a redaction. The message may still mention the user;
+    /// it is read again under a newer stamp.
+    #[serde(default)]
+    pub withheld: bool,
 }
 
 /// One event of a room, with the focus of the timeline it is shown in, which

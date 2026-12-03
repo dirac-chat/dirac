@@ -186,6 +186,15 @@ pub enum Job {
     },
 }
 
+/// The choice to index a write was read under (`Op::Apply::choice`): the
+/// number `Op::Choice` answered, or `None` before the backend knew it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Choice {
+    Known(u64),
+    Unknown,
+}
+
 /// A request to the index.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -228,6 +237,38 @@ pub enum Op {
         /// since then is dropped, and so are its heads, its progress and its
         /// word that the account is in it.
         seen: u64,
+        /// For what the sync brought: the account's choice to index
+        /// (`Op::Choice`) when it came, `None` where it was not known yet.
+        /// Its text is written only under the choice it came under, and
+        /// with indexing on: what came while indexing was off never goes
+        /// in, whenever indexing is turned on again. A page of history or
+        /// a sealed event read again leaves it out: its job's epoch and its
+        /// cut stand for it.
+        #[serde(default)]
+        choice: Option<Choice>,
+    },
+    /// The account's choice to index, as a number that moves whenever the
+    /// choice is made or changed: `Reply::Count`.
+    Choice,
+    /// The rooms the account forgot whose forget the homeserver has not
+    /// confirmed yet (`Leave` with `forget`): `Reply::Rooms`.
+    Forgotten,
+    /// The homeserver confirmed the forget of `room_id`, or it no longer
+    /// waits: it stays closed, and is no longer tried again.
+    ForgetSent {
+        room_id: String,
+    },
+    /// Redactions of the room were too many to keep one by one: what the
+    /// index has of it goes, except its pick and what it knows redacted,
+    /// and a picked room's history is fetched again from its newest event.
+    /// Applied once for each `(source, seq)`: the same one again, or an
+    /// older one of the same source, changes nothing. Answers the room's
+    /// new cut.
+    Invalidate {
+        room_id: String,
+        /// The store the invalidation comes from, and its place there.
+        source: String,
+        seq: u64,
     },
     /// The latest cut: `Reply::Count`. Every forget, deletion of a room and
     /// reset is one, and answers with its number. A room left is not: what
@@ -247,7 +288,9 @@ pub enum Op {
     },
     /// The account left the room: it is no longer picked, and takes no
     /// more changes. What is indexed of it stays unless `forget`, which
-    /// deletes it.
+    /// deletes it, and records the forget as not confirmed yet
+    /// (`Forgotten`), in one transaction; the deleted text is written out
+    /// of the files before it answers.
     Leave {
         room_id: String,
         forget: bool,

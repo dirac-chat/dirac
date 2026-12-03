@@ -55,6 +55,7 @@ import {
   ReactionKind,
   ReactionSearchFilter,
   ReactionSearchPredicate,
+  stampKey,
   useEncryptedSearchAvailability,
   useSearchIndexState,
 } from './searchIndex';
@@ -514,18 +515,17 @@ export function MessageSearch({
 
   const searchMessages = useMessageSearch(msgSearchParams);
   const searchCount = useMessageSearchCount(msgSearchParams);
-  // Results are kept per login, and, from this device's index, per
-  // generation of its removals, which never repeats: text that left the
-  // index is never shown from what was found before, here or after coming
-  // back. Without a generation the backend vouches for (the index is
-  // unavailable, or its removals could not be written down) nothing found
+  // Results are kept per login, and, from this device's index, under the
+  // stamp of its state (`stampKey`): what was found before something left
+  // what may be shown, or in another session, is never shown again, here
+  // or after coming back. While the index cannot be read nothing found
   // before is shown and nothing is searched.
   const slot = useStreamItem('accounts', {}, undefined, account)?.slot;
   const indexState = useSearchIndexState();
-  const generation = searchMode === 'encrypted' ? indexState?.generation : 0;
+  const stamp = searchMode === 'encrypted' ? stampKey(indexState) : '0';
   const searchEnabled =
     slot !== undefined &&
-    generation !== undefined &&
+    stamp !== undefined &&
     !encryptedSearchDisabled &&
     !encryptedSearchUnavailable &&
     !noRoomsInScope &&
@@ -547,7 +547,7 @@ export function MessageSearch({
     queryKey: searchKey(
       account,
       slot,
-      generation,
+      stamp,
       msgSearchParams.kind,
       msgSearchParams.term,
       msgSearchParams.order,
@@ -576,7 +576,7 @@ export function MessageSearch({
     queryKey: searchCountKey(
       account,
       slot,
-      generation,
+      stamp,
       msgSearchParams.kind,
       msgSearchParams.term,
       msgSearchParams.rooms,

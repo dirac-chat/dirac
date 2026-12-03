@@ -83,7 +83,7 @@ extern "C" {
     #[wasm_bindgen(js_name = indexRequest, catch)]
     async fn index_request(op: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = indexDestroy, catch)]
-    async fn index_destroy(dir: &str) -> Result<(), JsValue>;
+    async fn index_destroy(dir: &str, reopen: bool) -> Result<(), JsValue>;
 }
 
 /// Takes the port to this account's search index, in the dedicated worker a
@@ -276,7 +276,7 @@ impl WebHost {
     /// on the slot deletes what may be left anyway, and an index that is
     /// not its account's is never opened (`Op::Claim`).
     async fn delete_search_index(&self, slot: &str) -> Result<(), String> {
-        match self.write(index_destroy(&index_directory(slot))).await {
+        match self.write(index_destroy(&index_directory(slot), false)).await {
             Err(error) if error.starts_with("unavailable:noStorage") => Ok(()),
             other => other,
         }
@@ -369,7 +369,7 @@ impl Host for WebHost {
     }
 
     async fn clear_search_index(&self, slot: &str) -> Result<(), IndexFailure> {
-        self.write(index_destroy(&index_directory(slot)))
+        self.write(index_destroy(&index_directory(slot), true))
             .await
             .map_err(index_failure)
     }

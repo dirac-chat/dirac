@@ -525,17 +525,41 @@ impl Active {
     }
 
     /// One message `room.mentions` found, as it reads now.
+    /// A card is read only for a room the account is in and that no
+    /// redaction waiting for the search index withholds, and is answered
+    /// with the stamp it was read under: if what may be shown changed while
+    /// it was read, it is answered empty (`Active::mention_stamp`).
     pub(super) async fn mention(&self, params: MentionParams) -> Result<Mention> {
+        let (shown_here, stamp) = self.mention_stamp(&params.room_id);
+        let withheld = |stamp| Mention {
+            item: None,
+            stamp,
+            withheld: true,
+        };
+        if !shown_here {
+            return Ok(withheld(stamp));
+        }
         let room = self.room(&params.room_id)?;
         let id = super::timeline::event_id(&params.event_id)?;
         let (event, raw, shown) = self.with_latest_edit(&room, &id).await?;
+        self.search_saw(room.room_id().as_str(), &raw).await;
         let names = self.mention_names(&room, params.names).await;
         if !self.still_mentions(&raw, shown.as_ref(), &names).await {
-            return Ok(Mention { item: None });
+            return Ok(Mention {
+                item: None,
+                stamp,
+                withheld: false,
+            });
         }
         let edited = shown.is_some();
+        let item = self.loose_item(&room, event, shown, edited).await;
+        if !self.mention_still(&params.room_id, &stamp) {
+            return Ok(withheld(stamp));
+        }
         Ok(Mention {
-            item: self.loose_item(&room, event, shown, edited).await,
+            item,
+            stamp,
+            withheld: false,
         })
     }
 }

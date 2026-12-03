@@ -916,6 +916,13 @@ impl Active {
         }
         let room = joined.context("joining")?;
         self.note_membership_action(room.room_id());
+        // After a forget of the room under way, never during it: the room
+        // takes text again from here.
+        {
+            let lock = membership_lock(&self.user_id, room.room_id());
+            let _held = lock.lock().await;
+            self.search_joined_here(room.room_id().as_str()).await;
+        }
         Ok(RoomIdResult {
             room_id: room.room_id().to_string(),
         })
@@ -929,32 +936,67 @@ impl Active {
         left.context("leaving")
     }
 
+    /// Forgets a room the account left. Nothing of it stays searchable on
+    /// this device: before the homeserver is asked, the search index closes
+    /// the room to text, deletes what it has of it and writes that out of
+    /// its files, recording the forget as not confirmed
+    /// (`search_forget_closing`). Should anything stop after that, the
+    /// forget is asked again at the next start (`forget_again`); before it,
+    /// nothing was done and the caller tries again. One forget or join of a
+    /// room at a time.
     pub(super) async fn forget(&self, params: RoomParams) -> Result<()> {
-        let room = match self.room(&params.room_id) {
-            Ok(room) => room,
-            // Forgotten already: asked again, what the search index may
-            // still have of it goes, as the first time could not.
-            Err(error) => {
-                return if self.search_room_forgotten(&params.room_id).await {
-                    Ok(())
-                } else {
-                    Err(error)
-                };
-            }
+        let room_id = Active::room_id(&params.room_id)?;
+        let lock = membership_lock(&self.user_id, &room_id);
+        let _held = lock.lock().await;
+        self.forget_held(&room_id).await
+    }
+
+    async fn forget_held(&self, room_id: &RoomId) -> Result<()> {
+        let Some(room) = self.client.get_room(room_id) else {
+            // Gone from the SDK's stores: the homeserver forgot it, and only
+            // the index may still hold something of it.
+            self.search_forget_closing(room_id.as_str()).await?;
+            self.search_forget_sent(room_id.as_str()).await;
+            return Ok(());
         };
-        self.search_room_forgetting(&room).await;
+        if !matches!(room.state(), RoomState::Left | RoomState::Banned) {
+            return Err(BackendError::bad_request(
+                "only a room the account left can be forgotten",
+            ));
+        }
+        self.search_forget_closing(room_id.as_str()).await?;
         self.note_membership_action(room.room_id());
         let forgotten = room.forget().await;
         self.note_membership_action(room.room_id());
-        if let Err(error) = forgotten {
-            self.search_room_forget_failed(room.room_id().as_str())
-                .await;
-            return Err(error).context("forgetting the room");
-        }
-        // Nothing of a forgotten room stays searchable on this device: what
-        // the index cannot take now waits, recorded, and is tried again.
-        self.search_room_forgotten(room.room_id().as_str()).await;
+        // An answer lost on the way is asked again at the next start: the
+        // room stays closed meanwhile, and what it held is gone already.
+        forgotten.context("forgetting the room")?;
+        self.search_forget_sent(room_id.as_str()).await;
         Ok(())
+    }
+
+    /// Asks again the forgets recorded and not confirmed. A room the
+    /// account is in again, or invited to, keeps what it has: the record
+    /// goes, and the room is never deleted again for it.
+    pub(super) async fn forget_again(&self) {
+        for room_id in self.search_forgets_waiting().await {
+            let Ok(room_id) = Active::room_id(&room_id) else {
+                continue;
+            };
+            let lock = membership_lock(&self.user_id, &room_id);
+            let _held = lock.lock().await;
+            let left = self
+                .client
+                .get_room(&room_id)
+                .is_none_or(|room| matches!(room.state(), RoomState::Left | RoomState::Banned));
+            if !left {
+                self.search_forget_sent(room_id.as_str()).await;
+                continue;
+            }
+            if let Err(error) = self.forget_held(&room_id).await {
+                tracing::warn!(%room_id, ?error, "could not finish forgetting a room; asked again at the next start");
+            }
+        }
     }
 
     pub(super) async fn invite(&self, params: MemberActionParams) -> Result<()> {
@@ -1083,6 +1125,9 @@ impl Active {
                 .map_err(IntoBackendError::into_backend_error)
                 .map(|event| raw_value(event.raw()))?,
         };
+        if let Some(raw) = &raw {
+            self.search_saw(room.room_id().as_str(), raw).await;
+        }
         let rows = params.rows.clone().unwrap_or_default();
         if raw.is_some_and(|raw| row_shown(&raw, &rules, &rows)) {
             return Ok(EventIdResult {
@@ -1296,6 +1341,30 @@ impl Active {
             .await
             .context("sending the typing notice")
     }
+}
+
+/// The lock that keeps a forget and a join of one room by one account
+/// apart.
+fn membership_lock(
+    user_id: &matrix_sdk::ruma::UserId,
+    room_id: &RoomId,
+) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, LazyLock, Mutex, Weak},
+    };
+    type Key = (matrix_sdk::ruma::OwnedUserId, matrix_sdk::ruma::OwnedRoomId);
+    static LOCKS: LazyLock<Mutex<HashMap<Key, Weak<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(Default::default);
+    let mut locks = LOCKS.lock().unwrap();
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let key = (user_id.to_owned(), room_id.to_owned());
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    lock
 }
 
 #[cfg(test)]

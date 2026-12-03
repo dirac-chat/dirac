@@ -11028,7 +11028,7 @@ async fn the_search_index_keeps_what_the_rooms_say() {
             },
         )
         .await;
-    assert_eq!(early, 0, "indexed before the choice was known");
+    assert_eq!(early.count, 0, "indexed before the choice was known");
     stored_index_choice(&mut ui, &me, true).await;
     // A later stored choice does not undo the account's own.
     stored_index_choice(&mut ui, &me, false).await;

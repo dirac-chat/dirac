@@ -33,6 +33,8 @@ let failed = false;
 let openingSince: number | undefined;
 /** Set by a browser suite: requests are carried out and their answers lost. */
 let holding = false;
+/** Set by a browser suite: removing the index's directory never settles. */
+let hangDeletion = false;
 /** Why the index's code could not be loaded here, if it could not. */
 let initFailure: unknown;
 
@@ -41,6 +43,13 @@ const tellTab = (message: unknown) =>
 
 /** How many phases of work are under way: they nest, as opening in a request. */
 let working = 0;
+/**
+ * Since when the outermost phase of work under way runs. The tab ends a
+ * worker busy for too long, however well it answers its pings meanwhile: a
+ * call to the private file system that never settles leaves the worker free
+ * to answer them, and every request behind it waiting.
+ */
+let workingSince: number | undefined;
 
 /**
  * Tells the tab a phase of work on the index starts (`on`) or ended. The
@@ -52,12 +61,15 @@ let working = 0;
  */
 const busy = (on: boolean) => {
   working += on ? 1 : -1;
+  if (on && working === 1) workingSince = Date.now();
+  if (!on && working === 0) workingSince = undefined;
   // A worker held by a browser suite says nothing at all.
   if (holding) return;
   if (on ? working !== 1 : working !== 0) return;
   (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
     t: 'busy',
     on,
+    since: workingSince,
   });
 };
 
@@ -95,6 +107,7 @@ async function open(): Promise<IndexDb> {
 
 /** Removes the index's directory, once nothing holds its files. */
 async function removeDirectory() {
+  if (import.meta.env.DEV && hangDeletion) await new Promise(() => {});
   const root = await navigator.storage.getDirectory();
   const [parent, name] = indexDirectory(slot).split('/');
   try {
@@ -108,19 +121,20 @@ async function removeDirectory() {
 async function answer(port: MessagePort, ask: Ask) {
   busy(true);
   try {
+    let reply: string;
     if (ask.t === 'destroy') {
       db?.destroy();
       db?.free();
       db = undefined;
       await removeDirectory();
-      if (!holding) port.postMessage({ t: 'reply', id: ask.id, ok: true, reply: '"done"' });
-      return;
-    }
-    if (!db) db = await open();
-    const reply = db.handle(ask.op);
-    if (ask.op === '"close"') {
-      db.free();
-      db = undefined;
+      reply = '"done"';
+    } else {
+      if (!db) db = await open();
+      reply = db.handle(ask.op);
+      if (ask.op === '"close"') {
+        db.free();
+        db = undefined;
+      }
     }
     if (!holding) port.postMessage({ t: 'reply', id: ask.id, ok: true, reply });
   } catch (error) {
@@ -241,8 +255,10 @@ scope.onmessage = (event) => {
     (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
       t: 'pong',
       open: !!db,
-      // A phase of work under way goes on after this answer.
+      // A phase of work under way goes on after this answer, and has run
+      // since then.
       busy: working > 0,
+      since: workingSince,
     });
     return;
   }
@@ -250,6 +266,10 @@ scope.onmessage = (event) => {
   // build.
   if (import.meta.env.DEV && event.data?.t === 'hold') {
     holding = true;
+    return;
+  }
+  if (import.meta.env.DEV && event.data?.t === 'hangDeletion') {
+    hangDeletion = true;
     return;
   }
   // Works without a pause for as long as a slow request of the index.

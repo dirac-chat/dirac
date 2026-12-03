@@ -9,6 +9,10 @@ import {
   searchableName,
 } from './indexedMentions';
 
+// A page as the index answers it; the stamp is the page's caller's to check.
+type Page = Omit<SearchPage, 'stamp'>;
+const stamped = (page: Page): SearchPage => ({ ...page, stamp: { revision: 1, session: 's' } });
+
 const hit = (id: string, ts: number, sender: string, body: string) => ({
   event: { event_id: id, origin_server_ts: ts, sender, content: { msgtype: 'm.text', body } },
   reactions: [],
@@ -16,7 +20,7 @@ const hit = (id: string, ts: number, sender: string, body: string) => ({
 
 test("a room's mentions come from the index, a page of each search at a time", async () => {
   const asked: SearchParams[] = [];
-  const pages: Record<string, SearchPage[]> = {
+  const pages: Record<string, Page[]> = {
     me: [
       {
         results: [hit('$2', 2, '@other:x', 'hi @me:x'), hit('$own', 3, '@me:x', '@me:x')],
@@ -28,7 +32,7 @@ test("a room's mentions come from the index, a page of each search at a time", a
   };
   const run = async (params: SearchParams) => {
     asked.push(params);
-    return pages[params.terms ? params.terms : 'me'].shift()!;
+    return stamped(pages[params.terms ? params.terms : 'me'].shift()!);
   };
   const searches = mentionSearches('!r:x', ['Fox', ' ']);
   assert.equal(searches.length, 2);
@@ -57,7 +61,7 @@ test('the mentions of several searches show newest first, none above what is sho
   // The user ID's search reaches only down to 9 with its first page, while
   // the name's search already found 7 and 1: 1 waits until no search can
   // still find anything newer.
-  const pages: Record<string, SearchPage[]> = {
+  const pages: Record<string, Page[]> = {
     me: [
       {
         results: [hit('$10', 10, '@other:x', '@me:x'), hit('$9', 9, '@other:x', '@me:x')],
@@ -67,7 +71,8 @@ test('the mentions of several searches show newest first, none above what is sho
     ],
     Fox: [{ results: [hit('$7', 7, '@other:x', 'Fox'), hit('$1', 1, '@other:x', 'Fox')] }],
   };
-  const run = async (params: SearchParams) => pages[params.terms ? params.terms : 'me'].shift()!;
+  const run = async (params: SearchParams) =>
+    stamped(pages[params.terms ? params.terms : 'me'].shift()!);
   const searches = mentionSearches('!r:x', ['Fox']);
   const state = emptyIndexedMentions();
   const matches = () => true;
@@ -87,7 +92,7 @@ test('the mentions of several searches show newest first, none above what is sho
 });
 
 test('a search that goes on past an empty page holds what is older than where it was', async () => {
-  const pages: Record<string, SearchPage[]> = {
+  const pages: Record<string, Page[]> = {
     me: [
       { results: [hit('$9', 9, '@other:x', '@me:x')], next: 'm1' },
       { results: [], next: 'm2' },
@@ -95,7 +100,8 @@ test('a search that goes on past an empty page holds what is older than where it
     ],
     Fox: [{ results: [hit('$8', 8, '@other:x', 'Fox'), hit('$2', 2, '@other:x', 'Fox')] }],
   };
-  const run = async (params: SearchParams) => pages[params.terms ? params.terms : 'me'].shift()!;
+  const run = async (params: SearchParams) =>
+    stamped(pages[params.terms ? params.terms : 'me'].shift()!);
   const state = emptyIndexedMentions();
   const next = () =>
     nextIndexedMentionsInOrder(

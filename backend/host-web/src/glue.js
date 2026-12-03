@@ -381,8 +381,12 @@ export function indexRequest(op) {
   return indexAsk({ t: 'op', op });
 }
 
-// How long the deletion waits for an index worker to be handed over.
+// How long the deletion waits for an index worker to be handed over, and
+// for the worker's answer: with the removal from here after it
+// (`INDEX_REMOVE_WITHIN_MS`), well within the 40 s a sign-out gives the
+// deletion of all the account's stores.
 const INDEX_DESTROY_PATIENCE_MS = 10_000;
+const INDEX_DESTROY_DEADLINE_MS = 10_000;
 // How long a directory whose files are still held is tried again.
 const INDEX_REMOVE_WITHIN_MS = 20_000;
 const INDEX_REMOVE_PAUSE_MS = 500;
@@ -457,28 +461,42 @@ async function removeIndexDirectory(dir) {
 // Deletes the index of this account, closed or not, open or failed: the
 // index worker is asked to close and delete it where there is one, and the
 // directory `dir` is then removed from here in any case.
-export async function indexDestroy(dir) {
+export async function indexDestroy(dir, reopen) {
   // An index that could not be opened is made again: a new index worker
-  // opens the new one.
+  // opens the new one. With `reopen` false the account ends, and nothing
+  // opens the location again.
   const broken = indexGivenUp || indexUnavailable === 'failed' || indexUnavailable === 'newer';
-  // No deadline on the answer: the deletion is not given up on while the
-  // worker may still carry it out. The tab ends a worker that stopped
-  // (`webTransport.ts`); the next one is asked again, and once the tab
-  // gives the index up the request fails and the directory is removed from
-  // here, with no worker holding it.
+  // The worker has a deadline to answer. One that does not, as when a call
+  // to the private file system never settles, is let go: nothing more is
+  // sent to it, what waited on it fails, and the directory is removed from
+  // here. Its tab ends it once it is busy for too long (`webTransport.ts`).
+  let unanswered = false;
   if (indexPort && !indexUnavailable) {
     try {
-      await indexAsk({ t: 'destroy' }, INDEX_DESTROY_PATIENCE_MS);
-    } catch {
-      // Removed from here instead.
+      await indexAsk({ t: 'destroy' }, INDEX_DESTROY_PATIENCE_MS, INDEX_DESTROY_DEADLINE_MS);
+    } catch (error) {
+      unanswered = String(error).includes('did not answer in time');
     }
+  }
+  if (unanswered && indexPort) {
+    indexPort.close();
+    indexPort = null;
+    [...indexPending.keys()].forEach((id) =>
+      indexSettle(id, (entry) => entry.reject(new Error('unavailable:opening')))
+    );
   }
   if (broken && indexPort) {
     indexPort.close();
     indexPort = null;
   }
   await removeIndexDirectory(dir);
-  if (broken) {
+  // The tab ends the worker let go at once, rather than once it has been
+  // busy for too long, and starts a new one only where the index is wanted
+  // again.
+  if (unanswered && !(broken && reopen)) {
+    globalThis.dispatchEvent(new CustomEvent(reopen ? 'dirac-index-wanted' : 'dirac-index-let-go'));
+  }
+  if (broken && reopen) {
     indexGivenUp = false;
     indexUnavailable = null;
     globalThis.dispatchEvent(new CustomEvent('dirac-index-wanted'));

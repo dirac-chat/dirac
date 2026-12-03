@@ -101,6 +101,7 @@ fn main() {
                 progress: None,
                 joined: Vec::new(),
                 seen: 0,
+                choice: None,
             })
             .expect("a page");
         i += PAGE;
@@ -213,6 +214,7 @@ fn main() {
             progress: None,
             joined: Vec::new(),
             seen: 0,
+            choice: None,
         }
     };
     measure(&mut index, "redact/one", || redactions(1));
@@ -226,6 +228,7 @@ fn main() {
         progress: None,
         joined: Vec::new(),
         seen: 0,
+        choice: None,
     });
     // Deleting a whole room, once.
     let start = Instant::now();

@@ -576,7 +576,7 @@ try {
   );
   assert.deepEqual(gulls, ['gulls along the pier']);
   assert.equal(
-    await request(second, 'search.count', { rooms: [sealedId], terms: 'gulls' }, alice),
+    (await request(second, 'search.count', { rooms: [sealedId], terms: 'gulls' }, alice)).count,
     1
   );
 
@@ -740,10 +740,32 @@ try {
   // Removing an account takes it out of every tab's list, and its stores
   // with it.
   const bobSlot = slotOf(await until(second, reloaded, 'the slots', () => true), bob);
+  // Bob's index worker goes on answering its pings, but its call to delete
+  // the private file system's directory never settles: the removal still
+  // ends, the directory is removed from the account's side, and the worker
+  // is ended without a new one opening the location again.
+  const hungWorker = await second.evaluateHandle(
+    (slot) => globalThis.diracIndexWorkers.get(slot),
+    bobSlot
+  );
+  await second.evaluate((worker) => worker.postMessage({ t: 'hangDeletion' }), hungWorker);
+  const removeAsked = Date.now();
   await request(second, 'accounts.remove', { account: bob });
+  const hungRemoveMs = Date.now() - removeAsked;
+  assert.ok(hungRemoveMs < 40_000, `a removal behind a hung deletion took ${hungRemoveMs} ms`);
   await until(second, reloaded, 'one account left', (s) => s.items.length === 1);
   await storesGone(second, bobSlot);
   await indexGone(second, bobSlot);
+  await second.waitForTimeout(5_000);
+  await indexGone(second, bobSlot);
+  assert.equal(
+    await second.evaluate(
+      ([slot, worker]) => globalThis.diracIndexWorkers.get(slot) === worker,
+      [bobSlot, hungWorker]
+    ),
+    true,
+    "a new index worker started for the removed account's slot"
+  );
   assert.equal(
     await indexKept(second, slotOf(await until(second, reloaded, 'the slots', () => true), alice)),
     true,
