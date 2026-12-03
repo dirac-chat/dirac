@@ -763,11 +763,11 @@ async fn the_homeservers_count_stands_in_where_history_cannot_be_had() {
     lab.why = Why::Server;
     assert_eq!(lab.count().await.counts.messages, 4);
     // A message it still counts is redacted (as Tuwunel and Continuwuity
-    // keep counting one until it is read): it counts no more.
+    // keep counting one until it is read): its count is shown as it is,
+    // since which message it still counts cannot be told.
     let redaction = lab.redaction("$unsaid", "$two");
     lab.sync(vec![redaction], (4, 0)).await;
-    lab.why = Why::Redacted;
-    assert_eq!(lab.count().await.counts.messages, 3);
+    assert_eq!(lab.count().await.counts.messages, 4);
     // The room has fetched all one receipt may (fifty empty pages): it is
     // not paged back any further by itself.
     // The history can be had again, and the user scrolls back: the exact
@@ -784,17 +784,55 @@ async fn the_homeservers_count_stands_in_where_history_cannot_be_had() {
         .mount()
         .await;
     let (cache, _handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
+    // The exact count is below the homeserver's, which counted the
+    // redacted message: the one step down there is.
+    lab.why = Why::Server;
     let mut counting = lab.count().await;
     for _ in 0..10 {
         if !counting.behind {
             break;
         }
         cache.pagination().run_backwards_once(100).await.unwrap();
+        lab.why = Why::Server;
         counting = lab.count().await;
     }
     assert!(!counting.behind, "{:?}", lab.published);
     assert_eq!(counting.counts, counts(3, 0));
     lab.assert_never_back();
+}
+
+/// Where the history cannot be had, a redacted message the homeserver no
+/// longer counts takes nothing off its count: the mention it counts and the
+/// device has not got shows.
+#[tokio::test]
+async fn a_redaction_hides_no_mention_the_homeserver_counts() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.endless_history().await;
+    // After a gap: a message and its redaction, which the homeserver no
+    // longer counts, and a mention it counts that the gap skipped.
+    let gone = lab.message("$gone");
+    let redaction = lab.redaction("$unsaid", "$gone");
+    lab.sync_with(vec![gone, redaction], (1, 1), Some("gap"), None)
+        .await;
+    let mut caught_up = lab.book.caught_up();
+    lab.count().await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), caught_up.recv()).await;
+    let counting = lab.count().await;
+    assert!(counting.behind);
+    assert_eq!(counting.counts.mentions, 1, "{:?}", lab.published);
+    assert_eq!(counting.counts.notifications, 1, "{:?}", lab.published);
 }
 
 /// A thread reply further back than the look at the room goes stays

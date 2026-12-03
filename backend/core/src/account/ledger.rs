@@ -99,9 +99,9 @@ use super::{
     Active,
     matching::{Matcher, Me, same_room_notifiers},
     unread::{
-        self, Counted, Counts, Edit, EditMemo, Peek, Revision, RoomKind, Rules, SCAN_LIMIT,
-        Tallied, Tally, latest_revision, peek, read_up_to, redaction_target, sdk_counts,
-        server_counts, thread_root, ts_of,
+        self, Counted, Counts, Edit, EditMemo, Revision, RoomKind, Rules, SCAN_LIMIT, Tallied,
+        Tally, latest_revision, peek, read_up_to, redaction_target, sdk_counts, server_counts,
+        thread_root, ts_of,
     },
 };
 use crate::util::{BoxStream, boxed, clamp_u32};
@@ -213,9 +213,6 @@ struct Look {
     met: HashSet<OwnedEventId>,
     /// Events that the redactions the look met remove.
     redacted: HashSet<OwnedEventId>,
-    /// Messages of the room's own timeline after the receipt that the look
-    /// met redacted.
-    redacted_messages: u32,
 }
 
 /// Looks at the room once; see the module's documentation. `unthreaded`:
@@ -242,7 +239,6 @@ async fn look(
         read_met: false,
         met: HashSet::new(),
         redacted: HashSet::new(),
-        redacted_messages: 0,
     };
     let mut wanted: HashSet<&EventId> = unthreaded.iter().map(AsRef::as_ref).collect();
     // The edits seen so far, newer than what comes next, by the message they
@@ -352,9 +348,6 @@ async fn look(
                 look.stop = Stop::Own;
                 main_done = true;
                 return None;
-            }
-            if redacted_message(&peek) {
-                look.redacted_messages += 1;
             }
             look.main.push(Entry {
                 ts: peek.origin_server_ts,
@@ -470,19 +463,6 @@ async fn look(
         }
     }
     look
-}
-
-/// Whether an event was a message before it was redacted.
-fn redacted_message(peek: &Peek) -> bool {
-    peek.unsigned.redacted_because.is_some()
-        && matches!(
-            peek.kind.as_str(),
-            "m.room.message"
-                | "m.room.encrypted"
-                | "m.sticker"
-                | "m.poll.start"
-                | "org.matrix.msc3381.poll.start"
-        )
 }
 
 /// One of the account's receipts for the room as a whole, public or
@@ -1502,17 +1482,12 @@ impl Book {
                 // The history cannot be had (a fetch failed, came back with
                 // nothing, or reached the most one receipt may fetch): the
                 // homeserver's counts are all there is, as it sends them now
-                // (it lowers them when it counted too much), less the
-                // redacted messages the look met after the receipt (Tuwunel
-                // and Continuwuity count those until they are read).
-                let redacted = look.redacted_messages;
-                let notifications = look.server.notifications.saturating_sub(redacted);
-                let server = Counts {
-                    messages: look.server.messages.saturating_sub(redacted),
-                    notifications,
-                    mentions: look.server.mentions.min(notifications),
-                };
-                counts = counts.at_least(server);
+                // (it lowers them when it counted too much). Taken as they
+                // are: which redacted message it still counts (Tuwunel and
+                // Continuwuity count one until it is read, Synapse does not)
+                // cannot be told, and taking one off the wrong message could
+                // hide a mention.
+                counts = counts.at_least(look.server);
             }
             if !muted {
                 let target = Target {
