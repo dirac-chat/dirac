@@ -1,13 +1,32 @@
 import { useMemo } from 'react';
-import { useAccount, useStreamValue } from '../../backend/hooks';
+import { useAccount, useStreamValue, useStreamValuesOfMany } from '../../backend/hooks';
 import { RoomDetails } from '../../backend/protocol.gen';
 import { IPowerLevels, PowerLevelActions } from './usePowerLevels';
-import { getRoomPermissionsAPI } from './useRoomPermissions';
+import { RoomPermissionsAPI, getRoomPermissionsAPI } from './useRoomPermissions';
 import { creatorsSupported } from '../utils/matrix';
 
 /** What an open room needs beyond its summary; `undefined` until it has loaded. */
 export const useRoomDetails = (roomId: string): RoomDetails | undefined =>
   useStreamValue('room', { roomId }, useAccount());
+
+/**
+ * The details of several rooms, by room ID; a room is missing until its
+ * details have loaded. Each room's details are a stream of their own.
+ */
+export const useRoomsDetails = (roomIds: readonly string[]): Map<string, RoomDetails> => {
+  const values = useStreamValuesOfMany(
+    'room',
+    roomIds.map((roomId) => ({ roomId })),
+    useAccount()
+  );
+  return useMemo(() => {
+    const map = new Map<string, RoomDetails>();
+    values.forEach((details) => {
+      if (details) map.set(details.summary.roomId, details);
+    });
+    return map;
+  }, [values]);
+};
 
 /**
  * The creators who hold power above every level. `RoomDetails.creators` names
@@ -59,3 +78,7 @@ export const useOwnPermissions = (details: RoomDetails | undefined): OwnPermissi
     };
   }, [details, userId]);
 };
+
+/** What anyone may do in a room, by user ID, from its details. */
+export const roomPermissions = (details: RoomDetails): RoomPermissionsAPI =>
+  getRoomPermissionsAPI(privilegedCreators(details), details.powerLevels as IPowerLevels);

@@ -6,19 +6,10 @@ import { clearPackMediaStore } from './pack-media-store';
 import { purgeJournal } from '../state/outbox/journal';
 import { queryClient } from '../state/queryClient';
 import { dropSearchCache } from '../features/message-search/searchKeys';
+import { announceSessionLeft } from './sessionLeft';
 
-/** A removed account whose session the homeserver did not take the end of. */
-export type SessionLeft = { account: string; userId?: string };
-
-const sessionLeftListeners = new Set<(left: SessionLeft) => void>();
-
-/** Hears of each removal whose session may remain on the homeserver. */
-export const onSessionLeft = (listener: (left: SessionLeft) => void): (() => void) => {
-  sessionLeftListeners.add(listener);
-  return () => {
-    sessionLeftListeners.delete(listener);
-  };
-};
+export type { SessionLeft } from './sessionLeft';
+export { onSessionLeft } from './sessionLeft';
 
 /**
  * Logs an account out and deletes what this device stored for it. The
@@ -34,7 +25,7 @@ export const removeAccount = async (backend: AppBackend, account: string): Promi
   // What its searches found must not show to the next account.
   dropSearchCache(queryClient, account);
   if (!removed.sessionEnded) {
-    sessionLeftListeners.forEach((listener) => listener({ account, userId }));
+    announceSessionLeft({ account, userId, neverReached: removed.neverReached });
   }
 
   const others = loggedInAccounts(backend.accounts.all()).filter((a) => a.account !== account);

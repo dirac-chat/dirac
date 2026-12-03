@@ -6,6 +6,7 @@ import {
   fetchNative,
   isNativeMediaAddress,
   mayRetryOutsideWebview,
+  fetchedByBackendOnFailure,
   nativeDecryptingSrc,
   nativeMediaSrc,
 } from './mediaClient';
@@ -162,6 +163,14 @@ test('the backend media scheme is never retried outside the webview', () => {
   assert.ok(mayRetryOutsideWebview('http://dirac-media.localhost.example.org/x'));
   assert.equal(mayRetryOutsideWebview('blob:http://tauri.localhost/1234'), false);
   assert.equal(mayRetryOutsideWebview('data:text/plain,hi'), false);
+  // Never in the Android app.
+  assert.equal(
+    mayRetryOutsideWebview('https://matrix.example.org/_matrix/media/v3/download/a/b', true),
+    false
+  );
+  assert.ok(
+    mayRetryOutsideWebview('https://matrix.example.org/_matrix/media/v3/download/a/b', false)
+  );
 });
 
 test('a file too large to be answered whole is asked for in ranges', async () => {
@@ -241,4 +250,16 @@ test('a file too large to be answered whole is asked for in ranges', async () =>
     globalThis.fetch = realFetch;
     globals.window = before;
   }
+});
+
+test('on Android a linked picture the page cannot fetch is fetched by the backend', () => {
+  const linked = 'https://pictures.example.org/cat.png';
+  assert.ok(fetchedByBackendOnFailure(linked, true));
+  assert.equal(fetchedByBackendOnFailure(linked, false), false);
+  assert.equal(fetchedByBackendOnFailure('blob:http://tauri.localhost/1234', true), false);
+  assert.equal(fetchedByBackendOnFailure('data:image/png;base64,AAAA', true), false);
+  assert.equal(
+    fetchedByBackendOnFailure('http://dirac-media.localhost/%40a%3Ab/download/b/c', true),
+    false
+  );
 });

@@ -92,6 +92,9 @@ import { aggregateNotificationUnread } from '../../../hooks/useRoomsNotification
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
+import { useOwnPermissions, useRoomDetails } from '../../../hooks/useRoomDetails';
+import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
+import { InviteUserPrompt } from '../../../components/invite-user-prompt';
 
 type SpaceMenuProps = {
   room: RoomSummary;
@@ -104,6 +107,11 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
     const rooms = useRooms();
     const command = useCommand();
     const roomToParents = useAtomValue(roomToParentsAtom);
+    const permissions = useOwnPermissions(useRoomDetails(room.roomId));
+    const canInvite = permissions.action('invite');
+    const openSpaceSettings = useOpenSpaceSettings();
+
+    const [invitePrompt, setInvitePrompt] = useState(false);
 
     const stopMenuPropagation = (evt: React.SyntheticEvent) => {
       if (mobileOrTablet()) {
@@ -133,6 +141,15 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
       requestClose();
     };
 
+    const handleInvite = () => {
+      setInvitePrompt(true);
+    };
+
+    const handleRoomSettings = () => {
+      openSpaceSettings(room.roomId);
+      requestClose();
+    };
+
     return (
       <Menu
         ref={ref}
@@ -141,6 +158,9 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
         onPointerDown={stopMenuPropagation}
         onTouchStart={stopMenuPropagation}
       >
+        {invitePrompt && (
+          <InviteUserPrompt roomId={room.roomId} requestClose={() => setInvitePrompt(false)} />
+        )}
         <Box
           direction="Column"
           gap="100"
@@ -173,6 +193,20 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
           style={{ padding: mobile ? config.space.S200 : config.space.S100 }}
         >
           <MenuItem
+            onClick={handleInvite}
+            variant="Primary"
+            fill="None"
+            size={mobile ? '400' : '300'}
+            after={<Icon size="100" src={Icons.UserPlus} />}
+            radii="300"
+            aria-pressed={invitePrompt}
+            disabled={!canInvite}
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              Invite
+            </Text>
+          </MenuItem>
+          <MenuItem
             onClick={handleCopyLink}
             size={mobile ? '400' : '300'}
             after={<Icon size="100" src={Icons.Link} />}
@@ -180,6 +214,16 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
           >
             <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
               Copy Link
+            </Text>
+          </MenuItem>
+          <MenuItem
+            onClick={handleRoomSettings}
+            size={mobile ? '400' : '300'}
+            after={<Icon size="100" src={Icons.Setting} />}
+            radii="300"
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              Space Settings
             </Text>
           </MenuItem>
         </Box>

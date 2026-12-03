@@ -8,6 +8,10 @@ import {
   getSpaceRoomPath,
 } from '../pages/pathUtils';
 import { getOrphanParents } from '../utils/room';
+import { guessBestParent } from '../utils/bestParent';
+import { createNavigationGate } from '../utils/navigationGate';
+import { useAccount, useReadStreamValue } from '../../backend/hooks';
+import { RoomDetails } from '../../backend/protocol.gen';
 import { aliasOrRoomId } from '../state/rooms';
 import { useRooms } from './useRooms';
 import { roomToParentsAtom } from '../state/room/roomToParents';
@@ -16,6 +20,13 @@ import { useSelectedSpace } from './router/useSelectedSpace';
 import { settingsAtom } from '../state/settings';
 import { useSetting } from '../state/hooks/settings';
 
+// One for the whole app: a navigation in any component supersedes one still
+// looking up where to go in another.
+const gate = createNavigationGate(() => window.location.href);
+
+/** Drops a navigation still looking up a room's space: the client it was for is gone. */
+export const cancelPendingNavigation = () => gate.cancel();
+
 export const useRoomNavigate = () => {
   const navigate = useNavigate();
   const rooms = useRooms();
@@ -23,6 +34,8 @@ export const useRoomNavigate = () => {
   const mDirects = useAtomValue(mDirectAtom);
   const spaceSelectedId = useSelectedSpace();
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
+  const account = useAccount();
+  const readValue = useReadStreamValue();
 
   const withThreadParam = useCallback((path: string, threadRootId?: string): string => {
     if (!threadRootId) return path;
@@ -33,6 +46,7 @@ export const useRoomNavigate = () => {
 
   const navigateSpace = useCallback(
     (roomId: string) => {
+      gate.begin();
       const roomIdOrAlias = aliasOrRoomId(rooms, roomId);
       navigate(getSpacePath(roomIdOrAlias));
     },
@@ -41,27 +55,47 @@ export const useRoomNavigate = () => {
 
   const navigateRoom = useCallback(
     (roomId: string, eventId?: string, opts?: NavigateOptions, threadRootId?: string) => {
+      const current = gate.begin();
       const roomIdOrAlias = aliasOrRoomId(rooms, roomId);
       const openSpaceTimeline = developerTools && spaceSelectedId === roomId;
 
       const orphanParents = openSpaceTimeline ? [roomId] : getOrphanParents(roomToParents, roomId);
       if (orphanParents.length > 0) {
+        const navigateIn = (parentSpace: string) => {
+          const pSpaceIdOrAlias = aliasOrRoomId(rooms, parentSpace);
+          navigate(
+            withThreadParam(
+              getSpaceRoomPath(
+                pSpaceIdOrAlias,
+                openSpaceTimeline ? roomId : roomIdOrAlias,
+                eventId
+              ),
+              threadRootId
+            ),
+            opts
+          );
+        };
         // A room in several spaces opens in the one that is open, else in
-        // the first.
-        const parentSpace =
-          spaceSelectedId && orphanParents.includes(spaceSelectedId)
-            ? spaceSelectedId
-            : orphanParents[0];
-
-        const pSpaceIdOrAlias = aliasOrRoomId(rooms, parentSpace);
-
-        navigate(
-          withThreadParam(
-            getSpaceRoomPath(pSpaceIdOrAlias, openSpaceTimeline ? roomId : roomIdOrAlias, eventId),
-            threadRootId
-          ),
-          opts
-        );
+        // the one that shares the most prominent people with it.
+        if (
+          orphanParents.length === 1 ||
+          (spaceSelectedId && orphanParents.includes(spaceSelectedId))
+        ) {
+          navigateIn(orphanParents.length === 1 ? orphanParents[0] : (spaceSelectedId as string));
+          return;
+        }
+        const ids = [roomId, ...orphanParents];
+        Promise.all(ids.map((id) => readValue('room', { roomId: id }, account))).then((found) => {
+          // The user went somewhere else while the spaces were looked up.
+          if (!current()) return;
+          const details = new Map<string, RoomDetails>();
+          found.forEach((item, index) => {
+            if (item) details.set(ids[index], item);
+          });
+          navigateIn(
+            guessBestParent(roomId, orphanParents, (id) => details.get(id)) ?? orphanParents[0]
+          );
+        });
         return;
       }
 
@@ -72,7 +106,17 @@ export const useRoomNavigate = () => {
 
       navigate(withThreadParam(getHomeRoomPath(roomIdOrAlias, eventId), threadRootId), opts);
     },
-    [rooms, navigate, spaceSelectedId, roomToParents, mDirects, developerTools, withThreadParam]
+    [
+      rooms,
+      navigate,
+      spaceSelectedId,
+      roomToParents,
+      mDirects,
+      developerTools,
+      withThreadParam,
+      readValue,
+      account,
+    ]
   );
 
   return {

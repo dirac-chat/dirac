@@ -209,6 +209,8 @@ commands! {
     /// The handshake: the first command a UI sends.
     "app.hello" => AppHello(HelloParams) -> Hello, App;
     "app.state" => AppGetState(Empty) -> AppState, App;
+    /// Forgets the sessions left that `app.state` named: the user was told.
+    "app.dismissSessionsLeft" => AppDismissSessionsLeft(DismissSessionsLeft) -> (), App;
 
     /// Creates a pending account for the `auth.*` commands to log in.
     "accounts.beginLogin" => AccountsBeginLogin(Empty) -> BeginLogin, App;

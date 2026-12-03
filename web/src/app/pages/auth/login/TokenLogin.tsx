@@ -22,6 +22,7 @@ import {
   loginWithToken,
   rateLimitedMessage,
   useLoginComplete,
+  redirected,
 } from './loginUtil';
 import type { LoggedIn } from '../../../../backend/protocol.gen';
 
@@ -95,6 +96,9 @@ export function TokenLogin({ token }: TokenLoginProps) {
           )}
           {loginState.error.errcode === LoginError.UnsupportedServer && (
             <LoginTokenError message="Failed to login. This homeserver does not offer simplified sliding sync, which this app requires." />
+          )}
+          {loginState.error.errcode === LoginError.Redirected && (
+            <LoginTokenError message={redirected} />
           )}
           {loginState.error.errcode === LoginError.Unknown && (
             <LoginTokenError message="Failed to login. Unknown reason." />

@@ -173,7 +173,7 @@ try {
     Invoke-Native adb.exe ($adbArgs + @('reverse', "tcp:$Port", "tcp:$Port"))
     $liveConfigPath = Join-Path $toolRoot 'tauri-live.json'
     New-Item -ItemType Directory -Force -Path $toolRoot | Out-Null
-    $liveConfig = @{ build = @{ devUrl = $env:DIRAC_DEV_URL; beforeDevCommand = "npm --prefix web start -- --host 127.0.0.1 --port $Port --strictPort" } } | ConvertTo-Json -Depth 4
+    $liveConfig = @{ build = @{ devUrl = $env:DIRAC_DEV_URL; beforeDevCommand = "node scripts/before-build.mjs dev --host 127.0.0.1 --port $Port --strictPort" } } | ConvertTo-Json -Depth 4
     [IO.File]::WriteAllText($liveConfigPath, $liveConfig)
     $devArgs = @($cli, 'android', 'dev', '--config', $config, '--config', $liveConfigPath, '--host', '127.0.0.1') + $tauriDeviceArgs
     if (-not $RawLogs) {
@@ -196,6 +196,8 @@ try {
   })
   if ($apkPaths.Count -ne 1 -or -not (Test-Path -LiteralPath $apkPaths[0])) { throw 'Expected exactly one Dirac Dev universal release APK' }
   $apk = $apkPaths[0]
+  # Without the certificate verifier's classes every https request would fail.
+  Invoke-Native node.exe @('scripts/check-android-apk.mjs', $apk)
   # Use the same key configured above for Gradle's live/debug builds.
   Invoke-Native "$buildTools/apksigner.bat" @('sign', '--ks', $keystore, '--ks-key-alias', 'androiddebugkey', '--ks-pass', 'pass:android', '--key-pass', 'pass:android', $apk)
   Invoke-Native "$buildTools/apksigner.bat" @('verify', $apk)

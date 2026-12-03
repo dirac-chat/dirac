@@ -126,15 +126,22 @@ const userAuthority =
   ])
     .toString()
     .trim()}.0`;
-// Runs `commands` in a root shell, then returns adb to an ordinary one. adbd
-// restarts both times and forgets reversed ports, so they are put back.
+// Runs `commands` in a root shell, then returns adb to an ordinary one, and
+// returns what they printed. adbd restarts both times and forgets reversed
+// ports, so they are put back.
 const asRoot = async (commands) => {
   const reversed = adb('reverse', '--list')
     .split('\n')
     .map((line) => line.trim().split(/\s+/).slice(-2))
     .filter((pair) => pair.length === 2 && pair.every((end) => end.startsWith('tcp:')));
   const restartAdbd = async (command, root) => {
-    adb(command);
+    // adb can report an error for a restart that happened (the connection
+    // closes under it): what counts is the shell it comes back with.
+    try {
+      adb(command);
+    } catch {
+      // Checked below.
+    }
     await eventually(
       async () => {
         try {
@@ -146,9 +153,9 @@ const asRoot = async (commands) => {
       { timeout: 30_000 }
     );
   };
-  await restartAdbd('root', true);
   try {
-    adb('shell', commands);
+    await restartAdbd('root', true);
+    return adb('shell', commands);
   } finally {
     // Always an ordinary shell after, even if a run before left it root: the
     // emulators are shared.
@@ -156,27 +163,50 @@ const asRoot = async (commands) => {
     reversed.forEach(([onDevice, host]) => adb('reverse', onDevice, host));
   }
 };
-if (tlsStep) {
-  [homeserver, trustedTls, untrustedTls].forEach((address) => {
-    const { port } = new URL(address);
-    if (port) adb('reverse', `tcp:${port}`, `tcp:${port}`);
-  });
-  adb('push', tlsAuthority, '/data/local/tmp/dirac-test-ca.pem');
-  await asRoot(
-    `mkdir -p ${userAuthorities} && chown system:system ${userAuthorities} && chmod 755 ${userAuthorities} && cp /data/local/tmp/dirac-test-ca.pem ${userAuthority} && chown system:system ${userAuthority} && chmod 644 ${userAuthority} && restorecon -R ${userAuthorities}`
-  );
-  adb('shell', 'am', 'force-stop', pkg);
-  adb('shell', 'am', 'start', '-n', `${pkg}/.MainActivity`);
-  await new Promise((resolve) => {
-    setTimeout(resolve, 6000);
-  });
-}
-
-const phones = await android.devices();
-const phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
-if (!phone) throw new Error(serial ? `no Android device ${serial}` : 'no Android device');
-const webview = await phone.webView({ pkg });
-const page = await webview.page();
+// The test authority is taken off the device however the run ends, from
+// the moment it is there; one the device had already under the same name is
+// never replaced (the run stops instead).
+let authorityPlaced = false;
+const removeAuthority = async () => {
+  if (!authorityPlaced) return;
+  await asRoot(`rm -f ${userAuthority}`);
+  authorityPlaced = false;
+};
+const { phone, page } = await (async () => {
+  try {
+    if (tlsStep) {
+      [homeserver, trustedTls, untrustedTls].forEach((address) => {
+        const { port } = new URL(address);
+        if (port) adb('reverse', `tcp:${port}`, `tcp:${port}`);
+      });
+      const pushed = '/data/local/tmp/dirac-test-ca.pem';
+      adb('push', tlsAuthority, pushed);
+      const placing = await asRoot(
+        `if [ -e ${userAuthority} ] && ! cmp -s ${pushed} ${userAuthority}; then echo occupied; exit 0; fi; mkdir -p ${userAuthorities} && chown system:system ${userAuthorities} && chmod 755 ${userAuthorities} && cp ${pushed} ${userAuthority} && echo placed && chown system:system ${userAuthority} && chmod 644 ${userAuthority} && restorecon -R ${userAuthorities}`
+      );
+      authorityPlaced = placing.includes('placed');
+      if (placing.includes('occupied')) {
+        throw new Error(
+          `${userAuthority} holds another certificate authority of this device; the https step does not replace it`
+        );
+      }
+      if (!authorityPlaced) throw new Error(`the test authority was not installed: ${placing}`);
+      adb('shell', 'am', 'force-stop', pkg);
+      adb('shell', 'am', 'start', '-n', `${pkg}/.MainActivity`);
+      await new Promise((resolve) => {
+        setTimeout(resolve, 6000);
+      });
+    }
+    const phones = await android.devices();
+    const found = serial ? phones.find((one) => one.serial() === serial) : phones[0];
+    if (!found) throw new Error(serial ? `no Android device ${serial}` : 'no Android device');
+    const webview = await found.webView({ pkg });
+    return { phone: found, page: await webview.page() };
+  } catch (error) {
+    await removeAuthority().catch(() => undefined);
+    throw error;
+  }
+})();
 // What the page says about shares, for when one does not arrive.
 const shareConsole = [];
 page.on('console', (message) => {
@@ -365,7 +395,11 @@ const run = async () => {
       await shot('0-certificate-refused');
       assert.ok(adb('shell', 'pidof', pkg).trim(), 'the app stopped');
       // The form shows once the homeserver was found, over TLS throughout:
-      // the address's well-known names itself.
+      // the address's well-known names itself. Its certificate comes from
+      // the authority this suite installed as a user's (decided: the app
+      // trusts authorities the user or a device administrator installed),
+      // so this fails if a change of the verifier or of the network
+      // security configuration stops trusting them.
       await openLogin(trustedTls);
       await page.waitForFunction(
         () =>
@@ -375,10 +409,18 @@ const run = async () => {
         null,
         PATIENCE
       );
-      console.log(`https: ${trustedTls} trusted, ${untrustedTls} refused on the login screen`);
+      console.log(
+        `https: ${trustedTls} trusted (user-installed authority), ${untrustedTls} refused on the login screen`
+      );
     } else {
       const trusted = await discoverInApp(trustedTls);
-      assert.deepEqual(trusted, { ok: true, baseUrl: `${trustedTls}/` }, JSON.stringify(trusted));
+      assert.deepEqual(
+        trusted,
+        { ok: true, baseUrl: `${trustedTls}/` },
+        `a homeserver whose certificate comes from a user-installed authority must work: ${JSON.stringify(
+          trusted
+        )}`
+      );
       const refused = await discoverInApp(untrustedTls);
       assert.equal(refused.error?.code, 'certificate', JSON.stringify(refused));
       assert.ok(adb('shell', 'pidof', pkg).trim(), 'the app stopped');
@@ -394,6 +436,16 @@ const run = async () => {
       'note: ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set; the https step was skipped'
     );
   }
+
+  // Cleartext reaches this device only, as when the WebView made these
+  // requests: an http homeserver anywhere else is refused before anything is
+  // sent (a documentation address, so nothing could answer anyway), while
+  // the whole suite runs over http to the loopback address.
+  const offDevice = await discoverInApp('http://192.0.2.10:8008');
+  assert.equal(offDevice.error?.code, 'insecure', JSON.stringify(offDevice));
+  assert.equal(offDevice.error?.message, 'This server does not use a secure connection.');
+  await page.reload();
+  console.log(`http: refused off the device, used on it (${homeserver})`);
 
   // The form must be the one of the homeserver under test before anything
   // is typed: the app opens on the default homeserver's page.
@@ -1167,16 +1219,18 @@ const run = async () => {
 
 try {
   await run();
-  console.log('android app: ok');
+  console.log(
+    tlsStep
+      ? 'android app: ok'
+      : 'android app: ok, WITHOUT the https step (ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set)'
+  );
 } catch (error) {
   await shot('failure').catch(() => undefined);
   console.error(await page.evaluate(() => document.body.innerText.slice(0, 1500)).catch(() => ''));
   throw error;
 } finally {
   await phone.close().catch(() => undefined);
-  if (tlsStep) {
-    await asRoot(`rm -f ${userAuthority}`).catch(() => {
-      // Left for the next run, which replaces it.
-    });
-  }
+  await removeAuthority().catch((error) => {
+    console.error(`the test authority is still on the device: ${error.message}`);
+  });
 }

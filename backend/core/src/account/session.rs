@@ -102,6 +102,9 @@ impl Active {
             homeserver: self.client.homeserver().to_string(),
             sync,
             sync_error,
+            unreachable: matches!(sync, SyncState::Offline | SyncState::Error)
+                .then(|| self.unreachable.get())
+                .flatten(),
             room_list_loaded,
             room_count,
             recovery,
@@ -124,6 +127,7 @@ impl Active {
             boxed(self.client.encryption().verification_state().map(|_| ())),
             boxed(self.ended.subscribe().map(|_| ())),
             boxed(self.reset_unfinished.subscribe().map(|_| ())),
+            boxed(self.unreachable.subscribe().map(|_| ())),
         ]);
         let mut last = None;
         loop {
@@ -210,6 +214,38 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
         }
     };
 
+    // While the sync is offline or failing, the homeserver is asked why,
+    // as the SDK's client would meet it, at once and then every minute: a
+    // refused certificate is said as such instead of "reconnecting".
+    #[cfg(not(target_family = "wasm"))]
+    let diagnosis = {
+        let active = active.clone();
+        async move {
+            let mut states = active.sync.state();
+            loop {
+                let state = states.get();
+                if matches!(state, State::Offline | State::Error(_)) && !active.ended.get() {
+                    let base = active.client.homeserver().to_string();
+                    let why =
+                        crate::transport::why_unreachable(active.client.http_client().raw(), &base)
+                            .await;
+                    active.unreachable.set_if_not_eq(why);
+                    tokio::select! {
+                        next = states.next() => if next.is_none() { return },
+                        () = sleep(Duration::from_secs(60)) => {}
+                    }
+                } else {
+                    active.unreachable.set_if_not_eq(None);
+                    if states.next().await.is_none() {
+                        return;
+                    }
+                }
+            }
+        }
+    };
+    #[cfg(target_family = "wasm")]
+    let diagnosis = async {};
+
     let mut sync_states = active.sync.state();
     let mut ended = active.ended.subscribe();
     let touches = active.touches();
@@ -293,7 +329,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
         }
     };
     tokio::select! {
-        _ = async { futures_util::join!(profile, updates) } => {}
+        _ = async { futures_util::join!(profile, updates, diagnosis) } => {}
         _ = names => {}
     }
 }

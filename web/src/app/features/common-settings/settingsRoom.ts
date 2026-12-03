@@ -10,6 +10,8 @@ export type SettingsRoom = {
   roomId: string;
   summary: RoomSummary;
   details: RoomDetails;
+  /** The joined space the settings were opened in, if any other than the room itself. */
+  spaceId?: string;
 };
 
 const SettingsRoomContext = createContext<SettingsRoom | null>(null);

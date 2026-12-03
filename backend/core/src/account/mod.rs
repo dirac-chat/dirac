@@ -75,7 +75,7 @@ use crate::{
     host::Host,
 };
 
-pub use auth::{end_unended, has_unended, stranded_key, wipe_stored};
+pub use auth::{end_unended, has_unended, stored_never_reached, stranded_key, wipe_stored};
 
 /// What an account needs from the registry that lists it: the registry
 /// decides which slot an MXID names, and names one slot at most.
@@ -176,6 +176,10 @@ pub(crate) struct Active {
     /// out elsewhere). The sync is stopped then, whatever state the SDK left
     /// it in.
     pub ended: SharedObservable<bool>,
+    /// Why the homeserver cannot be reached, found while the sync is
+    /// offline or failing (`summary_task`), when it is a reason the user can
+    /// act on.
+    pub unreachable: SharedObservable<Option<dirac_protocol::BackendError>>,
     /// What may start the send queue, and what may add to it.
     pub queue_gate: Arc<send_queue::Gate>,
     /// How far a `crypto.restoreBackup` has come, while one runs.
