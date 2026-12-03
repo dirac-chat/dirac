@@ -8355,8 +8355,107 @@ async fn a_homeserver_without_presence_costs_one_look() {
     }
 }
 
+/// A session of a test account outside Dirac, as another client of the
+/// account's would be. It logs out when it ends, however the test ends.
+struct OtherClient {
+    homeserver: String,
+    token: String,
+    user_id: String,
+    http: matrix_sdk::reqwest::Client,
+}
+
+impl OtherClient {
+    async fn login(homeserver: &str, account: &support::TestAccount) -> Self {
+        let http = matrix_sdk::reqwest::Client::new();
+        let answer = json_of(
+            http.post(format!("{homeserver}/_matrix/client/v3/login"))
+                .header("Content-Type", "application/json")
+                .body(
+                    json!({
+                        "type": "m.login.password",
+                        "identifier": { "type": "m.id.user", "user": account.user },
+                        "password": account.password,
+                        "initial_device_display_name": "Another client",
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .expect("the other client logs in"),
+        )
+        .await;
+        Self {
+            homeserver: homeserver.to_owned(),
+            token: answer["access_token"].as_str().expect("a token").to_owned(),
+            user_id: answer["user_id"].as_str().expect("a user").to_owned(),
+            http,
+        }
+    }
+
+    fn presence_url(&self, user: &str) -> String {
+        format!(
+            "{}/_matrix/client/v3/presence/{}/status",
+            self.homeserver,
+            user.replace('@', "%40").replace(':', "%3A")
+        )
+    }
+
+    async fn presence(&self, user: &str) -> Value {
+        json_of(
+            self.http
+                .get(self.presence_url(user))
+                .bearer_auth(&self.token)
+                .send()
+                .await
+                .expect("a presence read"),
+        )
+        .await
+    }
+
+    async fn set_presence(&self, body: Value) {
+        let answer = self
+            .http
+            .put(self.presence_url(&self.user_id))
+            .bearer_auth(&self.token)
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .expect("a presence change");
+        assert!(answer.status().is_success(), "{answer:?}");
+    }
+}
+
+async fn json_of(answer: matrix_sdk::reqwest::Response) -> Value {
+    let bytes = answer.bytes().await.expect("an answer");
+    serde_json::from_slice(&bytes).expect("a JSON answer")
+}
+
+impl Drop for OtherClient {
+    fn drop(&mut self) {
+        let (http, url, token) = (
+            self.http.clone(),
+            format!("{}/_matrix/client/v3/logout", self.homeserver),
+            self.token.clone(),
+        );
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async move {
+                let _ = http
+                    .post(url)
+                    .bearer_auth(token)
+                    .header("Content-Type", "application/json")
+                    .body("{}")
+                    .send()
+                    .await;
+            })
+        });
+    }
+}
+
 /// The account's status message, set in another client while Dirac is in
-/// use, stays: every heartbeat reads it first. Signing out tells nothing.
+/// use, stays on the homeserver: every heartbeat reads it first and is
+/// taken, a heartbeat whose read failed is not sent, and signing out tells
+/// nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_status_set_elsewhere_stays() {
     let Some((homeserver, accounts)) = live() else {
@@ -8367,11 +8466,9 @@ async fn a_status_set_elsewhere_stays() {
     let dir = data_dir("presence-status");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    // Once `elsewhere` is set, the homeserver has the status another client
-    // set (the proxy answers for it); the proxy keeps what Dirac tells.
-    let elsewhere = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let told: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
-    let (set, record) = (elsewhere.clone(), told.clone());
+    let fail_read = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (record, fail) = (told.clone(), fail_read.clone());
     let proxy = Proxy::start(&homeserver, move |seen| {
         if seen.path.starts_with("/_tuwunel/") {
             // The heartbeat, on Tuwunel too.
@@ -8381,16 +8478,8 @@ async fn a_status_set_elsewhere_stays() {
         } else if seen.method == "PUT" {
             record.lock().unwrap().push(seen.body.clone());
             Verdict::Forward
-        } else if set.load(std::sync::atomic::Ordering::SeqCst) {
-            Verdict::Answer(
-                200,
-                json!({
-                    "presence": "online",
-                    "status_msg": "Out to lunch",
-                    "last_active_ago": 1000,
-                    "currently_active": true,
-                }),
-            )
+        } else if fail.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            Verdict::Answer(500, json!({ "errcode": "M_UNKNOWN", "error": "Try again" }))
         } else {
             Verdict::Forward
         }
@@ -8408,34 +8497,71 @@ async fn a_status_set_elsewhere_stays() {
         eprintln!("skipped: the homeserver keeps no presence");
         return;
     }
-    elsewhere.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    // Another client of the account sets a status, on the homeserver.
+    let elsewhere = OtherClient::login(&homeserver, &accounts[3]).await;
+    elsewhere
+        .set_presence(json!({ "presence": "online", "status_msg": "Out to lunch" }))
+        .await;
     let from = told.lock().unwrap().len();
-    // Two heartbeats.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(70);
-    while told.lock().unwrap().len() < from + 2 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no two heartbeats in 70 s: {:?}, {:?}",
-            told.lock().unwrap(),
-            proxy.lines("/presence/")
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
+    let wait_for = |count: usize, within: u64| {
+        let told = told.clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(within);
+        async move {
+            while told.lock().unwrap().len() < count {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no heartbeat in time: {:?}",
+                    told.lock().unwrap()
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+        }
+    };
+    // Three heartbeats, for longer than Synapse keeps the other client's
+    // device without hearing from it: the account is online through Dirac's
+    // heartbeats alone, which the homeserver took, and the status is still
+    // the one set elsewhere.
+    wait_for(from + 3, 100).await;
     {
         let told = told.lock().unwrap();
         for body in &told[from..] {
+            assert_eq!(body["presence"], "online", "{told:?}");
             assert_eq!(body["status_msg"], "Out to lunch", "{told:?}");
         }
     }
+    let seen = elsewhere.presence(&elsewhere.user_id).await;
+    assert_eq!(seen["presence"], "online", "{seen}");
+    assert_eq!(seen["status_msg"], "Out to lunch", "{seen}");
+
+    // A heartbeat whose read fails is not sent: the next read comes first.
+    let failed_at = proxy.count("/presence/");
+    fail_read.store(true, std::sync::atomic::Ordering::SeqCst);
+    let before = told.lock().unwrap().len();
+    wait_for(before + 1, 100).await;
+    let lines = proxy.lines("/presence/");
+    let after_failure: Vec<&str> = lines[failed_at..]
+        .iter()
+        .map(|(_, line)| line.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(after_failure[0], "GET", "{lines:?}");
+    assert_eq!(
+        after_failure[1], "GET",
+        "a write after a failed read: {lines:?}"
+    );
+    let seen = elsewhere.presence(&elsewhere.user_id).await;
+    assert_eq!(seen["status_msg"], "Out to lunch", "{seen}");
 
     // Signing out tells nothing: the homeserver's own timeout takes the
     // account offline, as it did for Dirac 1.9.
+    let before = told.lock().unwrap().len();
     ui.request::<p::AuthLogout>(Some(&viewer), Empty {}).await;
-    let told = told.lock().unwrap();
-    assert!(
-        told.iter().all(|body| body["presence"] == "online"),
-        "{told:?}"
-    );
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let told = told.lock().unwrap().clone();
+    assert_eq!(told.len(), before, "{told:?}");
+    let seen = elsewhere.presence(&elsewhere.user_id).await;
+    assert_eq!(seen["status_msg"], "Out to lunch", "{seen}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A member list of a few hundred members on a real homeserver: how fast it

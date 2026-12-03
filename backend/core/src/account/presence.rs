@@ -704,9 +704,6 @@ struct Own {
     windows: usize,
     /// What the homeserver was last told, and when.
     told: Option<(PresenceState, Instant)>,
-    /// The account's status message as the homeserver last had it, read
-    /// before every change so that a change keeps it.
-    status_msg: Option<String>,
     /// Reading the account's own presence back, once, to find a homeserver
     /// that keeps none.
     probe: Probe,
@@ -1263,6 +1260,13 @@ fn sdk_state(state: PresenceState) -> SdkPresence {
 /// that its status message stays as it is now (Synapse clears one a change
 /// leaves out, and another client may have set it), and afterwards reads
 /// the state back once to find a homeserver that keeps no presence.
+///
+/// The change follows the read at once, with nothing waited for between
+/// them, and a read that fails sends no change; no status is kept from one
+/// tell to the next. The API has no conditional change, so what is left is
+/// the time between the homeserver answering the read and taking the
+/// change, about one round trip: a status set elsewhere in that time is
+/// put back to the one read.
 async fn tell(active: &Active, state: PresenceState) {
     let presence = &active.presence;
     let client = &active.client;
@@ -1283,7 +1287,6 @@ async fn tell(active: &Active, state: PresenceState) {
             return;
         }
     };
-    presence.own.lock().unwrap().status_msg = status_msg.clone();
 
     let mut request = set_presence::v3::Request::new(active.user_id.clone(), sdk_state(state));
     #[allow(deprecated)]
