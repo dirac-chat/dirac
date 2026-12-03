@@ -1423,7 +1423,8 @@ impl Index {
     fn hits(&self, rows: Vec<Row>, forced: &[String]) -> Result<Vec<SearchHit>> {
         let mut reactions: HashMap<String, Vec<ReactionCount>> = HashMap::new();
         if !rows.is_empty() {
-            // Reactions count only from the message's own room.
+            // Reactions count only from the message's own room, and a
+            // custom emoji is named as the message's own reactions named it.
             let ids: Vec<Value> = rows
                 .iter()
                 .flat_map(|r| {
@@ -1434,11 +1435,7 @@ impl Index {
                 })
                 .collect();
             let query = format!(
-                "SELECT r.target, r.key, COUNT(*), MAX(r.ts), \
-                 (SELECT o.shortcode FROM reactions o WHERE o.key = r.key \
-                  AND o.room_id = r.room_id AND o.shortcode IS NOT NULL \
-                  GROUP BY lower(o.shortcode) \
-                  ORDER BY COUNT(*) DESC, MAX(o.ts) DESC, lower(o.shortcode) LIMIT 1) \
+                "SELECT r.target, r.key, COUNT(*), MAX(r.ts), MAX(r.shortcode) \
                  FROM reactions r WHERE (r.target, r.room_id) IN (VALUES {}) \
                  GROUP BY r.target, r.key \
                  ORDER BY r.target, COUNT(*) DESC, MAX(r.ts) DESC, r.key",

@@ -3406,6 +3406,186 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What a read costs through the whole path (the stores told, the
+    /// scope and the pending rooms, the query, the check of each hit
+    /// against the SDK's event store, the stamp), over 20,000 messages with
+    /// edits, reactions and custom emoji, while another room is withheld.
+    /// Run by hand: `cargo test -p dirac-core --lib reads_through_the_gate -- --ignored --nocapture`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "a measurement"]
+    async fn reads_through_the_gate_cost() {
+        use dirac_index::model::{Body, Edit, Reaction};
+        use dirac_protocol::search::{SearchOrder, SuggestKind};
+        use matrix_sdk::ruma::RoomId;
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        const MESSAGES: usize = 20_000;
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            (received.method == "POST" && received.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": HALL })))
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        let seen = active.search.seen();
+        let mut batch = Vec::new();
+        for i in 0..MESSAGES {
+            let id = format!("$m{i}");
+            batch.push(said(&id, HALL, &format!("common word{} text {i}", i % 50)));
+            if i % 3 == 0 {
+                let text = format!("common word{} edited {i}", i % 50);
+                batch.push(Change::Edit(Edit {
+                    event_id: format!("$e{i}"),
+                    room_id: HALL.to_owned(),
+                    target: id.clone(),
+                    sender: "@other:example.org".to_owned(),
+                    ts: 2,
+                    body: Body {
+                        content: json!({ "msgtype": "m.text", "body": text }),
+                        text,
+                        msgtype: Some("m.text".to_owned()),
+                        ..Body::default()
+                    },
+                }));
+            }
+            if i % 2 == 0 {
+                let custom = i % 10 == 0;
+                batch.push(Change::Reaction(Reaction {
+                    event_id: format!("$r{i}"),
+                    room_id: HALL.to_owned(),
+                    target: id.clone(),
+                    sender: format!("@reactor{}:example.org", i % 7),
+                    ts: 3,
+                    key: if custom {
+                        "mxc://example.org/party".to_owned()
+                    } else {
+                        "👍".to_owned()
+                    },
+                    shortcode: custom.then(|| "partyparrot".to_owned()),
+                }));
+            }
+            if batch.len() >= 2_000 {
+                assert!(
+                    active
+                        .search
+                        .apply(
+                            std::mem::take(&mut batch),
+                            Vec::new(),
+                            None,
+                            Vec::new(),
+                            seen,
+                            None
+                        )
+                        .await
+                );
+            }
+        }
+        assert!(
+            active
+                .search
+                .apply(batch, Vec::new(), None, Vec::new(), seen, None)
+                .await
+        );
+        // Another room waits for a redaction: every read leaves it out.
+        active
+            .search
+            .targets
+            .record("!elsewhere:example.org", &["$gone".to_owned()])
+            .await
+            .unwrap();
+        let rooms = vec![HALL.to_owned(), "!elsewhere:example.org".to_owned()];
+        let filter = SearchFilter {
+            rooms: rooms.clone(),
+            terms: "common".to_owned(),
+            ..SearchFilter::default()
+        };
+        async fn timed<T, F: std::future::Future<Output = T>>(
+            name: &str,
+            mut run: impl FnMut() -> F,
+        ) {
+            let mut took = Vec::new();
+            for _ in 0..11 {
+                let started = std::time::Instant::now();
+                run().await;
+                took.push(started.elapsed());
+            }
+            took.sort();
+            eprintln!("{name}: median {:?}, slowest {:?}", took[5], took[10]);
+        }
+        for order in [SearchOrder::Newest, SearchOrder::Rank] {
+            let label = format!("100 hits, {order:?}");
+            timed(&label, || {
+                let params = SearchParams {
+                    filter: filter.clone(),
+                    order,
+                    limit: 100,
+                    cursor: None,
+                };
+                let active = &active;
+                async move {
+                    let page = active.search_messages(params).await.unwrap();
+                    assert_eq!(page.results.len(), 100);
+                }
+            })
+            .await;
+        }
+        timed("count", || {
+            let active = &active;
+            let filter = filter.clone();
+            async move {
+                assert!(active.search_count(filter).await.unwrap().count as usize >= MESSAGES);
+            }
+        })
+        .await;
+        timed("reaction senders", || {
+            let active = &active;
+            let rooms = rooms.clone();
+            async move {
+                active
+                    .search_suggest(SuggestParams {
+                        kind: SuggestKind::ReactionSenders,
+                        rooms,
+                        query: String::new(),
+                        limit: 30,
+                    })
+                    .await
+                    .unwrap();
+            }
+        })
+        .await;
+        timed("custom emoji", || {
+            let active = &active;
+            async move {
+                assert!(
+                    !active
+                        .search_emoji(EmojiParams {
+                            query: "parrot".to_owned(),
+                            limit: 12,
+                        })
+                        .await
+                        .unwrap()
+                        .items
+                        .is_empty()
+                );
+            }
+        })
+        .await;
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A redaction the index missed but the SDK's own stores hold: the hit
     /// is not shown, and the message leaves the index.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
