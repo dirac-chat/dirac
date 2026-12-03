@@ -62,13 +62,10 @@ use dirac_protocol::{
 use futures_util::{FutureExt, future::Either};
 use matrix_sdk::{
     Client, Room, RoomMemberships,
-    config::RequestConfig,
     executor::spawn,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedUserId, UserId,
-        api::client::presence::{get_presence, set_presence},
-        presence::PresenceState as SdkPresence,
-        time::Instant,
+        MilliSecondsSinceUnixEpoch, OwnedUserId, UserId, api::client::presence::get_presence,
+        presence::PresenceState as SdkPresence, time::Instant,
     },
     sleep::sleep,
     sync::RoomUpdate,
@@ -78,7 +75,7 @@ use tokio::sync::{Notify, broadcast};
 use matrix_sdk_ui::sync_service::State as SyncState;
 
 use super::Active;
-use crate::{conn::Emitter, error::IntoBackendError};
+use crate::conn::Emitter;
 
 /// How many checks may be sent in a second, of every kind: users never
 /// asked about, users asked about again, and the account's own.
@@ -756,26 +753,120 @@ fn outcome_of_error(error: BackendError) -> Outcome {
     }
 }
 
-fn at_once() -> RequestConfig {
-    RequestConfig::default()
-        .disable_retry()
-        .timeout(CHECK_TIMEOUT)
+/// A presence request of the backend's own, sent over the HTTP client
+/// directly: an error answer reaches the SDK's caller without its headers,
+/// and a homeserver, or a proxy in front of it, may give the time to wait
+/// in `Retry-After` alone. Each request is limited to [`CHECK_TIMEOUT`] and
+/// never retried here. `body` makes it a change (`PUT`), else a read.
+async fn presence_request(
+    client: &Client,
+    user: &UserId,
+    body: Option<serde_json::Value>,
+) -> Result<Vec<u8>, BackendError> {
+    let token = client
+        .access_token()
+        .ok_or_else(|| BackendError::internal("no access token for a presence request"))?;
+    let mut url = client.homeserver();
+    url.path_segments_mut()
+        .map_err(|()| BackendError::internal("the homeserver's URL takes no path"))?
+        .pop_if_empty()
+        .extend([
+            "_matrix",
+            "client",
+            "v3",
+            "presence",
+            user.as_str(),
+            "status",
+        ]);
+    let raw = client.http_client().raw();
+    let request = match body {
+        Some(body) => raw
+            .put(url)
+            .header("Content-Type", "application/json")
+            .body(body.to_string()),
+        None => raw.get(url),
+    }
+    .bearer_auth(token);
+    let send = async {
+        let response = request
+            .send()
+            .await
+            .map_err(|e| crate::error::from_reqwest(&e))?;
+        let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .map(|value| value.as_bytes().to_vec());
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|e| crate::error::from_reqwest(&e))?;
+        if (200..300).contains(&status) {
+            Ok(bytes.to_vec())
+        } else {
+            Err(error_answer(status, retry_after.as_deref(), &bytes))
+        }
+    };
+    futures_util::pin_mut!(send);
+    let timeout = sleep(CHECK_TIMEOUT);
+    futures_util::pin_mut!(timeout);
+    match futures_util::future::select(send, timeout).await {
+        Either::Left((result, _)) => result,
+        Either::Right(_) => Err(BackendError::new(
+            dirac_protocol::ErrorCode::Network,
+            "the presence request timed out",
+        )),
+    }
+}
+
+/// The error a homeserver answered with: its code and message, and how
+/// long it asked to wait, from the `Retry-After` header (a delay in
+/// seconds, or a date) before the body's `retry_after_ms`, as the spec
+/// has it.
+fn error_answer(status: u16, retry_after: Option<&[u8]>, body: &[u8]) -> BackendError {
+    use matrix_sdk::ruma::{api::error::RetryAfter, exports::http::HeaderValue};
+    let json: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let from_header = retry_after
+        .and_then(|value| HeaderValue::from_bytes(value).ok())
+        .and_then(|value| RetryAfter::try_from(&value).ok())
+        .map(|after| match after {
+            RetryAfter::Delay(delay) => delay,
+            RetryAfter::DateTime(when) => when
+                .duration_since(matrix_sdk::ruma::time::SystemTime::now())
+                .unwrap_or_default(),
+        });
+    let from_body = json["retry_after_ms"].as_u64().map(Duration::from_millis);
+    let retry_after_ms = from_header
+        .or(from_body)
+        .map(|delay| delay.as_millis().min(u128::from(u32::MAX)) as u32);
+    BackendError {
+        code: dirac_protocol::ErrorCode::Matrix,
+        message: json["error"]
+            .as_str()
+            .map_or_else(|| format!("HTTP {status}"), str::to_owned),
+        matrix: Some(dirac_protocol::MatrixErrorInfo {
+            errcode: json["errcode"].as_str().unwrap_or("M_UNKNOWN").to_owned(),
+            status,
+            retry_after_ms,
+        }),
+    }
 }
 
 async fn fetch(client: &Client, user: &UserId) -> Result<get_presence::v3::Response, BackendError> {
-    fetch_with(client, user, at_once()).await
-}
-
-async fn fetch_with(
-    client: &Client,
-    user: &UserId,
-    config: RequestConfig,
-) -> Result<get_presence::v3::Response, BackendError> {
-    client
-        .send(get_presence::v3::Request::new(user.to_owned()))
-        .with_request_config(config)
-        .await
-        .map_err(IntoBackendError::into_backend_error)
+    let bytes = presence_request(client, user, None).await?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| BackendError::internal(format!("a presence answer: {e}")))?;
+    let state = json["presence"]
+        .as_str()
+        .ok_or_else(|| BackendError::internal(format!("a presence answer: {json}")))?;
+    let mut response = get_presence::v3::Response::new(SdkPresence::from(state));
+    #[allow(deprecated)]
+    {
+        response.status_msg = json["status_msg"].as_str().map(str::to_owned);
+        response.currently_active = json["currently_active"].as_bool();
+    }
+    response.last_active_ago = json["last_active_ago"].as_u64().map(Duration::from_millis);
+    Ok(response)
 }
 
 /// Where reading the account's own presence back stands. Whichever comes
@@ -1351,28 +1442,50 @@ fn names_tuwunel(answer: &serde_json::Value) -> bool {
 /// Learns, once, whether the account's sync tells its presence by itself:
 /// Tuwunel's does (it names itself at `/_tuwunel/server_version`, which
 /// other homeservers do not have). Then the state is told once, and the
-/// heartbeat is left to the sync. Anything else, a failure included, leaves
-/// it to the heartbeat.
+/// heartbeat is left to the sync. A limit (429) pauses every presence
+/// request, and the question is asked again after it; any other answer or
+/// failure leaves it to the heartbeat.
 async fn learn_sync_tells(active: &Active) {
     let presence = &active.presence;
     turn(presence).await;
     let mut url = active.client.homeserver();
     url.set_path("/_tuwunel/server_version");
+    enum Learned {
+        Tells(bool),
+        Limited(Duration),
+    }
     let ask = async {
         match active.client.http_client().raw().get(url).send().await {
-            Ok(response) if response.status().is_success() => {
-                response.bytes().await.is_ok_and(|bytes| {
-                    serde_json::from_slice(&bytes).is_ok_and(|answer| names_tuwunel(&answer))
-                })
+            Ok(response) if response.status().as_u16() == 429 => {
+                let retry_after = response
+                    .headers()
+                    .get("retry-after")
+                    .map(|value| value.as_bytes().to_vec());
+                let body = response.bytes().await.unwrap_or_default();
+                match outcome_of_error(error_answer(429, retry_after.as_deref(), &body)) {
+                    Outcome::Limited(pause) => Learned::Limited(pause),
+                    _ => Learned::Limited(LIMITED),
+                }
             }
-            _ => false,
+            Ok(response) if response.status().is_success() => {
+                Learned::Tells(response.bytes().await.is_ok_and(|bytes| {
+                    serde_json::from_slice(&bytes).is_ok_and(|answer| names_tuwunel(&answer))
+                }))
+            }
+            _ => Learned::Tells(false),
         }
     };
     futures_util::pin_mut!(ask);
     let timeout = sleep(CHECK_TIMEOUT);
     futures_util::pin_mut!(timeout);
     let tells = match futures_util::future::select(ask, timeout).await {
-        Either::Left((tells, _)) => tells,
+        Either::Left((Learned::Tells(tells), _)) => tells,
+        Either::Left((Learned::Limited(pause), _)) => {
+            let now = Instant::now();
+            presence.schedule.lock().unwrap().limited(now + pause, now);
+            presence.wake.notify_one();
+            return;
+        }
         Either::Right(_) => false,
     };
     presence.own.lock().unwrap().sync_tells = Some(tells);
@@ -1390,16 +1503,19 @@ fn sdk_state(state: PresenceState) -> SdkPresence {
 }
 
 /// Tells the homeserver `state`, reading the account's presence first so
-/// that its status message stays as it is now (Synapse clears one a change
-/// leaves out, and another client may have set it), and afterwards reads
-/// the state back once to find a homeserver that keeps no presence.
+/// that its status message stays as it is now (Synapse and Continuwuity
+/// clear one a change leaves out, and another client may have set it), and
+/// afterwards reads the state back once to find a homeserver that keeps no
+/// presence.
 ///
-/// The change follows the read at once, with nothing waited for between
-/// them, and a read that fails sends no change; no status is kept from one
-/// tell to the next. The API has no conditional change, so what is left is
-/// the time between the homeserver answering the read and taking the
-/// change, about one round trip: a status set elsewhere in that time is
-/// put back to the one read.
+/// A read that fails sends no change, and neither does a pause the
+/// homeserver asked for while the read was out; no status is kept from one
+/// tell to the next.
+///
+/// The API has no conditional change, and a change that leaves the status
+/// out clears it, so what is left is the time between the homeserver
+/// answering the read and taking the change, about one round trip: a
+/// status set elsewhere in that time is put back to the one read.
 async fn tell(active: &Active, state: PresenceState) {
     let presence = &active.presence;
     let client = &active.client;
@@ -1423,17 +1539,22 @@ async fn tell(active: &Active, state: PresenceState) {
             return;
         }
     };
-
-    let mut request = set_presence::v3::Request::new(active.user_id.clone(), sdk_state(state));
-    #[allow(deprecated)]
-    {
-        request.status_msg = status_msg.clone();
+    let read = Instant::now();
+    if presence.schedule.lock().unwrap().paused(read).is_some() {
+        // A limit came while the read was out: the read is not followed by
+        // a change.
+        return;
     }
-    let result = client
-        .send(request)
-        .with_request_config(at_once())
-        .await
-        .map_err(IntoBackendError::into_backend_error);
+
+    let mut body = serde_json::json!({ "presence": sdk_state(state).as_str() });
+    if let Some(status_msg) = &status_msg {
+        body["status_msg"] = status_msg.clone().into();
+    }
+    let result = presence_request(client, &active.user_id, Some(body)).await;
+    tracing::debug!(
+        window_ms = read.elapsed().as_millis(),
+        "own presence read, then changed"
+    );
     match result {
         Ok(_) => {
             let probe = {
@@ -2539,6 +2660,49 @@ mod tests {
             Next::Until(at) => assert!(at <= start + CURRENT_FOR, "{:?}", at - start),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_delay_in_the_retry_after_header_counts() {
+        let header = error_answer(
+            429,
+            Some(b"7"),
+            br#"{"errcode":"M_UNKNOWN","error":"Slow"}"#,
+        );
+        assert!(matches!(
+            outcome_of_error(header),
+            Outcome::Limited(d) if d == Duration::from_secs(7)
+        ));
+        let body = error_answer(
+            429,
+            None,
+            br#"{"errcode":"M_LIMIT_EXCEEDED","retry_after_ms":4000}"#,
+        );
+        assert!(matches!(
+            outcome_of_error(body),
+            Outcome::Limited(d) if d == Duration::from_secs(4)
+        ));
+        // The header goes before the body, as the spec has it.
+        let both = error_answer(
+            429,
+            Some(b"9"),
+            br#"{"errcode":"M_LIMIT_EXCEEDED","retry_after_ms":4000}"#,
+        );
+        assert!(matches!(
+            outcome_of_error(both),
+            Outcome::Limited(d) if d == Duration::from_secs(9)
+        ));
+        let plain = error_answer(429, Some(b"12"), b"<html>Too many</html>");
+        assert!(matches!(
+            outcome_of_error(plain),
+            Outcome::Limited(d) if d == Duration::from_secs(12)
+        ));
+        let refused = error_answer(
+            403,
+            None,
+            br#"{"errcode":"M_FORBIDDEN","error":"Presence is disabled on this server"}"#,
+        );
+        assert!(matches!(outcome_of_error(refused), Outcome::Disabled));
     }
 
     #[test]

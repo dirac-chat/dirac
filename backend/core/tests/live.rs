@@ -8395,8 +8395,13 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
     );
 }
 
+/// One pause covers every presence request of the account: a limit on a
+/// member check holds the checks, and the heartbeat's change when its read
+/// was out at the time; the homeserver's discovery is asked again after a
+/// limit; a delay given only in the `Retry-After` header counts.
 #[tokio::test(flavor = "multi_thread")]
 async fn presence_checks_pause_while_the_homeserver_limits_them() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
     let Some((homeserver, accounts)) = live() else {
         eprintln!("skipped: no test homeserver configured");
         return;
@@ -8407,19 +8412,92 @@ async fn presence_checks_pause_while_the_homeserver_limits_them() {
     );
     let account = &accounts[PRESENCE_ACCOUNTS.start + 2];
     let mut clean = CleanUp::new(&homeserver, &[account]);
+    let limited = |seconds: u64| {
+        Verdict::AnswerWith(
+            429,
+            vec![("Retry-After", seconds.to_string())],
+            json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "Slow down" }),
+        )
+    };
+
+    // The homeserver's discovery is limited once: it is asked again when the
+    // pause is over, and nothing about presence goes out before.
+    {
+        let dir = clean.dir("presence-limited-discovery");
+        let backend = start(&dir).await;
+        let mut ui = Ui::connect(&backend);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let proxy = Proxy::start(&homeserver, move |seen| {
+            if seen.path.starts_with("/_tuwunel/") && count.fetch_add(1, SeqCst) == 0 {
+                limited(5)
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await;
+        let viewer = login(&mut ui, &proxy.url, account).await;
+        // In a room: Continuwuity tells nothing of an account in none.
+        ui.request::<p::RoomCreate>(
+            Some(&viewer),
+            CreateRoomParams {
+                request: json!({ "name": "Slow down" }),
+            },
+        )
+        .await;
+        let window = ui
+            .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
+            .await;
+        ui.wait(window, "online", |r| {
+            (r.value["presence"] == "online" || r.value["disabled"] == true).then_some(())
+        })
+        .await;
+        let discovery = proxy.times("/_tuwunel/");
+        assert_eq!(discovery.len(), 2, "{:?}", proxy.lines("/_tuwunel/"));
+        assert!(
+            discovery[1].duration_since(discovery[0]) >= std::time::Duration::from_millis(4900)
+        );
+        let presence = proxy.times("/presence/");
+        assert!(
+            presence.iter().all(|t| *t > discovery[1]),
+            "{:?}",
+            proxy.lines("")
+        );
+        if is_tuwunel(&homeserver).await {
+            // Found to be Tuwunel after all: told once, then the sync.
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            assert_eq!(
+                proxy.count("PUT /_matrix/client/v3/presence/"),
+                1,
+                "{:?}",
+                proxy.lines("/presence/")
+            );
+        }
+    }
+
+    // The heartbeat's read is held while a member check is limited: the
+    // read is followed by no change until the pause is over, and the
+    // checks wait for it.
     let dir = clean.dir("presence-limited");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let limiting = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let limits = limiting.clone();
+    let limiting = Arc::new(AtomicBool::new(true));
+    let hold = Arc::new(AtomicBool::new(false));
+    let (limits, holds) = (limiting.clone(), hold.clone());
     let proxy = Proxy::start(&homeserver, move |seen| {
-        if seen.path.contains("/presence/")
-            && limits.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            Verdict::Answer(
-                429,
-                json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "Slow down", "retry_after_ms": 20000 }),
-            )
+        if seen.path.starts_with("/_tuwunel/") {
+            // The heartbeat, on Tuwunel too.
+            not_tuwunel()
+        } else if !seen.path.contains("/presence/") || seen.method == "PUT" {
+            Verdict::Forward
+        } else if !seen.path.contains("nobody-") {
+            if holds.swap(false, SeqCst) {
+                Verdict::Hold(std::time::Duration::from_secs(4))
+            } else {
+                Verdict::Forward
+            }
+        } else if limits.load(SeqCst) {
+            limited(12)
         } else {
             Verdict::Forward
         }
@@ -8428,6 +8506,28 @@ async fn presence_checks_pause_while_the_homeserver_limits_them() {
     let viewer = login(&mut ui, &proxy.url, account).await;
     let server = viewer.split_once(':').unwrap().1.to_owned();
     let users: Vec<String> = (0..8).map(|n| format!("@nobody-{n}:{server}")).collect();
+    // Online, and read back once: the checks of others wait for that.
+    let window = ui
+        .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
+        .await;
+    ui.wait(window, "online", |r| {
+        (r.value["presence"] == "online").then_some(())
+    })
+    .await;
+    let own_reads = || proxy.count("GET /_matrix/client/v3/presence/");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while own_reads() < 2 {
+        assert!(std::time::Instant::now() < deadline, "no read back");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // The next heartbeat's read is held.
+    hold.store(true, SeqCst);
+    let held_at = presence_requests(&proxy);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    while presence_requests(&proxy) == held_at {
+        assert!(std::time::Instant::now() < deadline, "no heartbeat");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     let shown = ui
         .subscribe::<p::PresenceStream>(
             Some(&viewer),
@@ -8437,14 +8537,14 @@ async fn presence_checks_pause_while_the_homeserver_limits_them() {
             },
         )
         .await;
-    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(9)).await;
     assert_eq!(
         presence_requests(&proxy),
-        1,
-        "one limited request, then a pause: {:?}",
+        held_at + 2,
+        "the read, one limited check, then a pause: {:?}",
         proxy.lines("/presence/")
     );
-    limiting.store(false, std::sync::atomic::Ordering::SeqCst);
+    limiting.store(false, SeqCst);
     // After the pause the checks go on, and every user gets an answer
     // (nobody shares a room with these: their presence is unknown).
     ui.wait(shown, "every user answered after the pause", |r| {
@@ -8455,7 +8555,17 @@ async fn presence_checks_pause_while_the_homeserver_limits_them() {
     })
     .await;
     let lines = proxy.lines("/presence/");
-    assert!(lines[1].0.duration_since(lines[0].0) >= std::time::Duration::from_secs(19));
+    let lines = &lines[held_at..];
+    let paused = lines[1].0 + std::time::Duration::from_millis(11_900);
+    assert!(
+        lines[2..].iter().all(|(at, _)| *at >= paused),
+        "the delay in the header: {lines:?}"
+    );
+    // The header's 12 s, not the 30 s of a limit that gives no delay.
+    assert!(
+        lines[2].0 < lines[1].0 + std::time::Duration::from_secs(25),
+        "{lines:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -519,6 +519,10 @@ pub enum Verdict {
     Forward,
     /// Answers it itself, with a status and a JSON body.
     Answer(u16, Value),
+    /// Answers it itself, with a status, headers and a JSON body.
+    AnswerWith(u16, Vec<(&'static str, String)>, Value),
+    /// Passes it on after holding it this long, as a slow link would.
+    Hold(std::time::Duration),
     /// Passes it on, and changes the homeserver's JSON answer: the function
     /// gets the status and the body and returns them as the client sees
     /// them.
@@ -605,9 +609,17 @@ impl Proxy {
 }
 
 fn response(status: u16, body: &Value) -> Vec<u8> {
+    response_with(status, &[], body)
+}
+
+fn response_with(status: u16, headers: &[(&str, String)], body: &Value) -> Vec<u8> {
     let body = body.to_string();
+    let headers: String = headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect();
     format!(
-        "HTTP/1.1 {status} Proxy\r\nContent-Type: application/json\r\n\
+        "HTTP/1.1 {status} Proxy\r\nContent-Type: application/json\r\n{headers}\
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
@@ -670,7 +682,16 @@ async fn relay(
     });
     let edit = match verdict {
         Verdict::Answer(status, body) => return client.write_all(&response(status, &body)).await,
+        Verdict::AnswerWith(status, headers, body) => {
+            return client
+                .write_all(&response_with(status, &headers, &body))
+                .await;
+        }
         Verdict::Forward => None,
+        Verdict::Hold(time) => {
+            tokio::time::sleep(time).await;
+            None
+        }
         Verdict::Edit(edit) => Some(edit),
     };
 
