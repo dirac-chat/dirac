@@ -1,46 +1,84 @@
 #!/usr/bin/env node
-// What Tauri runs before every app build (`beforeBuildCommand`): for Android,
-// the preparation of the generated project first, so no way of building it
-// skips that (an app without it has no certificate verifier and fails every
-// https request); then the web client.
+// What Tauri runs before every app build (`beforeBuildCommand`) and every dev
+// run (`beforeDevCommand`, with the argument `dev`): for Android, the
+// preparation of the generated project first, so no way of building it skips
+// that (an app without it has no certificate verifier and fails every HTTPS
+// request); then the web client, built, or served for the dev run.
 
-import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { prepareAndroid } from './prepare-android.mjs';
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { prepareAndroid } from "./prepare-android.mjs";
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+/** Prepares the generated Android project in `genDir` when `platform` is Android. */
+function prepareFor(platform, genDir, prepare) {
+  if (platform !== "android") return;
+  if (!existsSync(join(genDir, "app/build.gradle.kts"))) {
+    throw new Error(
+      `no generated Android project in ${genDir}: run tauri android init first`,
+    );
+  }
+  prepare(genDir);
+}
+
+const webDir = join(repoRoot, "web");
+const npmOptions = {
+  cwd: webDir,
+  stdio: "inherit",
+  shell: process.platform === "win32",
+};
 
 /**
- * Runs the steps for `platform` (Tauri's `TAURI_ENV_PLATFORM`). `prepare` and
- * `buildWeb` are the steps themselves, given for tests.
+ * Runs the build steps for `platform` (Tauri's `TAURI_ENV_PLATFORM`).
+ * `prepare` and `buildWeb` are the steps themselves, given for tests.
  */
 export function beforeBuild({
   platform = process.env.TAURI_ENV_PLATFORM,
-  genDir = join(repoRoot, 'src-tauri/gen/android'),
+  genDir = join(repoRoot, "src-tauri/gen/android"),
   prepare = prepareAndroid,
   buildWeb = () => {
-    const built = spawnSync('npm', ['run', 'build'], {
-      cwd: join(repoRoot, 'web'),
-      stdio: 'inherit',
-      shell: process.platform === 'win32',
-    });
-    if (built.status !== 0) throw new Error('the web client did not build');
+    const built = spawnSync("npm", ["run", "build"], npmOptions);
+    if (built.status !== 0) throw new Error("the web client did not build");
   },
 } = {}) {
-  if (platform === 'android') {
-    if (!existsSync(join(genDir, 'app/build.gradle.kts'))) {
-      throw new Error(`no generated Android project in ${genDir}: run tauri android init first`);
-    }
-    prepare(genDir);
-  }
+  prepareFor(platform, genDir, prepare);
   buildWeb();
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+/**
+ * Runs the dev steps for `platform`: the same preparation, then the web
+ * client's dev server, which Tauri leaves running, with `serverArgs` (such as
+ * `--port`). `prepare` and `startWeb` are the steps themselves, given for
+ * tests.
+ */
+export function beforeDev({
+  platform = process.env.TAURI_ENV_PLATFORM,
+  genDir = join(repoRoot, "src-tauri/gen/android"),
+  prepare = prepareAndroid,
+  startWeb = () => {
+    const server = spawn("npm", ["start"], npmOptions);
+    server.on("exit", (code, signal) => {
+      process.exitCode = code ?? (signal ? 1 : 0);
+    });
+    ["SIGINT", "SIGTERM"].forEach((signal) =>
+      process.on(signal, () => server.kill(signal)),
+    );
+  },
+} = {}) {
+  prepareFor(platform, genDir, prepare);
+  startWeb();
+}
+
+if (
+  process.argv[1] &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
   try {
-    beforeBuild();
+    if (process.argv[2] === "dev") beforeDev();
+    else beforeBuild();
   } catch (error) {
     console.error(`before-build: ${error.message}`);
     process.exitCode = 1;

@@ -173,7 +173,7 @@ try {
     Invoke-Native adb.exe ($adbArgs + @('reverse', "tcp:$Port", "tcp:$Port"))
     $liveConfigPath = Join-Path $toolRoot 'tauri-live.json'
     New-Item -ItemType Directory -Force -Path $toolRoot | Out-Null
-    $liveConfig = @{ build = @{ devUrl = $env:DIRAC_DEV_URL; beforeDevCommand = "npm --prefix web start -- --host 127.0.0.1 --port $Port --strictPort" } } | ConvertTo-Json -Depth 4
+    $liveConfig = @{ build = @{ devUrl = $env:DIRAC_DEV_URL; beforeDevCommand = "node scripts/before-build.mjs dev --host 127.0.0.1 --port $Port --strictPort" } } | ConvertTo-Json -Depth 4
     [IO.File]::WriteAllText($liveConfigPath, $liveConfig)
     $devArgs = @($cli, 'android', 'dev', '--config', $config, '--config', $liveConfigPath, '--host', '127.0.0.1') + $tauriDeviceArgs
     if (-not $RawLogs) {
