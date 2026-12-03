@@ -32,6 +32,30 @@ const pages = [];
 /** The app in a browser of its own, logged in to an account. */
 const newDevice = async (account, settings) => {
   const context = await browser.newContext();
+  // While `window.holdRoomVia` is set, the page's requests for the servers
+  // that can find a room wait in `window.heldRoomVia`, as at a backend that
+  // is busy, until `window.releaseRoomVia()` lets them go.
+  await context.addInitScript(() => {
+    // Shared workers listen on a port, a tab's own worker on itself.
+    [MessagePort, Worker].forEach(({ prototype }) => {
+      const original = prototype.postMessage;
+      // eslint-disable-next-line no-param-reassign
+      prototype.postMessage = function postMessage(...args) {
+        const [message] = args;
+        if (window.holdRoomVia && message?.t === 'req' && message.method === 'room.via') {
+          window.heldRoomVia = [...(window.heldRoomVia ?? []), () => original.apply(this, args)];
+          return undefined;
+        }
+        return original.apply(this, args);
+      };
+    });
+    window.releaseRoomVia = () => {
+      const held = window.heldRoomVia ?? [];
+      window.holdRoomVia = false;
+      window.heldRoomVia = [];
+      held.forEach((send) => send());
+    };
+  });
   // Device-wide settings as the user left them, before the app first reads
   // them.
   if (settings)
@@ -209,6 +233,54 @@ const run = async () => {
       `href="https://matrix.to/#/${details}?via=${me.server}"`
     ),
     linked.content.formatted_body
+  );
+  // Picked while its servers are still being asked for, the mention goes
+  // out with the message at once: sending never waits for them. (A wait of
+  // up to five seconds once held the message back.)
+  const outstanding = () => page.evaluate(() => (window.heldRoomVia ?? []).length);
+  await page.evaluate(() => {
+    window.holdRoomVia = true;
+  });
+  await composer.click();
+  await page.keyboard.type('and #Details');
+  await suggestions.getByRole('button', { name: 'Details' }).click(PATIENCE);
+  await mention.waitFor(PATIENCE);
+  assert.ok((await outstanding()) > 0, 'the servers of the mention were not being asked for');
+  await page.keyboard.type('at once');
+  await page.keyboard.press('Enter');
+  await mention.waitFor({ state: 'detached', timeout: 2000 });
+  assert.ok((await outstanding()) > 0, 'the servers were answered before the message went');
+  const atOnce = await eventually(async () =>
+    (
+      await friend.latest(details)
+    ).find((event) => event.content?.formatted_body?.includes('at once'))
+  );
+  assert.ok(
+    atOnce.content.formatted_body.includes(`href="https://matrix.to/#/${details}`),
+    atOnce.content.formatted_body
+  );
+  // Answered after the pick, the servers are kept with the mention, and the
+  // message sent then carries them.
+  await composer.click();
+  await page.keyboard.type('then #Details');
+  await suggestions.getByRole('button', { name: 'Details' }).click(PATIENCE);
+  await mention.waitFor(PATIENCE);
+  assert.ok((await outstanding()) > 0, 'the servers of the mention were not being asked for');
+  assert.equal(await composer.locator('[data-via]').count(), 0);
+  await page.evaluate(() => window.releaseRoomVia());
+  await composer.locator(`[data-via="${me.server}"]`).waitFor(PATIENCE);
+  await page.keyboard.type('once known');
+  await page.keyboard.press('Enter');
+  const known = await eventually(async () =>
+    (
+      await friend.latest(details)
+    ).find((event) => event.content?.formatted_body?.includes('once known'))
+  );
+  assert.ok(
+    known.content.formatted_body.includes(
+      `href="https://matrix.to/#/${details}?via=${me.server}"`
+    ),
+    known.content.formatted_body
   );
   done.via = true;
 

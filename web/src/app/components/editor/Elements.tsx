@@ -90,6 +90,7 @@ function RenderMentionElement({
           focus: selected && focused,
         })}
         contentEditable={false}
+        data-via={element.viaServers?.join(' ')}
       >
         {element.name}
       </span>

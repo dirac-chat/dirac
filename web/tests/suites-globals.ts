@@ -62,9 +62,11 @@ declare global {
     heard: any;
     heldDatabase: any;
     heldIndexFile: any;
+    heldRoomVia: any;
     heldStore: any;
     hiddenListWrites: any;
     indexLockGranted: any;
+    holdRoomVia: any;
     logout: any;
     lookedUp: any;
     lookup: any;
@@ -75,6 +77,7 @@ declare global {
     releaseIndexLock: any;
     releaseLocks: any;
     releaseOlderHub: any;
+    releaseRoomVia: any;
     releaseTake: any;
     releaseWorkerLock: any;
     removals: any;
