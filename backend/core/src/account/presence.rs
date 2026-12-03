@@ -1530,10 +1530,24 @@ async fn tell(active: &Active, state: PresenceState) {
             presence.disabled();
             return;
         }
-        // Continuwuity's answer for an account that never had presence, and
-        // for one that shares no room, its own included: a status set
-        // elsewhere then, which nobody can read, is cleared by the change.
-        Err(error) if error.matrix.as_ref().is_some_and(|m| m.status == 404) => None,
+        // Continuwuity's answer both for an account that never had presence
+        // and for one that shares no room, its own included. In a room it
+        // can only be the first, with no status to keep, and the change
+        // gives the account a presence at last (its sliding sync never
+        // does). In no room nobody can see the account's presence, and a
+        // change would clear a status set elsewhere: nothing is told, and
+        // it is looked at again a heartbeat later.
+        Err(error)
+            if error.matrix.as_ref().is_some_and(|m| m.status == 404)
+                && !client.joined_rooms().is_empty() =>
+        {
+            None
+        }
+        Err(error) if error.matrix.as_ref().is_some_and(|m| m.status == 404) => {
+            tracing::debug!("the account's own presence is not found, in no room: nothing told");
+            presence.own.lock().unwrap().paused_until = Some(Instant::now() + HEARTBEAT);
+            return;
+        }
         Err(error) => {
             own_failed(presence, error);
             return;

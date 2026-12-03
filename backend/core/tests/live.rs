@@ -8763,8 +8763,9 @@ impl Drop for OtherClient {
 
 /// The account's status message, set in another client while Dirac is in
 /// use, stays on the homeserver: every heartbeat reads it first and is
-/// taken, a heartbeat whose read failed is not sent, and signing out tells
-/// nothing.
+/// taken, a heartbeat whose read failed is not sent, a read the homeserver
+/// cannot answer for an account in no room is followed by no change, and
+/// signing out tells nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_status_set_elsewhere_stays() {
     let Some((homeserver, accounts)) = live() else {
@@ -8782,8 +8783,11 @@ async fn a_status_set_elsewhere_stays() {
     let mut ui = Ui::connect(&backend);
     let told: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
     let fail_read = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (record, fail) = (told.clone(), fail_read.clone());
+    // Continuwuity's answer for the presence of an account in no room.
+    let not_found = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (record, fail, missing) = (told.clone(), fail_read.clone(), not_found.clone());
     let proxy = Proxy::start(&homeserver, move |seen| {
+        use std::sync::atomic::Ordering::SeqCst;
         if seen.path.starts_with("/_tuwunel/") {
             // The heartbeat, on Tuwunel too.
             not_tuwunel()
@@ -8792,7 +8796,12 @@ async fn a_status_set_elsewhere_stays() {
         } else if seen.method == "PUT" {
             record.lock().unwrap().push(seen.body.clone());
             Verdict::Forward
-        } else if fail.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        } else if missing.load(SeqCst) {
+            Verdict::Answer(
+                404,
+                json!({ "errcode": "M_NOT_FOUND", "error": "Presence not found" }),
+            )
+        } else if fail.swap(false, SeqCst) {
             Verdict::Answer(500, json!({ "errcode": "M_UNKNOWN", "error": "Try again" }))
         } else {
             Verdict::Forward
@@ -8800,8 +8809,22 @@ async fn a_status_set_elsewhere_stays() {
     })
     .await;
     let viewer = login(&mut ui, &proxy.url, account).await;
-    // In a room, as people are: Continuwuity answers 404 for the presence of
-    // an account that shares no room, its own included.
+    let reads = || proxy.count("GET /_matrix/client/v3/presence/");
+    let puts = || told.lock().unwrap().len();
+
+    // In no room, the homeserver cannot say what the account's presence is
+    // (as Continuwuity cannot): nothing is told, since a change would clear
+    // a status set elsewhere, and it is looked at again a heartbeat later.
+    let window = ui
+        .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
+        .await;
+    tokio::time::sleep(std::time::Duration::from_secs(35)).await;
+    assert!(reads() >= 2, "{:?}", proxy.lines("/presence/"));
+    assert_eq!(puts(), 0, "a change after a read that failed: {:?}", told);
+
+    // In a room, as people are, the same answer can only mean the account
+    // never had presence (Continuwuity's sliding sync gives it none): the
+    // change gives it one, with no status to keep.
     ui.request::<p::RoomCreate>(
         Some(&viewer),
         CreateRoomParams {
@@ -8809,9 +8832,16 @@ async fn a_status_set_elsewhere_stays() {
         },
     )
     .await;
-    let window = ui
-        .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
-        .await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    while puts() == 0 {
+        assert!(std::time::Instant::now() < deadline, "no change in a room");
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    assert!(
+        told.lock().unwrap()[0].get("status_msg").is_none(),
+        "{told:?}"
+    );
+    not_found.store(false, std::sync::atomic::Ordering::SeqCst);
     ui.wait(window, "online", |r| {
         (r.value["presence"] == "online" || r.value["disabled"] == true).then_some(())
     })
@@ -8845,6 +8875,7 @@ async fn a_status_set_elsewhere_stays() {
     // device without hearing from it: the account is online through Dirac's
     // heartbeats alone, which the homeserver took, and the status is still
     // the one set elsewhere.
+    let lines_from = proxy.count("/presence/");
     wait_for(from + 3, 100).await;
     {
         let told = told.lock().unwrap();
@@ -8853,6 +8884,15 @@ async fn a_status_set_elsewhere_stays() {
             assert_eq!(body["status_msg"], "Out to lunch", "{told:?}");
         }
     }
+    // How long a status set elsewhere could be put back to the one read:
+    // from each read reaching the homeserver to its change reaching it.
+    let lines = proxy.lines("/presence/");
+    let windows: Vec<u128> = lines[lines_from..]
+        .windows(2)
+        .filter(|pair| pair[0].1.starts_with("GET ") && pair[1].1.starts_with("PUT "))
+        .map(|pair| pair[1].0.duration_since(pair[0].0).as_millis())
+        .collect();
+    eprintln!("read to change, per heartbeat (ms): {windows:?}");
     let seen = elsewhere.presence(&elsewhere.user_id).await;
     assert_eq!(seen["presence"], "online", "{seen}");
     assert_eq!(seen["status_msg"], "Out to lunch", "{seen}");
