@@ -93,7 +93,14 @@ impl Lab {
             why: Why::Nothing,
             floored: false,
         };
-        let me = lab.me();
+        let room = lab.joined_room(held);
+        lab.apply(room).await;
+        lab
+    }
+
+    /// A group room the account has joined, as a sync brings it first.
+    fn joined_room(&self, held: bool) -> Value {
+        let me = self.me();
         let state = vec![
             json!({
                 "type": "m.room.create", "state_key": "", "sender": FRIEND,
@@ -109,16 +116,14 @@ impl Lab {
             member(OTHER, "$other-join", 4),
             member(&me, "$my-join", 5),
         ];
-        let room = json!({
+        json!({
             "summary": { "m.joined_member_count": 3 },
             "state": { "events": state },
             "timeline": {
                 "events": if held { vec![member(&me, "$my-join", 5)] } else { vec![] },
                 "limited": false,
             },
-        });
-        lab.apply(room).await;
-        lab
+        })
     }
 
     /// Runs the account's count driver on this client and book, as the
@@ -220,12 +225,18 @@ impl Lab {
 
     /// Delivers a sync response that brings the room.
     async fn apply(&mut self, room: Value) {
+        let room_id = self.room_id.clone();
+        self.apply_to(&room_id, room).await;
+    }
+
+    /// Delivers a sync response that brings another room.
+    async fn apply_to(&mut self, room_id: &matrix_sdk::ruma::RoomId, room: Value) {
         self.pos += 1;
         self.server
             .mock_sync()
             .ok_json(json!({
                 "next_batch": format!("s{}", self.pos),
-                "rooms": { "join": { self.room_id.as_str(): room } },
+                "rooms": { "join": { room_id.as_str(): room } },
             }))
             .mock_once()
             .mount()
@@ -259,6 +270,26 @@ impl Lab {
             },
         });
         self.apply(room).await;
+    }
+
+    /// The history requests the homeserver got so far.
+    async fn history_requests(&self) -> usize {
+        let requests = self.server.server().received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|request| request.url.path().ends_with("/messages"))
+            .count()
+    }
+
+    /// History that never reaches anything, slowly: every page is empty,
+    /// leads to another and takes `delay`.
+    async fn slow_endless_history(&self, delay: Duration) {
+        self.server
+            .mock_room_messages()
+            .with_delay(delay)
+            .ok_json(json!({ "start": "gap", "end": "further", "chunk": [], "state": [] }))
+            .mount()
+            .await;
     }
 
     /// History that never reaches anything: every page is empty and leads
@@ -867,43 +898,67 @@ async fn a_thread_reply_far_back_stays_counted() {
 /// again after any number of failures.
 #[test]
 fn a_fetch_is_never_refused_for_good() {
-    use super::{Chases, How};
+    use super::{Chases, How, Position};
+    use matrix_sdk::ruma::owned_event_id;
     let chases = Chases::default();
     let room_id = owned_room_id!("!busy:example.org");
-    let receipt = Some(matrix_sdk::ruma::owned_event_id!("$read"));
-    let other = Some(matrix_sdk::ruma::owned_event_id!("$later"));
+    let read = Position {
+        receipt: Some(owned_event_id!("$read")),
+        unthreaded: vec![],
+    };
+    let later = Position {
+        receipt: Some(owned_event_id!("$later")),
+        unthreaded: vec![],
+    };
+    let mut run = 0;
     for failures in 0..100 {
-        assert_eq!(chases.begin(&room_id, &receipt), Some(failures));
-        assert_eq!(chases.begin(&room_id, &receipt), None, "twice at once");
-        Chases::finish(&chases.chased, &room_id, &receipt, How::Failed, false);
+        let (failed, this) = chases.begin(&room_id, &read).unwrap();
+        assert_eq!(failed, failures);
+        run = this;
+        assert_eq!(chases.begin(&room_id, &read), None, "twice at once");
+        Chases::finish(&chases.chased, &room_id, run, How::Failed, false);
     }
     // A run that fetched history without reaching the target is no failure;
     // reaching it starts afresh.
-    assert_eq!(chases.begin(&room_id, &receipt), Some(100));
+    assert_eq!(chases.begin(&room_id, &read), Some((100, run)));
     Chases::finish(
         &chases.chased,
         &room_id,
-        &receipt,
+        run,
         How::Short { fetched: 2000 },
         false,
     );
-    assert_eq!(chases.begin(&room_id, &receipt), Some(100));
-    Chases::finish(&chases.chased, &room_id, &receipt, How::Reached, false);
-    assert_eq!(chases.begin(&room_id, &receipt), Some(0));
-    // A new receipt starts afresh, and a run for the old one records
-    // nothing.
-    assert_eq!(chases.begin(&room_id, &other), Some(0));
-    Chases::finish(&chases.chased, &room_id, &receipt, How::Failed, false);
-    assert_eq!(chases.begin(&room_id, &other), None);
+    assert_eq!(chases.begin(&room_id, &read), Some((100, run)));
+    Chases::finish(&chases.chased, &room_id, run, How::Reached, false);
+    assert_eq!(chases.begin(&room_id, &read), Some((0, run)));
+    // A new receipt starts a new run, and the old run records nothing.
+    let (failed, other) = chases.begin(&room_id, &later).unwrap();
+    assert_eq!(failed, 0);
+    assert_ne!(other, run);
+    assert!(!Chases::current(&chases.chased, &room_id, run));
+    Chases::finish(&chases.chased, &room_id, run, How::Failed, false);
+    assert_eq!(chases.begin(&room_id, &later), None);
     // A failure is not tried again while it waits.
-    Chases::finish(&chases.chased, &room_id, &other, How::Failed, true);
+    Chases::finish(&chases.chased, &room_id, other, How::Failed, true);
     assert_eq!(
-        chases.begin(&room_id, &other),
+        chases.begin(&room_id, &later),
         None,
         "tried again while waiting"
     );
-    Chases::finish(&chases.chased, &room_id, &other, How::Waited, false);
-    assert_eq!(chases.begin(&room_id, &other), Some(1));
+    Chases::finish(&chases.chased, &room_id, other, How::Waited, false);
+    assert_eq!(chases.begin(&room_id, &later), Some((1, other)));
+    // So does a new receipt for the room as a whole, with the same receipt
+    // of the SDK.
+    let whole = Position {
+        receipt: later.receipt.clone(),
+        unthreaded: vec![owned_event_id!("$reply")],
+    };
+    let (failed, third) = chases.begin(&room_id, &whole).unwrap();
+    assert_eq!(failed, 0);
+    assert!(!Chases::current(&chases.chased, &room_id, other));
+    // Leaving the room ends its run.
+    chases.stop(&room_id);
+    assert!(!Chases::current(&chases.chased, &room_id, third));
 }
 
 #[test]
@@ -928,6 +983,8 @@ async fn mark_room_read_uses_events_ahead_of_the_book() {
     lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
     assert_eq!(lab.count().await.counts, counts(0, 0));
     let driver = lab.drive();
+    // The driver's first pass over every room.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     lab.book.publications.lock().unwrap().clear();
     lab.server
         .mock_send_read_markers()
@@ -1248,4 +1305,115 @@ async fn every_room_is_counted_once_the_list_has_settled() {
     }
     driver.abort();
     assert_eq!(published, Some(counts(1, 0)));
+}
+
+/// Paging a room back stops as soon as it no longer serves the counts: the
+/// room became exact (read up to a message the sync brought), or the
+/// account left it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetch_stops_when_it_no_longer_serves_the_count() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    let clear = |lab: &Lab| {
+        let cache = lab.client.event_cache().unwrap().clone();
+        async move { cache.clear_all_rooms().await.unwrap() }
+    };
+    clear(&lab).await;
+    lab.slow_endless_history(Duration::from_millis(200)).await;
+    let two = lab.message("$two");
+    lab.sync_with(vec![two], (1, 0), Some("gap"), None).await;
+    assert!(lab.count().await.behind);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(lab.history_requests().await > 0, "no history was fetched");
+    // Read up to a message the sync brings: exact, nothing more to fetch.
+    let three = lab.message("$three");
+    let receipt = lab.receipt("$three", None);
+    lab.sync_with(vec![three], (0, 0), None, Some(receipt))
+        .await;
+    lab.why = Why::Read;
+    assert!(!lab.count().await.behind);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let before = lab.history_requests().await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(
+        lab.history_requests().await,
+        before,
+        "fetched for an exact room"
+    );
+    // Behind again, and then left.
+    clear(&lab).await;
+    let four = lab.message("$four");
+    lab.sync_with(vec![four], (1, 0), Some("gap"), None).await;
+    assert!(lab.count().await.behind);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let room_id = lab.room_id.clone();
+    lab.book.forget(&room_id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let before = lab.history_requests().await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(
+        lab.history_requests().await,
+        before,
+        "fetched for a room left"
+    );
+}
+
+/// With every place for a page taken and a third room waiting, the user
+/// starts doing something in a timeline: no page of history starts until
+/// that is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_page_starts_while_the_user_acts_with_every_place_taken() {
+    let mut lab = Lab::new().await;
+    let rooms = [
+        lab.room_id.clone(),
+        owned_room_id!("!second:example.org"),
+        owned_room_id!("!third:example.org"),
+    ];
+    for room_id in &rooms[1..] {
+        let room = lab.joined_room(true);
+        lab.apply_to(room_id, room).await;
+    }
+    for (index, room_id) in rooms.iter().enumerate() {
+        let id = format!("$read{index}");
+        let read = lab.message(&id);
+        lab.apply_to(
+            room_id,
+            json!({ "timeline": { "events": [read], "limited": false } }),
+        )
+        .await;
+        let receipt = lab.receipt(&id, None);
+        lab.apply_to(room_id, json!({ "ephemeral": { "events": [receipt] } }))
+            .await;
+    }
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.slow_endless_history(Duration::from_millis(300)).await;
+    for (index, room_id) in rooms.iter().enumerate() {
+        let new = lab.message(&format!("$new{index}"));
+        lab.apply_to(
+            room_id,
+            json!({ "timeline": { "events": [new], "limited": true, "prev_batch": "gap" } }),
+        )
+        .await;
+    }
+    for room_id in &rooms {
+        let room = lab.client.get_room(room_id).unwrap();
+        assert!(lab.book.count(&room, &lab.rules).await.behind);
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let acting = lab.book.pacer().acting();
+    let before = lab.history_requests().await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let during = lab.history_requests().await;
+    drop(acting);
+    assert_eq!(during, before, "a page started while the user acted");
 }
