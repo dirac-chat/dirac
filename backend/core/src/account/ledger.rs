@@ -1535,6 +1535,24 @@ impl Book {
             .collect();
         let edit_targets: HashSet<OwnedEventId> =
             edits.iter().map(|edit| edit.target.clone()).collect();
+        // An edit of a message whose kept edit came from someone else cannot
+        // replace it too (only the message's sender may), also when the
+        // message is no longer held to tell.
+        let kept_senders: HashMap<OwnedEventId, String> = kept
+            .iter()
+            .filter_map(|entry| {
+                let (sender, _) = entry.edit.as_ref()?;
+                Some((entry.id.clone(), sender.clone()))
+            })
+            .collect();
+        let edits: Vec<Edit> = edits
+            .into_iter()
+            .filter(|edit| {
+                kept_senders
+                    .get(&edit.target)
+                    .is_none_or(|sender| sender == edit.sender())
+            })
+            .collect();
         let mut edited = Vec::new();
         let redacted = {
             let mut redacted: Vec<&OwnedEventId> = look.redacted.iter().collect();
@@ -1558,8 +1576,10 @@ impl Book {
             .await;
         let mut kept = kept;
         // What an earlier edit of a read message added gives way to what
-        // the edits add now; nothing, when they add nothing.
-        kept.retain(|entry| entry.edit.is_none() || !edit_targets.contains(&entry.id));
+        // the edits that may replace it add now; nothing, when they add
+        // nothing.
+        let replaced: HashSet<&OwnedEventId> = edited.iter().map(|entry| &entry.id).collect();
+        kept.retain(|entry| entry.edit.is_none() || !replaced.contains(&entry.id));
         for entry in kept.iter_mut() {
             // An unread message no longer held that a newer edit changed:
             // counted again as it reads now.

@@ -181,6 +181,51 @@ impl Lab {
         )
     }
 
+    /// A replacement of `target` from `sender`, naming the account or not.
+    fn edit_from(&mut self, sender: &str, id: &str, target: &str, mention: bool) -> Value {
+        let me = self.me();
+        let mentions = if mention {
+            json!({ "user_ids": [me] })
+        } else {
+            json!({})
+        };
+        let body = if mention {
+            "look at this"
+        } else {
+            "never mind"
+        };
+        self.message_from(
+            sender,
+            id,
+            json!({
+                "msgtype": "m.text",
+                "body": format!("* {body}"),
+                "m.mentions": mentions,
+                "m.new_content": {
+                    "msgtype": "m.text",
+                    "body": body,
+                    "m.mentions": mentions,
+                },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": target },
+            }),
+        )
+    }
+
+    /// A replacement of `target` from the account's friend that makes it
+    /// say `body`, naming nobody.
+    fn edit_saying(&mut self, id: &str, target: &str, body: &str) -> Value {
+        self.message_from(
+            FRIEND,
+            id,
+            json!({
+                "msgtype": "m.text",
+                "body": format!("* {body}"),
+                "m.new_content": { "msgtype": "m.text", "body": body },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": target },
+            }),
+        )
+    }
+
     fn reply(&mut self, id: &str, root: &str) -> Value {
         self.message_from(
             FRIEND,
@@ -1516,4 +1561,73 @@ async fn a_count_whose_receipts_keep_moving_is_not_published() {
         matches!(again, Ok(Ok(ref id)) if *id == lab.room_id),
         "not looked at again"
     );
+}
+
+/// An edit of a read message by the account's friend that names the
+/// account, counted and kept; after a gap, a replacement of the message by
+/// someone else, which may not replace it, leaves the mention counted.
+#[tokio::test]
+async fn a_replacement_by_someone_else_leaves_a_kept_mention() {
+    let mut lab = Lab::new().await;
+    let original = lab.message("$original");
+    lab.sync(vec![original], (1, 0)).await;
+    let receipt = lab.receipt("$original", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    let edit = lab.edit_from(FRIEND, "$edit", "$original", true);
+    lab.sync(vec![edit], (1, 1)).await;
+    assert_eq!(lab.count().await.counts.mentions, 1);
+    lab.book.pacer().set_open(false);
+    // What the device held is gone (the edit with it).
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    let other = lab.edit_from(OTHER, "$other", "$original", false);
+    lab.history("gap", vec![], Some("older")).await;
+    // The homeserver's own count shows no mention: what shows is the
+    // ledger's.
+    lab.sync_with(vec![other], (0, 0), Some("gap"), None).await;
+    let counting = lab.count().await;
+    assert_eq!(counting.counts.mentions, 1, "{:?}", counting.entries);
+    lab.assert_never_back();
+}
+
+/// An edit of a read message that adds one of the account's keywords
+/// counts while the edit before it is not known; once the history brings
+/// that earlier edit, which had the keyword already, the later one adds
+/// nothing.
+#[tokio::test]
+async fn an_edit_is_worked_out_again_when_an_earlier_one_arrives() {
+    let mut lab = Lab::new().await;
+    lab.rules = Arc::new(Rules::new(UnreadRules {
+        keywords: vec!["banana".to_owned()],
+        ..UnreadRules::default()
+    }));
+    let original = lab.message("$original");
+    lab.sync(vec![original], (1, 0)).await;
+    let receipt = lab.receipt("$original", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    // Read up to a first edit the device has not got, and a second edit
+    // after it.
+    let first = lab.edit_saying("$first", "$original", "banana bread");
+    let second = lab.edit_saying("$second", "$original", "banana bread!");
+    lab.history("gap", vec![first], Some("older")).await;
+    lab.history("older", vec![], None).await;
+    lab.book.pacer().set_open(false);
+    let receipt = lab.receipt("$first", None);
+    lab.sync_with(vec![second], (1, 1), Some("gap"), Some(receipt))
+        .await;
+    lab.why = Why::Read;
+    let counting = lab.count().await;
+    assert!(counting.behind);
+    assert_eq!(counting.counts.mentions, 1, "{:?}", counting.entries);
+    lab.book.pacer().set_open(true);
+    let counting = lab.settle().await;
+    assert_eq!(counting.counts, counts(0, 0), "{:?}", counting.entries);
 }

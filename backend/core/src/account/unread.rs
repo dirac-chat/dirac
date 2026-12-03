@@ -451,7 +451,12 @@ impl<'a> Tally<'a> {
     /// latest revision still shows it. Edits of a message that is unread
     /// itself (in `unread`) add nothing: the message counts as its latest
     /// revision reads. The edits of one message count once between them,
-    /// as the message they change, which goes into `counted`.
+    /// as the message they change, which goes into `counted`; a message
+    /// none of whose edits may replace it (another sender's) goes nowhere,
+    /// and what was counted for it stands. What was worked out for a message
+    /// is kept in `memo` by its edits and the replacements of it held in
+    /// memory, so one that arrives later (history fetched before the
+    /// receipt) has it worked out again.
     pub(super) async fn edits_of_read(
         &self,
         cache: &RoomEventCache,
@@ -468,11 +473,36 @@ impl<'a> Tally<'a> {
         }
         let mut counts = Counts::default();
         let mut fresh = EditMemo::new();
+        // The replacements of the messages held in memory, when something is
+        // kept that they could make stale.
+        let mut held: HashMap<OwnedEventId, Vec<(OwnedEventId, String)>> = HashMap::new();
+        if by_target.keys().any(|target| memo.contains_key(target)) {
+            let _ = cache
+                .rfind_map_event_in_memory_by(|event| {
+                    let peeked = peek(event)?;
+                    let relation = peeked.content.relates_to.as_ref()?;
+                    if relation.rel_type.as_deref() != Some("m.replace") {
+                        return None;
+                    }
+                    let target = OwnedEventId::try_from(relation.event_id.as_deref()?).ok()?;
+                    if by_target.contains_key(&target) {
+                        let id = event.event_id()?.to_owned();
+                        held.entry(target).or_default().push((id, peeked.kind));
+                    }
+                    None::<()>
+                })
+                .await;
+        }
         for (target, edits) in by_target {
-            // The same edits as last time: the chain is not read again.
+            // The same edits, and the same replacements held, as last time:
+            // the chain is not read again.
             let mut hasher = DefaultHasher::new();
             for edit in &edits {
                 (&edit.id, &edit.event_type).hash(&mut hasher);
+            }
+            if let Some(held) = held.get_mut(&target) {
+                held.sort();
+                held.hash(&mut hasher);
             }
             let key = hasher.finish();
             if let Some((at, done)) = memo.remove(&target)
@@ -496,7 +526,12 @@ impl<'a> Tally<'a> {
             let mut unread = false;
             // The latest edit that counts decides whether it is a ping.
             let mut latest: Option<(&Edit, bool)> = None;
+            let mut replacing = false;
             for edit in &edits {
+                replacing |= !matches!(
+                    chain.as_ref().map(|chain| chain.check(edit, true)),
+                    Some(Checked::Invalid)
+                );
                 let Some(traits) = self.edit_traits(chain.as_ref(), edit) else {
                     continue;
                 };
@@ -519,6 +554,9 @@ impl<'a> Tally<'a> {
                     .chain(related)
                     .all(|event| peek(event).is_some_and(|p| p.kind != "m.room.encrypted"))
             });
+            if !replacing {
+                continue;
+            }
             if let Some(edit) = edits.iter().max_by(|a, b| a.order().cmp(&b.order())) {
                 let done = Counted {
                     id: target.clone(),
@@ -630,6 +668,10 @@ impl Revision {
 impl Edit {
     fn order(&self) -> (u64, &EventId) {
         (self.ts, &self.id)
+    }
+
+    pub(super) fn sender(&self) -> &str {
+        &self.sender
     }
 }
 
