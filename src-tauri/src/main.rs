@@ -8,6 +8,8 @@ mod desktop;
 mod media_permission;
 #[cfg(target_os = "macos")]
 mod menu;
+#[cfg(desktop)]
+mod update;
 
 #[cfg(all(desktop, not(debug_assertions)))]
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -58,6 +60,7 @@ fn main() {
             desktop::set_close_to_tray_enabled,
             desktop::set_unread_badge,
             desktop::set_sends_in_hand,
+            desktop::update_install_blocked,
             desktop::set_proxy_url,
             desktop::set_calls_disabled,
             desktop::restart_app,
@@ -134,18 +137,33 @@ fn main() {
         .build(context)
         .expect("error while building tauri application");
 
-    app.run(|app, event| {
-        #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen {
-            has_visible_windows: false,
-            ..
-        } = event
-        {
-            if let Err(err) = desktop::surface_main_window(app) {
-                eprintln!("failed to surface window from macOS reopen event: {err}");
-            }
+    app.run(on_run_event);
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    // An exit the app did not ask for (`app.exit` gives a code) waits for the
+    // question when it would lose a message being prepared.
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::ExitRequested {
+        code: None, api, ..
+    } = &event
+    {
+        if desktop::hold_exit_request(app) {
+            api.prevent_exit();
         }
-    });
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::Reopen {
+        has_visible_windows: false,
+        ..
+    } = event
+    {
+        if let Err(err) = desktop::surface_main_window(app) {
+            eprintln!("failed to surface window from macOS reopen event: {err}");
+        }
+    }
 }
 
 #[cfg(all(desktop, not(debug_assertions)))]
@@ -189,21 +207,62 @@ async fn check_for_updates(app: tauri::AppHandle) -> tauri_plugin_updater::Resul
         return Ok(());
     }
 
-    update
-        .download_and_install(
-            |chunk_length, content_length| {
-                eprintln!("downloaded {chunk_length} bytes from {content_length:?}");
-            },
-            || {
-                eprintln!("update download finished");
-            },
-        )
-        .await?;
+    // Downloaded and checked first; then submissions stop and a message
+    // still being prepared is asked about, right before what closes the app
+    // (see `update`).
+    let mut steps = AppUpdate { app, update };
+    update::install(&mut steps, cfg!(target_os = "windows")).await?;
+    Ok(())
+}
 
-    #[cfg(target_os = "windows")]
-    {
-        return Ok(());
+#[cfg(all(desktop, not(debug_assertions)))]
+struct AppUpdate {
+    app: tauri::AppHandle,
+    update: tauri_plugin_updater::Update,
+}
+
+#[cfg(all(desktop, not(debug_assertions)))]
+impl update::Steps for AppUpdate {
+    type Error = tauri_plugin_updater::Error;
+
+    async fn download(&mut self) -> Result<Vec<u8>, Self::Error> {
+        // Checks the signature too.
+        self.update
+            .download(
+                |chunk_length, content_length| {
+                    eprintln!("downloaded {chunk_length} bytes from {content_length:?}");
+                },
+                || {
+                    eprintln!("update download finished");
+                },
+            )
+            .await
     }
 
-    app.restart();
+    async fn hold_submissions(&mut self) -> Option<bool> {
+        desktop::hold_submissions(&self.app).await
+    }
+
+    fn release_submissions(&mut self) {
+        desktop::release_submissions(&self.app);
+    }
+
+    fn postponed(&mut self, outcome: &update::Outcome) {
+        desktop::tell_update_postponed(
+            &self.app,
+            matches!(outcome, update::Outcome::InstalledForNextStart),
+        );
+    }
+
+    fn confirm(&mut self) -> bool {
+        desktop::confirm_losing_sends(&self.app, desktop::Leave::Restart)
+    }
+
+    fn install(&mut self, bytes: Vec<u8>) -> Result<(), Self::Error> {
+        self.update.install(bytes)
+    }
+
+    fn restart(&mut self) {
+        self.app.restart();
+    }
 }

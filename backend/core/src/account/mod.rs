@@ -345,9 +345,53 @@ pub(crate) struct Inner {
     sso_waiting: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     /// Stops each upload in flight that has a progress name, by name:
     /// `media.upload`, and `timeline.sendAttachment` with `direct`.
-    uploads: Mutex<std::collections::HashMap<String, futures_util::future::AbortHandle>>,
+    uploads: Mutex<Uploads>,
     /// Stops each `room.mentions` look that has a `scan` name, by name.
     scans: Mutex<std::collections::HashMap<String, futures_util::future::AbortHandle>>,
+}
+
+/// The uploads in flight that have a progress name, each attempt with a
+/// handle of its own: an attempt that ends never takes the handle of a later
+/// one under the same name (the upload of a tab that took over for one that
+/// closed).
+#[derive(Default)]
+struct Uploads {
+    attempts: u64,
+    by_name: std::collections::HashMap<String, (u64, futures_util::future::AbortHandle)>,
+}
+
+impl Uploads {
+    /// Records an attempt, and returns what tells it apart.
+    fn start(&mut self, name: String, abort: futures_util::future::AbortHandle) -> u64 {
+        self.attempts += 1;
+        self.by_name.insert(name, (self.attempts, abort));
+        self.attempts
+    }
+
+    /// The attempt is over, or claims the name for its result: forgets its
+    /// handle. Says whether the handle was still the attempt's (not
+    /// cancelled, not taken over by a later attempt).
+    fn end(&mut self, name: &str, attempt: u64) -> bool {
+        if self
+            .by_name
+            .get(name)
+            .is_some_and(|(own, _)| *own == attempt)
+        {
+            self.by_name.remove(name);
+            return true;
+        }
+        false
+    }
+
+    /// Takes the handle of the upload under `name`, to stop it.
+    fn cancel(&mut self, name: &str) -> Option<futures_util::future::AbortHandle> {
+        self.by_name.remove(name).map(|(_, abort)| abort)
+    }
+
+    /// Takes the handles of all uploads.
+    fn drain(&mut self) -> Vec<futures_util::future::AbortHandle> {
+        self.by_name.drain().map(|(_, (_, abort))| abort).collect()
+    }
 }
 
 #[derive(Clone)]
@@ -429,14 +473,14 @@ impl AccountBackend {
         };
         if let Some(name) = direct {
             let (abort, registration) = futures_util::future::AbortHandle::new_pair();
-            if let Some(name) = &name {
-                inner.uploads.lock().unwrap().insert(name.clone(), abort);
-            }
+            let attempt = name
+                .as_ref()
+                .map(|name| inner.uploads.lock().unwrap().start(name.clone(), abort));
             spawn(async move {
                 let key = key.unwrap_or_else(|| inner.slot.clone());
                 // Stopping drops the upload, and with it its request.
                 let result = futures_util::future::Abortable::new(
-                    inner.upload(&conn, &key, request),
+                    inner.upload(&conn, &key, request, attempt),
                     registration,
                 )
                 .await
@@ -446,8 +490,8 @@ impl AccountBackend {
                         "the upload was cancelled",
                     ))
                 });
-                if let Some(name) = name {
-                    inner.uploads.lock().unwrap().remove(&name);
+                if let (Some(name), Some(attempt)) = (name, attempt) {
+                    inner.uploads.lock().unwrap().end(&name, attempt);
                 }
                 conn.respond(id, result);
             });
@@ -487,7 +531,7 @@ impl AccountBackend {
             return;
         }
         if let Request::MediaCancelUpload(params) = request {
-            if let Some(abort) = inner.uploads.lock().unwrap().remove(&params.progress) {
+            if let Some(abort) = inner.uploads.lock().unwrap().cancel(&params.progress) {
                 abort.abort();
             }
             conn.respond(id, reply::<MediaCancelUpload>(()));
@@ -615,13 +659,7 @@ impl Inner {
     /// Stops every upload in flight, for a session that ends: nothing of it
     /// goes out anymore.
     pub(super) fn stop_uploads(&self) {
-        let uploads: Vec<_> = self
-            .uploads
-            .lock()
-            .unwrap()
-            .drain()
-            .map(|(_, abort)| abort)
-            .collect();
+        let uploads = self.uploads.lock().unwrap().drain();
         for abort in uploads {
             abort.abort();
         }
@@ -629,8 +667,15 @@ impl Inner {
 
     /// `media.upload`, or `timeline.sendAttachment` with `direct`. With a
     /// progress name, the connection that asked hears how far the upload got
-    /// through `uploadProgress` events.
-    async fn upload(&self, conn: &Arc<Connection>, key: &str, request: Request) -> Result<Value> {
+    /// through `uploadProgress` events. `attempt` tells this attempt apart
+    /// from others under the same name.
+    async fn upload(
+        &self,
+        conn: &Arc<Connection>,
+        key: &str,
+        request: Request,
+        attempt: Option<u64>,
+    ) -> Result<Value> {
         let take = |id: String| async move {
             self.host
                 .take_file(&id)
@@ -680,9 +725,9 @@ impl Inner {
                 };
                 let active = self.active().await?;
                 let name = params.direct.clone();
-                let claim = || match name {
-                    Some(name) => self.uploads.lock().unwrap().remove(&name).is_some(),
-                    None => true,
+                let claim = || match (name, attempt) {
+                    (Some(name), Some(attempt)) => self.uploads.lock().unwrap().end(&name, attempt),
+                    _ => true,
                 };
                 reply::<TimelineSendAttachment>(
                     active
@@ -1048,6 +1093,9 @@ impl Inner {
                 Subscribe::Members(p) => active.members_stream(p, emitter).await,
                 Subscribe::RoomState(p) => active.room_state_stream(p, emitter).await,
                 Subscribe::Typing(p) => active.typing_stream(p, emitter).await,
+                Subscribe::SendQueueWaitStream(p) => {
+                    active.send_queue_wait_stream(p, emitter).await
+                }
                 Subscribe::EventChangesStream(p) => active.event_changes_stream(p, emitter).await,
                 Subscribe::Notifications(_) => active.notifications_stream(emitter).await,
                 Subscribe::Devices(_) => active.devices_stream(emitter).await,
@@ -1089,7 +1137,27 @@ mod tests {
 
     use matrix_sdk::executor::spawn;
 
-    use super::{Tasks, stop_within};
+    use super::{Tasks, Uploads, stop_within};
+
+    #[test]
+    fn an_upload_that_ends_leaves_a_later_one_under_its_name_alone() {
+        let handle = || futures_util::future::AbortHandle::new_pair().0;
+        let mut uploads = Uploads::default();
+        let closed_tab = uploads.start("progress".into(), handle());
+        // The tab that took over starts the upload again under the same name.
+        let took_over = uploads.start("progress".into(), handle());
+
+        // The first attempt fails late: the second keeps its handle, and
+        // claims its result.
+        assert!(!uploads.end("progress", closed_tab));
+        assert!(uploads.end("progress", took_over));
+        assert!(!uploads.end("progress", took_over), "claimed once");
+
+        // A cancelled upload cannot claim its result.
+        let cancelled = uploads.start("other".into(), handle());
+        assert!(uploads.cancel("other").is_some());
+        assert!(!uploads.end("other", cancelled));
+    }
 
     #[tokio::test]
     async fn a_task_handed_to_a_stopped_account_stops_at_once() {

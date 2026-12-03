@@ -1717,6 +1717,23 @@ replyTo?: string,
  */
 txnId?: string, };
 
+/**
+ * What a room's queue waits for after a failure it tries again by itself
+ * stopped it: the messages it holds show as `recoverable` failures until it
+ * starts again.
+ */
+export type SendQueueWait = {
+/**
+ * When it tries again at the latest, in milliseconds since the epoch.
+ */
+until: number,
+/**
+ * Whether it waits for the homeserver to answer sync, which tells
+ * whether the room turned encryption on while this device was offline,
+ * rather than for a pause between tries. It tries at `until` anyway.
+ */
+forHomeserver: boolean, };
+
 export type SendState = { "t": "pending", progress?: Progress, } | { "t": "failed", recoverable: boolean, error: string,
 /**
  * The homeserver refused a file as larger than it takes.
@@ -2324,6 +2341,7 @@ export interface Streams {
   'members': { params: RoomParams; shape: 'keyed'; item: Member; snapshot: Array<Member>; op: KeyedOp<Member> };
   'roomState': { params: RoomStateParams; shape: 'keyed'; item: RoomStateEvent; snapshot: Array<RoomStateEvent>; op: KeyedOp<RoomStateEvent> };
   'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
+  'sendQueueWait': { params: RoomParams; shape: 'value'; item: SendQueueWait | null; snapshot: SendQueueWait | null; op: never };
   'eventChanges': { params: RoomParams; shape: 'value'; item: EventChanges; snapshot: EventChanges; op: never };
   'devices': { params: Empty; shape: 'keyed'; item: Device; snapshot: Array<Device>; op: KeyedOp<Device> };
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
@@ -2448,6 +2466,7 @@ export const STREAMS = {
   'members': { scope: 'account', shape: 'keyed', key: 'userId' },
   'roomState': { scope: 'account', shape: 'keyed', key: 'stateKey' },
   'typing': { scope: 'account', shape: 'value' },
+  'sendQueueWait': { scope: 'account', shape: 'value' },
   'eventChanges': { scope: 'account', shape: 'value' },
   'devices': { scope: 'account', shape: 'keyed', key: 'deviceId' },
   'verification': { scope: 'account', shape: 'value' },

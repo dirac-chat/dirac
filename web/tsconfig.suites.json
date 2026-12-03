@@ -19,5 +19,6 @@
       "/src/*": ["./src/*"]
     }
   },
-  "include": ["src/**/*.d.ts", "tests/suites.d.ts", "tests/**/*.mjs"]
+  "include": ["src/**/*.d.ts", "tests/suites-globals.ts", "tests/**/*.mjs"],
+  "references": [{ "path": "./tsconfig.harness.json" }]
 }

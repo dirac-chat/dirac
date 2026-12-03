@@ -211,6 +211,82 @@ test("a tab that lets go of an account's records leaves them to another tab", as
   assert.deepEqual(await first.takeJournalRecords(account, DEVICE), []);
 });
 
+test('a take answered after the tab let go of the account still leaves the records to another tab', async () => {
+  const account = newAccount();
+  const first = await openTab();
+  const second = await openTab();
+  await write(second, account, 'late');
+
+  // The first tab starts taking the account's records up: the question which
+  // tabs are open is held.
+  const { locks } = navigator;
+  const query = locks.query.bind(locks);
+  let answer = () => {};
+  const asked = new Promise<void>((resolve) => {
+    locks.query = () =>
+      new Promise((answered) => {
+        answer = () => {
+          locks.query = query;
+          answered(query());
+        };
+        resolve();
+      });
+  });
+  const taking = first.takeJournalRecords(account, DEVICE);
+  await asked;
+
+  // It shows another account before the answer comes, and lets go.
+  const releasing = first.releaseJournalRecords(account, () => false);
+  answer();
+  assert.deepEqual(ids(await taking), ['late']);
+  await releasing;
+
+  // The take, answered late, did not keep the record from the other tab.
+  assert.deepEqual(ids(await second.takeJournalRecords(account, DEVICE)), ['late']);
+});
+
+test("another tab's submissions are what a later message of this tab waits behind", async () => {
+  const account = newAccount();
+  const mine = await openTab();
+  const other = await openTab();
+  const closed = await openTab();
+  // Taking up holds a tab's lock, as a tab showing the account does; the
+  // closed tab never did.
+  await mine.takeJournalRecords(account, DEVICE);
+  await other.takeJournalRecords(account, DEVICE);
+  const now = Date.now();
+  await write(other, account, 'open', now - 3);
+  await write(closed, account, 'left', now - 2);
+  await write(mine, account, 'own', now - 1);
+
+  const seen = async () =>
+    (await mine.otherTabsSubmissions(account)).map((found) => [found.entryId, found.left]);
+  assert.deepEqual(await seen(), [
+    ['open', false],
+    ['left', true],
+  ]);
+
+  // One handed over entirely holds nothing back.
+  await other.markJournalIssued(account, 'open', 1);
+  assert.deepEqual(await seen(), [['left', true]]);
+
+  // A closed tab is gone at once; an open one is not.
+  const controller = new AbortController();
+  await mine.tabGone(closed.TAB_ID, controller.signal);
+  let otherGone = false;
+  mine.tabGone(other.TAB_ID, controller.signal).then(
+    () => {
+      otherGone = true;
+    },
+    () => undefined
+  );
+  await new Promise((resolve) => {
+    setTimeout(resolve, 50);
+  });
+  assert.equal(otherGone, false);
+  controller.abort();
+});
+
 test('a submission older than seven days is deleted, in any account', async () => {
   const account = newAccount();
   const other = newAccount();

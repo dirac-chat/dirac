@@ -6,19 +6,29 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Mutex, OnceLock,
+        mpsc, Mutex, OnceLock, PoisonError,
     },
+    time::Duration,
 };
 use tauri::{
     menu::{
         CheckMenuItem, CheckMenuItemBuilder, Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem,
     },
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    App, AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent,
+    App, AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindowBuilder, Window,
+    WindowEvent,
 };
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 
 const DESKTOP_SETTINGS_EVENT: &str = "desktop-settings-changed";
+/// Tells the windows that an update is being installed (`true`), or that its
+/// installation stopped (`false`).
+const UPDATE_INSTALLING_EVENT: &str = "update-installing";
+/// How long the installation waits for the main window to say it stopped
+/// taking submissions. Without its answer the update is not installed now.
+const UPDATE_BLOCK_WAIT: Duration = Duration::from_secs(3);
 const DESKTOP_SETTINGS_FILE: &str = "desktop-settings.json";
 pub const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_ID: &str = "main";
@@ -26,11 +36,16 @@ const TRAY_TOGGLE_VISIBILITY_ID: &str = "tray-toggle-visibility";
 const TRAY_CLOSE_TO_TRAY_ID: &str = "tray-close-to-tray";
 const TRAY_DISABLE_PROXY_ID: &str = "tray-disable-proxy";
 const TRAY_QUIT_ID: &str = "tray-quit";
+/// The Quit of the app menu on macOS: ours, so that it asks as the tray's
+/// Quit does.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const APP_QUIT_ID: &str = "app-quit";
 const TRAY_SHOW_LABEL: &str = "Show";
 const TRAY_HIDE_LABEL: &str = "Hide to Tray";
 const PROMPT_HIDE_LABEL: &str = "Hide to Tray";
 const PROMPT_QUIT_LABEL: &str = "Quit";
 const PROMPT_QUIT_ANYWAY_LABEL: &str = "Quit anyway";
+const PROMPT_RESTART_ANYWAY_LABEL: &str = "Restart anyway";
 const PROMPT_CANCEL_LABEL: &str = "Cancel";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,6 +119,10 @@ pub struct DesktopState {
     // quitting: one this device could not write down, or a file it is
     // uploading straight away.
     sends_in_hand: AtomicBool,
+    // While an update is being installed: where the main window says that it
+    // stopped taking submissions, and whether it is still preparing a
+    // message that closing the app would lose.
+    update_block_ack: Mutex<Option<mpsc::Sender<bool>>>,
     quit_prompt_open: AtomicBool,
     tray: Option<TrayState>,
     // The proxy the webview was actually created with; differs from the saved
@@ -166,9 +185,7 @@ pub fn set_calls_disabled(
 
 #[tauri::command]
 pub fn restart_app(app: AppHandle, state: State<'_, DesktopState>) {
-    // Mark as quitting so the close-to-tray handler lets the window die.
-    state.is_quitting.store(true, Ordering::SeqCst);
-    app.restart();
+    request_app_leave(&app, &state, Leave::Restart);
 }
 
 #[tauri::command]
@@ -183,6 +200,81 @@ pub fn set_close_to_tray_enabled(
 #[tauri::command]
 pub fn set_sends_in_hand(state: tauri::State<'_, DesktopState>, pending: bool) {
     state.sends_in_hand.store(pending, Ordering::SeqCst);
+}
+
+/// The main window has stopped taking submissions for an update being
+/// installed (see [`hold_submissions`]); `in_hand` says whether it is still
+/// preparing a message that closing the app would lose.
+#[tauri::command]
+pub fn update_install_blocked(state: tauri::State<'_, DesktopState>, in_hand: bool) {
+    let ack = state
+        .update_block_ack
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(ack) = ack.as_ref() {
+        let _ = ack.send(in_hand);
+    }
+}
+
+/// Stops the windows taking submissions while an update is installed, and
+/// waits until the main window says it has, so that nothing submitted can
+/// fall between the last question about a message being prepared and the
+/// installer closing the app. Returns whether a message would be lost, as
+/// the window knew it then; `None` when it did not answer in time, or the
+/// windows could not be told.
+#[cfg_attr(debug_assertions, allow(dead_code))]
+pub async fn hold_submissions(app: &AppHandle) -> Option<bool> {
+    let state = app.try_state::<DesktopState>()?;
+    let (ack, acked) = mpsc::channel();
+    *state
+        .update_block_ack
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(ack);
+    if let Err(err) = app.emit(UPDATE_INSTALLING_EVENT, true) {
+        eprintln!("failed to stop the windows taking submissions: {err}");
+        return None;
+    }
+    let answer =
+        tauri::async_runtime::spawn_blocking(move || acked.recv_timeout(UPDATE_BLOCK_WAIT).ok())
+            .await
+            .ok()
+            .flatten();
+    if answer.is_none() {
+        eprintln!("the main window did not say it stopped taking submissions");
+    }
+    answer
+}
+
+/// Tells the person that an update is not installed now, for the main
+/// window did not answer: on Windows it is offered again at the next start,
+/// elsewhere it is installed and takes effect then.
+#[cfg_attr(debug_assertions, allow(dead_code))]
+pub fn tell_update_postponed(app: &AppHandle, installed: bool) {
+    let message = if installed {
+        "The update is installed. It takes effect the next time Dirac starts."
+    } else {
+        "Dirac could not get ready to install the update now. It is offered again the next time Dirac starts."
+    };
+    app.dialog()
+        .message(message)
+        .title("Update")
+        .kind(MessageDialogKind::Info)
+        .show(|_| {});
+}
+
+/// Lets the windows take submissions again: the update is not installed
+/// after all.
+#[cfg_attr(debug_assertions, allow(dead_code))]
+pub fn release_submissions(app: &AppHandle) {
+    if let Some(state) = app.try_state::<DesktopState>() {
+        *state
+            .update_block_ack
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+    if let Err(err) = app.emit(UPDATE_INSTALLING_EVENT, false) {
+        eprintln!("failed to let the windows take submissions again: {err}");
+    }
 }
 
 #[tauri::command]
@@ -219,6 +311,7 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         is_quitting: AtomicBool::new(false),
         close_prompt_open: AtomicBool::new(false),
         sends_in_hand: AtomicBool::new(false),
+        update_block_ack: Mutex::new(None),
         quit_prompt_open: AtomicBool::new(false),
         tray,
         launch_proxy_url,
@@ -371,8 +464,8 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         return;
     }
 
-    if event.id() == TRAY_QUIT_ID {
-        request_app_exit(app, &state);
+    if event.id() == TRAY_QUIT_ID || event.id() == APP_QUIT_ID {
+        request_app_leave(app, &state, Leave::Quit);
     }
 }
 
@@ -384,8 +477,8 @@ fn disable_proxy_and_restart(app: &AppHandle, state: &DesktopState) -> tauri::Re
     update_settings(app, state, |settings| {
         settings.proxy_url = None;
     })?;
-    state.is_quitting.store(true, Ordering::SeqCst);
-    app.restart()
+    request_app_leave(app, state, Leave::Restart);
+    Ok(())
 }
 
 pub fn handle_tray_icon_event(app: &AppHandle, event: TrayIconEvent) {
@@ -435,7 +528,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
         };
 
         if !close_to_tray_enabled {
-            request_app_exit(window.app_handle(), &state);
+            request_app_leave(window.app_handle(), &state, Leave::Quit);
             return;
         }
 
@@ -496,7 +589,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
                         eprintln!("failed to persist close warning state: {err}");
                     }
 
-                    request_app_exit(&app, &state);
+                    request_app_leave(&app, &state, Leave::Quit);
                 }
                 _ => {}
             }
@@ -515,9 +608,18 @@ fn handle_toggle_visibility(app: &AppHandle) -> tauri::Result<()> {
     }
 }
 
-fn request_app_exit(app: &AppHandle, state: &DesktopState) {
+/// Quitting, or restarting (a new proxy, an installed update).
+#[derive(Clone, Copy)]
+pub enum Leave {
+    Quit,
+    Restart,
+}
+
+/// Quits or restarts, after asking when that would lose a message the web
+/// client is still preparing.
+fn request_app_leave(app: &AppHandle, state: &DesktopState, leave: Leave) {
     if !state.sends_in_hand.load(Ordering::SeqCst) {
-        exit_app(app, state);
+        leave_app(app, state, leave);
         return;
     }
     if state
@@ -529,36 +631,73 @@ fn request_app_exit(app: &AppHandle, state: &DesktopState) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        let quit = app
-            .dialog()
-            .message(
-                "Dirac is still preparing a message to send. If you quit now, the message is lost.",
-            )
-            .title("Quit before the message is sent?")
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                PROMPT_QUIT_ANYWAY_LABEL.to_string(),
-                PROMPT_CANCEL_LABEL.to_string(),
-            ))
-            .blocking_show_with_result();
+        let confirmed = confirm_losing_sends(&app, leave);
         let Some(state) = app.try_state::<DesktopState>() else {
             return;
         };
         state.quit_prompt_open.store(false, Ordering::SeqCst);
-        let quit = match quit {
-            MessageDialogResult::Ok | MessageDialogResult::Yes => true,
-            MessageDialogResult::Custom(choice) => choice == PROMPT_QUIT_ANYWAY_LABEL,
-            _ => false,
-        };
-        if quit {
-            exit_app(&app, &state);
+        if confirmed {
+            leave_app(&app, &state, leave);
         }
     });
 }
 
-fn exit_app(app: &AppHandle, state: &DesktopState) {
+/// For an exit the app did not ask for itself (on macOS, the event loop
+/// ending without a code): when it would lose a message the web client is
+/// still preparing, asks as a Quit does, and says to hold the exit. Quit
+/// from the Dock never comes here: the windowing library ends the app
+/// without an exit request, so that Quit cannot ask.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn hold_exit_request(app: &AppHandle) -> bool {
+    let Some(state) = app.try_state::<DesktopState>() else {
+        return false;
+    };
+    if state.is_quitting.load(Ordering::SeqCst) || !state.sends_in_hand.load(Ordering::SeqCst) {
+        return false;
+    }
+    request_app_leave(app, &state, Leave::Quit);
+    true
+}
+
+/// Asks whether to quit or restart although a message being prepared is then
+/// lost. Blocks until answered: never on the main thread.
+pub fn confirm_losing_sends(app: &AppHandle, leave: Leave) -> bool {
+    let (title, message, confirm) = match leave {
+        Leave::Quit => (
+            "Quit before the message is sent?",
+            "Dirac is still preparing a message to send. If you quit now, the message is lost.",
+            PROMPT_QUIT_ANYWAY_LABEL,
+        ),
+        Leave::Restart => (
+            "Restart before the message is sent?",
+            "Dirac is still preparing a message to send. If you restart now, the message is lost.",
+            PROMPT_RESTART_ANYWAY_LABEL,
+        ),
+    };
+    let answer = app
+        .dialog()
+        .message(message)
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            confirm.to_string(),
+            PROMPT_CANCEL_LABEL.to_string(),
+        ))
+        .blocking_show_with_result();
+    match answer {
+        MessageDialogResult::Ok | MessageDialogResult::Yes => true,
+        MessageDialogResult::Custom(choice) => choice == confirm,
+        _ => false,
+    }
+}
+
+fn leave_app(app: &AppHandle, state: &DesktopState, leave: Leave) {
+    // Marked first, so that the close-to-tray handler lets the window go.
     state.is_quitting.store(true, Ordering::SeqCst);
-    app.exit(0);
+    match leave {
+        Leave::Quit => app.exit(0),
+        Leave::Restart => app.restart(),
+    }
 }
 
 fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
@@ -597,8 +736,11 @@ fn update_tray_toggle_visibility_label(app: &AppHandle, visible: bool) -> tauri:
         return Ok(());
     };
 
-    tray.toggle_visibility_item
-        .set_text(if visible { TRAY_HIDE_LABEL } else { TRAY_SHOW_LABEL })
+    tray.toggle_visibility_item.set_text(if visible {
+        TRAY_HIDE_LABEL
+    } else {
+        TRAY_SHOW_LABEL
+    })
 }
 
 fn set_close_to_tray_enabled_inner(
@@ -1105,8 +1247,7 @@ fn macos_major_version() -> Option<u32> {
 
 fn save_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::Result<()> {
     let path = settings_path(app)?;
-    let contents = serde_json::to_vec_pretty(settings)
-        .map_err(|err| io::Error::new(io::ErrorKind::Other, err))?;
+    let contents = serde_json::to_vec_pretty(settings).map_err(io::Error::other)?;
     write_private(&path, &contents)?;
     Ok(())
 }
@@ -1118,9 +1259,8 @@ fn settings_path(app: &AppHandle) -> tauri::Result<PathBuf> {
 }
 
 fn main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
-    app.get_webview_window(MAIN_WINDOW_LABEL).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, "main window not found").into()
-    })
+    app.get_webview_window(MAIN_WINDOW_LABEL)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "main window not found").into())
 }
 
 /// Reflect unread/ping state on the OS taskbar, dock, or tray — the desktop
@@ -1162,7 +1302,11 @@ fn apply_unread_badge(app: &AppHandle, unread: bool, ping: u32) -> tauri::Result
         #[cfg(target_os = "linux")]
         {
             // Unity-style launchers render a numeric badge; only pings carry a count.
-            window.set_badge_count(if ping > 0 { Some(i64::from(ping)) } else { None })?;
+            window.set_badge_count(if ping > 0 {
+                Some(i64::from(ping))
+            } else {
+                None
+            })?;
         }
     }
 
@@ -1254,12 +1398,10 @@ fn build_tray(
 ) -> tauri::Result<TrayState> {
     let toggle_visibility_item =
         MenuItemBuilder::with_id(TRAY_TOGGLE_VISIBILITY_ID, TRAY_HIDE_LABEL).build(app)?;
-    let close_to_tray_item = CheckMenuItemBuilder::with_id(
-        TRAY_CLOSE_TO_TRAY_ID,
-        "Keep running when window is closed",
-    )
-    .checked(close_to_tray_enabled)
-    .build(app)?;
+    let close_to_tray_item =
+        CheckMenuItemBuilder::with_id(TRAY_CLOSE_TO_TRAY_ID, "Keep running when window is closed")
+            .checked(close_to_tray_enabled)
+            .build(app)?;
     let quit_item = MenuItemBuilder::with_id(TRAY_QUIT_ID, "Quit").build(app)?;
     let separator = PredefinedMenuItem::separator(app)?;
 

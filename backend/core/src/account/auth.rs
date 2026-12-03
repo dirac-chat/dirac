@@ -1431,6 +1431,7 @@ impl Inner {
         active.keep(spawn(super::reconcile::own_membership_task(active.clone())));
         active.keep(spawn(super::warm::warm_task(active.clone())));
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
+        active.keep(spawn(super::send_queue::follow_sync(active.clone())));
         active.keep(spawn(super::send_queue::release(active.clone())));
         // A change of recovery key that the last run left half done.
         let settling = active.clone();

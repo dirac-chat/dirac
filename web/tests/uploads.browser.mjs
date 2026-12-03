@@ -118,6 +118,122 @@ const run = async (first) => {
     const b = list.indexOf(later);
     return a >= 0 && b >= 0 && a < b;
   };
+  const card = (text, tab = page) => tab.locator('[data-outbox-entry]').filter({ hasText: text });
+  /** Waits for a cancelled message's text in the composer, and clears it. */
+  const clearComposer = async (text) => {
+    await composer.getByText(text).waitFor(PATIENCE);
+    // Key by key: WebKit's editor selects nothing on Control+A.
+    await composer.click();
+    await page.keyboard.press('End');
+    for (let i = 0; i < text.length; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await page.keyboard.press('Backspace');
+    }
+    await eventually(async () => !(await composer.innerText()).includes(text));
+  };
+  /** Sends a text from the composer of a tab of the app. */
+  const sendText = async (text, tab = page) => {
+    await tab.locator('[data-editable-name="RoomInput"]').click();
+    await tab.keyboard.type(text);
+    await tab.keyboard.press('Enter');
+  };
+  /**
+   * Holds the page's preparation of attachments where a step says: the
+   * thumbnails of pictures (\`canvas.toBlob\`), or the handing of one named
+   * file's bytes to the backend. Every file and blob handed over is listed,
+   * by name, or by type and size for a thumbnail.
+   */
+  const barrier = async (tab = page) => {
+    await tab.evaluate(() => {
+      if (window.preparation) return;
+      /** @type {Window['preparation']} */
+      const b = {
+        thumbnails: false,
+        heldThumbnails: /** @type {(() => void)[]} */ ([]),
+        stageFile: /** @type {string | undefined} */ (undefined),
+        heldStage: /** @type {(() => void) | undefined} */ (undefined),
+        staged: /** @type {string[]} */ ([]),
+        release() {
+          b.thumbnails = false;
+          b.stageFile = undefined;
+          b.heldThumbnails.splice(0).forEach((go) => go());
+          b.heldStage?.();
+          b.heldStage = undefined;
+        },
+      };
+      window.preparation = b;
+      const { toBlob } = HTMLCanvasElement.prototype;
+      HTMLCanvasElement.prototype.toBlob = function held(callback, ...rest) {
+        if (!b.thumbnails) {
+          toBlob.call(this, callback, ...rest);
+          return;
+        }
+        b.heldThumbnails.push(() => toBlob.call(this, callback, ...rest));
+      };
+      const { arrayBuffer } = Blob.prototype;
+      Blob.prototype.arrayBuffer = function read() {
+        // The transport reads a file's bytes only to hand them over.
+        if (!/webTransport/.test(new Error().stack ?? '')) return arrayBuffer.call(this);
+        const name = this instanceof File ? this.name : `${this.type} ${this.size}`;
+        b.staged.push(name);
+        if (name !== b.stageFile) return arrayBuffer.call(this);
+        return new Promise((resolve) => {
+          b.heldStage = () => resolve(arrayBuffer.call(this));
+        });
+      };
+    });
+    const state = () =>
+      tab.evaluate(() => {
+        const b = window.preparation;
+        return {
+          thumbnails: b.heldThumbnails.length,
+          stage: !!b.heldStage,
+          staged: /** @type {string[]} */ ([...b.staged]),
+        };
+      });
+    return {
+      state,
+      holdThumbnails: () =>
+        tab.evaluate(() => {
+          window.preparation.thumbnails = true;
+        }),
+      holdStage: (/** @type {string} */ name) =>
+        tab.evaluate((n) => {
+          window.preparation.stageFile = n;
+        }, name),
+      release: () => tab.evaluate(() => window.preparation.release()),
+    };
+  };
+  /** Whether a submission written down on this device mentions `text`. */
+  const journalHas = (text) =>
+    page.evaluate(
+      (t) =>
+        new Promise((resolve, reject) => {
+          const open = indexedDB.open('dirac-submissions');
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const db = open.result;
+            const all = db
+              .transaction('submissions', 'readonly')
+              .objectStore('submissions')
+              .getAll();
+            all.onerror = () => reject(all.error);
+            all.onsuccess = () => {
+              db.close();
+              resolve(all.result.some((record) => JSON.stringify(record).includes(t)));
+            };
+          };
+        }),
+      text
+    );
+  /** Attaches files and sends them with a caption. */
+  const sendFiles = async (files, caption, tab = page) => {
+    const chooser = tab.waitForEvent('filechooser');
+    await tab.getByRole('button', { name: 'Attach' }).click();
+    await (await chooser).setFiles(files);
+    await tab.getByText(files.at(-1).name).first().waitFor(PATIENCE);
+    await sendText(caption, tab);
+  };
 
   // A file shows in the timeline at once, from the device, while its upload
   // is held; cancelling it means the homeserver never gets the message.
@@ -246,25 +362,33 @@ const run = async (first) => {
 
   // Several files and their text go out in the order they were sent, and a
   // text sent right after them comes after them.
+  // Their preparation is held until the text is in, so the text cannot
+  // overtake them by being quicker.
   {
-    const chooser = page.waitForEvent('filechooser');
-    await page.getByRole('button', { name: 'Attach' }).click();
-    await (
-      await chooser
-    ).setFiles(
+    const preparation = await barrier();
+    await preparation.holdThumbnails();
+    await sendFiles(
       ['one.png', 'two.png', 'three.png'].map((name, index) => ({
         name,
         mimeType: 'image/png',
         buffer: png(32 + index, [60 * index, 120, 30]),
-      }))
+      })),
+      'three files'
     );
-    await page.getByText('three.png').first().waitFor(PATIENCE);
-    await composer.click();
-    await page.keyboard.type('three files');
-    await page.keyboard.press('Enter');
-    await composer.click();
-    await page.keyboard.type('right after the files');
-    await page.keyboard.press('Enter');
+    await eventually(async () => (await preparation.state()).thumbnails === 3);
+    await sendText('right after the files');
+    await card('right after the files')
+      .getByText('Waiting for the message above')
+      .waitFor(PATIENCE);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1000);
+    });
+    const early = await order();
+    assert.ok(
+      !['one.png', 'three files', 'right after the files'].some((body) => early.includes(body)),
+      `sent while held: ${early}`
+    );
+    await preparation.release();
     await eventually(async () => (await withBody('right after the files')).length === 1, {
       timeout: 60_000,
     });
@@ -280,6 +404,124 @@ const run = async (first) => {
         `${earlier} before ${later}: ${sentInOrder}`
       );
     });
+  }
+
+  // A message cancelled while it is prepared is not handed over at all, nor
+  // is a picture's thumbnail once the picture itself was cancelled while
+  // being handed over.
+  {
+    // A lossless WebP of one pixel: pictures in WebP always get a thumbnail.
+    const webp = Buffer.from('UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==', 'base64');
+    const preparation = await barrier();
+    await preparation.holdThumbnails();
+    await sendFiles(
+      [{ name: 'prepared.webp', mimeType: 'image/webp', buffer: webp }],
+      'cancelled while prepared'
+    );
+    await eventually(async () => (await preparation.state()).thumbnails === 1);
+    await card('cancelled while prepared').getByRole('button', { name: 'Cancel message' }).click();
+    await card('cancelled while prepared').waitFor({ state: 'detached', ...PATIENCE });
+    await clearComposer('cancelled while prepared');
+    await preparation.release();
+
+    await preparation.holdStage('staged.webp');
+    await sendFiles(
+      [{ name: 'staged.webp', mimeType: 'image/webp', buffer: webp }],
+      'cancelled while staged'
+    );
+    await eventually(async () => (await preparation.state()).stage);
+    await card('cancelled while staged').getByRole('button', { name: 'Cancel message' }).click();
+    await card('cancelled while staged').waitFor({ state: 'detached', ...PATIENCE });
+    await clearComposer('cancelled while staged');
+    await preparation.release();
+
+    // What comes next goes, and nothing of the two before it.
+    await sendText('after two cancelled');
+    await eventually(async () => (await withBody('after two cancelled')).length === 1, PATIENCE);
+    const { staged } = await preparation.state();
+    assert.ok(!staged.includes('prepared.webp'), `staged after its cancel: ${staged}`);
+    assert.deepEqual(staged.slice(staged.indexOf('staged.webp')), ['staged.webp'], `${staged}`);
+    const recent = await order();
+    ['prepared.webp', 'staged.webp', 'cancelled while prepared', 'cancelled while staged'].forEach(
+      (body) => assert.ok(!recent.includes(body), `${body} was sent: ${recent}`)
+    );
+  }
+
+  // Two tabs of the account keep a room's order between them: a text sent
+  // from one tab waits behind a file the other tab still prepares, while a
+  // text to another room goes at once. A tab that is closed holds nothing
+  // back: what it left goes from the tab that waits, and then the text.
+  {
+    const elsewhere = await me.createRoom({ name: 'Elsewhere', preset: 'public_chat' });
+    await friend.join(elsewhere);
+    const bodiesIn = async (roomId) =>
+      (await friend.latest(roomId, 20))
+        .filter((event) => event.sender === me.userId && event.type === 'm.room.message')
+        .map((event) => event.content?.body);
+    /** Opens the app in another tab, on a room. */
+    const openTab = async () => {
+      const tab = await context.newPage();
+      await tab.goto(base);
+      return tab;
+    };
+    const showRoom = async (tab, roomId, name) => {
+      await tab
+        .locator(`[data-room-id="${roomId}"]`)
+        .getByText(name, { exact: true })
+        .click(PATIENCE);
+      await tab.getByTestId('room-title').getByText(name, { exact: true }).waitFor(PATIENCE);
+    };
+
+    const preparation = await barrier();
+    await preparation.holdThumbnails();
+    await sendFiles(
+      [{ name: 'first.png', mimeType: 'image/png', buffer: png(36, [10, 200, 200]) }],
+      'from the first tab'
+    );
+    await eventually(async () => (await preparation.state()).thumbnails === 1);
+    await eventually(() => journalHas('first.png'));
+
+    const second = await openTab();
+    await showRoom(second, room, 'Uploads');
+    await sendText('from the second tab', second);
+    await card('from the second tab', second)
+      .getByText('Waiting for a message sent in another tab')
+      .waitFor(PATIENCE);
+    await showRoom(second, elsewhere, 'Elsewhere');
+    await sendText('to another room', second);
+    await eventually(async () => (await bodiesIn(elsewhere)).includes('to another room'));
+    assert.deepEqual(await withBody('from the second tab'), [], 'the text overtook the file');
+    await preparation.release();
+    await eventually(async () => (await withBody('from the second tab')).length === 1, PATIENCE);
+    const twoTabs = await order();
+    assert.ok(
+      isBefore(twoTabs, 'from the first tab', 'from the second tab'),
+      JSON.stringify(twoTabs)
+    );
+
+    // Now the second tab holds a file, and is closed while this tab's text
+    // waits behind it.
+    const held = await barrier(second);
+    await showRoom(second, room, 'Uploads');
+    await held.holdThumbnails();
+    await sendFiles(
+      [{ name: 'left.png', mimeType: 'image/png', buffer: png(37, [200, 10, 200]) }],
+      'left by a closed tab',
+      second
+    );
+    await eventually(async () => (await held.state()).thumbnails === 1);
+    await eventually(() => journalHas('left.png'));
+    await sendText('after a closed tab');
+    await card('after a closed tab')
+      .getByText('Waiting for a message sent in another tab')
+      .waitFor(PATIENCE);
+    await second.close();
+    await eventually(async () => (await withBody('after a closed tab')).length === 1, PATIENCE);
+    const afterClose = await order();
+    assert.ok(
+      isBefore(afterClose, 'left by a closed tab', 'after a closed tab'),
+      JSON.stringify(afterClose)
+    );
   }
 
   {
@@ -305,19 +547,6 @@ const run = async (first) => {
       await composer.click();
       await page.keyboard.type(caption);
       await page.keyboard.press('Enter');
-    };
-    const card = (text) => page.locator('[data-outbox-entry]').filter({ hasText: text });
-    /** Waits for a cancelled message's text in the composer, and clears it. */
-    const clearComposer = async (text) => {
-      await composer.getByText(text).waitFor(PATIENCE);
-      // Key by key: WebKit's editor selects nothing on Control+A.
-      await composer.click();
-      await page.keyboard.press('End');
-      for (let i = 0; i < text.length; i += 1) {
-        // eslint-disable-next-line no-await-in-loop
-        await page.keyboard.press('Backspace');
-      }
-      await eventually(async () => !(await composer.innerText()).includes(text));
     };
     try {
       gate.mode = 'hold';
@@ -365,31 +594,78 @@ const run = async (first) => {
       );
       assert.deepEqual(await withBody('kept away'), []);
 
+      // An upload that fails on the way (here the homeserver answers 502) is
+      // tried again by itself, without the user's Retry.
+      const seenBeforeFailure = gate.seen;
+      const standInsBeforeRetry = gate.standIns;
+      gate.mode = 502;
+      await sendBig('flaky.bin', 'up on the second try');
+      await eventually(() => gate.seen > seenBeforeFailure);
+      // Meanwhile the card says that it waits, and until when.
+      await card('up on the second try')
+        .getByText(/^Upload interrupted, trying again at \d/)
+        .waitFor(PATIENCE);
+      gate.mode = 'stand-in';
+      await eventually(async () => (await withBody('up on the second try')).length === 1, {
+        timeout: 120_000,
+      });
+      assert.equal(gate.standIns, standInsBeforeRetry + 1);
+
+      // A direct upload the homeserver refuses as too large is not tried
+      // again, and its card says why.
+      gate.mode = 413;
+      const seenBeforeRefusal = gate.seen;
+      await sendBig('refused.bin', 'too big straight away');
+      const refusedCard = card('too big straight away');
+      await refusedCard.getByText('Failed — too large for your homeserver').waitFor(PATIENCE);
+      assert.equal(gate.seen, seenBeforeRefusal + 1, 'a refused file was tried again');
+      await refusedCard.getByRole('button', { name: 'Remove' }).click();
+      await refusedCard.waitFor({ state: 'detached', ...PATIENCE });
+      gate.mode = 'pass';
+
+      // A file larger than the homeserver says it takes is not uploaded, and
+      // the answer says it is too large, which the card shows as such. (The
+      // composer keeps such a file from being sent when it knows the limit:
+      // this is for when it did not, so the backend is asked directly.)
+      const seenBeforeHuge = gate.seen;
+      const overLimit = await context.newPage();
+      await overLimit.goto(`${base}/tests/backend.html`);
+      await overLimit.waitForFunction(() => window.backendHarness !== undefined);
+      const refused = await overLimit.evaluate(
+        async ([roomId, account]) => {
+          const backend = window.backendHarness;
+          const type = 'application/octet-stream';
+          const file = await backend.stageSize(201 * 1024 * 1024, type, account);
+          try {
+            await backend.request(
+              'timeline.sendAttachment',
+              {
+                roomId,
+                focus: { t: 'live' },
+                file,
+                filename: 'huge.bin',
+                mimeType: type,
+                content: {},
+                direct: 'over-limit',
+              },
+              account
+            );
+            return 'sent';
+          } catch (error) {
+            return { code: error.code, matrix: error.matrix, message: error.message };
+          }
+        },
+        [room, me.userId]
+      );
+      await overLimit.close();
+      assert.equal(refused?.matrix?.errcode, 'M_TOO_LARGE', JSON.stringify(refused));
+      assert.equal(refused?.matrix?.status, 413, JSON.stringify(refused));
+      assert.equal(gate.seen, seenBeforeHuge, 'a file over the limit was uploaded');
+
       // A takeover of the journal (on coming back to the tab) never brings a
       // cancelled submission back. The app once read the records, asked which
       // tabs are open, and wrote what it read: here the question is held, the
       // file cancelled meanwhile, and then the question answered.
-      const journalHas = (text) =>
-        page.evaluate(
-          (t) =>
-            new Promise((resolve, reject) => {
-              const open = indexedDB.open('dirac-submissions');
-              open.onerror = () => reject(open.error);
-              open.onsuccess = () => {
-                const db = open.result;
-                const all = db
-                  .transaction('submissions', 'readonly')
-                  .objectStore('submissions')
-                  .getAll();
-                all.onerror = () => reject(all.error);
-                all.onsuccess = () => {
-                  db.close();
-                  resolve(all.result.some((record) => JSON.stringify(record).includes(t)));
-                };
-              };
-            }),
-          text
-        );
       gate.mode = 'hold';
       await sendBig('revived.bin', 'not to come back');
       await card('not to come back').locator('[data-outbox-state="uploading"]').waitFor(PATIENCE);
@@ -565,6 +841,7 @@ try {
       secondAccountPreview: true,
       filesThenTextInOrder: true,
       directUploadCancelAndOrder: true,
+      twoTabsInOrder: true,
       recoveredBeforeNewSends: true,
       uploadsSeen: gate.seen,
     })
