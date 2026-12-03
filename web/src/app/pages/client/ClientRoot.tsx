@@ -22,7 +22,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Navigate, useLocation } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ListShownContext } from '../../hooks/useListShown';
 import { cancelPendingNavigation } from '../../hooks/useRoomNavigate';
 import {
@@ -52,6 +52,7 @@ import { MediaClientProvider } from '../../hooks/useMediaClient';
 import { getHomePath, getLoginPath } from '../pathUtils';
 import { getLastActivePath } from '../lastActivePath';
 import { deleteAfterLoginRedirectPath } from '../afterLoginRedirectPath';
+import { isModalHistoryEntry } from '../../hooks/useModalHistoryClose';
 import { AccountSummary } from '../../../backend/protocol.gen';
 
 function ClientRootLoading() {
@@ -306,19 +307,46 @@ type ClientRootProps = {
  * the login page in its place.
  */
 function LeaveForLogin() {
-  const { idx } = (window.history.state ?? {}) as { idx?: unknown };
-  const back = typeof idx === 'number' && idx > 0 ? idx : 0;
+  const navigate = useNavigate();
+  // Each entry it goes back to is a new location, from which it goes on.
+  const { key } = useLocation();
   useEffect(() => {
-    if (back === 0) return;
-    // The route the app goes back to notes itself as where to go after the
-    // next login, as for a link opened while signed out: a page of the
-    // account that signed out is not. The router handles the event first.
-    window.addEventListener('popstate', () => window.setTimeout(deleteAfterLoginRedirectPath, 0), {
-      once: true,
-    });
-    window.history.go(-back);
-  }, [back]);
-  return back > 0 ? null : <Navigate to={getLoginPath()} replace />;
+    let left = false;
+    const leave = () => {
+      if (left) return;
+      left = true;
+      const { idx } = (window.history.state ?? {}) as { idx?: unknown };
+      const back = typeof idx === 'number' && idx > 0 ? idx : 0;
+      if (back === 0) {
+        navigate(getLoginPath(), { replace: true });
+        return;
+      }
+      // The route the app goes back to notes itself as where to go after
+      // the next login, as for a link opened while signed out: a page of
+      // the account that signed out is not. The router handles the event
+      // first.
+      window.addEventListener(
+        'popstate',
+        () => window.setTimeout(deleteAfterLoginRedirectPath, 0),
+        { once: true }
+      );
+      window.history.go(-back);
+    };
+    if (!isModalHistoryEntry(window.history.state)) {
+      leave();
+      return undefined;
+    }
+    // An open surface, such as the settings signed out from, takes its own
+    // entry out of the history as it closes: that comes first.
+    const onPop = () => window.setTimeout(leave, 0);
+    window.addEventListener('popstate', onPop, { once: true });
+    const late = window.setTimeout(leave, 1000);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      window.clearTimeout(late);
+    };
+  }, [navigate, key]);
+  return null;
 }
 
 /**

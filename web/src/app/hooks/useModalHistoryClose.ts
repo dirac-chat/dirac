@@ -36,6 +36,10 @@ export const canGoBackInApp = (state: unknown): boolean => {
   return (typeof entry.idx === 'number' && entry.idx > 0) || !!entry[MODAL_HISTORY_TOKEN];
 };
 
+/** Whether a history entry is an open modal's own. */
+export const isModalHistoryEntry = (state: unknown): boolean =>
+  !!state && typeof state === 'object' && !!(state as ModalHistoryState)[MODAL_HISTORY_TOKEN];
+
 let navigationPending = false;
 
 /** Consume temporary surface entries before committing a route navigation. */
