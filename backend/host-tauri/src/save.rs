@@ -4,7 +4,9 @@
 //! The page never names a place on disk. It saves an attachment in three
 //! steps, all on one handle that this code makes up:
 //!
-//! - `begin_download` checks the attachment's `dirac-media` address and
+//! - `begin_download` checks the attachment's `dirac-media` address (or
+//!   takes the address of a file a message links to outside Matrix, which
+//!   the backend fetches under its connection rules, without a token) and
 //!   answers with a new handle, unguessable and good for the window's
 //!   current connection and the account's current session only.
 //! - `download` fetches the attachment from the homeserver into a file of
@@ -92,11 +94,23 @@ struct Op {
     step: Step,
 }
 
+/// What a download fetches.
+enum Source {
+    /// An attachment of an account, from its homeserver.
+    Matrix {
+        account: String,
+        source: MediaSource,
+    },
+    /// A file a message links to, outside Matrix (the picture of a link
+    /// preview or a gallery), at this address, which the page could not
+    /// read itself.
+    Linked(String),
+}
+
 enum Step {
     /// Made by `begin_download`, not started.
     Begun {
-        account: String,
-        source: MediaSource,
+        source: Source,
         declared: Option<u64>,
     },
     Downloading,
@@ -207,6 +221,22 @@ impl Saves {
         src: &str,
         declared: Option<u64>,
     ) -> Result<String, String> {
+        if let Some(linked) = linked(src) {
+            let handle = new_handle();
+            let (stop, _) = watch::channel(false);
+            self.ops.lock().unwrap().insert(
+                handle.clone(),
+                Op {
+                    owner,
+                    stop,
+                    step: Step::Begun {
+                        source: Source::Linked(linked),
+                        declared,
+                    },
+                },
+            );
+            return Ok(handle);
+        }
         let url = url_of(src)?;
         let media = media::parse(url.path(), url.query())?;
         if !matches!(media.request.format, MediaFormat::File) {
@@ -223,8 +253,10 @@ impl Saves {
                 owner,
                 stop,
                 step: Step::Begun {
-                    account: media.account,
-                    source: media.request.source,
+                    source: Source::Matrix {
+                        account: media.account,
+                        source: media.request.source,
+                    },
                     declared,
                 },
             },
@@ -292,16 +324,11 @@ impl Saves {
             |s| matches!(s, Step::Begun { .. }),
             Step::Downloading,
         )?;
-        let Step::Begun {
-            account,
-            source,
-            declared,
-        } = begun
-        else {
+        let Step::Begun { source, declared } = begun else {
             unreachable!()
         };
         let (part, file) = self.new_part().map_err(|e| format!("making a file: {e}"))?;
-        let work = write_download(backend, &account, &source, declared, file, progress);
+        let work = write_download(backend, &source, declared, file, progress);
         let result = tokio::select! {
             result = work => result,
             _ = stopped.wait_for(|stop| *stop) => Err(CANCELLED.to_owned()),
@@ -453,6 +480,17 @@ fn mode_of(path: &Path) -> Option<u32> {
 }
 
 /// Reads a `dirac-media` address, in either form a webview gives it.
+/// The address of `src` when it is a file a message links to outside
+/// Matrix: an http(s) address that is not one of the app's own media.
+fn linked(src: &str) -> Option<String> {
+    let url = tauri::Url::parse(src.trim()).ok()?;
+    let web = matches!(url.scheme(), "http" | "https");
+    let own = url
+        .host_str()
+        .is_some_and(|host| host.eq_ignore_ascii_case("dirac-media.localhost"));
+    (web && url.host().is_some() && !own).then(|| url.to_string())
+}
+
 fn url_of(src: &str) -> Result<tauri::Url, String> {
     let url = tauri::Url::parse(src).map_err(|e| format!("not an address: {e}"))?;
     let native = match url.scheme() {
@@ -492,12 +530,10 @@ impl Writer {
     }
 }
 
-/// Downloads the file at `source` from the homeserver into `part`, a part
-/// at a time.
+/// Downloads the file of `source` into `part`, a part at a time.
 async fn write_download(
     backend: &Backend,
-    account: &str,
-    source: &MediaSource,
+    source: &Source,
     declared: Option<u64>,
     file: std::fs::File,
     progress: impl Fn(Progress),
@@ -507,10 +543,11 @@ async fn write_download(
         head: Vec::new(),
         written: 0,
     };
-    let mut download = backend
-        .download(account, source, declared)
-        .await
-        .map_err(|error| error.message)?;
+    let mut download = match source {
+        Source::Matrix { account, source } => backend.download(account, source, declared).await,
+        Source::Linked(url) => backend.download_linked(url).await,
+    }
+    .map_err(|error| error.message)?;
     let total = download.total();
     progress(Progress { received: 0, total });
     let mut reported = Instant::now();
@@ -1250,5 +1287,27 @@ mod tests {
         assert!(url_of("http://dirac-media.localhost/%40a%3Ab/download/b/c").is_ok());
         assert!(url_of("https://example.org/_matrix/media/v3/download/b/c").is_err());
         assert!(url_of("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn a_linked_file_is_told_apart_from_the_app_s_media() {
+        assert_eq!(
+            linked("https://example.org/picture.png").as_deref(),
+            Some("https://example.org/picture.png")
+        );
+        assert_eq!(
+            linked("http://localhost:8080/a.png").as_deref(),
+            Some("http://localhost:8080/a.png")
+        );
+        assert_eq!(
+            linked("http://dirac-media.localhost/%40a%3Ab/download/b/c"),
+            None
+        );
+        assert_eq!(
+            linked("dirac-media://localhost/%40a%3Ab/download/b/c"),
+            None
+        );
+        assert_eq!(linked("file:///etc/passwd"), None);
+        assert_eq!(linked("blob:http://tauri.localhost/1234"), None);
     }
 }

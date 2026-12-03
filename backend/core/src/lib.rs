@@ -197,6 +197,15 @@ impl Backend {
         account.download(source, declared).await
     }
 
+    /// Starts a download of a file linked from a message, at `url` (the
+    /// picture of a link preview or a gallery, outside Matrix), a part at a
+    /// time: what a native host writes to disk when the user saves it. It is
+    /// fetched under the backend's connection rules, never with a token.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn download_linked(&self, url: &str) -> Result<MediaDownload> {
+        MediaDownload::linked(url, self.inner.host.proxy()).await
+    }
+
     /// A whole file of an account, named by its MXID, as
     /// [`Self::media_content`] answers it, if it has at most `limit` bytes:
     /// a larger one is not fetched, and its size is answered when known.

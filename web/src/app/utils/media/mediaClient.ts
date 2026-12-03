@@ -101,6 +101,18 @@ export const mayRetryOutsideWebview = (
   onAndroid = /Android/i.test(globalThis.navigator?.userAgent ?? '')
 ): boolean => !onAndroid && /^https?:/i.test(src.trim()) && !isNativeMediaAddress(src);
 
+/**
+ * Whether a download of `src` that failed in the webview of the Android app
+ * (`onAndroid`) is fetched by the backend instead: a plain http(s) address
+ * outside the app's media scheme, such as a linked picture whose server
+ * sends no CORS headers. The backend fetches it under its connection rules
+ * (https, or http on the device itself) and without any token.
+ */
+export const fetchedByBackendOnFailure = (
+  src: string,
+  onAndroid = /Android/i.test(globalThis.navigator?.userAgent ?? '')
+): boolean => onAndroid && /^https?:/i.test(src.trim()) && !isNativeMediaAddress(src);
+
 /** Whether `src` is an address the apps' backend serves. */
 export const isNativeMediaSrc = (src: string): boolean => {
   const base = nativeMediaBase();

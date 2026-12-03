@@ -6,6 +6,7 @@ import {
   fetchNative,
   isNativeMediaAddress,
   mayRetryOutsideWebview,
+  fetchedByBackendOnFailure,
   nativeDecryptingSrc,
   nativeMediaSrc,
 } from './mediaClient';
@@ -249,4 +250,16 @@ test('a file too large to be answered whole is asked for in ranges', async () =>
     globalThis.fetch = realFetch;
     globals.window = before;
   }
+});
+
+test('on Android a linked picture the page cannot fetch is fetched by the backend', () => {
+  const linked = 'https://pictures.example.org/cat.png';
+  assert.ok(fetchedByBackendOnFailure(linked, true));
+  assert.equal(fetchedByBackendOnFailure(linked, false), false);
+  assert.equal(fetchedByBackendOnFailure('blob:http://tauri.localhost/1234', true), false);
+  assert.equal(fetchedByBackendOnFailure('data:image/png;base64,AAAA', true), false);
+  assert.equal(
+    fetchedByBackendOnFailure('http://dirac-media.localhost/%40a%3Ab/download/b/c', true),
+    false
+  );
 });

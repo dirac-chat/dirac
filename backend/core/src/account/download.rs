@@ -168,6 +168,42 @@ fn damaged(what: &str) -> BackendError {
 }
 
 impl MediaDownload {
+    /// A file at `url`, linked from a message instead of stored on a
+    /// homeserver (the picture of a link preview or of a gallery), fetched
+    /// without any account's token over the backend's own client
+    /// ([`crate::transport::client`]): where cleartext is refused, over
+    /// https, or http to this device only, with redirects under the same
+    /// rules, as every request of the app.
+    pub(crate) async fn linked(url: &str, proxy: Option<String>) -> Result<Self> {
+        let parsed =
+            url::Url::parse(url.trim()).map_err(|_| BackendError::bad_request("not an address"))?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
+            return Err(BackendError::bad_request("only web addresses are fetched"));
+        }
+        crate::transport::check(parsed.as_str())?;
+        let client = crate::transport::client(proxy)?;
+        let request = client
+            .get(parsed)
+            .build()
+            .map_err(|e| BackendError::internal(format!("making the request: {e}")))?;
+        let response = send(&client, request, ANSWER_WAIT).await?;
+        let status = response.status();
+        if status != StatusCode::OK {
+            return Err(BackendError::new(
+                ErrorCode::Network,
+                format!("the server answered {status}"),
+            ));
+        }
+        Ok(MediaDownload {
+            length: response.content_length(),
+            body: Body::Homeserver(response),
+            declared: None,
+            received: 0,
+            idle: IDLE_WAIT,
+            decrypt: None,
+        })
+    }
+
     /// The size of the file, for progress: what the homeserver says, else
     /// what the event says, which is only a hint.
     pub fn total(&self) -> Option<u64> {
@@ -614,6 +650,46 @@ mod tests {
         let url = trickle(2, 3 * ERROR_BODY, Duration::from_millis(10)).await;
         let mut response = answer(&url).await;
         assert_eq!(error_body(&mut response).await.len(), ERROR_BODY);
+    }
+
+    #[tokio::test]
+    async fn a_linked_file_is_fetched_over_the_backends_client_and_nothing_else_is() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0u8; 1024];
+                let read = socket.read(&mut request).await.unwrap_or(0);
+                let missing = String::from_utf8_lossy(&request[..read]).contains("/missing");
+                let answer: &[u8] = if missing {
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    // No CORS headers: a page could not read it.
+                    b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 5\r\nConnection: close\r\n\r\nimage"
+                };
+                let _ = socket.write_all(answer).await;
+            }
+        });
+        let mut linked = MediaDownload::linked(&format!("http://{address}/a.png"), None)
+            .await
+            .unwrap();
+        assert_eq!(linked.total(), Some(5));
+        let mut bytes = Vec::new();
+        while let Some(part) = linked.next_part().await.unwrap() {
+            bytes.extend(part);
+        }
+        assert_eq!(bytes, b"image");
+        let missing = MediaDownload::linked(&format!("http://{address}/missing"), None).await;
+        assert!(missing.is_err());
+        for not_web in [
+            "file:///etc/hosts",
+            "dirac-media://localhost/a",
+            "not an address",
+        ] {
+            let refused = MediaDownload::linked(not_web, None).await.err().unwrap();
+            assert_eq!(refused.code, ErrorCode::BadRequest, "{not_web}");
+        }
     }
 
     #[tokio::test]
