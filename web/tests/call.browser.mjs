@@ -64,6 +64,10 @@ const media = {
     firefoxUserPrefs: {
       'media.navigator.streams.fake': true,
       'media.navigator.permission.disabled': true,
+      // The test's LiveKit announces 127.0.0.1, which Firefox leaves out of
+      // its connection candidates unless told otherwise.
+      'media.peerconnection.ice.loopback': true,
+      'media.peerconnection.ice.obfuscate_host_addresses': false,
     },
   },
   webkit: {},
