@@ -429,6 +429,7 @@ const run = async (page) => {
   await unpinOf(HISTORY - 1).waitFor(PATIENCE);
   await unpinOf(HISTORY - 1).click();
   await unpinOf(HISTORY - 2).click();
+  /** @type {string[] | undefined} */
   let lastPins;
   await eventually(async () => {
     const { pinned } = await me.get(
@@ -457,7 +458,7 @@ const run = async (page) => {
   await eventually(async () => (await pinButton.innerText()).includes(`${HISTORY - 2}`), PATIENCE);
   await unpinOf(HISTORY - 1).waitFor({ state: 'detached', ...PATIENCE });
   await me.setState(archive, 'm.room.pinned_events', '', {
-    pinned: [...lastPins, entryIds[HISTORY - 1]],
+    pinned: [...(lastPins ?? []), entryIds[HISTORY - 1]],
   });
   await unpinOf(HISTORY - 1).waitFor(PATIENCE);
   await unpinOf(HISTORY - 3).click();
@@ -468,7 +469,7 @@ const run = async (page) => {
     lastPins = pinned;
     return pinned.length === HISTORY - 2 && !pinned.includes(entryIds[HISTORY - 3]);
   }, PATIENCE);
-  assert.ok(lastPins.includes(entryIds[HISTORY - 1]), 'the pin added back stays');
+  assert.ok(lastPins?.includes(entryIds[HISTORY - 1]), 'the pin added back stays');
   await page.keyboard.press('Escape');
   await me.setState(archive, 'm.room.pinned_events', '', { pinned: [entryIds[HISTORY - 1]] });
 

@@ -55,7 +55,7 @@ try {
     await activate(page.getByRole('tab', { name: '@mentions + names', exact: true }));
     await listed(withNames);
     // A message deleted while the menu is open leaves it.
-    await page.evaluate(() => window.deleteMention(9));
+    await page.evaluate(() => /** @type {any} */ (window).deleteMention(9));
     await page.getByText(text(9), { exact: true }).waitFor({ state: 'detached' });
     await listed(withNames.slice(1));
     // Reselecting a tab, arrow keys and normal dismissal must still work.
