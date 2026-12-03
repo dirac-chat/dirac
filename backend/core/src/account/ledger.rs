@@ -1260,10 +1260,12 @@ impl How {
 /// Each room's unread state, for every consumer; see the module's
 /// documentation.
 /// The homeserver's counts for a room as last given, not taking a drop to
-/// nothing for the same receipt.
+/// nothing for the same read position.
 struct High {
+    /// The read position they were given for: the SDK's receipt, and the
+    /// stored receipts for the room as a whole once a count read them.
     receipt: Option<OwnedEventId>,
-    redactions: usize,
+    unthreaded: Option<Vec<OwnedEventId>>,
     server: Counts,
 }
 
@@ -1441,29 +1443,37 @@ impl Book {
         self.server_high.lock().unwrap().remove(room_id);
     }
 
-    /// The homeserver's counts for the room as last given: the SDK's copy
-    /// of them drops to nothing now and then (a sliding sync response
-    /// without them) and comes back with the next, and a count must not step
-    /// down with it. Nothing is taken as it is when the account's receipt
-    /// moved, or when a look met more redactions (`redactions`) than the one
-    /// before (the homeserver may stop counting a redacted message); any
-    /// other number always (the homeserver corrects its count).
-    fn server_high(&self, room: &Room, now: Counts, redactions: Option<usize>) -> Counts {
+    /// The homeserver's counts for the room as last given. The SDK makes a
+    /// count a sliding sync response leaves out a zero (`UnreadNotificationsCount`
+    /// in `matrix-sdk-base`'s `sync.rs`), so a zero from it is either; it is
+    /// told apart by the read position: a zero is taken only when a receipt
+    /// that defines where the room was read moved since the last number
+    /// (`unthreaded`: the stored receipts for the room as a whole, as the
+    /// count read them; `None` where they were not read). Any other number
+    /// is taken always (the homeserver corrects its count). A redaction
+    /// alone never makes a zero real: Tuwunel and Continuwuity count a
+    /// redacted message until it is read, and Synapse gives no counts over
+    /// sliding sync.
+    fn server_high(&self, room: &Room, now: Counts, unthreaded: Option<&[OwnedEventId]>) -> Counts {
         let receipt = room.read_receipts().latest_active.map(|r| r.event_id);
         let mut highs = self.server_high.lock().unwrap();
         let high = highs.entry(room.room_id().to_owned()).or_insert(High {
             receipt: receipt.clone(),
-            redactions: 0,
+            unthreaded: unthreaded.map(ToOwned::to_owned),
             server: now,
         });
-        if high.receipt != receipt || redactions.is_some_and(|seen| seen > high.redactions) {
-            high.receipt = receipt;
-            high.server = now;
-        } else if now != Counts::default() {
+        let moved = high.receipt != receipt
+            || unthreaded.is_some_and(|now| {
+                high.unthreaded
+                    .as_deref()
+                    .is_some_and(|before| before != now)
+            });
+        if moved || now != Counts::default() {
             high.server = now;
         }
-        if let Some(seen) = redactions {
-            high.redactions = seen;
+        high.receipt = receipt;
+        if let Some(unthreaded) = unthreaded {
+            high.unthreaded = Some(unthreaded.to_owned());
         }
         high.server
     }
@@ -1971,7 +1981,8 @@ impl Book {
                 .entries
                 .values()
                 .fold(Counts::default(), |sum, entry| sum.plus(entry.pushed));
-            let server = self.server_high(room, look.server, Some(look.redacted.len()));
+            let unthreaded = ledger.position.as_ref().map(|p| p.unthreaded.as_slice());
+            let server = self.server_high(room, look.server, unthreaded);
             counts = floor(held, known, server, specials_shown(rules, room_id.as_str()));
             floored = counts != held;
             if muted {

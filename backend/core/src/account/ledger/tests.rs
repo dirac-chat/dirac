@@ -2121,8 +2121,8 @@ async fn a_count_waits_for_the_events_a_risen_homeserver_count_announces() {
 
 /// The SDK's copy of the homeserver's counts drops to nothing now and then
 /// (a sliding sync response without them) and comes back with the next: a
-/// room not yet exact keeps the homeserver's number meanwhile. A redaction
-/// lets it go down.
+/// room not yet exact keeps the homeserver's number meanwhile. A lower
+/// number after a redaction is taken.
 #[tokio::test]
 async fn a_room_keeps_the_homeservers_count_through_a_response_without_it() {
     let mut lab = Lab::new().await;
@@ -2154,4 +2154,66 @@ async fn a_room_keeps_the_homeservers_count_through_a_response_without_it() {
     lab.why = Why::Redacted;
     assert_eq!(lab.count().await.counts, counts(3, 1));
     lab.assert_never_back();
+}
+
+/// A count the homeserver left out (a zero from the SDK) while a redaction
+/// arrives: the redaction makes nothing of the zero, and a mention the
+/// homeserver counted stays.
+#[tokio::test]
+async fn a_redaction_during_a_count_left_out_keeps_the_homeservers_mention() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.book.pacer().set_open(false);
+    lab.endless_history().await;
+    let two = lab.message("$two");
+    lab.sync_with(vec![two], (3, 1), Some("gap"), None).await;
+    assert_eq!(lab.count().await.counts, counts(3, 1));
+    // A redaction of a message read long ago, in a response without counts.
+    let redaction = lab.redaction("$redaction", "$one");
+    lab.sync_with(vec![redaction], (0, 0), None, None).await;
+    assert_eq!(lab.count().await.counts, counts(3, 1));
+    lab.assert_never_back();
+}
+
+/// The room is read on another device up to a message this device does
+/// not hold: the stored receipt for the room as a whole moves, and the
+/// homeserver's counts drop to nothing with it. The room no longer shows
+/// the homeserver's old number.
+#[tokio::test]
+async fn a_read_elsewhere_clears_the_homeservers_count() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.book.pacer().set_open(false);
+    lab.endless_history().await;
+    let two = lab.message("$two");
+    lab.sync_with(vec![two], (3, 1), Some("gap"), None).await;
+    assert_eq!(lab.count().await.counts, counts(3, 1));
+    let receipt = lab.receipt("$elsewhere", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    let counting = lab.count().await;
+    assert_eq!(counting.counts.mentions, 0, "{:?}", counting.counts);
+    assert!(counting.counts.messages < 3, "{:?}", counting.counts);
 }
