@@ -76,6 +76,7 @@ declare global {
     preparation?: PreparationBarrier;
     releaseIndexLock: any;
     releaseLocks: any;
+    refuseClipboard: any;
     releaseEdits: any;
     releaseOlderHub: any;
     releaseTake: any;

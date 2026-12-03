@@ -206,22 +206,37 @@ export const scrollToBottom = (scrollEl: HTMLElement, behavior?: 'auto' | 'insta
   });
 };
 
-export const copyToClipboard = (text: string) => {
+/**
+ * Puts text on the clipboard, and says whether it got there. Never rejects:
+ * a browser can refuse the write, for example when the copy no longer follows
+ * the user's click closely enough.
+ */
+export const copyToClipboard = async (text: string): Promise<boolean> => {
   if (navigator.clipboard) {
-    navigator.clipboard.writeText(text);
-  } else {
-    const host = document.body;
-    const copyInput = document.createElement('input');
-    copyInput.style.position = 'fixed';
-    copyInput.style.opacity = '0';
-    copyInput.value = text;
-    host.append(copyInput);
-
-    copyInput.select();
-    copyInput.setSelectionRange(0, 99999);
-    document.execCommand('Copy');
-    copyInput.remove();
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Refused: the older way below may still be allowed.
+    }
   }
+  const host = document.body;
+  const copyInput = document.createElement('input');
+  copyInput.style.position = 'fixed';
+  copyInput.style.opacity = '0';
+  copyInput.value = text;
+  host.append(copyInput);
+
+  copyInput.select();
+  copyInput.setSelectionRange(0, 99999);
+  let copied = false;
+  try {
+    copied = document.execCommand('Copy');
+  } catch {
+    copied = false;
+  }
+  copyInput.remove();
+  return copied;
 };
 
 /**

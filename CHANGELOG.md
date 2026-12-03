@@ -168,6 +168,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Android, system Back dismisses Find Rooms on wide screens.
 - On Android, Dirac stops syncing half a minute after it goes to the background. It catches up when you open it again, even if it is still finishing the stop.
 - The Linux desktop app shows notifications for new messages and invitations, also while its window is hidden in the tray, and follows Dirac's notification setting and sound. Clicking one shows Dirac's window again and opens the corresponding Inbox filter, switching to the account that received it if needed. Whether the window also comes to the front is up to your desktop. A room's notification goes away once you read the room. When the system notification service restarts, Dirac leaves notifications from other apps alone.
+- Copying a room's link from its menu says so when the browser refuses to put it on the clipboard, instead of failing silently.
 
 ## [v1.9.3] - 2026-10-02
 

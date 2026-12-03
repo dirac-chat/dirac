@@ -1081,6 +1081,19 @@ const run = async (page) => {
   await eventually(() => page.url().includes(encodeURIComponent(shout)), PATIENCE);
   assert.equal(await mentions.count(), 0);
 
+
+  // A link the browser refuses to put on the clipboard is not copied in
+  // silence: the user is told.
+  await page.evaluate(() => {
+    window.refuseClipboard = true;
+  });
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByText('Copy Link', { exact: true }).click();
+  await page.getByText('Could not copy the link to the room.').waitFor(PATIENCE);
+  await page.evaluate(() => {
+    window.refuseClipboard = false;
+  });
+
   assert.deepEqual(errors, []);
 };
 
@@ -1098,6 +1111,21 @@ try {
       },
     })
   );
+  // While `window.refuseClipboard` is set, the browser refuses every write
+  // to the clipboard, as it does when a copy follows the click too late.
+  await context.addInitScript(() => {
+    window.refuseClipboard = false;
+    const { clipboard } = navigator;
+    if (clipboard) {
+      const writeText = clipboard.writeText.bind(clipboard);
+      clipboard.writeText = (text) =>
+        window.refuseClipboard
+          ? Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError'))
+          : writeText(text);
+    }
+    const execCommand = document.execCommand.bind(document);
+    document.execCommand = (...args) => (window.refuseClipboard ? false : execCommand(...args));
+  });
   const page = await context.newPage();
   page.on('pageerror', (error) => {
     // WebKit reports a resize notification deferred to a later frame here.

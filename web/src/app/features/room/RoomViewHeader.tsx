@@ -31,6 +31,7 @@ import { UseStateProvider } from '../../components/UseStateProvider';
 import { RoomTopicViewer } from '../../components/room-topic-viewer';
 import * as css from './RoomViewHeader.css';
 import { copyToClipboard } from '../../utils/dom';
+import { usePushNotice } from '../../hooks/useNotice';
 import { LeaveRoomPrompt } from '../../components/leave-room-prompt';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
 import { RoomNotificationModeSwitcher } from '../../components/RoomNotificationSwitcher';
@@ -90,15 +91,20 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
       requestClose();
     };
 
+    const pushNotice = usePushNotice();
     const handleCopyLink = () => {
       requestClose();
+      const copy = (link: string) =>
+        copyToClipboard(link).then((copied) => {
+          if (!copied) pushNotice('Could not copy the link to the room.', 'error');
+        });
       if (room.canonicalAlias) {
-        copyToClipboard(getMatrixToRoom(room.canonicalAlias));
+        copy(getMatrixToRoom(room.canonicalAlias));
         return;
       }
       command('room.via', { roomId: room.roomId })
         .catch(() => [] as string[])
-        .then((via) => copyToClipboard(getMatrixToRoom(room.roomId, via)));
+        .then((via) => copy(getMatrixToRoom(room.roomId, via)));
     };
 
     return (
