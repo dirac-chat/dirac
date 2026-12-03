@@ -55,9 +55,11 @@ const proxy = http.createServer((request, response) => {
   request.pipe(upstream);
 });
 await new Promise((resolve) => {
-  proxy.listen(0, '127.0.0.1', resolve);
+  proxy.listen(0, '127.0.0.1', () => resolve(undefined));
 });
-appHomeserver = `http://127.0.0.1:${proxy.address().port}`;
+appHomeserver = `http://127.0.0.1:${
+  /** @type {import('node:net').AddressInfo} */ (proxy.address()).port
+}`;
 
 const loginUrl = `${base}/#/login/${encodeURIComponent(appHomeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
@@ -67,6 +69,7 @@ const PRESENCE_PATIENCE = { timeout: 150_000 };
 
 const errors = [];
 const consoleLines = [];
+/** @type {ReturnType<typeof keepPresence> | undefined} */
 let friendPresence;
 
 /**
