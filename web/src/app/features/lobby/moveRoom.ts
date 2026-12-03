@@ -1,5 +1,6 @@
 import { rateLimitedActions } from '../../utils/matrix';
 import { isForbidden } from '../../utils/homeserverState';
+import { BackendError } from '../../../backend/client';
 import { ChildContent, isListed } from './spaceChildren';
 
 type AllowEntry = { type?: unknown; room_id?: unknown; [key: string]: unknown };
@@ -59,6 +60,12 @@ export const moveAllow = (allow: unknown, from: string, to: string): AllowEntry[
 };
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/**
+ * Whether the homeserver answered a write with a refusal. Any other failure,
+ * such as a lost connection, leaves open whether the write was saved.
+ */
+const answered = (error: unknown) => error instanceof BackendError && error.code === 'matrix';
 
 /** Writes new orders into a space, each from the event the homeserver has right before. */
 const writeOrders = async (io: MoveIO, spaceId: string, orders: NewOrder[]) => {
@@ -207,15 +214,19 @@ export const moveRoom = async (
   // 1. Listed in the new space. A space that lists it already keeps what its
   // own event says, and only the order changes.
   const own = orders.find((change) => change.roomId === roomId);
+  const there = await read(`What ${toName} says about ${room}`, () => io.readChild(to, roomId));
+  const content: ChildContent = { ...(isListed(there) ? there : source) };
+  delete content.order;
+  if (own?.order !== undefined) content.order = own.order;
   try {
-    const there = await io.readChild(to, roomId);
-    const content: ChildContent = { ...(isListed(there) ? there : source) };
-    delete content.order;
-    if (own?.order !== undefined) content.order = own.order;
     await io.writeChild(to, roomId, content);
   } catch (error) {
     throw new Error(
-      `${room} could not be added to ${toName}, so nothing was changed. (${reason(error)})`
+      answered(error)
+        ? `${toName} refused to list ${room}, so nothing was changed. (${reason(error)})`
+        : `Whether ${toName} lists ${room} now is not known: the answer was lost, so the change may have been saved. Nothing else was changed, and ${fromName} still lists it. (${reason(
+            error
+          )})`
     );
   }
   const stillIn = `${room} was added to ${toName} and is still listed in ${fromName}`;
@@ -227,7 +238,11 @@ export const moveRoom = async (
     );
   } catch (error) {
     throw new Error(
-      `${stillIn}, but the order in ${toName} was not saved in full. (${reason(error)})`
+      answered(error)
+        ? `${stillIn}, but the new order in ${toName} was not saved in full. (${reason(error)})`
+        : `${stillIn}, but whether the new order in ${toName} was saved in full is not known: an answer was lost. (${reason(
+            error
+          )})`
     );
   }
 
@@ -236,25 +251,38 @@ export const moveRoom = async (
   // with an older one.
   let accessChanged = false;
   if (restricted) {
+    let now: JoinRules | undefined;
     try {
-      const now = await io.readJoinRules(roomId);
-      if (now && followsSpaces(now.join_rule)) {
-        const allow = moveAllow(now.allow, from, to);
-        const unchanged =
-          Array.isArray(now.allow) &&
-          allow.length === now.allow.length &&
-          allow.every((entry, index) => entry === now.allow?.[index]);
-        if (!unchanged) {
-          await io.writeJoinRules(roomId, { ...now, allow });
-          accessChanged = true;
-        }
-      }
+      now = await io.readJoinRules(roomId);
     } catch (error) {
       throw new Error(
-        `${stillIn}. Who may join it was not changed, so members of ${toName} cannot join it through the space yet. (${reason(
+        `${stillIn}. Who may join it could not be read again, so it was not changed. (${reason(
           error
         )})`
       );
+    }
+    if (now && followsSpaces(now.join_rule)) {
+      const allow = moveAllow(now.allow, from, to);
+      const unchanged =
+        Array.isArray(now.allow) &&
+        allow.length === now.allow.length &&
+        allow.every((entry, index) => entry === now?.allow?.[index]);
+      if (!unchanged) {
+        try {
+          await io.writeJoinRules(roomId, { ...now, allow });
+        } catch (error) {
+          throw new Error(
+            answered(error)
+              ? `${stillIn}. The change to who may join it, to name ${toName} in place of ${fromName}, was refused. (${reason(
+                  error
+                )})`
+              : `${stillIn}. Whether who may join it now names ${toName} in place of ${fromName} is not known: the answer was lost, so the change may have been saved. (${reason(
+                  error
+                )})`
+          );
+        }
+        accessChanged = true;
+      }
     }
   }
 
@@ -282,20 +310,33 @@ export const moveRoom = async (
       );
     }
   }
+  const changed = accessChanged
+    ? ` Who may join it was changed to name ${toName} in place of ${fromName}.`
+    : '';
+  const still = await io.readChild(from, roomId).catch((error) => {
+    throw new Error(
+      `${stillIn}: what ${fromName} says about it could not be read again, so it was left there.${changed} (${reason(
+        error
+      )})`
+    );
+  });
+  if (!isListed(still)) return;
   try {
-    const still = await io.readChild(from, roomId);
-    if (isListed(still)) await io.writeChild(from, roomId, {});
+    await io.writeChild(from, roomId, {});
   } catch (error) {
+    if (!answered(error)) {
+      throw new Error(
+        `${room} was added to ${toName}, but whether it was taken out of ${fromName} is not known: the answer was lost, so the change may have been saved.${changed} (${reason(
+          error
+        )})`
+      );
+    }
     // A space that refuses the account cannot be finished from its menu either.
     const next = isForbidden(error)
       ? `You may no longer change what ${fromName} lists, so an admin of ${fromName} has to remove it there.`
       : `Use Remove in its menu in ${fromName} to finish the move.`;
     throw new Error(
-      accessChanged
-        ? `${room} was added to ${toName} but could not be taken out of ${fromName}, where it is still listed. Who may join it has already changed: members of ${toName} can join it through the space, members of ${fromName} no longer can. ${next} (${reason(
-            error
-          )})`
-        : `${stillIn}: it could not be taken out of ${fromName}. ${next} (${reason(error)})`
+      `${stillIn}: ${fromName} refused to let it go.${changed} ${next} (${reason(error)})`
     );
   }
 };

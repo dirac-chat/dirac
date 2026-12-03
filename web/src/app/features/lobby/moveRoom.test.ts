@@ -7,8 +7,10 @@ import { JoinRules, moveAllow, moveRoom, MoveIO } from './moveRoom';
 type World = {
   children: Record<string, Record<string, ChildContent>>;
   rules: Record<string, JoinRules | undefined>;
-  /** Writes that fail, as "space/child" or "rules/room". */
+  /** Writes the homeserver refuses, as "space/child" or "rules/room". */
   failing?: string[];
+  /** Writes saved but whose answer is lost, as "space/child" or "rules/room". */
+  lost?: string[];
   /** Reads that fail, as "space/child" or "rules/room". */
   unreadable?: string[];
   /** Runs before a write, as another admin acting meanwhile. */
@@ -20,6 +22,13 @@ type World = {
   levels?: Record<string, boolean | undefined | Error>;
 };
 
+const refused = () =>
+  new BackendError({
+    code: 'matrix',
+    message: 'M_UNKNOWN',
+    matrix: { errcode: 'M_UNKNOWN', status: 500 },
+  });
+
 const fake = (w: World) => {
   const world = w;
   const writes: string[] = [];
@@ -30,9 +39,10 @@ const fake = (w: World) => {
     },
     async writeChild(spaceId, roomId, content) {
       world.before?.(`${spaceId}/${roomId}`);
-      if (world.failing?.includes(`${spaceId}/${roomId}`)) throw new Error('M_FORBIDDEN');
+      if (world.failing?.includes(`${spaceId}/${roomId}`)) throw refused();
       writes.push(`${spaceId}/${roomId}`);
       world.children[spaceId] = { ...world.children[spaceId], [roomId]: content };
+      if (world.lost?.includes(`${spaceId}/${roomId}`)) throw new Error('connection lost');
     },
     async readJoinRules(roomId) {
       if (world.unreadable?.includes(`rules/${roomId}`)) throw new Error('M_FORBIDDEN');
@@ -40,9 +50,10 @@ const fake = (w: World) => {
     },
     async writeJoinRules(roomId, content) {
       world.before?.(`rules/${roomId}`);
-      if (world.failing?.includes(`rules/${roomId}`)) throw new Error('M_FORBIDDEN');
+      if (world.failing?.includes(`rules/${roomId}`)) throw refused();
       writes.push(`rules/${roomId}`);
       world.rules[roomId] = content;
+      if (world.lost?.includes(`rules/${roomId}`)) throw new Error('connection lost');
     },
     async mayChange(roomId, type) {
       const key = `${roomId}/${type}`;
@@ -102,10 +113,7 @@ test('a room goes into the new space, then its rule follows, then it leaves the 
 test('a room the new space refuses stays where it was, and nothing else is written', async () => {
   const w = world({ failing: ['!annex/!hall'] });
   const { io, writes } = fake(w);
-  await assert.rejects(
-    moveRoom(io, across),
-    /hall could not be added to annex, so nothing was changed/
-  );
+  await assert.rejects(moveRoom(io, across), /annex refused to list hall, so nothing was changed/);
   assert.deepEqual(writes, []);
   assert.deepEqual(w.rules['!hall'], restricted('!guild'));
 });
@@ -115,7 +123,7 @@ test('an order the new space refuses stops the move with the room still in the o
   const { io, writes } = fake(w);
   await assert.rejects(
     moveRoom(io, across),
-    /hall was added to annex and is still listed in guild, but the order in annex was not saved/
+    /hall was added to annex and is still listed in guild, but the new order in annex was not saved in full/
   );
   assert.deepEqual(writes, ['!annex/!hall']);
 });
@@ -125,7 +133,7 @@ test('a rule that cannot follow the room keeps it listed in the old space', asyn
   const { io, writes } = fake(w);
   await assert.rejects(
     moveRoom(io, across),
-    /hall was added to annex and is still listed in guild\. Who may join it was not changed/
+    /hall was added to annex and is still listed in guild\. The change to who may join it, to name annex in place of guild, was refused/
   );
   assert.deepEqual(writes, ['!annex/!hall', '!annex/!dock']);
   assert.deepEqual(w.children['!guild']['!hall'], { via, auto_join: true });
@@ -214,7 +222,7 @@ test('an old space that refuses to let go, after access changed, says so and wha
   const { io } = fake(w);
   await assert.rejects(
     moveRoom(io, across),
-    /Who may join it has already changed: members of annex can join it through the space, members of guild no longer can\. Use Remove in its menu in guild/
+    /guild refused to let it go\. Who may join it was changed to name annex in place of guild\. Use Remove in its menu in guild/
   );
   assert.deepEqual(w.rules['!hall'], restricted('!annex'));
 });
@@ -389,4 +397,27 @@ test('an old space that refuses the account does not send it to a Remove it cann
     assert.doesNotMatch(error.message, /Use Remove/);
     return true;
   });
+});
+
+test('a write whose answer was lost says it may have been saved, and nothing more', async () => {
+  const cases = [
+    [
+      '!annex/!hall',
+      /Whether annex lists hall now is not known: the answer was lost, so the change may have been saved/,
+    ],
+    ['!annex/!dock', /whether the new order in annex was saved in full is not known/],
+    ['rules/!hall', /Whether who may join it now names annex in place of guild is not known/],
+    ['!guild/!hall', /whether it was taken out of guild is not known: the answer was lost/],
+  ] as const;
+  await Promise.all(
+    cases.map(async ([write, message]) => {
+      const { io } = fake(world({ lost: [write] }));
+      await assert.rejects(moveRoom(io, across), (error: Error) => {
+        assert.match(error.message, message);
+        // Who else the rule may let in is not the client's to claim.
+        assert.doesNotMatch(error.message, /no longer can/);
+        return true;
+      });
+    })
+  );
 });
