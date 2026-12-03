@@ -157,7 +157,10 @@ const holdScript = () => {
   });
 };
 
-/** The phone's page, once there is one: its picture is taken on a failure too. */
+/**
+ * The phone's page, once there is one: its picture is taken on a failure too.
+ * @type {import('playwright-core').Page | undefined}
+ */
 let phonePage;
 
 const run = async (page) => {
@@ -763,9 +766,8 @@ try {
     console.error(['CONSOLE', ...lines].join(' | '));
     if (process.env.ROOM_TEST_SCREENSHOT) {
       await page.screenshot({ path: process.env.ROOM_TEST_SCREENSHOT }).catch(() => undefined);
-      await phonePage
-        ?.screenshot({ path: process.env.ROOM_TEST_SCREENSHOT.replace(/\.png$/, '-phone.png') })
-        .catch(() => undefined);
+      const phone = process.env.ROOM_TEST_SCREENSHOT.replace(/\.png$/, '-phone.png');
+      if (phonePage) await phonePage.screenshot({ path: phone }).catch(() => undefined);
     }
     throw error;
   }
