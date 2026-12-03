@@ -262,34 +262,47 @@ fn enable_media(window: &tauri::WebviewWindow) {
 }
 
 /// Answers the main window's requests for the microphone, the camera and the
-/// screen: allowed, as they are what a call needs, unless calls are disabled
-/// in the desktop settings, when the webview asks the user as before (the
-/// camera also scans QR codes). The system still asks once for the
-/// microphone and camera on macOS. Every other request, and every other
-/// window's, goes the webview's own way.
+/// screen (see `media_permission`): allowed to the app's own page while it
+/// has a call open, unless calls are disabled in the desktop settings, and
+/// the camera while the QR scanner is open; refused otherwise. The system
+/// still asks once for the microphone and camera on macOS. Every other
+/// window's requests go the webview's own way.
 pub fn permission_request<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
     kind: tauri::webview::PermissionKind,
 ) -> tauri::webview::PermissionResponse {
-    use tauri::webview::{PermissionKind, PermissionResponse};
     if webview.label() != MAIN_WINDOW_LABEL {
-        return PermissionResponse::Default;
-    }
-    if !matches!(
-        kind,
-        PermissionKind::Microphone | PermissionKind::Camera | PermissionKind::DisplayCapture
-    ) {
-        return PermissionResponse::Default;
+        return tauri::webview::PermissionResponse::Default;
     }
     let calls_disabled = webview
         .try_state::<DesktopState>()
         .map(|state| state.settings.lock().map(|s| s.calls_disabled).unwrap_or(true))
         .unwrap_or(true);
-    if calls_disabled {
-        PermissionResponse::Default
-    } else {
-        PermissionResponse::Allow
+    crate::media_permission::answer(&webview, kind, calls_disabled)
+}
+
+/// Whether the main window's page would be given `kind` (`microphone`,
+/// `camera` or `screen`) if it asked now. For the desktop suite: WebKitGTK
+/// gives its fake capture devices without asking the app. Only in a debug
+/// build.
+#[tauri::command]
+pub fn capture_answer<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    kind: String,
+) -> Result<bool, String> {
+    if !cfg!(debug_assertions) {
+        return Err("only in a debug build".to_owned());
     }
+    let kind = match kind.as_str() {
+        "microphone" => tauri::webview::PermissionKind::Microphone,
+        "camera" => tauri::webview::PermissionKind::Camera,
+        "screen" => tauri::webview::PermissionKind::DisplayCapture,
+        _ => return Err(format!("not a capture: {kind}")),
+    };
+    Ok(matches!(
+        permission_request(webview, kind),
+        tauri::webview::PermissionResponse::Allow
+    ))
 }
 
 pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {

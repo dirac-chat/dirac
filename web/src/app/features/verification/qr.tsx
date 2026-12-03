@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, color, config, toRem } from 'folds';
 import { QrCode } from '../../../backend/protocol.gen';
 import { CameraHold } from './camera';
+import { setCaptureOpen } from '../../utils/desktop';
 
 /** The light modules around a QR code that a camera needs to find it. */
 const MARGIN = 4;
@@ -105,6 +106,9 @@ export function QrScanner({ onScan }: QrScannerProps) {
 
     (async () => {
       try {
+        // The desktop and Android shells give the camera to the scanner
+        // while it is open.
+        await setCaptureOpen('scan', true);
         const media = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: 'environment' },
           audio: false,
@@ -140,6 +144,7 @@ export function QrScanner({ onScan }: QrScannerProps) {
     })();
 
     return () => {
+      setCaptureOpen('scan', false);
       hold.end();
       window.clearTimeout(timer);
     };

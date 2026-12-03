@@ -878,7 +878,8 @@ const run = async () => {
   await js('location.hash = arguments[0]', `#/home/${encodeURIComponent(talk)}/`);
   await waitFor('[data-testid="room-call"]');
   // What the webview offers a call, for when it fails.
-  const support = await session.executeAsync(`
+  const probe = () =>
+    session.executeAsync(`
     const done = arguments[arguments.length - 1];
     const out = {
       webrtc: typeof RTCPeerConnection === 'function',
@@ -897,11 +898,47 @@ const run = async () => {
       }
     );
   `);
+  const support = await probe();
   console.log(`call support: ${JSON.stringify(support)}`);
-  // With WebKit's fake devices, the microphone and the camera are granted
-  // without a prompt and give live tracks.
+  // The shell gives the page the microphone, the camera and the screen only
+  // while it has a call open, and the camera alone while the QR scanner is
+  // open, as the app tells it. WebKitGTK gives its fake devices without
+  // asking the app, so the debug build says what its handler would answer.
   if (process.env.DIRAC_TEST_MOCK_MEDIA) {
-    assert.deepEqual([...(support.tracks ?? [])].sort(), ['audio', 'video'], support.error);
+    const invoke = (command, args) =>
+      session.executeAsync(
+        `const done = arguments[arguments.length - 1];
+         window.__TAURI_INTERNALS__.invoke(arguments[0], arguments[1]).then(
+           (value) => done({ value }), (error) => done({ error: String(error) }));`,
+        command,
+        args
+      );
+    const given = async () => {
+      const out = {};
+      for (const kind of ['microphone', 'camera', 'screen']) {
+        const { value, error } = await invoke('capture_answer', { kind });
+        assert.equal(error, undefined, error);
+        out[kind] = value;
+      }
+      return out;
+    };
+    const open = async (purpose, isOpen) => {
+      const { error } = await invoke('set_capture_open', { purpose, open: isOpen });
+      assert.equal(error, undefined, error);
+    };
+    const none = { microphone: false, camera: false, screen: false };
+    assert.deepEqual(await given(), none, 'media given with no call open');
+    await open('call', true);
+    assert.deepEqual(await given(), { microphone: true, camera: true, screen: true }, 'in a call');
+    const inCall = await probe();
+    assert.deepEqual([...(inCall.tracks ?? [])].sort(), ['audio', 'video'], inCall.error);
+    await open('call', false);
+    assert.deepEqual(await given(), none, 'media given after the call closed');
+    await open('scan', true);
+    assert.deepEqual(await given(), { ...none, camera: true }, 'the QR scanner');
+    await open('scan', false);
+    assert.deepEqual(await given(), none, 'the camera given after the scanner closed');
+    console.log('call media: only while a call, or the QR scanner for the camera, is open');
   }
   const callDisabled = () =>
     js(`return document.querySelector('[data-testid="room-call"]').disabled`);

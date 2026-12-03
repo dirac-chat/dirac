@@ -5,6 +5,7 @@
 
 #[cfg(desktop)]
 mod desktop;
+mod media_permission;
 #[cfg(target_os = "macos")]
 mod menu;
 
@@ -62,6 +63,8 @@ fn main() {
             desktop::restart_app,
             desktop::sso_in_app,
             desktop::page_in_app,
+            media_permission::set_capture_open,
+            desktop::capture_answer,
         ])
         .on_menu_event(desktop::handle_menu_event)
         .on_tray_icon_event(desktop::handle_tray_icon_event)
@@ -154,7 +157,12 @@ async fn check_for_updates(app: tauri::AppHandle) -> tauri_plugin_updater::Resul
     };
 
     let mut prompt = format!("Dirac {} is available.", update.version);
-    if let Some(body) = update.body.as_deref().map(str::trim).filter(|body| !body.is_empty()) {
+    if let Some(body) = update
+        .body
+        .as_deref()
+        .map(str::trim)
+        .filter(|body| !body.is_empty())
+    {
         prompt.push_str("\n\n");
         prompt.push_str(body);
     }

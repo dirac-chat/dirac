@@ -1,4 +1,7 @@
 #[cfg(mobile)]
+mod media_permission;
+
+#[cfg(mobile)]
 #[tauri::mobile_entry_point]
 pub fn run() {
     tracing_subscriber::fmt()
@@ -36,6 +39,12 @@ pub fn run() {
             Ok(())
         })
     };
+
+    // The microphone and camera for the app's page while a call is open,
+    // and the camera while the QR scanner is (see media_permission).
+    let builder = builder
+        .invoke_handler(tauri::generate_handler![media_permission::set_capture_open])
+        .on_permission_request(media_permission::on_mobile);
 
     let builder = builder
         .plugin(tauri_plugin_opener::init())

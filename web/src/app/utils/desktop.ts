@@ -201,6 +201,19 @@ export const setSendsInHand = async (pending: boolean): Promise<void> => {
   }
 };
 
+// Tells the desktop and Android shells what is open that captures: a call
+// (microphone, camera, screen) or the QR scanner (camera). Only then does
+// the shell give the page what it asks for; otherwise it refuses. No-op in
+// a browser.
+export const setCaptureOpen = async (purpose: 'call' | 'scan', open: boolean): Promise<void> => {
+  if (!isTauriApp()) return;
+  try {
+    await invoke('set_capture_open', { purpose, open });
+  } catch {
+    // An older shell without the command decides as before.
+  }
+};
+
 export const getDesktopSettings = async (): Promise<DesktopSettings> =>
   invoke<DesktopSettings>('get_desktop_settings');
 
