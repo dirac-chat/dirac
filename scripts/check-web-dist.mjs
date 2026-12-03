@@ -187,6 +187,28 @@ export function headersProblem(text) {
   return problems.length === 0 ? undefined : `_headers is wrong:\n${problems.join('\n')}`;
 }
 
+/**
+ * Why Element Call's frame in the build is wrong, or nothing: its index.html
+ * must load Dirac's script for older call services (legacy-jwt.js, beside
+ * it) right before Element Call's module entry, once, and the script must be
+ * there (web/element-call/inject.mjs).
+ */
+export function frameProblem(directory) {
+  const frame = join(directory, 'public/element-call');
+  const index = join(frame, 'index.html');
+  if (!existsSync(index)) return "Element Call's index.html is missing from the build.";
+  if (!existsSync(join(frame, 'legacy-jwt.js')))
+    return "Element Call's legacy-jwt.js is missing from the build.";
+  const html = readFileSync(index, 'utf8');
+  const tag = '<script src="./legacy-jwt.js"></script>';
+  const placed = new RegExp(
+    `${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}<script type="module"[^>]*src="\\./assets/index-`
+  );
+  if (html.split(tag).length !== 2 || !placed.test(html))
+    return "Element Call's index.html does not load legacy-jwt.js once, right before its module entry.";
+  return undefined;
+}
+
 export function checkWebDist(directory = join(repoRoot, 'web/dist')) {
   const files = existsSync(directory) ? filesBySize(directory) : [];
   if (files.length === 0)
@@ -198,6 +220,8 @@ export function checkWebDist(directory = join(repoRoot, 'web/dist')) {
     existsSync(headers) ? readFileSync(headers, 'utf8') : undefined
   );
   if (headersError) throw new Error(headersError);
+  const frameError = frameProblem(directory);
+  if (frameError) throw new Error(frameError);
   return largest(files);
 }
 

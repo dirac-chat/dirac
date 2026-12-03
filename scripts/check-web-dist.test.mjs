@@ -8,11 +8,25 @@ import {
   effectiveHeaders,
   FILE_LIMIT,
   filesBySize,
+  frameProblem,
   headersProblem,
   largest,
   MiB,
   sizeProblem,
 } from './check-web-dist.mjs';
+import { withLegacyJwt } from '../web/element-call/inject.mjs';
+
+/** Element Call's index.html as the package has it, cut down. */
+const FRAME_HTML =
+  '<!doctype html><html><head><script>window.global = window;</script>' +
+  '<script type="module" crossorigin src="./assets/index-DIOR1yEN.js"></script>' +
+  '<link rel="stylesheet" href="./assets/index.css"></head><body></body></html>';
+
+const writeFrame = (dir, html = withLegacyJwt(FRAME_HTML)) => {
+  mkdirSync(join(dir, 'public/element-call'), { recursive: true });
+  writeFileSync(join(dir, 'public/element-call/index.html'), html);
+  writeFileSync(join(dir, 'public/element-call/legacy-jwt.js'), '// script');
+};
 
 const dist = () => {
   const dir = mkdtempSync(join(tmpdir(), 'web-dist-'));
@@ -73,6 +87,7 @@ test('prints the five largest files when every file passes', () => {
 
 test('passes a build that fits and refuses one that does not', () => {
   const dir = dist();
+  writeFrame(dir);
   writeFileSync(
     join(dir, '_headers'),
     readFileSync(new URL('../web/public/_headers', import.meta.url))
@@ -160,4 +175,57 @@ test('the build copies the headers file into the deployment', () => {
   // And every build is checked as it is made.
   const pkg = JSON.parse(readFileSync(new URL('../web/package.json', import.meta.url), 'utf8'));
   assert.equal(pkg.scripts.postbuild, 'node ../scripts/check-web-dist.mjs dist');
+});
+
+test("Element Call's frame loads Dirac's script for older call services before its module", () => {
+  const dir = dist();
+  writeFrame(dir);
+  writeFileSync(
+    join(dir, '_headers'),
+    readFileSync(new URL('../web/public/_headers', import.meta.url))
+  );
+  try {
+    assert.equal(frameProblem(dir), undefined);
+    // The package's index.html as it is now takes the script.
+    const shipped = readFileSync(
+      new URL(
+        '../web/node_modules/@element-hq/element-call-embedded/dist/index.html',
+        import.meta.url
+      ),
+      'utf8'
+    );
+    assert.match(withLegacyJwt(shipped), /legacy-jwt\.js"><\/script><script type="module"/);
+    // A frame without the script, or with it elsewhere, fails the build.
+    writeFrame(dir, FRAME_HTML);
+    assert.match(frameProblem(dir), /does not load legacy-jwt\.js once/);
+    assert.throws(() => checkWebDist(dir), /does not load legacy-jwt\.js once/);
+    writeFrame(
+      dir,
+      FRAME_HTML.replace('</body>', '<script src="./legacy-jwt.js"></script></body>')
+    );
+    assert.match(frameProblem(dir), /does not load legacy-jwt\.js once/);
+    rmSync(join(dir, 'public/element-call/legacy-jwt.js'));
+    assert.match(frameProblem(dir), /legacy-jwt\.js is missing/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+  // An Element Call whose entry is not where the transform expects it fails
+  // the build instead of losing the script.
+  assert.throws(() => withLegacyJwt('<html><head></head></html>'), /0 module entries/);
+  assert.throws(
+    () =>
+      withLegacyJwt(
+        FRAME_HTML.replace('</head>', '<script type="module" crossorigin src="./assets/index-x.js"></script></head>')
+      ),
+    /2 module entries/
+  );
+  assert.throws(
+    () => withLegacyJwt(FRAME_HTML.replace('</head>', '<script>late()</script></head>')),
+    /scripts after its module entry/
+  );
+  assert.throws(() => withLegacyJwt(withLegacyJwt(FRAME_HTML)), /already/);
+  // The build copies both through the transform.
+  const config = readFileSync(new URL('../web/vite.config.js', import.meta.url), 'utf8');
+  assert.match(config, /transform: withLegacyJwt/);
+  assert.match(config, /'element-call\/legacy-jwt\.js'/);
 });
