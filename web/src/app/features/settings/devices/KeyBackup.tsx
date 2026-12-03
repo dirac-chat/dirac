@@ -182,6 +182,9 @@ export function KeyBackupTile() {
   const [restoreState, restoreBackup] = useAsyncCallback(
     useCallback(() => command('crypto.restoreBackup', {}), [command])
   );
+  // What the tile says of the homeserver's backup: only the latest answer,
+  // nothing while a read is under way or after it failed.
+  const current = checked ? info : undefined;
   const restoring = restoreState.status === AsyncStatus.Loading || !!restore;
   // Only a backup the key this device holds opens can be restored, as the
   // homeserver has it since the menu opened.
@@ -271,18 +274,23 @@ export function KeyBackupTile() {
           <b>Some keys could not be backed up. They are tried again later.</b>
         </Text>
       )}
-      {!enabled && info && info.version === null && (
+      {readError !== undefined && (
+        <Text size="T200" style={{ color: color.Critical.Main }}>
+          <b>Could not read the backup from the server: {readError}</b>
+        </Text>
+      )}
+      {!enabled && current && current.version === null && (
         <Text size="T200" style={{ color: color.Critical.Main }}>
           <b>No backup present on server!</b>
         </Text>
       )}
-      {!backup?.uploadFailed && !enabled && info?.version && <BackupTrustInfo info={info} />}
-      {info?.version && info.keyMatches === null && (
+      {!backup?.uploadFailed && !enabled && current?.version && <BackupTrustInfo info={current} />}
+      {current?.version && current.keyMatches === null && (
         <Text size="T200" style={{ color: color.Warning.Main }}>
           <b>Backup decryption key is not cached on this device yet.</b>
         </Text>
       )}
-      {info?.version && session?.verified === false && (
+      {current?.version && session?.verified === false && (
         <Text size="T200" style={{ color: color.Warning.Main }}>
           <b>
             Current device is not verified. Backup restore may still work, but verification is

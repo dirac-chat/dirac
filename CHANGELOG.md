@@ -44,7 +44,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Fixed
 
-- The Devices screen reads the key backup again when its menu opens, so it no longer offers to restore a backup that another device deleted or replaced.
+- The Devices screen reads the key backup again when its menu opens, so it no longer offers to restore a backup that another device deleted or replaced. While it reads, or if it cannot, it no longer shows "No backup present on server!" or trust warnings from an earlier read.
 - Once a device is verified, it asks your other devices for the account's keys again later when it could not right away: when it had asked within the last five minutes, when it could not tell whether your account uses a key backup, or when the request could not be saved. An answer to an earlier request that comes within ten minutes is still taken, also after a restart. Before, the device went without those keys until it was verified again.
 - The PDF viewer shows Chinese, Japanese and Korean text in PDFs that do not include their own fonts, draws symbols such as checkmarks with the right shapes, and shows the true colors of JPEG 2000 images.
 - The "Sync Across Devices" setting for hidden media now names the rooms where you chose "Block Media", which is what it shares.
