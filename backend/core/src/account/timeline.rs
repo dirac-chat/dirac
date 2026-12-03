@@ -930,6 +930,33 @@ impl Active {
     /// one, and tells whether the room's queue has the message under it
     /// already: one handed over again after a restart, or by a call still
     /// under way. A different message there under the ID is refused.
+    /// Holds back what is queued for a room this backend created encrypted
+    /// until the homeserver confirms the room is encrypted. Usually
+    /// `room.create` has already settled this (`settle_encryption`).
+    async fn sealed_if_created_so(&self, room: &matrix_sdk::Room) -> Result<()> {
+        let created = self
+            .created_encrypted
+            .lock()
+            .is_ok_and(|created| created.contains(room.room_id()));
+        if !created {
+            return Ok(());
+        }
+        // The homeserver had the encryption before it answered the creation,
+        // so a wait here is short; an answer it cannot give is an error.
+        for _ in 0..20 {
+            let state = room.confirm_encryption_state().await.map_err(|e| {
+                BackendError::internal(format!("asking whether the room is encrypted: {e}"))
+            })?;
+            if state.is_encrypted() {
+                return Ok(());
+            }
+            matrix_sdk::sleep::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        Err(BackendError::internal(
+            "the room was created encrypted, but the homeserver does not say so",
+        ))
+    }
+
     async fn admit(
         &self,
         room: &matrix_sdk::Room,
@@ -937,6 +964,7 @@ impl Active {
         event_type: &str,
         msgtype: Option<&str>,
     ) -> Result<Admitted> {
+        self.sealed_if_created_so(room).await?;
         let Some(txn_id) = txn_id else {
             return Ok(Admitted::Queue(None));
         };
@@ -1252,6 +1280,7 @@ impl Active {
             json!({ "rel_type": "m.replace", "event_id": target }),
         );
 
+        self.sealed_if_created_so(timeline.room()).await?;
         timeline
             .room()
             .send_queue()

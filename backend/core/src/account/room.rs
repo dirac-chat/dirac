@@ -828,6 +828,15 @@ impl Active {
             } else {
                 Vec::new()
             };
+        let encrypted = params
+            .request
+            .get("initial_state")
+            .and_then(Value::as_array)
+            .is_some_and(|state| {
+                state.iter().any(|event| {
+                    event.get("type").and_then(Value::as_str) == Some("m.room.encryption")
+                })
+            });
         let response = self
             .raw_request(RawRequestParams {
                 method: "POST".to_owned(),
@@ -840,6 +849,13 @@ impl Active {
             .get("room_id")
             .and_then(Value::as_str)
             .ok_or_else(|| BackendError::internal("the homeserver returned no room ID"))?;
+        if encrypted {
+            let id = Self::room_id(room_id)?;
+            if let Ok(mut created) = self.created_encrypted.lock() {
+                created.insert(id.clone());
+            }
+            self.settle_encryption(&id).await;
+        }
         if !direct_with.is_empty() {
             let id = Self::room_id(room_id)?;
             if let Err(error) = self.client.account().mark_as_dm(&id, &direct_with).await {
@@ -849,6 +865,28 @@ impl Active {
         Ok(RoomIdResult {
             room_id: room_id.to_owned(),
         })
+    }
+
+    /// Waits until a room this backend created encrypted is known as
+    /// encrypted, asking the homeserver: a sync can list a new room before
+    /// its encryption event, which reads as "not encrypted". Gives up after a
+    /// few seconds; what is sent to the room waits again then (see
+    /// `sealed_if_created_so`).
+    async fn settle_encryption(&self, room_id: &RoomId) {
+        let settled = async {
+            let room = self.client.await_room_remote_echo(room_id).await;
+            room.confirm_encryption_state().await
+        };
+        tokio::select! {
+            answer = settled => {
+                if let Err(error) = answer {
+                    tracing::warn!(room = %room_id, %error, "could not ask whether the new room is encrypted");
+                }
+            }
+            () = matrix_sdk::sleep::sleep(std::time::Duration::from_secs(10)) => {
+                tracing::warn!(room = %room_id, "the new room did not arrive in time to ask whether it is encrypted");
+            }
+        }
     }
 
     pub(super) async fn join(&self, params: JoinParams) -> Result<RoomIdResult> {

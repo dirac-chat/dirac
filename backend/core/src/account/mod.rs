@@ -201,6 +201,9 @@ pub(crate) struct Active {
     pub unreachable: SharedObservable<Option<dirac_protocol::BackendError>>,
     /// What may start the send queue, and what may add to it.
     pub queue_gate: Arc<send_queue::Gate>,
+    /// The rooms this backend created encrypted. Nothing is sent to one
+    /// until it is known as encrypted.
+    pub created_encrypted: std::sync::Mutex<std::collections::HashSet<OwnedRoomId>>,
     /// How far a `crypto.restoreBackup` has come, while one runs.
     pub restore: SharedObservable<Option<dirac_protocol::crypto::RestoreProgress>>,
     /// Held while the keys of the backup are being restored.
