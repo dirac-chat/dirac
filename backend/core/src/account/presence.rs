@@ -36,9 +36,10 @@
 //! homeserver's own timeout takes the account offline, as it did for 1.9.
 //!
 //! Simplified sliding sync carries the presence parameter too, but only
-//! Tuwunel applies it; the account's sync always says online, and on Tuwunel
-//! (it names itself at `/_tuwunel/server_version`) that is all that is
-//! told. Elsewhere the state is told again every [`HEARTBEAT`]: Synapse
+//! Tuwunel applies it; the account's sync says online while a window shows
+//! the account (offline for an account signed in beside the one in view),
+//! and on Tuwunel (it names itself at `/_tuwunel/server_version`) that is
+//! all that is told. Elsewhere the state is told again every [`HEARTBEAT`]: Synapse
 //! marks a device offline about half a minute after it last heard from it
 //! outside a classic `/sync`.
 //!
@@ -1176,10 +1177,20 @@ impl Active {
 pub(crate) async fn own_task(active: Arc<Active>) {
     let presence = &active.presence;
     let mut sync_states = active.sync.state();
+    // What the account's sync says, from its start (`activate`).
+    let mut in_sync = PresenceState::Offline;
     loop {
         // A window replaced by another (a reload) changes nothing.
         sleep(OWN_SETTLE).await;
         let syncing = matches!(sync_states.get(), SyncState::Running);
+        let for_sync = sync_presence(presence.own.lock().unwrap().windows);
+        if for_sync != in_sync {
+            in_sync = for_sync;
+            let _ = active
+                .client
+                .set_presence(sdk_state(for_sync), None, false)
+                .await;
+        }
         let now = Instant::now();
         let (wanted, told, paused, disabled, sync_tells) = {
             let own = presence.own.lock().unwrap();
@@ -1247,6 +1258,18 @@ fn own_due(
     }
 }
 
+/// What the account's sync says of its presence, for the homeservers that
+/// take it from there (Tuwunel): online while a window shows the account,
+/// hidden or not, as Dirac 1.9's sync was while it ran; offline for an
+/// account no window shows, such as one signed in beside the one in view.
+fn sync_presence(windows: usize) -> PresenceState {
+    if windows > 0 {
+        PresenceState::Online
+    } else {
+        PresenceState::Offline
+    }
+}
+
 /// Whether a homeserver's answer at `/_tuwunel/server_version` names
 /// Tuwunel, whose sliding sync applies the presence it carries.
 fn names_tuwunel(answer: &serde_json::Value) -> bool {
@@ -1289,7 +1312,7 @@ async fn learn_sync_tells(active: &Active) {
         if !tells {
             return;
         }
-        // The account's sync has said online since it started.
+        // The account's sync says online while a window shows it.
         own.told = Some((PresenceState::Online, Instant::now()));
         let probe = own.probes_after(PresenceState::Online);
         if probe {
@@ -2170,6 +2193,13 @@ mod tests {
         // Syncing again long after: told at once.
         let long_ago = Some((PresenceState::Online, now - Duration::from_secs(600)));
         assert!(own_due(long_ago, PresenceState::Online, now).unwrap() <= now);
+    }
+
+    #[test]
+    fn the_sync_says_online_only_for_an_account_a_window_shows() {
+        assert_eq!(sync_presence(0), PresenceState::Offline);
+        assert_eq!(sync_presence(1), PresenceState::Online);
+        assert_eq!(sync_presence(3), PresenceState::Online);
     }
 
     #[test]

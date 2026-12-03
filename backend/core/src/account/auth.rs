@@ -1237,6 +1237,15 @@ impl Inner {
             .user_id()
             .ok_or_else(|| BackendError::internal("client has no session"))?
             .to_owned();
+        // The sync carries presence, which Tuwunel applies: an account no
+        // window shows is not online (`presence::own_task`).
+        let _ = client
+            .set_presence(
+                matrix_sdk::ruma::presence::PresenceState::Offline,
+                None,
+                false,
+            )
+            .await;
         let sync = SyncService::builder(client.clone())
             .with_offline_mode()
             .build()
