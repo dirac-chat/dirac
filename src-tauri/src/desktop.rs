@@ -5,7 +5,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex, OnceLock,
     },
 };
@@ -565,14 +565,12 @@ fn update_settings<F>(
 where
     F: FnOnce(&mut DesktopSettings),
 {
-    let settings = {
-        let mut settings = state.settings.lock().unwrap();
-        update(&mut settings);
-        settings.clone()
-    };
-
+    // Saved under the lock, so that two updates at once land on disk in the
+    // order they were made, the later one last.
+    let mut settings = state.settings.lock().unwrap();
+    update(&mut settings);
     save_settings(app, &settings)?;
-    Ok(settings)
+    Ok(settings.clone())
 }
 
 fn emit_desktop_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::Result<()> {
@@ -585,38 +583,116 @@ fn emit_desktop_settings(app: &AppHandle, settings: &DesktopSettings) -> tauri::
 
 fn load_settings(app: &AppHandle) -> tauri::Result<DesktopSettings> {
     let path = settings_path(app)?;
-    keep_private(&path);
+    remove_partials(&path);
+    match keep_private(&path) {
+        Kept::Private | Kept::Missing => {}
+        Kept::NotAFile => eprintln!(
+            "the desktop settings are not a plain file: what they lead to is left as it is"
+        ),
+        Kept::Unenforced => eprintln!(
+            "the file system of the desktop settings does not keep them private: other users of this computer may be able to read them"
+        ),
+        Kept::Failed(err) => eprintln!("could not make the desktop settings private: {err}"),
+    }
     load_settings_from_path(&path).map_err(Into::into)
 }
 
+/// What became of a settings file [`keep_private`] was given.
+#[derive(Debug)]
+enum Kept {
+    /// It is the user's alone.
+    Private,
+    /// There is none yet.
+    Missing,
+    /// It is a link, or anything else but a plain file: nothing was changed.
+    NotAFile,
+    /// Its file system keeps others' access whatever its mode says.
+    Unenforced,
+    Failed(io::Error),
+}
+
 /// Makes a settings file an earlier version wrote readable by the user
-/// alone: it may hold a proxy's credentials. A file that is not a plain file
-/// (a link the user made, say) is left as it is, and a failure only warns.
-fn keep_private(path: &Path) {
+/// alone: it may hold a proxy's credentials. Only a plain file is changed,
+/// through a handle to the very file that was looked at, so that a link put
+/// in its place meanwhile is not followed.
+fn keep_private(path: &Path) -> Kept {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let Ok(meta) = fs::symlink_metadata(path) else {
-            return;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let looked = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Kept::Missing,
+            Err(err) => return Kept::Failed(err),
         };
-        if meta.file_type().is_file() && meta.permissions().mode() & 0o077 != 0 {
-            if let Err(err) = fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
-                eprintln!("could not make the desktop settings private: {err}");
-            }
+        if !looked.file_type().is_file() {
+            return Kept::NotAFile;
+        }
+        if looked.permissions().mode() & 0o077 == 0 {
+            return Kept::Private;
+        }
+        let file = match fs::File::open(path) {
+            Ok(file) => file,
+            Err(err) => return Kept::Failed(err),
+        };
+        let opened = match file.metadata() {
+            Ok(meta) => meta,
+            Err(err) => return Kept::Failed(err),
+        };
+        if (opened.dev(), opened.ino()) != (looked.dev(), looked.ino()) {
+            return Kept::NotAFile;
+        }
+        if let Err(err) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+            return Kept::Failed(err);
+        }
+        match file.metadata() {
+            Ok(meta) if meta.permissions().mode() & 0o077 == 0 => Kept::Private,
+            Ok(_) => Kept::Unenforced,
+            Err(err) => Kept::Failed(err),
         }
     }
     #[cfg(not(unix))]
-    let _ = path;
+    {
+        let _ = path;
+        Kept::Private
+    }
+}
+
+/// The name of a partial file beside `path`: one of its own for each write,
+/// so that two writes at once never share one.
+fn partial_name(path: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(
+        ".{}-{}.part",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    path.with_file_name(name)
+}
+
+/// Removes the partial files a write that never finished left beside `path`.
+fn remove_partials(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    let prefix = format!("{}.", name.to_string_lossy());
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let file = file.to_string_lossy();
+        if file.starts_with(&prefix) && file.ends_with(".part") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Writes a file readable by the user alone, whole or not at all: the
 /// contents go to a new file beside it, which is the user's alone from the
 /// moment it exists, and that file then takes the old one's place.
 fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
-    let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(".part");
-    let partial = path.with_file_name(name);
-    let _ = fs::remove_file(&partial);
+    let partial = partial_name(path);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -1158,8 +1234,12 @@ mod tests {
 
         // One left readable by others is made private at start.
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        keep_private(&path);
+        assert!(matches!(keep_private(&path), Kept::Private));
         assert_eq!(mode(&path), 0o600);
+        assert!(matches!(
+            keep_private(&dir.join("none.json")),
+            Kept::Missing
+        ));
 
         // A link is not followed: what it points to is left as it is.
         let target = dir.join("elsewhere");
@@ -1167,9 +1247,43 @@ mod tests {
         fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
         let link = dir.join("linked.json");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        keep_private(&link);
+        assert!(matches!(keep_private(&link), Kept::NotAFile));
         assert_eq!(mode(&target), 0o644);
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn settings_saved_at_once_are_each_written_whole() {
+        let dir = std::env::temp_dir().join(format!("dirac-settings-race-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(DESKTOP_SETTINGS_FILE);
+        // Two windows changing settings at the same moment each write a
+        // partial file of their own: neither removes nor takes the other's.
+        let writers: Vec<_> = (0..8)
+            .map(|n| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    (0..50)
+                        .map(|i| {
+                            write_private(&path, format!("{{\"writer\":{n},\"i\":{i}}}").as_bytes())
+                        })
+                        .filter(Result::is_err)
+                        .count()
+                })
+            })
+            .collect();
+        let failed: usize = writers.into_iter().map(|w| w.join().unwrap()).sum();
+        assert_eq!(failed, 0);
+        let last: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(last["writer"].is_number());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        // A partial file a write left behind goes at the next start.
+        fs::write(partial_name(&path), b"{").unwrap();
+        remove_partials(&path);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 
