@@ -13,3 +13,18 @@ export const callEntries = (call: RoomCall | undefined): CallEntry[] =>
     key: `${member.userId}|${member.deviceId}`,
     userId: member.userId,
   }));
+
+/**
+ * The entries shown as speaking. Element Call tells who speaks by user, not
+ * by device, so an account in the call on two devices or more shows on
+ * neither as speaking: the outline would light every one of its devices.
+ */
+export const speakingKeys = (entries: CallEntry[], speakers: Set<string>): Set<string> => {
+  const devices = new Map<string, number>();
+  entries.forEach(({ userId }) => devices.set(userId, (devices.get(userId) ?? 0) + 1));
+  return new Set(
+    entries
+      .filter(({ userId }) => speakers.has(userId) && devices.get(userId) === 1)
+      .map(({ key }) => key)
+  );
+};
