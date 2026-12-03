@@ -8591,17 +8591,30 @@ impl OtherClient {
         .await
     }
 
+    /// Changes the account's presence as another client would, waiting out
+    /// a limit: Synapse allows one change of a user's presence in about ten
+    /// seconds, and the backend's heartbeat may just have made one.
     async fn set_presence(&self, body: Value) {
-        let answer = self
-            .http
-            .put(self.presence_url(&self.user_id))
-            .bearer_auth(&self.token)
-            .header("Content-Type", "application/json")
-            .body(body.to_string())
-            .send()
-            .await
-            .expect("a presence change");
-        assert!(answer.status().is_success(), "{answer:?}");
+        for _ in 0..5 {
+            let answer = self
+                .http
+                .put(self.presence_url(&self.user_id))
+                .bearer_auth(&self.token)
+                .header("Content-Type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .expect("a presence change");
+            if answer.status().as_u16() != 429 {
+                assert!(answer.status().is_success(), "{answer:?}");
+                return;
+            }
+            let wait = json_of(answer).await["retry_after_ms"]
+                .as_u64()
+                .unwrap_or(10_000);
+            tokio::time::sleep(std::time::Duration::from_millis(wait + 100)).await;
+        }
+        panic!("the presence change was limited five times");
     }
 }
 
