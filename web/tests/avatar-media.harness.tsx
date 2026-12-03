@@ -93,7 +93,7 @@ const backend = {
     await new Promise((resolve) => {
       setTimeout(resolve, 100);
     });
-    if (cancelledUploads.has(params.progress)) throw new DOMException('Cancelled', 'AbortError');
+    if (cancelledUploads.has(params.progress)) throw new DOMException('Canceled', 'AbortError');
     if (failUpload) throw new Error('Upload fixture failed');
     const url = `mxc://server/upload-${uploads.length}`;
     uploads.push({ size: file?.size ?? 0, url });
