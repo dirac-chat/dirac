@@ -47,6 +47,10 @@ tauri-plugin-window-state = "2.5.0"
 # proxy must be in the window config prior to build). Same version tauri uses.
 dirs = "7"
 
+# Media capture and WebRTC in WebKitGTK, which calls need (the version wry uses).
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+
 # This section must stay macOS-only additions to `tauri` features; any plugin
 # placed here silently drops out of the Windows/Linux dependency graph.
 [target.'cfg(target_os = "macos")'.dependencies]

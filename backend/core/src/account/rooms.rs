@@ -7,10 +7,12 @@
 use std::{
     collections::{BTreeSet, HashMap},
     sync::Arc,
+    time::Duration,
 };
 
 use super::{
     Active,
+    call_members::CallDevice,
     ledger::{self, Book},
     unread::{Rules, Touch},
 };
@@ -21,7 +23,7 @@ use crate::{
 };
 use dirac_protocol::{
     KeyedOp, UserRef,
-    rooms::{Membership, NotificationMode, RoomSummary},
+    rooms::{CallIntent, CallMember, Membership, NotificationMode, RoomCall, RoomSummary},
     timeline::{EventBody, EventSummary},
 };
 use eyeball_im::VectorDiff;
@@ -252,10 +254,81 @@ pub(crate) async fn summarize(room: &Room, rules: &Arc<Rules>, book: &Book) -> R
         unread: ledger::as_unread(rules, room, &book.shown(room, rules).await),
         notification_mode,
         has_active_call: room.has_active_room_call(),
+        call: room_call(room).await,
         favorite: room.is_favourite(),
         low_priority: room.is_low_priority(),
     }
 }
+
+/// Who is in the room's call, if it has one running, as
+/// [`call_members`](super::call_members) decides.
+pub(crate) async fn room_call(room: &Room) -> Option<RoomCall> {
+    // Cheap first: no membership the SDK counts, no call.
+    if !room.has_active_room_call() {
+        return None;
+    }
+    let devices = super::call_members::devices_in(room).await;
+    if devices.is_empty() {
+        return None;
+    }
+    let client = room.client();
+    let mine = client
+        .user_id()
+        .zip(client.device_id())
+        .is_some_and(|(user, device)| {
+            devices
+                .iter()
+                .any(|d| d.user_id == user.as_str() && d.device_id == device.as_str())
+        });
+    Some(RoomCall {
+        participants: participants(&devices),
+        devices: clamp_u32(devices.len()),
+        mine,
+        intent: consensus(&devices),
+        members: members(&devices),
+    })
+}
+
+/// The users in the call, each once, the one who joined first first.
+fn participants(devices: &[CallDevice]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    devices
+        .iter()
+        .filter(|d| seen.insert(d.user_id.as_str()))
+        .map(|d| d.user_id.clone())
+        .collect()
+}
+
+/// What the devices that say what the call is for agree on.
+fn consensus(devices: &[CallDevice]) -> Option<CallIntent> {
+    let mut said = devices.iter().filter_map(|d| d.intent.as_deref());
+    let first = said.next()?;
+    if !said.all(|other| other == first) {
+        return None;
+    }
+    match first {
+        "audio" => Some(CallIntent::Audio),
+        "video" => Some(CallIntent::Video),
+        _ => None,
+    }
+}
+
+/// Each device in the call, in the order they joined, with whether its
+/// membership says it joined for a voice call.
+fn members(devices: &[CallDevice]) -> Vec<CallMember> {
+    devices
+        .iter()
+        .map(|d| CallMember {
+            user_id: d.user_id.clone(),
+            device_id: d.device_id.clone(),
+            audio_only: d.intent.as_deref() == Some("audio"),
+        })
+        .collect()
+}
+
+/// How often the rooms with a call are summarized again: a call membership
+/// runs out by the clock, with nothing in the room changing.
+const CALL_RECHECK: Duration = Duration::from_secs(60);
 
 /// Something that may have changed rooms.
 enum Change {
@@ -263,6 +336,8 @@ enum Change {
     Diffs(Vec<VectorDiff<Room>>),
     /// One room's data or counts changed, or everything did.
     Touch(Touch),
+    /// Time passed: a call may have run out.
+    Clock,
 }
 
 impl Active {
@@ -286,7 +361,14 @@ impl Active {
     pub(super) async fn rooms_stream(&self, emitter: &Emitter) -> Result<()> {
         // Subscribe before taking the snapshot, so nothing falls in between.
         let (_, diffs) = self.client.rooms_stream();
-        let changes = stream::select(diffs.map(Change::Diffs), self.touches().map(Change::Touch));
+        let clock = stream::unfold((), |()| async {
+            matrix_sdk::sleep::sleep(CALL_RECHECK).await;
+            Some((Change::Clock, ()))
+        });
+        let changes = stream::select(
+            stream::select(diffs.map(Change::Diffs), self.touches().map(Change::Touch)),
+            clock,
+        );
         pin_mut!(changes);
 
         // What was sent of each room, so that a room is sent again only
@@ -310,6 +392,11 @@ impl Active {
                         touched.insert(room_id);
                     }
                     Change::Touch(Touch::All) => reset = true,
+                    Change::Clock => touched.extend(
+                        sent.iter()
+                            .filter(|(_, summary)| summary.call.is_some())
+                            .map(|(room_id, _)| room_id.clone()),
+                    ),
                     Change::Diffs(diffs) => {
                         for diff in diffs {
                             match diff {
@@ -366,5 +453,49 @@ impl Active {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CallDevice, members};
+
+    fn device(user: &str, device: &str, intent: Option<&str>) -> CallDevice {
+        CallDevice {
+            user_id: format!("@{user}:example.org"),
+            device_id: device.to_owned(),
+            state_key: String::new(),
+            event_id: None,
+            joined_ts: 0,
+            intent: intent.map(str::to_owned),
+            transports: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn each_device_in_the_call_is_a_member_with_its_own_marker() {
+        let devices = [
+            device("alice", "A1", Some("audio")),
+            device("bob", "B1", Some("audio")),
+            device("carol", "C1", None),
+            device("bob", "B2", Some("video")),
+        ];
+        let shown: Vec<_> = members(&devices)
+            .into_iter()
+            .map(|m| (m.user_id, m.device_id, m.audio_only))
+            .collect();
+        let member = |user: &str, device: &str, audio: bool| {
+            (format!("@{user}:example.org"), device.to_owned(), audio)
+        };
+        // Bob, on voice from one device and video from another, is two.
+        assert_eq!(
+            shown,
+            [
+                member("alice", "A1", true),
+                member("bob", "B1", true),
+                member("carol", "C1", false),
+                member("bob", "B2", false),
+            ]
+        );
     }
 }

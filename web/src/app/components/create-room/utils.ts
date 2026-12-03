@@ -12,7 +12,13 @@ import { isListed } from '../../features/lobby/spaceChildren';
  * created in: it exists, outside the space, and listing it can be tried again.
  */
 export class NotListedError extends Error {
-  constructor(readonly roomId: string, readonly parentId: string, cause: unknown) {
+  constructor(
+    readonly roomId: string,
+    readonly parentId: string,
+    cause: unknown,
+    /** Why the room's members could not be let into its calls, if that failed too. */
+    readonly callsError?: Error
+  ) {
     super(
       `It was created, but it could not be listed in the space, so it is not in the space yet. (${
         cause instanceof Error ? cause.message : String(cause)
@@ -58,6 +64,25 @@ export const listAgain = async (
 ): Promise<void> => {
   await listInSpace(command, error.parentId, error.roomId, ownUserId);
   if (open()) onListed(error.roomId);
+};
+
+/**
+ * What of a created room is left to repair: its listing in its space, and
+ * letting its members into its calls.
+ */
+export type LeftToRepair = { listing: boolean; calls: boolean };
+
+/**
+ * After one repair succeeded: what is left, and whether the room can be
+ * opened now, which closes what offers the repairs. It opens only once
+ * nothing is left, so that repairing one never discards the other.
+ */
+export const afterRepair = (
+  left: LeftToRepair,
+  done: keyof LeftToRepair
+): { left: LeftToRepair; open: boolean } => {
+  const next = { ...left, [done]: false };
+  return { left: next, open: !next.listing && !next.calls };
 };
 
 /**
@@ -154,11 +179,33 @@ export const createRoomCallState = () => ({
   content: {},
 });
 
-export const createVoiceRoomPowerLevelsOverride = () => ({
-  events: {
-    [StateEvent.GroupCallMemberPrefix]: 0,
-  },
-});
+type PowerLevelsContent = {
+  events?: Record<string, number>;
+  users_default?: number;
+  [key: string]: unknown;
+};
+
+/**
+ * Lets every member join the room's calls, which write a call membership of
+ * their own. Only that one level is changed, after the room is made: an
+ * `events` map in `power_level_content_override` replaces the homeserver's
+ * whole default map, and with it the levels that keep the power levels,
+ * history visibility, encryption, server ACLs and tombstone for admins.
+ */
+export const allowCallsForMembers = async (command: RunCommand, roomId: string): Promise<void> => {
+  const path = `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state/${
+    StateEvent.RoomPowerLevels
+  }/`;
+  const content = (await command('raw.request', { method: 'GET', path })) as PowerLevelsContent;
+  const member = StateEvent.GroupCallMemberPrefix;
+  const level = content.users_default ?? 0;
+  if (content.events?.[member] === level) return;
+  await command('raw.request', {
+    method: 'PUT',
+    path,
+    body: { ...content, events: { ...content.events, [member]: level } } as JsonValue,
+  });
+};
 
 export type CreateRoomData = {
   version: string;
@@ -174,11 +221,17 @@ export type CreateRoomData = {
   allowFederation: boolean;
   additionalCreators?: string[];
 };
+export type CreatedRoom = {
+  roomId: string;
+  /** Why the room's members could not be let into its calls, if they could not. */
+  callsError?: Error;
+};
+
 export const createRoom = async (
   command: RunCommand,
   ownUserId: string,
   data: CreateRoomData
-): Promise<string> => {
+): Promise<CreatedRoom> => {
   const initialState: StateEventInit[] = [];
 
   if (data.encryption) {
@@ -212,8 +265,6 @@ export const createRoom = async (
       data.allowFederation,
       data.additionalCreators
     ),
-    power_level_content_override:
-      data.type === RoomType.Call ? createVoiceRoomPowerLevelsOverride() : undefined,
     initial_state: initialState,
   };
 
@@ -225,13 +276,22 @@ export const createRoom = async (
   const request = JSON.parse(JSON.stringify(options)) as JsonValue;
   const { roomId } = await command('room.create', { request });
 
+  // Every room can have a call, not only voice rooms. The room stands
+  // without it: a failure is reported, for the user to try again.
+  let callsError: Error | undefined;
+  if (data.type !== RoomType.Space) {
+    await allowCallsForMembers(command, roomId).catch((error: unknown) => {
+      callsError = error instanceof Error ? error : new Error(String(error));
+    });
+  }
+
   if (data.parent) {
     try {
       await listInSpace(command, data.parent, roomId, ownUserId);
     } catch (error) {
-      throw new NotListedError(roomId, data.parent, error);
+      throw new NotListedError(roomId, data.parent, error, callsError);
     }
   }
 
-  return roomId;
+  return { roomId, callsError };
 };

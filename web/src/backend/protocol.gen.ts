@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -136,6 +136,43 @@ export type BeginLogin = {
  */
 account: string, };
 
+export type CallIntent = "audio" | "video";
+
+/**
+ * One device in a room's call.
+ */
+export type CallMember = { userId: string, deviceId: string,
+/**
+ * Whether its membership says it joined for a voice call.
+ */
+audioOnly: boolean, };
+
+/**
+ * The parameters of the `call` stream.
+ */
+export type CallParams = { roomId: string,
+/**
+ * The `widgetId` in the widget's URL: the driver only takes messages
+ * that carry it.
+ */
+widgetId: string,
+/**
+ * The address the widget was loaded from.
+ */
+url: string, };
+
+/**
+ * The call a request is about, by the `callId` its `call` stream started
+ * with.
+ */
+export type CallRefParams = { callId: string, };
+
+/**
+ * What the `call` stream carries. Each snapshot is one delivery, not a
+ * state: none may be skipped.
+ */
+export type CallUpdate = { "t": "started", callId: string, } | { "t": "toWidget", message: string, };
+
 export type CancelUploadParams = {
 /**
  * The `progress` name of the upload.
@@ -175,6 +212,15 @@ export type CreateRoomParams = {
  * The body of `POST /createRoom`, passed through as it is.
  */
 request: JsonValue, };
+
+/**
+ * The parameters of `call.decline`.
+ */
+export type DeclineParams = { roomId: string,
+/**
+ * The ring's event ID.
+ */
+eventId: string, };
 
 export type DeleteDevicesParams = { deviceIds: Array<string>, };
 
@@ -442,6 +488,19 @@ export type ForgetRoomParams = { roomId: string, };
  */
 export type FoundMention = { eventId: string, ts: number, };
 
+/**
+ * The parameters of `call.fromWidget`.
+ */
+export type FromWidgetParams = {
+/**
+ * The `callId` the `call` stream started with.
+ */
+callId: string,
+/**
+ * The widget's message, JSON as the widget posted it.
+ */
+message: string, };
+
 export type GetStateParams = { roomId: string, type: string,
 /**
  * One event when set, every event of the type otherwise.
@@ -511,6 +570,28 @@ imported: number,
 total: number, };
 
 export type InReplyTo = { eventId: string, event: Embedded, };
+
+/**
+ * A call someone rings the account for: the `incomingCalls` stream carries
+ * those that ring now.
+ */
+export type IncomingCall = { roomId: string,
+/**
+ * The ring, as `call.decline` names it.
+ */
+eventId: string,
+/**
+ * Who rings.
+ */
+sender: string,
+/**
+ * What the caller means the call for, when they say.
+ */
+intent?: CallIntent,
+/**
+ * When it stops ringing, in milliseconds since the epoch.
+ */
+expiresTs: number, };
 
 /**
  * The state of the index, for the `searchIndex` stream.
@@ -939,6 +1020,18 @@ export type NotificationMode = "all" | "mentionsAndKeywords" | "mute";
  */
 export type NotificationsPage = { notifications: Array<ListedNotification>, nextToken?: string, };
 
+/**
+ * A device in a call, and the host of its call server.
+ */
+export type OldCallServer = { userId: string, deviceId: string, host: string, };
+
+/**
+ * The devices in a room's call whose call server answers only the token
+ * requests of older versions of Element Call (`/sfu/get`, not
+ * `/get_token`): the version the app carries gets no media from them.
+ */
+export type OldCallServers = { members: Array<OldCallServer>, };
+
 export type PaginateParams = { roomId: string, focus: Focus, dir: Direction, count: number, };
 
 export type Paginated = {
@@ -1242,6 +1335,32 @@ skipped: number,
 failed: number, };
 
 /**
+ * Who is in a room's call, from the members' call membership state.
+ */
+export type RoomCall = {
+/**
+ * The users in the call, each once, the one who joined first first.
+ */
+participants: Array<string>,
+/**
+ * How many devices are in the call: a user may be in it twice.
+ */
+devices: number,
+/**
+ * Whether this device of the account is in the call.
+ */
+mine: boolean,
+/**
+ * What the members say the call is for, when those who say agree.
+ */
+intent?: CallIntent,
+/**
+ * Each device in the call, the one that joined first first: a user in
+ * it from two devices is two members.
+ */
+members: Array<CallMember>, };
+
+/**
  * The `room` stream: what an open room needs beyond its summary.
  */
 export type RoomDetails = { summary: RoomSummary, altAliases: Array<string>, version?: string, creators: Array<string>, predecessor?: string, historyVisibility?: string, guestAccess?: string,
@@ -1320,7 +1439,11 @@ latest?: EventSummary, unread: Unread,
 /**
  * The mode the user set for this room; absent means the default applies.
  */
-notificationMode?: NotificationMode, hasActiveCall: boolean, favorite: boolean, lowPriority: boolean, };
+notificationMode?: NotificationMode, hasActiveCall: boolean,
+/**
+ * The room's call, while one is running.
+ */
+call?: RoomCall, favorite: boolean, lowPriority: boolean, };
 
 export type RoomUnreadRule = { roomId: string, level?: MessageLevel,
 /**
@@ -1354,6 +1477,22 @@ hideMembership: boolean,
  * Display name and avatar changes are left out.
  */
 hideProfile: boolean, };
+
+/**
+ * The RTC transports a call of the account can use: the homeserver's
+ * (MSC4143), or those its `.well-known` names when the homeserver has none
+ * that works.
+ */
+export type RtcTransports = {
+/**
+ * The transports, as the homeserver or `.well-known` wrote them, with
+ * malformed LiveKit entries left out.
+ */
+transports: Array<JsonValue>,
+/**
+ * Whether one of them is a LiveKit transport Element Call can use.
+ */
+livekit: boolean, };
 
 /**
  * The QR code the other side shows, as the camera read it. It holds the
@@ -1577,6 +1716,23 @@ replyTo?: string,
  * with an ID that is still queued queues nothing and answers the same.
  */
 txnId?: string, };
+
+/**
+ * What a room's queue waits for after a failure it tries again by itself
+ * stopped it: the messages it holds show as `recoverable` failures until it
+ * starts again.
+ */
+export type SendQueueWait = {
+/**
+ * When it tries again at the latest, in milliseconds since the epoch.
+ */
+until: number,
+/**
+ * Whether it waits for the homeserver to answer sync, which tells
+ * whether the room turned encryption on while this device was offline,
+ * rather than for a pause between tries. It tries at `until` anyway.
+ */
+forHomeserver: boolean, };
 
 export type SendState = { "t": "pending", progress?: Progress, } | { "t": "failed", recoverable: boolean, error: string,
 /**
@@ -2174,6 +2330,10 @@ export interface Commands {
   'user.ignore': { params: UsersParams; result: null };
   'user.unignore': { params: UsersParams; result: null };
   'homeserver.features': { params: Empty; result: HomeserverFeatures };
+  'call.fromWidget': { params: FromWidgetParams; result: null };
+  'call.transports': { params: Empty; result: RtcTransports };
+  'call.oldServers': { params: CallRefParams; result: OldCallServers };
+  'call.decline': { params: DeclineParams; result: null };
   'raw.request': { params: RawRequestParams; result: JsonValue };
 }
 
@@ -2195,6 +2355,7 @@ export interface Streams {
   'members': { params: RoomParams; shape: 'keyed'; item: Member; snapshot: Array<Member>; op: KeyedOp<Member> };
   'roomState': { params: RoomStateParams; shape: 'keyed'; item: RoomStateEvent; snapshot: Array<RoomStateEvent>; op: KeyedOp<RoomStateEvent> };
   'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
+  'sendQueueWait': { params: RoomParams; shape: 'value'; item: SendQueueWait | null; snapshot: SendQueueWait | null; op: never };
   'eventChanges': { params: RoomParams; shape: 'value'; item: EventChanges; snapshot: EventChanges; op: never };
   'devices': { params: Empty; shape: 'keyed'; item: Device; snapshot: Array<Device>; op: KeyedOp<Device> };
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
@@ -2202,6 +2363,8 @@ export interface Streams {
   'searchIndex': { params: Empty; shape: 'value'; item: IndexState; snapshot: IndexState; op: never };
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
+  'call': { params: CallParams; shape: 'value'; item: CallUpdate; snapshot: CallUpdate; op: never };
+  'incomingCalls': { params: Empty; shape: 'value'; item: Array<IncomingCall>; snapshot: Array<IncomingCall>; op: never };
 }
 
 /** What the transport needs to know about each command at run time. */
@@ -2299,6 +2462,10 @@ export const COMMANDS = {
   'user.ignore': { scope: 'account' },
   'user.unignore': { scope: 'account' },
   'homeserver.features': { scope: 'account' },
+  'call.fromWidget': { scope: 'account' },
+  'call.transports': { scope: 'account' },
+  'call.oldServers': { scope: 'account' },
+  'call.decline': { scope: 'account' },
   'raw.request': { scope: 'account' },
 } as const;
 
@@ -2314,6 +2481,7 @@ export const STREAMS = {
   'members': { scope: 'account', shape: 'keyed', key: 'userId' },
   'roomState': { scope: 'account', shape: 'keyed', key: 'stateKey' },
   'typing': { scope: 'account', shape: 'value' },
+  'sendQueueWait': { scope: 'account', shape: 'value' },
   'eventChanges': { scope: 'account', shape: 'value' },
   'devices': { scope: 'account', shape: 'keyed', key: 'deviceId' },
   'verification': { scope: 'account', shape: 'value' },
@@ -2321,4 +2489,6 @@ export const STREAMS = {
   'searchIndex': { scope: 'account', shape: 'value' },
   'notifications': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
+  'call': { scope: 'account', shape: 'value' },
+  'incomingCalls': { scope: 'account', shape: 'value' },
 } as const;

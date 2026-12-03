@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { mobileOrTablet } from './user-agent';
 import { NativeDestination, nativeSaveBytes } from './nativeSave';
 import type { DownloadSaveMode } from '../state/downloads';
+import { followHold } from './updateHold';
 
 export type DesktopSettings = {
   closeToTrayEnabled: boolean;
@@ -212,6 +213,33 @@ export const setSendsInHand = async (pending: boolean): Promise<void> => {
   }
 };
 
+const updateInstallingEvent = 'update-installing';
+
+export { followSendsInHand, isInstallingUpdate } from './updateHold';
+
+/**
+ * Follows the desktop app installing an update (see `followHold`): the app is
+ * answered with whether a message would be lost, as the page knows it then.
+ * No-op elsewhere.
+ */
+export const followUpdateInstall = (onChange: (installing: boolean) => void): (() => void) => {
+  if (!isDesktopApp()) return () => undefined;
+  return followHold(
+    {
+      listen: (onHold) => {
+        const unlisten = listen<boolean>(updateInstallingEvent, ({ payload }) => onHold(payload));
+        return () => {
+          unlisten.then((stop) => stop()).catch(() => undefined);
+        };
+      },
+      answer: (inHand) => {
+        invoke('update_install_blocked', { inHand }).catch(() => undefined);
+      },
+    },
+    onChange
+  );
+};
+
 export const getDesktopSettings = async (): Promise<DesktopSettings> =>
   invoke<DesktopSettings>('get_desktop_settings');
 
@@ -346,6 +374,12 @@ export const getDesktopSettingsSnapshot = (): DesktopSettings | undefined => des
 // load)" must count as disabled — this is the kill switch that keeps WebRTC
 // from leaking the real IP, and an unresolved fetch is not proof that calls
 // are allowed. Outside the desktop shell there is no such setting.
+/**
+ * Whether the web engine can make calls at all: some builds of WebKitGTK,
+ * Ubuntu's among them, come without WebRTC.
+ */
+export const webrtcMissing = (): boolean => typeof window.RTCPeerConnection !== 'function';
+
 export const areCallsDisabled = (): boolean => {
   if (!inDesktopShell) return false;
   return desktopSettings === undefined || desktopSettings.callsDisabled;

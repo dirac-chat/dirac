@@ -1,35 +1,23 @@
 import React from 'react';
-import { Room } from 'matrix-js-sdk';
 import { Chip, Text } from 'folds';
 import { useAtomValue } from 'jotai';
-import { useRoomName } from '../../hooks/useRoomMeta';
 import { RoomIcon } from '../../components/room-avatar';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
-import { getAllParents, guessPerfectParent } from '../../utils/room';
-import { useOrphanSpaces } from '../../state/hooks/roomList';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { allRoomsAtom } from '../../state/room-list/roomList';
+import { getOrphanParents } from '../../utils/room';
 import { mDirectAtom } from '../../state/mDirectList';
-import { useAllJoinedRoomsSet, useGetRoom } from '../../hooks/useGetRoom';
+import { useRoomSummary } from '../../hooks/useRooms';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 
 type CallRoomNameProps = {
-  room: Room;
+  roomId: string;
 };
-export function CallRoomName({ room }: CallRoomNameProps) {
-  const mx = useMatrixClient();
-  const name = useRoomName(room);
+export function CallRoomName({ roomId }: CallRoomNameProps) {
+  const room = useRoomSummary(roomId);
   const roomToParents = useAtomValue(roomToParentsAtom);
-  const orphanSpaces = useOrphanSpaces(mx, allRoomsAtom, roomToParents);
-  const mDirects = useAtomValue(mDirectAtom);
-  const dm = mDirects.has(room.roomId);
-
-  const allRoomsSet = useAllJoinedRoomsSet();
-  const getRoom = useGetRoom(allRoomsSet);
-
-  const allParents = getAllParents(roomToParents, room.roomId);
-  const orphanParents = allParents && orphanSpaces.filter((o) => allParents.has(o));
-  const perfectOrphanParent = orphanParents && guessPerfectParent(mx, room.roomId, orphanParents);
+  const dm = useAtomValue(mDirectAtom).has(roomId);
+  // The space the room opens in, as navigating to it picks it.
+  const parentId = dm ? undefined : getOrphanParents(roomToParents, roomId)[0];
+  const parent = useRoomSummary(parentId ?? '');
 
   const { navigateRoom } = useRoomNavigate();
 
@@ -38,15 +26,20 @@ export function CallRoomName({ room }: CallRoomNameProps) {
       variant="Background"
       radii="Pill"
       before={
-        <RoomIcon size="200" joinRule={room.getJoinRule()} roomType={room.getType()} filled />
+        <RoomIcon
+          size="200"
+          joinRule={room?.joinRule ?? 'restricted'}
+          roomType={room?.roomType}
+          filled
+        />
       }
-      onClick={() => navigateRoom(room.roomId)}
+      onClick={() => navigateRoom(roomId)}
     >
       <Text size="L400" truncate>
-        {name}
-        {!dm && perfectOrphanParent && (
+        {room?.name ?? roomId}
+        {parentId && (
           <Text as="span" size="T200" priority="300">
-            {' •'} <b>{getRoom(perfectOrphanParent)?.name ?? perfectOrphanParent}</b>
+            {' •'} <b>{parent?.name ?? parentId}</b>
           </Text>
         )}
       </Text>

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { CameraHold, CameraStream } from './camera';
 
 function fakeStream(tracks = 2) {
@@ -90,4 +91,31 @@ test('a reading step that throws lets go of the camera and reports why', () => {
     () => assert.fail('nothing fails')
   );
   assert.equal(read, 1);
+});
+
+test('the shell s grant of the camera ends when the scan fails, not only when the scanner closes', () => {
+  let ended = 0;
+  const grant = {
+    end: () => {
+      ended += 1;
+    },
+  };
+  const hold = new CameraHold(grant);
+  const camera = fakeStream();
+  hold.take(camera.stream);
+  hold.step(
+    () => {
+      throw new Error('no frame');
+    },
+    () => undefined
+  );
+  assert.equal(camera.stopped(), true);
+  assert.ok(ended >= 1, 'given back at the failure');
+  const closed = new CameraHold(grant);
+  ended = 0;
+  closed.end();
+  assert.ok(ended >= 1, 'and when the scanner closes');
+  // The scanner hands its grant to the hold.
+  const qr = readFileSync(new URL('./qr.tsx', import.meta.url), 'utf8');
+  assert.match(qr, /new CameraHold\(grant\)/);
 });

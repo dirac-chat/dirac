@@ -543,6 +543,7 @@ export function Lobby() {
                         key={failure.roomId}
                         error={failure}
                         onListed={dropUnlisted}
+                        withCalls
                       />
                     ))}
                   </PageHeroSection>

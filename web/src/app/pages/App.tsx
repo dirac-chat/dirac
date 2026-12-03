@@ -15,6 +15,7 @@ import { createRouter } from './Router';
 import { ScreenSize, ScreenSizeProvider, useScreenSize } from '../hooks/useScreenSize';
 import { useCompositionEndTracking } from '../hooks/useComposingCheck';
 import { DesktopExternalLinkManager } from '../components/DesktopExternalLinkManager';
+import { DesktopUpdateInstall } from '../components/DesktopUpdateInstall';
 import { MeteredConnectionBinder } from '../state/hooks/meteredConnection';
 import { PWAInstallRenderer } from '../components/pwa-install';
 import { mobileOrTablet } from '../utils/user-agent';
@@ -72,6 +73,7 @@ function App() {
                           give components a different, private store. */}
                       <JotaiProvider store={getDefaultStore()}>
                         <DesktopExternalLinkManager />
+                        <DesktopUpdateInstall />
                         {/* Device-level, not session-level: the network is
                             metered or not regardless of who is logged in, so
                             the binder sits above the router with the other
@@ -79,7 +81,7 @@ function App() {
                         <MeteredConnectionBinder />
                         <PWAInstallRenderer />
                         <BackendLoader
-                          fallback={() => <ConfigConfigLoading />}
+                          fallback={(wait) => <ConfigConfigLoading wait={wait} />}
                           error={(err, retry) => <BackendLoadError error={err} retry={retry} />}
                         >
                           {(backend) => (

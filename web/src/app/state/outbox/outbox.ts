@@ -72,6 +72,16 @@ export type MediaOutboxEntry = {
   journal: OutboxJournalState;
   direct?: OutboxDirectUpload;
   /**
+   * When a direct upload cut off on the way is tried again, while it waits
+   * to (epoch milliseconds).
+   */
+  retryAt?: number;
+  /**
+   * Waits behind a message to the same room that another tab of this
+   * device is still handing over (see `otherTabsSubmissions`).
+   */
+  heldElsewhere?: boolean;
+  /**
    * Composer text at submit time: a caption on a single file, or its own text
    * event after two or more files (see `buildOutboxSendContents`). On a text
    * entry, what the card shows.
@@ -89,7 +99,10 @@ export type OutboxEntry = MediaOutboxEntry;
 
 export type OutboxAction =
   | { type: 'ADD'; entry: OutboxEntry }
-  /** Entries taken up again at a start go before anything submitted since. */
+  /**
+   * Entries taken up again (at a start, or from a tab that was closed) take
+   * their place by when they were submitted.
+   */
   | { type: 'RESTORE'; entries: OutboxEntry[] }
   | { type: 'PATCH'; id: string; patch: Partial<Omit<MediaOutboxEntry, 'id' | 'kind'>> }
   | { type: 'REMOVE'; id: string }
@@ -108,7 +121,13 @@ export const outboxAtom = atom<OutboxEntry[], [OutboxAction], undefined>(
     if (action.type === 'RESTORE') {
       const known = new Set(entries.map((entry) => entry.id));
       const fresh = action.entries.filter((entry) => !known.has(entry.id));
-      if (fresh.length > 0) set(baseOutboxAtom, [...fresh, ...entries]);
+      // Stable: entries submitted at the same moment keep their order.
+      if (fresh.length > 0) {
+        set(
+          baseOutboxAtom,
+          [...fresh, ...entries].sort((a, b) => a.createdAt - b.createdAt)
+        );
+      }
       return;
     }
     if (action.type === 'PATCH') {
@@ -140,9 +159,17 @@ export const roomOutboxAtomFamily = atomFamily<string, Atom<OutboxEntry[]>>((roo
  */
 export const outboxRecoveredAtom = atom(false);
 
+/**
+ * The rooms where another open tab of this device is still handing a
+ * message over: a message sent here waits behind it.
+ */
+export const otherTabsRoomsAtom = atom<ReadonlySet<string>>(new Set<string>());
+
 /** Whether something of the room is still on its way to the send queue. */
 export const roomHasOutboxEntries = (store: JotaiStore, roomId: string): boolean =>
-  !store.get(outboxRecoveredAtom) || store.get(outboxAtom).some((entry) => entry.roomId === roomId);
+  !store.get(outboxRecoveredAtom) ||
+  store.get(otherTabsRoomsAtom).has(roomId) ||
+  store.get(outboxAtom).some((entry) => entry.roomId === roomId);
 
 export type OutboxEntryInput = Pick<
   MediaOutboxEntry,

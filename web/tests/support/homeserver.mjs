@@ -71,6 +71,22 @@ export const device = async (homeserver, { user, password }) => {
         .chunk,
     invite: (roomId, invitee) =>
       call('POST', `/rooms/${room(roomId)}/invite`, { user_id: invitee }, token),
+    /**
+     * The call transports the homeserver offers itself (`/rtc/transports`,
+     * else its `.well-known`), as the app looks for them.
+     */
+    callTransports: async () => {
+      /** @type {(path: string, headers?: Record<string, string>) => Promise<any>} */
+      const read = (path, headers) =>
+        fetch(`${homeserver}${path}`, { headers })
+          .then((response) => (response.ok ? response.json() : {}))
+          .catch(() => ({}));
+      const offered = await read('/_matrix/client/v1/rtc/transports', {
+        Authorization: `Bearer ${token}`,
+      });
+      if (offered.transports?.length) return offered.transports;
+      return (await read('/.well-known/matrix/client'))['org.matrix.msc4143.rtc_foci'] ?? [];
+    },
     /** Reads anything else of the client-server API. */
     get: (path) => call('GET', path, undefined, token),
     /** Posts to anything else of the client-server API. */
@@ -148,6 +164,20 @@ export const png = (size, [red, green, blue]) => {
 };
 
 /** Repeats a check until it holds, for what the homeserver learns of late. */
+/**
+ * Lets every member of a room join its calls, as Dirac does for the rooms it
+ * makes: the call membership's level alone is lowered, the rest of the power
+ * levels stay as the homeserver wrote them.
+ */
+export const allowCalls = async (who, roomId) => {
+  const path = `/rooms/${encodeURIComponent(roomId)}/state/m.room.power_levels/`;
+  const levels = await who.get(path);
+  await who.put(path, {
+    ...levels,
+    events: { ...levels.events, 'org.matrix.msc3401.call.member': levels.users_default ?? 0 },
+  });
+};
+
 export const eventually = async (check, { timeout = 30_000, every = 250 } = {}) => {
   const deadline = Date.now() + timeout;
   for (;;) {

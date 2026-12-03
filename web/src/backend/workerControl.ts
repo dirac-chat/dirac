@@ -15,15 +15,19 @@ export const versionMessage = () => ({ build: BUILD });
 /**
  * `fatal`: the backend could not start, or broke. `updated`: a newer build
  * of the app took over; the tab should reload. `blocked`: an older build in
- * another tab keeps running and does not yield; the user closes or reloads
- * that tab.
+ * another tab keeps running; the worker starts once it lets go. `call`: the
+ * older build waits for a call in one of its tabs to end; otherwise it does
+ * not yield until its tabs are closed or reloaded.
  */
 export type WorkerControl =
   | { t: 'fatal'; error: string }
   | { t: 'updated' }
-  | { t: 'blocked' }
+  | { t: 'blocked'; call?: boolean }
   // The account's search index was made again: a new index worker opens it.
   | { t: 'index-wanted' };
+
+/** What an older worker tells newer ones while a call keeps it running. */
+export const WAITS_FOR_CALL = 'waitsForCall';
 
 const CONTROL = new Set(['fatal', 'updated', 'blocked', 'index-wanted']);
 
