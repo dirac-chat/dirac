@@ -161,6 +161,10 @@ pub(crate) struct Ledger {
     /// found while the events were held: a receipt's own time, which stands
     /// in for an event no longer held, differs.
     read_at: HashMap<OwnedEventId, u64>,
+    /// The receipts for the room as a whole as the last count read them
+    /// last: the next count starts from them, and reads the store once
+    /// after its look, which catches any that moved since.
+    reads: Option<Vec<WholeRead>>,
     /// The receipts for the room as a whole (sorted) when a look last met
     /// one's event: the thread replies kept since are after it.
     ordered_for: Option<Vec<OwnedEventId>>,
@@ -516,8 +520,15 @@ struct WholeRead {
     receipt_ts: Option<u64>,
 }
 
-/// The account's receipts for the room as a whole.
-async fn whole_reads(room: &Room, cache: &RoomEventCache) -> Vec<WholeRead> {
+/// The account's receipts for the room as a whole. The time of an event
+/// is looked up only when it is not known yet: from `read_at`, or from
+/// `before` when that found the event held.
+async fn whole_reads(
+    room: &Room,
+    cache: &RoomEventCache,
+    read_at: &HashMap<OwnedEventId, u64>,
+    before: &[WholeRead],
+) -> Vec<WholeRead> {
     let user = room.own_user_id();
     let found = futures_util::future::join_all([ReceiptType::Read, ReceiptType::ReadPrivate].map(
         |kind| async move {
@@ -528,9 +539,18 @@ async fn whole_reads(room: &Room, cache: &RoomEventCache) -> Vec<WholeRead> {
     .await;
     let mut reads = Vec::new();
     for (event_id, receipt) in found.into_iter().filter_map(|found| found.ok().flatten()) {
-        let event_ts = match cache.find_event(&event_id).await {
-            Ok(Some(event)) => ts_of(&event),
-            _ => None,
+        let known = read_at.get(&event_id).copied().or_else(|| {
+            before
+                .iter()
+                .find(|read| read.event_id == event_id)
+                .and_then(|read| read.event_ts)
+        });
+        let event_ts = match known {
+            Some(ts) => Some(ts),
+            None => match cache.find_event(&event_id).await {
+                Ok(Some(event)) => ts_of(&event),
+                _ => None,
+            },
         };
         reads.push(WholeRead {
             event_id,
@@ -647,6 +667,9 @@ pub(crate) struct Pacer {
     at_once: usize,
     running: Mutex<usize>,
     open: watch::Sender<bool>,
+    /// Whether the room list is there and the sync has settled since the
+    /// account started: what readies rooms waits for it too.
+    settled: watch::Sender<bool>,
     /// Timeline actions under way, by number, with when each started, and
     /// when the last one ended (ms).
     acting: Mutex<(HashMap<u64, u64>, u64)>,
@@ -745,6 +768,7 @@ impl Pacer {
             viewed: Mutex::default(),
             closed,
             open: watch::channel(true).0,
+            settled: watch::channel(false).0,
             acting: Mutex::default(),
             actions: std::sync::atomic::AtomicU64::new(0),
             hold_at_most: HOLD_AT_MOST,
@@ -760,6 +784,18 @@ impl Pacer {
     pub fn set_open(&self, open: bool) {
         self.open.send_replace(open);
         self.changed.notify_one();
+    }
+
+    /// Marks the room list there and the sync settled.
+    fn settle(&self) {
+        self.settled.send_replace(true);
+    }
+
+    /// Waits until the room list is there and the sync has settled once,
+    /// so that nothing fetched competes with the sync that brings the list.
+    pub async fn settled(&self) {
+        let mut settled = self.settled.subscribe();
+        let _ = settled.wait_for(|settled| *settled).await;
     }
 
     /// Waits until pages may go.
@@ -1348,6 +1384,9 @@ pub(crate) struct Book {
     /// Tests: the next count panics.
     #[cfg(test)]
     pub panic_once: std::sync::atomic::AtomicBool,
+    /// Tests: how many times counts read the receipts from the store.
+    #[cfg(test)]
+    pub receipt_reads: std::sync::atomic::AtomicU32,
 }
 
 /// Tests: where a held count waits, and what lets it go on.
@@ -1378,6 +1417,8 @@ impl Default for Book {
             publications: Mutex::default(),
             #[cfg(test)]
             panic_once: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            receipt_reads: std::sync::atomic::AtomicU32::new(0),
         }
     }
 }
@@ -1679,9 +1720,20 @@ impl Book {
         // a sync's receipts before it hands the sync's events to the event
         // cache, so receipts unchanged after the look are those of the
         // events it saw. The threads' receipts are read between the two
-        // reads, and twice: they too are the same for the whole count.
+        // reads, and twice: they too are the same for the whole count. The
+        // first read is the last count's second one: receipts that moved
+        // since differ from the read after the look, and the room is looked
+        // at again.
         let fully_read = fully_read(room).await;
-        let mut reads = whole_reads(room, &cache).await;
+        let mut reads = match ledger.reads.take() {
+            Some(reads) => reads,
+            None => {
+                #[cfg(test)]
+                self.receipt_reads
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                whole_reads(room, &cache, &ledger.read_at, &[]).await
+            }
+        };
         let mut tries = 0;
         let (look, thread_reads) = loop {
             #[cfg(test)]
@@ -1706,7 +1758,10 @@ impl Book {
                 .into_iter()
                 .collect();
             let threads = thread_reads(room, &cache, &roots).await;
-            let after = whole_reads(room, &cache).await;
+            #[cfg(test)]
+            self.receipt_reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let after = whole_reads(room, &cache, &ledger.read_at, &reads).await;
             let threads_after = thread_reads(room, &cache, &roots).await;
             tries += 1;
             let same = event_ids(&after) == unthreaded && threads == threads_after;
@@ -1715,9 +1770,11 @@ impl Book {
                 break (look, threads);
             }
             if tries == LOOKS_PER_COUNT {
+                ledger.reads = Some(reads);
                 return None;
             }
         };
+        ledger.reads = Some(reads.clone());
         let mut unthreaded = event_ids(&reads);
         unthreaded.sort();
         // Where the room was read as a whole, by time: the time of the
@@ -2181,7 +2238,8 @@ const SETTLED_AFTER: Duration = Duration::from_secs(2);
 const SETTLE_AT_MOST: Duration = Duration::from_secs(15);
 
 /// Opens the pacer once the room list is loaded and running, and the sync
-/// has brought nothing for a moment.
+/// has brought nothing for a moment; the rooms are readied from then on as
+/// well (`warm_task`).
 async fn open_history_when_settled(active: Arc<Active>) {
     use matrix_sdk_ui::room_list_service::{RoomListLoadingState, State};
     let mut loading = active.room_list.loading_state();
@@ -2212,6 +2270,7 @@ async fn open_history_when_settled(active: Arc<Active>) {
     let most = sleep(SETTLE_AT_MOST);
     futures_util::pin_mut!(settle, most);
     futures_util::future::select(settle, most).await;
+    active.book.pacer().settle();
     active.book.pacer().set_open(true);
 }
 

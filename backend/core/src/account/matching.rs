@@ -685,7 +685,9 @@ const TRAITS_KEPT: usize = 20_000;
 
 /// What events were found to be, and the account's display names in its
 /// rooms, as the rules read them. A name is looked up once and kept until a
-/// sync brings a new member event of the account for the room.
+/// sync brings a new member event of the account for the room: one the
+/// matcher has not seen yet, since a homeserver may send a room's state
+/// again with every update of the room.
 pub(crate) struct Matcher {
     /// The account's display name in each room, where it has one of its own.
     names: Mutex<HashMap<OwnedRoomId, Option<String>>>,
@@ -705,6 +707,9 @@ pub(crate) struct Matcher {
     /// The power levels of each room looked at, kept until a sync brings new
     /// ones.
     powers: Mutex<HashMap<OwnedRoomId, Option<Arc<RoomPowerLevels>>>>,
+    /// The state events of the account's member, the power levels and the
+    /// creation that syncs brought.
+    seen: Mutex<HashSet<OwnedEventId>>,
 }
 
 /// The name the rules read: the account's name in the room, unless it has
@@ -736,6 +741,7 @@ impl Default for Matcher {
             renamed: tokio::sync::watch::channel(0).0,
             refreshed: tokio::sync::watch::channel(0).0,
             traits: Mutex::default(),
+            seen: Mutex::default(),
         }
     }
 }
@@ -801,6 +807,24 @@ impl Matcher {
             .unwrap()
             .insert(room.room_id().to_owned(), power.clone());
         power
+    }
+
+    /// Whether a sync brings a state event the matcher has not seen yet,
+    /// which it then has: an event without an ID always counts as new.
+    pub fn first_seen(&self, event_id: Option<OwnedEventId>) -> bool {
+        match event_id {
+            Some(event_id) => self.seen.lock().unwrap().insert(event_id),
+            None => true,
+        }
+    }
+
+    /// Tests: whether the room's name and power levels are known.
+    #[cfg(test)]
+    pub fn knows(&self, room_id: &RoomId) -> (bool, bool) {
+        (
+            self.names.lock().unwrap().contains_key(room_id),
+            self.powers.lock().unwrap().contains_key(room_id),
+        )
     }
 
     pub fn forget_power(&self, room_id: &RoomId) {

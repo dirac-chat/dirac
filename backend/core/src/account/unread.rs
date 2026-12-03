@@ -1323,57 +1323,59 @@ pub(super) fn may_change_counts(update: &JoinedRoomUpdate, own: &UserId) -> bool
 }
 
 /// Forgets the account's display name in the rooms where a sync brought a
-/// member event of the account, so that the rules read the new one.
+/// member event of the account, and the power levels where it brought new
+/// ones, so that the rules read the new ones. A state event seen before
+/// changes nothing: a homeserver may send a room's state again with every
+/// update of the room, and the name and power levels would be read from the
+/// store for each of them.
 pub(super) fn forget_renamed(active: &Active, updates: &RoomUpdates) {
-    let own = active.user_id.as_str();
+    forget_changed(&active.book.matcher, &active.user_id, updates);
+}
+
+/// `forget_renamed`, for the account `own`.
+pub(super) fn forget_changed(matcher: &Matcher, own: &UserId, updates: &RoomUpdates) {
+    let own = own.as_str();
     for (room_id, update) in &updates.joined {
+        // Of each event: its type, its state key and its ID.
+        let fields = |event: &serde_json::value::RawValue| {
+            #[derive(Deserialize)]
+            struct Fields {
+                #[serde(rename = "type")]
+                kind: Option<String>,
+                state_key: Option<String>,
+                event_id: Option<OwnedEventId>,
+            }
+            serde_json::from_str::<Fields>(event.get()).ok()
+        };
         let state = match &update.state {
             matrix_sdk::sync::State::Before(events) | matrix_sdk::sync::State::After(events) => {
-                events.iter().map(|e| e.get_field::<String>("state_key"))
+                events.iter().map(|event| fields(event.json()))
             }
         };
-        let in_timeline = update
+        let timeline = update
             .timeline
             .events
             .iter()
-            .filter(|event| {
-                event
-                    .raw()
-                    .get_field::<String>("type")
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    == Some("m.room.member")
-            })
-            .map(|event| event.raw().get_field::<String>("state_key"));
-        let renamed = state
-            .chain(in_timeline)
-            .any(|key| key.ok().flatten().as_deref() == Some(own));
-        if renamed {
-            active.book.matcher.forget_name(room_id);
-        }
-        // New power levels change who may notify the whole room.
-        let state_types = match &update.state {
-            matrix_sdk::sync::State::Before(events) | matrix_sdk::sync::State::After(events) => {
-                events.iter().map(|e| e.get_field::<String>("type"))
+            .map(|event| fields(event.raw().json()));
+        let (mut renamed, mut powered) = (false, false);
+        for event in state.chain(timeline).flatten() {
+            let renames = event.kind.as_deref() == Some("m.room.member")
+                && event.state_key.as_deref() == Some(own);
+            let powers = matches!(
+                event.kind.as_deref(),
+                Some("m.room.power_levels" | "m.room.create")
+            );
+            if (renames || powers) && matcher.first_seen(event.event_id) {
+                renamed |= renames;
+                // New power levels change who may notify the whole room.
+                powered |= powers;
             }
-        };
-        let powered = state_types
-            .chain(
-                update
-                    .timeline
-                    .events
-                    .iter()
-                    .map(|event| event.raw().get_field::<String>("type")),
-            )
-            .any(|kind| {
-                matches!(
-                    kind.ok().flatten().as_deref(),
-                    Some("m.room.power_levels" | "m.room.create")
-                )
-            });
+        }
+        if renamed {
+            matcher.forget_name(room_id);
+        }
         if powered {
-            active.book.matcher.forget_power(room_id);
+            matcher.forget_power(room_id);
         }
     }
 }

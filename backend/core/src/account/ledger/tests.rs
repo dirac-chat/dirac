@@ -2544,3 +2544,78 @@ async fn paging_back_stops_with_the_account() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(chases.iter().all(|chase| chase.is_finished()));
 }
+
+/// A count whose receipts have not moved since the last count reads them
+/// from the store once, after its look; one that moved in between is still
+/// found, and the room is looked at again by it.
+#[tokio::test]
+async fn a_count_reads_the_receipts_once_and_still_finds_one_that_moved() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    let two = lab.mention("$two");
+    lab.sync(vec![one, two], (2, 1)).await;
+    let reads = |lab: &Lab| lab.book.receipt_reads.load(Relaxed);
+    // The first count reads them before its look and after it.
+    assert_eq!(lab.count().await.counts, counts(2, 1));
+    assert_eq!(reads(&lab), 2);
+    // Nothing moved: once, after the look.
+    let three = lab.message("$three");
+    lab.sync(vec![three], (3, 1)).await;
+    assert_eq!(lab.count().await.counts, counts(3, 1));
+    assert_eq!(reads(&lab), 3);
+    // Read elsewhere up to the mention, with no count in between: the read
+    // after the look finds it, and the room is looked at again.
+    let receipt = lab.receipt("$two", None);
+    lab.sync_with(vec![], (1, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(1, 0));
+    assert_eq!(reads(&lab), 5);
+    lab.assert_never_back();
+}
+
+/// A homeserver may send a room's state again with each update of the room:
+/// the account's name and the room's power levels are read from the store
+/// again only for a state event the matcher has not seen.
+#[tokio::test]
+async fn state_sent_again_keeps_the_name_and_the_power_levels() {
+    let mut lab = Lab::new().await;
+    let me = lab.client.user_id().unwrap().to_owned();
+    let room_id = lab.room_id.clone();
+    let book = lab.book.clone();
+    let mut updates = lab.client.subscribe_to_all_room_updates();
+    lab.count().await;
+    assert_eq!(book.matcher.knows(&room_id), (true, true));
+    // The room's state, new to the matcher: both are read again.
+    let state = lab.joined_room(true);
+    lab.apply(state.clone()).await;
+    unread::forget_changed(&book.matcher, &me, &updates.recv().await.unwrap());
+    assert_eq!(book.matcher.knows(&room_id), (false, false));
+    lab.count().await;
+    assert_eq!(book.matcher.knows(&room_id), (true, true));
+    // The same state again: both are kept.
+    lab.apply(state).await;
+    unread::forget_changed(&book.matcher, &me, &updates.recv().await.unwrap());
+    assert_eq!(book.matcher.knows(&room_id), (true, true));
+    // New power levels: those are read again, the name is kept.
+    let power = json!({
+        "type": "m.room.power_levels", "state_key": "", "sender": FRIEND,
+        "event_id": "$power-2", "origin_server_ts": 9,
+        "content": { "users": { FRIEND: 100, OTHER: 50 } },
+    });
+    lab.apply(json!({
+        "state": { "events": [power] },
+        "timeline": { "events": [], "limited": false },
+    }))
+    .await;
+    unread::forget_changed(&book.matcher, &me, &updates.recv().await.unwrap());
+    assert_eq!(book.matcher.knows(&room_id), (true, false));
+    // A new member event of the account in the timeline: its name is read
+    // again.
+    lab.count().await;
+    let renamed = member(me.as_str(), "$my-rename", 10);
+    lab.apply(json!({ "timeline": { "events": [renamed], "limited": false } }))
+        .await;
+    unread::forget_changed(&book.matcher, &me, &updates.recv().await.unwrap());
+    assert_eq!(book.matcher.knows(&room_id), (false, true));
+}
