@@ -100,10 +100,31 @@ const run = async (page) => {
   // A status may follow a name.
   const inList = (account) =>
     page.locator('#portalContainer').getByRole('button', { name: shown.get(account) });
-  const openMenu = async (row, item) => {
-    await row.hover();
-    await row.getByRole('button', { name: 'Message options' }).click();
-    await page.getByRole('button', { name: item, exact: true }).click();
+  // A row that moves under the pointer (while the timeline loads) closes the
+  // menu again; then it is opened anew.
+  const openMenu = (row, item) =>
+    eventually(
+      async () => {
+        try {
+          await row.hover();
+          await row.getByRole('button', { name: 'Message options' }).click({ timeout: 10_000 });
+          await page.getByRole('button', { name: item, exact: true }).click({ timeout: 10_000 });
+          return true;
+        } catch {
+          await page.keyboard.press('Escape');
+          return false;
+        }
+      },
+      { timeout: 60_000 }
+    );
+  // Back to the newest messages, from a timeline around an event or from
+  // further up.
+  const toLatest = async () => {
+    const jump = page.getByText('Jump to Latest');
+    if (await jump.isVisible()) await jump.click();
+    await timeline.evaluate((scroll) => {
+      scroll.scrollTo({ top: scroll.scrollHeight });
+    });
   };
   const linkTo = (eventId, roomId = room) =>
     `${base}/#/home/${encodeURIComponent(roomId)}/${
@@ -233,8 +254,9 @@ const run = async (page) => {
     .waitFor(PATIENCE);
 
   // In a thread, a reply was seen by whoever read the thread that far: their
-  // receipts in the thread count.
+  // receipts in the thread count. It starts from the latest messages.
   await page.goto(linkTo());
+  await toLatest();
   const root = await friend.send(room, 'a thread starts here');
   const replyInThread = (body) =>
     friend.sendEvent(room, 'm.room.message', {
@@ -296,17 +318,30 @@ const run = async (page) => {
   assert.equal(await inList(other).count(), 0);
   assert.equal(await inList(reader).count(), 0);
   await dismiss(seenBy);
-  // Reading in the thread left Other's place in the room where it was.
-  await page.goto(linkTo(second));
-  await message('second of three').waitFor(PATIENCE);
-  await openMenu(message('second of three'), 'Read Receipts');
+  // Reading in the thread left Other's place in the room where it was. As
+  // in 1.9.x, the list counts what the room's live timeline holds, so that
+  // is scrolled back to the message first.
+  await toLatest();
+  const secondRow = message('second of three').filter({
+    hasNot: page.locator('[data-event-preview]'),
+  });
+  await eventually(
+    async () => {
+      if (await secondRow.isVisible()) return true;
+      await timeline.evaluate((scroll) => {
+        scroll.scrollTo({ top: 0 });
+      });
+      return false;
+    },
+    { timeout: 120_000, every: 1000 }
+  );
+  await openMenu(secondRow, 'Read Receipts');
   await inList(other).waitFor(PATIENCE);
   await dismiss(seenBy);
 
   // A pin's preview follows the message: an edit shows, and so does its
-  // deletion. The timeline is still around the message the link opened, so
-  // it goes back to the latest, where the pin's row will arrive.
-  await page.getByText('Jump to Latest').click();
+  // deletion. The pin's row arrives with the latest messages.
+  await toLatest();
   await message('a thread starts here').waitFor(PATIENCE);
   await me.setState(room, 'm.room.pinned_events', '', { pinned: [third] });
   const thirdPreview = timeline.locator(`button[data-event-id="${third}"]`).first();
