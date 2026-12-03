@@ -293,7 +293,7 @@ export function indexAttach(port) {
   port.onmessage = (event) => {
     const message = event.data ?? {};
     if (message.t === 'unavailable') {
-      indexUnavailable = message.why === 'noStorage' ? 'noStorage' : 'failed';
+      indexUnavailable = ['noStorage', 'newer'].includes(message.why) ? message.why : 'failed';
       [...indexPending.keys()].forEach((id) =>
         indexSettle(id, (entry) => entry.reject(new Error(`unavailable:${indexUnavailable}`)))
       );
@@ -454,6 +454,9 @@ async function removeIndexDirectory(dir) {
 // index worker is asked to close and delete it where there is one, and the
 // directory `dir` is then removed from here in any case.
 export async function indexDestroy(dir) {
+  // An index that could not be opened is made again: a new index worker
+  // opens the new one.
+  const broken = indexGivenUp || indexUnavailable === 'failed' || indexUnavailable === 'newer';
   if (indexPort && !indexUnavailable) {
     try {
       await indexAsk({ t: 'destroy' }, INDEX_DESTROY_PATIENCE_MS, INDEX_DESTROY_PATIENCE_MS);
@@ -461,5 +464,14 @@ export async function indexDestroy(dir) {
       // Removed from here instead.
     }
   }
+  if (broken && indexPort) {
+    indexPort.close();
+    indexPort = null;
+  }
   await removeIndexDirectory(dir);
+  if (broken) {
+    indexGivenUp = false;
+    indexUnavailable = null;
+    globalThis.dispatchEvent(new CustomEvent('dirac-index-wanted'));
+  }
 }

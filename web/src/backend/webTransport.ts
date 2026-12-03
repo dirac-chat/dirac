@@ -72,6 +72,12 @@ export class WebTransport implements Transport {
    */
   private readonly indexRestarts = new Map<string, number>();
 
+  /** How to end the index worker this tab runs, by slot. */
+  private readonly indexRunning = new Map<string, (next?: 'again' | 'failed') => void>();
+
+  /** Slots whose index lock this tab waits for. */
+  private readonly indexQueued = new Set<string>();
+
   private accountsKnown = false;
 
   /** Messages for accounts whose slot is not known yet. */
@@ -277,7 +283,9 @@ export class WebTransport implements Transport {
     }
     let release: ((next?: 'again' | 'failed') => void) | undefined;
     this.closers.push(() => release?.());
+    this.indexQueued.add(slot);
     navigator.locks.request(`dirac-index-${slot}`, () => {
+      this.indexQueued.delete(slot);
       if (this.closed) return undefined;
       const index = new Worker(
         new URL('./indexWorker.ts', import.meta.url),
@@ -316,6 +324,7 @@ export class WebTransport implements Transport {
         }, INDEX_BEAT_MS);
         release = (next?: 'again' | 'failed') => {
           release = undefined;
+          this.indexRunning.delete(slot);
           clearInterval(beat);
           index.terminate();
           // The account's worker answers searches at once meanwhile, or
@@ -325,6 +334,7 @@ export class WebTransport implements Transport {
           resolve();
           if (next === 'again' && !this.closed) this.startIndex(slot, port);
         };
+        this.indexRunning.set(slot, release);
         // Only a pong says the index answers: the worker sends one once a
         // query of the index went through, or while it holds no index.
         index.onmessage = (
@@ -345,6 +355,21 @@ export class WebTransport implements Transport {
         index.onerror = () => replace();
       });
     });
+  }
+
+  /**
+   * Starts a new index worker for `slot`, its index made again: this tab's,
+   * if it runs one, is replaced; if it gave the index up, it asks again.
+   */
+  private wantIndex(slot: string) {
+    this.indexRestarts.delete(slot);
+    const running = this.indexRunning.get(slot);
+    if (running) {
+      running('again');
+      return;
+    }
+    const port = this.ports.get(`${ACCOUNT_PREFIX}${slot}`);
+    if (!this.indexQueued.has(slot) && port) this.startIndex(slot, port);
   }
 
   /**
@@ -412,6 +437,9 @@ export class WebTransport implements Transport {
         break;
       case 'blocked':
         this.options.onBlocked?.();
+        break;
+      case 'index-wanted':
+        if (worker.startsWith(ACCOUNT_PREFIX)) this.wantIndex(worker.slice(ACCOUNT_PREFIX.length));
         break;
       default:
     }

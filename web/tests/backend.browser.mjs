@@ -617,6 +617,18 @@ try {
     assert.match(failed, /could not be opened/, `after ${wait} ms`);
   }
 
+  // The settings' reset deletes the index that failed and makes it again:
+  // a new index worker opens it, and a room picked then is indexed again.
+  await second.evaluate(() => {
+    globalThis.diracIndexBreakOnStart = false;
+  });
+  await request(second, 'search.reset', { keepPicks: true }, alice);
+  await until(second, indexState, 'the index made again', (s) => s.value && !s.value.unavailable);
+  await request(second, 'search.pickRoom', { roomId: sealedId, picked: true }, alice);
+  await searchUntil(second, alice, [sealedId], 'gulls', 'the index made again', (found) =>
+    found.includes('gulls along the pier')
+  );
+
   // A reload restores both sessions from storage.
   await second.reload();
   await second.waitForFunction(() => window.backendHarness !== undefined);

@@ -22,6 +22,8 @@ const pause = (ms: number) =>
   });
 
 const noStorage = (error: unknown) => String(error).startsWith('noStorage');
+/** In the error of an index a newer version of the app wrote (`dirac_index::NEWER`). */
+const NEWER = 'written by a newer version of the app';
 
 let slot = '';
 let db: IndexDb | undefined;
@@ -159,11 +161,10 @@ const start = async (port: MessagePort) => {
       });
     } catch (error) {
       if (!noStorage(error)) failed = true;
-      port.postMessage({
-        t: 'unavailable',
-        why: noStorage(error) ? 'noStorage' : 'failed',
-        error: String(error),
-      });
+      let why = 'failed';
+      if (noStorage(error)) why = 'noStorage';
+      else if (String(error).includes(NEWER)) why = 'newer';
+      port.postMessage({ t: 'unavailable', why, error: String(error) });
       throw error;
     }
   };

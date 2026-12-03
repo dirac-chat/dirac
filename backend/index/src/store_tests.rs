@@ -1172,8 +1172,9 @@ fn an_index_from_a_newer_version_is_left_alone() {
     let dir = std::env::temp_dir().join(format!("dirac-index-newer-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("search.sqlite3");
+    // Written without a log, as a newer version might.
     {
-        let mut index = Index::open(&path, Journal::Wal).unwrap();
+        let mut index = Index::open(&path, Journal::Truncate).unwrap();
         apply(
             &mut index,
             vec![Change::Message(message("$1", ROOM, BOB, 1, "kept words"))],
@@ -1183,8 +1184,12 @@ fn an_index_from_a_newer_version_is_left_alone() {
             .execute_batch(&format!("PRAGMA user_version = {}", super::SCHEMA + 1))
             .unwrap();
     }
+    let before = std::fs::read(&path).unwrap();
     let error = Index::open(&path, Journal::Wal).err().expect("refused");
-    assert!(error.to_string().contains("newer version"), "{error}");
+    assert!(error.to_string().contains(crate::NEWER), "{error}");
+    // Not a byte of it changed: not even its journal mode (bytes 18 and 19
+    // of the header), which is set only after the version is checked.
+    assert_eq!(std::fs::read(&path).unwrap(), before);
     // Still the newer version's, with what it had.
     let conn = rusqlite::Connection::open(&path).unwrap();
     let version: i64 = conn

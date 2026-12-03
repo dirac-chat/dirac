@@ -285,8 +285,11 @@ pub enum IndexUnavailable {
     /// system cannot be used (a private window, or no tab that can hold
     /// it).
     NoStorage,
-    /// Opening it failed.
+    /// Opening it failed: it is unreadable, or damaged.
     Failed,
+    /// It was written by a newer version of the app, which this one cannot
+    /// read: it is kept until the user deletes it (`search.reset`).
+    Newer,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

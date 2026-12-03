@@ -199,6 +199,8 @@ const announce = () => {
 };
 // The stores this worker had open were upgraded by a newer build.
 scope.addEventListener('dirac-store-upgraded', () => supersede());
+// The search index was made again: the tabs start a new index worker.
+scope.addEventListener('dirac-index-wanted', () => tellTabs({ t: 'index-wanted' }));
 
 const run = async () => {
   if (failure !== undefined) return;

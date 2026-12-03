@@ -481,7 +481,7 @@ rooms: Array<IndexedRoom>,
  */
 removals: number, };
 
-export type IndexUnavailable = "opening" | "noStorage" | "failed";
+export type IndexUnavailable = "opening" | "noStorage" | "failed" | "newer";
 
 export type IndexedRoom = { roomId: string,
 /**

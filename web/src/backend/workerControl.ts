@@ -18,9 +18,14 @@ export const versionMessage = () => ({ build: BUILD });
  * another tab keeps running and does not yield; the user closes or reloads
  * that tab.
  */
-export type WorkerControl = { t: 'fatal'; error: string } | { t: 'updated' } | { t: 'blocked' };
+export type WorkerControl =
+  | { t: 'fatal'; error: string }
+  | { t: 'updated' }
+  | { t: 'blocked' }
+  // The account's search index was made again: a new index worker opens it.
+  | { t: 'index-wanted' };
 
-const CONTROL = new Set(['fatal', 'updated', 'blocked']);
+const CONTROL = new Set(['fatal', 'updated', 'blocked', 'index-wanted']);
 
 export const isWorkerControl = (message: unknown): message is WorkerControl =>
   typeof message === 'object' &&

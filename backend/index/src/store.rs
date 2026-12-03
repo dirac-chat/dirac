@@ -239,6 +239,8 @@ impl Index {
     /// Opens the index on a connection already made (the web host opens
     /// its own, in its own file system).
     pub fn setup(conn: Connection, journal: Journal) -> Result<Self> {
+        // Before anything is set that the file keeps, as its journal mode.
+        refuse_newer(&conn)?;
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         let mode = match journal {
             Journal::Wal => "WAL",
@@ -273,16 +275,7 @@ impl Index {
         if version == SCHEMA {
             return Ok(());
         }
-        // A newer version of the app wrote it: this one cannot read it,
-        // and leaves it as it is.
-        if version > SCHEMA {
-            return Err(Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
-                Some(format!(
-                    "the search index was written by a newer version of the app (schema {version})"
-                )),
-            ));
-        }
+        refuse_newer(&self.conn)?;
         // The word index keeps no text, and is told a message's words when
         // it is deleted, so that they leave it at once (`unindex`).
         let fts = format!(
@@ -2047,6 +2040,22 @@ fn add_sealed(tx: &Transaction<'_>, sealed: &Sealed) -> Result<()> {
 /// Applies a redaction, and answers whether it removed anything: a
 /// redaction of what the index never had, or had removed already, leaves
 /// nothing to scrub (`Index::scrub`).
+/// Refuses an index a newer version of the app wrote: this one cannot read
+/// it, and leaves it as it is.
+fn refuse_newer(conn: &Connection) -> Result<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > SCHEMA {
+        return Err(Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some(format!(
+                "the search index was {} (schema {version})",
+                crate::NEWER
+            )),
+        ));
+    }
+    Ok(())
+}
+
 /// Marks that deleted text waits to be written out of the files.
 const SCRUB_PENDING: &str = "scrub_pending";
 

@@ -152,6 +152,11 @@ impl From<IndexError> for BackendError {
                 ErrorCode::Storage,
                 "the search index is starting again; try again in a moment",
             ),
+            IndexError::Unavailable(IndexUnavailable::Newer) => BackendError::new(
+                ErrorCode::Storage,
+                "the search index was made by a newer version of the app, which this one \
+                 cannot read",
+            ),
             IndexError::Unavailable(_) => {
                 BackendError::new(ErrorCode::Storage, "the search index could not be opened")
             }
@@ -175,6 +180,9 @@ enum Transport {
         closed: Mutex<Option<oneshot::Receiver<()>>>,
         /// Set when the database could not be opened.
         failed: Arc<Mutex<Option<String>>>,
+        /// The index file, and whose it is: for a thread made again.
+        path: std::path::PathBuf,
+        owner: String,
     },
     /// The host keeps the index.
     Host {
@@ -230,6 +238,59 @@ fn private_index(path: &std::path::Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     folder.create(dir)
+}
+
+/// Starts the thread that holds the index at `path` for `owner`, deleting
+/// what is there first with `fresh`; `failed` says why it could not be
+/// opened. Its requests, and a word once it closed the database.
+#[cfg(not(target_family = "wasm"))]
+fn index_thread(
+    path: std::path::PathBuf,
+    owner: String,
+    fresh: bool,
+    failed: Arc<Mutex<Option<String>>>,
+) -> std::io::Result<(std::sync::mpsc::Sender<Pending>, oneshot::Receiver<()>)> {
+    let (requests, received) = std::sync::mpsc::channel::<Pending>();
+    let (closed_tx, closed) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("search-index".to_owned())
+        .spawn(move || {
+            let opened = if fresh {
+                remove_index_files(&path).map_err(|e| e.to_string())
+            } else {
+                Ok(())
+            }
+            .and_then(|()| open_owned(&path, &owner));
+            match opened {
+                Ok(mut index) => {
+                    for (op, reply) in received {
+                        let _ = reply.send(index.handle(op).map_err(|e| e.to_string()));
+                    }
+                    if let Err(error) = index.tidy() {
+                        tracing::warn!(%error, "could not tidy the search index");
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(%error, "could not open the search index");
+                    *failed.lock().unwrap() = Some(error.clone());
+                    for (_, reply) in received {
+                        let _ = reply.send(Err(error.clone()));
+                    }
+                }
+            }
+            let _ = closed_tx.send(());
+        })?;
+    Ok((requests, closed))
+}
+
+/// Why an index could not be opened, from the error its opening gave.
+#[cfg(not(target_family = "wasm"))]
+fn unopenable(error: &str) -> IndexUnavailable {
+    if error.contains(dirac_index::NEWER) {
+        IndexUnavailable::Newer
+    } else {
+        IndexUnavailable::Failed
+    }
 }
 
 /// Opens the index at `path` for `owner`, made private to the user. One
@@ -366,47 +427,69 @@ impl SearchIndex {
     #[cfg(not(target_family = "wasm"))]
     fn own_transport(host: &dyn Host, slot: &str, owner: String, fresh: bool) -> Transport {
         let path = std::path::PathBuf::from(host.store_location(slot)).join(FILE);
-        let (requests, received) = std::sync::mpsc::channel::<Pending>();
-        let (closed_tx, closed) = oneshot::channel();
         let failed = Arc::new(Mutex::new(None));
-        let failure = failed.clone();
-        let started = std::thread::Builder::new()
-            .name("search-index".to_owned())
-            .spawn(move || {
-                let opened = if fresh {
-                    remove_index_files(&path).map_err(|e| e.to_string())
-                } else {
-                    Ok(())
-                }
-                .and_then(|()| open_owned(&path, &owner));
-                match opened {
-                    Ok(mut index) => {
-                        for (op, reply) in received {
-                            let _ = reply.send(index.handle(op).map_err(|e| e.to_string()));
-                        }
-                        if let Err(error) = index.tidy() {
-                            tracing::warn!(%error, "could not tidy the search index");
-                        }
-                    }
-                    Err(error) => {
-                        tracing::error!(%error, "could not open the search index");
-                        *failure.lock().unwrap() = Some(error.clone());
-                        for (_, reply) in received {
-                            let _ = reply.send(Err(error.clone()));
-                        }
-                    }
-                }
-                let _ = closed_tx.send(());
-            });
-        if let Err(error) = started {
-            tracing::error!(%error, "could not start the search index");
-            return Transport::None;
+        match index_thread(path.clone(), owner.clone(), fresh, failed.clone()) {
+            Ok((requests, closed)) => Transport::Thread {
+                requests: Mutex::new(Some(requests)),
+                closed: Mutex::new(Some(closed)),
+                failed,
+                path,
+                owner,
+            },
+            Err(error) => {
+                tracing::error!(%error, "could not start the search index");
+                Transport::None
+            }
         }
-        Transport::Thread {
-            requests: Mutex::new(Some(requests)),
-            closed: Mutex::new(Some(closed)),
-            failed,
+    }
+
+    /// Deletes an index that cannot be opened, and starts a new one in its
+    /// place: for a reset, which needs no index to read.
+    async fn recreate(&self) -> std::result::Result<(), IndexError> {
+        match &self.transport {
+            #[cfg(not(target_family = "wasm"))]
+            Transport::Thread {
+                requests,
+                closed,
+                failed,
+                path,
+                owner,
+            } => {
+                requests.lock().unwrap().take();
+                let closed_rx = closed.lock().unwrap().take();
+                if let Some(closed_rx) = closed_rx
+                    && matrix_sdk::timeout::timeout(closed_rx, Duration::from_secs(5))
+                        .await
+                        .is_err()
+                {
+                    return Err(IndexError::Failed(
+                        "the search index did not close in time".to_owned(),
+                    ));
+                }
+                *failed.lock().unwrap() = None;
+                let (new_requests, new_closed) =
+                    index_thread(path.clone(), owner.clone(), true, failed.clone())
+                        .map_err(|e| IndexError::Failed(e.to_string()))?;
+                *requests.lock().unwrap() = Some(new_requests);
+                *closed.lock().unwrap() = Some(new_closed);
+            }
+            Transport::Host {
+                host,
+                slot,
+                claimed,
+                ..
+            } => {
+                let mut claimed = claimed.lock().await;
+                host.clear_search_index(slot).await.map_err(|e| match e {
+                    crate::host::IndexFailure::Unavailable(why) => IndexError::Unavailable(why),
+                    crate::host::IndexFailure::Failed(message) => IndexError::Failed(message),
+                })?;
+                *claimed = false;
+            }
+            Transport::None => return Err(IndexError::Unavailable(IndexUnavailable::NoStorage)),
         }
+        self.changed.send_modify(|n| *n += 1);
+        Ok(())
     }
 
     #[cfg(target_family = "wasm")]
@@ -421,8 +504,8 @@ impl SearchIndex {
             Transport::Thread {
                 requests, failed, ..
             } => {
-                if failed.lock().unwrap().is_some() {
-                    return Err(IndexError::Unavailable(IndexUnavailable::Failed));
+                if let Some(error) = failed.lock().unwrap().as_deref() {
+                    return Err(IndexError::Unavailable(unopenable(error)));
                 }
                 let (tx, rx) = oneshot::channel();
                 let sent = requests
@@ -836,11 +919,39 @@ impl Active {
     }
 
     pub(crate) async fn search_reset(&self, params: ResetIndexParams) -> Result<()> {
-        self.search
+        let reset = self
+            .search
             .change(Op::Reset {
                 keep_picks: params.keep_picks,
             })
-            .await?;
+            .await;
+        match reset {
+            Ok(_) => {}
+            // An index that cannot be opened is deleted and made again: the
+            // account's choice, and the rooms picked with `keep_picks`, as
+            // this run knows them, go into the new one.
+            Err(IndexError::Unavailable(IndexUnavailable::Failed | IndexUnavailable::Newer)) => {
+                let picks = self.search.picked_rooms();
+                self.search.recreate().await?;
+                if *self.search.settled.borrow() {
+                    self.search
+                        .change(Op::SetEnabled(self.search.is_enabled()))
+                        .await?;
+                }
+                if params.keep_picks {
+                    for room_id in picks {
+                        self.search
+                            .change(Op::Pick {
+                                room_id,
+                                picked: true,
+                            })
+                            .await?;
+                    }
+                }
+                self.search.load().await;
+            }
+            Err(error) => return Err(error.into()),
+        }
         if !params.keep_picks {
             self.search.picked.lock().unwrap().clear();
         }
@@ -2196,21 +2307,32 @@ mod tests {
                 let state = search.run(Op::State).await;
                 assert!(state.is_err(), "{slot}: an index that cannot open answered");
             }
+            let why = if slot == "newer" {
+                IndexUnavailable::Newer
+            } else {
+                IndexUnavailable::Failed
+            };
             // The next request is told at once, without opening it again.
-            assert!(matches!(
-                search.run(Op::NextJob { now: 0 }).await,
-                Err(IndexError::Unavailable(IndexUnavailable::Failed))
-            ));
-            assert!(matches!(
-                search.state().await.unavailable,
-                Some(IndexUnavailable::Failed)
-            ));
+            match search.run(Op::NextJob { now: 0 }).await {
+                Err(IndexError::Unavailable(told)) => assert_eq!(told, why, "{slot}"),
+                other => panic!("{slot}: {other:?}"),
+            }
+            assert_eq!(search.state().await.unavailable, Some(why), "{slot}");
             // Nothing is deleted unless the user asks. (Opening it may count
             // a change in the file's header, at bytes 24 and 92.)
             let after = std::fs::read(path).unwrap();
             assert_eq!(after.len(), before.len(), "{slot} kept");
             assert_eq!(after[60..64], before[60..64], "{slot} schema kept");
             assert!(after[100..] == before[100..], "{slot} contents kept");
+            // The user deletes it and makes it again (`search.reset`): it
+            // opens, empty, and takes what comes.
+            search.recreate().await.unwrap();
+            assert!(matches!(search.run(Op::State).await, Ok(Reply::State(_))));
+            assert_eq!(search.state().await.unavailable, None);
+            assert!(matches!(
+                search.run(Op::SetEnabled(true)).await,
+                Ok(Reply::Done)
+            ));
             search.close().await;
         }
         std::fs::remove_dir_all(&dir).unwrap();
