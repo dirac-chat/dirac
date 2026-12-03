@@ -734,7 +734,14 @@ impl Active {
     }
 
     pub(crate) async fn search_emoji(&self, params: EmojiParams) -> Result<Vec<EmojiAlias>> {
-        match self.search.run(Op::Emoji(params)).await? {
+        // Only what the rooms the account is in were reacted with.
+        let rooms = self
+            .client
+            .joined_rooms()
+            .iter()
+            .map(|room| room.room_id().to_string())
+            .collect();
+        match self.search.run(Op::Emoji { params, rooms }).await? {
             Reply::Emoji(list) => Ok(list),
             _ => Err(unexpected()),
         }
@@ -744,8 +751,10 @@ impl Active {
         if self.joined_only(vec![params.room_id.clone()]).is_empty() {
             return Ok(None);
         }
+        let room_id = params.room_id.clone();
         match self.search.run(Op::Message(params)).await? {
-            Reply::Hit(hit) => Ok(hit),
+            // A room left while the index looked is not shown either.
+            Reply::Hit(hit) => Ok(hit.filter(|_| !self.joined_only(vec![room_id]).is_empty())),
             _ => Err(unexpected()),
         }
     }
@@ -902,6 +911,43 @@ fn read_event(room_id: &str, event: &Value, me: &OwnedUserId) -> Option<Change> 
     }
 }
 
+/// Recorded in a new login's state store before its session is stored, and
+/// removed once the slot's index was cleared for it: a login that stopped
+/// in between clears it when the account starts again, whoever the index
+/// says it is for.
+const FRESH: &[u8] = b"dirac.search.fresh";
+
+/// Records that `client`'s login is new (`FRESH`).
+pub(crate) async fn mark_fresh(client: &matrix_sdk::Client) -> Result<()> {
+    use crate::error::Context;
+    client
+        .state_store()
+        .set_custom_value(FRESH, vec![1])
+        .await
+        .context("recording a new login")?;
+    Ok(())
+}
+
+/// Whether `client`'s login is new and the slot's index not cleared for it
+/// yet. A store that cannot say is taken as yes: clearing costs only what
+/// the index fetched.
+pub(crate) async fn is_fresh(client: &matrix_sdk::Client) -> bool {
+    !matches!(client.state_store().get_custom_value(FRESH).await, Ok(None))
+}
+
+impl SearchIndex {
+    /// Forgets that the login is new once the index, opened as new for it,
+    /// has been cleared and opens.
+    async fn settle_fresh(&self, client: &matrix_sdk::Client) {
+        if is_fresh(client).await
+            && self.run(Op::State).await.is_ok()
+            && let Err(error) = client.state_store().remove_custom_value(FRESH).await
+        {
+            tracing::warn!(%error, "could not record that the search index was cleared");
+        }
+    }
+}
+
 /// Starts what keeps the index: the live feed, the history fetcher and the
 /// second reading of sealed events. `updates` is subscribed before the sync
 /// starts, so that nothing it brings is missed.
@@ -910,6 +956,7 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
     let setup = active.clone();
     active.keep(spawn(async move {
         setup.search.load().await;
+        setup.search.settle_fresh(&setup.client).await;
         setup.search.load_removals().await;
         // The app was closed, or the index off: what came meanwhile is
         // fetched for the picked rooms.
@@ -1838,6 +1885,68 @@ mod tests {
             .await
             .unwrap();
         client
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_login_that_stopped_before_its_index_was_cleared_clears_it_on_restart() {
+        use dirac_index::model::{Body, Message, MessageKind};
+        let dir = std::env::temp_dir().join(format!("dirac-fresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+        // A former login of the same user and device ID left an index.
+        let owner = "@me:example.org DEVICE".to_owned();
+        let room = "!r:example.org";
+        let path = std::path::PathBuf::from(host.store_location("slot")).join(FILE);
+        {
+            let mut index = open_owned(&path, &owner).unwrap();
+            index.handle(Op::SetEnabled(true)).unwrap();
+            let message = Message {
+                event_id: "$old".to_owned(),
+                room_id: room.to_owned(),
+                sender: "@other:example.org".to_owned(),
+                ts: 1,
+                event_type: "m.room.message".to_owned(),
+                kind: MessageKind::Message,
+                thread_root: None,
+                reply_to: None,
+                body: Body {
+                    content: serde_json::json!({ "msgtype": "m.text", "body": "former" }),
+                    text: "former".to_owned(),
+                    msgtype: Some("m.text".to_owned()),
+                    ..Body::default()
+                },
+            };
+            index.apply(&[Change::Message(message)], &[], None).unwrap();
+        }
+        let found = |search: Arc<SearchIndex>| async move {
+            let filter = SearchFilter {
+                rooms: vec![room.to_owned()],
+                terms: "former".to_owned(),
+                ..SearchFilter::default()
+            };
+            match search.run(Op::Count(filter)).await {
+                Ok(Reply::Count(count)) => count,
+                other => panic!("{other:?}"),
+            }
+        };
+        // Without the record, the same owner reads what it finds.
+        let search = SearchIndex::open(&host, "slot", owner.clone(), false, None);
+        assert_eq!(found(search.clone()).await, 1);
+        search.close().await;
+        // The new login recorded itself, then stopped before the index was
+        // cleared for it.
+        let store = dir.join("state");
+        mark_fresh(&stored_client(&store).await).await.unwrap();
+        // The next start finds the record: the index is cleared, unread.
+        let client = stored_client(&store).await;
+        assert!(is_fresh(&client).await);
+        let search = SearchIndex::open(&host, "slot", owner.clone(), is_fresh(&client).await, None);
+        assert_eq!(found(search.clone()).await, 0);
+        search.settle_fresh(&client).await;
+        assert!(!is_fresh(&client).await);
+        search.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(not(target_family = "wasm"))]

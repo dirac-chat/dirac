@@ -288,7 +288,11 @@ pub enum Op {
     Search(SearchParams),
     Count(SearchFilter),
     Suggest(SuggestParams),
-    Emoji(EmojiParams),
+    /// Custom emoji reacted with in `rooms`, the rooms the account is in.
+    Emoji {
+        params: EmojiParams,
+        rooms: Vec<String>,
+    },
     Message(MessageParams),
     /// Removes everything in the index, for the end of the account.
     Destroy,

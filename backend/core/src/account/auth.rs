@@ -1122,6 +1122,9 @@ impl Inner {
                 .restore_session(session.clone())
                 .await
                 .context("starting the session")?;
+            // Before the session is stored: a login that stops after it
+            // still clears what the slot's search index held.
+            super::search::mark_fresh(&client).await?;
             self.save_session(&client).await?;
             self.activate(client, true).await
         }
@@ -1285,7 +1288,7 @@ impl Inner {
                 &self.host,
                 &self.slot,
                 super::search::owner_of(&client),
-                fresh,
+                fresh || super::search::is_fresh(&client).await,
                 Some(client.clone()),
             ),
             tasks: Default::default(),

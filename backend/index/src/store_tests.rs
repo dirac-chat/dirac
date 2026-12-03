@@ -711,12 +711,22 @@ fn suggestions_and_custom_emoji() {
         ids(&[ALICE, BOB])
     );
     assert_eq!(suggest(SuggestKind::Senders, "%"), Vec::<String>::new());
-    let emoji = index
-        .emoji(&EmojiParams {
-            query: "parrot".to_owned(),
-            limit: 10,
-        })
-        .unwrap();
+    let emoji_in = |index: &Index, rooms: &[&str]| {
+        let rooms: Vec<String> = rooms.iter().map(|room| (*room).to_owned()).collect();
+        index
+            .emoji(
+                &EmojiParams {
+                    query: "parrot".to_owned(),
+                    limit: 10,
+                },
+                &rooms,
+            )
+            .unwrap()
+    };
+    // Only what was reacted with in the rooms the account is in.
+    assert!(emoji_in(&index, &[OTHER]).is_empty());
+    assert!(emoji_in(&index, &[]).is_empty());
+    let emoji = emoji_in(&index, &[ROOM, OTHER]);
     assert_eq!(emoji.len(), 1);
     assert_eq!(emoji[0].uses, 2);
     assert_eq!(emoji[0].shortcode, "partyparrot");
@@ -727,13 +737,7 @@ fn suggestions_and_custom_emoji() {
             event_id: "$1".to_owned(),
         }],
     );
-    let emoji = index
-        .emoji(&EmojiParams {
-            query: "parrot".to_owned(),
-            limit: 10,
-        })
-        .unwrap();
-    assert!(emoji.is_empty());
+    assert!(emoji_in(&index, &[ROOM]).is_empty());
 }
 
 #[test]

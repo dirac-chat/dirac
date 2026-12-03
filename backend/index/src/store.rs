@@ -444,7 +444,7 @@ impl Index {
             Op::Search(params) => Reply::Page(self.search(&params)?),
             Op::Count(filter) => Reply::Count(self.count(&filter)?),
             Op::Suggest(params) => Reply::Strings(self.suggest(&params)?),
-            Op::Emoji(params) => Reply::Emoji(self.emoji(&params)?),
+            Op::Emoji { params, rooms } => Reply::Emoji(self.emoji(&params, &rooms)?),
             Op::Message(params) => Reply::Hit(self.message(&params)?),
             Op::Destroy => {
                 self.reset(false)?;
@@ -1421,26 +1421,34 @@ impl Index {
             .collect()
     }
 
-    fn emoji(&self, params: &EmojiParams) -> Result<Vec<EmojiAlias>> {
+    /// The shortcodes matching `params` of what was reacted with in
+    /// `rooms`: the table of all of them finds the candidates, the
+    /// reactions in those rooms count them.
+    fn emoji(&self, params: &EmojiParams, rooms: &[String]) -> Result<Vec<EmojiAlias>> {
         let query = params.query.trim().to_lowercase();
-        if query.is_empty() {
+        if query.is_empty() || rooms.is_empty() {
             return Ok(Vec::new());
         }
-        let mut stmt = self.conn.prepare(
-            "SELECT key, shortcode, uses, latest FROM emoji WHERE shortcode_lc LIKE ?1 \
-             ESCAPE '\\' ORDER BY uses DESC, latest DESC, shortcode_lc LIMIT ?2",
-        )?;
-        stmt.query_map(
-            params![contains_pattern(&query), params.limit.clamp(1, 100)],
-            |r| {
-                Ok(EmojiAlias {
-                    key: r.get(0)?,
-                    shortcode: r.get(1)?,
-                    uses: r.get::<_, i64>(2)? as u32,
-                    latest: r.get::<_, i64>(3)? as u64,
-                })
-            },
-        )?
+        let sql = format!(
+            "SELECT e.key, e.shortcode, COUNT(*), MAX(r.ts) FROM emoji e \
+             JOIN reactions r ON r.key = e.key AND lower(r.shortcode) = e.shortcode_lc \
+             WHERE e.shortcode_lc LIKE ? ESCAPE '\\' AND r.room_id IN ({}) \
+             GROUP BY e.key, e.shortcode_lc \
+             ORDER BY COUNT(*) DESC, MAX(r.ts) DESC, e.shortcode_lc LIMIT ?",
+            placeholders(rooms.len())
+        );
+        let mut bind = vec![Value::Text(contains_pattern(&query))];
+        bind.extend(rooms.iter().cloned().map(Value::Text));
+        bind.push(Value::Integer(params.limit.clamp(1, 100) as i64));
+        let mut stmt = self.conn.prepare(&sql)?;
+        stmt.query_map(params_from_iter(bind), |r| {
+            Ok(EmojiAlias {
+                key: r.get(0)?,
+                shortcode: r.get(1)?,
+                uses: r.get::<_, i64>(2)? as u32,
+                latest: r.get::<_, i64>(3)? as u64,
+            })
+        })?
         .collect()
     }
 
