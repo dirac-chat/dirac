@@ -493,8 +493,13 @@ const run = async (page) => {
     await me.send(minutes, `before ${index}`);
   }
   const startMinute = Math.floor((await sentAt(await me.send(minutes, 'tick 0'))) / 60_000);
+  // Each second a message that is deleted later, then one that stays: the
+  // first event of the new minute is a deleted message, which the timeline
+  // has no row for, and the time opens on the next one.
   let tick = 0;
   let tickTs;
+  let tickId;
+  let goneId;
   do {
     tick += 1;
     // eslint-disable-next-line no-await-in-loop
@@ -502,8 +507,16 @@ const run = async (page) => {
       setTimeout(resolve, 1000);
     });
     // eslint-disable-next-line no-await-in-loop
-    tickTs = await sentAt(await me.send(minutes, `tick ${tick}`));
+    goneId = await me.send(minutes, `gone ${tick}`);
+    // eslint-disable-next-line no-await-in-loop
+    tickId = await me.send(minutes, `tick ${tick}`);
+    // eslint-disable-next-line no-await-in-loop
+    tickTs = await sentAt(goneId);
   } while (Math.floor(tickTs / 60_000) === startMinute);
+  await me.put(
+    `/rooms/${encodeURIComponent(minutes)}/redact/${encodeURIComponent(goneId)}/test-gone`,
+    {}
+  );
   for (let index = 1; index <= 30; index += 1) {
     // eslint-disable-next-line no-await-in-loop
     await me.send(minutes, `after ${index}`);
@@ -536,6 +549,8 @@ const run = async (page) => {
     .click();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Open Timeline', exact: true }).click();
+  // The timeline opens on that message itself, not one near it.
+  await eventually(() => page.url().includes(encodeURIComponent(tickId)), PATIENCE);
   await onScreen(`tick ${tick}`);
   // What came before is above it, back to the room's first messages, and
   // what came after below it, to the newest.

@@ -283,7 +283,12 @@ export type EventAtParams = { roomId: string,
 /**
  * Milliseconds since the Unix epoch.
  */
-ts: number, };
+ts: number,
+/**
+ * Which events the timeline shows a row for, by the user's settings:
+ * the event found is one of them. Without it, the settings' defaults.
+ */
+rows?: RowRule, };
 
 /**
  * What an event shows. Message-like events carry the raw JSON `content` of
@@ -1271,6 +1276,23 @@ suppressAtRoom: boolean,
  * The room shows nothing unread and notifies about nothing.
  */
 muted: boolean, };
+
+/**
+ * Which events a timeline shows a row for, by the user's settings.
+ */
+export type RowRule = {
+/**
+ * Events normally left out are shown too.
+ */
+showHidden: boolean,
+/**
+ * Joins, leaves, invites, kicks and bans are left out.
+ */
+hideMembership: boolean,
+/**
+ * Display name and avatar changes are left out.
+ */
+hideProfile: boolean, };
 
 /**
  * The QR code the other side shows, as the camera read it. It holds the

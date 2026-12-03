@@ -3995,6 +3995,7 @@ async fn a_time_finds_the_first_event_sent_from_then() {
     let at = |ts: u64| EventAtParams {
         room_id: room_id.clone(),
         ts,
+        rows: None,
     };
 
     // The time a message was sent finds that message.
@@ -4013,11 +4014,37 @@ async fn a_time_finds_the_first_event_sent_from_then() {
         )
         .await;
     let created = create[0]["origin_server_ts"].as_u64().unwrap();
+    // The timeline shows no row for the event that created the room: the
+    // beginning is the first one it shows, Ivan joining it.
     let beginning = ui.request::<p::RoomEventAt>(Some(&ivan), at(created)).await;
+    let joined = raw_get(
+        &mut ui,
+        &ivan,
+        format!(
+            "/_matrix/client/v3/rooms/{room_id}/event/{}",
+            beginning.event_id
+        ),
+    )
+    .await;
+    assert_eq!(joined["type"], "m.room.member", "the room's beginning");
+    assert_eq!(joined["content"]["membership"], "join");
+    // With hidden events shown, it is the event that created the room.
+    let hidden = ui
+        .request::<p::RoomEventAt>(
+            Some(&ivan),
+            EventAtParams {
+                rows: Some(p::rooms::RowRule {
+                    show_hidden: true,
+                    ..Default::default()
+                }),
+                ..at(created)
+            },
+        )
+        .await;
     assert_eq!(
-        beginning.event_id,
+        hidden.event_id,
         create[0]["event_id"].as_str().unwrap(),
-        "the room's beginning"
+        "the room's beginning, with hidden events shown"
     );
 
     // The time of a reaction finds the message after it. At the end, where
@@ -4025,6 +4052,46 @@ async fn a_time_finds_the_first_event_sent_from_then() {
     // message, rather than a place earlier than the time.
     let after = ui.request::<p::RoomEventAt>(Some(&ivan), at(reacted)).await;
     assert_eq!(after.event_id, third);
+
+    // A deleted message has no row either: its time finds the next one.
+    let second_sent = raw_get(
+        &mut ui,
+        &ivan,
+        format!("/_matrix/client/v3/rooms/{room_id}/event/{second}"),
+    )
+    .await["origin_server_ts"]
+        .as_u64()
+        .expect("the second message");
+    ui.try_request::<p::RawRequest>(
+        Some(&ivan),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: format!("/_matrix/client/v3/rooms/{room_id}/redact/{second}/event-at-3"),
+            query: None,
+            body: Some(json!({})),
+        },
+    )
+    .await
+    .expect("a deletion");
+    let mut redacted = false;
+    for _ in 0..50 {
+        let event = raw_get(
+            &mut ui,
+            &ivan,
+            format!("/_matrix/client/v3/rooms/{room_id}/event/{second}"),
+        )
+        .await;
+        if event.pointer("/unsigned/redacted_because").is_some() {
+            redacted = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(redacted, "the second message is deleted");
+    let past_deleted = ui
+        .request::<p::RoomEventAt>(Some(&ivan), at(second_sent))
+        .await;
+    assert_eq!(past_deleted.event_id, third, "past a deleted message");
     let end = ui
         .try_request::<p::RoomEventAt>(Some(&ivan), at(reacted_last))
         .await

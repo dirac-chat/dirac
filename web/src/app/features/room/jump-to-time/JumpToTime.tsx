@@ -60,6 +60,10 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
   const [ts, setTs] = useState(() => Date.now());
 
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  // The event found is one the timeline shows a row for, by these settings.
+  const [showHidden] = useSetting(settingsAtom, 'showHiddenEvents');
+  const [hideMembership] = useSetting(settingsAtom, 'hideMembershipEvents');
+  const [hideProfile] = useSetting(settingsAtom, 'hideNickAvatarEvents');
 
   const screenSize = useScreenSizeContext();
   const useDrawer = screenSize === ScreenSize.Mobile || mobileOrTablet();
@@ -85,10 +89,14 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
   const [timestampState, timestampToEvent] = useAsyncCallback<string, BackendError, [number]>(
     useCallback(
       async (newTs) => {
-        const result = await command('room.eventAt', { roomId, ts: newTs });
+        const result = await command('room.eventAt', {
+          roomId,
+          ts: newTs,
+          rows: { showHidden, hideMembership, hideProfile },
+        });
         return result.eventId;
       },
-      [command, roomId]
+      [command, roomId, showHidden, hideMembership, hideProfile]
     )
   );
 
