@@ -253,11 +253,12 @@ mod tests {
                 let mut request = [0u8; 1024];
                 let _ = socket.read(&mut request).await;
                 let _ = socket
-                    .write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:9/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:9/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     .await;
             }
         });
-        let client = crate::transport::client(None).unwrap();
+        // The client for requests with a body, as the SDK sends them.
+        let client = crate::transport::client_where(false, None, true).unwrap();
         let error = client
             .post(format!(
                 "http://{address}/_matrix/client/v3/account/password"
