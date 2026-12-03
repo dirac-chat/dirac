@@ -3015,12 +3015,14 @@ async fn a_removed_account_loses_the_room_it_has_open() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 5, "this test needs a fifth account");
+    // Two accounts whose other tests look only at their own rooms: a device
+    // more does not disturb them, as it would a test that counts devices.
+    assert!(accounts.len() >= 7, "this test needs seven accounts");
     let dir = data_dir("removed");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let boss = login(&mut ui, &homeserver, &accounts[3]).await;
-    let me = login(&mut ui, &homeserver, &accounts[4]).await;
+    let boss = login(&mut ui, &homeserver, &accounts[5]).await;
+    let me = login(&mut ui, &homeserver, &accounts[6]).await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
 
     // Kicked or banned, found by the check of the room on screen (the room
