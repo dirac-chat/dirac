@@ -132,7 +132,9 @@ export function PollView({
   const askForVotes = useCallback(async (): Promise<boolean> => {
     if (!eventId) return true;
     try {
-      return mayHaveVotes(await command('raw.request', pollReferencesRequest(roomId, eventId)));
+      return await mayHaveVotes((from) =>
+        command('raw.request', pollReferencesRequest(roomId, eventId, from))
+      );
     } catch {
       return true;
     }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PollState } from '../../../../backend/protocol.gen';
 import {
+  MAX_REFERENCE_PAGES,
   mayHaveVotes,
   nextSelection,
   pollEditRefusal,
@@ -73,24 +74,59 @@ test('closing a poll leaves a line for clients without polls', () => {
   assert.deepEqual(end.content['m.relates_to'], { rel_type: 'm.reference', event_id: '$poll' });
 });
 
-test("a poll's references are asked of the homeserver", () => {
+test("a poll's references are asked of the homeserver, page by page", () => {
   assert.deepEqual(pollReferencesRequest('!r:example.org', '$p/1'), {
     method: 'GET',
     path: '/_matrix/client/v1/rooms/!r%3Aexample.org/relations/%24p%2F1/m.reference',
     query: [['limit', '50']],
   });
+  assert.deepEqual(pollReferencesRequest('!r:example.org', '$p', 'next').query, [
+    ['limit', '50'],
+    ['from', 'next'],
+  ]);
 });
 
-test('a poll may be changed only while the homeserver knows no vote', () => {
-  assert.equal(mayHaveVotes({ chunk: [] }), false);
-  assert.equal(mayHaveVotes({ chunk: [{ type: 'm.room.message' }] }), false);
-  assert.equal(mayHaveVotes({ chunk: [{ type: 'org.matrix.msc3381.poll.response' }] }), true);
-  assert.equal(mayHaveVotes({ chunk: [{ type: 'm.poll.response' }] }), true);
-  assert.equal(mayHaveVotes({ chunk: [{ type: 'm.room.encrypted' }] }), true);
-  // More than one page, or an answer it cannot read: assume votes.
-  assert.equal(mayHaveVotes({ chunk: [], next_batch: 'next' }), true);
-  assert.equal(mayHaveVotes(null), true);
-  assert.equal(mayHaveVotes({}), true);
+/** The homeserver's pages, each naming the next as `next_batch`. */
+const pages = (...chunks: unknown[][]) => {
+  const asked: Array<string | undefined> = [];
+  const fetchPage = async (from?: string) => {
+    asked.push(from);
+    const index = from === undefined ? 0 : Number(from);
+    const next = index + 1 < chunks.length ? { next_batch: `${index + 1}` } : {};
+    return { chunk: chunks[index], ...next };
+  };
+  return { asked, fetchPage };
+};
+const plain = { type: 'm.room.message' };
+const vote = { type: 'org.matrix.msc3381.poll.response' };
+
+test('a poll may be changed only while the homeserver knows no vote', async () => {
+  assert.equal(await mayHaveVotes(pages([]).fetchPage), false);
+  assert.equal(await mayHaveVotes(pages([plain]).fetchPage), false);
+  assert.equal(await mayHaveVotes(pages([vote]).fetchPage), true);
+  assert.equal(await mayHaveVotes(pages([{ type: 'm.poll.response' }]).fetchPage), true);
+  // In an encrypted room, any reference may be a vote.
+  assert.equal(await mayHaveVotes(pages([{ type: 'm.room.encrypted' }]).fetchPage), true);
+  // An answer it cannot read: assume votes.
+  assert.equal(await mayHaveVotes(async () => null), true);
+  assert.equal(await mayHaveVotes(async () => ({})), true);
+});
+
+test('the references are read page by page, up to a limit', async () => {
+  // Pages of other references do not count as votes.
+  const quiet = pages([plain], [plain], [plain]);
+  assert.equal(await mayHaveVotes(quiet.fetchPage), false);
+  assert.deepEqual(quiet.asked, [undefined, '1', '2']);
+  // A vote on a later page counts, and nothing after it is asked.
+  const later = pages([plain], [vote], [plain]);
+  assert.equal(await mayHaveVotes(later.fetchPage), true);
+  assert.deepEqual(later.asked, [undefined, '1']);
+  // Past the limit, assume votes.
+  const endless = pages(...Array.from({ length: MAX_REFERENCE_PAGES + 1 }, () => [plain]));
+  assert.equal(await mayHaveVotes(endless.fetchPage), true);
+  assert.equal(endless.asked.length, MAX_REFERENCE_PAGES);
+  const exact = pages(...Array.from({ length: MAX_REFERENCE_PAGES }, () => [plain]));
+  assert.equal(await mayHaveVotes(exact.fetchPage), false);
 });
 
 test('a poll that ended or may have votes is not changed', () => {

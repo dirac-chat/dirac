@@ -48,14 +48,21 @@ export const nextSelection = (
   return [...Array.from(current), answerId];
 };
 
-/** Asks the homeserver for the events that refer to a poll: its votes among them. */
-export const pollReferencesRequest = (roomId: string, pollEventId: string) => ({
-  method: 'GET',
-  path: `/_matrix/client/v1/rooms/${encodeURIComponent(roomId)}/relations/${encodeURIComponent(
-    pollEventId
-  )}/m.reference`,
-  query: [['limit', '50']] as [string, string][],
-});
+/**
+ * Asks the homeserver for the events that refer to a poll, its votes among
+ * them: the first page, or the page a previous one named as the next.
+ */
+export const pollReferencesRequest = (roomId: string, pollEventId: string, from?: string) => {
+  const query: [string, string][] = [['limit', '50']];
+  if (from !== undefined) query.push(['from', from]);
+  return {
+    method: 'GET',
+    path: `/_matrix/client/v1/rooms/${encodeURIComponent(roomId)}/relations/${encodeURIComponent(
+      pollEventId
+    )}/m.reference`,
+    query,
+  };
+};
 
 const VOTE_TYPES = new Set([
   'org.matrix.msc3381.poll.response',
@@ -64,23 +71,37 @@ const VOTE_TYPES = new Set([
   'm.room.encrypted',
 ]);
 
+/** Pages of references read at most; a poll with more counts as voted in. */
+export const MAX_REFERENCE_PAGES = 20;
+
 /**
- * Whether the homeserver's page of events referring to a poll may hold a
- * vote. A timeline holds only the votes it has loaded, so this is what
- * decides whether the poll may still be changed. A page it cannot read, or
- * one with more to come, counts as votes.
+ * Whether the homeserver's events referring to a poll may hold a vote. A
+ * timeline holds only the votes it has loaded, so this is what decides
+ * whether the poll may still be changed. `fetchPage` gets a page of them,
+ * the first or the one after the token given, and the pages are read until
+ * a vote or the last page. A page it cannot read, or more pages than
+ * `MAX_REFERENCE_PAGES`, counts as votes.
  */
-export const mayHaveVotes = (page: unknown): boolean => {
-  if (!page || typeof page !== 'object') return true;
-  const { chunk, next_batch: nextBatch } = page as { chunk?: unknown; next_batch?: unknown };
-  if (!Array.isArray(chunk)) return true;
-  if (typeof nextBatch === 'string') return true;
-  return chunk.some(
-    (event) =>
-      !event ||
-      typeof event !== 'object' ||
-      VOTE_TYPES.has(String((event as { type?: unknown }).type))
-  );
+export const mayHaveVotes = async (
+  fetchPage: (from?: string) => Promise<unknown>
+): Promise<boolean> => {
+  const read = async (from: string | undefined, pagesLeft: number): Promise<boolean> => {
+    if (pagesLeft <= 0) return true;
+    const page = await fetchPage(from);
+    if (!page || typeof page !== 'object') return true;
+    const { chunk, next_batch: nextBatch } = page as { chunk?: unknown; next_batch?: unknown };
+    if (!Array.isArray(chunk)) return true;
+    const vote = chunk.some(
+      (event) =>
+        !event ||
+        typeof event !== 'object' ||
+        VOTE_TYPES.has(String((event as { type?: unknown }).type))
+    );
+    if (vote) return true;
+    if (typeof nextBatch !== 'string' || nextBatch === '') return false;
+    return read(nextBatch, pagesLeft - 1);
+  };
+  return read(undefined, MAX_REFERENCE_PAGES);
 };
 
 /**
