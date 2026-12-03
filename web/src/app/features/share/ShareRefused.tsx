@@ -12,16 +12,28 @@ import {
   config,
 } from 'folds';
 import { stopPropagation } from '../../utils/keyboard';
+import type { RefusedItem } from '../../utils/shareTarget';
 
 type ShareRefusedProps = {
+  items: RefusedItem[];
   onClose: () => void;
 };
 
+/** The reason as a sentence of its own. */
+const sentence = (reason: string): string => {
+  const text = reason.trim();
+  if (!text) return '';
+  const capitalized = text.charAt(0).toUpperCase() + text.slice(1);
+  return /[.!?]$/.test(capitalized) ? capitalized : `${capitalized}.`;
+};
+
 /**
- * Says why a share opened the app and then did nothing: every file in it was
- * one the app does not read, and it carried no text.
+ * Names every file of a share that was not taken, with the reason, before the
+ * room picker opens for the rest, or instead of it when nothing is left.
  */
-export function ShareRefused({ onClose }: ShareRefusedProps) {
+export function ShareRefused({ items, onClose }: ShareRefusedProps) {
+  const title =
+    items.length === 1 ? 'A file was not shared' : `${items.length} files were not shared`;
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
       <OverlayCenter>
@@ -40,11 +52,29 @@ export function ShareRefused({ onClose }: ShareRefusedProps) {
               size="500"
             >
               <Box grow="Yes">
-                <Text size="H4">Nothing to share</Text>
+                <Text size="H4">{title}</Text>
               </Box>
             </Header>
             <Box style={{ padding: config.space.S400, paddingTop: 0 }} direction="Column" gap="400">
-              <Text size="T300">That file cannot be shared into Dirac.</Text>
+              <Box as="ul" direction="Column" gap="200" style={{ margin: 0, padding: 0 }}>
+                {items.map((item, index) => (
+                  <Box
+                    as="li"
+                    // eslint-disable-next-line react/no-array-index-key
+                    key={index}
+                    direction="Column"
+                    data-testid="share-refused-item"
+                    style={{ listStyle: 'none' }}
+                  >
+                    <Text size="T300" truncate>
+                      <b>{item.name}</b>
+                    </Text>
+                    <Text size="T200" priority="300">
+                      {sentence(item.reason)}
+                    </Text>
+                  </Box>
+                ))}
+              </Box>
               <Button variant="Primary" onClick={onClose}>
                 <Text size="B400">OK</Text>
               </Button>

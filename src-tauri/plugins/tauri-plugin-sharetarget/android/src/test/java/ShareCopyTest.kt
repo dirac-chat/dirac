@@ -175,4 +175,29 @@ class ShareCopyTest {
         ShareCopy.tidy(dir, now, limits)
         assertEquals(setOf("writing.part"), dir.list()!!.toSet())
     }
+
+    @Test
+    fun a_long_video_fits_where_it_did_not_before() {
+        // A gallery video of several hundred megabytes: the page holds none
+        // of it, so one share may take up to a gigabyte, and the copies kept
+        // never push out those of the share being copied.
+        val limits = CopyLimits()
+        assertTrue(limits.maxBytes >= 1024L * 1024 * 1024)
+        assertTrue(limits.keptBytes >= limits.maxBytes)
+        assertEquals("1 GB", ShareCopy.sizeText(limits.maxBytes))
+        assertEquals("256 MB", ShareCopy.sizeText(256L * 1024 * 1024))
+    }
+
+    @Test
+    fun a_refusal_says_why_in_words_for_the_user() {
+        val dir = dir()
+        val tooLarge = refused {
+            ShareCopy.copy(Endless(), File(dir, "a"), CopyLimits(maxBytes = 1024L * 1024), never, plenty)
+        }
+        assertEquals("it is larger than 1 MB", tooLarge)
+        val tooSlow = refused {
+            ShareCopy.copy(Endless(), File(dir, "b"), CopyLimits(), { true }, plenty)
+        }
+        assertEquals(ShareCopy.TOO_SLOW, tooSlow)
+    }
 }

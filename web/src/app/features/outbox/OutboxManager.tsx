@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { useStore } from 'jotai';
 
 import { useAccount, useBackend, useCommand, useStreamItem } from '../../../backend/hooks';
+import { isHostFile } from '../../../backend/hostFile';
 import { BackendError } from '../../../backend/client';
 import {
   Focus,
@@ -204,9 +205,16 @@ export function OutboxManager() {
       if (current(id)) store.set(outboxAtom, { type: 'PATCH', id, patch });
     };
 
-    /** Writes a new entry down, so that a restart finds it. */
+    /**
+     * Writes a new entry down, so that a restart finds it. A file shared to
+     * the app is not: the page has none of its bytes to write, and its copy
+     * does not outlast the app.
+     */
     const journal = (entry: MediaOutboxEntry) => {
-      if (journalBytes(entry.items.map((item) => item.file)) > MAX_JOURNAL_BYTES) {
+      if (
+        journalBytes(entry.items.map((item) => item.file)) > MAX_JOURNAL_BYTES ||
+        entry.items.some((item) => isHostFile(item.file))
+      ) {
         patchEntry(entry.id, { journal: 'unwritten' });
         return;
       }

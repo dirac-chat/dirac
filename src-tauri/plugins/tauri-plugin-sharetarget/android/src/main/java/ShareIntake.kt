@@ -11,8 +11,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * The streams of the newest share, by the IDs the page knows them by. A share
  * is a gesture made now: a newer one replaces the one before, whose streams
  * are no longer copied. All the streams of one share are copied within one
- * size limit together, because the page holds every file of a share in
- * memory until a room is chosen.
+ * size limit together, so that one share cannot take more of the device's
+ * storage than that.
  */
 class ShareStreams<T>(private val maxBytes: Long) {
     /** A stream taken for copying, with the share it came in. */

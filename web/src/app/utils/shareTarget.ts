@@ -1,21 +1,29 @@
 import { addPluginListener, invoke, type PluginListener } from '@tauri-apps/api/core';
 import { isTauriApp } from './desktop';
 import { isAndroid } from './user-agent';
-import { markSharedCopy } from '../../backend/tauriTransport';
+import { HostFile } from '../../backend/hostFile';
+import { nativeMediaBase } from './media/mediaClient';
 import { readInTurn } from './readInTurn';
 
 // Bridge to the vendored `tauri-plugin-sharetarget` (Android only). The native
 // side queues incoming ACTION_SEND(_MULTIPLE) intents and fires a payload-less
 // `share-available` nudge; we drain the queue with `pop_share_queue`. Each
 // shared stream comes with an ID: `copy_share` copies it into the app's cache,
-// the backend's `shared_file` gives the page its bytes for the composer, and
-// sending it hands the backend the copy itself.
+// the backend serves the copy for the page to show (`<base>/share/<ID>`), and
+// sending it hands the backend the copy itself. The page never holds a shared
+// file's bytes ([HostFile]).
 
 /** A single shared stream (file/media), named by the ID the native side gave it. */
 export type ShareItem = {
   id: string;
   name?: string | null;
   mime?: string | null;
+};
+
+/** A shared file the app did not take, and why, in words for the user. */
+export type RefusedItem = {
+  name: string;
+  reason: string;
 };
 
 /** One received share intent. */
@@ -25,8 +33,8 @@ export type SharePayload = {
   /** Native enqueue time (epoch ms); used to expire stale/abandoned shares. */
   receivedAt?: number | null;
   items: ShareItem[];
-  /** How many shared files the app refused to read (its own files, for one). */
-  refused?: number | null;
+  /** The shared files the app refused to read (its own files, for one). */
+  refused?: RefusedItem[] | null;
 };
 
 type ShareQueueResponse = {
@@ -77,34 +85,56 @@ const fallbackNameForMime = (mime?: string | null): string => {
 };
 
 /**
- * Copy a shared stream into the app's cache and read it into a `File`, ready
- * to feed cinny's normal attachment-upload pipeline. Sending the file hands
- * the backend the copy rather than these bytes.
+ * Copy a shared stream into the app's cache, and answer with a `File` that
+ * stands for the copy, ready to feed cinny's normal attachment-upload
+ * pipeline. The page holds none of its bytes: it shows it from the address
+ * the backend serves the copy at, and sending it hands the backend the copy.
  */
 export const readSharedFile = async (item: ShareItem): Promise<File> => {
-  await withTimeout(
-    invoke('plugin:sharetarget|copy_share', { payload: { id: item.id } }),
+  const { size } = await withTimeout(
+    invoke<{ size: number }>('plugin:sharetarget|copy_share', { payload: { id: item.id } }),
     READ_TIMEOUT_MS,
-    `copy share ${item.id}`
+    'copy share'
   );
-  const bytes = await invoke<ArrayBuffer>('plugin:dirac-host-tauri|shared_file', {
-    share: item.id,
-  });
   const type = item.mime ?? 'application/octet-stream';
   const name = item.name || fallbackNameForMime(item.mime);
-  const file = new File([bytes], name, { type });
-  markSharedCopy(file, item.id);
-  return file;
+  const base = nativeMediaBase();
+  if (!base) throw new Error('the app shows no shared files here');
+  return new HostFile(item.id, `${base}share/${encodeURIComponent(item.id)}`, name, type, size);
+};
+
+/** What the user is told of a file that could not be read: what the share target said. */
+export const refusalReason = (error: unknown): string => {
+  const said = (error instanceof Error ? error.message : String(error ?? '')).trim();
+  if (/timed out/.test(said)) return 'the app that shared it took too long to give it';
+  return said || 'it could not be read';
+};
+
+/** What was read of a share, and what was not, with the reason. */
+export type ReadShare = {
+  files: File[];
+  refused: RefusedItem[];
 };
 
 /**
- * Read every stream in a payload, one after another, dropping any that fail
- * to read. The share target copies one stream at a time and gives each copy
- * its deadline from the call, so asking for all at once would run the later
- * ones out of time while they wait.
+ * Read every stream in a payload, one after another. The share target copies
+ * one stream at a time and gives each copy its deadline from the call, so
+ * asking for all at once would run the later ones out of time while they
+ * wait. Every file that is not read is named with the reason, along with
+ * those the share target refused at once.
  */
-export const readSharedFiles = (payload: SharePayload): Promise<File[]> =>
-  readInTurn(payload.items, readSharedFile, (item, err) => {
+export const readSharedFiles = async (
+  payload: SharePayload,
+  read: (item: ShareItem) => Promise<File> = readSharedFile
+): Promise<ReadShare> => {
+  const refused: RefusedItem[] = [...(payload.refused ?? [])];
+  const files = await readInTurn(payload.items, read, (item, err) => {
     // eslint-disable-next-line no-console
     console.warn('[sharetarget] could not read shared file', item.id, err);
+    refused.push({
+      name: item.name || fallbackNameForMime(item.mime),
+      reason: refusalReason(err),
+    });
   });
+  return { files, refused };
+};

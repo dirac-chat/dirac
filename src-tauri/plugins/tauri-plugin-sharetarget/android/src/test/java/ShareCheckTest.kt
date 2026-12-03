@@ -53,6 +53,6 @@ class ShareCheckTest {
         val streams = listOf("content" to "media", "content" to "0@$us.fileprovider", "content" to "media")
         val (kept, refused) = ShareCheck.sort(streams) { (scheme, authority) -> mayRead(scheme, authority) }
         assertEquals(listOf("content" to "media", "content" to "media"), kept)
-        assertEquals(1, refused)
+        assertEquals(listOf("content" to "0@$us.fileprovider"), refused)
     }
 }

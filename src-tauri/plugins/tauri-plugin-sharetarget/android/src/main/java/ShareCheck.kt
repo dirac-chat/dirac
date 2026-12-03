@@ -32,9 +32,10 @@ object ShareCheck {
         return ownerOf(name) != ourPackage
     }
 
-    /** Splits a share's streams into those read and the number refused. */
-    fun <T> sort(streams: List<T>, mayRead: (T) -> Boolean): Pair<List<T>, Int> {
-        val (kept, refused) = streams.partition(mayRead)
-        return kept to refused.size
-    }
+    /** Splits a share's streams into those read and those refused. */
+    fun <T> sort(streams: List<T>, mayRead: (T) -> Boolean): Pair<List<T>, List<T>> =
+        streams.partition(mayRead)
+
+    /** What the user is told of a stream refused here. */
+    const val NOT_ANOTHER_APPS = "it is not a file of the app that shared it"
 }

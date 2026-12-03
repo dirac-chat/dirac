@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RAW_PARTS, markSharedCopy, stageFile, stageInParts } from './tauriTransport';
+import { RAW_PARTS, stageFile, stageInParts } from './tauriTransport';
+import { HostFile } from './hostFile';
 import type { FileRef } from './protocol.gen';
 
 type Call = { cmd: string; data: Uint8Array; headers: Record<string, string> };
@@ -83,41 +84,40 @@ test('parts can travel as base64 where calls are JSON', async () => {
   assert.deepEqual(sent, [{ base64: 'YWJjZA==' }, { base64: 'ZWZnaA==' }, { base64: 'aWo=' }]);
 });
 
-test('a shared file goes by the ID of its copy, once, and by its bytes when the copy is gone', async () => {
+test('a shared file goes by the ID of its copy, once, and never as the empty bytes the page has', async () => {
   const calls: { cmd: string; args: unknown }[] = [];
   let copies = 1;
   const call = (async (cmd: string, args?: unknown) => {
     calls.push({ cmd, args });
     if (cmd === 'plugin:dirac-host-tauri|stage_share') {
-      if (copies === 0) throw new Error('the shared file is gone');
+      if (copies === 0) throw new Error('the shared file 4f0c-shared is gone');
       copies -= 1;
       return { id: 'native-3' } satisfies FileRef;
     }
     return { id: 'native-4' } satisfies FileRef;
   }) as unknown as Parameters<typeof stageFile>[0];
 
-  const shared = new Blob([bytes(10)]);
-  markSharedCopy(shared, '4f0c-shared');
+  const shared = new HostFile(
+    '4f0c-shared',
+    'http://dirac-media.localhost/share/4f0c-shared',
+    'holiday.mp4',
+    'video/mp4',
+    400 * 1024 * 1024
+  );
   assert.deepEqual(await stageFile(call, shared, parts(10)), { id: 'native-3' });
   assert.deepEqual(calls, [
     { cmd: 'plugin:dirac-host-tauri|stage_share', args: { share: '4f0c-shared' } },
   ]);
-  // The copy went with the first hand-over: the bytes go after it.
+  // The copy went with the first hand-over, and the page has none of its
+  // bytes: handing it over again fails, and says which file it was.
   calls.length = 0;
-  assert.deepEqual(await stageFile(call, shared, parts(10)), { id: 'native-4' });
-  assert.deepEqual(
-    calls.map((c) => c.cmd),
-    ['plugin:dirac-host-tauri|stage']
+  await assert.rejects(
+    stageFile(call, shared, parts(10)),
+    /holiday\.mp4 is no longer on the device/
   );
-
-  // A copy that is gone already falls back to the bytes too.
-  calls.length = 0;
-  const gone = new Blob([bytes(10)]);
-  markSharedCopy(gone, 'removed');
-  assert.deepEqual(await stageFile(call, gone, parts(10)), { id: 'native-4' });
   assert.deepEqual(
     calls.map((c) => c.cmd),
-    ['plugin:dirac-host-tauri|stage_share', 'plugin:dirac-host-tauri|stage']
+    ['plugin:dirac-host-tauri|stage_share']
   );
 
   // Any other file goes by its bytes.

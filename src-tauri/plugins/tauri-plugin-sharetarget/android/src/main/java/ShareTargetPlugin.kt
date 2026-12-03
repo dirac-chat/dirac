@@ -26,6 +26,12 @@ import app.tauri.plugin.Plugin
 
 private const val TAG = "ShareTarget"
 
+/** What the user is told of a file the sending app did not give. */
+private const val NOT_GIVEN = "the app that shared it did not give it"
+
+/** What the user is told of a file not read while others still are. */
+private const val STILL_READING = "earlier shared files are still being read"
+
 @InvokeArg
 class PingArgs {
     var value: String? = null
@@ -224,12 +230,12 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         }, limits.deadlineMs, TimeUnit.MILLISECONDS)
         val started = copier.start {
             try {
-                if (stopped.get()) throw CopyRefused("the shared file took too long to read")
+                if (stopped.get()) throw CopyRefused(ShareCopy.TOO_SLOW)
                 val allowed = streams.allowance(claim) ?: throw CopyRefused("a newer share replaced this one")
                 dir.mkdirs()
                 ShareCopy.tidy(dir, System.currentTimeMillis(), limits)
                 val opened = opener.session().call { resolver.openInputStream(claim.stream) }
-                    ?: throw java.io.IOException("the provider gave no stream")
+                    ?: throw CopyRefused(NOT_GIVEN)
                 input.set(opened)
                 if (stopped.get()) opened.close()
                 val size = opened.use { from ->
@@ -243,16 +249,19 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
             } catch (e: Exception) {
                 File(dir, "$id.part").delete()
                 File(dir, id).delete()
-                Log.w(TAG, "copyShare: refused $id: ${e.message}")
-                invoke.reject("the shared file could not be read: ${e.message}")
+                // The user is told why in words of the app's; what the
+                // sending app's provider threw goes to the log alone.
+                val why = if (e is CopyRefused) e.message ?: NOT_GIVEN else NOT_GIVEN
+                Log.w(TAG, "copyShare: refused $id: $why (${e.message})")
+                invoke.reject(why)
             } finally {
                 deadline.cancel(false)
             }
         }
         if (!started) {
             deadline.cancel(false)
-            Log.w(TAG, "copyShare: refused $id: earlier shared files are still being read")
-            invoke.reject("the shared file could not be read: earlier shared files are still being read")
+            Log.w(TAG, "copyShare: refused $id: $STILL_READING")
+            invoke.reject(STILL_READING)
         }
     }
 
@@ -295,7 +304,7 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
         val items = JSArray()
         val context = activity.applicationContext
         val own = ownAuthorities(context)
-        val (readable, refused) = ShareCheck.sort(extractStreamUris(intent)) { mayRead(context, own, it) }
+        val (readable, notRead) = ShareCheck.sort(extractStreamUris(intent)) { mayRead(context, own, it) }
         val session = lookups.session()
         val ids = LinkedHashMap<String, Uri>()
         for (uri in readable) {
@@ -304,11 +313,19 @@ class ShareTargetPlugin(private val activity: Activity) : Plugin(activity) {
             items.put(uriToItem(context, id, uri, session))
         }
         payload.put("items", items)
-        // The page tells the user when nothing of a share could be taken.
+        // The page names each to the user, with the reason. The app's own
+        // provider is not asked for a name.
+        val refused = JSArray()
+        for (uri in notRead) {
+            val item = JSObject()
+            item.put("name", uri.lastPathSegment ?: uri.scheme ?: "a file")
+            item.put("reason", ShareCheck.NOT_ANOTHER_APPS)
+            refused.put(item)
+        }
         payload.put("refused", refused)
 
-        Log.i(TAG, "enqueue share: action=$action items=${items.length()} refused=$refused hasText=${text != null}")
-        if (items.length() == 0 && text.isNullOrEmpty() && refused == 0) return false
+        Log.i(TAG, "enqueue share: action=$action items=${items.length()} refused=${notRead.size} hasText=${text != null}")
+        if (items.length() == 0 && text.isNullOrEmpty() && notRead.isEmpty()) return false
 
         streams.replace(ids)
         synchronized(shareQueue) { shareQueue.add(payload) }

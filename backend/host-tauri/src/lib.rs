@@ -13,11 +13,11 @@
 //! - `stage` hands the backend a file for a command to name. Its bytes come
 //!   as the raw body of one call or of several in a row, so that a large file
 //!   never has to be read into the page whole.
-//! - `shared_file` and `stage_share` take a file shared to the app on
-//!   Android, which the share target copied into the app's cache and named
-//!   by an ID: the first gives the page its bytes, for the composer to show,
-//!   and the second hands the copy itself to the backend, which deletes it
-//!   once read, so that the bytes need not come back from the page.
+//! - `stage_share` takes a file shared to the app on Android, which the
+//!   share target copied into the app's cache and named by an ID: it hands
+//!   the copy itself to the backend, which deletes it once read. The page
+//!   never holds the file: it shows it from the media scheme, which serves
+//!   the copy a range at a time (`<base>/share/<ID>`).
 //!
 //! Media loads by URL from the `dirac-media` scheme ([`media`]), which the
 //! backend answers from the account's media cache or its homeserver.
@@ -532,20 +532,6 @@ fn cancel_save<R: Runtime>(webview: tauri::Webview<R>, state: State<'_, HostStat
     }
 }
 
-/// The bytes of a file shared to the app ([`HostState::share_path`]).
-#[tauri::command]
-async fn shared_file(
-    state: State<'_, HostState>,
-    share: String,
-) -> Result<tauri::ipc::Response, String> {
-    let path = state.share_path(&share)?;
-    let data = tauri::async_runtime::spawn_blocking(move || std::fs::read(path))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| format!("the shared file could not be read: {error}"))?;
-    Ok(tauri::ipc::Response::new(data))
-}
-
 /// Hands the backend a file shared to the app, by the ID the share target
 /// gave its copy. Answers with the ID a command names it by.
 #[tauri::command]
@@ -656,7 +642,6 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             download,
             save,
             cancel_save,
-            shared_file,
             stage_share
         ])
         .register_asynchronous_uri_scheme_protocol(MEDIA_SCHEME, |ctx, request, responder| {
@@ -675,6 +660,31 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                     return;
                 }
             };
+            if let Some(share) = request.uri().path().strip_prefix("/share/") {
+                let share = share.to_owned();
+                if let Some(answer) = media::not_a_read(request.method()) {
+                    responder.respond(media::for_origin(answer, &origin));
+                    return;
+                }
+                let head = request.method() == tauri::http::Method::HEAD;
+                let range = request
+                    .headers()
+                    .get(tauri::http::header::RANGE)
+                    .map(|v| v.to_str().unwrap_or("").to_owned());
+                tauri::async_runtime::spawn(async move {
+                    let path = app.state::<HostState>().share_path(&share);
+                    let answer = match path {
+                        Ok(path) => tauri::async_runtime::spawn_blocking(move || {
+                            media::shared_file(&path, head, range.as_deref())
+                        })
+                        .await
+                        .unwrap_or_else(|error| media::failure(500, &error.to_string())),
+                        Err(why) => media::failure(404, &why),
+                    };
+                    responder.respond(media::for_origin(answer, &origin));
+                });
+                return;
+            }
             let work = async move {
                 let state = app.state::<HostState>();
                 match state.backend().await {

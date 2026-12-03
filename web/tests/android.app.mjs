@@ -595,6 +595,14 @@ const run = async () => {
   assert.equal(sharedEvent.content.msgtype, 'm.image');
   assert.equal(sharedEvent.content.filename, sharedName);
   assert.equal(sharedEvent.content.info?.size, sharedPicture.length);
+  // A shared file's copy, as the backend serves it to the page: one byte of
+  // it, and the whole size it states.
+  const servedCopy = (id) =>
+    page.evaluate(async (copy) => {
+      const base = window.__TAURI_INTERNALS__.convertFileSrc('', 'dirac-media');
+      const response = await fetch(`${base}share/${copy}`, { headers: { Range: 'bytes=0-0' } });
+      return { status: response.status, range: response.headers.get('Content-Range') };
+    }, id);
   // The share target copied the picture into the app's cache under an ID.
   const shareLog = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
   const copies = [...shareLog.matchAll(/copyShare: copied ([\w-]+) \((\d+) bytes\)/g)];
@@ -604,15 +612,7 @@ const run = async () => {
   // The backend took the copy by its ID and deleted it once it had read it:
   // nothing else removes a copy before the app starts again, so a file sent
   // by its bytes would have left it there.
-  const copyLeft = await page.evaluate(
-    (id) =>
-      window.__TAURI_INTERNALS__.invoke('plugin:dirac-host-tauri|shared_file', { share: id }).then(
-        () => 'still there',
-        (e) => String(e)
-      ),
-    share
-  );
-  assert.match(copyLeft, /gone/);
+  assert.equal((await servedCopy(share)).status, 404);
   await phone.shell(`rm ${sharedPath}`);
 
   // Another app cannot have the app's own files shared out of it: the share
@@ -672,14 +672,19 @@ const run = async () => {
       { timeout: PATIENCE.timeout, every: 500 }
     );
     assert.match(enqueued, /items=0 refused=1/, stream);
+    // The notice names the file, with the reason, instead of the room
+    // picker: it was the share's only file.
     const notice = from.getByTestId('share-refused');
     await notice
-      .getByText('That file cannot be shared into Dirac.')
+      .getByTestId('share-refused-item')
+      .getByText('It is not a file of the app that shared it.')
       .waitFor(PATIENCE)
       .catch(async (error) => {
         console.log(`share console: ${shareConsole.join(' | ')}`);
         throw error;
       });
+    assert.equal(await notice.getByTestId('share-refused-item').count(), 1, stream);
+    assert.equal(await from.getByText('Share 1 file', { exact: true }).count(), 0, stream);
     await notice.getByRole('button', { name: 'OK' }).click();
     await notice.waitFor({ ...PATIENCE, state: 'hidden' });
     const after = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
@@ -698,25 +703,29 @@ const run = async () => {
   }
   assert.equal(await refusedNotice.count(), 0);
 
-  // A share too large for the app is not copied whole into its cache: any
-  // app can start a copy, so nothing it shares may fill the device. The copy
-  // stops at the ceiling (256 MB) and leaves nothing behind.
-  const bigName = `dirac-big-${Date.now()}.png`;
-  const bigPath = `/sdcard/Pictures/${bigName}`;
-  await phone.shell(`dd if=/dev/zero of=${bigPath} bs=1048576 count=257`);
+  // A long video from the gallery goes to a room without the page holding
+  // it: the share target copies it (a share may take up to 1 GB, which the
+  // page could never have held), the page shows it from the copy the backend
+  // serves a range at a time, and the copy stays on the device for the send.
+  // It is larger than the largest answer the backend gives whole on Android,
+  // so reading it whole through the page would be refused.
+  const bigSize = 40 * 1024 * 1024;
+  const bigName = `dirac-video-${Date.now()}.mp4`;
+  const bigPath = `/sdcard/Movies/${bigName}`;
+  await phone.shell(`dd if=/dev/zero of=${bigPath} bs=1048576 count=${bigSize / 1048576}`);
   await phone.shell(
     `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${bigPath}`
   );
   const bigId = await eventually(async () => {
     const found = await phone.shell(
-      `content query --uri content://media/external/images/media --projection _id --where "_display_name='${bigName}'"`
+      `content query --uri content://media/external/file --projection _id --where "_display_name='${bigName}'"`
     );
     return /_id=(\d+)/.exec(found.toString())?.[1];
   });
-  const bigUri = `content://media/external/images/media/${bigId}`;
+  const bigUri = `content://media/external/file/${bigId}`;
   await phone.shell('logcat -c');
   await phone.shell(
-    `am start -a android.intent.action.SEND -d ${bigUri} -t image/png --eu android.intent.extra.STREAM ${bigUri} --grant-read-uri-permission -p ${pkg}`
+    `am start -a android.intent.action.SEND -d ${bigUri} -t video/mp4 --eu android.intent.extra.STREAM ${bigUri} --grant-read-uri-permission -p ${pkg}`
   );
   const bigLog = await eventually(
     async () => {
@@ -725,19 +734,29 @@ const run = async () => {
     },
     { timeout: 60_000, every: 500 }
   );
-  assert.doesNotMatch(bigLog, /copyShare: copied/);
-  const [, bigShare, why] = /copyShare: refused ([\w-]+): (.*)/.exec(bigLog);
-  console.log(`large share: ${why}`);
-  assert.match(why, /larger than 256 MB/);
-  const bigLeft = await page.evaluate(
-    (id) =>
-      window.__TAURI_INTERNALS__.invoke('plugin:dirac-host-tauri|shared_file', { share: id }).then(
-        () => 'still there',
-        (e) => String(e)
-      ),
-    bigShare
-  );
-  assert.match(bigLeft, /gone/);
+  const bigCopy = /copyShare: copied ([\w-]+) \((\d+) bytes\)/.exec(bigLog);
+  assert.ok(bigCopy, bigLog);
+  const [, bigShare, bigCopied] = bigCopy;
+  assert.equal(Number(bigCopied), bigSize);
+  await page.getByText('Share 1 file', { exact: true }).waitFor(PATIENCE);
+  assert.equal(await refusedNotice.count(), 0);
+  await page.getByText('Talk', { exact: true }).last().click();
+  await page.getByText(bigName).first().waitFor(PATIENCE);
+  // The copy is still there for the send, served a range at a time.
+  const served = await servedCopy(bigShare);
+  assert.deepEqual(served, { status: 206, range: `bytes 0-0/${bigSize}` });
+  const bigWhole = await page.evaluate(async (copy) => {
+    const base = window.__TAURI_INTERNALS__.convertFileSrc('', 'dirac-media');
+    const response = await fetch(`${base}share/${copy}`);
+    return { status: response.status, size: response.headers.get('Dirac-Size') };
+  }, bigShare);
+  assert.deepEqual(bigWhole, { status: 413, size: String(bigSize) });
+  // Not sent here: the user takes it back off the composer.
+  await page.getByRole('button', { name: 'Cancel Upload' }).first().click();
+  await page
+    .getByText(bigName)
+    .first()
+    .waitFor({ ...PATIENCE, state: 'hidden' });
   await phone.shell(`rm ${bigPath}`);
   // Back to the room list.
   await page.getByRole('button', { name: 'Back' }).first().click();
