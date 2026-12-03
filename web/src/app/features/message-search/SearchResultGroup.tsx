@@ -39,7 +39,7 @@ import {
   Username,
   UsernameBold,
 } from '../../components/message';
-import { MessageContent } from '../../components/RenderMessageContent';
+import { RenderMessageContent } from '../../components/RenderMessageContent';
 import { Image } from '../../components/media';
 import { ImageViewer } from '../../components/image-viewer';
 import * as customHtmlCss from '../../styles/CustomHtml.css';
@@ -276,8 +276,9 @@ export function SearchResultGroup({
     if (event.type === 'm.room.message') {
       const content = event.content['m.new_content'] ?? event.content;
       const getContent = <T,>() => content as T;
+      // Marked as in the timeline: what names the account, and its keywords.
       return (
-        <MessageContent
+        <RenderMessageContent
           roomId={room.roomId}
           displayName={displayName}
           senderId={event.sender}

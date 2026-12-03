@@ -96,7 +96,11 @@ const newDevice = async (account, settings) => {
 
 const openRoom = async (page, roomId, name) => {
   await page.getByTestId('home-tab').click(PATIENCE);
-  await page.locator(`[data-room-id="${roomId}"]`).getByText(name, { exact: true }).click(PATIENCE);
+  // The room's row, not a group of search results from it.
+  await page
+    .locator(`[data-room-id="${roomId}"]:not([data-testid="search-result-group"])`)
+    .getByText(name, { exact: true })
+    .click(PATIENCE);
   await page.getByTestId('room-title').getByText(name, { exact: true }).waitFor(PATIENCE);
 };
 
@@ -212,6 +216,48 @@ const run = async () => {
   assert.deepEqual(await marks('lighthouses are tall'), []);
   assert.deepEqual(await marks('the lighthouse is mine to keep'), []);
   done.marks = true;
+
+  // So it is where a message is listed: in the inbox, and among the
+  // results of a search.
+  const listedIn = (where, text) =>
+    where.getByTestId('search-result').filter({ hasText: text }).first();
+  const markedIn = async (where, text) => {
+    const found = await listedIn(where, text).locator('mark').allInnerTexts();
+    assert.ok(found.includes(myName) && found.includes('lighthouse'), JSON.stringify(found));
+  };
+  await page.getByTestId('inbox-tab').click();
+  const inboxList = page.getByTestId('inbox-notifications');
+  await inboxList.waitFor(PATIENCE);
+  // Written while the room is not open, so that it stays unread: some
+  // homeservers list only those. The inbox asks the homeserver when it
+  // opens.
+  const called = `${myName}, the lighthouse keeper called`;
+  await friend.send(details, called);
+  // Some homeservers keep no list of notifications.
+  const noList = inboxList.getByText('does not keep a list of notifications');
+  const shows = (locator) =>
+    locator.waitFor({ timeout: 4_000 }).then(
+      () => true,
+      () => false
+    );
+  await eventually(async () => {
+    await page.getByTestId('search-tab').click();
+    await page.getByTestId('inbox-tab').click();
+    return (await shows(listedIn(inboxList, called))) || shows(noList);
+  }, PATIENCE);
+  if ((await noList.count()) === 0) await markedIn(inboxList, called);
+  await page.getByTestId('search-tab').click();
+  const searchBox = page.locator('input[name="searchInput"]');
+  await searchBox.fill('tonight');
+  // A homeserver takes a moment to index what was just sent.
+  const tonight = 'coming to the lighthouse tonight';
+  await eventually(async () => {
+    await searchBox.press('Enter');
+    return shows(listedIn(page, tonight));
+  }, PATIENCE);
+  await markedIn(page, tonight);
+  done.listedMarks = true;
+  await openRoom(page, details, 'Details');
 
   // A room picked by its ID from the composer's suggestions links to it
   // with the servers that can find it.
@@ -381,9 +427,12 @@ const run = async () => {
   });
   await friendPage.keyboard.press('Escape');
 
+  // The inbox opens on its invites once this device has heard of one.
   const inboxTab = page.getByTestId('inbox-tab');
-  await inboxTab.click();
-  await page.getByText('Field notes', { exact: true }).waitFor(PATIENCE);
+  await eventually(async () => {
+    await inboxTab.click();
+    return shows(page.getByText('Field notes', { exact: true }));
+  }, PATIENCE);
   await page.getByRole('button', { name: 'Accept', exact: true }).click();
   await page.getByTestId('room-title').getByText('Field notes', { exact: true }).waitFor(PATIENCE);
   // Sent away without an answer, the question waits for another launch.
