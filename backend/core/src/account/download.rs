@@ -229,7 +229,7 @@ async fn next_chunk(
 ) -> Result<Option<matrix_sdk::bytes::Bytes>> {
     match tokio::time::timeout(idle, response.chunk()).await {
         Ok(Ok(chunk)) => Ok(chunk),
-        Ok(Err(e)) => Err(BackendError::new(ErrorCode::Network, e.to_string())),
+        Ok(Err(e)) => Err(crate::error::from_reqwest(&e)),
         Err(_) => Err(BackendError::new(
             ErrorCode::Network,
             format!("the homeserver sent nothing for {} s", idle.as_secs()),
@@ -249,7 +249,7 @@ async fn send(
     *request.timeout_mut() = Some(Duration::MAX);
     match tokio::time::timeout(wait, client.execute(request)).await {
         Ok(Ok(response)) => Ok(response),
-        Ok(Err(e)) => Err(BackendError::new(ErrorCode::Network, e.to_string())),
+        Ok(Err(e)) => Err(crate::error::from_reqwest(&e)),
         Err(_) => Err(BackendError::new(
             ErrorCode::Network,
             format!("the homeserver did not answer within {} s", wait.as_secs()),

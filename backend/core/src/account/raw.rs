@@ -101,12 +101,12 @@ impl Active {
         let response = request
             .send()
             .await
-            .map_err(|e| BackendError::new(ErrorCode::Network, e.to_string()))?;
+            .map_err(|e| crate::error::from_reqwest(&e))?;
         let status = response.status();
         let bytes = response
             .bytes()
             .await
-            .map_err(|e| BackendError::new(ErrorCode::Network, e.to_string()))?;
+            .map_err(|e| crate::error::from_reqwest(&e))?;
         let body: Value = if bytes.is_empty() {
             Value::Null
         } else {
