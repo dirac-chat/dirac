@@ -47,6 +47,22 @@ use crate::{
     util::{KeyedDiffer, raw_value},
 };
 
+/// The event that one the timeline folds into another belongs to: what a
+/// reaction, an edit or a deletion applies to, or the root of a reply in a
+/// thread. None for an event the timeline shows on its own.
+fn folded_into(event: &Value) -> Option<&str> {
+    if event["type"] == "m.room.redaction" {
+        return event["content"]["redacts"]
+            .as_str()
+            .or_else(|| event["redacts"].as_str());
+    }
+    let relation = &event["content"]["m.relates_to"];
+    match relation["rel_type"].as_str()? {
+        "m.annotation" | "m.replace" | "m.thread" => relation["event_id"].as_str(),
+        _ => None,
+    }
+}
+
 fn user_id(user_id: &str) -> Result<OwnedUserId> {
     UserId::parse(user_id).map_err(|e| BackendError::bad_request(format!("user ID: {e}")))
 }
@@ -886,21 +902,48 @@ impl Active {
     }
 
     pub(super) async fn event_at(&self, params: EventAtParams) -> Result<EventIdResult> {
+        /// How many events the timeline folds away are passed over before
+        /// the event they belong to is taken instead.
+        const FOLDED_SKIPS: usize = 20;
         let room = self.room(&params.room_id)?;
-        let ts = UInt::try_from(params.ts)
-            .map_err(|_| BackendError::bad_request("the time is out of range"))?;
-        let request = get_event_by_timestamp::v1::Request::since(
-            room.room_id().to_owned(),
-            MilliSecondsSinceUnixEpoch(ts),
-        );
-        // The homeserver's own words say why nothing was found.
-        let response = self
-            .client
-            .send(request)
-            .await
-            .map_err(IntoBackendError::into_backend_error)?;
+        let mut ts = params.ts;
+        let mut belongs_to: Option<String> = None;
+        for attempt in 0..=FOLDED_SKIPS {
+            let since = UInt::try_from(ts)
+                .map_err(|_| BackendError::bad_request("the time is out of range"))?;
+            let request = get_event_by_timestamp::v1::Request::since(
+                room.room_id().to_owned(),
+                MilliSecondsSinceUnixEpoch(since),
+            );
+            let response = match self.client.send(request).await {
+                Ok(response) => response,
+                // Nothing after a folded event: the event it belongs to.
+                Err(_) if attempt > 0 && belongs_to.is_some() => break,
+                // The homeserver's own words say why nothing was found.
+                Err(error) => return Err(error.into_backend_error()),
+            };
+            // A reaction, an edit, a deletion or a reply in a thread has no
+            // place of its own in the room's timeline: the first event after
+            // it that has one is where that time is.
+            let event = room.load_or_fetch_event(&response.event_id, None).await;
+            let folded = event
+                .ok()
+                .and_then(|event| raw_value(event.raw()))
+                .and_then(|raw| folded_into(&raw).map(str::to_owned));
+            match folded {
+                None => {
+                    return Ok(EventIdResult {
+                        event_id: response.event_id.to_string(),
+                    });
+                }
+                Some(target) => {
+                    belongs_to.get_or_insert(target);
+                    ts = u64::from(response.origin_server_ts.0) + 1;
+                }
+            }
+        }
         Ok(EventIdResult {
-            event_id: response.event_id.to_string(),
+            event_id: belongs_to.unwrap_or_default(),
         })
     }
 
@@ -1017,7 +1060,35 @@ impl Active {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Echoes, redact_state};
+    use super::{Echoes, folded_into, redact_state};
+
+    #[test]
+    fn what_the_timeline_folds_away_belongs_to_another_event() {
+        let reaction = json!({
+            "type": "m.reaction",
+            "content": { "m.relates_to": { "rel_type": "m.annotation", "event_id": "$a", "key": "👍" } },
+        });
+        assert_eq!(folded_into(&reaction), Some("$a"));
+        let edit = json!({
+            "type": "m.room.message",
+            "content": { "body": "* x", "m.relates_to": { "rel_type": "m.replace", "event_id": "$b" } },
+        });
+        assert_eq!(folded_into(&edit), Some("$b"));
+        let in_thread = json!({
+            "type": "m.room.message",
+            "content": { "body": "x", "m.relates_to": { "rel_type": "m.thread", "event_id": "$c" } },
+        });
+        assert_eq!(folded_into(&in_thread), Some("$c"));
+        let deletion = json!({ "type": "m.room.redaction", "content": { "redacts": "$d" } });
+        assert_eq!(folded_into(&deletion), Some("$d"));
+        let reply = json!({
+            "type": "m.room.message",
+            "content": { "body": "x", "m.relates_to": { "m.in_reply_to": { "event_id": "$e" } } },
+        });
+        assert_eq!(folded_into(&reply), None);
+        let joined = json!({ "type": "m.room.member", "content": { "membership": "join" } });
+        assert_eq!(folded_into(&joined), None);
+    }
 
     fn state(id: &str, ts: u64, name: &str) -> Value {
         json!({

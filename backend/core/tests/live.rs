@@ -3860,7 +3860,47 @@ async fn a_time_finds_the_first_event_sent_from_then() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let first = send_text(&mut ui, &ivan, timeline, &room_id, text("first"), None).await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    send_text(&mut ui, &ivan, timeline, &room_id, text("second"), None).await;
+    let second = send_text(&mut ui, &ivan, timeline, &room_id, text("second"), None).await;
+    // Reactions have no place of their own in the timeline: one between two
+    // messages, and one at the very end.
+    let react = |target: &str, txn: &str| RawRequestParams {
+        method: "PUT".to_owned(),
+        path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.reaction/{txn}"),
+        query: None,
+        body: Some(json!({
+            "m.relates_to": { "rel_type": "m.annotation", "event_id": target, "key": "👍" },
+        })),
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let between = ui
+        .try_request::<p::RawRequest>(Some(&ivan), react(&first, "event-at-1"))
+        .await
+        .expect("a reaction")["event_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let third = send_text(&mut ui, &ivan, timeline, &room_id, text("third"), None).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let last = ui
+        .try_request::<p::RawRequest>(Some(&ivan), react(&second, "event-at-2"))
+        .await
+        .expect("a reaction")["event_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut sent_at = async |id: &str| {
+        raw_get(
+            &mut ui,
+            &ivan,
+            format!("/_matrix/client/v3/rooms/{room_id}/event/{id}"),
+        )
+        .await["origin_server_ts"]
+            .as_u64()
+            .expect("the reaction")
+    };
+    let reacted = sent_at(&between).await;
+    let reacted_last = sent_at(&last).await;
     // When the homeserver says it was sent: a local echo has this device's
     // clock.
     let sent = raw_get(
@@ -3898,6 +3938,15 @@ async fn a_time_finds_the_first_event_sent_from_then() {
         create[0]["event_id"].as_str().unwrap(),
         "the room's beginning"
     );
+
+    // The time of a reaction finds the message after it, and at the end, the
+    // message it reacts to.
+    let after = ui.request::<p::RoomEventAt>(Some(&ivan), at(reacted)).await;
+    assert_eq!(after.event_id, third);
+    let end = ui
+        .request::<p::RoomEventAt>(Some(&ivan), at(reacted_last))
+        .await;
+    assert_eq!(end.event_id, second);
 
     // After the last message there is nothing, and the homeserver says so.
     let error = ui
