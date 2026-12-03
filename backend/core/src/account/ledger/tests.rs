@@ -346,6 +346,17 @@ impl Lab {
         self.apply(room).await;
     }
 
+    /// The read markers the homeserver got so far: (receipt, fully read).
+    async fn read_markers(&self) -> Vec<(Value, Value)> {
+        let requests = self.server.server().received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|request| request.url.path().ends_with("/read_markers"))
+            .map(|request| serde_json::from_slice::<Value>(&request.body).unwrap())
+            .map(|body| (body["m.read"].clone(), body["m.fully_read"].clone()))
+            .collect()
+    }
+
     /// The history requests the homeserver got so far.
     async fn history_requests(&self) -> usize {
         let requests = self.server.server().received_requests().await.unwrap();
@@ -1088,8 +1099,9 @@ async fn mark_room_read_uses_events_ahead_of_the_book() {
     let room = lab.room();
     // The ledger, held by the driver's count (and here).
     let ledger = lab.book.ledger(&lab.room_id);
-    let command =
-        tokio::spawn(async move { crate::account::spaces::mark_read(&room, false).await });
+    let command = tokio::spawn(async move {
+        crate::account::spaces::mark_read(&room, false, &Default::default()).await
+    });
     // The command waits for the room's ledger behind the held count, or
     // finished without waiting.
     while Arc::strong_count(&ledger) < 4 && !command.is_finished() {
@@ -1770,6 +1782,68 @@ async fn the_floor_shows_no_highlight_where_mentions_are_turned_off() {
     assert_eq!(counting.counts.messages, 2, "{:?}", counting.counts);
 }
 
+/// Mark as Read as v1.9.3 did it: the receipt and the fully-read marker on
+/// one event, the newest of the room's own latest event and the latest
+/// reply of each thread with something unread; a newer reply in a thread
+/// read already does not take them.
+#[tokio::test]
+async fn mark_room_read_marks_the_newest_unread_thread_reply() {
+    let mut lab = Lab::new().await;
+    let root = lab.message("$root");
+    lab.sync(vec![root], (0, 0)).await;
+    let receipt = lab.receipt("$root", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.server
+        .mock_send_read_markers()
+        .ok()
+        .named("read markers")
+        .mount()
+        .await;
+    let unread_threads = |lab: &Lab| -> std::collections::HashSet<_> {
+        lab.book
+            .published(&lab.room_id)
+            .unwrap()
+            .entries
+            .iter()
+            .filter_map(|entry| entry.root.clone())
+            .collect()
+    };
+    // The room's own latest message, then a newer reply in its thread.
+    let main = lab.message("$main");
+    let reply = lab.reply("$reply", "$root");
+    lab.sync(vec![main, reply], (0, 0)).await;
+    lab.count().await;
+    let threads = unread_threads(&lab);
+    crate::account::spaces::mark_read(&lab.room(), false, &threads)
+        .await
+        .unwrap();
+    assert_eq!(
+        lab.read_markers().await,
+        vec![(json!("$reply"), json!("$reply"))]
+    );
+    // A newer message of the room's own and a newer reply in a thread read
+    // already, by its own receipt.
+    let later = lab.message("$later");
+    let reply = lab.reply("$read-reply", "$root");
+    let thread_receipt = lab.receipt("$read-reply", Some("$root"));
+    lab.sync_with(vec![later, reply], (0, 0), None, Some(thread_receipt))
+        .await;
+    lab.why = Why::Read;
+    lab.count().await;
+    let threads = unread_threads(&lab);
+    assert!(threads.is_empty(), "{threads:?}");
+    crate::account::spaces::mark_read(&lab.room(), false, &threads)
+        .await
+        .unwrap();
+    assert_eq!(
+        lab.read_markers().await[1..],
+        [(json!("$later"), json!("$later"))]
+    );
+    assert_eq!(lab.history_requests().await, 0);
+}
+
 /// A room that is behind, whose held events count nothing (a reaction)
 /// while the homeserver counts nothing either: Mark as Read still sends a
 /// receipt on its newest event, since the room is not known to be read.
@@ -1809,7 +1883,7 @@ async fn mark_room_read_sends_a_receipt_for_a_room_behind_that_counts_nothing() 
         .named("read markers")
         .mount()
         .await;
-    crate::account::spaces::mark_read(&lab.room(), false)
+    crate::account::spaces::mark_read(&lab.room(), false, &Default::default())
         .await
         .unwrap();
     let requests = lab.server.server().received_requests().await.unwrap();
@@ -1849,7 +1923,7 @@ async fn mark_room_read_sends_a_receipt_whatever_the_count_says() {
         .named("read markers")
         .mount()
         .await;
-    crate::account::spaces::mark_read(&lab.room(), false)
+    crate::account::spaces::mark_read(&lab.room(), false, &Default::default())
         .await
         .unwrap();
     let requests = lab.server.server().received_requests().await.unwrap();
