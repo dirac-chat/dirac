@@ -980,9 +980,14 @@ export function RoomTimeline({
       // A thread is read as soon as it shows, and again with every reply
       // that comes while it is followed: its own receipt, whatever the
       // room's count says.
+      // The newest event is remembered while its receipt is on its way, so
+      // that it goes once, and forgotten if it failed, so that the next look
+      // (focus, a scroll, a reply) tries again. The backend picks the reply
+      // the receipt is for: the newest that is not the root or removed.
       if (markedRef.current === latestEventId) return;
       markedRef.current = latestEventId;
       command('timeline.markRead', { roomId, focus, private: hideActivity }).catch((error) => {
+        if (markedRef.current === latestEventId) markedRef.current = undefined;
         console.error('[RoomTimeline] Failed to mark the thread as read:', error);
       });
       return;

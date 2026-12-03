@@ -3853,6 +3853,63 @@ async fn thread_counts_add_up_to_the_room() {
     say(&mut ui, &heidi, thread(&b), "b, answered").await;
     check(&mut ui, "thread b answered", 1, &[]).await;
 
+    // Reading a thread leaves the room's unread mark alone.
+    let marked =
+        format!("/_matrix/client/v3/user/{heidi}/rooms/{room_id}/account_data/m.marked_unread");
+    ui.request::<p::RawRequest>(
+        Some(&heidi),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: marked.clone(),
+            query: None,
+            body: Some(json!({ "unread": true })),
+        },
+    )
+    .await;
+    ui.wait(heidi_rooms, "the room marked unread", |r| {
+        (r.keyed.get(&room_id)?["unread"]["markedUnread"] == true).then_some(())
+    })
+    .await;
+    say(&mut ui, &ivan, thread(&b), "b, two").await;
+    check(&mut ui, "a reply in b, the room marked", 2, &[(&b, 1)]).await;
+    let b_timeline = ui
+        .subscribe::<p::Timeline>(
+            Some(&heidi),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: thread(&b),
+                show_hidden: false,
+            },
+        )
+        .await;
+    ui.wait(b_timeline, "thread b", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, text)| *text == "b, two")
+            .then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineMarkRead>(
+        Some(&heidi),
+        MarkReadParams {
+            room_id: room_id.clone(),
+            focus: thread(&b),
+            private: false,
+        },
+    )
+    .await;
+    check(&mut ui, "thread b read, the room marked", 1, &[]).await;
+    assert_eq!(
+        raw_get(&mut ui, &heidi, marked).await["unread"],
+        true,
+        "the room's unread mark was cleared"
+    );
+    assert_eq!(
+        ui.replica(heidi_rooms).keyed[&room_id]["unread"]["markedUnread"],
+        true
+    );
+    ui.unsubscribe(b_timeline);
+
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

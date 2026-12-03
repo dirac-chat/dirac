@@ -1317,6 +1317,9 @@ impl Active {
                         .await
                         .context("marking as read")?;
                 }
+                // Reading a thread leaves the room's unread mark alone: the
+                // mark is about the room.
+                return Ok(());
             }
             _ => {
                 timeline
