@@ -1,4 +1,4 @@
-import React, { forwardRef, useCallback, useEffect, useRef, useState } from 'react';
+import React, { UIEventHandler, forwardRef, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Button,
   Box,
@@ -172,6 +172,8 @@ const RoomMentionsContent = forwardRef<
   const spaceId = useSpaceIdOptionally();
   const {
     mentions,
+    indexedResults: indexMode,
+    incomplete,
     loading,
     loadingMore,
     hasMore,
@@ -192,7 +194,9 @@ const RoomMentionsContent = forwardRef<
     requestClose();
   }, [openRoomSettings, requestClose, room.roomId, spaceId]);
 
-  const historyEndLabel = ' · reached the start';
+  const historyEndLabel = incomplete
+    ? ' · reached the oldest indexed message'
+    : ' · reached the start';
 
   const virtualizer = useVirtualizer({
     count: mentions.length,
@@ -205,6 +209,19 @@ const RoomMentionsContent = forwardRef<
     navigateRoom(room.roomId, eventId, undefined, threadRootId);
     requestClose();
   };
+
+  // What the index found is read a page at a time as the list scrolls.
+  const handleScroll: UIEventHandler<HTMLDivElement> = useCallback(
+    (evt) => {
+      if (!indexMode || loading || loadingMore || !hasMore) return;
+      const target = evt.currentTarget;
+      const nearBottom = target.scrollTop + target.clientHeight >= target.scrollHeight - 160;
+      if (nearBottom) {
+        loadMore().catch(() => undefined);
+      }
+    },
+    [hasMore, indexMode, loadMore, loading, loadingMore]
+  );
 
   return (
     <Box ref={ref} grow="Yes" direction="Column">
@@ -249,7 +266,7 @@ const RoomMentionsContent = forwardRef<
         ))}
       </Box>
       <Box grow="Yes">
-        <Scroll ref={scrollRef} size="300" hideTrack visibility="Hover">
+        <Scroll ref={scrollRef} size="300" hideTrack visibility="Hover" onScroll={handleScroll}>
           <Box className={css.PinMenuContent} direction="Column" gap="100">
             {includeNames && (
               <Text size="T200" priority="300">
@@ -272,6 +289,9 @@ const RoomMentionsContent = forwardRef<
                 }
               />
             )}
+            {incomplete && (
+              <NoticeState description="Results may be incomplete until encrypted history backfill finishes." />
+            )}
             {loading && mentions.length === 0 && (
               <Box
                 style={{ minHeight: toRem(180) }}
@@ -293,7 +313,11 @@ const RoomMentionsContent = forwardRef<
               <EmptyState
                 icon={Icons.MessageUnread}
                 title="No Mentions Yet"
-                description={`No mentions were found within the last ${scannedMessageCount} messages scanned.`}
+                description={
+                  indexMode
+                    ? 'Messages that mention you in this room will appear here in reverse chronological order.'
+                    : `No mentions were found within the last ${scannedMessageCount} messages scanned.`
+                }
               />
             )}
             {mentions.length > 0 && (
@@ -332,6 +356,17 @@ const RoomMentionsContent = forwardRef<
                 })}
               </div>
             )}
+            {indexMode && hasMore && !loading && !loadingMore && (
+              <Button
+                size="300"
+                variant="Secondary"
+                fill="Soft"
+                radii="300"
+                onClick={() => loadMore().catch(() => undefined)}
+              >
+                <Text size="T300">Load more</Text>
+              </Button>
+            )}
             {loadingMore && (
               <Box
                 justifyContent="Center"
@@ -344,7 +379,7 @@ const RoomMentionsContent = forwardRef<
           </Box>
         </Scroll>
       </Box>
-      {!loading && !error && (
+      {!indexMode && !loading && !error && (
         <Box
           shrink="No"
           direction="Column"

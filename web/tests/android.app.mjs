@@ -90,10 +90,123 @@ const talk = await me.createRoom({ name: 'Talk', preset: 'public_chat' });
 await friend.join(talk);
 await friend.send(talk, 'morning from the other side');
 
-const [phone] = await android.devices();
-if (!phone) throw new Error('no Android device');
-const webview = await phone.webView({ pkg });
-const page = await webview.page();
+// The device ANDROID_SERIAL names, as adb does; otherwise the first one.
+// With two emulators running, the first one adb lists is not always the
+// one meant.
+const serial = process.env.ANDROID_SERIAL;
+
+/** Runs adb for the device under test. */
+const adb = (...args) =>
+  execFileSync('adb', [...(serial ? ['-s', serial] : []), ...args], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).toString();
+
+// The https step (README): the backend reaches a homeserver over TLS at two
+// addresses, one whose certificate a test certificate authority signed and
+// one self-signed. The authority goes into the device's user store, as a
+// person would add their own in Settings, which needs adb as root (an
+// emulator with Google APIs). adb goes back to an ordinary shell straight
+// after, because a share sent from a root shell does not pass its read grant
+// on. The app keeps the trust it read for as long as it runs, so it is
+// started again once the authority is there.
+const [trustedTls, untrustedTls] = (process.env.ANDROID_TEST_TLS ?? '')
+  .split(/\s+/)
+  .filter(Boolean);
+const tlsAuthority = process.env.ANDROID_TEST_TLS_CA;
+const tlsStep = Boolean(trustedTls && untrustedTls && tlsAuthority);
+const userAuthorities = '/data/misc/user/0/cacerts-added';
+const userAuthority =
+  tlsStep &&
+  `${userAuthorities}/${execFileSync('openssl', [
+    'x509',
+    '-subject_hash_old',
+    '-noout',
+    '-in',
+    tlsAuthority,
+  ])
+    .toString()
+    .trim()}.0`;
+// Runs `commands` in a root shell, then returns adb to an ordinary one, and
+// returns what they printed. adbd restarts both times and forgets reversed
+// ports, so they are put back.
+const asRoot = async (commands) => {
+  const reversed = adb('reverse', '--list')
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/).slice(-2))
+    .filter((pair) => pair.length === 2 && pair.every((end) => end.startsWith('tcp:')));
+  const restartAdbd = async (command, root) => {
+    // adb can report an error for a restart that happened (the connection
+    // closes under it): what counts is the shell it comes back with.
+    try {
+      adb(command);
+    } catch {
+      // Checked below.
+    }
+    await eventually(
+      async () => {
+        try {
+          return (adb('shell', 'id', '-u').trim() === '0') === root;
+        } catch {
+          return false;
+        }
+      },
+      { timeout: 30_000 }
+    );
+  };
+  try {
+    await restartAdbd('root', true);
+    return adb('shell', commands);
+  } finally {
+    // Always an ordinary shell after, even if a run before left it root: the
+    // emulators are shared.
+    await restartAdbd('unroot', false);
+    reversed.forEach(([onDevice, host]) => adb('reverse', onDevice, host));
+  }
+};
+// The test authority is taken off the device however the run ends, from
+// the moment it is there; one the device had already under the same name is
+// never replaced (the run stops instead).
+let authorityPlaced = false;
+const removeAuthority = async () => {
+  if (!authorityPlaced) return;
+  await asRoot(`rm -f ${userAuthority}`);
+  authorityPlaced = false;
+};
+const { phone, page } = await (async () => {
+  try {
+    if (tlsStep) {
+      [homeserver, trustedTls, untrustedTls].forEach((address) => {
+        const { port } = new URL(address);
+        if (port) adb('reverse', `tcp:${port}`, `tcp:${port}`);
+      });
+      const pushed = '/data/local/tmp/dirac-test-ca.pem';
+      adb('push', tlsAuthority, pushed);
+      const placing = await asRoot(
+        `if [ -e ${userAuthority} ] && ! cmp -s ${pushed} ${userAuthority}; then echo occupied; exit 0; fi; mkdir -p ${userAuthorities} && chown system:system ${userAuthorities} && chmod 755 ${userAuthorities} && cp ${pushed} ${userAuthority} && echo placed && chown system:system ${userAuthority} && chmod 644 ${userAuthority} && restorecon -R ${userAuthorities}`
+      );
+      authorityPlaced = placing.includes('placed');
+      if (placing.includes('occupied')) {
+        throw new Error(
+          `${userAuthority} holds another certificate authority of this device; the https step does not replace it`
+        );
+      }
+      if (!authorityPlaced) throw new Error(`the test authority was not installed: ${placing}`);
+      adb('shell', 'am', 'force-stop', pkg);
+      adb('shell', 'am', 'start', '-n', `${pkg}/.MainActivity`);
+      await new Promise((resolve) => {
+        setTimeout(resolve, 6000);
+      });
+    }
+    const phones = await android.devices();
+    const found = serial ? phones.find((one) => one.serial() === serial) : phones[0];
+    if (!found) throw new Error(serial ? `no Android device ${serial}` : 'no Android device');
+    const webview = await found.webView({ pkg });
+    return { phone: found, page: await webview.page() };
+  } catch (error) {
+    await removeAuthority().catch(() => undefined);
+    throw error;
+  }
+})();
 // What the page says about shares, for when one does not arrive.
 const shareConsole = [];
 page.on('console', (message) => {
@@ -204,11 +317,135 @@ const savedOnDevice = async (prefix, size, before, { timeout }) => {
 /** What a file in shared storage holds, as text. */
 const readOnDevice = async (path) => (await phone.shell(`cat '${path}'`)).toString();
 
+/**
+ * Has the app's backend discover the homeserver at `address` over a
+ * connection of the suite's own, as the login screen does. That connection
+ * takes the place of the page's: reload the page after it.
+ */
+const discoverInApp = (address) =>
+  page.evaluate(async (server) => {
+    const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
+    return new Promise((resolve) => {
+      let connection;
+      const send = (message) =>
+        invoke('plugin:dirac-host-tauri|send', { connection, messages: [message] });
+      const id = transformCallback((batch) => {
+        const list = Array.isArray(batch) ? batch : batch?.message ?? [];
+        [].concat(list).forEach((down) => {
+          if (down?.t !== 'res') return;
+          if (down.id === 1 && !down.ok) resolve({ ok: false, error: down.error });
+          if (down.id === 1 && down.ok) {
+            send({
+              t: 'req',
+              id: 2,
+              account: down.result.account,
+              method: 'auth.discover',
+              params: { server },
+            });
+          }
+          if (down.id === 2)
+            resolve(
+              down.ok
+                ? { ok: true, baseUrl: down.result.baseUrl }
+                : { ok: false, error: down.error }
+            );
+        });
+      });
+      setTimeout(() => resolve({ ok: false, error: 'no answer in 60 s' }), 60_000);
+      invoke('plugin:dirac-host-tauri|connect', { channel: `__CHANNEL__:${id}` })
+        .then((number) => {
+          connection = number;
+          return send({ t: 'req', id: 1, method: 'accounts.beginLogin', params: {} });
+        })
+        .catch((error) => resolve({ ok: false, error: String(error) }));
+    });
+  }, address);
+
+/** The login screen of the homeserver at `address`. */
+const openLogin = (address) =>
+  page.evaluate((hash) => {
+    window.location.hash = hash;
+  }, `#/login/${encodeURIComponent(address)}/`);
+
 const run = async () => {
   // The UI comes from Tauri's own origin, with no service worker.
   const href = await page.evaluate(() => window.location.href);
   assert.ok(href.startsWith(origin), `loaded from ${href}`);
   assert.ok(!(await page.evaluate(() => !!navigator.serviceWorker?.controller)));
+
+  if (tlsStep) {
+    // Android's own verifier decides, with what the device trusts: the
+    // authority in the user store makes one certificate good, and nothing
+    // makes the self-signed one good. The login screen opens only for
+    // homeservers the app's config.json allows.
+    const shown = await page.evaluate(
+      async (addresses) => {
+        const config = await fetch('config.json').then((answer) => answer.json());
+        return addresses.every(
+          (address) =>
+            config.allowCustomHomeservers || (config.homeserverList ?? []).includes(address)
+        );
+      },
+      [trustedTls, untrustedTls]
+    );
+    if (shown) {
+      // The screen says why it does not go on, and the app keeps running.
+      await openLogin(untrustedTls);
+      await page.getByText("The homeserver's certificate was refused").waitFor(PATIENCE);
+      await shot('0-certificate-refused');
+      assert.ok(adb('shell', 'pidof', pkg).trim(), 'the app stopped');
+      // The form shows once the homeserver was found, over TLS throughout:
+      // the address's well-known names itself. Its certificate comes from
+      // the authority this suite installed as a user's (decided: the app
+      // trusts authorities the user or a device administrator installed),
+      // so this fails if a change of the verifier or of the network
+      // security configuration stops trusting them.
+      await openLogin(trustedTls);
+      await page.waitForFunction(
+        () =>
+          document.querySelector('input[name="usernameInput"]') &&
+          !document.body.innerText.includes('Looking for homeserver') &&
+          !document.body.innerText.includes('certificate was refused'),
+        null,
+        PATIENCE
+      );
+      console.log(
+        `https: ${trustedTls} trusted (user-installed authority), ${untrustedTls} refused on the login screen`
+      );
+    } else {
+      const trusted = await discoverInApp(trustedTls);
+      assert.deepEqual(
+        trusted,
+        { ok: true, baseUrl: `${trustedTls}/` },
+        `a homeserver whose certificate comes from a user-installed authority must work: ${JSON.stringify(
+          trusted
+        )}`
+      );
+      const refused = await discoverInApp(untrustedTls);
+      assert.equal(refused.error?.code, 'certificate', JSON.stringify(refused));
+      assert.ok(adb('shell', 'pidof', pkg).trim(), 'the app stopped');
+      // The suite's own connection took the page's place: the page connects
+      // again.
+      await page.reload();
+      console.log(
+        `https: ${trustedTls} trusted, ${untrustedTls} refused; note: the login screen part needs both addresses in config.json's homeserverList`
+      );
+    }
+  } else {
+    console.log(
+      'note: ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set; the https step was skipped'
+    );
+  }
+
+  // Cleartext reaches this device only, as when the WebView made these
+  // requests: an http homeserver anywhere else is refused before anything is
+  // sent (a documentation address, so nothing could answer anyway), while
+  // the whole suite runs over http to the loopback address.
+  const offDevice = await discoverInApp('http://192.0.2.10:8008');
+  assert.equal(offDevice.error?.code, 'insecure', JSON.stringify(offDevice));
+  assert.equal(offDevice.error?.message, 'This server does not use a secure connection.');
+  await page.reload();
+  console.log(`http: refused off the device, used on it (${homeserver})`);
 
   // The form must be the one of the homeserver under test before anything
   // is typed: the app opens on the default homeserver's page.
@@ -982,11 +1219,18 @@ const run = async () => {
 
 try {
   await run();
-  console.log('android app: ok');
+  console.log(
+    tlsStep
+      ? 'android app: ok'
+      : 'android app: ok, WITHOUT the https step (ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set)'
+  );
 } catch (error) {
   await shot('failure').catch(() => undefined);
   console.error(await page.evaluate(() => document.body.innerText.slice(0, 1500)).catch(() => ''));
   throw error;
 } finally {
   await phone.close().catch(() => undefined);
+  await removeAuthority().catch((error) => {
+    console.error(`the test authority is still on the device: ${error.message}`);
+  });
 }

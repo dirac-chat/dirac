@@ -55,5 +55,6 @@ export const byOrderKey: SortFunc<string | undefined> = (a, b) => {
   if (a < b) {
     return -1;
   }
-  return 1;
+  // Equal keys leave the order to the next rule, the oldest first.
+  return a > b ? 1 : 0;
 };

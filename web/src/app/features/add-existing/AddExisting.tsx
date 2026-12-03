@@ -24,21 +24,14 @@ import React, {
 } from 'react';
 import { useAtomValue } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Room } from 'matrix-js-sdk';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { stopPropagation } from '../../utils/keyboard';
-import { useDirects, useRooms, useSpaces } from '../../state/hooks/roomList';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
 import { allRoomsAtom } from '../../state/room-list/roomList';
 import { mDirectAtom } from '../../state/mDirectList';
 import { roomToParentsAtom } from '../../state/room/roomToParents';
-import { useAllJoinedRoomsSet, useGetRoom } from '../../hooks/useGetRoom';
 import { VirtualTile } from '../../components/virtualizer';
-import { getDirectRoomAvatarUrl, getRoomAvatarUrl } from '../../utils/room';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { nameInitials } from '../../utils/common';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { factoryRoomIdByAtoZ } from '../../utils/sort';
 import {
   SearchItemStrGetter,
   useAsyncSearch,
@@ -46,10 +39,14 @@ import {
 } from '../../hooks/useAsyncSearch';
 import { highlightText, makeHighlightRegex } from '../../plugins/react-custom-html-parser';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { StateEvent } from '../../../types/matrix/room';
-import { getViaServers } from '../../plugins/via-servers';
-import { rateLimitedActions } from '../../utils/matrix';
 import { useAlive } from '../../hooks/useAlive';
+import { useAccount, useCommand } from '../../../backend/hooks';
+import { getMxIdServer } from '../../utils/matrix';
+import { useSpaceChildState } from '../lobby/spaceChildren';
+import { addChildren } from './addChildren';
+import { RoomSummary } from '../../../backend/protocol.gen';
+import { useRooms } from '../../hooks/useRooms';
+import { byName, isChatRoom, isSpaceRoom, roomAvatarMxc } from '../../state/rooms';
 
 const SEARCH_OPTS: UseAsyncSearchOptions = {
   limit: 500,
@@ -67,29 +64,34 @@ type AddExistingModalProps = {
   requestClose: () => void;
 };
 export function AddExistingModal({ parentId, space, requestClose }: AddExistingModalProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
+  const command = useCommand();
+  const { io } = useSpaceChildState();
+  const ownUserId = useAccount();
   const alive = useAlive();
 
   const mDirects = useAtomValue(mDirectAtom);
-  const spaces = useSpaces(mx, allRoomsAtom);
-  const rooms = useRooms(mx, allRoomsAtom, mDirects);
-  const directs = useDirects(mx, allRoomsAtom, mDirects);
+  const rooms = useRooms();
+  const allRooms = useAtomValue(allRoomsAtom);
   const roomIdToParents = useAtomValue(roomToParentsAtom);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const [selected, setSelected] = useState<string[]>([]);
 
-  const allRoomsSet = useAllJoinedRoomsSet();
-  const getRoom = useGetRoom(allRoomsSet);
+  const getRoom = useCallback(
+    (rId: string): RoomSummary | undefined => (allRooms.includes(rId) ? rooms.get(rId) : undefined),
+    [rooms, allRooms]
+  );
 
   const allItems: string[] = useMemo(() => {
-    const rIds = space ? [...spaces] : [...rooms, ...directs];
+    // Spaces, or the rooms and direct chats.
+    const rIds = allRooms.filter((rId) =>
+      space ? isSpaceRoom(rooms.get(rId)) : isChatRoom(rooms.get(rId))
+    );
 
     return rIds
       .filter((rId) => rId !== parentId && !roomIdToParents.get(rId)?.has(parentId))
-      .sort(factoryRoomIdByAtoZ(mx));
-  }, [spaces, rooms, directs, space, parentId, roomIdToParents, mx]);
+      .sort(byName(rooms));
+  }, [allRooms, rooms, space, parentId, roomIdToParents]);
 
   const getRoomNameStr: SearchItemStrGetter<string> = useCallback(
     (rId) => getRoom(rId)?.name ?? rId,
@@ -124,25 +126,28 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
     searchRoom(value);
   };
 
-  const [applyState, applyChanges] = useAsyncCallback<undefined, Error, [Room[]]>(
+  const [applyState, applyChanges] = useAsyncCallback<undefined, Error, [RoomSummary[]]>(
     useCallback(
       async (selectedRooms) => {
-        await rateLimitedActions(selectedRooms, async (room) => {
-          const via = getViaServers(room);
-
-          await mx.sendStateEvent(
-            parentId,
-            StateEvent.SpaceChild as any,
-            {
-              auto_join: false,
-              suggested: false,
-              via,
-            },
-            room.roomId
+        const failures = await addChildren(
+          {
+            readChild: (roomId) => io.read(parentId, roomId),
+            via: (roomId) => command('room.via', { roomId }),
+            writeChild: (roomId, content) => io.write(parentId, roomId, content),
+          },
+          selectedRooms,
+          getMxIdServer(ownUserId)
+        );
+        if (failures.length > 0) {
+          // What was added is done; what failed stays selected to try again.
+          setSelected(failures.map(({ room }) => room.roomId));
+          const names = failures.map(({ room }) => room.name).join(', ');
+          throw new Error(
+            `${failures.length} of ${selectedRooms.length} could not be added: ${names}.`
           );
-        });
+        }
       },
-      [mx, parentId]
+      [command, parentId, io, ownUserId]
     )
   );
   const applyingChanges = applyState.status === AsyncStatus.Loading;
@@ -160,13 +165,20 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
   };
 
   const handleApplyChanges = () => {
-    const selectedRooms = selected.map((rId) => getRoom(rId)).filter((room) => room !== undefined);
-    applyChanges(selectedRooms).then(() => {
-      if (alive()) {
-        setSelected([]);
-        requestClose();
-      }
-    });
+    // A room that left the list since it was picked is still tried, under its ID.
+    const selectedRooms = selected.map(
+      (rId) => getRoom(rId) ?? ({ roomId: rId, name: rId } as RoomSummary)
+    );
+    applyChanges(selectedRooms).then(
+      () => {
+        if (alive()) {
+          setSelected([]);
+          requestClose();
+        }
+      },
+      // The failure shows from the state.
+      () => undefined
+    );
   };
 
   const resetChanges = () => {
@@ -272,14 +284,10 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
                         aria-pressed={selectedItem}
                         before={
                           <Avatar size="200" radii={dm ? '400' : '300'}>
-                            {dm || room.isSpaceRoom() ? (
+                            {dm || room.isSpace ? (
                               <RoomAvatar
                                 roomId={room.roomId}
-                                src={
-                                  dm
-                                    ? getDirectRoomAvatarUrl(mx, room, 96, useAuthentication)
-                                    : getRoomAvatarUrl(mx, room, 96, useAuthentication)
-                                }
+                                src={roomAvatarMxc(room, dm)}
                                 alt={room.name}
                                 renderFallback={() => (
                                   <Text as="span" size="H6">
@@ -290,8 +298,8 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
                             ) : (
                               <RoomIcon
                                 size="200"
-                                joinRule={room.getJoinRule()}
-                                roomType={room.getType()}
+                                joinRule={room.joinRule}
+                                roomType={room.roomType}
                               />
                             )}
                           </Avatar>
@@ -327,7 +335,7 @@ export function AddExistingModal({ parentId, space, requestClose }: AddExistingM
                     <Box grow="Yes" direction="Column">
                       {applyState.status === AsyncStatus.Error ? (
                         <Text size="T200">
-                          <b>Failed to apply changes! Please try again.</b>
+                          <b>{applyState.error.message} Please try again.</b>
                         </Text>
                       ) : (
                         <Text size="T200">

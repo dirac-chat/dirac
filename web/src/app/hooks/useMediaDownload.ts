@@ -20,6 +20,7 @@ import {
 } from '../utils/matrix';
 import { getTauriFetch, isTauriApp, nativeDestinationFor, saveFile } from '../utils/desktop';
 import {
+  fetchedByBackendOnFailure,
   isNativeMediaSrc,
   mayRetryOutsideWebview,
   nativeDecryptingSrc,
@@ -38,10 +39,12 @@ import { FALLBACK_MIMETYPE } from '../utils/mimeTypes';
 const AUTO_DISMISS_MS = 4000;
 
 // Native download fetch. Tries the webview fetch first (works for same-origin
-// homeserver media, which sends permissive CORS, and for blob: URLs), then
-// retries cross-origin http(s) URLs through the Tauri HTTP client, which runs in
-// the native layer and isn't bound by the webview's CORS policy. This is what
-// makes link-preview / linked gallery images downloadable on desktop & Android.
+// homeserver media, which sends permissive CORS, and for blob: URLs). On the
+// desktop it then retries cross-origin http(s) URLs through the Tauri HTTP
+// client, which runs in the native layer and isn't bound by the webview's CORS
+// policy. The Android app has no such client: there, a linked picture the page
+// cannot fetch is downloaded and saved by the backend under its connection
+// rules (see `fetchedByBackendOnFailure` and `run` below).
 const fetchNativeMedia = async (
   src: string,
   accessToken: string | null | undefined,
@@ -246,7 +249,21 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
       const run = async () => {
         try {
           const nativeSrc = nativeDownloadSrc(params);
-          const saved = nativeSrc ? await runNative(nativeSrc) : await runInPage();
+          const saved = nativeSrc
+            ? await runNative(nativeSrc)
+            : await runInPage().catch((err) => {
+                // A fetch-level failure (CORS) of a linked picture in the
+                // Android app: the backend fetches and saves it instead.
+                if (
+                  controller.signal.aborted ||
+                  !(err instanceof TypeError) ||
+                  params.encInfo ||
+                  !fetchedByBackendOnFailure(params.src)
+                ) {
+                  throw err;
+                }
+                return runNative(params.src);
+              });
           if (!saved) {
             // User dismissed the native Save As picker — treat as a cancel.
             updateTask(id, { status: 'cancelled' });

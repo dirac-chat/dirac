@@ -233,3 +233,195 @@ export async function pbkdf2Sha512(passphrase, salt, rounds) {
   );
   return new Uint8Array(bits);
 }
+
+// The account's message search index runs in a dedicated worker of its own
+// that a tab starts (`web/src/backend/indexWorker.ts`): only a dedicated
+// worker may use the file handles SQLite keeps it in. The tab hands this
+// worker a port to it; when that tab closes, another one starts a new index
+// worker and hands its port over, and what the old one left unanswered is
+// asked again.
+
+// How long a request waits for a tab to hand a port over.
+const INDEX_PATIENCE_MS = 20_000;
+// How long an answer may take at most. An index worker that died or hangs
+// is replaced by its tab (`webTransport.ts`), and what it left unanswered
+// is asked of the next one; meanwhile nothing waits longer than this.
+const INDEX_ANSWER_MS = 60_000;
+
+let indexPort = null;
+// Why there is no index ('noStorage', 'failed'), once the worker said so.
+let indexUnavailable = null;
+// The tab ended the index worker and is starting another: searches are
+// answered at once that the index is opening, instead of waiting for it;
+// changes wait, and go to the next worker.
+let indexRestarting = false;
+
+// Whether a request only reads the index (JSON of an `Op`).
+const isRead = (op) => /^("state"|"picked"|"cuts"|\{"(search|count|suggest|emoji|message)")/.test(op);
+let indexNext = 1;
+// Requests sent and not answered yet, by ID: { message, resolve, reject,
+// timers }.
+const indexPending = new Map();
+
+function indexSend(id) {
+  const entry = indexPending.get(id);
+  if (entry && indexPort) indexPort.postMessage({ ...entry.message, id });
+}
+
+function indexSettle(id, settle) {
+  const entry = indexPending.get(id);
+  if (!entry) return;
+  indexPending.delete(id);
+  entry.timers.forEach(clearTimeout);
+  settle(entry);
+}
+
+export function indexAttach(port) {
+  if (indexPort) indexPort.close();
+  indexPort = port;
+  indexUnavailable = null;
+  indexRestarting = false;
+  port.onmessage = (event) => {
+    const message = event.data ?? {};
+    if (message.t === 'unavailable') {
+      indexUnavailable = message.why === 'noStorage' ? 'noStorage' : 'failed';
+      [...indexPending.keys()].forEach((id) =>
+        indexSettle(id, (entry) => entry.reject(new Error(`unavailable:${indexUnavailable}`)))
+      );
+      return;
+    }
+    if (message.t !== 'reply') return;
+    indexSettle(message.id, (entry) =>
+      message.ok ? entry.resolve(message.reply) : entry.reject(new Error(message.error))
+    );
+  };
+  [...indexPending.keys()].forEach(indexSend);
+}
+
+// `deadline`: how long the answer may take at most (`INDEX_ANSWER_MS`
+// unless given). Without a port by `INDEX_PATIENCE_MS`, there is no index
+// for now.
+function indexAsk(message, deadline = INDEX_ANSWER_MS) {
+  if (indexUnavailable) return Promise.reject(new Error(`unavailable:${indexUnavailable}`));
+  return new Promise((resolve, reject) => {
+    const id = indexNext;
+    indexNext += 1;
+    const noPort = setTimeout(() => {
+      if (indexPort) return;
+      indexSettle(id, (entry) => entry.reject(new Error('unavailable:opening')));
+    }, Math.min(deadline, INDEX_PATIENCE_MS));
+    const late = setTimeout(() => {
+      indexSettle(id, (entry) =>
+        entry.reject(new Error('the search index did not answer in time'))
+      );
+    }, deadline);
+    indexPending.set(id, { message, resolve, reject, timers: [noPort, late] });
+    indexSend(id);
+  });
+}
+
+// The tab ended this account's index worker, which broke or stopped
+// answering, and starts another (`webTransport.ts`).
+export function indexDetach() {
+  if (indexPort) indexPort.close();
+  indexPort = null;
+  indexRestarting = true;
+  [...indexPending.entries()].forEach(([id, entry]) => {
+    if (entry.message.t === 'op' && isRead(entry.message.op)) {
+      indexSettle(id, (pending) => pending.reject(new Error('unavailable:opening')));
+    }
+  });
+}
+
+// Answers a request to the index (JSON), with the index's reply (JSON).
+export function indexRequest(op) {
+  if (indexRestarting && isRead(op)) return Promise.reject(new Error('unavailable:opening'));
+  return indexAsk({ t: 'op', op });
+}
+
+// How long the index worker gets to close and delete the index itself.
+const INDEX_DESTROY_PATIENCE_MS = 10_000;
+// How long a directory whose files are still held is tried again.
+const INDEX_REMOVE_WITHIN_MS = 20_000;
+const INDEX_REMOVE_PAUSE_MS = 500;
+
+const pause = (ms) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+// How long one call to the private file system gets.
+const STORAGE_STEP_MS = 5_000;
+
+// `promise`, or a failure once `ms` have passed without an answer.
+function withDeadline(promise, ms, what) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what} gave no answer in ${ms} ms`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+// Errors with which a browser says it gives this origin no private file
+// system at all (Firefox's private windows, for one), as opposed to one
+// that failed this time.
+const NO_STORAGE_ERRORS = new Set(['SecurityError', 'NotSupportedError']);
+
+// Removes an index directory of the origin's private file system (`dir`,
+// such as `.dirac-search/<slot>`) from this worker, without the index
+// worker: one that closed, failed to open or never ran leaves it to this.
+// The index workers close their files once the account's worker is gone,
+// so a directory still held is tried again for a while. Every call has a
+// deadline, and only a browser without the file system counts as having
+// nothing to remove.
+async function removeIndexDirectory(dir) {
+  const getDirectory = globalThis.navigator?.storage?.getDirectory;
+  if (typeof getDirectory !== 'function') throw new Error('unavailable:noStorage');
+  const [parentName, name] = dir.split('/');
+  const until = Date.now() + INDEX_REMOVE_WITHIN_MS;
+  let last;
+  for (let attempt = 0; attempt === 0 || Date.now() < until; attempt += 1) {
+    try {
+      const root = await withDeadline(
+        navigator.storage.getDirectory(),
+        STORAGE_STEP_MS,
+        'the private file system'
+      );
+      const parent = await withDeadline(
+        root.getDirectoryHandle(parentName),
+        STORAGE_STEP_MS,
+        'the search index directory'
+      );
+      await withDeadline(
+        parent.removeEntry(name, { recursive: true }),
+        STORAGE_STEP_MS,
+        'removing the search index'
+      );
+      return;
+    } catch (error) {
+      if (error?.name === 'NotFoundError') return;
+      if (attempt === 0 && NO_STORAGE_ERRORS.has(error?.name)) {
+        throw new Error('unavailable:noStorage');
+      }
+      last = error;
+      await pause(INDEX_REMOVE_PAUSE_MS);
+    }
+  }
+  throw new Error(`the search index could not be removed: ${last}`);
+}
+
+// Deletes the index of this account, closed or not, open or failed: the
+// index worker is asked to close and delete it where there is one, and the
+// directory `dir` is then removed from here in any case.
+export async function indexDestroy(dir) {
+  if (indexPort && !indexUnavailable) {
+    try {
+      await indexAsk({ t: 'destroy' }, INDEX_DESTROY_PATIENCE_MS);
+    } catch {
+      // Removed from here instead.
+    }
+  }
+  await removeIndexDirectory(dir);
+}

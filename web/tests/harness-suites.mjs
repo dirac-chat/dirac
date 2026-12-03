@@ -28,12 +28,14 @@ const SUITES = {
   'timeline-touch': 'TOUCH',
   'mobile-surfaces': 'MOBILE_SURFACES',
   'emoji-preview': 'EMOJI_PREVIEW',
-  'recent-mentions': 'MENTIONS',
   'client-layout': 'CLIENT_LAYOUT',
   'error-boundaries': 'ERROR_BOUNDARY',
   'emoji-usage': 'EMOJI',
   'login-switch': 'LOGIN',
   'uia-fallback': 'UIA',
+  'search-settings': 'SEARCH_SETTINGS',
+  'recent-mentions': 'MENTIONS',
+  'indexed-mentions': 'MENTIONS',
 };
 
 /**

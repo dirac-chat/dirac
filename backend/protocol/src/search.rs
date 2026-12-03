@@ -1,0 +1,331 @@
+//! Message search on this device: an index of the rooms the homeserver
+//! cannot search, because it cannot read them.
+//!
+//! The backend keeps the index itself. Every encrypted room's new messages
+//! go in as they arrive, decrypted; a room the user picks also has its
+//! history fetched from the homeserver and put in, and is kept complete
+//! from then on. The index lives with the account's other stores and goes
+//! with them.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::Json;
+
+/// What a search looks for. Every condition given must hold.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchFilter {
+    /// The rooms to search. None means no results.
+    pub rooms: Vec<String>,
+    /// The words to find, as the user typed them. Every word must be in the
+    /// message, as a whole word, in any case and with or without accents;
+    /// in a script written without spaces (Chinese, Japanese, Thai...) as a
+    /// run of characters anywhere in the text. Empty: any message that
+    /// meets the other conditions.
+    #[serde(default)]
+    pub terms: String,
+    /// Sent by one of these users.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub senders: Vec<String>,
+    /// Mentions this account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub mentions_me: bool,
+    /// Mentions the whole room (`@room`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub mentions_room: bool,
+    /// Mentions one of these users, by its `m.mentions`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub mentioned: Vec<String>,
+    /// Links to one of these domains (host names, lowercase).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub domains: Vec<String>,
+    /// Is or has one of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<HasKind>>")]
+    pub has: Vec<HasKind>,
+    /// Was reacted to as one of these says; any one of them will do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<ReactionPredicate>>")]
+    pub reactions: Vec<ReactionPredicate>,
+    /// Sent at or after this time, in milliseconds since the epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub after: Option<u64>,
+    /// Sent at or before this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub before: Option<u64>,
+}
+
+/// A kind of content a message can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum HasKind {
+    Image,
+    Video,
+    Audio,
+    File,
+    Location,
+    Sticker,
+    Poll,
+    /// A link in its text.
+    Url,
+}
+
+/// Reactions a message must have: one of `keys` (by anyone, or by
+/// `sender`), or any reaction by `sender`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionPredicate {
+    /// Reaction keys as `ReactionCount::key` gives them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender: Option<String>,
+}
+
+/// The order of the results.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchOrder {
+    /// Newest first.
+    #[default]
+    Newest,
+    Oldest,
+    /// Best match first (by how often and how rarely the words occur), the
+    /// newest first among equals. Without words, newest first.
+    Rank,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchParams {
+    #[serde(flatten)]
+    pub filter: SearchFilter,
+    #[serde(default)]
+    pub order: SearchOrder,
+    /// How many results, 100 at most.
+    pub limit: u32,
+    /// Where to go on from: the `next` of the page before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cursor: Option<String>,
+}
+
+/// A page of results.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchPage {
+    pub results: Vec<SearchHit>,
+    /// The cursor of the next page; absent on the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next: Option<String>,
+}
+
+/// A message found.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    /// The message as an event: `event_id`, `room_id`, `sender`,
+    /// `origin_server_ts`, `type` and `content`. The content is the
+    /// message's latest edit where it was edited, with the original's
+    /// relations (reply, thread).
+    pub event: Json,
+    /// The ID of the latest edit, where it was edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub edited_by: Option<String>,
+    /// The reactions to it most given, three at most, and every one the
+    /// search asked for.
+    pub reactions: Vec<ReactionCount>,
+}
+
+/// How often a message was reacted to with one key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionCount {
+    /// The reaction as sent: an emoji (in Unicode's composed form) or the
+    /// `mxc://` address of a custom one.
+    pub key: String,
+    /// A custom emoji's shortcode, as its senders most often named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shortcode: Option<String>,
+    pub count: u32,
+    /// When it was last given.
+    pub latest: u64,
+}
+
+/// What a suggestion lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SuggestKind {
+    /// Senders of messages, the most recent first.
+    Senders,
+    /// Users mentioned in messages, the most recent first.
+    Mentioned,
+    /// Senders of reactions, the most recent first.
+    ReactionSenders,
+    /// Domains of links, the most linked first.
+    Domains,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestParams {
+    pub kind: SuggestKind,
+    pub rooms: Vec<String>,
+    /// Part of what to suggest, in any case.
+    #[serde(default)]
+    pub query: String,
+    /// 200 at most.
+    pub limit: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmojiParams {
+    /// Part of a shortcode, in any case.
+    pub query: String,
+    /// 100 at most.
+    pub limit: u32,
+}
+
+/// A custom emoji reacted with, by a shortcode it was given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmojiAlias {
+    /// Its `mxc://` address, which is also its reaction key.
+    pub key: String,
+    pub shortcode: String,
+    pub uses: u32,
+    pub latest: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageParams {
+    pub room_id: String,
+    pub event_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PickRoomParams {
+    pub room_id: String,
+    /// Whether the room's history is to be searchable too: fetched, and
+    /// kept complete. Taking it back stops fetching and keeps what is in.
+    pub picked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgetRoomParams {
+    pub room_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetIndexParams {
+    /// Whether the rooms picked keep their pick, so that their history is
+    /// fetched again.
+    pub keep_picks: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SetIndexingParams {
+    /// Off stops all indexing on this device and keeps what is indexed.
+    pub enabled: bool,
+    /// Only when no choice was made for this account yet: the app's stored
+    /// choice, which the UI hands to every account. An account indexes
+    /// nothing until a choice is made.
+    #[serde(default)]
+    pub only_if_unset: bool,
+}
+
+/// The state of the index, for the `searchIndex` stream.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexState {
+    /// Whether messages are being indexed on this device.
+    pub enabled: bool,
+    /// Whether a choice to index or not was made for this account; until
+    /// it is, nothing is indexed (`search.setIndexing` with `onlyIfUnset`).
+    #[serde(default)]
+    pub settled: bool,
+    /// Why the index cannot be used here, when it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unavailable: Option<IndexUnavailable>,
+    /// The rooms with indexed messages or picked, by room ID.
+    pub rooms: Vec<IndexedRoom>,
+    /// Counts up whenever text left the index or a room left the search:
+    /// a redaction that removed something, a room left, forgotten or
+    /// deleted, a reset. Results shown before are then to be read again.
+    #[serde(default)]
+    pub removals: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum IndexUnavailable {
+    /// The index is still being opened.
+    Opening,
+    /// This device cannot store it: in a browser, the origin's private file
+    /// system cannot be used (a private window, or no tab that can hold
+    /// it).
+    NoStorage,
+    /// Opening it failed.
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexedRoom {
+    pub room_id: String,
+    /// How many messages of the room are indexed.
+    pub messages: u64,
+    /// Whether its history is wanted (see `search.pickRoom`).
+    pub picked: bool,
+    pub history: HistoryState,
+    /// When the oldest indexed message was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub oldest: Option<u64>,
+    /// When the newest indexed message was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub newest: Option<u64>,
+    /// Messages seen that this device cannot read yet; they go in when
+    /// their keys arrive.
+    pub waiting_for_keys: u64,
+    /// What went wrong last while fetching, while it is retried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
+/// How far a room's history is indexed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum HistoryState {
+    /// Not wanted: only what arrived on this device goes in.
+    NotPicked,
+    /// Being fetched, or waiting its turn.
+    Fetching,
+    /// Fetching failed; it is tried again later.
+    Retrying,
+    /// Everything back to the room's beginning (as far as the account can
+    /// see) is in, and what arrives is added.
+    Complete,
+}

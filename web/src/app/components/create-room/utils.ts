@@ -3,6 +3,74 @@ import { getMxIdServer } from '../../utils/matrix';
 import { CreateRoomAccess } from './types';
 import { JsonValue } from '../../../backend/protocol.gen';
 import type { RunCommand } from '../../../backend/hooks';
+import { homeserverStateReader } from '../../utils/homeserverState';
+import { isServerName } from '../../utils/serverName';
+import { isListed } from '../../features/lobby/spaceChildren';
+
+/**
+ * A room that was created but could not be listed in the space it was
+ * created in: it exists, outside the space, and listing it can be tried again.
+ */
+export class NotListedError extends Error {
+  constructor(readonly roomId: string, readonly parentId: string, cause: unknown) {
+    super(
+      `It was created, but it could not be listed in the space, so it is not in the space yet. (${
+        cause instanceof Error ? cause.message : String(cause)
+      })`
+    );
+    this.name = 'NotListedError';
+  }
+}
+
+/**
+ * Lists a room in a space through the account's own server, unless the
+ * space lists it already: the event is read from the homeserver first.
+ */
+export const listInSpace = async (
+  command: RunCommand,
+  parentId: string,
+  roomId: string,
+  ownUserId: string
+): Promise<void> => {
+  const stored = await homeserverStateReader(command)(parentId, StateEvent.SpaceChild, roomId);
+  if (isListed(stored)) return;
+  const ownServer = getMxIdServer(ownUserId);
+  if (!ownServer) throw new Error('No server was found to reach the room through.');
+  await command('room.setState', {
+    roomId: parentId,
+    type: StateEvent.SpaceChild,
+    stateKey: roomId,
+    content: { auto_join: false, suggested: false, via: [ownServer] },
+  });
+};
+
+/**
+ * Lists a room in its space again after it was left out, and says so through
+ * `onListed` only while the dialog that asked is still open: a dialog opened
+ * since then is not its to close.
+ */
+export const listAgain = async (
+  command: RunCommand,
+  error: NotListedError,
+  ownUserId: string,
+  open: () => boolean,
+  onListed: (roomId: string) => void
+): Promise<void> => {
+  await listInSpace(command, error.parentId, error.roomId, ownUserId);
+  if (open()) onListed(error.roomId);
+};
+
+/**
+ * A room created after its form was closed, but left out of its space, is
+ * kept for the space's lobby to say so and offer to add it again.
+ */
+export const keepUnlisted = (
+  error: unknown,
+  open: boolean,
+  keep: (error: NotListedError) => void
+): void => {
+  if (!open && error instanceof NotListedError) keep(error);
+};
 
 type StateEventInit = { type: string; state_key: string; content: Record<string, unknown> };
 
@@ -117,8 +185,14 @@ export const createRoom = async (
     initialState.push(createRoomEncryptionState());
   }
 
+  const ownServer = getMxIdServer(ownUserId);
   if (data.parent) {
-    const via = await command('room.via', { roomId: data.parent }).catch(() => [] as string[]);
+    // A parent link without a server to join through links nothing: with
+    // none found, the account's own server is named.
+    const found = await command('room.via', { roomId: data.parent }).catch(() => [] as string[]);
+    const via = found.filter(isServerName);
+    if (via.length === 0 && ownServer) via.push(ownServer);
+    if (via.length === 0) throw new Error('No server was found to reach the space through.');
     initialState.push(createRoomParentState(data.parent, via));
   }
 
@@ -152,16 +226,11 @@ export const createRoom = async (
   const { roomId } = await command('room.create', { request });
 
   if (data.parent) {
-    await command('room.setState', {
-      roomId: data.parent,
-      type: StateEvent.SpaceChild,
-      stateKey: roomId,
-      content: {
-        auto_join: false,
-        suggested: false,
-        via: [getMxIdServer(ownUserId) ?? ''],
-      },
-    });
+    try {
+      await listInSpace(command, data.parent, roomId, ownUserId);
+    } catch (error) {
+      throw new NotListedError(roomId, data.parent, error);
+    }
   }
 
   return roomId;

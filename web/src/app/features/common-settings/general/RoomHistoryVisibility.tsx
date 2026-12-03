@@ -13,7 +13,10 @@ import {
 } from 'folds';
 import { HistoryVisibility } from 'matrix-js-sdk';
 import { FocusTrap } from 'focus-trap-react';
-import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../../components/drawer/focusTrap';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../../../components/drawer/focusTrap';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
 import { SettingTile } from '../../../components/setting-tile';
@@ -161,8 +164,8 @@ export function RoomHistoryVisibility({ permissions }: RoomHistoryVisibilityProp
       >
         {sharesEncryptedHistory && (
           <Text size="T200" priority="300">
-            Encrypted messages sent while this is set may be shared with people invited later:
-            the inviter&apos;s client can pass them the message keys.
+            Encrypted messages sent while this is set may be shared with people invited later: the
+            inviter&apos;s client can pass them the message keys.
           </Text>
         )}
         {submitState.status === AsyncStatus.Error && (

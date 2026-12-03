@@ -12,11 +12,27 @@ import {
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
 import { SettingTile } from '../../../components/setting-tile';
-import { useAccount } from '../../../../backend/hooks';
+import { useAccount, useCommand } from '../../../../backend/hooks';
+import {
+  AccessIO,
+  canChangeJoinRule,
+  joinRulesToSave,
+  spacesLetIn,
+  spacesLine,
+  Subspaces,
+} from './restrictedAllow';
+import {
+  homeserverRoomState,
+  homeserverStateReader,
+  isForbidden,
+} from '../../../utils/homeserverState';
 import { useRoomStateContent, useSendRoomState, useSettingsRoom } from '../settingsRoom';
 import { StateEvent } from '../../../../types/matrix/room';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { roomToParentsAtom } from '../../../state/room/roomToParents';
+import { allRoomsAtom } from '../../../state/room-list/roomList';
+import { useRecursiveChildSpaceScope, useSpaceChildren } from '../../../state/hooks/roomSelectors';
+import { useRooms } from '../../../hooks/useRooms';
 import {
   knockRestrictedSupported,
   knockSupported,
@@ -39,19 +55,26 @@ type RoomJoinRulesProps = {
 };
 export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
   const userId = useAccount();
-  const { roomId, summary, details } = useSettingsRoom();
+  const { roomId, summary, details, spaceId } = useSettingsRoom();
   const sendState = useSendRoomState();
   const version = details.version ?? '1';
   const allowKnockRestricted = knockRestrictedSupported(version);
   const allowRestricted = restrictedSupported(version);
   const allowKnock = knockSupported(version);
 
+  const rooms = useRooms();
   const roomIdToParents = useAtomValue(roomToParentsAtom);
+  const subspaces = useSpaceChildren(
+    allRoomsAtom,
+    spaceId ?? '',
+    useRecursiveChildSpaceScope(rooms, roomIdToParents)
+  );
+  const command = useCommand();
   // The restricted rules name the spaces whose members may join, so they are
-  // only on offer for a room that is in one.
-  const inSpace = (roomIdToParents.get(roomId)?.size ?? 0) > 0;
+  // on offer when the settings were opened in a space.
+  const inSpace = !!spaceId;
 
-  const canEdit = permissions.stateEvent(StateEvent.RoomHistoryVisibility, userId);
+  const canEdit = canChangeJoinRule(permissions, userId);
 
   const content = useRoomStateContent<RoomJoinRulesContent>(StateEvent.RoomJoinRules);
   const rule: JoinRule = (content?.join_rule as JoinRule | undefined) ?? JoinRule.Invite;
@@ -79,29 +102,51 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
   const [submitState, submit] = useAsyncCallback(
     useCallback(
       async (joinRule: ExtendedJoinRules) => {
-        const allow: RestrictedRoomAllowContent[] = [];
-        if (joinRule === JoinRule.Restricted || joinRule === 'knock_restricted') {
-          // The members of every space the room is in, as far as this
-          // account is in those spaces too, may join.
-          roomIdToParents.get(roomId)?.forEach((parentRoomId) => {
-            allow.push({
-              type: 'm.room_membership',
-              room_id: parentRoomId,
-            });
-          });
-        }
-
-        const c: RoomJoinRulesContent = {
-          join_rule: joinRule,
+        // Everything the new rule is built on is read from the homeserver
+        // now, not taken from what had synced when the page opened.
+        const readState = homeserverStateReader(command);
+        const readRoomState = homeserverRoomState(command);
+        const io: AccessIO = {
+          readParents: async () =>
+            (await readRoomState(roomId)).filter((event) => event.type === StateEvent.SpaceParent),
+          readChild: (parentId) => io.readLink(parentId, roomId),
+          readLink: (parentId, childId) =>
+            readState(parentId, StateEvent.SpaceChild, childId).catch((error) => {
+              if (isForbidden(error)) return null;
+              throw error;
+            }),
+          readJoinRules: () => readState(roomId, StateEvent.RoomJoinRules, ''),
+          readJoined: async () => {
+            const answer = (await command('raw.request', {
+              method: 'GET',
+              path: '/_matrix/client/v3/joined_rooms',
+              query: [],
+            })) as { joined_rooms?: unknown } | null;
+            if (!Array.isArray(answer?.joined_rooms)) {
+              throw new Error('the homeserver did not say which rooms you are in');
+            }
+            return new Set(
+              answer.joined_rooms.filter((id): id is string => typeof id === 'string')
+            );
+          },
         };
-        if (allow.length > 0) c.allow = allow;
-        await sendState(StateEvent.RoomJoinRules, c);
+        const below: Subspaces = new Map(
+          subspaces.map((id) => [id, Array.from(roomIdToParents.get(id) ?? [])])
+        );
+        const next = await joinRulesToSave(io, joinRule, spaceId, below);
+        await sendState(StateEvent.RoomJoinRules, next as RoomJoinRulesContent);
+        return next;
       },
-      [sendState, roomId, roomIdToParents]
+      [sendState, roomId, command, spaceId, subspaces, roomIdToParents]
     )
   );
 
   const submitting = submitState.status === AsyncStatus.Loading;
+  // Who the saved rule lets in, by the spaces' names.
+  const letIn =
+    submitState.status === AsyncStatus.Success
+      ? spacesLine(spacesLetIn(submitState.data).map((id) => rooms.get(id)?.name ?? id))
+      : undefined;
 
   return (
     <SequenceCard
@@ -123,7 +168,10 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
             labels={labels}
             rules={joinRules}
             value={rule}
-            onChange={submit}
+            // A failure shows below, from the state.
+            onChange={(joinRule) => {
+              submit(joinRule).catch(() => undefined);
+            }}
             disabled={!canEdit || submitting}
             changing={submitting}
           />
@@ -132,6 +180,11 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
         {submitState.status === AsyncStatus.Error && (
           <Text style={{ color: color.Critical.Main }} size="T200">
             {(submitState.error as Error).message}
+          </Text>
+        )}
+        {letIn && (
+          <Text data-testid="room-access-spaces" size="T200">
+            {letIn}
           </Text>
         )}
       </SettingTile>

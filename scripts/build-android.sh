@@ -42,6 +42,8 @@ if [ -z "$APK" ]; then
   exit 1
 fi
 echo "==> APK: $APK"
+# Without the certificate verifier's classes every https request would fail.
+node scripts/check-android-apk.mjs "$APK"
 
 # Sign the APK (debug key for local dev, or release key if available)
 KEYSTORE="${ANDROID_KEYSTORE:-$HOME/.android/debug.keystore}"

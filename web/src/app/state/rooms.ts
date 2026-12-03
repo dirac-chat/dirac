@@ -25,6 +25,26 @@ export const CALL_ROOM_TYPE = 'org.matrix.msc3417.call';
 export const isCallRoom = (room: RoomSummary | undefined): boolean =>
   room?.roomType === CALL_ROOM_TYPE;
 
+const encryptedOf = new WeakMap<readonly RoomSummary[], ReadonlySet<string>>();
+let lastEncrypted: ReadonlySet<string> = new Set();
+
+/**
+ * The rooms that are encrypted. The set keeps its identity until a room
+ * turns encryption on or the encrypted rooms are otherwise different, so it
+ * can key a memo; it is worked out once per version of the room list.
+ */
+export const encryptedRoomIds = (rooms: Pick<Rooms, 'all'>): ReadonlySet<string> => {
+  const all = rooms.all();
+  const known = encryptedOf.get(all);
+  if (known) return known;
+  const ids = new Set(all.filter((room) => room.encrypted).map((room) => room.roomId));
+  const same =
+    ids.size === lastEncrypted.size && [...ids].every((roomId) => lastEncrypted.has(roomId));
+  if (!same) lastEncrypted = ids;
+  encryptedOf.set(all, lastEncrypted);
+  return lastEncrypted;
+};
+
 /** The room a canonical alias belongs to, among the rooms the account is in. */
 export const roomIdForAlias = (rooms: Rooms, alias: string): string | undefined =>
   rooms.all().find((room) => room.canonicalAlias === alias && !room.tombstoned)?.roomId;

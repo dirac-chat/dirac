@@ -43,9 +43,12 @@ rootProject.children.findAll { it.name != 'app' }.each { descriptor ->
     script = script.replaceAll(/(?m)^\s*id\("org.jetbrains.kotlin.android"\)\s*\r?\n/, '')
     script = script.replaceAll(/(?s)\s*kotlinOptions\s*\{\s*jvmTarget\s*=\s*"1.8"\s*\}/, '')
     // AGP 9 validates a library's compile SDK against its dependencies too.
-    // Tauri compiles against 36; older plugin templates still specify 34.
+    // Tauri's libraries need 36 or later; older plugin templates still
+    // specify 34. Every module compiles against 37, as the app does
+    // (prepare-android-toolchain.mjs), so that platform 37 is the only one a
+    // build needs installed.
     script = script.replaceAll(/compileSdk\s*=\s*(\d+)/) { match, sdk ->
-        "compileSdk = ${Math.max(36, sdk.toInteger())}"
+        "compileSdk = ${Math.max(37, sdk.toInteger())}"
     }
     if (script.contains('kotlinOptions')) {
         throw new GradleException("Unrecognized Kotlin configuration in ${descriptor.name}")

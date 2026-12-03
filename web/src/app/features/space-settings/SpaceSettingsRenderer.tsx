@@ -11,13 +11,16 @@ type RenderSettingsProps = {
   state: SpaceSettingsState;
 };
 function RenderSettings({ state }: RenderSettingsProps) {
-  const { roomId, page } = state;
+  const { roomId, spaceId, page } = state;
   const closeSettings = useCloseSpaceSettings();
   const summary = useRoomSummary(roomId);
   const details = useRoomDetails(roomId);
+  const space = useRoomSummary(spaceId ?? '');
+  const openedIn =
+    space?.membership === 'joined' && space.roomId !== roomId ? space.roomId : undefined;
   const room = useMemo(
-    () => (summary && details ? { roomId, summary, details } : undefined),
-    [roomId, summary, details]
+    () => (summary && details ? { roomId, summary, details, spaceId: openedIn } : undefined),
+    [roomId, summary, details, openedIn]
   );
 
   // Nothing to show until the space's details have loaded, or once the

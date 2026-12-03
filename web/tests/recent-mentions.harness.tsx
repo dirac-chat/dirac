@@ -1,6 +1,8 @@
 // The Recent Mentions menu on the mock backend, in its popout on desktop and
 // its drawer on mobile, with the real focus trap. `room.mentions` answers
-// from a short history in which another member mentions the user.
+// from a short history in which another member mentions the user. With
+// `?indexed` the room is encrypted and picked for indexing: its mentions come
+// from the backend's index, which this page plays, and no live scan is asked.
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import FocusTrap from 'focus-trap-react';
@@ -20,7 +22,7 @@ import { RoomMentionsMenu } from '../src/app/features/room/room-mentions-menu/Ro
 import { HiddenMediaProvider } from '../src/app/state/hooks/hiddenMedia';
 import { makeHiddenMediaAtom } from '../src/app/state/hiddenMedia';
 import { StateEvent } from '../src/types/matrix/room';
-import type { EventItem } from '../src/backend/protocol.gen';
+import type { EventItem, IndexState, SearchPage, SearchParams } from '../src/backend/protocol.gen';
 import {
   MockBackend,
   MockBackendProvider,
@@ -29,10 +31,12 @@ import {
 } from './support/mockBackend';
 import { eventItem, member, roomDetails, roomSummary, textBody } from './support/fixtures';
 
-const mobile = new URLSearchParams(window.location.search).has('mobile');
+const params = new URLSearchParams(window.location.search);
+const mobile = params.has('mobile');
+const indexed = params.has('indexed');
 const roomId = '!mentions:example.org';
 const backend = new MockBackend({ account: '@me:example.org', displayName: 'Me' });
-const summary = roomSummary({ roomId, name: 'Mentions' });
+const summary = roomSummary({ roomId, name: 'Mentions', encrypted: indexed });
 backend.keyed('rooms', {}, [summary]);
 backend.value('room', { roomId }, roomDetails(summary));
 // The room sets no power level tags: senders show without one.
@@ -55,6 +59,80 @@ const history = Array.from({ length: 10 }, (_, index) => {
   }) as EventItem;
 });
 const mentionsUser = (n: number, names: boolean) => names || n % 2 === 0;
+
+// What the index holds with `?indexed`: 1500 messages of another member, the
+// first 45 mentioning the user. None of them is in a page of `room.mentions`.
+type IndexedEvent = {
+  event_id: string;
+  room_id: string;
+  sender: string;
+  origin_server_ts: number;
+  type: string;
+  content: { msgtype: string; body: string; 'm.mentions'?: { user_ids: string[] } };
+};
+const indexedEvents: IndexedEvent[] = indexed
+  ? Array.from({ length: 1500 }, (_, i) => ({
+      event_id: `$${String(i).padStart(4, '0')}`,
+      room_id: roomId,
+      sender: '@other:example.org',
+      origin_server_ts: 1_700_000_000_000 + i * 1000,
+      type: 'm.room.message',
+      content:
+        i < 45
+          ? {
+              msgtype: 'm.text',
+              body: `me mention ${i}`,
+              'm.mentions': { user_ids: [backend.account] },
+            }
+          : { msgtype: 'm.text', body: `unrelated ${i}` },
+    }))
+  : [];
+const indexState = (): IndexState => ({
+  enabled: true,
+  settled: true,
+  removals: 0,
+  rooms: indexed
+    ? [
+        {
+          roomId,
+          messages: indexedEvents.length,
+          picked: true,
+          history: 'fetching',
+          waitingForKeys: 0,
+        },
+      ]
+    : [],
+});
+backend.value('searchIndex', {}, indexState());
+/** What the index finds: by `m.mentions`, or by a whole word, newest first. */
+backend.handle('search.messages', async (args: SearchParams): Promise<SearchPage> => {
+  const term = (args.terms ?? '').toLowerCase();
+  const found = indexedEvents
+    .filter((event) => {
+      if (args.mentionsMe) return !!event.content['m.mentions']?.user_ids.includes(backend.account);
+      return !!term && event.content.body.toLowerCase().split(' ').includes(term);
+    })
+    .sort((a, b) => b.origin_server_ts - a.origin_server_ts);
+  const start = Number(args.cursor ?? 0);
+  const end = start + args.limit;
+  return {
+    results: found.slice(start, end).map((event) => ({ event, reactions: [] })),
+    next: end < found.length ? String(end) : undefined,
+  };
+});
+backend.handle('room.mentionNames', async () => ['Me', 'me']);
+/** An indexed message as `room.mention` reads it: only while it mentions the user. */
+const indexedItem = (eventId: string): EventItem | undefined => {
+  const event = indexedEvents.find((e) => e.event_id === eventId);
+  if (!event?.content['m.mentions']) return undefined;
+  return eventItem({
+    id: `item-${eventId}`,
+    eventId,
+    sender: event.sender,
+    ts: event.origin_server_ts,
+    body: textBody(event.content.body),
+  }) as EventItem;
+};
 backend.handle('room.mentions', async (params) => ({
   found: history
     .filter((_, index) => mentionsUser(9 - index, params.names ?? false))
@@ -68,6 +146,7 @@ backend.handle('room.mentions', async (params) => ({
   names: params.names ? ['Me', 'me'] : [],
 }));
 backend.handle('room.mention', async (params) => {
+  if (indexed) return { item: indexedItem(params.eventId) };
   const index = history.findIndex((item) => item.eventId === params.eventId);
   return {
     item:

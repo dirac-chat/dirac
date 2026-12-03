@@ -70,8 +70,9 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
     const { navigateRoom } = useRoomNavigate();
     const [invitePrompt, setInvitePrompt] = useState(false);
     const openSettings = useOpenRoomSettings();
+    const spaceId = useSpaceIdOptionally();
     const handleOpenSettings = () => {
-      openSettings(room.roomId);
+      openSettings(room.roomId, spaceId ?? undefined);
       requestClose();
     };
     const notificationPreferences = useRoomsNotificationPreferencesContext();

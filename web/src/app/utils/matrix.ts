@@ -11,7 +11,6 @@ import {
   Room,
   RoomMember,
 } from 'matrix-js-sdk';
-import to from 'await-to-js';
 import {
   MEDIA_TOO_LARGE,
   MediaClient,
@@ -24,6 +23,7 @@ import { AccountDataEvent } from '../../types/matrix/accountData';
 import { getStateEvent } from './room';
 import { Membership, StateEvent } from '../../types/matrix/room';
 import { getFileName } from './fileName';
+import { BackendError } from '../../backend/client';
 
 const DOMAIN_REGEX = /\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b/;
 
@@ -398,47 +398,80 @@ export const downloadMediaWithProgress = async (
   return new Blob(chunks as BlobPart[], contentType ? { type: contentType } : undefined);
 };
 
+/** An item a batch of actions could not do, and why. */
+export type ActionFailure<T> = { item: T; index: number; error: unknown };
+
+/**
+ * Runs an action for each item in turn, waiting out the homeserver's rate
+ * limit and trying again a few times. Resolves with the items that failed,
+ * in order; with `stopOnFailure` the items after the first failure are not
+ * tried.
+ */
+/** The longest a batch waits after a rate limit, whatever the homeserver asks. */
+export const MAX_RATE_LIMIT_WAIT_MS = 60_000;
+
+const sleepFor = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
 export const rateLimitedActions = async <T, R = void>(
   data: T[],
   callback: (item: T, index: number) => Promise<R>,
-  maxRetryCount?: number
-) => {
-  let retryCount = 0;
-
+  {
+    maxRetryCount = 5,
+    stopOnFailure = false,
+    sleep = sleepFor,
+  }: { maxRetryCount?: number; stopOnFailure?: boolean; sleep?: (ms: number) => Promise<void> } = {}
+): Promise<ActionFailure<T>[]> => {
+  const failures: ActionFailure<T>[] = [];
   let actionInterval = 0;
+  const sleepForMs = sleep;
 
-  const sleepForMs = (ms: number) =>
-    new Promise((resolve) => {
-      setTimeout(resolve, ms);
-    });
-
-  const performAction = async (dataItem: T, index: number) => {
-    const [err] = await to<R, MatrixError>(callback(dataItem, index));
-
-    if (err?.httpStatus === 429) {
-      if (retryCount === maxRetryCount) {
-        return;
-      }
-
-      const waitMS = err.getRetryAfterMs() ?? 3000;
-      actionInterval = waitMS * 1.5;
-      await sleepForMs(waitMS);
-      retryCount += 1;
-
-      await performAction(dataItem, index);
+  const performAction = async (dataItem: T, index: number, retryCount: number) => {
+    let err: unknown;
+    try {
+      await callback(dataItem, index);
+      return true;
+    } catch (error) {
+      err = error;
     }
+
+    // A homeserver's 429 comes as a `MatrixError` from matrix-js-sdk, and as
+    // a `BackendError` that carries the homeserver's answer from the backend.
+    const backendLimit = err instanceof BackendError ? err.matrix : undefined;
+    const limited =
+      backendLimit !== undefined
+        ? backendLimit.status === 429
+        : (err as MatrixError | undefined)?.httpStatus === 429;
+    if (!limited || retryCount >= maxRetryCount) {
+      failures.push({ item: dataItem, index, error: err });
+      return false;
+    }
+
+    // A homeserver may ask for any wait at all: past the cap the batch goes
+    // on and, if still limited, counts it as a failed try.
+    const waitMS = Math.min(
+      (backendLimit !== undefined
+        ? backendLimit.retryAfterMs
+        : (err as MatrixError).getRetryAfterMs()) ?? 3000,
+      MAX_RATE_LIMIT_WAIT_MS
+    );
+    actionInterval = Math.min(waitMS * 1.5, MAX_RATE_LIMIT_WAIT_MS);
+    await sleepForMs(waitMS);
+    return performAction(dataItem, index, retryCount + 1);
   };
 
   for (let i = 0; i < data.length; i += 1) {
-    const dataItem = data[i];
-    retryCount = 0;
     // eslint-disable-next-line no-await-in-loop
-    await performAction(dataItem, i);
-    if (actionInterval > 0) {
+    const done = await performAction(data[i], i, 0);
+    if (!done && stopOnFailure) break;
+    if (actionInterval > 0 && i < data.length - 1) {
       // eslint-disable-next-line no-await-in-loop
       await sleepForMs(actionInterval);
     }
   }
+  return failures;
 };
 
 export const knockSupported = (version: string): boolean => {

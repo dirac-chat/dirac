@@ -27,7 +27,7 @@ import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { ContainerColor } from '../../../styles/ContainerColor.css';
 import { SearchResultGroup } from '../../../features/message-search/SearchResultGroup';
 import { ResultItem } from '../../../features/message-search/useMessageSearch';
-import { SearchEvent } from '../../../features/message-index/storedEventMapper';
+import { SearchEvent } from '../../../features/message-search/searchIndex';
 import { BackendError } from '../../../../backend/client';
 import { useAccount, useCommand } from '../../../../backend/hooks';
 import { ListedNotification } from '../../../../backend/protocol.gen';

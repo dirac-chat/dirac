@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { prepareAndroid } from './prepare-android.mjs';
+import { lockedVersion, prepareAndroid, revocationHosts } from './prepare-android.mjs';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
 
 function fixture(t, identity = 'chat.dirac.dev') {
@@ -69,6 +69,16 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     assert.match(security, />localhost<\/domain>/);
     assert.match(security, />127\.0\.0\.1<\/domain>/);
     assert.ok(!security.includes('base-config'));
+    // The certificate verifier's revocation hosts, whose own config this one replaces.
+    const hosts = revocationHosts();
+    assert.ok(hosts.length > 100);
+    for (const host of hosts) assert.ok(security.includes(`<domain includeSubdomains="true">${host}</domain>`), host);
+    const rules = readFileSync(join(f.root, 'app/proguard-rustls.pro'), 'utf8');
+    assert.match(rules, /^-keep, includedescriptorclasses class org\.rustls\.platformverifier\.\*\* \{ \*; \}$/m);
+    const gradle = readFileSync(join(f.root, 'app/build.gradle.kts'), 'utf8');
+    assert.equal(gradle.match(/implementation\("org\.rustls:rustls-platform-verifier:/g).length, 1);
+    assert.match(gradle, /includeGroup\("org\.rustls"\)/);
+    assert.match(gradle, /fileContents\(layout\.projectDirectory\.file\("\.\.\/\.\.\/\.\.\/Cargo\.lock"\)\)/);
     for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
       const icon = readFileSync(join(f.main, `res/mipmap-${density}/ic_launcher.png`));
       assert.deepEqual(icon.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
@@ -77,6 +87,7 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     prepareAndroid(f.root);
     assert.equal(readFileSync(f.manifest, 'utf8'), manifest);
     assert.equal(readFileSync(f.activity, 'utf8'), activity);
+    assert.equal(readFileSync(join(f.root, 'app/build.gradle.kts'), 'utf8'), gradle);
   });
 }
 
@@ -112,6 +123,8 @@ test('upgrades both AGP dependencies and the Rust task, retaining local configur
   assert.ok(!updated['app/build.gradle.kts'].includes('org.jetbrains.kotlin.android'));
   assert.ok(updated['app/build.gradle.kts'].includes('namespace = "chat.dirac.dev"'));
   assert.ok(updated['app/build.gradle.kts'].includes('// custom signing configuration'));
+  // A template from before Tauri 2.12 asks for 36.
+  assert.deepEqual(updated['app/build.gradle.kts'].match(/(?:compile|target)Sdk = \d+/g), [`compileSdk = ${versions.compileSdk}`, `targetSdk = ${versions.targetSdk}`]);
   assert.ok(updated['app/build.gradle.kts'].includes('apply(from = "tauri-dependencies.gradle")'));
   assert.ok(!updated['app/build.gradle.kts'].includes('apply(from = "tauri.build.gradle.kts")'));
   assert.equal(readFileSync(f.manifest, 'utf8'), manifest);
@@ -131,39 +144,41 @@ test('takes the Tauri 2.12 template, which applies its dependency script through
   assert.ok(updated.includes('apply(from = "tauri-dependencies.gradle")'));
   assert.ok(!updated.includes('tauri.build.gradle.kts'));
   assert.ok(updated.includes('jvmTarget = JvmTarget.JVM_1_8'));
-  assert.ok(updated.includes(`compileSdk = ${versions.sdk}`) && updated.includes(`targetSdk = ${versions.sdk}`));
+  assert.deepEqual(updated.match(/(?:compile|target)Sdk = \d+/g), [`compileSdk = ${versions.compileSdk}`, `targetSdk = ${versions.targetSdk}`]);
   assert.ok(updated.includes('minSdk = 29'));
-  assert.ok(!updated.includes('= 37'));
   assert.equal(readFileSync(task, 'utf8'), abstractTask);
   prepareAndroidToolchain(f.root);
   assert.equal(readFileSync(app, 'utf8'), updated);
 });
 
+// A level other than the one the app uses, so that a change shows.
+const other = versions.compileSdk + 1;
+
 test('the SDK levels change only in their declarations, never in a comment', (t) => {
   const f = fixture(t);
   const app = join(f.root, 'app/build.gradle.kts');
-  writeFileSync(app, readFileSync(app, 'utf8').replace('compileSdk = 36', 'compileSdk = 37').replace('targetSdk = 36', 'targetSdk = 37').replace(
+  writeFileSync(app, readFileSync(app, 'utf8').replace('compileSdk = 36', `compileSdk = ${other}`).replace('targetSdk = 36', `targetSdk = ${other}`).replace(
     'android {\n',
-    'android {\n    // Tauri asks for compileSdk = 37 and targetSdk = 37 here.\n    /* compileSdk = 37 */\n',
+    `android {\n    // Tauri asks for compileSdk = ${other} and targetSdk = ${other} here.\n    /* compileSdk = ${other} */\n`,
   ));
   prepareAndroidToolchain(f.root);
   const updated = readFileSync(app, 'utf8');
-  assert.ok(updated.includes('// Tauri asks for compileSdk = 37 and targetSdk = 37 here.'));
-  assert.ok(updated.includes('/* compileSdk = 37 */'));
-  assert.match(updated, new RegExp(`^ +compileSdk = ${versions.sdk}\\r?$`, 'm'));
-  assert.match(updated, new RegExp(`^ +targetSdk = ${versions.sdk}\\r?$`, 'm'));
+  assert.ok(updated.includes(`// Tauri asks for compileSdk = ${other} and targetSdk = ${other} here.`));
+  assert.ok(updated.includes(`/* compileSdk = ${other} */`));
+  assert.match(updated, new RegExp(`^ +compileSdk = ${versions.compileSdk}\\r?$`, 'm'));
+  assert.match(updated, new RegExp(`^ +targetSdk = ${versions.targetSdk}\\r?$`, 'm'));
 });
 
 test('a declaration inside a block comment is neither counted nor changed', (t) => {
   const f = fixture(t);
   const app = join(f.root, 'app/build.gradle.kts');
-  const comment = '    /*\n    targetSdk = 37\n    compileSdk = 37\n    */\n';
-  writeFileSync(app, readFileSync(app, 'utf8').replace('compileSdk = 36', 'compileSdk = 37').replace('android {\n', `android {\n${comment}`));
+  const comment = `    /*\n    targetSdk = ${other}\n    compileSdk = ${other}\n    */\n`;
+  writeFileSync(app, readFileSync(app, 'utf8').replace('compileSdk = 36', `compileSdk = ${other}`).replace('android {\n', `android {\n${comment}`));
   prepareAndroidToolchain(f.root);
   const updated = readFileSync(app, 'utf8');
   assert.ok(updated.includes(comment), updated);
-  assert.match(updated, new RegExp(`^ +compileSdk = ${versions.sdk}\\r?$`, 'm'));
-  assert.match(updated, new RegExp(`^ +targetSdk = ${versions.sdk}\\r?$`, 'm'));
+  assert.match(updated, new RegExp(`^ +compileSdk = ${versions.compileSdk}\\r?$`, 'm'));
+  assert.match(updated, new RegExp(`^ +targetSdk = ${versions.targetSdk}\\r?$`, 'm'));
 });
 
 for (const [label, change] of [
@@ -202,4 +217,17 @@ test('fails instead of silently skipping an unexpected activity layout', (t) => 
   const f = fixture(t);
   writeFileSync(f.manifest, readFileSync(f.manifest, 'utf8').replace('.MainActivity', '.RenamedActivity'));
   assert.throws(() => prepareAndroid(f.root), /MainActivity missing/);
+});
+
+test('the revocation hosts are those of the verifier component both lock files pin', () => {
+  const here = dirname(new URL(import.meta.url).pathname);
+  const name = 'rustls-platform-verifier-android';
+  for (const lock of ['../src-tauri/Cargo.lock', '../backend/Cargo.lock']) {
+    const text = readFileSync(join(here, lock), 'utf8');
+    assert.deepEqual(revocationHosts(text), revocationHosts());
+    assert.equal(lockedVersion(text, name), lockedVersion(readFileSync(join(here, '../src-tauri/Cargo.lock'), 'utf8'), name));
+  }
+  const moved = `[[package]]\nname = "${name}"\nversion = "9.9.9"\n`;
+  assert.throws(() => revocationHosts(moved), /take the list from that version/);
+  assert.throws(() => revocationHosts('[[package]]\nname = "other"\n'), /missing from Cargo\.lock/);
 });

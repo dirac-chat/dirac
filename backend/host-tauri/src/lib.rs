@@ -32,6 +32,8 @@
 mod documents;
 mod media;
 mod save;
+#[cfg(target_os = "android")]
+mod tls;
 
 use std::{
     collections::HashMap,
@@ -106,12 +108,18 @@ struct HostState {
     /// Where the share target leaves its copies of shared files, if the app
     /// takes shares.
     shares: Option<PathBuf>,
+    /// Why the backend must not start in this process, when it must not:
+    /// what the page says instead of starting.
+    unusable: Option<String>,
 }
 
 impl HostState {
     /// The backend, started on first use. A start that failed is tried
     /// again by the next caller.
     async fn backend(&self) -> Result<Backend, String> {
+        if let Some(why) = &self.unusable {
+            return Err(why.clone());
+        }
         self.backend
             .get_or_try_init(|| async {
                 Backend::start(self.host.clone())
@@ -309,7 +317,17 @@ impl HostState {
             media: media::Cache::default(),
             saves: save::Saves::new(downloads),
             shares,
+            unusable: None,
         }
+    }
+
+    /// Keeps the backend from starting, for the reason given: nothing that
+    /// needs it, the page's connection, media or the accounts' sync, gets
+    /// it.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    fn unusable(mut self, why: impl Into<String>) -> Self {
+        self.unusable = Some(why.into());
+        self
     }
 
     /// An ID for a staged file that no other page can guess.
@@ -591,6 +609,14 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             });
         })
         .setup(move |app, _api| {
+            // Before any client exists: every https connection needs it.
+            // Without it the verifier would panic at the first one, the
+            // automatic sync of a saved account included, so the backend
+            // does not start and the page says why.
+            #[cfg(target_os = "android")]
+            let tls = tls::init().inspect_err(|error| {
+                tracing::error!(%error, "certificate checks could not be set up");
+            });
             let root = match options.data_dir.clone() {
                 Some(dir) => dir,
                 None => app.path().app_data_dir()?.join("backend"),
@@ -621,6 +647,11 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 .then(|| app.path().app_cache_dir().map(|dir| dir.join("shares")))
                 .transpose()?;
             let state = HostState::new(host, downloads, shares);
+            #[cfg(target_os = "android")]
+            let state = match tls {
+                Ok(()) => state,
+                Err(_) => state.unusable(NO_SECURE_CONNECTIONS),
+            };
             state.saves.clean();
             app.manage(state);
             // Writes a document the Save dialog picked (`save.rs`).
@@ -698,6 +729,11 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
         .build()
 }
 
+/// What the page says when the backend cannot check certificates in this
+/// process (`tls.rs`); the log has the detail.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+const NO_SECURE_CONNECTIONS: &str = "Dirac could not set up secure connections on this device.";
+
 #[cfg(test)]
 mod tests {
     use dirac_core::host::Host;
@@ -718,6 +754,20 @@ mod tests {
             ),
             dir,
         )
+    }
+
+    #[tokio::test]
+    async fn an_unusable_backend_never_starts_and_says_why() {
+        let (state, dir) = state();
+        let state = state.unusable(NO_SECURE_CONNECTIONS);
+        for _ in 0..2 {
+            assert_eq!(
+                state.backend().await.err().as_deref(),
+                Some(NO_SECURE_CONNECTIONS)
+            );
+        }
+        assert!(state.backend.get().is_none(), "nothing was started");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

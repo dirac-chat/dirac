@@ -31,6 +31,7 @@ use std::{
 use dirac_protocol::{
     BackendError,
     notifications::KeywordMatch,
+    rooms::RoomParams,
     timeline::{FoundMention, Mention, MentionParams, Mentions, MentionsParams},
 };
 use futures_util::{StreamExt, future, stream};
@@ -125,7 +126,7 @@ impl Active {
         if !names {
             return Vec::new();
         }
-        let mut names: Vec<String> = self.chases.matcher.name(room).await.into_iter().collect();
+        let mut names: Vec<String> = self.book.matcher.name(room).await.into_iter().collect();
         names.push(self.user_id.localpart().to_owned());
         names
     }
@@ -325,6 +326,12 @@ impl Active {
             return false;
         }
         mentions_me(shown.unwrap_or(content), &self.user_id, names)
+    }
+
+    /// The names the names tab matches in a room besides the user ID.
+    pub(super) async fn names_to_mention(&self, params: RoomParams) -> Result<Vec<String>> {
+        let room = self.room(&params.room_id)?;
+        Ok(self.mention_names(&room, true).await)
     }
 
     /// One message `room.mentions` found, as it reads now.

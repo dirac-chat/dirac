@@ -44,7 +44,7 @@ try {
     Move-Item -LiteralPath $source -Destination $destination
   }
   Write-Host 'Installing Android SDK packages. Accept the SDK license when prompted.'
-  & $sdkManager "--sdk_root=$sdk" --install 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.2.12479018'
+  & $sdkManager "--sdk_root=$sdk" --install 'platform-tools' 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;27.2.12479018'
   if ($LASTEXITCODE -ne 0) { throw 'Android SDK installation failed' }
   Push-Location (Split-Path -Parent $PSScriptRoot)
   try {
