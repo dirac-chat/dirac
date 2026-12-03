@@ -514,9 +514,8 @@ pub(crate) struct Counting {
     pub kind: RoomKind,
     /// The unread messages, oldest first.
     pub entries: Arc<Vec<Counted>>,
-    /// The room is behind and its history is being fetched. Only the tests
-    /// read it: a room that is behind shows what it found so far.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The room is behind and its history is being fetched: it shows what
+    /// it found so far, and it is not known to be read.
     pub behind: bool,
     /// The homeserver's counts raised what the events gave: once the room
     /// is exact, the count can go down to what the events give.

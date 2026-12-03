@@ -1001,10 +1001,17 @@ async fn mark_room_read_uses_events_ahead_of_the_book() {
     let book = lab.book.clone();
     let room = lab.room();
     let rules = lab.rules.clone();
+    // The ledger, held by the driver's count (and here).
+    let ledger = lab.book.ledger(&lab.room_id);
     let command = tokio::spawn(async move {
         crate::account::spaces::mark_read(&book, &room, &rules, false).await
     });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // The command waits for the room's ledger behind the held count, or
+    // finished without waiting.
+    while Arc::strong_count(&ledger) < 4 && !command.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    drop(ledger);
     hold.go.notify_one();
     command.await.unwrap().unwrap();
     let requests = lab.server.server().received_requests().await.unwrap();
@@ -1416,4 +1423,62 @@ async fn no_page_starts_while_the_user_acts_with_every_place_taken() {
     let during = lab.history_requests().await;
     drop(acting);
     assert_eq!(during, before, "a page started while the user acted");
+}
+
+/// A room that is behind, whose held events count nothing (a reaction)
+/// while the homeserver counts nothing either: Mark as Read still sends a
+/// receipt on its newest event, since the room is not known to be read.
+#[tokio::test]
+async fn mark_room_read_sends_a_receipt_for_a_room_behind_that_counts_nothing() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (0, 0)).await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.book.pacer().set_open(false);
+    lab.endless_history().await;
+    lab.ts += 1_000;
+    let reaction = json!({
+        "type": "m.reaction", "event_id": "$reaction", "sender": OTHER,
+        "origin_server_ts": lab.ts, "room_id": lab.room_id,
+        "content": { "m.relates_to": {
+            "rel_type": "m.annotation", "event_id": "$one", "key": "+1",
+        } },
+    });
+    lab.sync_with(vec![reaction], (0, 0), Some("gap"), None)
+        .await;
+    let counting = lab.count().await;
+    assert!(counting.behind);
+    assert_eq!(counting.counts, counts(0, 0));
+    lab.server
+        .mock_send_read_markers()
+        .ok()
+        .named("read markers")
+        .mount()
+        .await;
+    crate::account::spaces::mark_read(&lab.book, &lab.room(), &lab.rules, false)
+        .await
+        .unwrap();
+    let requests = lab.server.server().received_requests().await.unwrap();
+    let marked: Vec<Value> = requests
+        .iter()
+        .filter(|request| request.url.path().ends_with("/read_markers"))
+        .map(|request| serde_json::from_slice(&request.body).unwrap())
+        .collect();
+    assert_eq!(
+        marked
+            .iter()
+            .map(|body| body["m.read"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!("$reaction")],
+        "no receipt sent: {marked:?}"
+    );
 }

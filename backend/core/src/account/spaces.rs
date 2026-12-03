@@ -172,9 +172,10 @@ impl Active {
     }
 }
 
-/// Sends the marks that make the room read, when it is unread. The room is
-/// counted now, not taken as last published: a message can be in the cache
-/// before the book has counted it, while the homeserver counts nothing.
+/// Sends the marks that make the room read, unless it is known to be read.
+/// The room is counted now, not taken as last published: a message can be
+/// in the cache before the book has counted it, while the homeserver counts
+/// nothing.
 pub(crate) async fn mark_read(
     book: &Book,
     room: &Room,
@@ -182,8 +183,12 @@ pub(crate) async fn mark_read(
     private: bool,
 ) -> Result<()> {
     // "Mark all as read" sends this for every room in scope, read ones
-    // too: those cost little.
-    let unread = book.count(room, rules).await.counts != Default::default()
+    // too: those cost little. A room that is behind is not known to be
+    // read, even when what it holds counts nothing: the receipt goes on its
+    // newest event.
+    let counting = book.count(room, rules).await;
+    let unread = counting.counts != Default::default()
+        || counting.behind
         || room.unread_notification_counts().notification_count > 0;
     let marks = match crate::util::room_event_cache(room).await {
         Some((cache, _handles)) => {
