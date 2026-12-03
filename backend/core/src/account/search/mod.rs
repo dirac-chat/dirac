@@ -885,6 +885,40 @@ impl Active {
         Ok(())
     }
 
+    /// The comparison with the homeserver recorded the account's membership
+    /// of `room_id`, which no sync brings (`reconcile.rs`): a room left takes
+    /// no more text, as one the sync says was left, and one joined again
+    /// takes it again.
+    pub(crate) async fn search_membership_recorded(&self, room_id: &str, joined: bool) {
+        let room_id = room_id.to_owned();
+        if !joined {
+            self.search.remove(vec![Removal::Leave { room_id }]).await;
+            return;
+        }
+        self.search.rejoined(std::slice::from_ref(&room_id)).await;
+        let reopen = self.search.closed_of([room_id]);
+        if !reopen.is_empty()
+            && !self
+                .search
+                .apply(Vec::new(), Vec::new(), None, reopen, self.search.seen())
+                .await
+        {
+            tracing::warn!(
+                "the search index could not take a room joined again; a sync or a pick does"
+            );
+        }
+    }
+
+    /// The rooms picked, and those the index has as left.
+    #[cfg(test)]
+    pub(crate) async fn search_picks_and_closed(&self) -> (Vec<String>, Vec<String>) {
+        let closed = match self.search.run(Op::Closed).await {
+            Ok(Reply::Rooms(rooms)) => rooms,
+            other => panic!("{other:?}"),
+        };
+        (self.search.picked_rooms(), closed)
+    }
+
     /// The account is about to forget `room_id`: that what the index has
     /// of it goes is recorded first, so that it goes even if the app stops
     /// before it does.
