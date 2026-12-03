@@ -609,10 +609,31 @@ fn embedded(details: &TimelineDetails<Box<matrix_sdk_ui::timeline::EmbeddedEvent
                 sender: event.sender.to_string(),
                 sender_profile: user_ref(event.sender.as_str(), &event.sender_profile),
                 ts: event.timestamp.0.into(),
-                // Whether someone else may end the poll is not known here.
-                body: body(&event.content, None, Unsigned::default(), &|ending| {
-                    ending.sender == event.sender
-                }),
+                // The raw content only for what the SDK shows no content of,
+                // such as a poll's end: the typed content of a message holds
+                // its latest edit. Whether someone else may end the poll is
+                // not known here.
+                body: body(
+                    &event.content,
+                    matches!(
+                        &event.content,
+                        TimelineItemContent::MsgLike(MsgLikeContent {
+                            kind: MsgLikeKind::Other(_),
+                            ..
+                        })
+                    )
+                    .then(|| {
+                        event
+                            .original_json
+                            .as_ref()
+                            .and_then(raw_value)?
+                            .get("content")
+                            .cloned()
+                    })
+                    .flatten(),
+                    Unsigned::default(),
+                    &|ending| ending.sender == event.sender,
+                ),
                 local: matches!(event.identifier, TimelineEventItemId::TransactionId(_)),
                 failed: false,
             }),
