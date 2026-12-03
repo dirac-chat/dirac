@@ -13,7 +13,14 @@ import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { useAccount, useCommand } from '../../../../backend/hooks';
-import { AccessIO, canChangeJoinRule, joinRulesToSave, Subspaces } from './restrictedAllow';
+import {
+  AccessIO,
+  canChangeJoinRule,
+  joinRulesToSave,
+  spacesLetIn,
+  spacesLine,
+  Subspaces,
+} from './restrictedAllow';
 import {
   homeserverRoomState,
   homeserverStateReader,
@@ -128,12 +135,18 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
         );
         const next = await joinRulesToSave(io, joinRule, spaceId, below);
         await sendState(StateEvent.RoomJoinRules, next as RoomJoinRulesContent);
+        return next;
       },
       [sendState, roomId, command, spaceId, subspaces, roomIdToParents]
     )
   );
 
   const submitting = submitState.status === AsyncStatus.Loading;
+  // Who the saved rule lets in, by the spaces' names.
+  const letIn =
+    submitState.status === AsyncStatus.Success
+      ? spacesLine(spacesLetIn(submitState.data).map((id) => rooms.get(id)?.name ?? id))
+      : undefined;
 
   return (
     <SequenceCard
@@ -167,6 +180,11 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
         {submitState.status === AsyncStatus.Error && (
           <Text style={{ color: color.Critical.Main }} size="T200">
             {(submitState.error as Error).message}
+          </Text>
+        )}
+        {letIn && (
+          <Text data-testid="room-access-spaces" size="T200">
+            {letIn}
           </Text>
         )}
       </SettingTile>

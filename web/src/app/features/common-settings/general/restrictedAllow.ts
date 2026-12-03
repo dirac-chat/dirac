@@ -48,9 +48,11 @@ export type Subspaces = ReadonlyMap<string, readonly string[]>;
 const reachedSpaces = async (
   io: AccessIO,
   spaceId: string,
-  subspaces: Subspaces
+  subspaces: Subspaces,
+  joined: ReadonlySet<string>
 ): Promise<Set<string>> => {
-  const reached = new Set([spaceId]);
+  // Only what a space the account is in says now is taken.
+  const reached = new Set(joined.has(spaceId) ? [spaceId] : []);
   const links = new Map<string, Promise<boolean>>();
   const linked = (parentId: string, childId: string) => {
     const key = `${parentId} ${childId}`;
@@ -63,7 +65,8 @@ const reachedSpaces = async (
   };
   const grow = async (): Promise<void> => {
     const next = Array.from(subspaces).filter(
-      ([id, parents]) => !reached.has(id) && parents.some((parentId) => reached.has(parentId))
+      ([id, parents]) =>
+        !reached.has(id) && joined.has(id) && parents.some((parentId) => reached.has(parentId))
     );
     const found = await Promise.all(
       next.map(async ([id, parents]) =>
@@ -87,9 +90,10 @@ const reachedSpaces = async (
  * are the spaces the room names as its parents, with a valid server to join
  * through, that list the room in turn. A parent whose space the account
  * cannot see, or is not in now, is left out: that it lists the room cannot
- * be checked. Only a
- * room that names no parent at all takes the space the settings were opened
- * in, and the spaces still below it, that list it.
+ * be checked. When no named parent is left, as before, the space the
+ * settings were opened in and the spaces still below it take their place,
+ * those the account is in that list the room. Nothing is granted unseen:
+ * the settings name the spaces after saving.
  */
 export const allowedSpaces = async (
   io: AccessIO,
@@ -100,27 +104,48 @@ export const allowedSpaces = async (
     .filter((event) => isListed(event?.content as ChildContent | undefined))
     .map((event) => event?.state_key)
     .filter((parentId): parentId is string => typeof parentId === 'string' && parentId !== '');
-  let candidates = named;
-  if (named.length === 0 && spaceId) {
-    const reached = await reachedSpaces(io, spaceId, subspaces);
-    candidates = [...Array.from(subspaces.keys()).filter((id) => reached.has(id)), spaceId];
+  const joined = await io.readJoined();
+  const listing = async (candidates: string[]) => {
+    const lists = await Promise.all(
+      candidates.map(
+        async (candidate) =>
+          joined.has(candidate) && isListed((await io.readChild(candidate)) ?? undefined)
+      )
+    );
+    return candidates.filter((_, index) => lists[index]);
+  };
+  let allowed = await listing(named);
+  if (allowed.length === 0 && spaceId) {
+    const reached = await reachedSpaces(io, spaceId, subspaces, joined);
+    allowed = await listing([
+      ...Array.from(subspaces.keys()).filter((id) => reached.has(id)),
+      ...(reached.has(spaceId) ? [spaceId] : []),
+    ]);
   }
-  const joined = named.length > 0 ? await io.readJoined() : undefined;
-  const listing = await Promise.all(
-    candidates.map(
-      async (candidate) =>
-        (!joined || joined.has(candidate)) && isListed((await io.readChild(candidate)) ?? undefined)
-    )
-  );
-  const allowed = candidates.filter((_, index) => listing[index]);
   if (allowed.length === 0) {
     throw new Error(
-      named.length > 0
-        ? 'None of the spaces this room names as its parents could be checked to list it, so its access was left as it was.'
-        : 'This room is in no space whose members it could let in, so its access was left as it was.'
+      'This room is in no space whose members it could let in, so its access was left as it was.'
     );
   }
   return allowed;
+};
+
+/** The spaces whose members a saved rule lets join, in its allow list's order. */
+export const spacesLetIn = (content: JoinRulesContent): string[] =>
+  followsSpaces(content.join_rule) && Array.isArray(content.allow)
+    ? content.allow
+        .filter((entry) => entry?.type === MEMBERSHIP && typeof entry.room_id === 'string')
+        .map((entry) => entry.room_id as string)
+    : [];
+
+/** One line naming the spaces whose members may join, such as "Members of A and B can join." */
+export const spacesLine = (names: string[]): string | undefined => {
+  if (names.length === 0) return undefined;
+  const list =
+    names.length === 1
+      ? names[0]
+      : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return `Members of ${list} can join.`;
 };
 
 /**

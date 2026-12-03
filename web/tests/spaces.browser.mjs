@@ -290,12 +290,18 @@ const run = async (page) => {
     [{ type: 'm.room_membership', room_id: enginesSpace }],
     `only the space the room names may join: ${JSON.stringify(rules)} (${enginesSpace}, ${fleet})`
   );
+  // The settings name the spaces whose members can now join.
+  await page
+    .getByTestId('room-access-spaces')
+    .filter({ hasText: 'Members of Engines can join.' })
+    .waitFor(PATIENCE);
   await page.keyboard.press('Escape');
   await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
 
   // A room that names as its parent a space the account is not in: the
-  // account cannot check that the space lists it, and the space the
-  // settings were opened in is not put in its place.
+  // account cannot check that the space lists it, so, as before, the space
+  // the settings were opened in, which lists it, is put in its place, and
+  // the settings name it.
   const wreck = await friend.createRoom({
     name: 'Wreck',
     preset: 'private_chat',
@@ -312,9 +318,16 @@ const run = async (page) => {
   await page.getByText('Room Access', { exact: true }).waitFor(PATIENCE);
   await button('Invite Only').click();
   await menuItem('Space Members').click();
-  await page.getByText(/could be checked to list it/).waitFor(PATIENCE);
+  await page
+    .getByTestId('room-access-spaces')
+    .filter({ hasText: 'Members of Fleet can join.' })
+    .waitFor(PATIENCE);
   const keelRules = await stateOf(keel, 'm.room.join_rules');
-  assert.equal(keelRules?.join_rule, 'invite', `access stays: ${JSON.stringify(keelRules)}`);
+  assert.deepEqual(
+    keelRules,
+    { join_rule: 'restricted', allow: [{ type: 'm.room_membership', room_id: fleet }] },
+    `only the open space may join: ${JSON.stringify(keelRules)} (${fleet}, ${wreck})`
+  );
   await page.keyboard.press('Escape');
   await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
 

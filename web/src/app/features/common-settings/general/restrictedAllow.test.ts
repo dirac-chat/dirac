@@ -7,6 +7,8 @@ import {
   canChangeJoinRule,
   JoinRulesContent,
   joinRulesToSave,
+  spacesLetIn,
+  spacesLine,
   Subspaces,
 } from './restrictedAllow';
 
@@ -77,12 +79,46 @@ test('a cleared, redacted or serverless parent event names no space', async () =
   assert.deepEqual(await allowedSpaces(io, '!guild', NONE), ['!guild']);
 });
 
-test('a parent in a space the account cannot see is not allowed, nor is another space put in its place', async () => {
+test('a parent the account cannot see gives way, as before, to the open space that lists the room', async () => {
   const io = homeserver({
     parents: { '!hidden': VIA },
-    children: { '!hidden': null, '!guild': VIA },
+    children: { '!hidden': null, '!guild': VIA, '!wing': VIA },
+    links: { '!guild/!wing': VIA },
   });
-  await assert.rejects(allowedSpaces(io, '!guild', NONE), /could be checked to list it/);
+  assert.deepEqual(await allowedSpaces(io, '!guild', new Map([['!wing', ['!guild']]])), [
+    '!wing',
+    '!guild',
+  ]);
+});
+
+test('a space the account is not in is not put in the place of a parent', async () => {
+  const io = homeserver({
+    parents: { '!hidden': VIA },
+    children: { '!hidden': null, '!guild': VIA, '!wing': VIA },
+    links: { '!guild/!wing': VIA },
+    joined: ['!wing'],
+  });
+  await assert.rejects(
+    allowedSpaces(io, '!guild', new Map([['!wing', ['!guild']]])),
+    /in no space whose members it could let in/
+  );
+});
+
+test('the settings name the spaces the saved rule lets in', () => {
+  assert.deepEqual(
+    spacesLetIn({
+      join_rule: 'restricted',
+      allow: [member('!wing'), { type: 'org.example.grant', room_id: '!x' }, member('!guild')],
+    }),
+    ['!wing', '!guild']
+  );
+  assert.deepEqual(spacesLetIn({ join_rule: 'invite', allow: [member('!wing')] }), []);
+  assert.equal(spacesLine(['Fleet']), 'Members of Fleet can join.');
+  assert.equal(
+    spacesLine(['Fleet', 'Wreck', 'Keel']),
+    'Members of Fleet, Wreck and Keel can join.'
+  );
+  assert.equal(spacesLine([]), undefined);
 });
 
 test('a rule that would let no space in is refused', async () => {
@@ -172,7 +208,7 @@ test('a parent the account left is not checked: what it shows is from when the a
       '!guild',
       NONE
     ),
-    /could be checked to list it/
+    /in no space whose members it could let in/
   );
 });
 
@@ -182,6 +218,7 @@ test('a subspace counts only while the spaces above it still link to it', async 
   const io = homeserver({
     children: { '!wing': VIA, '!loft': VIA },
     links: { '!guild/!wing': {}, '!guild/!deck': VIA, '!deck/!loft': VIA },
+    joined: ['!guild', '!wing', '!deck', '!loft'],
   });
   const below = new Map([
     ['!wing', ['!guild']],
