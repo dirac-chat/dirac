@@ -90,6 +90,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Android, an app that shares to Dirac and then answers slowly or with an error no longer freezes or closes Dirac.
 - On Android, Dirac can no longer be inspected or controlled from a computer over USB debugging. Only test builds can.
 - In the desktop and Android apps, a link or page that would take Dirac's window to another site no longer shows that site inside Dirac, where nothing tells you which site it is: Dirac asks to open it in your browser instead.
+- In the desktop app on Windows, every file you save from a message is marked as downloaded from the internet, also when you choose where to save it, so Windows asks before it runs one. Your Recovery Key and exported keys are not marked.
 - In the desktop app, a link clicked with Ctrl, Shift or the middle mouse button asks before it opens in your browser, as a plain click does. On Windows it used to open in a window of its own, without asking and without an address bar.
 
 ## [v1.9.3] - 2026-10-02

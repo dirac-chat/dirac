@@ -644,6 +644,13 @@ impl Content {
         matches!(self, Content::Secret(_))
     }
 
+    /// Whether the saved file is marked as downloaded from the internet:
+    /// everything the page saves comes from a message (an attachment, a
+    /// linked picture, a PDF) but a secret, which the app made itself.
+    fn came_from_the_internet(&self) -> bool {
+        !self.is_secret()
+    }
+
     /// Writes the content to `file` and makes it durable, unless `stopped`
     /// says to stop first.
     fn copy_into(
@@ -847,9 +854,13 @@ pub(crate) async fn save<R: Runtime>(
         tauri::async_runtime::spawn_blocking(move || {
             std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("creating the download folder: {e}"))?;
-            content
+            let mark = content.came_from_the_internet();
+            let path = content
                 .put_new(&dir, &name, &stopped)
                 .map_err(|e| failure("saving the file", e))?;
+            if mark {
+                mark_from_the_internet(&path);
+            }
             Ok(Saved::Saved)
         })
         .await
@@ -872,6 +883,36 @@ pub(crate) async fn save<R: Runtime>(
         .await
         .map_err(|e| e.to_string())?
     }
+}
+
+/// What Windows reads from a file's `Zone.Identifier` stream to know that it
+/// came from the internet (zone 3), and to ask before it runs: the "Mark of
+/// the Web" the webview's own downloads carried in earlier versions.
+#[cfg_attr(not(windows), allow(dead_code))]
+const FROM_THE_INTERNET: &str = "[ZoneTransfer]\r\nZoneId=3\r\n";
+
+/// The name of the `Zone.Identifier` stream of the file at `path`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn zone_stream(path: &Path) -> std::ffi::OsString {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    stream
+}
+
+/// Marks a saved file as downloaded from the internet, on Windows. A file
+/// system without streams (FAT) keeps no mark, which is logged; the file is
+/// saved all the same.
+fn mark_from_the_internet(path: &Path) {
+    #[cfg(windows)]
+    if let Err(error) = std::fs::write(zone_stream(path), FROM_THE_INTERNET) {
+        tracing::warn!(
+            path = %path.display(),
+            %error,
+            "could not mark a saved file as downloaded from the internet"
+        );
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 /// The message of a failed save: `cancelled` for a cancel, so the page
@@ -910,10 +951,17 @@ fn write_picked<R: Runtime>(
     content: Content,
     stopped: &watch::Receiver<bool>,
 ) -> Result<(), String> {
+    let mark = content.came_from_the_internet();
     match picked {
-        tauri_plugin_dialog::FilePath::Path(path) => content
-            .replace_at(&path, stopped)
-            .map_err(|e| failure("saving the file", e)),
+        tauri_plugin_dialog::FilePath::Path(path) => {
+            content
+                .replace_at(&path, stopped)
+                .map_err(|e| failure("saving the file", e))?;
+            if mark {
+                mark_from_the_internet(&path);
+            }
+            Ok(())
+        }
         // A document provider replaces nothing atomically: the document the
         // user picked is written in place, and a failure along the way
         // leaves it incomplete, which the user is told.
@@ -936,7 +984,11 @@ fn write_picked<R: Runtime>(
                 .map_err(|_| format!("cannot write to {url}"))?;
             content
                 .replace_at(&path, stopped)
-                .map_err(|e| failure("saving the file", e))
+                .map_err(|e| failure("saving the file", e))?;
+            if mark {
+                mark_from_the_internet(&path);
+            }
+            Ok(())
         }
     }
 }
@@ -1023,6 +1075,25 @@ mod tests {
             std::env::temp_dir().join(format!("dirac-save-{}", dirac_core::util::random_id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn what_comes_from_a_message_is_marked_as_from_the_internet() {
+        // Windows reads this as the internet zone, as it read the webview's
+        // downloads before.
+        assert_eq!(FROM_THE_INTERNET, "[ZoneTransfer]\r\nZoneId=3\r\n");
+        assert_eq!(
+            zone_stream(Path::new("C:/Users/a/Downloads/photo.jpg")),
+            std::ffi::OsString::from("C:/Users/a/Downloads/photo.jpg:Zone.Identifier")
+        );
+        assert!(Content::Bytes(b"a picture".to_vec()).came_from_the_internet());
+        // A recovery key or exported keys are the app's own.
+        assert!(!Content::Secret(b"key".to_vec()).came_from_the_internet());
+        let dir = std::env::temp_dir().join(format!("dirac-mark-{}", new_handle()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (part, _) = Saves::new(dir.clone()).new_part().unwrap();
+        assert!(Content::Downloaded(part).came_from_the_internet());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn go() -> watch::Receiver<bool> {
