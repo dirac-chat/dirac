@@ -1130,7 +1130,12 @@ endTs?: number,
 /**
  * Who sent the end that counts.
  */
-endedBy?: string, hasBeenEdited: boolean, };
+endedBy?: string,
+/**
+ * The event of the end that counts; absent while it is this device's
+ * own end the homeserver has not acknowledged.
+ */
+endEventId?: string, hasBeenEdited: boolean, };
 
 export type PollVotes = { answerId: string, voters: Array<string>, };
 

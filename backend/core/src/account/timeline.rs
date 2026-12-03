@@ -38,10 +38,10 @@ use matrix_sdk::{
 };
 
 use matrix_sdk_ui::timeline::{
-    EventSendState, EventTimelineItem, MsgLikeContent, MsgLikeKind, Profile, SendTarget,
-    TimelineBuilder, TimelineDetails, TimelineEventFocusThreadMode, TimelineEventItemId,
-    TimelineEventShieldState, TimelineEventShieldStateCode, TimelineFocus, TimelineItemContent,
-    TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
+    EventSendState, EventTimelineItem, MsgLikeContent, MsgLikeKind, PollEnding, Profile,
+    SendTarget, TimelineBuilder, TimelineDetails, TimelineEventFocusThreadMode,
+    TimelineEventItemId, TimelineEventShieldState, TimelineEventShieldStateCode, TimelineFocus,
+    TimelineItemContent, TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
 };
 use serde_json::{Value, json};
 
@@ -408,7 +408,7 @@ fn shown_content(item: &EventTimelineItem) -> Option<Value> {
 /// A poll as it shows: ended by the earliest end that `may_end` accepts.
 fn poll(
     state: &matrix_sdk_ui::timeline::PollState,
-    may_end: &dyn Fn(&UserId) -> bool,
+    may_end: &dyn Fn(&PollEnding) -> bool,
 ) -> PollState {
     let ending = state.ending_by(may_end);
     let results = state.results_until(ending.as_ref().map(|ending| ending.timestamp));
@@ -433,7 +433,8 @@ fn poll(
             })
             .collect(),
         end_ts: results.end_time.map(|ts| ts.0.into()),
-        ended_by: ending.map(|ending| ending.sender.to_string()),
+        ended_by: ending.as_ref().map(|ending| ending.sender.to_string()),
+        end_event_id: ending.and_then(|ending| ending.event_id.map(|id| id.to_string())),
         has_been_edited: results.has_been_edited,
     }
 }
@@ -477,7 +478,7 @@ fn body(
     content: &TimelineItemContent,
     raw: Option<Value>,
     unsigned: Unsigned,
-    may_end: &dyn Fn(&UserId) -> bool,
+    may_end: &dyn Fn(&PollEnding) -> bool,
 ) -> EventBody {
     let event_type = content.event_type_str().unwrap_or_default();
     let raw_or = |typed: Option<Value>| raw.clone().or(typed).unwrap_or(Value::Null);
@@ -578,8 +579,8 @@ fn embedded(details: &TimelineDetails<Box<matrix_sdk_ui::timeline::EmbeddedEvent
                 sender_profile: user_ref(event.sender.as_str(), &event.sender_profile),
                 ts: event.timestamp.0.into(),
                 // Whether someone else may end the poll is not known here.
-                body: body(&event.content, None, Unsigned::default(), &|user_id| {
-                    user_id == &*event.sender
+                body: body(&event.content, None, Unsigned::default(), &|ending| {
+                    ending.sender == event.sender
                 }),
                 local: matches!(event.identifier, TimelineEventItemId::TransactionId(_)),
                 failed: false,
@@ -590,16 +591,15 @@ fn embedded(details: &TimelineDetails<Box<matrix_sdk_ui::timeline::EmbeddedEvent
     }
 }
 
-/// Who ended a poll, by these marks; `None` for an item that is no poll.
-fn poll_ended_by(item: &SdkItem, marks: &Marks) -> Option<Option<OwnedUserId>> {
+/// The end that counts of a poll, by these marks; `None` for an item that is
+/// no poll.
+fn poll_ending(item: &SdkItem, marks: &Marks) -> Option<Option<PollEnding>> {
     let event = item.as_event()?;
     let state = event.content().as_poll()?;
     let creator = event.sender();
-    Some(
-        state
-            .ending_by(|user_id| user_id == creator || marks.may_end_polls_of_others(user_id))
-            .map(|ending| ending.sender),
-    )
+    Some(state.ending_by(|ending| {
+        ending.sender == creator || marks.may_end_polls_of_others(&ending.sender)
+    }))
 }
 
 fn shield(item: &EventTimelineItem) -> Option<Shield> {
@@ -667,8 +667,8 @@ impl Active {
                     .and_then(|content| marks.matched(item, content))
             },
             send_state,
-            body: body(content, raw, unsigned(item), &|user_id| {
-                user_id == item.sender() || marks.may_end_polls_of_others(user_id)
+            body: body(content, raw, unsigned(item), &|ending| {
+                ending.sender == item.sender() || marks.may_end_polls_of_others(&ending.sender)
             }),
             reactions: shown_order(
                 item.reactions()
@@ -964,7 +964,7 @@ impl Active {
                     .enumerate()
                     .filter(|(_, item)| {
                         self.mark(item, &marks) != self.mark(item, &now)
-                            || poll_ended_by(item, &marks) != poll_ended_by(item, &now)
+                            || poll_ending(item, &marks) != poll_ending(item, &now)
                     })
                     .map(|(index, item)| ListOp::Set {
                         index: index as u32,

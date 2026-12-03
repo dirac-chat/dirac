@@ -185,7 +185,7 @@ test('an event that is not shown opens on the first row after it', () => {
 });
 
 test('the end of a poll shows once, with the poll, when it is the end that counts', () => {
-  const pollBody = (endedBy?: string): EventBody => ({
+  const pollBody = (endedBy?: string, endEventId?: string): EventBody => ({
     t: 'poll',
     eventType: 'org.matrix.msc3381.poll.start',
     content: {},
@@ -196,6 +196,7 @@ test('the end of a poll shows once, with the poll, when it is the end that count
       answers: [],
       votes: [],
       ...(endedBy ? { endTs: NOON + 3 * MINUTE, endedBy } : {}),
+      ...(endEventId ? { endEventId } : {}),
       hasBeenEdited: false,
     },
   });
@@ -205,14 +206,16 @@ test('the end of a poll shows once, with the poll, when it is the end that count
     content: {},
     pollEventId,
   });
-  const poll = event('@me:test', NOON, pollBody('@me:test'));
-  const pollId = (poll as EventItem).eventId as string;
+  const started = event('@me:test', NOON, pollBody());
+  const pollId = (started as EventItem).eventId as string;
+  const counted = event('@me:test', NOON + 3 * MINUTE, endOf(pollId));
+  const poll = { ...started, body: pollBody('@me:test', (counted as EventItem).eventId) };
   const rows = buildRows(
     [
       poll,
       // Someone who may not end it, before the end that counts.
       event('@b:test', NOON + MINUTE, endOf(pollId)),
-      event('@me:test', NOON + 3 * MINUTE, endOf(pollId)),
+      counted,
       // A second end by the same sender.
       event('@me:test', NOON + 4 * MINUTE, endOf(pollId)),
       // The end of a poll that is not loaded.
@@ -237,6 +240,51 @@ test('the end of a poll shows once, with the poll, when it is the end that count
     ),
     ['poll']
   );
+});
+
+test('the end of a poll shows on the very end that counts, after the poll', () => {
+  const pollBody = (endedBy: string, endEventId?: string): EventBody => ({
+    t: 'poll',
+    eventType: 'org.matrix.msc3381.poll.start',
+    content: {},
+    poll: {
+      question: 'Where to?',
+      kind: 'disclosed',
+      maxSelections: 1,
+      answers: [],
+      votes: [],
+      endTs: NOON + 3 * MINUTE,
+      endedBy,
+      ...(endEventId ? { endEventId } : {}),
+      hasBeenEdited: false,
+    },
+  });
+  const endOf = (pollEventId: string): EventBody => ({
+    t: 'pollEnd',
+    eventType: 'org.matrix.msc3381.poll.end',
+    content: {},
+    pollEventId,
+  });
+  const cards = (items: TimelineItem[]) =>
+    buildRows(items, SHOW_ALL)
+      .filter((row) => row.poll)
+      .map((row) => row.item.id);
+
+  // Two ends by whoever ended it: the card goes on the one that counts,
+  // even when the other comes first in the timeline.
+  const started = event('@me:test', NOON, pollBody('@me:test'));
+  const pollId = (started as EventItem).eventId as string;
+  const first = event('@me:test', NOON + 4 * MINUTE, endOf(pollId));
+  const counted = event('@me:test', NOON + 3 * MINUTE, endOf(pollId));
+  const poll = { ...started, body: pollBody('@me:test', (counted as EventItem).eventId) };
+  assert.deepEqual(cards([poll, first, counted]), [counted.id]);
+
+  // An end placed before its poll shows nothing.
+  assert.deepEqual(cards([counted, poll]), []);
+
+  // Our own end the homeserver has not acknowledged has no event ID yet.
+  const unsent = { ...event('@me:test', NOON + 3 * MINUTE, endOf(pollId)), eventId: undefined };
+  assert.deepEqual(cards([started, first, unsent]), [unsent.id]);
 });
 
 const picture = (body = 'pic.png', extra: Record<string, unknown> = {}): EventBody => ({

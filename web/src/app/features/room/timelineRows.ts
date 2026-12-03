@@ -94,21 +94,19 @@ export const buildRows = (
   let previous: EventItem | undefined;
   let markerPassed = false;
 
-  // The end of a poll shows the poll's final results, once: only the first
-  // end from whoever ended it in a way that counts, and only while the poll
-  // is loaded. Other ends (a second one, one by someone who may not end the
-  // poll) show nothing.
+  // The end of a poll shows the poll's final results, once: only the end
+  // that counts, after the poll and while it is loaded. Other ends (a second
+  // one, one by someone who may not end the poll) show nothing. Our own end
+  // the homeserver has not acknowledged has no event ID yet: it is the one
+  // of ours without one.
   const polls = new Map<string, EventItem>();
-  items.forEach((entry) => {
-    if (entry.kind === 'event' && entry.body.t === 'poll' && entry.eventId) {
-      polls.set(entry.eventId, entry);
-    }
-  });
   const endShown = new Set<string>();
   const pollOfEnd = (item: EventItem): EventItem | undefined => {
     if (item.body.t !== 'pollEnd') return undefined;
     const poll = polls.get(item.body.pollEventId);
     if (!poll || poll.body.t !== 'poll' || poll.body.poll.endedBy !== item.sender) return undefined;
+    const { endEventId } = poll.body.poll;
+    if (endEventId ? item.eventId !== endEventId : item.eventId) return undefined;
     if (endShown.has(item.body.pollEventId)) return undefined;
     endShown.add(item.body.pollEventId);
     return poll;
@@ -122,6 +120,7 @@ export const buildRows = (
       return;
     }
     const item = entry;
+    if (item.body.t === 'poll' && item.eventId) polls.set(item.eventId, item);
     if (!isShown(item, options)) return;
     const poll = pollOfEnd(item);
     if (item.body.t === 'pollEnd' && !poll) return;

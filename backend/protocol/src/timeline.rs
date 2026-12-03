@@ -275,6 +275,11 @@ pub struct PollState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub ended_by: Option<String>,
+    /// The event of the end that counts; absent while it is this device's
+    /// own end the homeserver has not acknowledged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub end_event_id: Option<String>,
     pub has_been_edited: bool,
 }
 
