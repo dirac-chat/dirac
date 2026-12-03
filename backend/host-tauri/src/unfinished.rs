@@ -19,7 +19,7 @@
 //! alone, and the note dropped.
 
 use std::{
-    fs::File,
+    fs::{File, TryLockError},
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
@@ -71,12 +71,7 @@ impl Journal {
             if made && let Some(parent) = self.base.parent() {
                 crate::save::sync_dir(parent)?;
             }
-            let file = std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(self.base.join(format!("{}.lock", self.run)))?;
-            file.try_lock().map_err(std::io::Error::other)?;
+            let file = take_lock(&self.base.join(format!("{}.lock", self.run)))?;
             crate::save::private_dir(&dir)?;
             crate::save::sync_dir(&self.base)?;
             *lock = Some(file);
@@ -143,10 +138,23 @@ impl Journal {
                 continue;
             }
             if !kind.is_dir() {
-                // A lock is removed with its run's folder; one without a
-                // folder may be a run between making the two, and stays.
-                if !name.ends_with(".lock") {
-                    let _ = std::fs::remove_file(&path);
+                match name.strip_suffix(".lock") {
+                    // A lock is removed with its run's folder, if it has
+                    // one. One without a folder goes once no run holds it:
+                    // a run that loses its lock before making its folder
+                    // makes the lock again (see `take_lock`).
+                    Some(run) => {
+                        let folder = std::fs::symlink_metadata(self.base.join(run));
+                        if matches!(&folder, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                            && let Ok(Some(lock)) = open_regular(&path)
+                            && lock.try_lock().is_ok()
+                        {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(&path);
+                    }
                 }
                 continue;
             }
@@ -168,6 +176,39 @@ impl Journal {
             let _ = std::fs::remove_dir_all(&path);
             let _ = std::fs::remove_file(&lock_path);
         }
+    }
+}
+
+/// Makes and locks the lock file of a run. Another instance's start can take
+/// it for an ended run's, hold it for a moment and remove it; the lock is
+/// then waited for, or made again, so a run never goes on without the lock
+/// that its folder's name stands for.
+fn take_lock(path: &Path) -> std::io::Result<File> {
+    for _ in 0..50 {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)?;
+        match file.try_lock() {
+            Ok(()) if still_named(path, &file) => return Ok(file),
+            Ok(()) | Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Err(std::io::Error::other(
+        "the lock of this run could not be taken",
+    ))
+}
+
+/// Whether `path` still names `file`: the file it names has the same
+/// identity, or (without identities) there is one. Only the run itself ever
+/// makes a file of its lock's name.
+fn still_named(path: &Path, file: &File) -> bool {
+    match (std::fs::symlink_metadata(path), file.metadata()) {
+        (Ok(named), Ok(held)) => named.is_file() && identity(&named) == identity(&held),
+        _ => false,
     }
 }
 
@@ -501,6 +542,50 @@ mod tests {
         assert!(!made.exists());
         #[cfg(not(unix))]
         assert!(made.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_lock_without_a_folder_goes_once_no_run_holds_it() {
+        let root = dir();
+        let base = root.join("unfinished-saves");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("gone.lock"), b"").unwrap();
+        // A run between making its lock and its folder.
+        let starting = File::create(base.join("starting.lock")).unwrap();
+        starting.try_lock().unwrap();
+        Journal::new(base.clone(), "new".to_owned()).clean();
+        assert!(!base.join("gone.lock").exists());
+        assert!(base.join("starting.lock").exists());
+        drop(starting);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_run_whose_lock_another_start_removed_makes_it_again() {
+        let root = dir();
+        let base = root.join("unfinished-saves");
+        std::fs::create_dir_all(&base).unwrap();
+        let path = base.join("run.lock");
+        // Another start holds the new lock, takes it for an ended run's and
+        // removes it.
+        let other = File::create(&path).unwrap();
+        other.try_lock().unwrap();
+        let remover = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                std::thread::sleep(Duration::from_millis(100));
+                std::fs::remove_file(&path).unwrap();
+                drop(other);
+            }
+        });
+        let journal = Journal::new(base.clone(), "run".to_owned());
+        journal.folder().unwrap();
+        remover.join().unwrap();
+        // The run holds a lock at the lock's name.
+        let held = File::open(&path).unwrap();
+        assert!(held.try_lock().is_err());
+        drop(journal);
         let _ = std::fs::remove_dir_all(root);
     }
 
