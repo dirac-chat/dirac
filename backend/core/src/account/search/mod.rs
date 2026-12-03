@@ -252,6 +252,9 @@ pub(crate) struct SearchIndex {
     cutoff: Mutex<Option<u64>>,
     /// The rooms picked for their history.
     picked: Mutex<HashSet<String>>,
+    /// The latest cut (`Op::Cuts`) this backend knows of: what is read
+    /// from now on is written under it.
+    cuts: std::sync::atomic::AtomicU64,
 }
 
 /// Who an index is for: the account's user ID and this device. A login
@@ -291,6 +294,7 @@ impl SearchIndex {
             settled: watch::channel(false).0,
             cutoff: Mutex::new(None),
             picked: Mutex::new(HashSet::new()),
+            cuts: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -414,9 +418,19 @@ impl SearchIndex {
 
     /// Runs a request that changes the index.
     async fn change(&self, op: Op) -> std::result::Result<Reply, IndexError> {
+        let cuts = matches!(op, Op::Leave { .. } | Op::Forget { .. } | Op::Reset { .. });
         let reply = self.run(op).await;
+        if cuts && let Ok(Reply::Count(cut)) = &reply {
+            self.cuts
+                .fetch_max(*cut, std::sync::atomic::Ordering::SeqCst);
+        }
         self.changed.send_modify(|n| *n += 1);
         reply
+    }
+
+    /// The cut what is read now is written under (`Op::Apply::seen`).
+    fn seen(&self) -> Option<u64> {
+        Some(self.cuts.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     /// Reads what the rest of the backend keeps of the index: whether it is
@@ -428,6 +442,10 @@ impl SearchIndex {
         }
         if let Ok(Reply::Rooms(rooms)) = self.run(Op::Picked).await {
             *self.picked.lock().unwrap() = rooms.into_iter().collect();
+        }
+        if let Ok(Reply::Count(cut)) = self.run(Op::Cuts).await {
+            self.cuts
+                .fetch_max(cut, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
@@ -460,6 +478,7 @@ impl SearchIndex {
         heads: Vec<Head>,
         progress: Option<Progress>,
         joined: Vec<String>,
+        seen: Option<u64>,
     ) {
         if changes.is_empty() && heads.is_empty() && progress.is_none() {
             return;
@@ -470,6 +489,7 @@ impl SearchIndex {
                 heads,
                 progress,
                 joined,
+                seen,
             })
             .await
         {
@@ -569,7 +589,18 @@ impl Active {
     pub(crate) async fn search_messages(&self, mut params: SearchParams) -> Result<SearchPage> {
         params.filter.rooms = self.joined_only(params.filter.rooms);
         match self.search.run(Op::Search(params)).await? {
-            Reply::Page(page) => Ok(page),
+            // A room left while the index searched is not shown either.
+            Reply::Page(mut page) => {
+                page.results.retain(|hit| {
+                    hit.event
+                        .get("room_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|room_id| {
+                            !self.joined_only(vec![room_id.to_owned()]).is_empty()
+                        })
+                });
+                Ok(page)
+            }
             _ => Err(unexpected()),
         }
     }
@@ -752,7 +783,7 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
 /// What the sync brought and the index has not taken in yet, in order.
 #[derive(Default)]
 struct Feed {
-    queue: Mutex<VecDeque<RoomUpdates>>,
+    queue: Mutex<VecDeque<Received>>,
     /// Some updates were let go: the queue was full.
     lost: std::sync::atomic::AtomicBool,
     /// The sync is over: nothing more comes.
@@ -760,17 +791,28 @@ struct Feed {
     ready: Notify,
 }
 
+/// One sync's updates, with the cut they were received under.
+struct Received {
+    updates: RoomUpdates,
+    seen: Option<u64>,
+}
+
 /// Moves what each sync brings into `feed` as it comes: the SDK keeps only
 /// a few syncs' worth for a reader that falls behind, and writing to the
 /// index can take a while.
-async fn drain(feed: &Feed, mut updates: broadcast::Receiver<RoomUpdates>) {
+async fn drain(
+    feed: &Feed,
+    mut updates: broadcast::Receiver<RoomUpdates>,
+    seen: impl Fn() -> Option<u64>,
+) {
     use std::sync::atomic::Ordering;
     loop {
         match updates.recv().await {
             Ok(updates) => {
+                let seen = seen();
                 let mut queue = feed.queue.lock().unwrap();
                 if queue.len() < QUEUED_UPDATES {
-                    queue.push_back(updates);
+                    queue.push_back(Received { updates, seen });
                 } else {
                     feed.lost.store(true, Ordering::Relaxed);
                 }
@@ -790,7 +832,10 @@ async fn drain(feed: &Feed, mut updates: broadcast::Receiver<RoomUpdates>) {
 
 async fn live(active: Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
     let feed = Feed::default();
-    futures_util::join!(drain(&feed, updates), take_in(&active, &feed));
+    futures_util::join!(
+        drain(&feed, updates, || active.search.seen()),
+        take_in(&active, &feed)
+    );
 }
 
 /// Takes in what each sync brings, from `feed`.
@@ -822,7 +867,7 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
             }
         }
         let next = feed.queue.lock().unwrap().pop_front();
-        let Some(updates) = next else {
+        let Some(Received { updates, seen }) = next else {
             if feed.closed.load(Ordering::Relaxed) {
                 return;
             }
@@ -895,7 +940,7 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
                 }
             }
         }
-        search.apply(changes, heads, None, joined).await;
+        search.apply(changes, heads, None, joined, seen).await;
         if gaps {
             search.wake.notify_one();
         }
@@ -961,6 +1006,7 @@ fn not_there(room: Option<&Room>) -> Option<String> {
 
 /// Fetches one page of a job.
 async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), String> {
+    let seen = active.search.seen();
     let (room_id, token, epoch) = match job {
         Job::Back {
             room_id,
@@ -1024,6 +1070,7 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), String> {
             head.into_iter().collect(),
             Some(progress),
             Vec::new(),
+            seen,
         )
         .await;
     Ok(())
@@ -1125,7 +1172,9 @@ async fn history(active: Arc<Active>) {
 }
 
 /// Reads again the events that waited for their keys.
-async fn unseal(active: &Active, sealed: Vec<Sealed>) {
+/// Reads sealed events that were read from the index under the cut
+/// `seen`.
+async fn unseal(active: &Active, sealed: Vec<Sealed>, seen: Option<u64>) {
     if sealed.is_empty() {
         return;
     }
@@ -1169,7 +1218,7 @@ async fn unseal(active: &Active, sealed: Vec<Sealed>) {
     }
     active
         .search
-        .apply(changes, Vec::new(), None, Vec::new())
+        .apply(changes, Vec::new(), None, Vec::new(), seen)
         .await;
     if !still.is_empty() {
         let _ = active
@@ -1213,12 +1262,13 @@ async fn keys(active: Arc<Active>) {
                         after: after.clone(),
                         limit: SEALED_PAGE,
                     };
+                    let seen = search.seen();
                     let Ok(Reply::Sealed(page)) = search.run(op).await else {
                         break;
                     };
                     let more = page.len() == SEALED_PAGE as usize;
                     after = page.last().map(|sealed| sealed.event_id.clone());
-                    unseal(&active, page).await;
+                    unseal(&active, page, seen).await;
                     if !more {
                         break;
                     }
@@ -1228,8 +1278,9 @@ async fn keys(active: Arc<Active>) {
                 let op = Op::SealedToRetry {
                     limit: RETRY_SEALED,
                 };
+                let seen = search.seen();
                 if let Ok(Reply::Sealed(sealed)) = search.run(op).await {
-                    unseal(&active, sealed).await;
+                    unseal(&active, sealed, seen).await;
                 }
             }
         }
@@ -1389,7 +1440,7 @@ mod tests {
             drop(sync);
         };
         // Nothing takes from the feed meanwhile, as when the index is busy.
-        futures_util::join!(drain(&feed, updates), syncs);
+        futures_util::join!(drain(&feed, updates, || None), syncs);
         assert_eq!(feed.queue.lock().unwrap().len(), 50);
         assert!(!feed.lost.load(Ordering::Relaxed));
         assert!(feed.closed.load(Ordering::Relaxed));

@@ -445,6 +445,7 @@ fn called_off_pages_and_left_rooms_write_nothing() {
             epoch,
         }),
         joined: Vec::new(),
+        seen: None,
     };
     let epoch_of = |job: Option<Job>| match job {
         Some(Job::Back { epoch, .. } | Job::Gap { epoch, .. }) => epoch,
@@ -527,6 +528,7 @@ fn called_off_pages_and_left_rooms_write_nothing() {
             heads: Vec::new(),
             progress: None,
             joined: vec![OTHER.to_owned()],
+            seen: None,
         })
         .unwrap();
     assert_eq!(find(&index, filter("leaving")), ids(&["$8", "$6"]));
@@ -974,6 +976,7 @@ fn a_request_asked_twice_counts_once() {
                 heads: heads.clone(),
                 progress: None,
                 joined: Vec::new(),
+                seen: None,
             })
             .unwrap();
     }
@@ -1099,7 +1102,9 @@ fn an_index_from_before_the_waiting_limit_opens() {
         // As schema 3 had it.
         index
             .conn
-            .execute_batch("ALTER TABLE sealed DROP COLUMN stored; PRAGMA user_version = 3;")
+            .execute_batch(
+                "ALTER TABLE sealed DROP COLUMN stored; DROP TABLE cuts; PRAGMA user_version = 3;",
+            )
             .unwrap();
     }
     let index = Index::open(&path, Journal::Wal).unwrap();
@@ -1231,4 +1236,158 @@ fn an_index_is_its_owners_alone() {
     let mut chosen = Index::in_memory().unwrap();
     chosen.handle(Op::SetEnabled(false)).unwrap();
     assert!(!chosen.claim("@bob:test DEVICEB").unwrap());
+}
+
+#[test]
+fn what_was_read_before_a_room_was_cut_stays_out() {
+    let mut index = Index::in_memory().unwrap();
+    let cuts = |index: &mut Index| match index.handle(Op::Cuts).unwrap() {
+        Reply::Count(n) => n,
+        other => panic!("{other:?}"),
+    };
+    let write = |index: &mut Index, seen: u64, changes: Vec<Change>, joined: Vec<String>| {
+        index
+            .handle(Op::Apply {
+                changes,
+                heads: vec![],
+                progress: None,
+                joined,
+                seen: Some(seen),
+            })
+            .unwrap();
+    };
+    let first = cuts(&mut index);
+    write(
+        &mut index,
+        first,
+        vec![Change::Message(message("$1", ROOM, ALICE, 1, "kept apart"))],
+        vec![],
+    );
+    // A message decrypted from before the room's deletion, written after
+    // it, does not bring its text back; one read after it is taken.
+    let before = cuts(&mut index);
+    let Reply::Count(cut) = index
+        .handle(Op::Forget {
+            room_id: ROOM.to_owned(),
+        })
+        .unwrap()
+    else {
+        panic!("a forget answers its cut");
+    };
+    assert_eq!(cut, before + 1);
+    write(
+        &mut index,
+        before,
+        vec![Change::Message(message(
+            "$2",
+            ROOM,
+            ALICE,
+            2,
+            "kept apart again",
+        ))],
+        vec![],
+    );
+    assert_eq!(find(&index, filter("kept")), Vec::<String>::new());
+    write(
+        &mut index,
+        cut,
+        vec![Change::Message(message("$3", ROOM, ALICE, 3, "kept anew"))],
+        vec![],
+    );
+    assert_eq!(find(&index, filter("kept")), ids(&["$3"]));
+
+    // A sync that said the account was in a room, read before it left,
+    // does not open it again.
+    let before = cuts(&mut index);
+    index
+        .handle(Op::Leave {
+            room_id: ROOM.to_owned(),
+            forget: false,
+        })
+        .unwrap();
+    write(
+        &mut index,
+        before,
+        vec![Change::Message(message("$4", ROOM, ALICE, 4, "kept late"))],
+        vec![ROOM.to_owned()],
+    );
+    let after = cuts(&mut index);
+    write(
+        &mut index,
+        after,
+        vec![Change::Message(message(
+            "$5",
+            ROOM,
+            ALICE,
+            5,
+            "kept closed",
+        ))],
+        vec![],
+    );
+    assert_eq!(text_of(&index, "$4"), None);
+    assert_eq!(text_of(&index, "$5"), None, "the room stayed open");
+
+    // Nothing read before a reset is written after it, but a redaction is
+    // taken whenever it was read.
+    let mut index = Index::in_memory().unwrap();
+    let before = cuts(&mut index);
+    index.handle(Op::Reset { keep_picks: false }).unwrap();
+    write(
+        &mut index,
+        before,
+        vec![Change::Message(message(
+            "$6",
+            OTHER,
+            ALICE,
+            6,
+            "kept reset",
+        ))],
+        vec![],
+    );
+    assert_eq!(text_of(&index, "$6"), None);
+    let after = cuts(&mut index);
+    write(
+        &mut index,
+        after,
+        vec![Change::Message(message(
+            "$7",
+            ROOM,
+            ALICE,
+            7,
+            "kept redacted",
+        ))],
+        vec![],
+    );
+    index
+        .handle(Op::Forget {
+            room_id: ROOM.to_owned(),
+        })
+        .unwrap();
+    write(
+        &mut index,
+        after,
+        vec![Change::Redaction {
+            room_id: ROOM.to_owned(),
+            event_id: "$8".to_owned(),
+        }],
+        vec![],
+    );
+    let last = cuts(&mut index);
+    write(
+        &mut index,
+        last,
+        vec![Change::Message(message(
+            "$8",
+            ROOM,
+            ALICE,
+            8,
+            "kept redacted",
+        ))],
+        vec![],
+    );
+    assert_eq!(
+        text_of(&index, "$8"),
+        None,
+        "the redaction read before the cut was lost"
+    );
 }

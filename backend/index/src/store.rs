@@ -38,7 +38,7 @@ pub use rusqlite::Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// The version of the schema this code writes.
-const SCHEMA: i64 = 4;
+const SCHEMA: i64 = 5;
 /// How long a sealed event waits for its key at most: milliseconds.
 const SEALED_MAX_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// How many sealed events wait at most; beyond that the oldest go.
@@ -167,6 +167,8 @@ CREATE INDEX gaps_room ON gaps (room_id);
 /// Rooms the account left: they take no changes but redactions until a sync
 /// says the account is in them again.
 const CLOSED_SQL: &str = "CREATE TABLE closed (room_id TEXT PRIMARY KEY) WITHOUT ROWID;";
+/// The latest cut (`Op::Cuts`) of each room left, forgotten or deleted.
+const CUTS_SQL: &str = "CREATE TABLE IF NOT EXISTS cuts (room_id TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;";
 
 /// How the database keeps its journal: write-ahead where the file system
 /// allows it (not in a browser's private file system).
@@ -270,6 +272,7 @@ impl Index {
             tx.execute_batch(SCHEMA_SQL)?;
             tx.execute_batch(&fts)?;
             tx.execute_batch(CLOSED_SQL)?;
+            tx.execute_batch(CUTS_SQL)?;
         } else if version == 1 {
             // Version 1 deleted by tombstones, which left the words behind.
             tx.execute_batch("DROP TABLE fts")?;
@@ -294,6 +297,9 @@ impl Index {
                  UPDATE sealed SET stored = {};",
                 now_ms()
             ))?;
+        }
+        if (1..=4).contains(&version) {
+            tx.execute_batch(CUTS_SQL)?;
         }
         tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()
@@ -322,14 +328,16 @@ impl Index {
                 heads,
                 progress,
                 joined,
+                seen,
             } => {
-                self.apply_in(&changes, &heads, progress.as_ref(), &joined)?;
+                self.apply_in(&changes, &heads, progress.as_ref(), &joined, seen)?;
                 Reply::Done
             }
             Op::Leave { room_id, forget } => {
                 self.leave(&room_id, forget)?;
-                Reply::Done
+                Reply::Count(self.cut(Some(&room_id))?)
             }
+            Op::Cuts => Reply::Count(self.meta_number("cut_seq")?),
             Op::Picked => Reply::Rooms(self.picked()?),
             Op::Pick { room_id, picked } => {
                 self.pick(&room_id, picked)?;
@@ -337,11 +345,11 @@ impl Index {
             }
             Op::Forget { room_id } => {
                 self.forget(&room_id)?;
-                Reply::Done
+                Reply::Count(self.cut(Some(&room_id))?)
             }
             Op::Reset { keep_picks } => {
                 self.reset(keep_picks)?;
-                Reply::Done
+                Reply::Count(self.cut(None)?)
             }
             Op::AddGap { room_id, token } => {
                 self.add_gap(&room_id, token.as_deref())?;
@@ -392,7 +400,12 @@ impl Index {
             Op::Message(params) => Reply::Hit(self.message(&params)?),
             Op::Destroy => {
                 self.reset(false)?;
+                // The cuts outlive the rest: what was read before this
+                // stays out of whatever is made here next.
+                let cut = self.meta_number("cut_seq")?;
                 self.conn.execute("DELETE FROM meta", [])?;
+                self.set_meta("cut_seq", &cut.to_string())?;
+                self.cut(None)?;
                 Reply::Done
             }
             // The owner closes the index by dropping it.
@@ -415,13 +428,39 @@ impl Index {
         Ok(())
     }
 
+    fn meta_number(&self, key: &str) -> Result<u64> {
+        Ok(self
+            .meta(key)?
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0))
+    }
+
+    /// Makes a cut (`Op::Cuts`) for `room`, or for every room, and
+    /// answers its number.
+    fn cut(&mut self, room: Option<&str>) -> Result<u64> {
+        let seq = self.meta_number("cut_seq")? + 1;
+        self.set_meta("cut_seq", &seq.to_string())?;
+        match room {
+            Some(room) => {
+                self.conn.execute(
+                    "INSERT INTO cuts (room_id, seq) VALUES (?1, ?2) \
+                     ON CONFLICT (room_id) DO UPDATE SET seq = excluded.seq",
+                    params![room, seq as i64],
+                )?;
+            }
+            None => self.set_meta("reset_seq", &seq.to_string())?,
+        }
+        Ok(seq)
+    }
+
     /// See [`Op::Claim`].
     pub fn claim(&mut self, owner: &str) -> Result<bool> {
         if let Some(current) = self.meta("owner")? {
             return Ok(current == owner);
         }
         let used: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM meta) OR EXISTS (SELECT 1 FROM rooms) \
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key NOT IN ('cut_seq', 'reset_seq')) \
+             OR EXISTS (SELECT 1 FROM rooms) \
              OR EXISTS (SELECT 1 FROM messages) OR EXISTS (SELECT 1 FROM sealed) \
              OR EXISTS (SELECT 1 FROM redacted) OR EXISTS (SELECT 1 FROM gaps)",
             [],
@@ -468,7 +507,7 @@ impl Index {
         heads: &[Head],
         progress: Option<&Progress>,
     ) -> Result<()> {
-        self.apply_in(changes, heads, progress, &[])
+        self.apply_in(changes, heads, progress, &[], None)
     }
 
     fn apply_in(
@@ -477,7 +516,12 @@ impl Index {
         heads: &[Head],
         progress: Option<&Progress>,
         joined: &[String],
+        seen: Option<u64>,
     ) -> Result<()> {
+        // What was read before the index was reset is dropped whole.
+        if seen.is_some_and(|seen| seen < self.meta_number("reset_seq").unwrap_or(0)) {
+            return Ok(());
+        }
         let epoch = self.epoch()?;
         let enabled = self.enabled()?;
         let tx = self.conn.transaction()?;
@@ -507,11 +551,30 @@ impl Index {
         if !current {
             return Ok(());
         }
+        // A room cut (left, forgotten or deleted) after the changes were
+        // read takes none of them: they say what it said before.
+        let cut_since = |tx: &Transaction<'_>, room: &str| -> Result<bool> {
+            let Some(seen) = seen else {
+                return Ok(false);
+            };
+            let cut: Option<i64> = tx
+                .prepare_cached("SELECT seq FROM cuts WHERE room_id = ?1")?
+                .query_row([room], |r| r.get(0))
+                .optional()?;
+            Ok(cut.is_some_and(|cut| cut as u64 > seen))
+        };
         for room in joined {
+            if cut_since(&tx, room)? {
+                continue;
+            }
             tx.prepare_cached("DELETE FROM closed WHERE room_id = ?1")?
                 .execute([room])?;
         }
         for change in changes {
+            // What removes text is always taken.
+            if !matches!(change, Change::Redaction { .. }) && cut_since(&tx, change_room(change))? {
+                continue;
+            }
             // While indexing is off, and in a room the account left, only
             // what removes text is taken.
             if !matches!(change, Change::Redaction { .. })

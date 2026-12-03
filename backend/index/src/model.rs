@@ -209,7 +209,16 @@ pub enum Op {
         /// joined again takes changes again.
         #[serde(default)]
         joined: Vec<String>,
+        /// The cut (`Op::Cuts`) the changes were read under: what a room
+        /// says from before it was left, forgotten or deleted, or the index
+        /// reset, since then is dropped, and so is its word that the
+        /// account is in it. None takes everything, as for tests.
+        #[serde(default)]
+        seen: Option<u64>,
     },
+    /// The latest cut: `Reply::Count`. Every leave, forget, deletion of a
+    /// room and reset is one, and answers with its number.
+    Cuts,
     /// The rooms picked for their history.
     Picked,
     Pick {
