@@ -115,6 +115,9 @@ fn backoff(failures: u32) -> u64 {
 struct FetchFailure {
     message: String,
     wait_ms: Option<u64>,
+    /// The homeserver limited the rate (429, `M_LIMIT_EXCEEDED`): it is
+    /// asked for no history at all until the wait is over.
+    limited: bool,
 }
 
 impl From<String> for FetchFailure {
@@ -122,7 +125,39 @@ impl From<String> for FetchFailure {
         Self {
             message,
             wait_ms: None,
+            limited: false,
         }
+    }
+}
+
+/// Holds every history request back while the homeserver limits the rate:
+/// a limit is the homeserver's, not one room's, and the next room asked
+/// would only be limited too.
+#[derive(Debug, Default)]
+struct Hold {
+    /// Until when no page is asked for.
+    until: u64,
+    /// Limits in a row, for the back-off when the homeserver gives no wait.
+    limits: u32,
+}
+
+impl Hold {
+    /// Takes the outcome of a page: a limit holds everything until the
+    /// homeserver's wait, or the back-off when it gives none or a shorter
+    /// one, is over; any answer that is no limit ends the run of them.
+    fn after(&mut self, now: u64, failure: Option<&FetchFailure>) {
+        match failure {
+            Some(failure) if failure.limited => {
+                self.limits += 1;
+                self.until = self.until.max(retry_at(now, self.limits, failure.wait_ms));
+            }
+            _ => self.limits = 0,
+        }
+    }
+
+    /// How long the next request waits at `now`.
+    fn left(&self, now: u64) -> Option<Duration> {
+        (self.until > now).then(|| Duration::from_millis(self.until - now))
     }
 }
 
@@ -1458,8 +1493,9 @@ fn not_there(room: Option<&Room>) -> Option<String> {
 }
 
 /// Asks the homeserver for one page of a room's history from `token`,
-/// backwards, once: a homeserver that limits the rate, or does not answer,
-/// gets the job's back-off rather than holding every room up.
+/// backwards, once: a homeserver that does not answer gets the job's
+/// back-off, and one that limits the rate holds every room's (`Hold`),
+/// rather than the SDK waiting it out behind the scenes.
 async fn page_of(
     client: &matrix_sdk::Client,
     room_id: &matrix_sdk::ruma::RoomId,
@@ -1478,6 +1514,10 @@ async fn page_of(
         .map_err(|e| {
             let error = crate::error::IntoBackendError::into_backend_error(e);
             FetchFailure {
+                limited: error
+                    .matrix
+                    .as_ref()
+                    .is_some_and(|m| m.status == 429 || m.errcode == "M_LIMIT_EXCEEDED"),
                 wait_ms: error
                     .matrix
                     .as_ref()
@@ -1601,12 +1641,17 @@ async fn history(active: Arc<Active>) {
     let mut enabled = search.enabled.subscribe();
     let mut settled = search.settled.subscribe();
     let mut failures: HashMap<String, u32> = HashMap::new();
+    let mut hold = Hold::default();
     loop {
         if !(*enabled.borrow_and_update() && *settled.borrow_and_update()) {
             tokio::select! {
                 changed = enabled.changed() => if changed.is_err() { return },
                 changed = settled.changed() => if changed.is_err() { return },
             }
+            continue;
+        }
+        if let Some(left) = hold.left(now_ms()) {
+            sleep(left).await;
             continue;
         }
         let now = now_ms();
@@ -1625,11 +1670,15 @@ async fn history(active: Arc<Active>) {
         let room_id = match &job {
             Job::Back { room_id, .. } | Job::Gap { room_id, .. } => room_id.clone(),
         };
-        match fetch(&active, &job).await {
+        let fetched = fetch(&active, &job).await;
+        hold.after(now_ms(), fetched.as_ref().err());
+        match fetched {
             Ok(()) => {
                 failures.remove(&room_id);
             }
-            Err(FetchFailure { message, wait_ms }) => {
+            Err(FetchFailure {
+                message, wait_ms, ..
+            }) => {
                 let count = failures.entry(room_id.clone()).or_default();
                 *count += 1;
                 let count = *count;
@@ -2392,6 +2441,7 @@ mod tests {
         // One request, no storm of them.
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         assert_eq!(failure.wait_ms, Some(90_000));
+        assert!(failure.limited);
         // The room is tried again once the homeserver's wait is over, when
         // that is longer than its back-off; the job starts from the same
         // token then (`a_picked_room_walks_back_then_fills_what_syncs_skip`
@@ -2399,6 +2449,33 @@ mod tests {
         assert_eq!(retry_at(1_000, 1, failure.wait_ms), 91_000);
         assert_eq!(retry_at(1_000, 1, Some(5_000)), 31_000);
         assert_eq!(retry_at(1_000, 1, None), 31_000);
+    }
+
+    #[test]
+    fn a_limit_holds_every_room_s_history() {
+        let limit = |wait_ms| FetchFailure {
+            message: "Too many requests".to_owned(),
+            wait_ms,
+            limited: true,
+        };
+        let mut hold = Hold::default();
+        assert_eq!(hold.left(1_000), None);
+        // A room's page is limited: the next room's waits as long.
+        hold.after(1_000, Some(&limit(Some(90_000))));
+        assert_eq!(hold.left(1_000), Some(Duration::from_millis(90_000)));
+        assert_eq!(hold.left(61_000), Some(Duration::from_millis(30_000)));
+        assert_eq!(hold.left(91_000), None);
+        // Limited again with no wait given: the back-off, longer each time.
+        hold.after(91_000, Some(&limit(None)));
+        assert_eq!(hold.left(91_000), Some(Duration::from_millis(60_000)));
+        // Another failure is that room's alone and holds nothing more.
+        let mut other = Hold::default();
+        other.after(1_000, Some(&FetchFailure::from("no answer".to_owned())));
+        assert_eq!(other.left(1_000), None);
+        // An answer ends the run of limits.
+        hold.after(151_000, None);
+        hold.after(151_000, Some(&limit(None)));
+        assert_eq!(hold.left(151_000), Some(Duration::from_millis(30_000)));
     }
 
     #[cfg(not(target_family = "wasm"))]
