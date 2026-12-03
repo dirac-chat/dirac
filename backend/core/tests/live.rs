@@ -8328,8 +8328,9 @@ async fn a_homeserver_without_presence_costs_one_look() {
         let window = ui
             .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
             .await;
-        let users: Vec<String> = (0..8).map(|n| format!("@nobody-{n}:{server}")).collect();
-        let _shown = ui
+        let mut users: Vec<String> = (0..8).map(|n| format!("@nobody-{n}:{server}")).collect();
+        users.push(viewer.clone());
+        let shown = ui
             .subscribe::<p::PresenceStream>(
                 Some(&viewer),
                 p::presence::PresenceParams {
@@ -8343,6 +8344,10 @@ async fn a_homeserver_without_presence_costs_one_look() {
         })
         .await;
         tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        // The account itself shows no presence: nothing made up from what
+        // it told stays once the homeserver is found to keep none.
+        let own = presence_of(ui.replica(shown), &viewer);
+        assert!(own.as_deref().is_none_or(|p| p == "unknown"), "{own:?}");
         // Read the account's own, tell it, read it back; or one refusal.
         // Every failed change costs a read and the change again.
         let expected = if synapse_like { 3 + 2 * failing } else { 1 };

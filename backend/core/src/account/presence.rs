@@ -267,8 +267,9 @@ struct Schedule {
     unanswered_since: Option<Instant>,
     /// Every answer was made stale for an [`OUTAGE`] that is not over yet.
     outage: bool,
-    /// What the streams are to show of answers made stale.
-    expired: Vec<UserPresence>,
+    /// What the streams are to show of answers changed outside a check:
+    /// made stale, or cleared.
+    pending: Vec<UserPresence>,
     /// The homeserver keeps no presence: nothing is asked again.
     disabled: bool,
     uses: u64,
@@ -435,6 +436,10 @@ impl Schedule {
     /// now if it changed.
     fn answered(&mut self, user: &UserId, outcome: Outcome, now: Instant) -> Option<UserPresence> {
         self.in_flight.remove(user);
+        if matches!(outcome, Outcome::Disabled) {
+            self.disable();
+            return None;
+        }
         let entry = self.entries.entry(user.to_owned()).or_default();
         let before = entry.known.clone().map(|k| (k, entry.stale));
         match outcome {
@@ -465,9 +470,7 @@ impl Schedule {
                 self.failures = self.failures.saturating_add(1);
                 self.paused_until = Some(now + backoff(self.failures, FIRST_BACKOFF));
             }
-            Outcome::Disabled => {
-                self.disabled = true;
-            }
+            Outcome::Disabled => unreachable!("handled above"),
         }
         let after = entry.known.clone().map(|k| (k, entry.stale));
         let changed = match (&before, &after) {
@@ -484,16 +487,21 @@ impl Schedule {
         changed.then(|| shown(user, entry)).flatten()
     }
 
-    /// Records what the account just told its homeserver about itself, so
-    /// that a list showing the account follows at once instead of at its
-    /// next check. A check of the account under way stays under way.
-    fn told(&mut self, user: &UserId, known: Known, now: Instant) -> Option<UserPresence> {
-        let in_flight = self.in_flight.contains(user);
-        let changed = self.answered(user, Outcome::Known(known), now);
-        if in_flight {
-            self.in_flight.insert(user.to_owned());
+    /// The homeserver keeps no presence: nothing is asked again, and every
+    /// answer shown is cleared, so that none from before stays.
+    fn disable(&mut self) {
+        self.disabled = true;
+        for (user, entry) in &mut self.entries {
+            if entry
+                .known
+                .as_ref()
+                .is_some_and(|k| k.presence != PresenceState::Unknown)
+            {
+                entry.known = Some(nothing_known());
+                entry.stale = false;
+                self.pending.extend(shown(user, entry));
+            }
         }
-        changed
     }
 
     /// Marks every answer stale: checks went unanswered for an [`OUTAGE`].
@@ -502,7 +510,7 @@ impl Schedule {
         for (user, entry) in &mut self.entries {
             if entry.known.is_some() && !entry.stale {
                 entry.stale = true;
-                self.expired.extend(shown(user, entry));
+                self.pending.extend(shown(user, entry));
             }
         }
     }
@@ -867,8 +875,18 @@ impl Presence {
     }
 
     fn disabled(&self) {
-        self.schedule.lock().unwrap().disabled = true;
-        self.own_shown.send_modify(|own| own.disabled = true);
+        let cleared = {
+            let mut schedule = self.schedule.lock().unwrap();
+            schedule.disable();
+            std::mem::take(&mut schedule.pending)
+        };
+        for answer in cleared {
+            let _ = self.answers.send(answer);
+        }
+        self.own_shown.send_modify(|own| {
+            own.disabled = true;
+            own.presence = PresenceState::Unknown;
+        });
         self.wake.notify_one();
         self.own_wake.notify_one();
     }
@@ -890,7 +908,7 @@ pub(crate) async fn check_task(active: Arc<Active>) {
                 Next::Check(user, kind) => schedule.sent(user, *kind, now),
                 Next::Until(_) | Next::Idle => {}
             }
-            (next, std::mem::take(&mut schedule.expired))
+            (next, std::mem::take(&mut schedule.pending))
         };
         for answer in expired {
             let _ = presence.answers.send(answer);
@@ -1330,23 +1348,9 @@ async fn tell(active: &Active, state: PresenceState) {
                 }
                 probe
             };
+            // Lists show the account as the homeserver answers for it, read
+            // back right after the first tell: nothing made up here.
             presence.own_shown.send_modify(|own| own.presence = state);
-            let known = Known {
-                presence: state,
-                status_msg,
-                currently_active: state == PresenceState::Online,
-                last_active_ts: Some(now_ms()),
-                checked_ts: now_ms(),
-            };
-            let changed =
-                presence
-                    .schedule
-                    .lock()
-                    .unwrap()
-                    .told(&active.user_id, known, Instant::now());
-            if let Some(changed) = changed {
-                let _ = presence.answers.send(changed);
-            }
             tracing::debug!(?state, "own presence told");
             if probe {
                 turn(presence).await;
@@ -1835,7 +1839,7 @@ mod tests {
             };
             run(&mut schedule, down, Duration::from_secs(60), failing);
             assert!(schedule.entries.values().any(|e| !e.stale));
-            assert!(schedule.expired.is_empty());
+            assert!(schedule.pending.is_empty());
             run(
                 &mut schedule,
                 down + Duration::from_secs(60),
@@ -1848,9 +1852,9 @@ mod tests {
                     .values()
                     .all(|e| e.stale && e.known.is_some())
             );
-            let expired: HashSet<_> = schedule.expired.iter().map(|p| p.user_id.clone()).collect();
+            let expired: HashSet<_> = schedule.pending.iter().map(|p| p.user_id.clone()).collect();
             assert!(expired.len() >= 8, "{expired:?}");
-            assert!(schedule.expired.iter().all(|p| p.stale));
+            assert!(schedule.pending.iter().all(|p| p.stale));
             // Back: an answer is current again.
             failure.borrow_mut().take();
             let back = down + Duration::from_secs(20 * 60);
@@ -1949,34 +1953,38 @@ mod tests {
     }
 
     #[test]
-    fn what_the_account_tells_shows_at_once() {
+    fn a_homeserver_found_without_presence_clears_what_was_shown() {
         let mut schedule = Schedule::default();
-        let me = user(0);
-        demand(&mut schedule, vec![me.clone()], vec![]);
-        let start = Instant::now();
-        assert_eq!(
-            schedule.next(start, OwnView::default()),
-            Next::Check(me.clone(), Kind::Fill)
-        );
-        schedule.sent(&me, Kind::Fill, start);
-        let Outcome::Known(offline) = state(PresenceState::Offline) else {
-            unreachable!()
-        };
-        let mut online = offline.clone();
-        online.presence = PresenceState::Online;
-        let shown = schedule.told(&me, online, start).expect("a change");
-        assert_eq!(shown.presence, PresenceState::Online);
-        assert!(
-            schedule.in_flight.contains(&me),
-            "the check under way stays"
-        );
-        // The check's answer comes later and counts as usual.
+        demand(&mut schedule, vec![], (0..5).map(user).collect());
+        run(&mut schedule, Instant::now(), Duration::from_secs(5), |u| {
+            state(if number(u) < 3 {
+                PresenceState::Online
+            } else {
+                PresenceState::Unknown
+            })
+        });
+        assert!(schedule.pending.is_empty());
+        // Found out later (the account's own presence read back): every
+        // badge shown from before goes.
+        schedule.disable();
+        let cleared: HashSet<_> = schedule.pending.iter().map(|p| p.user_id.clone()).collect();
+        assert_eq!(cleared.len(), 3, "{cleared:?}");
         assert!(
             schedule
-                .answered(&me, Outcome::Known(offline), start)
-                .is_some()
+                .pending
+                .iter()
+                .all(|p| p.presence == PresenceState::Unknown)
         );
-        assert!(!schedule.in_flight.contains(&me));
+        assert!(
+            schedule
+                .entries
+                .values()
+                .all(|e| e.known.as_ref().unwrap().presence == PresenceState::Unknown)
+        );
+        assert_eq!(
+            schedule.next(Instant::now(), OwnView::default()),
+            Next::Idle
+        );
     }
 
     #[test]
