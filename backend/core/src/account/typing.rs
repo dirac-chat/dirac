@@ -166,11 +166,11 @@ impl Notices {
 mod tests {
     use super::*;
 
-    /// Runs `notices` with a homeserver that records what it is told.
-    fn sent() -> (
-        Arc<Mutex<Vec<bool>>>,
-        impl Fn(bool) -> std::future::Ready<Result<()>>,
-    ) {
+    /// What the homeserver was told: a start is `true`.
+    type Told = Arc<Mutex<Vec<bool>>>;
+
+    /// A homeserver that records what it is told.
+    fn sent() -> (Told, impl Fn(bool) -> std::future::Ready<Result<()>>) {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let record = sent.clone();
         (sent, move |typing| {

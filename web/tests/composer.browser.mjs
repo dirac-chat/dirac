@@ -280,13 +280,11 @@ const run = async (page) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   done.uploadBoardHeight = true;
 
-  // A sticker sent as a reply inside a thread goes into the thread.
+  // A sticker sent as a reply inside a thread goes into the thread, as an
+  // explicit reply that mentions the one answered.
   const asked = await friend.send(workshop, 'which plank?');
   const starter = timeline.locator(`[data-message-id="${asked}"]`);
   await starter.waitFor(PATIENCE);
-  await starter.hover();
-  await starter.getByRole('button', { name: 'Reply in thread' }).click();
-  await page.getByTestId('thread-header').waitFor(PATIENCE);
   const answer = await friend.sendEvent(workshop, 'm.room.message', {
     msgtype: 'm.text',
     body: 'the long one, surely',
@@ -297,73 +295,97 @@ const run = async (page) => {
       'm.in_reply_to': { event_id: asked },
     },
   });
+  const threadHeader = page.getByTestId('thread-header');
+  const openAsked = async () => {
+    await timeline.locator(`[data-thread-root="${asked}"]`).click(PATIENCE);
+    await threadHeader.waitFor(PATIENCE);
+  };
+  const backToTheRoom = async () => {
+    await page.getByRole('button', { name: 'Back to the room' }).click();
+    await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
+  };
+  /** What the user sends next, as the homeserver has it. */
+  const nextSent = async (send) => {
+    const before = new Set((await friend.latest(workshop, 20)).map((event) => event.event_id));
+    await send();
+    return eventually(async () =>
+      (await friend.latest(workshop, 20)).find(
+        (event) => event.sender === me.userId && !before.has(event.event_id)
+      )
+    );
+  };
+  /** A reply into the `asked` thread to `target`, as v1.9.3 sent one. */
+  const assertThreadReply = (sent, target) => {
+    const where = sent.content['m.relates_to'] ?? {};
+    const described = `${sent.type}: ${JSON.stringify(sent.content)}`;
+    assert.equal(where.rel_type, 'm.thread', `left the thread: ${described}`);
+    assert.equal(where.event_id, asked, described);
+    assert.equal(where['m.in_reply_to']?.event_id, target, described);
+    assert.equal(where.is_falling_back, false, described);
+    assert.ok(sent.content['m.mentions']?.user_ids?.includes(friend.userId), described);
+  };
+  await openAsked();
   // By its ID: replies to it quote its text.
   const answerRow = timeline.locator(`[data-message-id="${answer}"]`);
   await answerRow.waitFor(PATIENCE);
   await answerRow.hover();
   await answerRow.getByRole('button', { name: 'Reply', exact: true }).click();
   await page.getByRole('button', { name: 'Cancel reply' }).waitFor();
-  await page.getByRole('button', { name: 'Stickers', exact: true }).click();
-  await page.getByRole('button', { name: 'a plank emoji', exact: true }).click(PATIENCE);
-  const sticker = await eventually(async () =>
-    (
-      await friend.latest(workshop, 20)
-    ).find((event) => event.type === 'm.sticker' && event.sender === me.userId)
-  );
-  const relation = sticker.content['m.relates_to'] ?? {};
-  assert.equal(
-    relation.rel_type,
-    'm.thread',
-    `the sticker left the thread: ${JSON.stringify(relation)}`
-  );
-  assert.equal(relation.event_id, asked);
-  assert.equal(relation['m.in_reply_to']?.event_id, answer);
-  await page.getByRole('button', { name: 'Back to the room' }).click();
-  await page.getByTestId('thread-header').waitFor({ state: 'detached', ...PATIENCE });
-
-  // A reply started in the thread still goes into it when the user is back in
-  // the room before sending, a sticker and text alike.
-  const replyFromTheRoom = async (send) => {
-    await starter.hover();
-    await starter.getByRole('button', { name: 'Reply in thread' }).click();
-    await page.getByTestId('thread-header').waitFor(PATIENCE);
-    await answerRow.waitFor(PATIENCE);
-    await answerRow.hover();
-    await answerRow.getByRole('button', { name: 'Reply', exact: true }).click();
-    await page.getByRole('button', { name: 'Back to the room' }).click();
-    await page.getByTestId('thread-header').waitFor({ state: 'detached', ...PATIENCE });
-    await page.getByRole('button', { name: 'Cancel reply' }).waitFor();
-    const before = new Set((await friend.latest(workshop, 20)).map((event) => event.event_id));
-    await send();
-    const sent = await eventually(async () =>
-      (
-        await friend.latest(workshop, 20)
-      ).find((event) => event.sender === me.userId && !before.has(event.event_id))
-    );
-    const where = sent.content['m.relates_to'] ?? {};
-    assert.equal(
-      where.rel_type,
-      'm.thread',
-      `${sent.type} left the thread: ${JSON.stringify(where)}`
-    );
-    assert.equal(where.event_id, asked);
-    assert.equal(where['m.in_reply_to']?.event_id, answer);
-  };
-  await replyFromTheRoom(async () => {
+  const sticker = await nextSent(async () => {
     await page.getByRole('button', { name: 'Stickers', exact: true }).click();
     await page.getByRole('button', { name: 'a plank emoji', exact: true }).click(PATIENCE);
   });
-  await replyFromTheRoom(async () => {
+  assert.equal(sticker.type, 'm.sticker');
+  assertThreadReply(sticker, answer);
+  await backToTheRoom();
+
+  // "Reply in thread" on a message of the room picks it as the message
+  // answered, in place of a reply picked before, and marks the reply as one
+  // in a thread. The thread opens once the answer is sent, a sticker, text
+  // and files alike, and the answer goes into the thread as a reply to its
+  // first message.
+  const opener = message('what are you making?');
+  const replyInThread = async (send) => {
+    await opener.hover();
+    await opener.getByRole('button', { name: 'Reply', exact: true }).click();
+    await page.getByRole('button', { name: 'Cancel reply' }).waitFor();
+    await starter.hover();
+    await starter.getByRole('button', { name: 'Reply in thread' }).click();
+    const banner = page.getByRole('button', { name: 'Cancel reply' }).locator('..');
+    await banner.getByText('which plank?').waitFor(PATIENCE);
+    await banner.getByText('Thread', { exact: true }).waitFor(PATIENCE);
+    assert.equal(await banner.getByText('what are you making?').count(), 0);
+    assert.equal(await threadHeader.count(), 0, 'the thread opened before anything was sent');
+    const sent = await nextSent(send);
+    assertThreadReply(sent, asked);
+    await threadHeader.waitFor(PATIENCE);
+    await backToTheRoom();
+    return sent;
+  };
+  await replyInThread(async () => {
+    await page.getByRole('button', { name: 'Stickers', exact: true }).click();
+    await page.getByRole('button', { name: 'a plank emoji', exact: true }).click(PATIENCE);
+  });
+  await replyInThread(async () => {
     await composer.click();
     await page.keyboard.type('the short one, then');
     await page.keyboard.press('Enter');
   });
+  const file = await replyInThread(async () => {
+    const fileChooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Attach' }).click();
+    await (
+      await fileChooser
+    ).setFiles([{ name: 'offcut.png', mimeType: 'image/png', buffer: png(32, [120, 90, 50]) }]);
+    await page.getByTestId('upload-board').getByText('offcut.png').waitFor(PATIENCE);
+    await composer.click();
+    await page.keyboard.press('Enter');
+  });
+  assert.equal(file.content.msgtype, 'm.image', JSON.stringify(file.content));
   done.stickerReplyInThread = true;
 
   // A poll made in a thread goes to the room's main timeline, as in v1.9.3.
-  await starter.hover();
-  await starter.getByRole('button', { name: 'Reply in thread' }).click();
-  await page.getByTestId('thread-header').waitFor(PATIENCE);
+  await openAsked();
   // In a thread the upload board's share is of the timeline below the
   // thread's header, as in v1.9.3.
   const measured = await page.evaluate(() => {

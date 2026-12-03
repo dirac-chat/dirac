@@ -113,7 +113,7 @@ import { getMessageEdit, replySenderOf, getMessageEditInitialValue } from './mes
 import { mobileOrTablet } from '../../utils/user-agent';
 import { isInstallingUpdate } from '../../utils/desktop';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
-import { ReplyLayout } from '../../components/message';
+import { ReplyLayout, ThreadIndicator } from '../../components/message';
 import { useSenderLook } from '../../hooks/usePowerTags';
 import { useRoomDetails } from '../../hooks/useRoomDetails';
 import { useComposingCheck } from '../../hooks/useComposingCheck';
@@ -164,6 +164,12 @@ interface RoomInputProps {
   /** Called when something was handed over for sending. */
   onSent?: () => void;
   /**
+   * Called when something was sent into a thread other than the one the
+   * composer writes into (a reply in thread from the room's timeline), to
+   * open it, as v1.9.3 did.
+   */
+  onThreadSent?: (rootId: string) => void;
+  /**
    * Notifies when the mobile inline emoji board opens/closes, so the room view
    * can hide the read-receipt bar that would otherwise sit below the board and
    * flash into view as the board resizes.
@@ -183,6 +189,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       sendFocus = LIVE,
       onEdit,
       onSent,
+      onThreadSent,
       onInlineEmojiOpenChange,
     },
     ref
@@ -265,6 +272,16 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         reply?.threadRoot ?? (focus.t === 'thread' ? focus.rootId : undefined),
       [focus]
     );
+    // Opens the thread something was sent into, when the composer writes
+    // elsewhere.
+    const sentInto = useCallback(
+      (threadId: string | undefined) => {
+        if (threadId && threadId !== (focus.t === 'thread' ? focus.rootId : undefined)) {
+          onThreadSent?.(threadId);
+        }
+      },
+      [focus, onThreadSent]
+    );
     const sendMessage = useCallback(
       (content: Record<string, JsonValue>, reply?: IReplyDraft, eventType?: string) => {
         const threadId = threadFor(reply);
@@ -274,14 +291,15 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             type: 'ADD',
             entry: createTextOutboxEntry({ roomId, threadId, content, replyTo, eventType }),
           });
-          return;
+        } else {
+          const target: Focus = threadId ? { t: 'thread', rootId: threadId } : focus;
+          command('timeline.send', { roomId, focus: target, content, replyTo, eventType }).catch(
+            logSendError
+          );
         }
-        const target: Focus = threadId ? { t: 'thread', rootId: threadId } : focus;
-        command('timeline.send', { roomId, focus: target, content, replyTo, eventType }).catch(
-          logSendError
-        );
+        sentInto(threadId);
       },
-      [jotaiStore, roomId, focus, threadFor, setOutbox, command]
+      [jotaiStore, roomId, focus, threadFor, setOutbox, command, sentInto]
     );
     // Same limit (and same `>=` comparison) the upload card uses for its
     // `fileSizeExceeded` error and "Compress to send" rescue.
@@ -725,9 +743,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       const enqueueAttachments = (caption?: TUploadCaption) => {
         const items = selectedFilesRef.current;
         if (items.length === 0) return;
+        const threadId = threadFor(replyDraft);
         const entry = createOutboxEntry({
           roomId,
-          threadId: threadFor(replyDraft),
+          threadId,
           items,
           caption,
           replyTo: replyDraft,
@@ -741,6 +760,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         setSelectedFiles({ type: 'DELETE', item: items });
         items.forEach((item) => initializedAnimatedUploadsRef.current.delete(item.id));
         onSent?.();
+        sentInto(threadId);
       };
 
       // Refused before anything leaves, staged files included: the files and
@@ -876,6 +896,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       setOutbox,
       sendMessage,
       threadFor,
+      sentInto,
       canPoll,
       maxUploadSize,
     ]);
@@ -1329,6 +1350,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                         <Icon src={Icons.Cross} size="50" />
                       </IconButton>
                       <Box direction="Row" gap="200" alignItems="Center">
+                        {replyDraft.threadRoot && <ThreadIndicator />}
                         <ReplyLayout
                           userColor={replyUsernameColor}
                           username={

@@ -195,7 +195,7 @@ type TimelineRowContext = {
   parseState: (event: StateEventLike) => ReturnType<ReturnType<typeof makeStateEventParser>>;
   onUserClick: MouseEventHandler<HTMLButtonElement>;
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
-  onReply: (item: EventItem) => void;
+  onReply: (item: EventItem, startThread?: boolean) => void;
   onReactionToggle: (itemId: string, key: string, shortcode?: string, source?: 'join') => void;
   onEditId: (itemId?: string) => void;
   onPinToggle: (eventId: string) => void;
@@ -399,7 +399,6 @@ function TimelineRowInner({ item, collapse, highlight, edit, ctx }: TimelineRowP
         onReactionToggle={ctx.onReactionToggle}
         onEditId={item.body.t === 'message' ? ctx.onEditId : undefined}
         onPinToggle={ctx.onPinToggle}
-        onOpenThread={ctx.onOpenThread}
         threadSummary={
           ctx.onOpenThread &&
           item.threadSummary &&
@@ -1201,8 +1200,10 @@ export function RoomTimeline({
     [account, nameOf, editor]
   );
 
+  // As in v1.9.3, a reply goes into the thread of the message it answers, or,
+  // with `startThread` ("Reply in thread"), into the thread that starts at it.
   const handleReply = useCallback(
-    (item: EventItem) => {
+    (item: EventItem, startThread?: boolean) => {
       const content = messageContent(item);
       if (!item.eventId || !content) return;
       const body = getEventDisplayBody(
@@ -1216,7 +1217,7 @@ export function RoomTimeline({
         body,
         formattedBody:
           typeof content.formatted_body === 'string' ? content.formatted_body : undefined,
-        threadRoot: item.threadRoot,
+        threadRoot: startThread ? item.eventId : item.threadRoot,
       });
       setTimeout(() => ReactEditor.focus(editor), 100);
     },

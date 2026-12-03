@@ -248,6 +248,7 @@ export function RoomView({
                     sendFocus={threadRootId ? focus : undefined}
                     onEdit={setEditItem}
                     onSent={handleSent}
+                    onThreadSent={handleOpenThread}
                     onInlineEmojiOpenChange={setInlineEmojiOpen}
                     ref={roomInputRef}
                   />

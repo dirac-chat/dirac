@@ -434,22 +434,24 @@ const run = async (page) => {
   await friend.setTyping(talk, false);
   await page.getByText('is typing...').waitFor({ state: 'detached', ...PATIENCE });
 
-  // A thread is started from a message. It takes the place of the room's
+  // A thread is started from a message, as in v1.9.3: "Reply in thread"
+  // picks the message as the one answered, in its thread, and the thread
+  // opens once the answer is sent. It takes the place of the room's
   // timeline, with the message it starts at on top.
   const starter = timeline.locator(`[data-message-id="${question}"]`);
   await starter.hover();
   await starter.getByRole('button', { name: 'Reply in thread' }).click();
+  await page.getByRole('button', { name: 'Cancel reply' }).waitFor(PATIENCE);
   const threadHeader = page.getByTestId('thread-header');
-  await threadHeader.waitFor(PATIENCE);
-  await page.waitForURL(/thread=/);
-  // The room's threads are listed under the room list, by the message each
-  // starts at and its latest reply.
+  assert.equal(await threadHeader.count(), 0, 'the thread opened before anything was sent');
   const threadRow = page.locator(`[data-thread-id="${question}"]`);
-  await timeline.locator(`[data-message-id="${question}"]`).waitFor(PATIENCE);
-  // What is written there goes into the thread, for the homeserver too.
   await composer.click();
   await page.keyboard.type('only the tests are left');
   await page.keyboard.press('Enter');
+  await threadHeader.waitFor(PATIENCE);
+  await page.waitForURL(/thread=/);
+  await timeline.locator(`[data-message-id="${question}"]`).waitFor(PATIENCE);
+  // What was written went into the thread, for the homeserver too.
   await message('only the tests are left').waitFor(PATIENCE);
   await eventually(async () =>
     (

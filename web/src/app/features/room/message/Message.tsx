@@ -817,12 +817,11 @@ export type MessageProps = {
   messageSpacing: MessageSpacing;
   onUserClick: MouseEventHandler<HTMLButtonElement>;
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
-  onReply: (item: EventItem) => void;
+  /** Picks the message to answer; `startThread` answers it in its thread. */
+  onReply: (item: EventItem, startThread?: boolean) => void;
   onEditId?: (itemId?: string) => void;
   onReactionToggle: (itemId: string, key: string, shortcode?: string, source?: 'join') => void;
   onPinToggle?: (eventId: string) => void;
-  /** Opens the thread that starts at an event. Absent inside a thread. */
-  onOpenThread?: (eventId: string) => void;
   reply?: ReactNode;
   reactions?: ReactNode;
   /** What a thread that starts at this message holds. */
@@ -856,7 +855,6 @@ export const Message = as<'div', MessageProps>(
       onReactionToggle,
       onEditId,
       onPinToggle,
-      onOpenThread,
       reply,
       reactions,
       threadSummary,
@@ -885,8 +883,10 @@ export const Message = as<'div', MessageProps>(
     const echoCanSendReaction = canSendReaction && !localEcho;
     const canEdit = !localEcho && item.editable && item.body.t === 'message' && !!onEditId;
     const canReply = !localEcho && item.canReply;
-    // A thread starts at a message that is not itself in one.
-    const threadEventId = onOpenThread && canReply && !item.threadRoot ? item.eventId : undefined;
+    // A thread starts at a message that is not itself in one. As in v1.9.3,
+    // "Reply in thread" picks the message as the one answered, in its thread;
+    // the thread opens once the answer is sent.
+    const canReplyInThread = canReply && !item.threadRoot;
 
     // On mobile, inline-on-timeline editing is cramped, fights the soft keyboard
     // and (because portal events bubble through this subtree) is swallowed by
@@ -1223,9 +1223,9 @@ export const Message = as<'div', MessageProps>(
                     <Icon src={Icons.ReplyArrow} size="100" />
                   </IconButton>
                 )}
-                {threadEventId && (
+                {canReplyInThread && (
                   <IconButton
-                    onClick={() => onOpenThread?.(threadEventId)}
+                    onClick={() => onReply(item, true)}
                     variant="SurfaceVariant"
                     size="300"
                     radii="300"
@@ -1339,13 +1339,13 @@ export const Message = as<'div', MessageProps>(
                               </Text>
                             </MenuItem>
                           )}
-                          {threadEventId && (
+                          {canReplyInThread && (
                             <MenuItem
                               size="300"
                               after={<Icon size="100" src={Icons.ThreadPlus} />}
                               radii="300"
                               onClick={() => {
-                                onOpenThread?.(threadEventId);
+                                onReply(item, true);
                                 closeMenu();
                               }}
                             >
