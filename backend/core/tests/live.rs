@@ -4175,6 +4175,41 @@ async fn a_room_lists_its_threads() {
         .then_some(())
     })
     .await;
+    // Both threads open on the first device: each has its replies loaded.
+    let open_thread = async |ui: &mut Ui, account: &str, root: &str, text: &str| {
+        let timeline = ui
+            .subscribe::<p::Timeline>(
+                Some(account),
+                TimelineParams {
+                    room_id: workshop.clone(),
+                    focus: thread(root),
+                    show_hidden: false,
+                },
+            )
+            .await;
+        // As the app does at the top of a thread: a device that has not
+        // loaded the thread asks for its replies.
+        ui.request::<p::TimelinePaginate>(
+            Some(account),
+            PaginateParams {
+                room_id: workshop.clone(),
+                focus: thread(root),
+                dir: Direction::Back,
+                count: 20,
+            },
+        )
+        .await;
+        ui.wait(timeline, &format!("{text:?} in the thread"), |r| {
+            messages(&r.list)
+                .iter()
+                .any(|(_, shown)| *shown == text)
+                .then_some(())
+        })
+        .await;
+        timeline
+    };
+    let heidi_first = open_thread(&mut ui, &heidi, &first, "first answer, later").await;
+    let heidi_second = open_thread(&mut ui, &heidi, &second, "second answer, edited").await;
     // When the latest reply is removed there, the thread stays, with the
     // reply before it.
     ui.request::<p::TimelineRedact>(
@@ -4191,6 +4226,29 @@ async fn a_room_lists_its_threads() {
         (summary_text(&r.keyed.get(&first)?["latest"]) == Some("first answer")).then_some(())
     })
     .await;
+    // The removed reply is gone from the thread, open where it was loaded
+    // and opened anew on the device that never loaded it.
+    ui.wait(
+        heidi_first,
+        "the removed reply gone from the open thread",
+        |r| {
+            (!messages(&r.list)
+                .iter()
+                .any(|(_, shown)| *shown == "first answer, later"))
+            .then_some(())
+        },
+    )
+    .await;
+    ui.unsubscribe(heidi_first);
+    ui.unsubscribe(heidi_second);
+    let new_first = open_thread(&mut new, &heidi_again, &first, "first answer").await;
+    assert!(
+        !messages(&new.replica(new_first).list)
+            .iter()
+            .any(|(_, shown)| *shown == "first answer, later"),
+        "the removed reply shows in the thread"
+    );
+    new.unsubscribe(new_first);
 
     // In the encrypted room the new device lists the thread although it has
     // no keys for what was said before it came, and reads what is said
