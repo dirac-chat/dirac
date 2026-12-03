@@ -269,9 +269,8 @@ export class WebTransport implements Transport {
       // The browser suites reach the index workers to break them; never in
       // a production build.
       if (import.meta.env.DEV) {
-        const reach = globalThis as { diracIndexWorkers?: Map<string, Worker> };
-        reach.diracIndexWorkers ??= new Map();
-        reach.diracIndexWorkers.set(slot, index);
+        globalThis.diracIndexWorkers ??= new Map();
+        globalThis.diracIndexWorkers.set(slot, index);
       }
       const channel = new MessageChannel();
       index.postMessage({ t: 'open', slot }, [channel.port1]);

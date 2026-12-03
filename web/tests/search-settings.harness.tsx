@@ -12,7 +12,14 @@ import '../src/index.css';
 import { BackendClient, Transport } from '../src/backend/client';
 import { AccountProvider, BackendProvider, useStreamSize } from '../src/backend/hooks';
 import { Replica } from '../src/backend/replica';
-import type { Down, IndexState, IndexedRoom, RoomSummary, Up } from '../src/backend/protocol.gen';
+import type {
+  Commands,
+  Down,
+  IndexState,
+  IndexedRoom,
+  RoomSummary,
+  Up,
+} from '../src/backend/protocol.gen';
 import { settingsAtom } from '../src/app/state/settings';
 import { allRoomsAtom } from '../src/app/state/room-list/roomList';
 import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
@@ -97,6 +104,13 @@ store.set(allRoomsAtom, { type: 'INITIALIZE', rooms: fixtures.map((f) => f.id) }
  * The backend of the page: the rooms of the fixtures, and an index that keeps
  * counts only. Picking a room that has no timeline fails, a while later.
  */
+type Request = Extract<Up, { t: 'req' }>;
+/** Narrows a request to one command: the client built its params to that type. */
+const is = <M extends keyof Commands>(
+  up: Request,
+  method: M
+): up is Request & { method: M; params: Commands[M]['params'] } => up.method === method;
+
 /* eslint-disable class-methods-use-this */
 class FakeBackend implements Transport {
   onMessage: (down: Down) => void = () => undefined;
@@ -130,14 +144,32 @@ class FakeBackend implements Transport {
     if (stream === 'searchIndex') return this.state();
     if (stream === 'rooms') {
       return fixtures.map(
-        (fixture) =>
-          ({
-            roomId: fixture.id,
-            name: fixture.name,
-            encrypted: fixture.encrypted !== false && !fixture.space,
-            isSpace: !!fixture.space,
-            membership: 'joined',
-          } as unknown as RoomSummary)
+        (fixture): RoomSummary => ({
+          roomId: fixture.id,
+          name: fixture.name,
+          encrypted: fixture.encrypted !== false && !fixture.space,
+          isSpace: !!fixture.space,
+          membership: 'joined',
+          isDirect: false,
+          directTargets: [],
+          heroes: [],
+          joinedCount: 1,
+          invitedCount: 0,
+          tombstoned: false,
+          unread: {
+            messages: 0,
+            notifications: 0,
+            mentions: 0,
+            muted: false,
+            local: false,
+            server: { notifications: 0, highlights: 0 },
+            markedUnread: false,
+            listed: 0,
+          },
+          hasActiveCall: false,
+          favorite: false,
+          lowPriority: false,
+        })
       );
     }
     return undefined;
@@ -153,37 +185,37 @@ class FakeBackend implements Transport {
     });
   }
 
-  private async handle(method: string, args: Record<string, unknown>): Promise<unknown> {
-    const roomId = args.roomId as string;
-    switch (method) {
-      case 'search.pickRoom': {
-        const fixture = fixtures.find((f) => f.id === roomId);
-        if (fixture?.liveEvent === false) {
-          await new Promise((resolve) => {
-            setTimeout(resolve, 1500);
-          });
-          throw new Error('the room timeline is not ready');
-        }
-        const known = this.index.get(roomId);
-        this.index.set(roomId, this.row(roomId, known?.messages ?? 0, !!args.picked));
-        return null;
-      }
-      case 'search.forgetRoom':
-        this.index.delete(roomId);
-        return null;
-      case 'search.reset':
-        [...this.index.values()].forEach((room) => {
-          if (args.keepPicks && room.picked)
-            this.index.set(room.roomId, this.row(room.roomId, 0, true));
-          else this.index.delete(room.roomId);
+  private async handle(up: Request): Promise<unknown> {
+    if (is(up, 'search.pickRoom')) {
+      const { roomId, picked } = up.params;
+      const fixture = fixtures.find((f) => f.id === roomId);
+      if (fixture?.liveEvent === false) {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 1500);
         });
-        return null;
-      case 'search.setIndexing':
-        this.enabled = !!args.enabled;
-        return null;
-      default:
-        throw new Error(`the harness does not answer ${method}`);
+        throw new Error('the room timeline is not ready');
+      }
+      const known = this.index.get(roomId);
+      this.index.set(roomId, this.row(roomId, known?.messages ?? 0, picked));
+      return null;
     }
+    if (is(up, 'search.forgetRoom')) {
+      this.index.delete(up.params.roomId);
+      return null;
+    }
+    if (is(up, 'search.reset')) {
+      const { keepPicks } = up.params;
+      [...this.index.values()].forEach((room) => {
+        if (keepPicks && room.picked) this.index.set(room.roomId, this.row(room.roomId, 0, true));
+        else this.index.delete(room.roomId);
+      });
+      return null;
+    }
+    if (is(up, 'search.setIndexing')) {
+      this.enabled = up.params.enabled;
+      return null;
+    }
+    throw new Error(`the harness does not answer ${up.method}`);
   }
 
   send(up: Up) {
@@ -198,7 +230,7 @@ class FakeBackend implements Transport {
       return;
     }
     if (up.t !== 'req') return;
-    this.handle(up.method, up.params as Record<string, unknown>).then(
+    this.handle(up).then(
       (result) => {
         this.onMessage({ t: 'res', id: up.id, ok: true, result });
         if (up.method.startsWith('search.')) this.changed();
@@ -230,13 +262,17 @@ const grow = (roomId: string, count: number) => {
 };
 
 document.body.classList.add(configClass, varsClass, ...LightTheme.classNames);
-Object.assign(window, {
-  searchHarness: {
-    grow,
-    roomStatus: (roomId: string) => backend.index.get(roomId) ?? null,
-    longName: LONG_NAME,
-  },
-});
+const searchHarness = {
+  grow,
+  roomStatus: (roomId: string) => backend.index.get(roomId) ?? null,
+  longName: LONG_NAME,
+};
+declare global {
+  interface Window {
+    searchHarness: typeof searchHarness;
+  }
+}
+window.searchHarness = searchHarness;
 
 function Harness() {
   const [open, setOpen] = useState(true);

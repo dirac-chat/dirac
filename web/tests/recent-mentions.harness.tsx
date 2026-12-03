@@ -82,6 +82,11 @@ mx.fetchRoomEvent = async (_roomId, id) => {
   return event.event;
 };
 /** The account's backend, as far as the mentions menu asks it. */
+type Request = Extract<Up, { t: 'req' }>;
+/** A message search: the client built its params to that type. */
+const isSearch = (up: Request): up is Request & { params: SearchParams } =>
+  up.method === 'search.messages';
+
 /* eslint-disable class-methods-use-this */
 class FakeBackend implements Transport {
   onMessage: (down: Down) => void = () => undefined;
@@ -110,9 +115,9 @@ class FakeBackend implements Transport {
     const found = [...events.values()]
       .map((event) => event.event)
       .filter((event) => {
-        const content = event.content as Record<string, unknown>;
+        const content = event.content ?? {};
         if (args.mentionsMe) {
-          const ids = (content['m.mentions'] as { user_ids?: string[] })?.user_ids ?? [];
+          const ids: string[] = content['m.mentions']?.user_ids ?? [];
           return ids.includes('@me:test');
         }
         return !!term && String(content.body).toLowerCase().split(' ').includes(term);
@@ -134,8 +139,8 @@ class FakeBackend implements Transport {
       return;
     }
     if (up.t !== 'req') return;
-    if (up.method === 'search.messages') {
-      const result = this.search(up.params as SearchParams);
+    if (isSearch(up)) {
+      const result = this.search(up.params);
       setTimeout(() => this.onMessage({ t: 'res', id: up.id, ok: true, result }), 20);
       return;
     }
