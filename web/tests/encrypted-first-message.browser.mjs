@@ -5,9 +5,11 @@
 // by asking the homeserver. Rooms are made encrypted in the app and by another
 // client of the account; one is made in the app while the homeserver's answer
 // to the creation is held back and the homeserver still calls the room
-// unencrypted; one is turned encrypted in its settings after a message went
-// out unencrypted. Needs a homeserver and an account; see the README. ROUNDS
-// sets how many rooms of the first two kinds (2 by default).
+// unencrypted, and its message must show while it waits; one is turned
+// encrypted in its settings after a message went out unencrypted; in one the
+// homeserver fails to answer whether it is encrypted, and the message must
+// stay with Retry until it can. Needs a homeserver and an account; see the
+// README. ROUNDS sets how many rooms of the first two kinds (2 by default).
 
 /* eslint-disable no-await-in-loop, no-restricted-syntax -- one room after another, as a user makes them */
 
@@ -89,7 +91,8 @@ const run = async (context, page) => {
       await route.fulfill({ response, json: body });
     }
   );
-  // Every event the app sends, as it went over the wire.
+  // Every event the app sends, as it went over the wire: counted when it is
+  // sent, its event ID added when the answer comes.
   const sends = [];
   await context.route(
     (url) => /\/_matrix\/client\/v3\/rooms\/[^/]+\/send\/[^/]+\/[^/]+$/.test(url.pathname),
@@ -97,25 +100,36 @@ const run = async (context, page) => {
       const [, roomId, type] = new URL(route.request().url()).pathname.match(
         /\/rooms\/([^/]+)\/send\/([^/]+)\//
       );
-      const response = await route.fetch();
-      const json = await response.json().catch(() => ({}));
-      sends.push({
+      const sent = {
         roomId: decodeURIComponent(roomId),
         type: decodeURIComponent(type),
         body: route.request().postData() ?? '',
-        eventId: json.event_id,
-      });
+        eventId: undefined,
+      };
+      sends.push(sent);
+      const response = await route.fetch();
+      const json = await response.json().catch(() => ({}));
+      sent.eventId = json.event_id;
       await route.fulfill({ response, json });
     }
   );
-  // Rooms the homeserver is made to call unencrypted for a while.
+  // Rooms the homeserver is made to call unencrypted for a while, and rooms
+  // it fails to answer for.
   const calledPlain = new Set();
+  const failing = new Set();
   await context.route(
     (url) => url.pathname.includes(`/state/${ENCRYPTION}`),
     async (route) => {
       const roomId = decodeURIComponent(
         new URL(route.request().url()).pathname.match(/\/rooms\/([^/]+)\/state\//)[1]
       );
+      if (failing.has(roomId)) {
+        await route.fulfill({
+          status: 500,
+          json: { errcode: 'M_UNKNOWN', error: 'Internal server error.' },
+        });
+        return;
+      }
       if (!calledPlain.has(roomId)) {
         await route.fallback();
         return;
@@ -227,12 +241,52 @@ const run = async (context, page) => {
     await title.getByText(name, { exact: true }).waitFor(PATIENCE);
     await composer.waitFor(PATIENCE);
     await write(roomId, 'held words');
+    // The message is taken and shown while it waits.
+    await page.getByText('held words', { exact: true }).waitFor(PATIENCE);
     await new Promise((resolve) => {
       setTimeout(resolve, 3000);
     });
     // Checked at the end, so that the steps after it run as well.
     if (sends.some((sent) => sent.roomId === roomId)) early.push(roomId);
+    assert.ok(
+      await page.getByText('held words', { exact: true }).isVisible(),
+      'the waiting message is not shown'
+    );
     release();
+  }
+
+  // Made by another client, and the homeserver fails to answer whether it is
+  // encrypted: the message stays, failed with Retry, and nothing goes out
+  // until it can answer.
+  {
+    const name = `Sealed unanswered ${Date.now().toString(36)}`;
+    const roomId = await me.createRoom({
+      name,
+      preset: 'private_chat',
+      initial_state: [{ type: ENCRYPTION, state_key: '', content: { algorithm: ALGORITHM } }],
+    });
+    failing.add(roomId);
+    await page.getByTestId('home-tab').click(PATIENCE);
+    await page
+      .locator(`[data-room-id="${roomId}"]`)
+      .getByText(name, { exact: true })
+      .click(PATIENCE);
+    await title.getByText(name, { exact: true }).waitFor(PATIENCE);
+    await composer.waitFor(PATIENCE);
+    await write(roomId, 'unanswered words');
+    // Failed, with Retry; the row says how long the queue waits before it
+    // tries again by itself, or "Failed to send" when it does not know.
+    const retry = page.getByRole('button', { name: 'Retry', exact: true });
+    await retry.waitFor(PATIENCE);
+    await page.getByText('unanswered words', { exact: true }).waitFor(PATIENCE);
+    assert.ok(
+      !sends.some((sent) => sent.roomId === roomId),
+      'a message went out before the homeserver answered for its room'
+    );
+    failing.delete(roomId);
+    // The app also tries again by itself after a few seconds.
+    await retry.click({ timeout: 5000 }).catch(() => {});
+    await retry.waitFor({ state: 'hidden', ...PATIENCE });
   }
 
   // Turned encrypted in its settings after a message went out unencrypted,
@@ -276,6 +330,7 @@ const run = async (context, page) => {
           .slice(after)
           .find(
             (each) =>
+              each.eventId &&
               each.roomId === roomId &&
               (each.type === 'm.room.encrypted' || each.body.includes(words))
           ),
