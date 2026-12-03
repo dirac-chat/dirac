@@ -104,6 +104,29 @@ fn backoff(failures: u32) -> u64 {
         .min(3_600_000)
 }
 
+/// Why a page of history could not be fetched, and how long the homeserver
+/// asked to wait before the next try, where it said.
+struct FetchFailure {
+    message: String,
+    wait_ms: Option<u64>,
+}
+
+impl From<String> for FetchFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            wait_ms: None,
+        }
+    }
+}
+
+/// When a room whose history failed `failures` times in a row is tried
+/// again: after its back-off, or after the wait the homeserver asked for
+/// when that is longer.
+fn retry_at(now: u64, failures: u32, wait_ms: Option<u64>) -> u64 {
+    now + backoff(failures).max(wait_ms.unwrap_or(0))
+}
+
 /// Why a request to the index failed.
 enum IndexError {
     /// There is no index here.
@@ -202,8 +225,6 @@ fn private_index(path: &std::path::Path) -> std::io::Result<()> {
     folder.create(dir)
 }
 
-/// Deletes the index file at `path` and its journals, where they are.
-#[cfg(not(target_family = "wasm"))]
 /// Opens the index at `path` for `owner`, made private to the user. One
 /// that is not `owner`'s is deleted unread and made again.
 #[cfg(not(target_family = "wasm"))]
@@ -230,6 +251,7 @@ fn open_owned(
     }
 }
 
+/// Deletes the index file at `path` and its journals, where they are.
 #[cfg(not(target_family = "wasm"))]
 fn remove_index_files(path: &std::path::Path) -> std::io::Result<()> {
     for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -1146,8 +1168,39 @@ fn not_there(room: Option<&Room>) -> Option<String> {
     }
 }
 
+/// Asks the homeserver for one page of a room's history from `token`,
+/// backwards, once: a homeserver that limits the rate, or does not answer,
+/// gets the job's back-off rather than holding every room up.
+async fn page_of(
+    client: &matrix_sdk::Client,
+    room_id: &matrix_sdk::ruma::RoomId,
+    token: Option<String>,
+) -> std::result::Result<get_message_events::v3::Response, FetchFailure> {
+    let mut request = get_message_events::v3::Request::new(room_id.to_owned(), Direction::Backward);
+    request.from = token;
+    request.limit = PAGE_LIMIT.into();
+    let sent = client
+        .send(request)
+        .with_request_config(super::auth::at_once().timeout(PAGE_DEADLINE))
+        .into_future();
+    matrix_sdk::timeout::timeout(sent, PAGE_DEADLINE)
+        .await
+        .map_err(|_| FetchFailure::from("The homeserver did not answer in time.".to_owned()))?
+        .map_err(|e| {
+            let error = crate::error::IntoBackendError::into_backend_error(e);
+            FetchFailure {
+                wait_ms: error
+                    .matrix
+                    .as_ref()
+                    .and_then(|m| m.retry_after_ms)
+                    .map(u64::from),
+                message: error.message,
+            }
+        })
+}
+
 /// Fetches one page of a job.
-async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), String> {
+async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), FetchFailure> {
     let seen = active.search.seen();
     let (room_id, token, epoch) = match job {
         Job::Back {
@@ -1164,24 +1217,10 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), String> {
     };
     let room = active.client.get_room(&update_room_id(room_id));
     if let Some(error) = not_there(room.as_ref()) {
-        return Err(error);
+        return Err(error.into());
     }
     let room = room.expect("checked above");
-    let mut request =
-        get_message_events::v3::Request::new(room.room_id().to_owned(), Direction::Backward);
-    request.from = token.clone();
-    request.limit = PAGE_LIMIT.into();
-    // One try: a homeserver that limits the rate, or does not answer, gets
-    // the job's back-off rather than holding every room up.
-    let sent = active
-        .client
-        .send(request)
-        .with_request_config(super::auth::at_once().timeout(PAGE_DEADLINE))
-        .into_future();
-    let response = matrix_sdk::timeout::timeout(sent, PAGE_DEADLINE)
-        .await
-        .map_err(|_| "The homeserver did not answer in time.".to_owned())?
-        .map_err(|e| e.to_string())?;
+    let response = page_of(&active.client, room.room_id(), token.clone()).await?;
     let page = read_page(active, &room, &response.chunk).await;
     // The first page from a room's newest event says where its head is.
     let head = if token.is_none() {
@@ -1216,7 +1255,11 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), String> {
         )
         .await
         .then_some(())
-        .ok_or_else(|| "the page could not be written to the index".to_owned())
+        .ok_or_else(|| {
+            "the page could not be written to the index"
+                .to_owned()
+                .into()
+        })
 }
 
 /// What a page of history does for its job.
@@ -1297,17 +1340,25 @@ async fn history(active: Arc<Active>) {
             Ok(()) => {
                 failures.remove(&room_id);
             }
-            Err(error) => {
+            Err(FetchFailure { message, wait_ms }) => {
                 let count = failures.entry(room_id.clone()).or_default();
                 *count += 1;
-                tracing::info!(%room_id, %error, "could not fetch a page of history to index");
-                let _ = search
+                let count = *count;
+                tracing::info!(%room_id, error = %message, "could not fetch a page of history to index");
+                let recorded = search
                     .change(Op::JobFailed {
                         room_id,
-                        error,
-                        retry_at: now_ms() + backoff(*count),
+                        error: message,
+                        retry_at: retry_at(now_ms(), count, wait_ms),
                     })
                     .await;
+                if recorded.is_err() {
+                    // The index takes no writes, as when the disk is full,
+                    // and would hand out the same job at once: the fetcher
+                    // waits out the back-off itself rather than ask the
+                    // homeserver again and again.
+                    sleep(Duration::from_millis(retry_at(0, count, wait_ms))).await;
+                }
             }
         }
         sleep(PAGE_PAUSE).await;
@@ -1722,6 +1773,119 @@ mod tests {
         assert!(!takes_text(None, false));
         // Turned off since: out.
         assert!(!takes_text(Some(true), false));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_rate_limited_page_is_asked_for_once_and_waits_as_told() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use matrix_sdk::{
+            SessionMeta, SessionTokens,
+            authentication::matrix::MatrixSession,
+            ruma::{owned_device_id, owned_user_id, room_id},
+        };
+        use serde_json::json;
+
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        let homeserver = crate::account::fake::homeserver(move |received| {
+            if received.path.ends_with("/messages") {
+                counted.fetch_add(1, Ordering::SeqCst);
+                return (
+                    429,
+                    json!({
+                        "errcode": "M_LIMIT_EXCEEDED",
+                        "error": "Too many requests",
+                        "retry_after_ms": 90_000,
+                    }),
+                );
+            }
+            crate::account::fake::basics(received)
+                .unwrap_or_else(|| (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })))
+        })
+        .await;
+        let client = matrix_sdk::Client::builder()
+            .homeserver_url(&homeserver)
+            .build()
+            .await
+            .unwrap();
+        client
+            .restore_session(MatrixSession {
+                meta: SessionMeta {
+                    user_id: owned_user_id!("@me:example.org"),
+                    device_id: owned_device_id!("DEVICE"),
+                },
+                tokens: SessionTokens {
+                    access_token: "token".to_owned(),
+                    refresh_token: None,
+                },
+            })
+            .await
+            .unwrap();
+        let failure = tokio::time::timeout(
+            Duration::from_secs(10),
+            page_of(&client, room_id!("!r:example.org"), Some("t1".to_owned())),
+        )
+        .await
+        .expect("the limit was not waited out behind the scenes");
+        let Err(failure) = failure else {
+            panic!("a limit is a failure");
+        };
+        // One request, no storm of them.
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(failure.wait_ms, Some(90_000));
+        // The room is tried again once the homeserver's wait is over, when
+        // that is longer than its back-off; the job starts from the same
+        // token then (`a_picked_room_walks_back_then_fills_what_syncs_skip`
+        // in the index).
+        assert_eq!(retry_at(1_000, 1, failure.wait_ms), 91_000);
+        assert_eq!(retry_at(1_000, 1, Some(5_000)), 31_000);
+        assert_eq!(retry_at(1_000, 1, None), 31_000);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn an_index_that_cannot_be_opened_says_so_and_is_kept() {
+        let dir = std::env::temp_dir().join(format!("dirac-unopenable-{}", std::process::id()));
+        let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+        let owner = "@me:example.org DEVICE".to_owned();
+        // A file that is not a database.
+        let corrupt = std::path::PathBuf::from(host.store_location("corrupt")).join(FILE);
+        std::fs::create_dir_all(corrupt.parent().unwrap()).unwrap();
+        std::fs::write(&corrupt, b"not an index at all ".repeat(400)).unwrap();
+        // An index a newer version of the app wrote: its schema number, in
+        // the file's header, is past this one's.
+        let newer = std::path::PathBuf::from(host.store_location("newer")).join(FILE);
+        drop(open_owned(&newer, &owner).unwrap());
+        let mut bytes = std::fs::read(&newer).unwrap();
+        bytes[60..64].copy_from_slice(&999u32.to_be_bytes());
+        std::fs::write(&newer, &bytes).unwrap();
+
+        for (slot, path) in [("corrupt", &corrupt), ("newer", &newer)] {
+            let before = std::fs::read(path).unwrap();
+            let search = SearchIndex::open(&host, slot, owner.clone(), false);
+            for _ in 0..3 {
+                let state = search.run(Op::State).await;
+                assert!(state.is_err(), "{slot}: an index that cannot open answered");
+            }
+            // The next request is told at once, without opening it again.
+            assert!(matches!(
+                search.run(Op::NextJob { now: 0 }).await,
+                Err(IndexError::Unavailable(IndexUnavailable::Failed))
+            ));
+            assert!(matches!(
+                search.state().await.unavailable,
+                Some(IndexUnavailable::Failed)
+            ));
+            // Nothing is deleted unless the user asks. (Opening it may count
+            // a change in the file's header, at bytes 24 and 92.)
+            let after = std::fs::read(path).unwrap();
+            assert_eq!(after.len(), before.len(), "{slot} kept");
+            assert_eq!(after[60..64], before[60..64], "{slot} schema kept");
+            assert!(after[100..] == before[100..], "{slot} contents kept");
+            search.close().await;
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
