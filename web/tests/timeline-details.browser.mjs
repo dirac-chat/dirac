@@ -306,7 +306,16 @@ const run = async (page) => {
   await message('a thread starts here').waitFor(PATIENCE);
   await timeline.locator('[data-older-placeholders]').waitFor({ ...PATIENCE, state: 'detached' });
   await openMenu(message('first reply'), 'Read Receipts');
-  await Promise.all([friend, other, reader].map((account) => inList(account).waitFor(PATIENCE)));
+  try {
+    await Promise.all([friend, other, reader].map((account) => inList(account).waitFor(PATIENCE)));
+  } catch (error) {
+    console.log(
+      'Read Receipts showed:',
+      (await page.locator('#portalContainer').innerText()).replace(/\n+/g, ' / ')
+    );
+    console.log('at', page.url());
+    throw error;
+  }
   await dismiss(seenBy);
 
   // In the room, the thread's root was read by none of those who read in
