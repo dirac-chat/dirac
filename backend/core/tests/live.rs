@@ -8306,8 +8306,13 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
         (presence_of(r, &other).as_deref() == Some("online")).then_some(())
     })
     .await;
-    ui.wait(list, "the list shows both members", |r| {
-        (presence_of(r, &other).is_some() && presence_of(r, &viewer).is_some()).then_some(())
+    // The viewer's own row shows it online, as the homeserver answers for
+    // it: on Tuwunel too, whose sync went out saying offline before the
+    // window showed the account.
+    ui.wait(list, "the list shows both members online", |r| {
+        (presence_of(r, &other).as_deref() == Some("online")
+            && presence_of(r, &viewer).as_deref() == Some("online"))
+        .then_some(())
     })
     .await;
     eprintln!("online seen {:?} after opening", opened.elapsed());
@@ -8327,8 +8332,10 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
     .await;
     assert!(checked.elapsed() < std::time::Duration::from_secs(35));
     if tuwunel {
-        // Its sync says it is online; Dirac tells nothing.
-        assert_eq!(puts(), 0, "{:?}", other_proxy.lines("/presence/"));
+        // Told once, when the window first showed the account; its sync
+        // says it is online since, and Dirac tells nothing more.
+        assert_eq!(told_before, 1, "{:?}", other_proxy.lines("/presence/"));
+        assert_eq!(puts(), 1, "{:?}", other_proxy.lines("/presence/"));
     } else {
         assert!(
             puts() >= told_before + 2,

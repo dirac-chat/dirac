@@ -37,11 +37,13 @@
 //!
 //! Simplified sliding sync carries the presence parameter too, but only
 //! Tuwunel applies it; the account's sync says online while a window shows
-//! the account (offline for an account signed in beside the one in view),
-//! and on Tuwunel (it names itself at `/_tuwunel/server_version`) that is
-//! all that is told. Elsewhere the state is told again every [`HEARTBEAT`]: Synapse
-//! marks a device offline about half a minute after it last heard from it
-//! outside a classic `/sync`.
+//! the account (offline for an account signed in beside the one in view).
+//! On Tuwunel (it names itself at `/_tuwunel/server_version`) the state is
+//! told once, because the sync's parameter takes effect only from its next
+//! request and the first ones went out before a window showed the account;
+//! the sync keeps it from then on. Elsewhere the state is told again every
+//! [`HEARTBEAT`]: Synapse marks a device offline about half a minute after
+//! it last heard from it outside a classic `/sync`.
 //!
 //! The checks of other users stop at once while the app is in the
 //! background ([`set_in_background`]: Android pauses the activity, and its
@@ -1208,7 +1210,9 @@ pub(crate) async fn own_task(active: Arc<Active>) {
                 own.sync_tells,
             )
         };
-        let due = if disabled || sync_tells == Some(true) {
+        // Where the sync tells the state (Tuwunel), it is told once, until
+        // that succeeds, and left to the sync afterwards.
+        let due = if disabled || (sync_tells == Some(true) && told.is_some()) {
             None
         } else {
             own_due(told, wanted, now)
@@ -1282,9 +1286,9 @@ fn names_tuwunel(answer: &serde_json::Value) -> bool {
 
 /// Learns, once, whether the account's sync tells its presence by itself:
 /// Tuwunel's does (it names itself at `/_tuwunel/server_version`, which
-/// other homeservers do not have). Then nothing more is told, and the
-/// account's presence is read back once, as after a first tell. Anything
-/// else, a failure included, leaves it to the heartbeat.
+/// other homeservers do not have). Then the state is told once, and the
+/// heartbeat is left to the sync. Anything else, a failure included, leaves
+/// it to the heartbeat.
 async fn learn_sync_tells(active: &Active) {
     let presence = &active.presence;
     turn(presence).await;
@@ -1307,29 +1311,10 @@ async fn learn_sync_tells(active: &Active) {
         Either::Left((tells, _)) => tells,
         Either::Right(_) => false,
     };
-    let probe = {
-        let mut own = presence.own.lock().unwrap();
-        own.sync_tells = Some(tells);
-        if !tells {
-            return;
-        }
-        // The account's sync says online while a window shows it.
-        own.told = Some((PresenceState::Online, Instant::now()));
-        let probe = own.probes_after(PresenceState::Online);
-        if probe {
-            own.probe = Probe::InFlight;
-        }
-        probe
-    };
-    tracing::info!("the homeserver takes the account's presence from its sync");
-    presence
-        .own_shown
-        .send_modify(|own| own.presence = PresenceState::Online);
-    if probe {
-        turn(presence).await;
-        self::probe(active).await;
+    presence.own.lock().unwrap().sync_tells = Some(tells);
+    if tells {
+        tracing::info!("the homeserver takes the account's presence from its sync");
     }
-    presence.wake.notify_one();
 }
 
 fn sdk_state(state: PresenceState) -> SdkPresence {

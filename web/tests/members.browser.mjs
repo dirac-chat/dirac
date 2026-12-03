@@ -203,8 +203,8 @@ const run = async (page) => {
   // A hidden page asks nothing about anyone else, and the account stays
   // online for as long as the app syncs, longer than a homeserver keeps a
   // device it does not hear from, as Dirac 1.9 stayed online while it ran.
-  // Tuwunel takes that from the sync; elsewhere the app tells it again
-  // every 25 seconds, reading the status message first.
+  // Tuwunel takes that from the sync after the first tell; elsewhere the
+  // app tells it again every 25 seconds, reading the status message first.
   const setHidden = (hidden) =>
     page.evaluate((value) => {
       Object.defineProperty(document, 'visibilityState', {
