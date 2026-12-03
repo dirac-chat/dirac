@@ -255,6 +255,9 @@ pub(crate) struct SearchIndex {
     /// The latest cut (`Op::Cuts`) this backend knows of: what is read
     /// from now on is written under it.
     cuts: std::sync::atomic::AtomicU64,
+    /// Rooms forgotten whose rows the index could not delete yet: tried
+    /// again with every sync.
+    unpurged: Mutex<HashSet<String>>,
 }
 
 /// Who an index is for: the account's user ID and this device. A login
@@ -295,6 +298,7 @@ impl SearchIndex {
             cutoff: Mutex::new(None),
             picked: Mutex::new(HashSet::new()),
             cuts: std::sync::atomic::AtomicU64::new(0),
+            unpurged: Mutex::new(HashSet::new()),
         })
     }
 
@@ -426,6 +430,31 @@ impl SearchIndex {
         }
         self.changed.send_modify(|n| *n += 1);
         reply
+    }
+
+    /// Deletes what the index has of a forgotten room.
+    async fn purge(&self, room_id: &str) -> std::result::Result<(), IndexError> {
+        self.change(Op::Leave {
+            room_id: room_id.to_owned(),
+            forget: true,
+        })
+        .await?;
+        self.unpurged.lock().unwrap().remove(room_id);
+        Ok(())
+    }
+
+    /// Tries again to delete forgotten rooms the index kept.
+    async fn purge_again(&self) {
+        let rooms: Vec<String> = self.unpurged.lock().unwrap().iter().cloned().collect();
+        for room_id in rooms {
+            if let Err(error) = self.purge(&room_id).await {
+                let error = BackendError::from(error);
+                tracing::warn!(
+                    ?error,
+                    "could not delete a forgotten room from the search index"
+                );
+            }
+        }
     }
 
     /// The cut what is read now is written under (`Op::Apply::seen`).
@@ -658,16 +687,21 @@ impl Active {
         Ok(())
     }
 
-    /// The account forgot `room_id`: what the index has of it goes.
+    /// The account forgot `room_id`: what the index has of it goes. If it
+    /// cannot now, it is tried again with every sync until it does.
     pub(crate) async fn search_room_forgotten(&self, room_id: &str) -> Result<()> {
-        self.search
-            .change(Op::Leave {
-                room_id: room_id.to_owned(),
-                forget: true,
-            })
-            .await?;
         self.search.picked.lock().unwrap().remove(room_id);
-        Ok(())
+        match self.search.purge(room_id).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.search
+                    .unpurged
+                    .lock()
+                    .unwrap()
+                    .insert(room_id.to_owned());
+                Err(error.into())
+            }
+        }
     }
 
     pub(crate) async fn search_forget_room(&self, params: ForgetRoomParams) -> Result<()> {
@@ -867,6 +901,7 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
             }
         }
         let next = feed.queue.lock().unwrap().pop_front();
+        search.purge_again().await;
         let Some(Received { updates, seen }) = next else {
             if feed.closed.load(Ordering::Relaxed) {
                 return;

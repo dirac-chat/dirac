@@ -787,7 +787,17 @@ impl Active {
     }
 
     pub(super) async fn forget(&self, params: RoomParams) -> Result<()> {
-        let room = self.room(&params.room_id)?;
+        let room = match self.room(&params.room_id) {
+            Ok(room) => room,
+            // Forgotten already: asked again, what the search index may
+            // still have of it goes, as the first time could not.
+            Err(error) => {
+                return match self.search_room_forgotten(&params.room_id).await {
+                    Ok(()) => Ok(()),
+                    Err(_) => Err(error),
+                };
+            }
+        };
         room.forget().await.context("forgetting the room")?;
         // Nothing of a forgotten room stays searchable on this device.
         self.search_room_forgotten(room.room_id().as_str()).await
