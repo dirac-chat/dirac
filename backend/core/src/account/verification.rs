@@ -1521,6 +1521,12 @@ impl Verifications {
     /// holds (and with it the client): a request, a code or the account. A
     /// task started once the account is gone stops at once.
     fn keep(&self, task: JoinHandle<()>) {
+        // Unit tests drive a `Verifications` no account was attached to: its
+        // tasks run on their own there.
+        #[cfg(test)]
+        if self.active.get().is_none() {
+            return;
+        }
         match self.active.get().and_then(Weak::upgrade) {
             Some(active) => active.keep(task),
             None => task.abort(),
