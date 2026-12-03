@@ -129,6 +129,20 @@ impl Lab {
     /// Runs the account's count driver on this client and book, as the
     /// account does.
     fn drive(&self) -> tokio::task::JoinHandle<()> {
+        let (rules, driver) = self.drive_with_rules();
+        tokio::spawn(async move {
+            let _rules = rules;
+            let _ = driver.await;
+        })
+    }
+
+    /// `drive`, with what changes the rules it counts by.
+    fn drive_with_rules(
+        &self,
+    ) -> (
+        tokio::sync::watch::Sender<Arc<Rules>>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let (rules, rules_rx) = tokio::sync::watch::channel(self.rules.clone());
         let driver = Driver {
             client: self.client.clone(),
@@ -137,10 +151,12 @@ impl Lab {
             rules: rules_rx,
         };
         let updates = self.client.subscribe_to_all_room_updates();
-        tokio::spawn(async move {
-            let _rules = rules;
-            drive(driver, updates, |_| {}).await;
-        })
+        (
+            rules,
+            tokio::spawn(async move {
+                drive(driver, updates, |_| {}).await;
+            }),
+        )
     }
 
     fn me(&self) -> String {
@@ -1630,4 +1646,91 @@ async fn an_edit_is_worked_out_again_when_an_earlier_one_arrives() {
     lab.book.pacer().set_open(true);
     let counting = lab.settle().await;
     assert_eq!(counting.counts, counts(0, 0), "{:?}", counting.entries);
+}
+
+/// The rules change while the driver counts a room by the old ones: that
+/// count is not published, the one by the new rules is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_count_by_rules_changed_meanwhile_is_not_published() {
+    let mut lab = Lab::new().await;
+    let (rules, driver) = lab.drive_with_rules();
+    // The driver's first pass over every room.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    lab.book.publications.lock().unwrap().clear();
+    let hold = Arc::new(Hold::default());
+    *lab.book.hold.lock().unwrap() = Some(hold.clone());
+    let one = lab.message_from(
+        FRIEND,
+        "$one",
+        json!({ "msgtype": "m.text", "body": "banana split" }),
+    );
+    lab.sync(vec![one], (1, 0)).await;
+    hold.reached.notified().await;
+    rules
+        .send(Arc::new(Rules::new(UnreadRules {
+            keywords: vec!["banana".to_owned()],
+            ..UnreadRules::default()
+        })))
+        .unwrap();
+    hold.go.notify_one();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    driver.abort();
+    let publications = lab.book.publications.lock().unwrap().clone();
+    assert!(
+        !publications.is_empty() && publications.iter().all(|counts| counts.mentions == 1),
+        "{publications:?}"
+    );
+}
+
+/// A count waits for the room's ledger behind another while the account
+/// leaves the room: neither publishes anything for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_count_waiting_for_a_room_left_meanwhile_publishes_nothing() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(1, 0));
+    let hold = Arc::new(Hold::default());
+    *lab.book.hold.lock().unwrap() = Some(hold.clone());
+    let spawn_count = |lab: &Lab| {
+        let (book, room, rules) = (lab.book.clone(), lab.room(), lab.rules.clone());
+        tokio::spawn(async move { book.count(&room, &rules).await })
+    };
+    let first = spawn_count(&lab);
+    hold.reached.notified().await;
+    let ledger = lab.book.ledger(&lab.room_id);
+    let second = spawn_count(&lab);
+    while Arc::strong_count(&ledger) < 4 {
+        tokio::task::yield_now().await;
+    }
+    drop(ledger);
+    // The account leaves; the driver forgets the room.
+    let me = lab.me();
+    lab.pos += 1;
+    lab.server
+        .mock_sync()
+        .ok_json(json!({
+            "next_batch": format!("s{}", lab.pos),
+            "rooms": { "leave": { lab.room_id.as_str(): {
+                "timeline": { "events": [{
+                    "type": "m.room.member", "state_key": me, "sender": me,
+                    "event_id": "$my-leave", "origin_server_ts": lab.ts + 1,
+                    "content": { "membership": "leave" },
+                }] },
+            } } },
+        }))
+        .mock_once()
+        .mount()
+        .await;
+    lab.client.sync_once(SyncSettings::default()).await.unwrap();
+    assert_ne!(lab.room().state(), matrix_sdk::RoomState::Joined);
+    let room_id = lab.room_id.clone();
+    lab.book.forget(&room_id);
+    hold.go.notify_one();
+    first.await.unwrap();
+    second.await.unwrap();
+    assert!(
+        lab.book.published(&room_id).is_none(),
+        "a room left was published"
+    );
 }

@@ -1100,9 +1100,10 @@ pub(crate) struct Book {
     /// A room whose published state changed.
     changed: broadcast::Sender<OwnedRoomId>,
     chases: Chases,
-    /// The rules the account counts by now, once the driver runs: a count
-    /// by other (older) rules is handed back but not published.
-    rules: Mutex<Option<Arc<Rules>>>,
+    /// The rules the account counts by, as they change, once the driver
+    /// runs: a count by other (older) rules is handed back, but it neither
+    /// changes the room's ledger nor is published.
+    rules: Mutex<Option<watch::Receiver<Arc<Rules>>>>,
     /// Rooms forgotten while a count held or waited for their ledger: that
     /// ledger stays the room's only one, and is emptied under its lock.
     forgotten: Mutex<HashSet<OwnedRoomId>>,
@@ -1256,14 +1257,32 @@ impl Book {
         self.published.lock().unwrap().remove(room_id);
     }
 
-    /// The rules the account counts by from now on.
-    fn set_rules(&self, rules: &Arc<Rules>) {
-        *self.rules.lock().unwrap() = Some(rules.clone());
+    /// Follows the rules the account counts by.
+    fn follow_rules(&self, rules: watch::Receiver<Arc<Rules>>) {
+        *self.rules.lock().unwrap() = Some(rules);
+    }
+
+    /// Whether the account counts by other rules than these now.
+    fn outdated(&self, rules: &Arc<Rules>) -> bool {
+        self.rules
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|now| !Arc::ptr_eq(&now.borrow(), rules))
     }
 
     /// Counts the room and publishes what it found.
     pub async fn count(&self, room: &Room, rules: &Arc<Rules>) -> Counting {
         tracing::trace!(target: "dirac::cost", "room counted");
+        if self.outdated(rules) {
+            // By rules that have changed: worked out on the side, with
+            // nothing kept or published.
+            let mut aside = Ledger::default();
+            return match self.count_into(room, rules, &mut aside).await {
+                Some(counting) => counting,
+                None => self.shown(room, rules).await,
+            };
+        }
         let ledger = self.ledger(room.room_id());
         let mut ledger = ledger.lock().await;
         if self.forgotten.lock().unwrap().remove(room.room_id()) {
@@ -1296,9 +1315,15 @@ impl Book {
             *ledger = Ledger::default();
             return counting;
         }
-        let current = self.rules.lock().unwrap().clone();
-        if current.is_some_and(|current| !Arc::ptr_eq(&current, rules)) {
+        if self.outdated(rules) {
             // Counted by rules that have since changed.
+            return counting;
+        }
+        if room.state() != RoomState::Joined {
+            // Left meanwhile, after a count that waited for the ledger as
+            // well had seen it forgotten.
+            *ledger = Ledger::default();
+            self.published.lock().unwrap().remove(room.room_id());
             return counting;
         }
         #[cfg(test)]
@@ -1964,6 +1989,7 @@ pub(super) async fn drive(
     ];
     let wakes = stream::select_all(wakes);
     futures_util::pin_mut!(wakes);
+    book.follow_rules(rules_rx.clone());
     while let Some(first) = wakes.next().await {
         // A sync touches many rooms at once, and each of them in several
         // ways: each room is counted once for all that is waiting.
@@ -1987,7 +2013,6 @@ pub(super) async fn drive(
                 .collect();
         }
         let rules = rules_rx.borrow().clone();
-        book.set_rules(&rules);
         stream::iter(rooms)
             .for_each_concurrent(COUNTS_AT_ONCE, |room_id| {
                 let (client, book, rules) = (&client, &book, &rules);
