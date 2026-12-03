@@ -66,6 +66,20 @@ const permissionFileGrants = (file, where) => [
   ),
 ];
 
+/**
+ * The capabilities a capability file holds: Tauri reads one capability, a
+ * list of them, or a `{ capabilities: [...] }` wrapper.
+ */
+const capabilitiesIn = (parsed) => {
+  if (Array.isArray(parsed)) return parsed;
+  if (Array.isArray(parsed?.capabilities)) return parsed.capabilities;
+  return [parsed];
+};
+
+/** What a capability file grants, whatever form it has. */
+const capabilityFileGrants = (parsed, where) =>
+  capabilitiesIn(parsed).flatMap((capability) => capabilityGrants(capability, where));
+
 /** What an app configuration grants in the capabilities it holds inline. */
 const configGrants = (config, where) =>
   (config.app?.security?.capabilities ?? []).flatMap((capability) =>
@@ -96,7 +110,22 @@ identifier = "a-window"
 windows = ["main"]
 permissions = ["core:default", "fs:allow-read-file", { identifier = "fs:scope", allow = [{ path = "**" }] }]
 `);
-  assert.equal(problems(capabilityGrants(toml, 'capability')).length, 2);
+  assert.equal(problems(capabilityFileGrants(toml, 'capability')).length, 2);
+  // A list of capabilities, and a wrapper around one.
+  const list = JSON.parse(
+    '[{"identifier":"a","permissions":["core:default"]},{"identifier":"b","permissions":["fs:default"]}]'
+  );
+  assert.deepEqual(problems(capabilityFileGrants(list, 'list')), [
+    'list grants the fs plugin (fs:default)',
+  ]);
+  const wrapped = parseToml(`
+[[capabilities]]
+identifier = "c"
+permissions = ["dirac-host-tauri:allow-open-picked"]
+`);
+  assert.deepEqual(problems(capabilityFileGrants(wrapped, 'wrapped')), [
+    'wrapped grants the documents command (dirac-host-tauri:allow-open-picked)',
+  ]);
   const permissions = parseToml(`
 [default]
 permissions = ["allow-save"]
@@ -134,7 +163,7 @@ test('no capability, permission file or configuration grants the fs plugin or th
   assert.ok(configFiles.length >= 1, configFiles.join(', '));
   assert.ok(permissionFiles.length >= 3, permissionFiles.join(', '));
   const found = [
-    ...capabilityFiles.flatMap((path) => capabilityGrants(parse(path), path)),
+    ...capabilityFiles.flatMap((path) => capabilityFileGrants(parse(path), path)),
     ...configFiles.flatMap((path) => configGrants(parse(path), path)),
     ...permissionFiles.flatMap((path) => permissionFileGrants(parse(path), path)),
   ];
