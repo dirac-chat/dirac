@@ -73,6 +73,9 @@ struct Known {
     /// Asking for the thread's replies failed; asked again at the room's
     /// next touch.
     failed: bool,
+    /// The edits of the root and of the latest reply the list read, so that
+    /// removing one has the thread looked at again.
+    edits: Vec<OwnedEventId>,
     /// What the stream shows for the thread; `None` while it has no reply
     /// to show.
     shown: Option<RoomThread>,
@@ -150,25 +153,26 @@ fn as_removed(event: &Value) -> Value {
     removed
 }
 
+/// The edits of an event: those the event cache holds and the one the
+/// homeserver bundled with it, without those known to be removed.
+fn edits_with_bundled(event: &Value, held: Vec<Value>, gone: &HashSet<OwnedEventId>) -> Vec<Value> {
+    held.into_iter()
+        .chain(event.pointer("/unsigned/m.relations/m.replace").cloned())
+        .filter(|edit| event_id_of(edit).is_none_or(|id| !gone.contains(&id)))
+        .collect()
+}
+
 /// An event reduced for the list, as its latest edit reads: the newest of
-/// the edits the event cache holds, else the one the homeserver bundled.
+/// its edits, whether the event cache holds it or the homeserver bundled it.
 fn summary(event: &Value, edits: &[Value]) -> EventSummary {
     let mut shown = event.clone();
     if !removed(event) {
-        let held = edits
+        let newest = edits
             .iter()
-            .filter_map(|edit| {
-                let ts = edit.get("origin_server_ts").and_then(Value::as_u64)?;
-                Some((ts, edited_content(event, edit)?))
-            })
+            .filter_map(|edit| Some((sent_at(edit), edited_content(event, edit)?)))
             .max_by_key(|(ts, _)| *ts)
             .map(|(_, content)| content);
-        let bundled = || {
-            event
-                .pointer("/unsigned/m.relations/m.replace")
-                .and_then(|edit| edited_content(event, edit))
-        };
-        if let Some(content) = held.or_else(bundled) {
+        if let Some(content) = newest {
             shown["content"] = content;
         }
     }
@@ -405,7 +409,7 @@ async fn refresh(
     };
     let latest_id = event_id_of(&latest);
     let latest_edits = match &latest_id {
-        Some(id) => edits_of(cache, id).await,
+        Some(id) => edits_with_bundled(&latest, edits_of(cache, id).await, gone),
         None => Vec::new(),
     };
     let root = root
@@ -421,9 +425,14 @@ async fn refresh(
             }
         });
     let root_edits = match &root {
-        Some(_) => edits_of(cache, root_id).await,
+        Some(json) => edits_with_bundled(json, edits_of(cache, root_id).await, gone),
         None => Vec::new(),
     };
+    known.edits = latest_edits
+        .iter()
+        .chain(&root_edits)
+        .filter_map(event_id_of)
+        .collect();
     known.shown = Some(RoomThread {
         root_id: root_id.to_string(),
         root: root.map(|json| summary(&json, &root_edits)),
@@ -809,14 +818,18 @@ fn events_of(diff: VectorDiff<TimelineEvent>) -> Vec<TimelineEvent> {
     }
 }
 
-/// The thread whose root or shown latest reply is this event.
+/// The thread whose root, shown latest reply or one of their edits is this
+/// event.
 fn owner(threads: &BTreeMap<OwnedEventId, Known>, id: &EventId) -> Option<OwnedEventId> {
     threads.iter().find_map(|(root, known)| {
         let latest = known
             .shown
             .as_ref()
             .and_then(|shown| shown.latest.event_id.as_deref());
-        (root.as_str() == id.as_str() || latest == Some(id.as_str())).then(|| root.clone())
+        (root.as_str() == id.as_str()
+            || latest == Some(id.as_str())
+            || known.edits.iter().any(|edit| edit == id))
+        .then(|| root.clone())
     })
 }
 

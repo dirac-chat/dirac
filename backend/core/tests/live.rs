@@ -3554,7 +3554,7 @@ async fn a_thread_root_removed_later_reads_as_removed() {
     let me = login(&mut ui, &homeserver, &accounts[2]).await;
     let room_id = new_room(&mut ui, &me, "Removed root").await;
     let (root, root_item) = say_in(&mut ui, &me, &room_id, Focus::Live, "a root to remove").await;
-    say_in(
+    let (reply, _) = say_in(
         &mut ui,
         &me,
         &room_id,
@@ -3636,6 +3636,49 @@ async fn a_thread_root_removed_later_reads_as_removed() {
         (listed["root"]["body"]["t"] == "redacted"
             && summary_text(&listed["latest"]) == Some("a reply that stays"))
         .then_some(())
+    })
+    .await;
+
+    // An edit of the latest reply shows in the list, and removing the edit
+    // brings back the text it replaced.
+    let raw = async |ui: &mut Ui, method: &str, path: String, body: Value| {
+        ui.request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                method: method.to_owned(),
+                path,
+                query: None,
+                body: Some(body),
+            },
+        )
+        .await
+    };
+    let edit = raw(
+        &mut ui,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/thread-edit-1"),
+        json!({
+            "msgtype": "m.text",
+            "body": "* a reply, edited",
+            "m.new_content": { "msgtype": "m.text", "body": "a reply, edited" },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": reply },
+        }),
+    )
+    .await;
+    let edit_id = edit["event_id"].as_str().expect("the edit's ID").to_owned();
+    new.wait(threads, "the edited reply", |r| {
+        (summary_text(&r.keyed.get(&root)?["latest"]) == Some("a reply, edited")).then_some(())
+    })
+    .await;
+    raw(
+        &mut ui,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/redact/{edit_id}/thread-edit-gone"),
+        json!({}),
+    )
+    .await;
+    new.wait(threads, "the reply as before its edit", |r| {
+        (summary_text(&r.keyed.get(&root)?["latest"]) == Some("a reply that stays")).then_some(())
     })
     .await;
 
