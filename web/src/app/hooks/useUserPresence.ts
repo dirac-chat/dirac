@@ -1,50 +1,135 @@
-import { useEffect, useMemo, useState } from 'react';
-import { User, UserEvent, UserEventHandlerMap } from 'matrix-js-sdk';
-import { useMatrixClient } from './useMatrixClient';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useAccount, useReplica } from '../../backend/hooks';
+import { KeyedStore, StoreFor, stableKey } from '../../backend/replica';
+import { StreamName } from '../../backend/client';
+import { Streams, UserPresence as BackendPresence } from '../../backend/protocol.gen';
+import { usePageVisible } from './usePageVisible';
+import { useSetting } from '../state/hooks/settings';
+import { settingsAtom } from '../state/settings';
+import { Presence, UserPresence, currentPresence } from './presenceState';
 
-export enum Presence {
-  Online = 'online',
-  Unavailable = 'unavailable',
-  Offline = 'offline',
-}
-
-export type UserPresence = {
-  presence: Presence;
-  status?: string;
-  active: boolean;
-  lastActiveTs?: number;
+/**
+ * Whether presence is to be asked about now: while the page shows, unless
+ * the user turned presence off.
+ */
+const usePresenceWanted = (): boolean => {
+  const visible = usePageVisible();
+  const [showPresence] = useSetting(settingsAtom, 'showPresence');
+  return visible && showPresence;
 };
 
-const getUserPresence = (user: User): UserPresence => ({
-  presence: user.presence as Presence,
-  status: user.presenceStatusMsg,
-  active: user.currentlyActive,
-  lastActiveTs: user.getLastActiveTs(),
-});
+export { Presence, presenceOf, currentPresence, profileBadge } from './presenceState';
+export type { UserPresence } from './presenceState';
 
-export const useUserPresence = (userId: string): UserPresence | undefined => {
-  const mx = useMatrixClient();
-  const user = mx.getUser(userId);
+// A presence stream makes the backend talk to the homeserver for as long as
+// it is open, so it closes as soon as nothing needs it, instead of lingering
+// like other streams do.
+const PRESENCE_LINGER = 100;
 
-  const [presence, setPresence] = useState(() => (user ? getUserPresence(user) : undefined));
+const NONE: readonly BackendPresence[] = [];
+const noSubscribe = () => () => {};
+const noItems = () => NONE;
 
+/**
+ * Keeps a presence stream open while `params` is given, and closes it soon
+ * after they are not. The backend talks to the homeserver about presence
+ * only while such a stream is open, so callers pass `undefined` whenever
+ * nothing on screen needs it.
+ */
+export const usePresenceStream = <S extends Extract<StreamName, 'presence' | 'ownPresence'>>(
+  stream: S,
+  params: Streams[S]['params'] | undefined
+): StoreFor<S> | undefined => {
+  const replica = useReplica();
+  const account = useAccount();
+  const paramsKey = params && stableKey(params);
+  const store = useMemo(
+    () => (params ? replica.store(stream, params, account) : undefined),
+    // The parameters are compared by content: callers build them inline.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [replica, stream, paramsKey, account]
+  );
   useEffect(() => {
-    const updatePresence: UserEventHandlerMap[UserEvent.Presence] = (event, u) => {
-      if (u.userId === user?.userId) {
-        setPresence(getUserPresence(user));
-      }
-    };
-    user?.on(UserEvent.Presence, updatePresence);
-    user?.on(UserEvent.CurrentlyActive, updatePresence);
-    user?.on(UserEvent.LastPresenceTs, updatePresence);
-    return () => {
-      user?.removeListener(UserEvent.Presence, updatePresence);
-      user?.removeListener(UserEvent.CurrentlyActive, updatePresence);
-      user?.removeListener(UserEvent.LastPresenceTs, updatePresence);
-    };
-  }, [user]);
+    if (!store) return undefined;
+    replica.retain(store);
+    // A page being hidden closes its streams at once: a WebView in the
+    // background may run no timer until it is shown again.
+    return () =>
+      replica.release(store, document.visibilityState === 'hidden' ? 0 : PRESENCE_LINGER);
+  }, [replica, store]);
+  return store;
+};
 
-  return presence;
+const usePresenceStore = (params: Streams['presence']['params'] | undefined) =>
+  usePresenceStream('presence', params) as unknown as KeyedStore<BackendPresence> | undefined;
+
+/**
+ * A user's presence while it is on screen, as a profile shows it. Nothing is
+ * asked while the page is hidden.
+ */
+export const useUserPresence = (userId: string): UserPresence | undefined => {
+  const wanted = usePresenceWanted();
+  const store = usePresenceStore(wanted ? { users: [userId] } : undefined);
+  const subscribe = useCallback(
+    (listener: () => void) => (store ? store.subscribeKey(userId, listener) : () => {}),
+    [store, userId]
+  );
+  const get = useCallback(() => store?.get(userId), [store, userId]);
+  const item = useSyncExternalStore(subscribe, get);
+  return useMemo(() => {
+    const presence = currentPresence(item);
+    return item && presence
+      ? {
+          presence,
+          status: item.statusMsg,
+          active: item.currentlyActive,
+          lastActiveTs: item.lastActiveTs,
+        }
+      : undefined;
+  }, [item]);
+};
+
+/** How long the rows in view have to stay put before they are asked about first. */
+const SHOWN_SETTLE = 300;
+
+/**
+ * The presence of a room's members while its member list is on screen:
+ * every joined member is asked about, the ones in `shown` (the rows in view)
+ * first, and the rows in view also when they are not joined. Members not
+ * heard from yet are left out. Nothing is asked while the page is hidden.
+ */
+export const useRoomPresence = (
+  roomId: string,
+  shown: readonly string[]
+): ReadonlyMap<string, Presence> => {
+  const wanted = usePresenceWanted();
+  const store = usePresenceStore(wanted ? { roomId } : undefined);
+
+  // Scrolling changes the rows in view many times a second; the backend
+  // hears about them once they settle.
+  const shownKey = shown.join('\n');
+  const [settled, setSettled] = useState(shownKey);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(shownKey), SHOWN_SETTLE);
+    return () => clearTimeout(timer);
+  }, [shownKey]);
+  const users = useMemo(() => settled.split('\n').filter(Boolean), [settled]);
+  const rows = usePresenceStore(wanted && users.length > 0 ? { users } : undefined);
+
+  // The room's stream carries its joined members; the rows' stream also
+  // those in view who are not, such as invited members.
+  const joined = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.all ?? noItems);
+  const inView = useSyncExternalStore(rows?.subscribe ?? noSubscribe, rows?.all ?? noItems);
+  return useMemo(
+    () =>
+      new Map(
+        [...inView, ...joined].flatMap((item) => {
+          const presence = currentPresence(item);
+          return presence ? [[item.userId, presence] as const] : [];
+        })
+      ),
+    [joined, inView]
+  );
 };
 
 export const usePresenceLabel = (): Record<Presence, string> =>

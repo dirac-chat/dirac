@@ -281,6 +281,13 @@ try {
     s.items.some((r) => r.name === 'Sealed' && r.membership === 'joined')
   );
   await request(first, 'room.join', { idOrAlias: sealedId, via: [] }, bob);
+  // Bob's own sync has the join before Alice writes: a reply to a sync
+  // request sent before the join would show him invited again (the SDK takes
+  // it as news on Continuwuity), and the index looks only at joined rooms.
+  const bobRooms = await open(first, 'rooms', {}, bob);
+  await until(first, bobRooms, "the encrypted room joined in Bob's list", (s) =>
+    s.items.some((r) => r.name === 'Sealed' && r.membership === 'joined')
+  );
   const sealedParams = { roomId: sealedId, focus: { t: 'live' }, showHidden: false };
   const aliceSealed = await open(first, 'timeline', sealedParams, alice);
   await send(first, sealedId, 'lanterns over the harbor', alice);
@@ -292,9 +299,26 @@ try {
   await searchUntil(first, alice, [sealedId], 'Harbor', 'the indexed message', (found) =>
     found.includes('lanterns over the harbor')
   );
-  await searchUntil(first, bob, [sealedId], 'lanterns', "the message in Bob's index", (found) =>
-    found.includes('lanterns over the harbor')
-  );
+  try {
+    await searchUntil(first, bob, [sealedId], 'lanterns', "the message in Bob's index", (found) =>
+      found.includes('lanterns over the harbor')
+    );
+  } catch (error) {
+    // Seen only inside the full verification, on Continuwuity: whether Bob
+    // is in the room, holds the message (readable or sealed), or has it but
+    // not in the index.
+    const read = (handle) => first.evaluate((h) => window.backendHarness.read(h), handle);
+    const bobSealed = await open(first, 'timeline', sealedParams, bob);
+    await first.waitForTimeout(5_000);
+    const room = (await read(bobRooms))?.items?.find((r) => r.roomId === sealedId);
+    console.log("Bob's room:", JSON.stringify(room ?? null));
+    const items = (await read(bobSealed))?.items ?? [];
+    console.log(
+      "Bob's timeline:",
+      JSON.stringify(items.filter((i) => i.kind === 'event').map((i) => i.body)).slice(0, 2_000)
+    );
+    throw error;
+  }
   const searchMs = Date.now() - started;
 
   // Carol signs in through the gate, for the upload steps.

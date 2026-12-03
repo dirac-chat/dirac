@@ -58,6 +58,7 @@ import { UserRoomProfileRenderer } from '../components/UserRoomProfileRenderer';
 import { RoomSettingsRenderer } from '../features/room-settings';
 import { SpaceSettingsRenderer } from '../features/space-settings';
 import { OutboxManager } from '../features/outbox';
+import { OwnPresence } from '../features/presence/OwnPresence';
 import { ShareTargetManager } from '../features/share/ShareTargetManager';
 import { DeviceVerification } from '../features/verification/DeviceVerification';
 import { OldSearchIndex } from '../features/message-search/OldSearchIndex';
@@ -202,6 +203,9 @@ export const createRouter = (
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Message sending">
                         <OutboxManager />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="Presence">
+                        <OwnPresence />
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Sharing">
                         <ShareTargetManager />
