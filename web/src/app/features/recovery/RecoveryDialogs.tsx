@@ -199,8 +199,9 @@ export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
           {backupOff === true && (
             <>
               Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
-              Your key backup is turned off, so this does not bring back encrypted messages from
-              before this login.
+              Your key backup is turned off, so encrypted messages from before this login can be
+              read here only when another of your devices that has their keys is online to share
+              them.
             </>
           )}
           {backupOff === false && (
@@ -455,8 +456,9 @@ export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
           {backupOff === true && (
             <>
               Generate a <b>Recovery Key</b> to verify a new device when you log in on it or lose
-              this one. Your key backup is turned off, so a new device cannot read encrypted
-              messages from before its login.
+              this one. Your key backup is turned off, so a new device can read encrypted messages
+              from before its login only when another of your devices that has their keys is online
+              to share them.
             </>
           )}
           {backupOff === false && (
