@@ -12,6 +12,7 @@ import {
 import { UseAsyncSearchOptions, useAsyncSearch } from '../../hooks/useAsyncSearch';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { onTabPress } from '../../utils/keyboard';
+import { useCanStartPoll } from '../../components/poll-create/pollPermission';
 
 type CommandAutoCompleteHandler = (commandName: string) => void;
 
@@ -35,7 +36,12 @@ export function CommandAutocomplete({
   requestClose,
 }: CommandAutocompleteProps) {
   const commands = useCommands(roomId);
-  const commandNames = useMemo(() => Object.keys(commands) as Command[], [commands]);
+  // `/poll` is offered only where the room lets the user start a poll.
+  const canPoll = useCanStartPoll(roomId);
+  const commandNames = useMemo(
+    () => (Object.keys(commands) as Command[]).filter((name) => canPoll || name !== Command.Poll),
+    [commands, canPoll]
+  );
 
   const [result, search, resetSearch] = useAsyncSearch(
     commandNames,

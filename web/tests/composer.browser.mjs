@@ -354,9 +354,12 @@ const run = async (page) => {
   await timeline.getByTestId('poll').getByText('Which glue?').waitFor(PATIENCE);
   done.pollFromThreadInRoom = true;
 
-  // Where the room does not let the user start a poll, none is offered. The
-  // friend owns this room (a creator may always start one) and lets everyone
-  // start polls until the user is there; then only those at 50.
+  // Where the room does not let the user start a poll, none is offered. A
+  // poll is sent as MSC3381's unstable type, so that is the type the room's
+  // levels are read for: a room that restricts only the stable name lets the
+  // user start one. The friend owns this room (a creator may always start a
+  // poll) and changes its levels while the user watches.
+  const POLL_TYPE = 'org.matrix.msc3381.poll.start';
   const gallery = await friend.createRoom({ name: 'Gallery', preset: 'public_chat' });
   await me.join(gallery);
   await page
@@ -367,14 +370,66 @@ const run = async (page) => {
   await pollButton.waitFor(PATIENCE);
   const levelsPath = `/rooms/${encodeURIComponent(gallery)}/state/m.room.power_levels/`;
   const levels = await friend.get(levelsPath);
-  const restricted = { ...levels, events: { ...levels.events, 'm.poll.start': 50 } };
-  await friend.put(levelsPath, restricted);
+  const pollAt = (type, level) => ({ ...levels, events: { ...levels.events, [type]: level } });
+  await friend.put(levelsPath, pollAt(POLL_TYPE, 50));
   // The composer redraws when the levels change, so the button being gone
   // for a moment proves nothing: it has to stay gone.
   await pollButton.waitFor({ state: 'detached', ...PATIENCE });
   await page.waitForTimeout(2000);
   assert.equal(await pollButton.count(), 0, 'the Poll button came back');
-  await friend.put(levelsPath, { ...restricted, users: { ...levels.users, [me.userId]: 50 } });
+  // Nor is `/poll` offered as a command.
+  await composer.click();
+  await page.keyboard.type('/pol');
+  await page.locator('button').getByText('/me', { exact: true }).waitFor({ state: 'detached' });
+  assert.equal(await page.locator('button').getByText('/poll', { exact: true }).count(), 0);
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Backspace');
+  // Only the stable name restricted: the button is back.
+  await friend.put(levelsPath, pollAt('m.poll.start', 50));
+  await pollButton.waitFor(PATIENCE);
+  // `/poll` chosen while allowed, with a file staged, then refused on Enter:
+  // nothing leaves, the file stays on the board.
+  await composer.click();
+  await page.keyboard.type('/poll');
+  await page.locator('button').getByText('/poll', { exact: true }).click(PATIENCE);
+  const galleryChooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Attach' }).click();
+  await (
+    await galleryChooser
+  ).setFiles([{ name: 'frame.png', mimeType: 'image/png', buffer: png(32, [90, 60, 30]) }]);
+  await page.getByTestId('upload-board').getByText('frame.png').waitFor(PATIENCE);
+  await friend.put(levelsPath, pollAt(POLL_TYPE, 50));
+  await pollButton.waitFor({ state: 'detached', ...PATIENCE });
+  const galleryBefore = (await friend.latest(gallery, 20)).length;
+  await composer.click();
+  await page.keyboard.press('Enter');
+  await page
+    .getByText('You are not allowed to start a poll in this room.')
+    .first()
+    .waitFor(PATIENCE);
+  await page.waitForTimeout(2000);
+  assert.ok(await page.getByTestId('upload-board').getByText('frame.png').isVisible());
+  assert.equal((await friend.latest(gallery, 20)).length, galleryBefore, 'something was sent');
+  await page.getByTestId('upload-board').getByRole('button', { name: 'Remove All' }).click();
+  await composer.click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Backspace');
+  // A dialog that is open when the right is taken away refuses to create.
+  await friend.put(levelsPath, pollAt('m.poll.start', 50));
+  await pollButton.click(PATIENCE);
+  await page.getByPlaceholder('Ask a question…').fill('Which frame?');
+  await page.getByPlaceholder('Option 1').fill('Oak');
+  await page.getByPlaceholder('Option 2').fill('Walnut');
+  const create = page.getByRole('button', { name: 'Create poll', exact: true });
+  assert.ok(await create.isEnabled());
+  await friend.put(levelsPath, pollAt(POLL_TYPE, 50));
+  await eventually(async () => create.isDisabled(), PATIENCE);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  // Given the level, the user may again.
+  await friend.put(levelsPath, {
+    ...pollAt(POLL_TYPE, 50),
+    users: { ...levels.users, [me.userId]: 50 },
+  });
   await pollButton.waitFor(PATIENCE);
   await page
     .locator(`[data-room-id="${workshop}"]`)

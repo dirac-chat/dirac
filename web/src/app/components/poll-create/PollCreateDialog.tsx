@@ -42,6 +42,7 @@ import { stopPropagation } from '../../utils/keyboard';
 import { useConnected } from '../../state/hooks/connectionState';
 import { useCommand } from '../../../backend/hooks';
 import { Focus, JsonValue } from '../../../backend/protocol.gen';
+import { POLL_REFUSED, POLL_START_TYPE, useCanStartPoll } from './pollPermission';
 
 const MIN_OPTIONS = 2;
 const MAX_OPTIONS = 20;
@@ -175,6 +176,10 @@ type PollCreateDialogProps = {
 // changed, and telling whether it has any is the timeline's business.
 export function PollCreateDialog({ roomId, focus, onClose }: PollCreateDialogProps) {
   const command = useCommand();
+  // Checked again when Create is pressed: the right can be taken away while
+  // the dialog is open, and the homeserver would refuse the poll only after
+  // the dialog had closed.
+  const canPoll = useCanStartPoll(roomId);
   const editing = false;
   const idRef = useRef(0);
   const makeOption = (text = ''): PollOption => {
@@ -239,7 +244,8 @@ export function PollCreateDialog({ roomId, focus, onClose }: PollCreateDialogPro
 
   // Offline the dialog stays fully editable; only the submit is withheld, so
   // nothing typed here is lost waiting for the connection to come back.
-  const canSubmit = question.trim() !== '' && filledCount >= MIN_OPTIONS && !sending && connected;
+  const canSubmit =
+    question.trim() !== '' && filledCount >= MIN_OPTIONS && !sending && connected && canPoll;
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
@@ -276,7 +282,7 @@ export function PollCreateDialog({ roomId, focus, onClose }: PollCreateDialogPro
         // A poll goes to the room's main timeline, also when it is made from
         // a thread, as in v1.9.3.
         focus: focus.t === 'thread' ? { t: 'live' } : focus,
-        eventType: M_POLL_START.name,
+        eventType: POLL_START_TYPE,
         content: pollStart as JsonValue,
       });
       onClose();
@@ -430,7 +436,14 @@ export function PollCreateDialog({ roomId, focus, onClose }: PollCreateDialogPro
         gap="200"
         style={{ padding: config.space.S400 }}
       >
-        {!connected && (
+        {!canPoll && (
+          <Box grow="Yes">
+            <Text size="T200" style={{ color: color.Critical.Main }}>
+              {POLL_REFUSED}
+            </Text>
+          </Box>
+        )}
+        {canPoll && !connected && (
           <Box grow="Yes">
             <Text size="T200" style={{ color: color.Warning.Main }}>
               Offline — will reconnect

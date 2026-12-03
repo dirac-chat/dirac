@@ -103,6 +103,7 @@ import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { RoomInputAddButton } from './RoomInputAddButton';
 import { CommandAutocomplete } from './CommandAutocomplete';
 import { PollCreateDialog } from '../../components/poll-create/PollCreateDialog';
+import { POLL_REFUSED, useCanStartPoll } from '../../components/poll-create/pollPermission';
 import { Command, useCommands } from '../../hooks/useCommands';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -114,7 +115,7 @@ import { isInstallingUpdate } from '../../utils/desktop';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { ReplyLayout } from '../../components/message';
 import { useSenderLook } from '../../hooks/usePowerTags';
-import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
+import { useRoomDetails } from '../../hooks/useRoomDetails';
 import { useComposingCheck } from '../../hooks/useComposingCheck';
 import { PopOut } from '../../components/popout';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -169,9 +170,6 @@ interface RoomInputProps {
    */
   onInlineEmojiOpenChange?: (open: boolean) => void;
 }
-// The type of event the poll dialog sends.
-const POLL_START = 'm.poll.start';
-
 export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
   (
     {
@@ -234,7 +232,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const senderLook = useSenderLook(roomId, details, legacyUsernameColor || direct);
     // The homeserver refuses a poll from someone the room does not let start
     // one, after the dialog would have closed; so it is not offered then.
-    const canPoll = useOwnPermissions(details).event(POLL_START);
+    const canPoll = useCanStartPoll(roomId);
     const replyUsernameColor = replyUserID ? senderLook(replyUserID).color : undefined;
 
     const [toolbar, setToolbar] = useSetting(settingsAtom, 'editorToolbar');
@@ -745,6 +743,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         onSent?.();
       };
 
+      // Refused before anything leaves, staged files included: the files and
+      // the text stay as they are.
+      if (commandName === Command.Poll && !canPoll) {
+        pushNotice(POLL_REFUSED, 'error');
+        return;
+      }
+
       // A slash command is text-shaped and never folds into an attachment: send
       // any attached files as bare media and let the command run on its own.
       if (commandName && hasFiles) {
@@ -771,10 +776,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         plainText = `${UNFLIP} ${plainText}`;
         customHtml = `${UNFLIP} ${customHtml}`;
       } else if (commandName === Command.Poll) {
-        if (!canPoll) {
-          pushNotice('You are not allowed to start a poll in this room.', 'error');
-          return;
-        }
         setPollDialog(true);
         composerSent(ownUserId, movedTextsRoom);
         resetEditor(editor);
