@@ -5,6 +5,7 @@
 mod auth;
 mod backup;
 mod call;
+mod call_scope;
 mod crypto;
 mod devices;
 #[cfg(not(target_family = "wasm"))]

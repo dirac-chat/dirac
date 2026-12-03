@@ -43,7 +43,11 @@ use matrix_sdk::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::{Active, membership::Owner};
+use super::{
+    Active,
+    call_scope::{self, Scope},
+    membership::{MEMBERSHIP, Owner, own_keys},
+};
 use crate::{
     conn::{Connection, Emitter},
     error::{Context, Result},
@@ -64,6 +68,8 @@ struct Running {
     driver: Arc<WidgetDriverHandle>,
     /// Answers given here, for the widget.
     answers: mpsc::UnboundedSender<String>,
+    /// What the call did that its later requests may refer to.
+    scope: Arc<Mutex<Scope>>,
     task: JoinHandle<()>,
 }
 
@@ -142,8 +148,17 @@ const MEMBERS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 /// The widget actions answered here.
 const GET_RTC_TRANSPORTS: &str = "org.matrix.msc4515.get_rtc_transports";
 const DOWNLOAD_FILE: &str = "org.matrix.msc4039.download_file";
-const LIVEKIT_GET_TOKEN: &str = "org.matrix.msc4533.rtc_livekit_get_token";
-const LIVEKIT_DELEGATE_LEAVE: &str = "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave";
+pub(crate) const LIVEKIT_GET_TOKEN: &str = "org.matrix.msc4533.rtc_livekit_get_token";
+pub(crate) const LIVEKIT_DELEGATE_LEAVE: &str =
+    "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave";
+/// The request IDs of the to-device sends tried again here.
+const RETRY: &str = "dirac-retry-";
+/// When a to-device send is tried again for the devices it did not reach.
+const RETRY_AFTER: [std::time::Duration; 3] = [
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(5),
+    std::time::Duration::from_secs(15),
+];
 
 impl Active {
     /// The `call` stream: runs the widget driver in a room until the stream
@@ -170,6 +185,7 @@ impl Active {
         let (driver, handle) = WidgetDriver::new(settings);
         let handle = Arc::new(handle);
         let ready = Arc::new(tokio::sync::Notify::new());
+        let scope: Arc<Mutex<Scope>> = Arc::default();
         {
             let mut current = self.calls.current.lock().unwrap();
             if let Some(running) = current.as_ref() {
@@ -205,6 +221,7 @@ impl Active {
                 conn: Arc::downgrade(&conn),
                 driver: handle.clone(),
                 answers,
+                scope: scope.clone(),
                 task,
             });
         }
@@ -261,19 +278,22 @@ impl Active {
             let Some(message) = message else {
                 return Err(BackendError::internal("the call's widget driver stopped"));
             };
-            emitter.snap(&CallUpdate::ToWidget { message });
+            if self.passes(&room, &handle, &scope, &message).await {
+                emitter.snap(&CallUpdate::ToWidget { message });
+            }
         }
     }
 
     /// `call.fromWidget`.
     pub(super) async fn call_from_widget(self: &Arc<Self>, params: FromWidgetParams) -> Result<()> {
-        let (driver, answers, room_id) = {
+        let (driver, answers, room_id, scope) = {
             let current = self.calls.current.lock().unwrap();
             match current.as_ref() {
                 Some(running) if running.id == params.call_id => (
                     running.driver.clone(),
                     running.answers.clone(),
                     running.room_id.clone(),
+                    running.scope.clone(),
                 ),
                 _ => return Err(BackendError::not_found("the call is over")),
             }
@@ -283,6 +303,12 @@ impl Active {
             // Every `fromWidget` message is a request to the driver, as it
             // reads them: the checks below see all it would serve.
             .filter(|message| message.get("api").and_then(Value::as_str) == Some("fromWidget"));
+        if let Some(request) = &request
+            && let Err(reason) = self.in_scope(&room_id, &scope, request).await
+        {
+            let _ = answers.send(answer(request.clone(), error_response(reason)));
+            return Ok(());
+        }
         let action = request
             .as_ref()
             .and_then(|r| r.get("action"))
@@ -293,6 +319,7 @@ impl Active {
                 spawn(async move {
                     let response = match active.rtc_transports().await {
                         Ok(found) if !found.transports.is_empty() => {
+                            scope.lock().unwrap().offered(&found.transports);
                             json!({ "rtc_transports": found.transports })
                         }
                         Ok(_) => error_response("the homeserver offers no RTC transport"),
@@ -318,15 +345,6 @@ impl Active {
                     let _ = answers.send(answer(request, response));
                 });
             }
-            (Some(LIVEKIT_GET_TOKEN | LIVEKIT_DELEGATE_LEAVE), Some(request))
-                if request.pointer("/data/room_id").and_then(Value::as_str)
-                    != Some(room_id.as_str()) =>
-            {
-                let _ = answers.send(answer(
-                    request,
-                    error_response("the call is in another room"),
-                ));
-            }
             _ => {
                 if !driver.send(params.message) {
                     return Err(BackendError::not_found("the call is over"));
@@ -334,6 +352,107 @@ impl Active {
             }
         }
         Ok(())
+    }
+
+    /// Checks a widget request against what the call may do (`call_scope`).
+    async fn in_scope(
+        &self,
+        room_id: &matrix_sdk::ruma::RoomId,
+        scope: &Mutex<Scope>,
+        request: &Value,
+    ) -> std::result::Result<(), &'static str> {
+        let device_id = self
+            .client
+            .device_id()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let keys = own_keys(self.user_id.as_str(), &device_id);
+        let call = call_scope::Call {
+            room_id: room_id.as_str(),
+            user_id: self.user_id.as_str(),
+            device_id: &device_id,
+            own_keys: &keys,
+        };
+        let room = match Scope::needs(request) {
+            call_scope::Needs::Nothing => call_scope::Room::default(),
+            call_scope::Needs::Room => {
+                let events = match self.client.get_room(room_id) {
+                    Some(room) => room
+                        .get_state_events(StateEventType::from(MEMBERSHIP))
+                        .await
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                let events: Vec<Value> = events
+                    .iter()
+                    .filter_map(|event| match event {
+                        matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState::Sync(
+                            raw,
+                        ) => serde_json::from_str(raw.json().get()).ok(),
+                        _ => None,
+                    })
+                    .collect();
+                call_scope::Room::from_memberships(&events)
+            }
+        };
+        scope.lock().unwrap().check(&call, &room, request)
+    }
+
+    /// Whether a message of the driver reaches the widget. Takes in what the
+    /// call did from the driver's answers, sends a key again to the devices
+    /// it did not reach, and keeps to-device messages of other rooms and
+    /// strangers from the widget.
+    async fn passes(
+        &self,
+        room: &matrix_sdk::Room,
+        driver: &Arc<WidgetDriverHandle>,
+        scope: &Mutex<Scope>,
+        message: &str,
+    ) -> bool {
+        let Ok(parsed) = serde_json::from_str::<Value>(message) else {
+            return true;
+        };
+        if parsed.get("api").and_then(Value::as_str) == Some("fromWidget")
+            && parsed.get("response").is_some()
+        {
+            scope.lock().unwrap().answered(&parsed);
+            let request_id = parsed
+                .get("requestId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let tried = request_id
+                .strip_prefix(RETRY)
+                .and_then(|rest| rest.split('-').next())
+                .and_then(|n| n.parse::<usize>().ok());
+            let attempt = tried.map_or(0, |n| n + 1);
+            if attempt < RETRY_AFTER.len()
+                && let Some(mut again) = call_scope::retry_for_failures(&parsed)
+            {
+                let original = tried.map_or(request_id, |_| {
+                    request_id.splitn(4, '-').nth(3).unwrap_or_default()
+                });
+                again["requestId"] = Value::from(format!("{RETRY}{attempt}-{original}"));
+                let driver = driver.clone();
+                let wait = RETRY_AFTER[attempt];
+                spawn(async move {
+                    matrix_sdk::sleep::sleep(wait).await;
+                    driver.send(again.to_string());
+                });
+            }
+            // The answers to the sends tried again here are not the widget's.
+            return tried.is_none();
+        }
+        let Some(sender) = call_scope::incoming_sender(&parsed) else {
+            return true;
+        };
+        let member = match matrix_sdk::ruma::UserId::parse(sender) {
+            Ok(sender) => matches!(
+                room.get_member_no_sync(&sender).await,
+                Ok(Some(member)) if *member.membership() == matrix_sdk::ruma::events::room::member::MembershipState::Join
+            ),
+            Err(_) => false,
+        };
+        call_scope::incoming_allowed(&parsed, room.room_id().as_str(), |_| member)
     }
 
     /// `call.transports`: the homeserver's RTC transports (MSC4143), or the
@@ -610,22 +729,10 @@ impl Provider {
                 message(kind)
             ));
         }
-        // To-device messages: the call's encryption keys, and the legacy
-        // call signaling Element Call still asks for.
-        for kind in [
-            "io.element.call.encryption_keys",
-            "m.rtc.encryption_key",
-            "m.call.invite",
-            "m.call.candidates",
-            "m.call.answer",
-            "m.call.hangup",
-            "m.call.reject",
-            "m.call.select_answer",
-            "m.call.negotiate",
-            "m.call.sdp_stream_metadata_changed",
-            "org.matrix.call.sdp_stream_metadata_changed",
-            "m.call.replaces",
-        ] {
+        // To-device messages: the call's encryption keys. (Element Call also
+        // asks for the legacy one-to-one call signaling, which a LiveKit
+        // call never sends.)
+        for kind in call_scope::TO_DEVICE_TYPES {
             allowed.push(format!(
                 "org.matrix.msc3819.send.to_device:{}",
                 to_device(kind)

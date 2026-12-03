@@ -193,11 +193,17 @@ pub(crate) trait Homeserver: SendOutsideWasm + SyncOutsideWasm + 'static {
         keys: &[String],
     ) -> impl Future<Output = Result<Vec<String>>> + SendOutsideWasm;
     /// Writes the empty membership under a key.
-    fn clear(&self, room_id: &RoomId, key: &str)
-    -> impl Future<Output = Result<()>> + SendOutsideWasm;
+    fn clear(
+        &self,
+        room_id: &RoomId,
+        key: &str,
+    ) -> impl Future<Output = Result<()>> + SendOutsideWasm;
     /// Adds a room to the record, or takes one out.
-    fn record(&self, room_id: &RoomId, held: bool)
-    -> impl Future<Output = Result<()>> + SendOutsideWasm;
+    fn record(
+        &self,
+        room_id: &RoomId,
+        held: bool,
+    ) -> impl Future<Output = Result<()>> + SendOutsideWasm;
 }
 
 /// Leaves the room unless a newer owner took it, trying again while the
@@ -494,8 +500,14 @@ mod tests {
         };
         leave(Arc::downgrade(&fake), keys(), owner, pause).await;
         resume.recv().await.unwrap();
-        assert!(fake.clears.lock().unwrap().is_empty(), "the newer call's membership stays");
-        assert!(*fake.recorded.lock().unwrap(), "and its room stays recorded");
+        assert!(
+            fake.clears.lock().unwrap().is_empty(),
+            "the newer call's membership stays"
+        );
+        assert!(
+            *fake.recorded.lock().unwrap(),
+            "and its room stays recorded"
+        );
         assert!(newer.lock().await.is_some());
     }
 
