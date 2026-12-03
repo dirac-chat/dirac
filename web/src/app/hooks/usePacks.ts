@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useAtomValue } from 'jotai';
 import {
   useAccount,
@@ -6,8 +6,9 @@ import {
   useStreamItem,
   useStreamItems,
   useStreamItemsOfMany,
+  useReplica,
 } from '../../backend/hooks';
-import { RoomStateEvent } from '../../backend/protocol.gen';
+import { RoomStateEvent, RoomSummary } from '../../backend/protocol.gen';
 import {
   EmoteRoomsContent,
   ImagePack,
@@ -17,13 +18,45 @@ import {
 } from '../plugins/custom-emoji';
 import { roomToParentsAtom } from '../state/room/roomToParents';
 import { allParents } from '../state/rooms';
-import { useAccountDataContent, useRooms } from './useRooms';
+import { useAccountDataContent } from './useRooms';
 
 const USER_PACK = 'im.ponies.user_emotes';
 const EMOTE_ROOMS = 'im.ponies.emote_rooms';
 const ROOM_PACK = 'im.ponies.room_emotes';
 
 const NO_ROOMS: readonly string[] = [];
+
+const isJoined = (room: RoomSummary | undefined) => room?.membership === 'joined';
+const isKnown = (room: RoomSummary | undefined) => room !== undefined;
+
+/**
+ * The rooms among `ids` that `wanted` accepts, re-rendering when a room joins
+ * or leaves the answer: the rooms store keeps its identity as rooms change,
+ * so a memo keyed on it would not see a pack room just joined. `ids` and
+ * `wanted` must keep their identity between renders.
+ */
+const useRoomsWhere = (
+  ids: readonly string[],
+  wanted: (room: RoomSummary | undefined) => boolean
+): readonly string[] => {
+  const replica = useReplica();
+  const account = useAccount();
+  const rooms = useMemo(() => replica.store('rooms', {}, account), [replica, account]);
+  const get = useCallback(
+    () => ids.filter((id) => wanted(rooms.get(id))).join('\n'),
+    [rooms, ids, wanted]
+  );
+  const listed = useSyncExternalStore(rooms.subscribe, get);
+  return useMemo(() => (listed ? listed.split('\n') : NO_ROOMS), [listed]);
+};
+
+/** The rooms whose packs the user enabled everywhere. */
+const useEnabledRoomIds = (emoteRooms: EmoteRoomsContent | undefined): readonly string[] =>
+  useMemo(() => {
+    const enabled = emoteRooms?.rooms;
+    if (!enabled || typeof enabled !== 'object') return NO_ROOMS;
+    return Object.keys(enabled);
+  }, [emoteRooms]);
 
 /**
  * The emoji and sticker packs that apply in a room: the user's own pack, the
@@ -32,26 +65,17 @@ const NO_ROOMS: readonly string[] = [];
  */
 export const useRelevantPacks = (usage: ImageUsage, roomId?: string): ImagePack[] => {
   const account = useAccount();
-  const rooms = useRooms();
   const roomToParents = useAtomValue(roomToParentsAtom);
   const userContent = useAccountDataContent<PackContent>(USER_PACK);
   const emoteRooms = useAccountDataContent<EmoteRoomsContent>(EMOTE_ROOMS);
 
   // The rooms whose packs apply here, the room itself first.
-  const localRoomIds = useMemo(
-    () =>
-      roomId
-        ? [roomId, ...allParents(roomToParents, roomId)].filter(
-            (id) => rooms.get(id)?.membership === 'joined'
-          )
-        : NO_ROOMS,
-    [roomId, roomToParents, rooms]
+  const localCandidates = useMemo(
+    () => (roomId ? [roomId, ...allParents(roomToParents, roomId)] : NO_ROOMS),
+    [roomId, roomToParents]
   );
-  const globalRoomIds = useMemo(() => {
-    const enabled = emoteRooms?.rooms;
-    if (!enabled || typeof enabled !== 'object') return NO_ROOMS;
-    return Object.keys(enabled).filter((id) => rooms.get(id)?.membership === 'joined');
-  }, [emoteRooms, rooms]);
+  const localRoomIds = useRoomsWhere(localCandidates, isJoined);
+  const globalRoomIds = useRoomsWhere(useEnabledRoomIds(emoteRooms), isJoined);
 
   const roomIds = useMemo(
     () => Array.from(new Set([...globalRoomIds, ...localRoomIds])),
@@ -146,13 +170,8 @@ export const useRoomPack = (roomId: string, stateKey: string): ImagePack | undef
 /** The packs the user enabled everywhere, from whichever rooms they are in. */
 export const useGlobalPacks = (): ImagePack[] => {
   const account = useAccount();
-  const rooms = useRooms();
   const emoteRooms = useAccountDataContent<EmoteRoomsContent>(EMOTE_ROOMS);
-  const roomIds = useMemo(() => {
-    const enabled = emoteRooms?.rooms;
-    if (!enabled || typeof enabled !== 'object') return NO_ROOMS;
-    return Object.keys(enabled).filter((id) => rooms.get(id) !== undefined);
-  }, [emoteRooms, rooms]);
+  const roomIds = useRoomsWhere(useEnabledRoomIds(emoteRooms), isKnown);
   const params = useMemo(() => roomIds.map((id) => ({ roomId: id, type: ROOM_PACK })), [roomIds]);
   const states = useStreamItemsOfMany('roomState', params, account);
 
