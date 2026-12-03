@@ -310,13 +310,22 @@ const run = async (page) => {
   await dismiss(seenBy);
 
   // In the room, the thread's root was read by none of those who read in
-  // the thread only, Other's reaction there included.
+  // the thread only, Other's reaction there included. Continuwuity keeps one
+  // receipt per user, so there a read in a thread replaces the one in the
+  // room, and what the room shows afterwards is up to it.
+  const keepsThreads = !me.server.startsWith('continuwuity');
   await page.goto(linkTo());
   await message('a thread starts here').waitFor(PATIENCE);
   await openMenu(message('a thread starts here'), 'Read Receipts');
   await inList(friend).waitFor(PATIENCE);
-  assert.equal(await inList(other).count(), 0);
-  assert.equal(await inList(reader).count(), 0);
+  if (keepsThreads) {
+    assert.equal(await inList(other).count(), 0);
+    assert.equal(await inList(reader).count(), 0);
+  }
+  // A receipt without a thread on a reply counts in the room, and the open
+  // list takes it in.
+  await reader.readUpTo(room, secondReply);
+  await inList(reader).waitFor(PATIENCE);
   await dismiss(seenBy);
   // Reading in the thread left Other's place in the room where it was. As
   // in 1.9.x, the list counts what the room's live timeline holds, so that
@@ -336,7 +345,7 @@ const run = async (page) => {
     { timeout: 120_000, every: 1000 }
   );
   await openMenu(secondRow, 'Read Receipts');
-  await inList(other).waitFor(PATIENCE);
+  await inList(keepsThreads ? other : friend).waitFor(PATIENCE);
   await dismiss(seenBy);
 
   // A pin's preview follows the message: an edit shows, and so does its

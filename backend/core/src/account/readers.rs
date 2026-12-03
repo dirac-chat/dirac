@@ -10,14 +10,24 @@
 //! of the homeserver. An event the timeline does not hold, such as one far
 //! back that a link opened, counts everyone in the timeline, who have all read
 //! past it.
+//!
+//! The room's timeline leaves thread replies out, and with them a receipt
+//! that names no thread but sits on a reply (Continuwuity drops the thread of
+//! every receipt, and some clients send none). As before the move to the new
+//! engine, such a receipt counts in the room by time: the replies the room's
+//! cache holds that are no older than the event are looked up for theirs.
 
 use std::time::Duration;
 
 use dirac_protocol::timeline::{Focus, ReadersParams};
 use futures_util::{FutureExt, StreamExt, stream};
 use matrix_sdk::{
+    Room,
     deserialized_responses::TimelineEvent,
-    ruma::{EventId, OwnedEventId, UserId, events::receipt::ReceiptThread},
+    ruma::{
+        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId, UserId,
+        events::receipt::{ReceiptThread, ReceiptType, SyncReceiptEvent},
+    },
     sleep::sleep,
 };
 use matrix_sdk_ui::timeline::TimelineItem;
@@ -36,6 +46,7 @@ const SETTLE: Duration = Duration::from_millis(250);
 struct Seen<'a> {
     event_id: Option<&'a EventId>,
     sender: &'a UserId,
+    timestamp: MilliSecondsSinceUnixEpoch,
     receipts: Vec<(&'a UserId, &'a ReceiptThread)>,
 }
 
@@ -48,6 +59,7 @@ fn seen<'a>(
         Some(Seen {
             event_id: event.event_id(),
             sender: event.sender(),
+            timestamp: event.timestamp(),
             receipts: event
                 .read_receipts()
                 .iter()
@@ -103,11 +115,103 @@ fn collect<'a>(
     readers.into_iter().map(|user| user.to_string()).collect()
 }
 
-/// What deciding an event's thread needs of it.
+/// From when on a thread reply counts in the room: the target's time, or
+/// without the target, the time of the oldest event the walk looks at.
+fn counted_since<'a>(
+    newest_first: impl Iterator<Item = Seen<'a>>,
+    target: &EventId,
+    limit: usize,
+) -> Option<MilliSecondsSinceUnixEpoch> {
+    let mut since = None;
+    for seen in newest_first.take(limit) {
+        since = Some(seen.timestamp);
+        if seen.event_id == Some(target) {
+            break;
+        }
+    }
+    since
+}
+
+/// The thread replies among `events` (newest first) that are no older than
+/// `since`, looking at no more than `limit` events.
+fn replies_since<'a>(
+    events: impl Iterator<
+        Item = (
+            &'a EventId,
+            Option<OwnedEventId>,
+            MilliSecondsSinceUnixEpoch,
+        ),
+    >,
+    since: MilliSecondsSinceUnixEpoch,
+    limit: usize,
+) -> Vec<OwnedEventId> {
+    events
+        .take(limit)
+        .filter(|(_, thread, timestamp)| thread.is_some() && *timestamp >= since)
+        .map(|(event_id, _, _)| event_id.to_owned())
+        .collect()
+}
+
+/// Whoever has a receipt without a thread on a thread reply the room's cache
+/// holds from `since` on.
+async fn read_on_replies(room: &Room, since: MilliSecondsSinceUnixEpoch) -> Vec<OwnedUserId> {
+    let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+        return Vec::new();
+    };
+    let mut held = Vec::new();
+    let _ = cache
+        .rfind_map_event_in_memory_by(|event| {
+            if let (Some(event_id), Some(peek)) = (event.event_id(), peek(event))
+                && let Some(timestamp) = peek.origin_server_ts
+            {
+                held.push((event_id.to_owned(), peek.thread(), timestamp));
+            }
+            (held.len() >= LIMIT).then_some(())
+        })
+        .await;
+    let replies = replies_since(
+        held.iter()
+            .map(|(id, thread, ts)| (&**id, thread.clone(), *ts)),
+        since,
+        LIMIT,
+    );
+    let mut readers: Vec<OwnedUserId> = Vec::new();
+    for reply in replies {
+        let Ok(receipts) = room
+            .load_event_receipts(ReceiptType::Read, &ReceiptThread::Unthreaded, &reply)
+            .await
+        else {
+            continue;
+        };
+        for (user, _) in receipts {
+            if !readers.contains(&user) {
+                readers.push(user);
+            }
+        }
+    }
+    readers
+}
+
+/// What deciding an event's thread and time needs of it.
 #[derive(Deserialize)]
 struct Peek {
     #[serde(default)]
     content: PeekContent,
+    origin_server_ts: Option<MilliSecondsSinceUnixEpoch>,
+}
+
+impl Peek {
+    /// The thread the event replies in.
+    fn thread(self) -> Option<OwnedEventId> {
+        let relation = self.content.relates_to?;
+        (relation.rel_type.as_deref() == Some("m.thread"))
+            .then_some(relation.event_id)
+            .flatten()
+    }
+}
+
+fn peek(event: &TimelineEvent) -> Option<Peek> {
+    event.raw().deserialize_as_unchecked::<Peek>().ok()
 }
 
 #[derive(Default, Deserialize)]
@@ -124,15 +228,7 @@ struct PeekRelation {
 
 /// The thread an event replies in, from the event itself.
 fn thread_of(event: &TimelineEvent) -> Option<OwnedEventId> {
-    let relation = event
-        .raw()
-        .deserialize_as_unchecked::<Peek>()
-        .ok()?
-        .content
-        .relates_to?;
-    (relation.rel_type.as_deref() == Some("m.thread"))
-        .then_some(relation.event_id)
-        .flatten()
+    peek(event)?.thread()
 }
 
 impl Active {
@@ -193,14 +289,30 @@ impl Active {
         let own = room.own_user_id().to_owned();
         let (_, items) = timeline.subscribe().await;
         let own_moved = timeline.subscribe_own_user_read_receipts_changed().await;
-        let mut changes = stream::select(boxed(items.map(|_| ())), boxed(own_moved));
+        // Receipts the timeline does not place (those on thread replies, in
+        // the room) arrive here.
+        let (receipt_arrived, receipts) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let handle =
+            room.client()
+                .add_room_event_handler(room.room_id(), move |_: SyncReceiptEvent| {
+                    let _ = receipt_arrived.send(());
+                    async {}
+                });
+        let _guard = room.client().event_handler_drop_guard(handle);
+        let receipts = stream::unfold(receipts, |mut receipts| async move {
+            receipts.recv().await.map(|()| ((), receipts))
+        });
+        let mut changes = stream::select(
+            stream::select(boxed(items.map(|_| ())), boxed(own_moved)),
+            boxed(receipts),
+        );
         let mut last: Option<Vec<String>> = None;
         loop {
             let items = timeline.items().await;
             let own_at = timeline
                 .latest_user_read_receipt_timeline_event_id(&own)
                 .await;
-            let readers = collect(
+            let mut readers = collect(
                 seen(items.iter()),
                 &target,
                 thread.as_deref(),
@@ -208,6 +320,16 @@ impl Active {
                 own_at.as_deref(),
                 LIMIT,
             );
+            if thread.is_none()
+                && let Some(since) = counted_since(seen(items.iter()), &target, LIMIT)
+            {
+                for user in read_on_replies(&room, since).await {
+                    let user = user.to_string();
+                    if !readers.contains(&user) {
+                        readers.push(user);
+                    }
+                }
+            }
             if last.as_ref() != Some(&readers) {
                 emitter.snap(&readers);
                 last = Some(readers);
@@ -236,11 +358,65 @@ mod tests {
         sender: &'a UserId,
         receipts: &[(&'a UserId, &'a ReceiptThread)],
     ) -> Seen<'a> {
+        at(event_id, sender, receipts, 0)
+    }
+
+    fn at<'a>(
+        event_id: &'a EventId,
+        sender: &'a UserId,
+        receipts: &[(&'a UserId, &'a ReceiptThread)],
+        ms: u32,
+    ) -> Seen<'a> {
         Seen {
             event_id: Some(event_id),
             sender,
+            timestamp: MilliSecondsSinceUnixEpoch(ms.into()),
             receipts: receipts.to_vec(),
         }
+    }
+
+    #[test]
+    fn a_thread_reply_counts_in_the_room_from_the_target_s_time_on() {
+        let ada = user_id!("@ada:x.org");
+        let events = || {
+            [
+                at(event_id!("$c"), ada, &[], 30),
+                at(event_id!("$b"), ada, &[], 20),
+                at(event_id!("$a"), ada, &[], 10),
+            ]
+        };
+        let ms = |ms: u32| MilliSecondsSinceUnixEpoch(ms.into());
+        assert_eq!(
+            counted_since(events().into_iter(), event_id!("$b"), LIMIT),
+            Some(ms(20))
+        );
+        // Without the target, from the oldest event looked at.
+        assert_eq!(
+            counted_since(events().into_iter(), event_id!("$gone"), LIMIT),
+            Some(ms(10))
+        );
+        assert_eq!(
+            counted_since(events().into_iter(), event_id!("$gone"), 2),
+            Some(ms(20))
+        );
+
+        let root = || Some(event_id!("$root").to_owned());
+        let held = || {
+            [
+                (event_id!("$late"), root(), ms(25)),
+                (event_id!("$main"), None, ms(24)),
+                (event_id!("$same"), root(), ms(20)),
+                (event_id!("$early"), root(), ms(15)),
+            ]
+        };
+        assert_eq!(
+            replies_since(held().into_iter(), ms(20), LIMIT),
+            [event_id!("$late").to_owned(), event_id!("$same").to_owned()]
+        );
+        assert_eq!(
+            replies_since(held().into_iter(), ms(20), 1),
+            [event_id!("$late").to_owned()]
+        );
     }
 
     #[test]
@@ -378,5 +554,10 @@ mod tests {
             Some(event_id!("$root").to_owned())
         );
         assert_eq!(thread_of(&event(serde_json::json!({ "body": "m" }))), None);
+        // Its time comes from the event, which the cache may not have noted.
+        assert_eq!(
+            peek(&event(serde_json::json!({ "body": "m" }))).and_then(|p| p.origin_server_ts),
+            Some(MilliSecondsSinceUnixEpoch(1u32.into()))
+        );
     }
 }
