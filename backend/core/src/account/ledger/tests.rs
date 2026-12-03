@@ -1864,3 +1864,40 @@ async fn a_count_waits_for_the_events_a_risen_homeserver_count_announces() {
         Some(counts(0, 0))
     );
 }
+
+/// The SDK's copy of the homeserver's counts drops to nothing now and then
+/// (a sliding sync response without them) and comes back with the next: a
+/// room not yet exact keeps the homeserver's number meanwhile. A redaction
+/// lets it go down.
+#[tokio::test]
+async fn a_room_keeps_the_homeservers_count_through_a_response_without_it() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.book.pacer().set_open(false);
+    lab.endless_history().await;
+    let two = lab.message("$two");
+    lab.sync_with(vec![two], (3, 1), Some("gap"), None).await;
+    assert_eq!(lab.count().await.counts, counts(3, 1));
+    lab.sync_with(vec![], (0, 0), None, None).await;
+    assert_eq!(lab.count().await.counts, counts(3, 1));
+    let three = lab.message("$three");
+    lab.sync_with(vec![three], (4, 1), None, None).await;
+    assert_eq!(lab.count().await.counts, counts(4, 1));
+    // A redaction: the homeserver counts one less, and so does the room.
+    let redaction = lab.redaction("$redaction", "$three");
+    lab.sync_with(vec![redaction], (3, 1), None, None).await;
+    lab.why = Why::Redacted;
+    assert_eq!(lab.count().await.counts, counts(3, 1));
+    lab.assert_never_back();
+}

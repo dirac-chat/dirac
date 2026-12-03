@@ -160,8 +160,9 @@ pub(crate) struct Ledger {
     /// The receipts for the room as a whole (sorted) when a look last met
     /// one's event: the thread replies kept since are after it.
     ordered_for: Option<Vec<OwnedEventId>>,
-    /// The homeserver's counts when the room was last published.
-    server_published: Option<ServerUnread>,
+    /// The homeserver's counts (`Book::server_high`) when the room was last
+    /// published.
+    server_published: Option<Counts>,
     /// How many counts in a row found nothing unread while the homeserver's
     /// counts had risen; see `Book::count`.
     awaited: u32,
@@ -1152,11 +1153,21 @@ impl How {
 
 /// Each room's unread state, for every consumer; see the module's
 /// documentation.
+/// The homeserver's counts for a room as last given, not taking a drop to
+/// nothing for the same receipt.
+struct High {
+    receipt: Option<OwnedEventId>,
+    redactions: usize,
+    server: Counts,
+}
+
 pub(crate) struct Book {
     /// What events were found to be by the rules, and the account's names.
     pub matcher: Matcher,
     ledgers: Mutex<HashMap<OwnedRoomId, Arc<tokio::sync::Mutex<Ledger>>>>,
     published: Mutex<HashMap<OwnedRoomId, Counting>>,
+    /// The homeserver's counts per room as last given; see `server_high`.
+    server_high: Mutex<HashMap<OwnedRoomId, High>>,
     /// A room whose published state changed.
     changed: broadcast::Sender<OwnedRoomId>,
     chases: Chases,
@@ -1194,6 +1205,7 @@ impl Default for Book {
             matcher: Matcher::default(),
             ledgers: Mutex::default(),
             published: Mutex::default(),
+            server_high: Mutex::default(),
             // At the start of a large account every room is counted at
             // once; a consumer that falls behind starts over.
             changed: broadcast::channel(1024).0,
@@ -1226,7 +1238,7 @@ impl Book {
         }
         let unread = room.unread_notification_counts();
         let held = sdk_counts(room);
-        let counts = held.at_least(server_counts(room));
+        let counts = held.at_least(self.server_high(room, server_counts(room), None));
         Counting {
             counts,
             kind: RoomKind {
@@ -1315,6 +1327,34 @@ impl Book {
             }
         }
         self.published.lock().unwrap().remove(room_id);
+        self.server_high.lock().unwrap().remove(room_id);
+    }
+
+    /// The homeserver's counts for the room as last given: the SDK's copy
+    /// of them drops to nothing now and then (a sliding sync response
+    /// without them) and comes back with the next, and a count must not step
+    /// down with it. Nothing is taken as it is when the account's receipt
+    /// moved, or when a look met more redactions (`redactions`) than the one
+    /// before (the homeserver may stop counting a redacted message); any
+    /// other number always (the homeserver corrects its count).
+    fn server_high(&self, room: &Room, now: Counts, redactions: Option<usize>) -> Counts {
+        let receipt = room.read_receipts().latest_active.map(|r| r.event_id);
+        let mut highs = self.server_high.lock().unwrap();
+        let high = highs.entry(room.room_id().to_owned()).or_insert(High {
+            receipt: receipt.clone(),
+            redactions: 0,
+            server: now,
+        });
+        if high.receipt != receipt || redactions.is_some_and(|seen| seen > high.redactions) {
+            high.receipt = receipt;
+            high.server = now;
+        } else if now != Counts::default() {
+            high.server = now;
+        }
+        if let Some(seen) = redactions {
+            high.redactions = seen;
+        }
+        high.server
     }
 
     /// Follows the rules the account counts by.
@@ -1365,12 +1405,13 @@ impl Book {
         // the homeserver's count did not rise: a room just read, here or
         // elsewhere, shows that at once.
         let awaiting = counting.as_ref().is_some_and(|counting| {
+            let server = self.server_high(room, server_counts(room), None);
             !counting.behind
                 && counting.counts.messages == 0
-                && counting.server.notifications > 0
+                && server.notifications > 0
                 && ledger
                     .server_published
-                    .is_none_or(|before| counting.server.notifications > before.notifications)
+                    .is_none_or(|before| server.notifications > before.notifications)
                 && !rules
                     .room(room.room_id().as_str())
                     .is_some_and(|rule| rule.muted)
@@ -1411,7 +1452,7 @@ impl Book {
             self.published.lock().unwrap().remove(room.room_id());
             return counting;
         }
-        ledger.server_published = Some(counting.server);
+        ledger.server_published = Some(self.server_high(room, server_counts(room), None));
         ledger.awaited = 0;
         #[cfg(test)]
         self.publications.lock().unwrap().push(counting.counts);
@@ -1452,7 +1493,7 @@ impl Book {
             // Nothing to count from: what the SDK counts, and at least the
             // homeserver's counts.
             let held = sdk_counts(room);
-            let counts = held.at_least(server_counts(room));
+            let counts = held.at_least(self.server_high(room, server_counts(room), None));
             return Some(Counting {
                 counts,
                 kind,
@@ -1805,7 +1846,8 @@ impl Book {
             // does not) cannot be told, and taking one off the wrong message
             // could hide a mention.
             let held = counts;
-            counts = counts.at_least(look.server);
+            counts =
+                counts.at_least(self.server_high(room, look.server, Some(look.redacted.len())));
             floored = counts != held;
             if muted {
                 self.chases.stop(room_id);
