@@ -6047,9 +6047,9 @@ async fn a_room_lists_its_threads() {
     );
     new.unsubscribe(new_first);
 
-    // In the encrypted room the new device lists the thread although it has
-    // no keys for what was said before it came, and reads what is said
-    // after.
+    // In the encrypted room the new device lists the thread whether or not
+    // it has keys for what was said before it came (the account's other
+    // tests can give it some), and reads what is said after.
     let new_vault = new
         .subscribe::<p::Threads>(
             Some(&heidi_again),
@@ -6058,9 +6058,12 @@ async fn a_room_lists_its_threads() {
             },
         )
         .await;
-    new.wait(new_vault, "the encrypted thread, unread", |r| {
+    let utd_or = |shown: &Value, text: &str| {
+        shown["body"]["t"] == "utd" || summary_text(shown) == Some(text)
+    };
+    new.wait(new_vault, "the encrypted thread", |r| {
         let listed = r.keyed.get(&secret)?;
-        (listed["root"]["body"]["t"] == "utd" && listed["latest"]["body"]["t"] == "utd")
+        (utd_or(&listed["root"], "secret question") && utd_or(&listed["latest"], "secret answer"))
             .then_some(())
     })
     .await;
