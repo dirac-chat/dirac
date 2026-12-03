@@ -525,16 +525,13 @@ impl Inner {
         // Someone waits on the login screen for this. A homeserver that
         // limits it (Continuwuity limits asking how to log in, with no time
         // given) is answered at once, as a login is.
-        let probe = Client::builder()
-            .server_name_or_homeserver_url(server)
-            .request_config(at_once());
+        // Refused before anything is sent where the SDK would reach the
+        // address in cleartext.
         #[cfg(not(target_family = "wasm"))]
-        let probe = {
-            // An address the user gave as `http://`.
-            crate::transport::check(server)?;
-            crate::transport::configure(probe, self.host.proxy())?
-        };
-        let probe = match probe.build().await {
+        let probe = crate::transport::discovery(server, self.host.proxy())?;
+        #[cfg(target_family = "wasm")]
+        let probe = Client::builder().server_name_or_homeserver_url(server);
+        let probe = match probe.request_config(at_once()).build().await {
             Ok(probe) => probe,
             Err(e) => {
                 #[cfg(not(target_family = "wasm"))]

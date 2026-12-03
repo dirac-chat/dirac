@@ -52,22 +52,44 @@ pub(crate) fn secure(url: &Url) -> bool {
 }
 
 /// Refuses `homeserver` (a URL, or a server name, which is reached over
-/// https) where cleartext is refused and it is not [`secure`].
+/// https) where cleartext is refused and the SDK could send a request for
+/// it to an address that is not [`secure`].
 pub(crate) fn check(homeserver: &str) -> Result<()> {
     check_where(HTTPS_ONLY, homeserver)
 }
 
 fn check_where(https_only: bool, homeserver: &str) -> Result<()> {
-    let homeserver = homeserver.trim();
-    if !https_only || !homeserver.contains("://") {
-        return Ok(());
+    if !https_only || destinations(homeserver).iter().all(may_send) {
+        Ok(())
+    } else {
+        Err(not_secure())
     }
-    match Url::parse(homeserver) {
-        Ok(url) if secure(&url) => Ok(()),
-        Ok(_) => Err(not_secure()),
-        // Not a URL: discovery says what is wrong with it.
-        Err(_) => Ok(()),
+}
+
+/// Every address the SDK may send its first request to for `homeserver`,
+/// read as the SDK reads it: as a server name (its scheme stripped, and
+/// asked over http only after a literal `http://`), and as a URL, which the
+/// URL parser accepts in more forms than `scheme://` (`http:host`,
+/// `HTTP:/host`, a tab inside the scheme's slashes). Whichever of the two the
+/// SDK's discovery or a stored homeserver URL takes, it is among these.
+fn destinations(homeserver: &str) -> Vec<Url> {
+    let mut destinations = Vec::new();
+    if let Ok(name) = matrix_sdk::sanitize_server_name(homeserver) {
+        let scheme = if homeserver.trim_start().starts_with("http://") {
+            "http"
+        } else {
+            "https"
+        };
+        destinations.extend(Url::parse(&format!("{scheme}://{name}")));
     }
+    destinations.extend(Url::parse(homeserver.trim()));
+    destinations
+}
+
+/// Whether the HTTP client may send a request to `url`: it sends only http
+/// and https, and http only to this device.
+fn may_send(url: &Url) -> bool {
+    url.scheme() != "http" || secure(url)
 }
 
 /// Whether `error` comes down to a redirect that was refused as not secure.
@@ -100,13 +122,37 @@ fn redirects() -> reqwest::redirect::Policy {
 /// one. Where cleartext is refused the client is built here ([`client`]);
 /// elsewhere it is the SDK's.
 pub(crate) fn configure(builder: ClientBuilder, proxy: Option<String>) -> Result<ClientBuilder> {
-    if !HTTPS_ONLY {
+    configure_where(HTTPS_ONLY, builder, proxy)
+}
+
+fn configure_where(
+    https_only: bool,
+    builder: ClientBuilder,
+    proxy: Option<String>,
+) -> Result<ClientBuilder> {
+    if !https_only {
         return Ok(match proxy {
             Some(proxy) => builder.proxy(proxy),
             None => builder,
         });
     }
-    Ok(builder.http_client(client(proxy)?))
+    Ok(builder.http_client(client_where(true, proxy)?))
+}
+
+/// A client for discovering the homeserver of `server` (what the user
+/// typed), refused before anything is sent where the SDK could reach it in
+/// cleartext ([`check`]).
+pub(crate) fn discovery(server: &str, proxy: Option<String>) -> Result<ClientBuilder> {
+    discovery_where(HTTPS_ONLY, server, proxy)
+}
+
+fn discovery_where(https_only: bool, server: &str, proxy: Option<String>) -> Result<ClientBuilder> {
+    check_where(https_only, server)?;
+    configure_where(
+        https_only,
+        matrix_sdk::Client::builder().server_name_or_homeserver_url(server),
+        proxy,
+    )
 }
 
 /// An HTTP client as the SDK builds its own (`HttpSettings::make_client`:
@@ -115,6 +161,10 @@ pub(crate) fn configure(builder: ClientBuilder, proxy: Option<String>) -> Result
 /// requests of the backend's own, such as asking why a homeserver cannot be
 /// reached, it is what the SDK's client would meet.
 pub(crate) fn client(proxy: Option<String>) -> Result<reqwest::Client> {
+    client_where(HTTPS_ONLY, proxy)
+}
+
+fn client_where(https_only: bool, proxy: Option<String>) -> Result<reqwest::Client> {
     let mut client = reqwest::Client::builder()
         .user_agent("matrix-rust-sdk")
         .min_tls_version(reqwest::tls::Version::TLS_1_2)
@@ -122,7 +172,7 @@ pub(crate) fn client(proxy: Option<String>) -> Result<reqwest::Client> {
         .http2_keep_alive_timeout(std::time::Duration::from_secs(5))
         .http2_keep_alive_while_idle(true)
         .timeout(std::time::Duration::from_secs(30));
-    if HTTPS_ONLY {
+    if https_only {
         client = client.redirect(redirects());
     }
     if let Some(proxy) = proxy {
@@ -193,6 +243,23 @@ mod tests {
         // A server name is reached over https.
         check_where(true, "example.org").unwrap();
         check_where(true, "example.org:8448").unwrap();
+        check_where(true, "localhost:8008").unwrap();
+        check_where(true, "matrix.example.org/path").unwrap();
+        // Forms without a literal `http://` that the SDK still reads as an
+        // http URL are refused too, as is one the user typed in capitals.
+        for form in [
+            "http:matrix.example.org",
+            "http:/matrix.example.org",
+            "http:\\\\matrix.example.org",
+            "http:\t//matrix.example.org",
+            "HTTP://matrix.example.org",
+            "hTtP:matrix.example.org:8008/path",
+            "http:80",
+        ] {
+            let refused = check_where(true, form).expect_err(form);
+            assert_eq!(refused.code, ErrorCode::Insecure, "{form}");
+        }
+        check_where(true, "http:localhost:8008").unwrap();
         // The desktop app allows what its user names.
         check_where(false, "http://matrix.example.org").unwrap();
     }
@@ -297,5 +364,103 @@ mod tests {
             .unwrap_err();
         assert!(error.is_redirect());
         assert!(refused_redirect(&error));
+    }
+
+    /// An address of this machine off its loopback interface, where one can
+    /// be had (connecting a UDP socket sends nothing).
+    fn off_loopback() -> Option<std::net::IpAddr> {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        socket.connect("192.0.2.1:9").ok()?;
+        let ip = socket.local_addr().ok()?.ip();
+        (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+    }
+
+    /// A listener on `ip` that counts the connections made to it and those
+    /// that opened with anything but a TLS handshake (cleartext).
+    async fn watched(
+        ip: std::net::IpAddr,
+    ) -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (connections, cleartext) =
+            (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (seen, plain) = (connections.clone(), cleartext.clone());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                seen.fetch_add(1, Ordering::SeqCst);
+                let mut first = [0u8; 1];
+                // 0x16 opens a TLS handshake record.
+                if socket.read(&mut first).await.unwrap_or(0) == 1 && first[0] != 0x16 {
+                    plain.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+        (address, connections, cleartext)
+    }
+
+    /// Discovers `server` as the login screen does, quickly giving up.
+    async fn discover(https_only: bool, server: &str) -> Result<()> {
+        let builder = discovery_where(https_only, server, None)?.request_config(
+            matrix_sdk::config::RequestConfig::new()
+                .disable_retry()
+                .timeout(std::time::Duration::from_secs(5)),
+        );
+        let _ = builder.build().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_is_sent_in_cleartext_off_the_device_whatever_form_the_address_takes() {
+        use std::sync::atomic::Ordering;
+        let Some(ip) = off_loopback() else {
+            eprintln!("SKIPPED: this machine has no address off its loopback interface");
+            return;
+        };
+        let (address, connections, cleartext) = watched(ip).await;
+        // Read as http URLs by the SDK: refused before anything is sent.
+        let refused = [
+            format!("http://{address}"),
+            format!("http:{address}"),
+            format!("http:/{address}"),
+            format!("HTTP://{address}"),
+            format!("http:\\\\{address}"),
+            format!("http:\t//{address}"),
+            format!("http:{address}/_matrix"),
+        ];
+        for form in &refused {
+            let refusal = discover(true, form).await.expect_err(form);
+            assert_eq!(refusal.code, ErrorCode::Insecure, "{form}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(
+            connections.load(Ordering::SeqCst),
+            0,
+            "a connection was made"
+        );
+        // A bare host and port, or one with a path: reached over https, or
+        // not at all.
+        for form in [
+            address.to_string(),
+            format!("{address}/_matrix"),
+            ip.to_string(),
+        ] {
+            discover(true, &form).await.unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(cleartext.load(Ordering::SeqCst), 0, "cleartext was sent");
+        // Where cleartext is allowed, the same form does reach the address
+        // in cleartext: these forms are what the SDK sends.
+        discover(false, &format!("http:{address}")).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(cleartext.load(Ordering::SeqCst) > 0, "the SDK sent nothing");
     }
 }
