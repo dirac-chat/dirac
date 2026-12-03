@@ -390,6 +390,25 @@ pub struct MemberActionParams {
     pub reason: Option<String>,
 }
 
+/// What an invite did besides inviting.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteResult {
+    /// Set when the user was invited but the keys of the room's encrypted
+    /// history could not be sent to them: why. `room.shareHistory` tries
+    /// again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub history_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberParams {
+    pub room_id: String,
+    pub user_id: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SetStateParams {

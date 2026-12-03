@@ -737,6 +737,17 @@ error?: string,
  */
 missing: number, };
 
+/**
+ * What an invite did besides inviting.
+ */
+export type InviteResult = { 
+/**
+ * Set when the user was invited but the keys of the room's encrypted
+ * history could not be sent to them: why. `room.shareHistory` tries
+ * again.
+ */
+historyError?: string, };
+
 export type ItemParams = { roomId: string, focus: Focus, itemId: string, };
 
 export type JoinParams = { idOrAlias: string, via: Array<string>, };
@@ -952,6 +963,8 @@ powerLevel?: number,
 nameAmbiguous: boolean, ignored: boolean, };
 
 export type MemberActionParams = { roomId: string, userId: string, reason?: string, };
+
+export type MemberParams = { roomId: string, userId: string, };
 
 export type Membership = "joined" | "invited" | "knocked" | "left" | "banned";
 
@@ -2600,7 +2613,8 @@ export interface Commands {
   'room.join': { params: JoinParams; result: RoomIdResult };
   'room.leave': { params: RoomParams; result: null };
   'room.forget': { params: RoomParams; result: null };
-  'room.invite': { params: MemberActionParams; result: null };
+  'room.invite': { params: MemberActionParams; result: InviteResult };
+  'room.shareHistory': { params: MemberParams; result: null };
   'room.kick': { params: MemberActionParams; result: null };
   'room.ban': { params: MemberActionParams; result: null };
   'room.unban': { params: MemberActionParams; result: null };
@@ -2746,6 +2760,7 @@ export const COMMANDS = {
   'room.leave': { scope: 'account' },
   'room.forget': { scope: 'account' },
   'room.invite': { scope: 'account' },
+  'room.shareHistory': { scope: 'account' },
   'room.kick': { scope: 'account' },
   'room.ban': { scope: 'account' },
   'room.unban': { scope: 'account' },

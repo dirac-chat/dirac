@@ -44,6 +44,7 @@ import { useAlive } from '../../hooks/useAlive';
 import { Drawer } from '../drawer/Drawer';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../utils/user-agent';
+import { HistoryShareNotice } from './HistoryShareNotice';
 
 const SEARCH_OPTIONS: UseAsyncSearchOptions = {
   limit: 1000,
@@ -86,10 +87,14 @@ export function InviteUserPrompt({ roomId, requestClose }: InviteUserProps) {
     ? makeHighlightRegex(result.query.split(' '))
     : undefined;
 
+  // An invite that went through without the room's history.
+  const [historyFailure, setHistoryFailure] = useState<{ userId: string; error: string }>();
   const [inviteState, invite] = useAsyncCallback<void, Error, [string, string | undefined]>(
     useCallback(
       async (userId, reason) => {
-        await command('room.invite', { roomId, userId, reason });
+        setHistoryFailure(undefined);
+        const { historyError } = await command('room.invite', { roomId, userId, reason });
+        if (historyError) setHistoryFailure({ userId, error: historyError });
       },
       [command, roomId]
     )
@@ -263,6 +268,14 @@ export function InviteUserPrompt({ roomId, requestClose }: InviteUserProps) {
           <Text size="T200" style={{ color: color.Critical.Main }} className={BreakWord}>
             <b>{inviteState.error.message}</b>
           </Text>
+        )}
+        {historyFailure && (
+          <HistoryShareNotice
+            key={historyFailure.userId}
+            roomId={roomId}
+            userId={historyFailure.userId}
+            error={historyFailure.error}
+          />
         )}
         <Button
           type="submit"

@@ -8,9 +8,10 @@ use dirac_protocol::{
     BackendError, ErrorCode, Json, MatrixErrorInfo, RawRequestParams,
     rooms::{
         AccountDataParams, CreateRoomParams, EventAtParams, EventIdResult, GetStateParams,
-        GetStatesParams, JoinParams, Member, MemberActionParams, RoomDetails, RoomIdResult,
-        RoomParams, RoomStateEvent, RoomStateParams, RoomStates, RoomTyping, RowRule,
-        SetAccountDataParams, SetStateParams, TypingParams, UserParams, UserRooms, UsersParams,
+        GetStatesParams, InviteResult, JoinParams, Member, MemberActionParams, MemberParams,
+        RoomDetails, RoomIdResult, RoomParams, RoomStateEvent, RoomStateParams, RoomStates,
+        RoomTyping, RowRule, SetAccountDataParams, SetStateParams, TypingParams, UserParams,
+        UserRooms, UsersParams,
     },
 };
 use futures_util::StreamExt;
@@ -1178,13 +1179,33 @@ impl Active {
         Ok(())
     }
 
-    pub(super) async fn invite(&self, params: MemberActionParams) -> Result<()> {
-        // Shares the keys of the room's history with the invitee first, when
-        // the room's history is visible to them (MSC4268).
-        self.room(&params.room_id)?
+    pub(super) async fn invite(&self, params: MemberActionParams) -> Result<InviteResult> {
+        // Shares the keys of the room's history with the invitee once the
+        // invite is taken, when the room's history is visible to them
+        // (MSC4268). If only that part fails, the invite stands.
+        match self
+            .room(&params.room_id)?
             .invite_user_by_id_with_reason(&user_id(&params.user_id)?, params.reason.as_deref())
             .await
-            .context("inviting")
+        {
+            Ok(()) => Ok(InviteResult {
+                history_error: None,
+            }),
+            Err(matrix_sdk::Error::InvitedWithoutHistory(error)) => {
+                tracing::warn!(%error, "invited, but the room's history was not shared");
+                Ok(InviteResult {
+                    history_error: Some(error.to_string()),
+                })
+            }
+            Err(error) => Err(error).context("inviting"),
+        }
+    }
+
+    pub(super) async fn share_history(&self, params: MemberParams) -> Result<()> {
+        self.room(&params.room_id)?
+            .share_history_with(&user_id(&params.user_id)?)
+            .await
+            .context("sharing the room's history")
     }
 
     pub(super) async fn kick(&self, params: MemberActionParams) -> Result<()> {

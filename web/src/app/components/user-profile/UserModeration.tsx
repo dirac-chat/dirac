@@ -1,11 +1,12 @@
 import { Box, Button, color, config, Icon, Icons, Spinner, Text, Input } from 'folds';
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { CutoutCard } from '../cutout-card';
 import { SettingTile } from '../setting-tile';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useCommand } from '../../../backend/hooks';
 import { useProfileRoomId } from './context';
 import { BreakWord } from '../../styles/Text.css';
+import { HistoryShareNotice } from '../invite-user-prompt/HistoryShareNotice';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { timeDayMonYear, timeHourMinute } from '../../utils/time';
@@ -239,9 +240,13 @@ export function UserModeration({ userId, canKick, canBan, canInvite }: UserModer
     }, [command, roomId, userId, getReason])
   );
 
+  // Why the invite went through without the room's history, if it did.
+  const [historyError, setHistoryError] = useState<string>();
   const [inviteState, invite] = useAsyncCallback<undefined, Error, []>(
     useCallback(async () => {
-      await command('room.invite', { roomId, userId, reason: getReason() });
+      setHistoryError(undefined);
+      const result = await command('room.invite', { roomId, userId, reason: getReason() });
+      setHistoryError(result.historyError);
     }, [command, roomId, userId, getReason])
   );
 
@@ -279,6 +284,9 @@ export function UserModeration({ userId, canKick, canBan, canInvite }: UserModer
             <Text style={{ color: color.Critical.Main }} className={BreakWord} size="T200">
               <b>{inviteState.error.message}</b>
             </Text>
+          )}
+          {historyError && (
+            <HistoryShareNotice roomId={roomId} userId={userId} error={historyError} />
           )}
         </Box>
         <Box shrink="No" gap="200">

@@ -65,13 +65,14 @@ use dirac_protocol::{
     ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCheckMembership,
     RoomCreate, RoomEventAt, RoomFinishEncryption, RoomForget, RoomGetState, RoomGetStates,
     RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames,
-    RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping, RoomStopMentions, RoomUnban,
-    RoomVia, RoomWarm, RoomsListShown, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage,
-    SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe,
-    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
-    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
-    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
-    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
+    RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping, RoomShareHistory,
+    RoomStopMentions, RoomUnban, RoomVia, RoomWarm, RoomsListShown, SearchCount, SearchEmoji,
+    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
+    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
+    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
+    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -1147,6 +1148,9 @@ impl Inner {
             Request::RoomInvite(p) => {
                 op!(reply::<RoomInvite>(self.active().await?.invite(p).await?))
             }
+            Request::RoomShareHistory(p) => op!(reply::<RoomShareHistory>(
+                self.active().await?.share_history(p).await?
+            )),
             Request::RoomKick(p) => op!(reply::<RoomKick>(self.active().await?.kick(p).await?)),
             Request::RoomBan(p) => op!(reply::<RoomBan>(self.active().await?.ban(p).await?)),
             Request::RoomUnban(p) => op!(reply::<RoomUnban>(self.active().await?.unban(p).await?)),

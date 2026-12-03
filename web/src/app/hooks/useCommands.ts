@@ -331,7 +331,17 @@ export const useCommands = (roomId: string): CommandRecord => {
           const users = parseUsers(content);
           const reason = parseFlags(flags).r;
           await Promise.all(
-            users.map((userId) => command('room.invite', { roomId, userId, reason }))
+            users.map(async (userId) => {
+              const { historyError } = await command('room.invite', { roomId, userId, reason });
+              // The invite stands; say that the room's earlier messages did
+              // not go with it.
+              if (historyError) {
+                pushNotice(
+                  `${userId} is invited, but the room's earlier messages could not be shared with them: ${historyError}`,
+                  'error'
+                );
+              }
+            })
           );
         },
       },

@@ -32,8 +32,9 @@ use dirac_core::protocol::{
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
         AccountDataParams, CreateRoomParams, EventAtParams, GetStateParams, GetStatesParams,
-        JoinParams, MarkRoomReadParams, MemberActionParams, RoomParams, RoomStateParams,
-        SetAccountDataParams, SetStateParams, TypingParams, UserParams, WarmParams,
+        JoinParams, MarkRoomReadParams, MemberActionParams, MemberParams, RoomParams,
+        RoomStateParams, SetAccountDataParams, SetStateParams, TypingParams, UserParams,
+        WarmParams,
     },
     timeline::{
         Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams, ReactParams,
@@ -3917,7 +3918,8 @@ async fn verify_by_qr_code(
 /// The keys of an encrypted room's history go with an invite (MSC4268): the
 /// invitee reads what was written before they were invited, and each such
 /// message names who shared its keys. A message written after they joined
-/// names nobody.
+/// names nobody. When the keys cannot be delivered, the invite stands, says
+/// so, and they can be shared again.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_invite_shares_the_keys_of_the_history() {
     let Some((homeserver, accounts)) = live() else {
@@ -3928,10 +3930,32 @@ async fn an_invite_shares_the_keys_of_the_history() {
     // `rooms_made_elsewhere_arrive_with_their_names`, which neither look at
     // the rooms made here nor at the account's identity.
     assert!(accounts.len() >= 10, "this test needs a tenth account");
+    // Ivan's client goes through a proxy that can refuse the to-device
+    // messages that carry keys.
+    let refuse_keys = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let proxy = {
+        let refuse_keys = refuse_keys.clone();
+        Proxy::start(&homeserver, move |seen| {
+            if seen.method == "PUT"
+                && seen.path.contains("/sendToDevice/m.room.encrypted/")
+                && refuse_keys.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                // A refusal the client does not retry, so that the invite
+                // returns at once.
+                Verdict::Answer(
+                    403,
+                    json!({ "errcode": "M_FORBIDDEN", "error": "refused by the test" }),
+                )
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
     let dir = data_dir("keys-with-invite");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let ivan = login(&mut ui, &homeserver, &accounts[9]).await;
+    let ivan = login(&mut ui, &proxy.url, &accounts[9]).await;
     let olga = login(&mut ui, &homeserver, &accounts[3]).await;
     // Keys are shared only by a device of a cross-signed identity, and only
     // with the devices the invitee's identity signed.
@@ -3992,15 +4016,17 @@ async fn an_invite_shares_the_keys_of_the_history() {
             .all(|(item, _)| item.get("keyForwarder").is_none())
     );
 
-    ui.request::<p::RoomInvite>(
-        Some(&ivan),
-        MemberActionParams {
-            room_id: room_id.clone(),
-            user_id: olga.clone(),
-            reason: Some("to read the notes".to_owned()),
-        },
-    )
-    .await;
+    let invited = ui
+        .request::<p::RoomInvite>(
+            Some(&ivan),
+            MemberActionParams {
+                room_id: room_id.clone(),
+                user_id: olga.clone(),
+                reason: Some("to read the notes".to_owned()),
+            },
+        )
+        .await;
+    assert!(invited.history_error.is_none(), "{invited:?}");
     let olga_rooms = ui.subscribe::<p::Rooms>(Some(&olga), Empty {}).await;
     // The invite carries its reason.
     ui.wait(olga_rooms, "the invite", |r| {
@@ -4206,6 +4232,120 @@ async fn an_invite_shares_the_keys_of_the_history() {
             .iter()
             .all(|(_, body)| *body != "written while shared")
     );
+
+    // An invite whose keys could not be delivered stands and says so, and
+    // sharing again delivers them.
+    let late = ui
+        .request::<p::RoomCreate>(
+            Some(&ivan),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Late notes",
+                    "preset": "private_chat",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(ivan_rooms, "the late room", |r| {
+        r.keyed
+            .get(&late)
+            .filter(|room| room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+    let late_timeline = ui
+        .subscribe::<p::Timeline>(Some(&ivan), live_timeline(&late))
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(&ivan),
+        SendParams {
+            room_id: late.clone(),
+            ..send("the bridge is out")
+        },
+    )
+    .await;
+    ui.wait(late_timeline, "the late note to be sent", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(item, body)| *body == "the bridge is out" && item["eventId"].is_string())
+            .then_some(())
+    })
+    .await;
+    refuse_keys.store(true, std::sync::atomic::Ordering::SeqCst);
+    let invited = ui
+        .request::<p::RoomInvite>(
+            Some(&ivan),
+            MemberActionParams {
+                room_id: late.clone(),
+                user_id: olga.clone(),
+                reason: None,
+            },
+        )
+        .await;
+    assert!(invited.history_error.is_some(), "{invited:?}");
+    ui.wait(olga_rooms, "the invite whose keys were refused", |r| {
+        r.keyed
+            .get(&late)
+            .filter(|room| room["membership"] == "invited")
+            .map(|_| ())
+    })
+    .await;
+    refuse_keys.store(false, std::sync::atomic::Ordering::SeqCst);
+    ui.request::<p::RoomShareHistory>(
+        Some(&ivan),
+        MemberParams {
+            room_id: late.clone(),
+            user_id: olga.clone(),
+        },
+    )
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&olga),
+        JoinParams {
+            id_or_alias: late.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let olga_late = ui
+        .subscribe::<p::Timeline>(Some(&olga), live_timeline(&late))
+        .await;
+    let late_readable = |r: &support::Replica| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "the bridge is out")
+            .then_some(())
+    };
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            if late_readable(ui.replica(olga_late)).is_some() {
+                break;
+            }
+            ui.request::<p::TimelinePaginate>(
+                Some(&olga),
+                PaginateParams {
+                    room_id: late.clone(),
+                    focus: Focus::Live,
+                    dir: Direction::Back,
+                    count: 20,
+                },
+            )
+            .await;
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                ui.wait(olga_late, "the late note to be readable", late_readable),
+            )
+            .await;
+        }
+    })
+    .await
+    .expect("the note to be readable once its keys were shared again");
 
     drop(ui);
     backend.shutdown().await;
