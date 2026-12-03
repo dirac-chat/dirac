@@ -1059,17 +1059,11 @@ export function RoomTimeline({
     )
   );
 
-  /** Shows an event: where it stands if it is loaded, around it otherwise. */
-  const showEvent = useCallback(
-    (targetId: string) => {
-      const target = findItem((item) => item.eventId === targetId);
-      if (!target) {
-        // Not among the loaded events: open the timeline around it.
-        onJump(targetId);
-        return;
-      }
+  /** Brings a loaded event into view and marks it. */
+  const revealItem = useCallback(
+    (target: TimelineItem) => {
       // Make sure the row is rendered, then bring it into view.
-      const index = itemsRef.current.indexOf(target as TimelineItem);
+      const index = itemsRef.current.indexOf(target);
       const fromEnd = itemsRef.current.length - index;
       setLimit((current) => Math.max(current, fromEnd + 20));
       setFollowingState(false);
@@ -1081,7 +1075,54 @@ export function RoomTimeline({
         element?.scrollIntoView({ block: 'center' });
       }, 50);
     },
-    [findItem, setFollowingState, onJump]
+    [setFollowingState]
+  );
+
+  // A thread has no timeline around an event: an event it has not loaded is
+  // looked for further back in it, page by page, as v1.9.3 loaded the
+  // thread around it. One the thread does not hold is shown in the room.
+  const [seekId, setSeekId] = useState<string>();
+  useEffect(() => {
+    if (!seekId || status !== 'ready') return;
+    const target = findItem((item) => item.eventId === seekId);
+    if (target) {
+      setSeekId(undefined);
+      revealItem(target as TimelineItem);
+      return;
+    }
+    if (atStart && hiddenRows === 0) {
+      setSeekId(undefined);
+      onJump(seekId);
+      return;
+    }
+    if (!loadingBack) loadOlder();
+  }, [
+    seekId,
+    status,
+    items,
+    atStart,
+    hiddenRows,
+    loadingBack,
+    findItem,
+    revealItem,
+    loadOlder,
+    onJump,
+  ]);
+
+  /** Shows an event: where it stands if it is loaded, around it otherwise. */
+  const showEvent = useCallback(
+    (targetId: string) => {
+      const target = findItem((item) => item.eventId === targetId);
+      if (!target) {
+        // Not among the loaded events: further back in the thread, or the
+        // timeline around it.
+        if (inThread) setSeekId(targetId);
+        else onJump(targetId);
+        return;
+      }
+      revealItem(target as TimelineItem);
+    },
+    [findItem, inThread, onJump, revealItem]
   );
 
   const handleOpenReply: MouseEventHandler = useCallback(
@@ -1208,19 +1249,12 @@ export function RoomTimeline({
     const target = findItem((item) => item.eventId === eventId);
     linkedRef.current = eventId;
     if (!target) {
-      onJump(eventId);
+      if (inThread) setSeekId(eventId);
+      else onJump(eventId);
       return;
     }
-    const fromEnd = itemsRef.current.length - itemsRef.current.indexOf(target as TimelineItem);
-    setLimit((current) => Math.max(current, fromEnd + 20));
-    setFollowingState(false);
-    setHighlightId(target.id);
-    window.setTimeout(() => {
-      contentRef.current
-        ?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(target.id)}"]`)
-        ?.scrollIntoView({ block: 'center' });
-    }, 50);
-  }, [eventId, status, items, live, loadingBack, findItem, setFollowingState, onJump]);
+    revealItem(target as TimelineItem);
+  }, [eventId, status, items, live, loadingBack, inThread, findItem, revealItem, onJump]);
 
   // A timeline around an event that cannot be had (the event is gone, or
   // out of reach) gives way to the live one.

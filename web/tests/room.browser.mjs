@@ -53,6 +53,33 @@ const run = async (page) => {
     'm.relates_to': { 'm.in_reply_to': { event_id: entryIds[2] } },
   });
 
+  // And a long thread, which opens at its newest replies.
+  const debate = await me.createRoom({ name: 'Debate', preset: 'public_chat' });
+  await friend.join(debate);
+  const motion = await friend.send(debate, 'a long discussion');
+  const inMotion = (eventId) => ({
+    rel_type: 'm.thread',
+    event_id: motion,
+    is_falling_back: eventId === motion,
+    'm.in_reply_to': { event_id: eventId },
+  });
+  const points = [];
+  for (let index = 0; index < 80; index += 1) {
+    points.push(
+      // eslint-disable-next-line no-await-in-loop
+      await friend.sendEvent(debate, 'm.room.message', {
+        msgtype: 'm.text',
+        body: `point ${index}`,
+        'm.relates_to': inMotion(motion),
+      })
+    );
+  }
+  await friend.sendEvent(debate, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'back to the first point',
+    'm.relates_to': inMotion(points[0]),
+  });
+
   await page.goto(loginUrl);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
@@ -493,6 +520,51 @@ const run = async (page) => {
   );
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
+
+  // A quote of an older reply of a long thread reaches it, though the thread
+  // opens at its newest replies; so does a link to one. The way back from a
+  // thread is the room at the message it starts at, in place of the thread
+  // in the history.
+  const inView = (eventId) =>
+    eventually(
+      () =>
+        timeline.evaluate((scroll, wanted) => {
+          const view = scroll.getBoundingClientRect();
+          const row = scroll.querySelector(`[data-message-id="${CSS.escape(wanted)}"]`);
+          if (!row) return false;
+          const box = row.getBoundingClientRect();
+          return box.bottom > view.top && box.top < view.bottom;
+        }, eventId),
+      PATIENCE
+    );
+  await page.goto(`${base}/#/home/`);
+  await page.locator(`[data-room-id="${debate}"]`).getByText('Debate', { exact: true }).click();
+  const motionChip = timeline.locator(`[data-thread-root="${motion}"]`);
+  await motionChip.waitFor(PATIENCE);
+  await motionChip.click();
+  const threadView = page.getByTestId('thread-header');
+  await threadView.waitFor(PATIENCE);
+  const recall = message('back to the first point');
+  await recall.waitFor(PATIENCE);
+  await recall.locator(`[data-event-id="${points[0]}"]`).first().click();
+  await inView(points[0]);
+  const names = (url, eventId) =>
+    url.includes(eventId) || url.includes(encodeURIComponent(eventId));
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadView.waitFor({ state: 'detached', ...PATIENCE });
+  await page.waitForURL((url) => !url.href.includes('thread=') && names(url.href, motion));
+  await inView(motion);
+  await page.goBack();
+  await page.waitForURL((url) => !url.href.includes('thread=') && !names(url.href, motion));
+  await page.goto(
+    `${base}/#/home/${encodeURIComponent(debate)}/${encodeURIComponent(
+      points[1]
+    )}/?thread=${encodeURIComponent(motion)}`
+  );
+  await threadView.waitFor(PATIENCE);
+  await inView(points[1]);
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadView.waitFor({ state: 'detached', ...PATIENCE });
 
   // A long room opens at its newest message and pages back to its first.
   await page.goto(`${base}/#/home/`);

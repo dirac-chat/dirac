@@ -106,9 +106,11 @@ export function RoomView({
   }, [threadRootId, aroundEventId]);
   const handleJump = useCallback(
     (targetId?: string) => {
-      // Inside a thread there is nowhere else to go: what is not in it is
-      // reached from the room.
-      if (threadRootId) return;
+      // What a thread does not hold is shown in the room.
+      if (threadRootId) {
+        if (targetId) navigateRoom(roomId, targetId);
+        return;
+      }
       setEditItem(undefined);
       setAroundEventId(targetId);
       // Back at the newest messages, the address stops naming an event, or
@@ -129,10 +131,13 @@ export function RoomView({
     },
     [openThread]
   );
+  // Back from a thread is the room at the message the thread starts at, in
+  // place of the thread in the history, as in v1.9.3.
   const handleCloseThread = useCallback(() => {
     setEditItem(undefined);
-    clearThread();
-  }, [clearThread]);
+    if (threadRootId) navigateRoom(roomId, threadRootId, { replace: true });
+    else clearThread();
+  }, [threadRootId, navigateRoom, roomId, clearThread]);
 
   useEffect(() => {
     setEditItem(undefined);

@@ -27,11 +27,22 @@ export const useRoomThreadNavigation = () => {
     [navigate, location.pathname, searchParams]
   );
 
+  // A thread opens at its newest replies: a message the address named in
+  // the room (the one the way back from a thread leaves there, say) is
+  // dropped. Event IDs start with `$`; room IDs and aliases never do.
   const openThread = useCallback(
     (threadRootId: string, opts?: NavigateOptions) => {
-      replaceThread(threadRootId, opts);
+      const next = new URLSearchParams(searchParams);
+      next.set('thread', threadRootId);
+      navigate(
+        {
+          pathname: location.pathname.replace(/\/(?:%24|\$)[^/]*\/?$/, '/'),
+          search: `?${next.toString()}`,
+        },
+        opts
+      );
     },
-    [replaceThread]
+    [navigate, location.pathname, searchParams]
   );
 
   const clearThread = useCallback(
