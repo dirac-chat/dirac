@@ -46,7 +46,7 @@ import { useOpenUserRoomProfile, useUserRoomProfileState } from '../../state/hoo
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { PopOut } from '../../components/popout';
-import { useAccount, useStreamValue } from '../../../backend/hooks';
+import { useTypingUsers } from '../../hooks/useTypingUsers';
 import { Member } from '../../../backend/protocol.gen';
 import { memberName, useMembers } from '../../hooks/useMembers';
 import { usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetails';
@@ -64,7 +64,7 @@ import {
 const FILTER_NAMES = MEMBER_FILTERS.map((filter) => filter.name);
 const ORDER_NAMES = MEMBER_ORDERS.map((order) => order.name);
 const NO_POWER_LEVELS: IPowerLevels = {};
-const NOBODY: string[] = [];
+const NOBODY: readonly string[] = [];
 
 type MemberDrawerHeaderProps = {
   joinedCount: number;
@@ -180,10 +180,9 @@ type MembersDrawerProps = {
  * room beside it.
  */
 export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
-  const account = useAccount();
   const details = useRoomDetails(roomId);
   const members = useMembers(roomId);
-  const typing = useStreamValue('typing', { roomId }, account) ?? NOBODY;
+  const typing = useTypingUsers(roomId);
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scrollTopAnchorRef = useRef<HTMLDivElement>(null);

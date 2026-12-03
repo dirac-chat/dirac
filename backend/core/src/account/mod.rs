@@ -39,6 +39,7 @@ mod session;
 mod spaces;
 mod threads;
 mod timeline;
+mod typing;
 mod uia;
 mod unread;
 mod verification;
@@ -239,6 +240,8 @@ pub(crate) struct Active {
     pub search: Arc<search::SearchIndex>,
     /// The emoji the user uses most.
     pub emoji: emoji::Usage,
+    /// The user's own typing notices.
+    pub own_typing: typing::OwnTyping,
     tasks: Tasks,
 }
 

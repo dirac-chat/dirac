@@ -1572,10 +1572,8 @@ impl Active {
     }
 
     pub(super) async fn set_typing(&self, params: TypingParams) -> Result<()> {
-        self.room(&params.room_id)?
-            .typing_notice(params.typing)
-            .await
-            .context("sending the typing notice")
+        let room = self.room(&params.room_id)?;
+        self.own_typing.set(&room, params.typing, &self.tasks).await
     }
 }
 

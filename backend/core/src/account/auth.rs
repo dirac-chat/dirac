@@ -1491,6 +1491,7 @@ impl Inner {
                 Some(client.clone()),
             ),
             emoji: Default::default(),
+            own_typing: Default::default(),
             tasks: Default::default(),
         });
 

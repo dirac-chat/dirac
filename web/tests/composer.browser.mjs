@@ -188,6 +188,53 @@ const run = async (page) => {
     .find((change) => !change.typing && change.at < typingUntil - typingFrom);
   assert.equal(lapse, undefined, `the typing indicator went away: ${JSON.stringify(shown)}`);
   assert.ok(!shown[shown.length - 1].typing, `the typing did not end: ${JSON.stringify(shown)}`);
+
+  // A pause ends the notice 5 seconds after the last renewal, also where the
+  // homeserver would show it longer than it was asked to (Continuwuity and
+  // Tuwunel keep one at least 15 seconds).
+  const pausing = await watchTyping(friend, workshop);
+  await page.keyboard.type('b', { delay: 0 });
+  const pausedAt = Date.now();
+  const typingSeen = (change) => change.userIds.includes(me.userId);
+  await eventually(async () => pausing.changes.some(typingSeen), PATIENCE);
+  await eventually(
+    async () =>
+      pausing.changes.slice(pausing.changes.findIndex(typingSeen)).some((c) => !typingSeen(c)),
+    { timeout: 20_000 }
+  ).catch(() => undefined);
+  const paused = await pausing.stop();
+  const ended = paused.slice(paused.findIndex(typingSeen)).find((change) => !typingSeen(change));
+  assert.ok(
+    ended && ended.at - pausedAt < 9000,
+    `the pause did not end the typing in time: ${JSON.stringify(
+      paused.map(({ at, userIds }) => ({ at: at - pausedAt, typing: userIds.includes(me.userId) }))
+    )}`
+  );
+  await page.keyboard.press('Backspace');
+
+  // Someone else's notice is shown for 5 seconds at most, also when their
+  // homeserver would keep it for long (v1.9.3's rule).
+  await friend.put(
+    `/rooms/${encodeURIComponent(workshop)}/typing/${encodeURIComponent(friend.userId)}`,
+    { typing: true, timeout: 60_000 }
+  );
+  const typingLine = page.getByText('is typing...');
+  await typingLine.waitFor(PATIENCE);
+  const shownAt = Date.now();
+  await typingLine.waitFor({ state: 'detached', timeout: 15_000 });
+  const hiddenAfter = Date.now() - shownAt;
+  assert.ok(hiddenAfter < 7000, `someone else's typing was shown ${hiddenAfter} ms`);
+  const stillTyping = await friend.get(
+    `/sync?timeout=0&filter=${encodeURIComponent(
+      JSON.stringify({ room: { rooms: [workshop], timeline: { limit: 0 }, state: { types: [] } } })
+    )}`
+  );
+  const serverSays = stillTyping.rooms?.join?.[workshop]?.ephemeral?.events?.find(
+    (event) => event.type === 'm.typing'
+  )?.content.user_ids;
+  // The control: the homeserver still says so.
+  assert.ok(serverSays?.includes(friend.userId), `the homeserver ended it: ${serverSays}`);
+  await friend.setTyping(workshop, false);
   done.typing = true;
 
   // On a wide window the composer has a button that makes a poll, as the

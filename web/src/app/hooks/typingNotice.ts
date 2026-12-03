@@ -1,51 +1,34 @@
 /**
- * How long a typing notice keeps the user shown as typing: the backend's
- * notice lasts 4 seconds (matrix-sdk's `TYPING_NOTICE_TIMEOUT`), so one is
- * renewed after 3 seconds of typing, before it runs out. v1.9.3 told the
- * homeserver 5 seconds and renewed after 5.
+ * How often a typing notice is renewed while the user types. The backend
+ * sends a renewal only when the last one is more than 3 seconds old, and each
+ * one keeps the user shown as typing for 4 seconds (matrix-sdk's
+ * `TYPING_NOTICE_RESEND_TIMEOUT` and `TYPING_NOTICE_TIMEOUT`); 3.5 seconds
+ * passes the first and arrives before the second runs out. v1.9.3 announced
+ * 5 seconds and renewed after 5.
  */
-export const TYPING_RENEW_MS = 3000;
-/** After this long without a keystroke, the user is said to have stopped. */
-export const TYPING_STOP_MS = 5000;
-
-type Clock = {
-  now: () => number;
-  later: (run: () => void, ms: number) => void;
-};
-
-const realClock: Clock = {
-  now: () => Date.now(),
-  later: (run, ms) => {
-    setTimeout(run, ms);
-  },
-};
+export const TYPING_RENEW_MS = 3500;
 
 /**
  * Tells the room that the user is typing, at most once per renewal, and that
- * they stopped.
+ * they stopped. The backend ends a notice that is not renewed for 5 seconds,
+ * so the page keeps no timer of its own.
  */
 export const typingNotifier = (
   send: (typing: boolean) => void,
-  clock: Clock = realClock
+  now: () => number = Date.now
 ): ((typing: boolean) => void) => {
-  let sentAt = 0;
+  let sentAt: number | undefined;
   return (typing) => {
     if (typing) {
-      if (clock.now() - sentAt < TYPING_RENEW_MS) return;
+      const time = now();
+      if (sentAt !== undefined && time - sentAt < TYPING_RENEW_MS) return;
+      sentAt = time;
       send(true);
-      const sentTs = clock.now();
-      sentAt = sentTs;
-      // Servers do not always time the notice out; clear it here if nothing
-      // else did.
-      clock.later(() => {
-        if (sentAt === sentTs) {
-          send(false);
-          sentAt = 0;
-        }
-      }, TYPING_STOP_MS);
       return;
     }
-    if (clock.now() - sentAt < TYPING_STOP_MS) send(false);
-    sentAt = 0;
+    // Only a notice this page started is ended.
+    if (sentAt === undefined) return;
+    sentAt = undefined;
+    send(false);
   };
 };
