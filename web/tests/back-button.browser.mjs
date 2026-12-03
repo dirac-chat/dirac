@@ -156,6 +156,23 @@ const run = async (page) => {
   await page.waitForURL(/\/lobby\/$/, PATIENCE);
   assert.equal(await back(), inRoom, 'opening a space erased the room before it');
 
+  // Signing out leaves none of the account's pages behind the login page:
+  // Back from it leaves the app, in a tab of its own here, instead of going
+  // through the pages the account had open, each sending on to the login
+  // page again.
+  const tab = await page.context().newPage();
+  await tab.goto(`${base}/`);
+  await tab.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click(PATIENCE);
+  await tab.getByTestId('timeline').getByText('a message to open').waitFor(PATIENCE);
+  await tab.getByTestId('account-tab').click(PATIENCE);
+  await tab.getByRole('button', { name: 'Logout' }).click(PATIENCE);
+  await tab.getByRole('button', { name: 'Logout' }).last().click(PATIENCE);
+  await tab.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+  await tab.waitForTimeout(500);
+  await tab.goBack({ waitUntil: 'commit' });
+  await tab.waitForTimeout(1000);
+  assert.equal(tab.url(), 'about:blank', 'Back after signing out stayed in the app');
+
   assert.deepEqual(errors, []);
 };
 

@@ -51,6 +51,7 @@ import { makeMediaClient } from '../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
 import { getHomePath, getLoginPath } from '../pathUtils';
 import { getLastActivePath } from '../lastActivePath';
+import { deleteAfterLoginRedirectPath } from '../afterLoginRedirectPath';
 import { AccountSummary } from '../../../backend/protocol.gen';
 
 function ClientRootLoading() {
@@ -297,6 +298,30 @@ type ClientRootProps = {
   children: ReactNode;
 };
 /**
+ * Sends the user to the login page once no account is left. The pages of
+ * the app the user went through stay no further back in the history: Back
+ * from the login page would land on them, and the page of an account that
+ * signed out has no business there. The app goes back to the first of them
+ * (the router's own entries count from there), whose route then leads on to
+ * the login page in its place.
+ */
+function LeaveForLogin() {
+  const { idx } = (window.history.state ?? {}) as { idx?: unknown };
+  const back = typeof idx === 'number' && idx > 0 ? idx : 0;
+  useEffect(() => {
+    if (back === 0) return;
+    // The route the app goes back to notes itself as where to go after the
+    // next login, as for a link opened while signed out: a page of the
+    // account that signed out is not. The router handles the event first.
+    window.addEventListener('popstate', () => window.setTimeout(deleteAfterLoginRedirectPath, 0), {
+      once: true,
+    });
+    window.history.go(-back);
+  }, [back]);
+  return back > 0 ? null : <Navigate to={getLoginPath()} replace />;
+}
+
+/**
  * Picks the account the client shows and waits until it has something to
  * show. With no account left it sends the user to the login page.
  */
@@ -324,7 +349,7 @@ export function ClientRoot({ children }: ClientRootProps) {
     setAccountRoute({ account });
   }
 
-  if (!active) return <Navigate to={getLoginPath()} replace />;
+  if (!active) return <LeaveForLogin />;
   if (active.attention === 'teardownUnfinished') {
     return <TeardownUnfinished summary={active} />;
   }
