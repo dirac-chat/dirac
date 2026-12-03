@@ -1,5 +1,5 @@
 import { trimTrailingSlash } from '../../utils/common';
-import { CaptureGrant, captureGrant } from '../../utils/captureGrant';
+import { CallCapture, callCapture } from '../../utils/captureGrant';
 import type { BackendClient } from '../../../backend/client';
 import {
   ElementCallIntent,
@@ -97,7 +97,7 @@ export class CallEmbed {
 
   // The shell's grant of the microphone, the screen and, while the camera is wanted, the
   // camera: held while the call runs, not while EC shows its error page.
-  private capture: CaptureGrant | undefined;
+  private capture: CallCapture;
 
   /**
    * EC turns the camera on by default once it has found one, unless the intent is a voice
@@ -195,9 +195,9 @@ export class CallEmbed {
     container.append(iframe);
 
     const controlState = initialControlState ?? new CallControlState(true, false, true);
-    this.capture = captureGrant('call', controlState.video);
+    this.capture = callCapture(controlState.video);
     this.control = new CallControl(controlState, this.call, iframe, (video) =>
-      this.capture ? this.capture.setVideo(video) : Promise.resolve()
+      this.capture.setVideo(video)
     );
 
     let initialMediaEvent = true;
@@ -226,6 +226,8 @@ export class CallEmbed {
   }
 
   public async hangup() {
+    // Nothing is captured for a call the user hung up, from now on.
+    this.capture.hangUp();
     // A failed EC may be dead: don't wait for it.
     if (this.error) {
       this.teardown.onClose();
@@ -281,12 +283,7 @@ export class CallEmbed {
 
   private onErrorChange(): void {
     // EC's error page captures nothing; a Reconnect from it takes the grant again.
-    if (this.error) {
-      this.capture?.end();
-      this.capture = undefined;
-    } else if (!this.capture && !this.disposed) {
-      this.capture = captureGrant('call', this.control.video);
-    }
+    this.capture.onError(!!this.error);
     if (this.error) {
       this.leavingState = false;
       // EC's error page (ErrorView) titles the error with its only `h1`.
@@ -350,8 +347,7 @@ export class CallEmbed {
     if (this.disposed) return;
     this.disposed = true;
     this.teardown.dispose();
-    this.capture?.end();
-    this.capture = undefined;
+    this.capture.dispose();
     this.footerObserver?.disconnect();
     this.footerObserver = undefined;
     this.disposables.forEach((disposable) => {
@@ -375,6 +371,7 @@ export class CallEmbed {
   }
 
   private onCallHangup(): void {
+    this.capture.hangUp();
     this.joined = false;
     this.setLeaving(true);
     this.teardown.onHangup();

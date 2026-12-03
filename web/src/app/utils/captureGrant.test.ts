@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { captureGrant, Invoke } from './captureGrant';
+import { readFileSync } from 'node:fs';
+import { callCapture, captureGrant, Invoke } from './captureGrant';
 
 /** A stand-in shell that answers `capture_begin` when told to. */
 const shell = () => {
@@ -71,4 +72,30 @@ test('in a browser there is nothing to take', async () => {
   await grant.ready;
   await grant.setVideo(false);
   grant.end();
+});
+
+test('a call gives capture back at once when hung up, and takes it again only on a Reconnect', async () => {
+  const { said, invoke, answer } = shell();
+  const capture = callCapture(false, invoke);
+  await answer();
+  assert.deepEqual(said, ['begin 1 call']);
+  // The error page gives it back; a Reconnect takes it again.
+  capture.onError(true);
+  capture.onError(false);
+  await answer();
+  assert.deepEqual(said, ['begin 1 call', 'end 1', 'begin 2 call']);
+  // Hanging up gives it back before the call is torn down, and nothing,
+  // not an error page going away, takes it again.
+  capture.hangUp();
+  assert.deepEqual(said.slice(-1), ['end 2']);
+  capture.onError(true);
+  capture.onError(false);
+  await capture.setVideo(true);
+  capture.dispose();
+  await answer();
+  assert.deepEqual(said, ['begin 1 call', 'end 1', 'begin 2 call', 'end 2']);
+  // The call view hangs up through it, the user's Hang Up and Element Call's.
+  const embed = readFileSync(new URL('../plugins/call/CallEmbed.ts', import.meta.url), 'utf8');
+  assert.match(embed, /public async hangup\(\) \{[^}]*?this\.capture\.hangUp\(\);/);
+  assert.match(embed, /private onCallHangup\(\): void \{\s*this\.capture\.hangUp\(\);/);
 });

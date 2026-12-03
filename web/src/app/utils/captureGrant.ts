@@ -65,3 +65,51 @@ export const captureGrant = (
     },
   };
 };
+
+/**
+ * A call's hold on capture over its life: taken when it starts, given back
+ * while Element Call shows its error page and taken again on a Reconnect,
+ * given back at once when the user hangs up (not once the call is torn
+ * down) and never taken again after that or after the call is gone.
+ */
+export type CallCapture = {
+  /** Gives the call the camera, or takes it away. */
+  setVideo: (video: boolean) => Promise<void>;
+  /** Element Call's error page shows, or went away (a Reconnect). */
+  onError: (failed: boolean) => void;
+  /** The user hung up, or Element Call did: the call captures nothing more. */
+  hangUp: () => void;
+  /** The call is gone. */
+  dispose: () => void;
+};
+
+export const callCapture = (
+  video: boolean,
+  invoke: Invoke | null = isTauriApp() ? tauriInvoke : null
+): CallCapture => {
+  let wantsVideo = video;
+  let over = false;
+  let grant: CaptureGrant | undefined = captureGrant('call', video, invoke);
+  const giveBack = () => {
+    grant?.end();
+    grant = undefined;
+  };
+  return {
+    setVideo: (next) => {
+      wantsVideo = next;
+      return grant ? grant.setVideo(next) : Promise.resolve();
+    },
+    onError: (failed) => {
+      if (failed) giveBack();
+      else if (!grant && !over) grant = captureGrant('call', wantsVideo, invoke);
+    },
+    hangUp: () => {
+      over = true;
+      giveBack();
+    },
+    dispose: () => {
+      over = true;
+      giveBack();
+    },
+  };
+};

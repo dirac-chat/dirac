@@ -195,9 +195,12 @@ export class CallControl extends EventEmitter implements CallControlState {
     };
     // The camera is the call's only while it is wanted: given before EC turns it on.
     if (state.video_enabled === true) await this.allowCamera(true);
-    const answer = await this.call.send(ElementWidgetActions.DeviceMute, state);
-    if (state.video_enabled === false) await this.allowCamera(false);
-    return answer;
+    try {
+      return await this.call.send(ElementWidgetActions.DeviceMute, state);
+    } finally {
+      // Taken back even when EC did not answer in time: the user turned it off.
+      if (state.video_enabled === false) await this.allowCamera(false);
+    }
   }
 
   private setSound(sound: boolean): void {

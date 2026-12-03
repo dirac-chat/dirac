@@ -87,9 +87,10 @@ export function QrScanner({ onScan }: QrScannerProps) {
   const [failure, setFailure] = useState<string>();
 
   useEffect(() => {
-    const hold = new CameraHold();
-    // The shell's grant of the camera, for as long as the scanner is open.
+    // The shell's grant of the camera, for as long as the scanner is open and
+    // has not failed.
     const grant = captureGrant('scan', true);
+    const hold = new CameraHold(grant);
     let timer: number | undefined;
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -98,6 +99,7 @@ export function QrScanner({ onScan }: QrScannerProps) {
     decoder.catch(() => undefined);
 
     const fail = (error: unknown) => {
+      hold.release();
       if (hold.ended) return;
       setFailure(
         error instanceof DOMException && error.name === 'NotAllowedError'
@@ -147,7 +149,6 @@ export function QrScanner({ onScan }: QrScannerProps) {
     })();
 
     return () => {
-      grant.end();
       hold.end();
       window.clearTimeout(timer);
     };
