@@ -772,25 +772,46 @@ impl Active {
             .map(|s| OwnedServerName::try_from(s.as_str()))
             .collect::<std::result::Result<_, _>>()
             .map_err(|e| BackendError::bad_request(format!("via: {e}")))?;
-        let room = self
-            .client
-            .join_room_by_id_or_alias(&target, &via)
-            .await
-            .context("joining")?;
+        if let Ok(room_id) = <&RoomId>::try_from(target.as_str()) {
+            self.note_membership_action(room_id);
+        }
+        let joined = self.client.join_room_by_id_or_alias(&target, &via).await;
+        if let Ok(room_id) = <&RoomId>::try_from(target.as_str()) {
+            self.note_membership_action(room_id);
+        }
+        let room = joined.context("joining")?;
+        self.note_membership_action(room.room_id());
         Ok(RoomIdResult {
             room_id: room.room_id().to_string(),
         })
     }
 
     pub(super) async fn leave(&self, params: RoomParams) -> Result<()> {
-        self.room(&params.room_id)?.leave().await.context("leaving")
+        let room = self.room(&params.room_id)?;
+        self.note_membership_action(room.room_id());
+        let left = room.leave().await;
+        self.note_membership_action(room.room_id());
+        left.context("leaving")
     }
 
     pub(super) async fn forget(&self, params: RoomParams) -> Result<()> {
-        self.room(&params.room_id)?
-            .forget()
-            .await
-            .context("forgetting the room")
+        let room = match self.room(&params.room_id) {
+            Ok(room) => room,
+            // Forgotten already: asked again, what the search index may
+            // still have of it goes, as the first time could not.
+            Err(error) => {
+                return match self.search_room_forgotten(&params.room_id).await {
+                    Ok(()) => Ok(()),
+                    Err(_) => Err(error),
+                };
+            }
+        };
+        self.note_membership_action(room.room_id());
+        let forgotten = room.forget().await;
+        self.note_membership_action(room.room_id());
+        forgotten.context("forgetting the room")?;
+        // Nothing of a forgotten room stays searchable on this device.
+        self.search_room_forgotten(room.room_id().as_str()).await
     }
 
     pub(super) async fn invite(&self, params: MemberActionParams) -> Result<()> {

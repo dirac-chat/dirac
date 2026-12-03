@@ -105,6 +105,12 @@ export interface Settings {
   notificationSettings: GlobalNotificationSettings;
   confirmExternalLinks: boolean;
 
+  /**
+   * The stored choice to index messages for search, from before the backend
+   * kept the index. Every account takes it before it indexes anything,
+   * unless it has its own (`OldSearchIndex`); the backend's `searchIndex`
+   * stream says what each account does now.
+   */
   encryptedSearchIndex: boolean;
   recentMentionsIncludeNames: boolean;
 

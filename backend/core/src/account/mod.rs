@@ -12,7 +12,6 @@ mod download;
 pub use download::{MediaDownload, Session, Within};
 #[cfg(test)]
 mod fake;
-mod feed;
 #[cfg(not(target_family = "wasm"))]
 mod loopback;
 mod matching;
@@ -25,6 +24,7 @@ mod raw;
 mod reconcile;
 mod room;
 mod rooms;
+mod search;
 mod send_queue;
 mod session;
 mod spaces;
@@ -44,13 +44,14 @@ use dirac_protocol::{
     CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
     HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
     NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite,
-    RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia,
-    RoomWarm, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate,
-    TimelineReact, TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore,
-    UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel,
-    VerificationConfirm, VerificationRequest, VerificationRequestUser, VerificationScan,
-    VerificationStartSas,
+    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomInvite, RoomJoin,
+    RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm,
+    SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom,
+    SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit,
+    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
+    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -173,6 +174,10 @@ pub(crate) struct Active {
     pub reset_unfinished: SharedObservable<bool>,
     /// How many resets of the account's identity this backend finished.
     pub resets_done: std::sync::atomic::AtomicU64,
+    /// How many times this client joined, left or forgot each room itself.
+    /// A comparison with the homeserver that started before such a change
+    /// records nothing for that room.
+    pub membership_actions: std::sync::Mutex<std::collections::HashMap<OwnedRoomId, u64>>,
     /// True once the homeserver said this session is over for good (signed
     /// out elsewhere). The sync is stopped then, whatever state the SDK left
     /// it in.
@@ -189,6 +194,8 @@ pub(crate) struct Active {
     pub restoring: tokio::sync::Mutex<()>,
     /// The checks of other users' presence, and the account's own.
     pub presence: presence::Presence,
+    /// The message search index of this device.
+    pub search: Arc<search::SearchIndex>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -495,6 +502,7 @@ impl AccountBackend {
         if let Phase::Active(active) = phase {
             stop_sync(&active.sync).await;
             active.stop_tasks();
+            active.search.close().await;
         }
         self.inner.phase.send_replace(Phase::NoSession);
     }
@@ -746,7 +754,33 @@ impl Inner {
                 reply::<RoomMarkRead>(self.active().await?.mark_room_read(p).await?)
             }
             Request::RoomWarm(p) => reply::<RoomWarm>(self.active().await?.warm(p).await?),
-            Request::RoomHistory(p) => reply::<RoomHistory>(self.active().await?.history(p).await?),
+            Request::SearchMessages(p) => {
+                reply::<SearchMessages>(self.active().await?.search_messages(p).await?)
+            }
+            Request::SearchCount(p) => {
+                reply::<SearchCount>(self.active().await?.search_count(p).await?)
+            }
+            Request::SearchSuggest(p) => {
+                reply::<SearchSuggest>(self.active().await?.search_suggest(p).await?)
+            }
+            Request::SearchEmoji(p) => {
+                reply::<SearchEmoji>(self.active().await?.search_emoji(p).await?)
+            }
+            Request::SearchMessage(p) => {
+                reply::<SearchMessage>(self.active().await?.search_message(p).await?)
+            }
+            Request::SearchPickRoom(p) => {
+                reply::<SearchPickRoom>(self.active().await?.search_pick_room(p).await?)
+            }
+            Request::SearchForgetRoom(p) => {
+                reply::<SearchForgetRoom>(self.active().await?.search_forget_room(p).await?)
+            }
+            Request::SearchReset(p) => {
+                reply::<SearchReset>(self.active().await?.search_reset(p).await?)
+            }
+            Request::SearchSetIndexing(p) => {
+                reply::<SearchSetIndexing>(self.active().await?.search_set_indexing(p).await?)
+            }
             Request::NotificationsLocal(_) => {
                 reply::<NotificationsLocal>(self.active().await?.local_notifications().await)
             }
@@ -886,7 +920,7 @@ impl Inner {
                 Subscribe::Typing(p) => active.typing_stream(p, emitter).await,
                 Subscribe::Notifications(_) => active.notifications_stream(emitter).await,
                 Subscribe::Devices(_) => active.devices_stream(emitter).await,
-                Subscribe::RoomEventsStream(_) => active.room_events_stream(emitter).await,
+                Subscribe::SearchIndexStream(_) => active.search_index_stream(emitter).await,
                 Subscribe::VerificationStream(_) => active.verification_stream(emitter).await,
                 Subscribe::UserVerificationStream(p) => {
                     active.user_verification_stream(p, emitter).await

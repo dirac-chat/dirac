@@ -29,11 +29,10 @@ import {
 import { FocusTrap } from 'focus-trap-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from '../../components/drawer/focusTrap';
-import { useAccount } from '../../../backend/hooks';
+import { useCommand } from '../../../backend/hooks';
 import { useRooms } from '../../hooks/useRooms';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { byName } from '../../state/rooms';
-import { getMessageIndexClient } from '../message-index/MessageIndexClient';
 import { getRoomIconSrc } from '../../utils/room';
 import {
   orderSearchItems,
@@ -47,11 +46,12 @@ import { stopPropagation } from '../../utils/keyboard';
 import { getEmoticonSearchStr } from '../../plugins/utils';
 import { emojis, IEmoji } from '../../plugins/emoji';
 import { matchQuery, normalize } from '../../utils/AsyncSearch';
-import type {
+import {
   CustomEmojiAlias,
   ReactionSearchFilter,
   ReactionSearchPredicate,
-} from '../message-index/types';
+  customEmojiAlias,
+} from './searchIndex';
 
 import { SearchOrderBy, SearchOrderOldest } from './useMessageSearch';
 import { PopOut } from '../../components/popout';
@@ -438,6 +438,7 @@ type SelectAuthorButtonProps = {
   onChange: (senders?: string[]) => void;
 };
 function SelectAuthorButton({ roomScope, selectedSenders, onChange }: SelectAuthorButtonProps) {
+  const command = useCommand();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [query, setQuery] = useState('');
@@ -448,14 +449,12 @@ function SelectAuthorButton({ roomScope, selectedSenders, onChange }: SelectAuth
 
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      const client = getMessageIndexClient();
-      if (!client.isInitialized() || roomScope.length === 0) {
+      if (roomScope.length === 0) {
         if (!cancelled) setAuthors([]);
         return;
       }
 
-      client
-        .searchSenders(roomScope, query.trim() || undefined, 50)
+      command('search.suggest', { kind: 'senders', rooms: roomScope, query: query.trim(), limit: 50 })
         .then((nextAuthors) => {
           if (!cancelled) setAuthors(nextAuthors);
         })
@@ -468,7 +467,7 @@ function SelectAuthorButton({ roomScope, selectedSenders, onChange }: SelectAuth
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [menuAnchor, query, roomScope]);
+  }, [command, menuAnchor, query, roomScope]);
 
   useEffect(() => {
     if (!menuAnchor) {
@@ -609,6 +608,7 @@ function SelectMentionButton({
   selectedMentionedUserIds,
   onChange,
 }: SelectMentionButtonProps) {
+  const command = useCommand();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [query, setQuery] = useState('');
@@ -619,14 +619,17 @@ function SelectMentionButton({
 
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      const client = getMessageIndexClient();
-      if (!client.isInitialized() || roomScope.length === 0) {
+      if (roomScope.length === 0) {
         if (!cancelled) setMentionedUsers([]);
         return;
       }
 
-      client
-        .searchMentionedUsers(roomScope, query.trim() || undefined, 50)
+      command('search.suggest', {
+        kind: 'mentioned',
+        rooms: roomScope,
+        query: query.trim(),
+        limit: 50,
+      })
         .then((nextUsers) => {
           if (!cancelled) setMentionedUsers(nextUsers);
         })
@@ -639,7 +642,7 @@ function SelectMentionButton({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [menuAnchor, query, roomScope]);
+  }, [command, menuAnchor, query, roomScope]);
 
   useEffect(() => {
     if (!menuAnchor) {
@@ -776,7 +779,7 @@ type SelectDomainButtonProps = {
   onChange: (domains?: string[]) => void;
 };
 function SelectDomainButton({ roomScope, selectedDomains, onChange }: SelectDomainButtonProps) {
-  const userId = useAccount();
+  const command = useCommand();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [query, setQuery] = useState('');
@@ -787,23 +790,18 @@ function SelectDomainButton({ roomScope, selectedDomains, onChange }: SelectDoma
 
     let cancelled = false;
     const timer = window.setTimeout(async () => {
-      const client = getMessageIndexClient();
-      if (!userId || roomScope.length === 0) {
+      if (roomScope.length === 0) {
         if (!cancelled) setDomains([]);
         return;
       }
 
-      if (!client.isInitialized()) {
-        try {
-          await client.init(userId);
-        } catch {
-          if (!cancelled) setDomains([]);
-          return;
-        }
-      }
-
       try {
-        const nextDomains = await client.searchUrlDomains(roomScope, query.trim() || undefined, 50);
+        const nextDomains = await command('search.suggest', {
+          kind: 'domains',
+          rooms: roomScope,
+          query: query.trim(),
+          limit: 50,
+        });
         if (!cancelled) setDomains(nextDomains);
       } catch {
         if (!cancelled) setDomains([]);
@@ -814,7 +812,7 @@ function SelectDomainButton({ roomScope, selectedDomains, onChange }: SelectDoma
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [menuAnchor, userId, query, roomScope]);
+  }, [command, menuAnchor, query, roomScope]);
 
   useEffect(() => {
     if (!menuAnchor) {
@@ -943,7 +941,7 @@ type ReactionFilterButtonProps = {
   onChange: (reactions?: ReactionSearchFilter) => void;
 };
 function ReactionFilterButton({ roomScope, reactionFilters, onChange }: ReactionFilterButtonProps) {
-  const userId = useAccount();
+  const command = useCommand();
   const media = useMediaClient();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
@@ -961,19 +959,9 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
 
     let cancelled = false;
     const timer = window.setTimeout(async () => {
-      const client = getMessageIndexClient();
-      if (!userId || roomScope.length === 0) {
+      if (roomScope.length === 0) {
         if (!cancelled) setCustomReactionOptions([]);
         return;
-      }
-
-      if (!client.isInitialized()) {
-        try {
-          await client.init(userId);
-        } catch {
-          if (!cancelled) setCustomReactionOptions([]);
-          return;
-        }
       }
 
       const trimmedQuery = reactionQuery.trim();
@@ -988,9 +976,9 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
       if (!cancelled) setCustomReactionLoading(true);
 
       try {
-        const aliases = await client.lookupCustomEmoji(trimmedQuery, 12);
+        const aliases = await command('search.emoji', { query: trimmedQuery, limit: 12 });
         if (!cancelled) {
-          setCustomReactionOptions(aliases.map(createCustomReactionOption));
+          setCustomReactionOptions(aliases.map(customEmojiAlias).map(createCustomReactionOption));
         }
       } catch {
         if (!cancelled) setCustomReactionOptions([]);
@@ -1003,36 +991,27 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [menuAnchor, userId, reactionQuery, roomScope]);
+  }, [command, menuAnchor, reactionQuery, roomScope]);
 
   useEffect(() => {
     if (!menuAnchor) return undefined;
 
     let cancelled = false;
     const timer = window.setTimeout(async () => {
-      const client = getMessageIndexClient();
-      if (!userId || roomScope.length === 0) {
+      if (roomScope.length === 0) {
         if (!cancelled) setReactorOptions([]);
         return;
-      }
-
-      if (!client.isInitialized()) {
-        try {
-          await client.init(userId);
-        } catch {
-          if (!cancelled) setReactorOptions([]);
-          return;
-        }
       }
 
       if (!cancelled) setReactorLoading(true);
 
       try {
-        const nextSenders = await client.searchReactionSenders(
-          roomScope,
-          reactorQuery.trim() || undefined,
-          30
-        );
+        const nextSenders = await command('search.suggest', {
+          kind: 'reactionSenders',
+          rooms: roomScope,
+          query: reactorQuery.trim(),
+          limit: 30,
+        });
         if (!cancelled) setReactorOptions(nextSenders);
       } catch {
         if (!cancelled) setReactorOptions([]);
@@ -1045,7 +1024,7 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [menuAnchor, userId, reactorQuery, roomScope]);
+  }, [command, menuAnchor, reactorQuery, roomScope]);
 
   useEffect(() => {
     if (!menuAnchor) {

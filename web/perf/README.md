@@ -214,24 +214,7 @@ To measure against a large federated room as well, add its alias to `PUBLIC_ROOM
 
 ## Search index benchmarks
 
-These measure the SQLite message index on synthetic rows. They never open an application database and need no homeserver.
-
-| Command | What it measures |
-| --- | --- |
-| `node perf/fts-benchmark.browser.mjs` | query plans and timings of count and page queries, then the search engine the app uses: pages, pages during a running count, counts, ranked search and date-limited counts |
-| `node perf/mentions-benchmark.browser.mjs` | paging through indexed mentions for common, rare, absent and Unicode names, and the scan fallback |
-| `npx tsx perf/fts-benchmark.node.ts` | the query-plan part against the SQLite built into Node.js, in memory |
-
-The two browser benchmarks need a dev server, by default on port 8083 (`npx vite --host 127.0.0.1 --port 8083 --strictPort`). Each runs in a worker on the SQLite WebAssembly build the app ships, once with an in-memory database and once on OPFS storage, each in a fresh browser context. They use the `msedge` browser channel. Output is one JSON object per line.
-
-| Variable | Meaning |
-| --- | --- |
-| `FTS_BENCH_URL` | origin of the dev server; default `http://127.0.0.1:8083` |
-| `FTS_BENCH_SIZE` | number of rows in the main synthetic room; default 300000 |
-| `FTS_BENCH_CURRENT=true` | `fts-benchmark.browser.mjs`: skip the query-plan comparison and measure only the app's search engine |
-| `MENTIONS_BENCH_MIGRATION=true` | `mentions-benchmark.browser.mjs`: time the upgrade of an existing index's mention search text, and a repeated run of it, in place of the paging benchmark |
-
-Query plans can differ between the WebAssembly build and native SQLite, so a result from the Node.js benchmark does not replace a browser run.
+The message search index is in the backend (`backend/index`), and so are its measurements: see `backend/README.md`.
 
 ## SDK console logging
 

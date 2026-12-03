@@ -1,0 +1,26 @@
+[package]
+name = "dirac-index-web"
+description = "The message search index of the Dirac backend in the browser: SQLite in the origin's private file system, in a worker of its own"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# The crate is empty on other targets.
+[target.'cfg(target_family = "wasm")'.dependencies]
+dirac-index = { workspace = true, features = ["store"] }
+# SQLite built for the browser (sqlite-wasm-rs), with the pool of file
+# handles in the origin's private file system that it is stored in.
+rusqlite = { version = "0.41", default-features = false, features = ["ffi-sqlite-wasm-rs"] }
+sqlite-wasm-rs = { version = "0.6", default-features = false, features = ["wasm-bindgen"] }
+sqlite-wasm-vfs = { version = "0.3", features = ["sahpool"] }
+serde_json.workspace = true
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
