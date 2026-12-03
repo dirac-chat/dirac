@@ -19,27 +19,35 @@ import { claimNotification } from '../../notifications/backend';
 import { notificationPermission } from '../../utils/dom';
 import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
-import { startRingtone } from './ringtone';
+import { ringToneSwitch } from './ringtone';
 import * as css from './IncomingCalls.css';
 
 /**
- * Rings on this tab: the tone (unless notification sounds are off) and a
+ * Rings on this tab: the tone (while notification sounds are on) and a
  * system notification, in the one tab that claims the ring. Every tab shows
  * the ring itself.
  */
 function useRinging(ring: Ring, title: string) {
   const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
   const [sounds] = useSetting(settingsAtom, 'isNotificationSounds');
-  const settings = useRef({ showNotifications, sounds, title });
-  settings.current = { showNotifications, sounds, title };
+  const settings = useRef({ showNotifications, title });
+  settings.current = { showNotifications, title };
+  const [claimed, setClaimed] = useState(false);
+
+  // The tone follows the setting while it plays: off at once when sounds are
+  // turned off, on again when they are turned back on during the ring.
+  const [tone] = useState(() => ringToneSwitch());
+  useEffect(() => {
+    tone.set(claimed && sounds);
+  }, [tone, claimed, sounds]);
+  useEffect(() => () => tone.set(false), [tone]);
 
   useEffect(() => {
-    let stopTone: (() => void) | undefined;
     let notification: Notification | undefined;
     let over = false;
     claimNotification(`ring:${ring.eventId}`).then((mine) => {
       if (!mine || over) return;
-      if (settings.current.sounds) stopTone = startRingtone();
+      setClaimed(true);
       if (
         settings.current.showNotifications &&
         notificationPermission('granted') &&
@@ -58,7 +66,6 @@ function useRinging(ring: Ring, title: string) {
     });
     return () => {
       over = true;
-      stopTone?.();
       notification?.close();
     };
   }, [ring.eventId]);

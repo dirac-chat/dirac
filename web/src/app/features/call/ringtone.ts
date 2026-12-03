@@ -66,3 +66,21 @@ export const startRingtone = (): (() => void) => {
     context.close().catch(() => undefined);
   };
 };
+
+/**
+ * The tone of one ring, on while `on` says so: started when it turns on,
+ * stopped at once when it turns off (notification sounds turned off while it
+ * plays), and started again if it turns on again while the ring lasts.
+ */
+export const ringToneSwitch = (start: () => () => void = startRingtone) => {
+  let stop: (() => void) | undefined;
+  return {
+    set(on: boolean) {
+      if (on && !stop) stop = start();
+      if (!on && stop) {
+        stop();
+        stop = undefined;
+      }
+    },
+  };
+};
