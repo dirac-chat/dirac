@@ -517,9 +517,11 @@ fn request_app_leave(app: &AppHandle, state: &DesktopState, leave: Leave) {
     });
 }
 
-/// For an exit the app did not ask for itself (on macOS, Quit from the Dock
-/// or the app switcher): when it would lose a message the web client is
-/// still preparing, asks as a Quit does, and says to hold the exit.
+/// For an exit the app did not ask for itself (on macOS, the event loop
+/// ending without a code): when it would lose a message the web client is
+/// still preparing, asks as a Quit does, and says to hold the exit. Quit
+/// from the Dock never comes here: the windowing library ends the app
+/// without an exit request, so that Quit cannot ask.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn hold_exit_request(app: &AppHandle) -> bool {
     let Some(state) = app.try_state::<DesktopState>() else {
