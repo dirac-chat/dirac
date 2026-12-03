@@ -13,8 +13,16 @@ import {
   Text,
 } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
-import React, { MouseEventHandler, ReactNode, useCallback, useMemo, useState } from 'react';
+import React, {
+  MouseEventHandler,
+  ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
 import { Navigate } from 'react-router-dom';
+import { cancelPendingNavigation } from '../../hooks/useRoomNavigate';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
@@ -202,6 +210,8 @@ function SessionEnded({ summary }: { summary: AccountSummary }) {
 
 function ClientSession({ children }: { children: ReactNode }) {
   const account = useAccount();
+  // Another account's client remounts this, at the same address or not.
+  useEffect(() => cancelPendingNavigation, []);
   const session = useStreamValue('session', {}, account);
   const homeserver = session?.homeserver;
   // Names the account in the addresses of files that are not uploaded yet,

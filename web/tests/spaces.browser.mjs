@@ -384,15 +384,27 @@ const run = async (page) => {
   };
   await opensIn(dock, beta);
   await opensIn(pier, alpha);
-  // Going somewhere else at once wins over the space still being looked up.
+  // Going somewhere else wins over the space still being looked up. Dock's
+  // details are held back, so the lookup is still going when the user
+  // leaves, and ends (on its time limit) after that.
   await page.goto(`${base}/#/home/${enc(deck)}/`);
   const dockLink = page.getByTestId('timeline').locator(`[data-mention-id="${dock}"]`);
   await dockLink.waitFor(PATIENCE);
+  // Long enough for Dock's details from the visit above to be let go.
+  await page.waitForTimeout(5000);
+  await page.evaluate((roomId) => {
+    // @ts-expect-error: the test's own control, set up above
+    window.holdRoomDetails.add(roomId);
+  }, dock);
   await dockLink.click();
   await page.evaluate(() => {
     window.location.hash = '#/inbox/';
   });
-  await page.waitForTimeout(3000);
+  await page.waitForTimeout(4000);
+  await page.evaluate((roomId) => {
+    // @ts-expect-error: the test's own control, set up above
+    window.holdRoomDetails.delete(roomId);
+  }, dock);
   assert.ok(page.url().includes('/inbox/'), `the newer navigation stays: ${page.url()}`);
 
   // A lobby of many rooms reads the details of its spaces, not of every
@@ -459,12 +471,33 @@ try {
     const open = new Map();
     // @ts-expect-error: a test's own record on the page
     window.openStreams = open;
+    // Rooms whose details are held back for a while when asked for: a
+    // lookup that reads them takes that long.
+    const hold = new Set();
+    // @ts-expect-error: a test's own control on the page
+    window.holdRoomDetails = hold;
+    const held = new Map();
     const watch = (proto) => {
       const send = proto.postMessage;
       // eslint-disable-next-line no-param-reassign, func-names
       proto.postMessage = function (message, ...rest) {
         if (message?.t === 'sub') open.set(message.id, message);
         if (message?.t === 'unsub') open.delete(message.id);
+        if (message?.t === 'sub' && message.stream === 'room' && hold.has(message.params?.roomId)) {
+          held.set(
+            message.id,
+            setTimeout(() => {
+              held.delete(message.id);
+              send.call(this, message, ...rest);
+            }, 8000)
+          );
+          return undefined;
+        }
+        if (message?.t === 'unsub' && held.has(message.id)) {
+          clearTimeout(held.get(message.id));
+          held.delete(message.id);
+          return undefined;
+        }
         return send.call(this, message, ...rest);
       };
     };

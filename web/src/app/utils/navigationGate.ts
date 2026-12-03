@@ -14,5 +14,9 @@ export const createNavigationGate = (where: () => string) => {
       const at = where();
       return () => mine === latest && where() === at;
     },
+    /** Drops every pending navigation, as when the client is shown for another account. */
+    cancel(): void {
+      latest += 1;
+    },
   };
 };

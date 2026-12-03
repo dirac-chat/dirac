@@ -24,6 +24,9 @@ import { useSetting } from '../state/hooks/settings';
 // looking up where to go in another.
 const gate = createNavigationGate(() => window.location.href);
 
+/** Drops a navigation still looking up a room's space: the client it was for is gone. */
+export const cancelPendingNavigation = () => gate.cancel();
+
 export const useRoomNavigate = () => {
   const navigate = useNavigate();
   const rooms = useRooms();

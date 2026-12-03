@@ -23,3 +23,10 @@ test('leaving the page some other way cancels a pending navigation', () => {
   location = '#/inbox/';
   assert.equal(pending(), false);
 });
+
+test('a pending navigation is dropped when the client goes, even at the same address', () => {
+  const gate = createNavigationGate(() => '#/home/');
+  const pending = gate.begin();
+  gate.cancel();
+  assert.equal(pending(), false);
+});
