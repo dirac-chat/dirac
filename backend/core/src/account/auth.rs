@@ -1279,6 +1279,7 @@ impl Inner {
             resetting: Default::default(),
             reset_unfinished: eyeball::SharedObservable::new(false),
             resets_done: Default::default(),
+            membership_actions: Default::default(),
             ended: eyeball::SharedObservable::new(false),
             unreachable: eyeball::SharedObservable::new(None),
             queue_gate: Default::default(),
@@ -1612,7 +1613,7 @@ impl Inner {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Mutex;
 
     use dirac_protocol::Down;
@@ -1839,6 +1840,45 @@ mod tests {
             .await
             .expect("discovered");
         (account, claims)
+    }
+
+    /// An account signed in on a fake homeserver that answers the login and
+    /// passes every other request to `answer` (404 when it has none), with
+    /// the homeserver's log of every request. For tests of what an account
+    /// does once it is signed in.
+    pub(in crate::account) async fn signed_in(
+        answer: impl Fn(&fake::Received) -> Option<(u16, serde_json::Value)> + Send + Sync + 'static,
+    ) -> (AccountBackend, Arc<Active>, std::path::PathBuf, fake::Log) {
+        let (url, log) = fake::homeserver_logged(move |received| {
+            fake::basics(received)
+                .or_else(|| {
+                    (received.method == "POST" && received.path == "/_matrix/client/v3/login").then(
+                        || {
+                            (
+                                200,
+                                json!({
+                                    "user_id": "@me:example.org",
+                                    "access_token": "token",
+                                    "device_id": "DEVICE",
+                                }),
+                            )
+                        },
+                    )
+                })
+                .or_else(|| answer(received))
+                .unwrap_or_else(|| (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })))
+        })
+        .await;
+        let (account, _, dir) = test_account(&url).await;
+        account
+            .inner
+            .login_password(password(&url))
+            .await
+            .expect("signed in");
+        let Phase::Active(active) = account.inner.phase.borrow().clone() else {
+            panic!("the account is not signed in");
+        };
+        (account, active, dir, log)
     }
 
     fn password(homeserver: &str) -> LoginPasswordParams {

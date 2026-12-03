@@ -172,6 +172,10 @@ pub(crate) struct Active {
     pub reset_unfinished: SharedObservable<bool>,
     /// How many resets of the account's identity this backend finished.
     pub resets_done: std::sync::atomic::AtomicU64,
+    /// How many times this client joined, left or forgot each room itself.
+    /// A comparison with the homeserver that started before such a change
+    /// records nothing for that room.
+    pub membership_actions: std::sync::Mutex<std::collections::HashMap<OwnedRoomId, u64>>,
     /// True once the homeserver said this session is over for good (signed
     /// out elsewhere). The sync is stopped then, whatever state the SDK left
     /// it in.
