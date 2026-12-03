@@ -149,7 +149,7 @@ impl Active {
         if room.state() != RoomState::Joined || room.is_space() {
             return None;
         }
-        let unread = ledger::as_unread(rules, &room, &self.book.get(&room, rules).await);
+        let unread = ledger::as_unread(rules, &room, &self.book.shown(&room, rules).await);
         Some(UnreadTotals {
             notifications: unread.notifications,
             mentions: unread.mentions,

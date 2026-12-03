@@ -747,9 +747,11 @@ impl Active {
         params: TimelineParams,
         emitter: &Emitter,
     ) -> Result<()> {
+        let acting = self.book.pacer().acting();
         let timeline = self
             .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
             .await?;
+        drop(acting);
         let room = self.room(&params.room_id)?;
         let mut rules = self.unread_rules.subscribe();
         let mut renamed = self.book.matcher.renamed();
@@ -821,6 +823,8 @@ impl Active {
     }
 
     pub(super) async fn paginate(&self, params: PaginateParams) -> Result<Paginated> {
+        // History for the unread counts waits for this.
+        let _acting = self.book.pacer().acting();
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let reached_end = match params.dir {
             Direction::Back => timeline.paginate_backwards(params.count).await,

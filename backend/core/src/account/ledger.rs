@@ -549,6 +549,8 @@ struct Target {
     receipt: Option<OwnedEventId>,
     exact_at: Option<OwnedEventId>,
     me: OwnedUserId,
+    /// The room's latest activity: the latest is paged back first.
+    priority: u64,
 }
 
 impl Target {
@@ -574,21 +576,137 @@ impl Target {
     }
 }
 
-/// How many events of history are fetched at most to reach a target.
-const CHASE_EVENTS: usize = 2000;
+/// How many events of history are fetched at most for one receipt of a
+/// room: past it, the room shows what was found (and, unencrypted, the
+/// homeserver's count) until it is read.
+const CHASE_EVENTS: usize = 1000;
 /// How many events one page asks for. Homeservers may send fewer.
 const CHASE_PAGE: u16 = 100;
-/// How many pages are asked for at most. Pages can hold no events at all:
-/// the SDK loads what it stored in pieces, one per sync, and a piece can be
-/// empty once the events in it came again with a later page; so the limit
-/// that matters is the one on events.
-const CHASE_PAGES: usize = 200;
+/// How many pages are asked for at most for one receipt. Pages can hold no
+/// events at all: the SDK loads what it stored in pieces, one per sync, and
+/// a piece can be empty once the events in it came again with a later page;
+/// so the limit that matters is the one on events.
+const CHASE_PAGES: u32 = 50;
 /// How many rooms are paged back at once.
-const CHASES_AT_ONCE: usize = 4;
+const CHASES_AT_ONCE: usize = 2;
+/// How long the pacer leaves between two pages of history, across rooms.
+const PAGE_EVERY: Duration = Duration::from_secs(1);
+/// How long history waits after something the user did in a timeline.
+const QUIET_AFTER_USER: Duration = Duration::from_secs(3);
 /// How long a room waits after paging back failed (or fetched nothing)
 /// before it is tried again; it doubles with each failure in a row, up to
 /// sixty times as long (ten minutes).
 const RETRY_AFTER: Duration = Duration::from_secs(10);
+
+/// When pages of history for the counts may be fetched: once the room list
+/// is loaded and the sync has settled, one page at a time every
+/// `interval` across all rooms, never while the user is doing something in
+/// a timeline (and for a while after), the room with the latest activity
+/// first.
+pub(crate) struct Pacer {
+    interval: Duration,
+    open: watch::Sender<bool>,
+    /// Timeline actions under way, and when the last one ended (ms).
+    acting: Mutex<(u32, u64)>,
+    /// Pages waiting: (priority, order of arrival, reversed).
+    waiting: Mutex<std::collections::BTreeSet<(u64, u64)>>,
+    arrivals: std::sync::atomic::AtomicU64,
+    /// When the next page may go (ms).
+    next: Mutex<u64>,
+    changed: tokio::sync::Notify,
+}
+
+fn now_ms() -> u64 {
+    matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().0.into()
+}
+
+impl Pacer {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            open: watch::channel(true).0,
+            acting: Mutex::default(),
+            waiting: Mutex::default(),
+            arrivals: std::sync::atomic::AtomicU64::new(0),
+            next: Mutex::default(),
+            changed: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// Lets pages go, or holds them all.
+    pub fn set_open(&self, open: bool) {
+        self.open.send_replace(open);
+        self.changed.notify_waiters();
+    }
+
+    /// Holds history while the returned guard lives, and for a while after.
+    pub fn acting(self: &Arc<Self>) -> Acting {
+        self.acting.lock().unwrap().0 += 1;
+        Acting(self.clone())
+    }
+
+    /// Waits until a page of history may be fetched.
+    async fn turn(&self, priority: u64) {
+        let arrival = self
+            .arrivals
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let key = (priority, u64::MAX - arrival);
+        self.waiting.lock().unwrap().insert(key);
+        struct Leave<'a>(&'a Pacer, (u64, u64));
+        impl Drop for Leave<'_> {
+            fn drop(&mut self) {
+                self.0.waiting.lock().unwrap().remove(&self.1);
+                self.0.changed.notify_waiters();
+            }
+        }
+        let _leave = Leave(self, key);
+        loop {
+            let notified = self.changed.notified();
+            futures_util::pin_mut!(notified);
+            notified.as_mut().enable();
+            if !*self.open.borrow() {
+                notified.await;
+                continue;
+            }
+            let now = now_ms();
+            let (acting, ended) = *self.acting.lock().unwrap();
+            if acting > 0 {
+                notified.await;
+                continue;
+            }
+            let quiet_until = ended + QUIET_AFTER_USER.as_millis() as u64;
+            if ended > 0 && now < quiet_until {
+                sleep(Duration::from_millis(quiet_until - now)).await;
+                continue;
+            }
+            if self.waiting.lock().unwrap().last() != Some(&key) {
+                notified.await;
+                continue;
+            }
+            let next = *self.next.lock().unwrap();
+            if now < next {
+                sleep(Duration::from_millis(next - now)).await;
+                continue;
+            }
+            *self.next.lock().unwrap() = now + self.interval.as_millis() as u64;
+            return;
+        }
+    }
+}
+
+/// Something the user does in a timeline; see `Pacer::acting`.
+pub(crate) struct Acting(Arc<Pacer>);
+
+impl Drop for Acting {
+    fn drop(&mut self) {
+        {
+            let mut acting = self.0.acting.lock().unwrap();
+            acting.0 = acting.0.saturating_sub(1);
+            acting.1 = now_ms();
+        }
+        self.0.changed.notify_waiters();
+    }
+}
 
 /// How paging a room back for one receipt goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -596,6 +714,9 @@ struct Chase {
     running: bool,
     /// Runs in a row that failed or fetched nothing.
     failures: u32,
+    /// Pages fetched, and their events, for this receipt.
+    pages: u32,
+    events: usize,
     /// The last run did not reach the target: the homeserver's counts stand
     /// in where they can until one does.
     stuck: bool,
@@ -620,6 +741,7 @@ struct Chases {
     running: Arc<Semaphore>,
     /// A room whose paging back ended, to be counted again.
     ended: broadcast::Sender<OwnedRoomId>,
+    pacer: Arc<Pacer>,
 }
 
 impl Default for Chases {
@@ -629,6 +751,7 @@ impl Default for Chases {
             retry: RETRY_AFTER,
             running: Arc::new(Semaphore::new(CHASES_AT_ONCE)),
             ended: broadcast::channel(64).0,
+            pacer: Arc::new(Pacer::new(PAGE_EVERY)),
         }
     }
 }
@@ -653,7 +776,7 @@ impl Chases {
         if entry.0 != *receipt {
             *entry = (receipt.clone(), Chase::default());
         }
-        if entry.1.running {
+        if entry.1.running || chase_spent(&entry.1) {
             return None;
         }
         entry.1.running = true;
@@ -668,45 +791,59 @@ impl Chases {
         };
         let room_id = room_id.to_owned();
         let running = self.running.clone();
+        let pacer = self.pacer.clone();
         let chased = self.chased.clone();
         let ended = self.ended.clone();
         let retry = self.retry;
         drop(spawn(async move {
-            let mut how = How::Failed;
-            if let Ok(_permit) = running.acquire_owned().await {
-                let mut fetched = 0;
-                how = How::Short { fetched: 0 };
-                for _ in 0..CHASE_PAGES {
-                    if target.reached(&cache).await {
+            let mut how = How::Short { fetched: 0 };
+            let mut fetched = 0;
+            loop {
+                if target.reached(&cache).await {
+                    how = How::Reached;
+                    break;
+                }
+                if Self::spent(&chased, &room_id, &target.receipt) {
+                    break;
+                }
+                // Each page waits its turn: after the room list, behind
+                // what the user does, a few at a time, the rooms with the
+                // latest activity first.
+                pacer.turn(target.priority).await;
+                let Ok(_permit) = running.acquire().await else {
+                    how = How::Failed;
+                    break;
+                };
+                match cache.pagination().run_backwards_once(CHASE_PAGE).await {
+                    Ok(outcome) if !outcome.reached_start => {
+                        let events = outcome.events.len();
+                        fetched += events;
+                        Self::paged(&chased, &room_id, &target.receipt, events);
+                        // The count climbs page by page.
+                        if events > 0 {
+                            let _ = ended.send(room_id.clone());
+                        }
+                    }
+                    Ok(_) => {
+                        // The whole room is held: the look counts from
+                        // its start (a receipt not in its history reads
+                        // nothing of it).
                         how = How::Reached;
                         break;
                     }
-                    if fetched >= CHASE_EVENTS {
+                    Err(error) => {
+                        tracing::debug!(%error, "could not fetch the history the unread counts need");
+                        how = How::Failed;
                         break;
                     }
-                    match cache.pagination().run_backwards_once(CHASE_PAGE).await {
-                        Ok(outcome) if !outcome.reached_start => fetched += outcome.events.len(),
-                        Ok(_) => {
-                            // The whole room is held: the look counts from
-                            // its start (a receipt not in its history reads
-                            // nothing of it).
-                            how = How::Reached;
-                            break;
-                        }
-                        Err(error) => {
-                            tracing::debug!(%error, "could not fetch the history the unread counts need");
-                            how = How::Failed;
-                            break;
-                        }
-                    }
                 }
-                if let How::Short { .. } = how {
-                    how = if target.reached(&cache).await {
-                        How::Reached
-                    } else {
-                        How::Short { fetched }
-                    };
-                }
+            }
+            if let How::Short { .. } = how {
+                how = if target.reached(&cache).await {
+                    How::Reached
+                } else {
+                    How::Short { fetched }
+                };
             }
             if how.failed() {
                 // Stuck from now (the homeserver's counts stand in), but not
@@ -721,6 +858,24 @@ impl Chases {
             }
             let _ = ended.send(room_id);
         }));
+    }
+
+    /// Whether the room has fetched all the history one receipt may have.
+    fn spent(chased: &Chased, room_id: &RoomId, receipt: &Option<OwnedEventId>) -> bool {
+        matches!(
+            chased.lock().unwrap().get(room_id),
+            Some((at, chase)) if at == receipt && chase_spent(chase)
+        )
+    }
+
+    /// Records a page fetched for the receipt.
+    fn paged(chased: &Chased, room_id: &RoomId, receipt: &Option<OwnedEventId>, events: usize) {
+        if let Some((at, chase)) = chased.lock().unwrap().get_mut(room_id)
+            && at == receipt
+        {
+            chase.pages += 1;
+            chase.events += events;
+        }
     }
 
     /// Records how a run of paging back for the receipt went, unless the
@@ -750,6 +905,11 @@ impl Chases {
             }
         }
     }
+}
+
+/// Whether a receipt's history may not be paged back any further.
+fn chase_spent(chase: &Chase) -> bool {
+    chase.pages >= CHASE_PAGES || chase.events >= CHASE_EVENTS
 }
 
 /// How long to wait before the next try after this many failures in a row.
@@ -837,6 +997,36 @@ impl Default for Book {
 }
 
 impl Book {
+    /// What lets history be fetched for the counts.
+    pub fn pacer(&self) -> &Arc<Pacer> {
+        &self.chases.pacer
+    }
+
+    /// The room's state for a list: as last published, or, before the room
+    /// was counted, what the SDK counts from the events the sync gave (the
+    /// first count finds as much). Never counts, so a list waits for
+    /// nothing; the count that follows refines it.
+    pub async fn shown(&self, room: &Room, rules: &Arc<Rules>) -> Counting {
+        if let Some(counting) = self.published(room.room_id()) {
+            return counting;
+        }
+        let unread = room.unread_notification_counts();
+        Counting {
+            counts: sdk_counts(room),
+            kind: RoomKind {
+                direct: room.is_direct().await.unwrap_or(false),
+                encrypted: room.encryption_state().is_encrypted(),
+            },
+            entries: Arc::default(),
+            behind: true,
+            server: ServerUnread {
+                notifications: clamp_u32(unread.notification_count),
+                highlights: clamp_u32(unread.highlight_count),
+            },
+            rules: rules.clone(),
+        }
+    }
+
     fn ledger(&self, room_id: &RoomId) -> Arc<tokio::sync::Mutex<Ledger>> {
         self.ledgers
             .lock()
@@ -1253,11 +1443,12 @@ impl Book {
         if behind {
             let receipt = ledger.position.as_ref().and_then(|p| p.receipt.clone());
             if !kind.encrypted && self.chases.stuck(room_id, &receipt) {
-                // The history cannot be had: the homeserver's counts are all
-                // there is, as it sends them now (it lowers them when it
-                // counted too much), less the redacted messages the look met
-                // after the receipt (Tuwunel and Continuwuity count those
-                // until they are read).
+                // The history cannot be had (a fetch failed, came back with
+                // nothing, or reached the most one receipt may fetch): the
+                // homeserver's counts are all there is, as it sends them now
+                // (it lowers them when it counted too much), less the
+                // redacted messages the look met after the receipt (Tuwunel
+                // and Continuwuity count those until they are read).
                 let redacted = look.redacted_messages;
                 let notifications = look.server.notifications.saturating_sub(redacted);
                 let server = Counts {
@@ -1272,6 +1463,7 @@ impl Book {
                     receipt,
                     exact_at: ledger.exact_at.clone(),
                     me: user.to_owned(),
+                    priority: room.latest_event_timestamp().map_or(0, |ts| ts.0.into()),
                 };
                 self.chases.start(room_id, target, cache.clone());
             }
@@ -1330,16 +1522,61 @@ const COUNTS_AT_ONCE: usize = 8;
 /// itself only when it has never been counted). `updates` is subscribed to
 /// before the sync starts, so that no sync is missed.
 pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
+    // No history for the counts until the room list is there and the sync
+    // has settled.
+    active.book.pacer().set_open(false);
+    let opener = open_history_when_settled(active.clone());
     let driver = Driver {
         client: active.client.clone(),
         book: active.book.clone(),
         user_id: active.user_id.clone(),
         rules: active.unread_rules.subscribe(),
     };
-    drive(driver, updates, move |updates| {
+    let driving = drive(driver, updates, move |updates| {
         unread::forget_renamed(&active, updates)
-    })
-    .await;
+    });
+    futures_util::future::join(driving, opener).await;
+}
+
+/// How long the sync must bring nothing before history is fetched for the
+/// counts, and how long after the room list is running history waits at
+/// most for that.
+const SETTLED_AFTER: Duration = Duration::from_secs(2);
+const SETTLE_AT_MOST: Duration = Duration::from_secs(15);
+
+/// Opens the pacer once the room list is loaded and running, and the sync
+/// has brought nothing for a moment.
+async fn open_history_when_settled(active: Arc<Active>) {
+    use matrix_sdk_ui::room_list_service::{RoomListLoadingState, State};
+    let mut loading = active.room_list.loading_state();
+    while !matches!(loading.get(), RoomListLoadingState::Loaded { .. }) {
+        if loading.next().await.is_none() {
+            return;
+        }
+    }
+    let mut states = active.sync.room_list_service().state();
+    while !matches!(states.get(), State::Running) {
+        if states.next().await.is_none() {
+            return;
+        }
+    }
+    let mut updates = active.client.subscribe_to_all_room_updates();
+    let settle = async {
+        loop {
+            let next = updates.recv();
+            let quiet = sleep(SETTLED_AFTER);
+            futures_util::pin_mut!(next, quiet);
+            match futures_util::future::select(next, quiet).await {
+                futures_util::future::Either::Left((Err(RecvError::Closed), _)) => return,
+                futures_util::future::Either::Left(_) => {}
+                futures_util::future::Either::Right(_) => return,
+            }
+        }
+    };
+    let most = sleep(SETTLE_AT_MOST);
+    futures_util::pin_mut!(settle, most);
+    futures_util::future::select(settle, most).await;
+    active.book.pacer().set_open(true);
 }
 
 /// What `drive` counts with.

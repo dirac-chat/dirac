@@ -249,7 +249,7 @@ pub(crate) async fn summarize(room: &Room, rules: &Arc<Rules>, book: &Book) -> R
         join_rule: room.join_rule().map(|rule| rule.as_str().to_owned()),
         recency_ts: room.latest_event_timestamp().map(|ts| ts.0.into()),
         latest: latest(room),
-        unread: ledger::as_unread(rules, room, &book.get(room, rules).await),
+        unread: ledger::as_unread(rules, room, &book.shown(room, rules).await),
         notification_mode,
         has_active_call: room.has_active_room_call(),
         favorite: room.is_favourite(),

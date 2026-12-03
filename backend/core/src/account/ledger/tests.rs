@@ -78,6 +78,8 @@ impl Lab {
                 let mut book = Book::default();
                 // Failed fetches are tried again at once.
                 book.chases.retry = Duration::from_millis(1);
+                // Pages go at once.
+                book.chases.pacer = Arc::new(super::Pacer::new(Duration::ZERO));
                 book
             }),
             rules: Arc::new(Rules::new(UnreadRules::default())),
@@ -765,8 +767,11 @@ async fn the_homeservers_count_stands_in_where_history_cannot_be_had() {
     lab.sync(vec![redaction], (4, 0)).await;
     lab.why = Why::Redacted;
     assert_eq!(lab.count().await.counts.messages, 3);
-    // The history can be had again: the exact count is what the
-    // homeserver's count said, and nothing drops on the way.
+    // The room has fetched all one receipt may (fifty empty pages): it is
+    // not paged back any further by itself.
+    // The history can be had again, and the user scrolls back: the exact
+    // count is what the homeserver's count said, and nothing drops on the
+    // way.
     let mut history = missed;
     history.reverse();
     history.push(one);
@@ -777,7 +782,16 @@ async fn the_homeservers_count_stands_in_where_history_cannot_be_had() {
         .with_priority(1)
         .mount()
         .await;
-    let counting = lab.settle().await;
+    let (cache, _handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
+    let mut counting = lab.count().await;
+    for _ in 0..10 {
+        if !counting.behind {
+            break;
+        }
+        cache.pagination().run_backwards_once(100).await.unwrap();
+        counting = lab.count().await;
+    }
+    assert!(!counting.behind, "{:?}", lab.published);
     assert_eq!(counting.counts, counts(3, 0));
     lab.assert_never_back();
 }
