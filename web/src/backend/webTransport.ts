@@ -319,10 +319,10 @@ export class WebTransport implements Transport {
         };
         // Only a pong says the index answers: the worker sends one once a
         // query of the index went through, or while it holds no index.
-        index.onmessage = (event: MessageEvent<{ t?: string; open?: boolean }>) => {
+        index.onmessage = (event: MessageEvent<{ t?: string; open?: boolean; on?: boolean }>) => {
           if (event.data?.t === 'busy') {
             heard = Date.now();
-            working = true;
+            working = !!event.data.on;
           }
           if (event.data?.t === 'pong') {
             heard = Date.now();
