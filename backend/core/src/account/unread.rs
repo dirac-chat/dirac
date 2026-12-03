@@ -935,13 +935,16 @@ pub(crate) fn read_target(
 /// latest event of the room's own timeline (whatever it is: a message, a
 /// change of state, the account's own message, which this device may have
 /// sent and the event cache not have yet), and the latest reply of each of
-/// these threads, as the room's event cache has them, the thread's own
-/// history included. Nothing is fetched.
+/// the threads with something unread, as the room's event cache has them,
+/// the thread's own history included. Where the room's count does not know
+/// these threads yet (`None`: it is behind), the newest thread reply held
+/// is among them too, as v1.9.3 knew a thread unread from the homeserver
+/// whatever it held. Nothing is fetched.
 pub(crate) async fn read_target_of(
     room: &Room,
     cache: &RoomEventCache,
-    unread_threads: &HashSet<OwnedEventId>,
-) -> Option<OwnedEventId> {
+    unread_threads: Option<&HashSet<OwnedEventId>>,
+) -> Option<ReadTarget> {
     let mut main = cache
         .rfind_map_event_in_memory_by(|event| {
             let event_id = event.event_id()?;
@@ -961,7 +964,18 @@ pub(crate) async fn read_target_of(
         main = Some((event_id, value.timestamp.0.into()));
     }
     let mut threads = Vec::new();
-    for root in unread_threads {
+    if unread_threads.is_none()
+        && let Ok(Some(reply)) = cache
+            .rfind_map_event_in_memory_by(|event| {
+                let event_id = event.event_id()?;
+                peek(event).and_then(|peek| thread_root(&peek))?;
+                Some((event_id.to_owned(), ts_of(event).unwrap_or_default()))
+            })
+            .await
+    {
+        threads.push(reply);
+    }
+    for root in unread_threads.into_iter().flatten() {
         let replies = cache
             .find_event_relations(root, Some(vec![RelationType::Thread]))
             .await
@@ -974,7 +988,26 @@ pub(crate) async fn read_target_of(
             threads.push((event_id.to_owned(), ts));
         }
     }
-    read_target(main, threads)
+    let receipt = read_target(main.clone(), threads)?;
+    let fully_read = main.map_or_else(|| receipt.clone(), |(event_id, _)| event_id);
+    Some(ReadTarget {
+        receipt,
+        fully_read,
+    })
+}
+
+/// Where Mark as Read puts the room's marks.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ReadTarget {
+    /// The read receipt, for the room as a whole, as v1.9.3 chose it
+    /// (`read_target`).
+    pub receipt: OwnedEventId,
+    /// The fully-read marker: the latest event of the room's own timeline,
+    /// where it has one. v1.9.3 put it on the receipt's event, a thread reply
+    /// too; a room opened afterwards would not find that reply among its own
+    /// events, would offer to jump back to it, and would not be read while
+    /// the offer stands.
+    pub fully_read: OwnedEventId,
 }
 
 /// Up to where the account has read, as the time of the last event read: the
