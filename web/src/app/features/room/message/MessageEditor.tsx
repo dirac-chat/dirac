@@ -43,12 +43,13 @@ import { settingsAtom } from '../../../state/settings';
 import { UseStateProvider } from '../../../components/UseStateProvider';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { getMessageEdit, getMessageEditInitialValue, replySenderOf } from './messageEdit';
+import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './messageEdit';
 import { EventItem, Focus, JsonValue } from '../../../../backend/protocol.gen';
 import { useAccount, useCommand } from '../../../../backend/hooks';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { useComposingCheck } from '../../../hooks/useComposingCheck';
 import { PopOut } from '../../../components/popout';
+import { useEscapeWhile } from '../../../hooks/useEscapeWhile';
 
 type MessageEditorProps = {
   roomId: string;
@@ -66,44 +67,74 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     const [isMarkdown] = useSetting(settingsAtom, 'isMarkdown');
     const [toolbar, setToolbar] = useState(globalToolbar);
     const isComposing = useComposingCheck();
-    const saving = useRef(false);
+    // From Save until the edit is handed to the backend, Cancel, Escape and
+    // leaving abort the save (`saveController`); after that they are locked
+    // until the homeserver answers, as in v1.9.3.
+    const saveController = useRef<AbortController>(undefined);
+    const [handedOver, setHandedOver] = useState(false);
+    const handedOverRef = useRef(false);
     const initializedKey = useRef<string>(undefined);
-    const handleCancel = onCancel;
+    const handleCancel = useCallback(() => {
+      if (handedOverRef.current) return;
+      saveController.current?.abort();
+      onCancel();
+    }, [onCancel]);
+    useEffect(
+      () => () => {
+        if (!handedOverRef.current) saveController.current?.abort();
+      },
+      []
+    );
 
     const [autocompleteQuery, setAutocompleteQuery] =
       useState<AutocompleteQuery<AutocompletePrefix>>();
 
     const [saveState, save] = useAsyncCallback(
       useCallback(async () => {
-        const submittedValue = editor.children;
-        saving.current = true;
+        const controller = new AbortController();
+        saveController.current = controller;
+        const { children } = editor;
         try {
-          const replySender = await replySenderOf(item, (eventId) =>
-            command('event.raw', { roomId, eventId })
-          );
-          const edit = getMessageEdit(ownUserId, item, editor, isMarkdown, replySender);
-          if (!edit) return true;
-          await command('timeline.edit', {
-            roomId,
-            focus,
-            itemId: item.id,
-            content: edit.content as JsonValue,
-            mentions: edit.mentions as JsonValue,
+          await saveMessageEdit({
+            ownUserId,
+            item,
+            // What the editor holds when Save is pressed.
+            children,
+            isMarkdown,
+            signal: controller.signal,
+            fetchEvent: (eventId) => command('event.raw', { roomId, eventId }),
+            onHandOver: () => {
+              handedOverRef.current = true;
+              setHandedOver(true);
+            },
+            sendEdit: (edit) =>
+              command('timeline.edit', {
+                roomId,
+                focus,
+                itemId: item.id,
+                content: edit.content as JsonValue,
+                mentions: edit.mentions as JsonValue,
+              }),
           });
           // Emoji, formatting, or autocomplete can change Slate even while
           // Editable is read-only. Keep any changes made after submission.
-          return editor.children === submittedValue;
+          return editor.children === children;
         } finally {
-          saving.current = false;
+          if (saveController.current === controller) saveController.current = undefined;
+          handedOverRef.current = false;
+          setHandedOver(false);
         }
       }, [command, ownUserId, editor, roomId, focus, item, isMarkdown])
     );
 
+    useEscapeWhile(saveState.status === AsyncStatus.Loading && !handedOver, handleCancel);
+
     const handleSave = useCallback(() => {
-      if (!saving.current && saveState.status !== AsyncStatus.Loading) {
+      if (!saveController.current && saveState.status !== AsyncStatus.Loading) {
         // `useAsyncCallback` rethrows so the caller can await it; nothing here
         // does, and the failure is already reflected in `saveState`.
         save().catch((error) => {
+          if (error instanceof EditAborted) return;
           console.error('[MessageEditor] Failed to save edit:', error);
         });
       }
@@ -228,7 +259,12 @@ export const MessageEditor = as<'div', MessageEditorProps>(
                   >
                     <Text size="B300">Save</Text>
                   </Chip>
-                  <Chip onClick={handleCancel} variant="SurfaceVariant" radii="Pill">
+                  <Chip
+                    onClick={handleCancel}
+                    variant="SurfaceVariant"
+                    radii="Pill"
+                    disabled={handedOver}
+                  >
                     <Text size="B300">Cancel</Text>
                   </Chip>
                   {saveState.status === AsyncStatus.Error && (

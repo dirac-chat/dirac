@@ -97,23 +97,26 @@ const login = async (page, account) => {
 };
 
 /**
- * Holds the page's `timeline.edit` requests to the backend while
- * `window.holdEdits` is set, until `window.releaseEdits()`, so that a save
- * stays on its way for as long as a step needs.
+ * Holds the page's requests to the backend for the methods in `window.held`
+ * (say `event.raw`), until `window.release(method)`, so that a save stays at
+ * one stage for as long as a step needs. `window.heldCount(method)` says how
+ * many are held.
  */
-const holdEditsScript = () => {
-  const held = [];
-  window.holdEdits = false;
-  window.releaseEdits = () => {
-    window.holdEdits = false;
-    held.splice(0).forEach((send) => send());
+const holdScript = () => {
+  const held = new Map();
+  window.held = new Set();
+  window.heldCount = (method) => (held.get(method) ?? []).length;
+  window.release = (method) => {
+    window.held.delete(method);
+    (held.get(method) ?? []).splice(0).forEach((send) => send());
   };
   [window.MessagePort, window.Worker].forEach((kind) => {
     const original = kind.prototype.postMessage;
     // eslint-disable-next-line no-param-reassign
     kind.prototype.postMessage = function postMessage(message, ...rest) {
-      if (window.holdEdits && message?.t === 'req' && message.method === 'timeline.edit') {
-        held.push(() => original.call(this, message, ...rest));
+      if (message?.t === 'req' && window.held.has(message.method)) {
+        if (!held.has(message.method)) held.set(message.method, []);
+        held.get(message.method).push(() => original.call(this, message, ...rest));
         return undefined;
       }
       return original.call(this, message, ...rest);
@@ -568,9 +571,22 @@ const run = async (page) => {
     userAgent:
       'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
   });
-  await phone.addInitScript(holdEditsScript);
+  await phone.addInitScript(holdScript);
   const mobile = await phone.newPage();
   mobile.on('pageerror', (error) => errors.push(error.message));
+  // A notice that answers a message far back, which the phone has not
+  // loaded: its reply mention is implicit (no pill in the text).
+  const farTarget = await friend.send(workshop, 'measure twice');
+  for (let index = 0; index < 60; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await friend.send(workshop, `offcut ${index + 1}`);
+  }
+  const farNotice = await me.sendEvent(workshop, 'm.room.message', {
+    msgtype: 'm.notice',
+    body: 'cut once',
+    'm.mentions': { user_ids: [friend.userId] },
+    'm.relates_to': { 'm.in_reply_to': { event_id: farTarget } },
+  });
   const doomed = await me.send(workshop, 'the oak is curing');
   await login(mobile, accounts[0]);
   await mobile
@@ -600,43 +616,83 @@ const run = async (page) => {
   await editingShown.waitFor({ state: 'detached', ...PATIENCE });
   done.editOfDeletedMessageEnds = true;
 
-  // An edit on its way cannot be cancelled: the edit is not taken back, so
-  // the composer does not pretend it was.
-  await me.send(workshop, 'the pine is drying');
-  await mobileTimeline
-    .locator('[data-item-id]')
-    .filter({ hasText: 'the pine is drying' })
-    .waitFor(PATIENCE);
+  // Saving the edit of that notice first asks the backend who sent the
+  // message it answers (`event.raw`), for the reply's mention. Until the edit
+  // is handed over, Escape and leaving the room abort the save: nothing is
+  // sent, and the editor's text is not sent later in its place.
+  const replacements = async () =>
+    (await friend.latest(workshop, 30)).filter(
+      (event) =>
+        event.content?.['m.relates_to']?.rel_type === 'm.replace' &&
+        event.content['m.relates_to'].event_id === farNotice
+    );
+  const farRow = mobileTimeline.locator(`[data-message-id="${farNotice}"]`);
+  await farRow.waitFor(PATIENCE);
+  const savingShown = mobile.getByText('Saving edit…', { exact: true });
+  const cancelEditing = mobile.getByRole('button', { name: 'Cancel editing' });
+  const startSave = async (words) => {
+    await mobileComposer.click();
+    await mobile.keyboard.press('ArrowUp');
+    await editingShown.waitFor(PATIENCE);
+    await mobile.evaluate(() => window.held.add('event.raw'));
+    await mobile.keyboard.press('End');
+    await mobile.keyboard.type(words);
+    await mobile.keyboard.press('Enter');
+    await savingShown.waitFor(PATIENCE);
+    await eventually(async () => (await mobile.evaluate(() => window.heldCount('event.raw'))) > 0);
+    assert.ok(
+      !(await cancelEditing.isDisabled()),
+      'a save not yet handed over cannot be cancelled'
+    );
+  };
+  await startSave(' and sand');
+  await mobile.keyboard.press('Escape');
+  await editingShown.waitFor({ state: 'detached', ...PATIENCE });
+  await mobile.evaluate(() => window.release('event.raw'));
+  // The far notice is the newest own message after the deletion: ArrowUp
+  // edits it.
+  await startSave(' and plane');
+  await mobile.goBack();
+  await mobileTimeline.waitFor({ state: 'detached', ...PATIENCE });
+  await mobile.evaluate(() => window.release('event.raw'));
+  await mobile
+    .locator(`[data-room-id="${workshop}"]`)
+    .getByText('Workshop', { exact: true })
+    .click(PATIENCE);
+  await farRow.waitFor(PATIENCE);
+  // Long enough for a save that went on anyway to reach the homeserver.
+  await mobile.waitForTimeout(3000);
+  assert.deepEqual(await replacements(), [], 'an aborted save was sent');
+  assert.ok(!(await mobileComposer.innerText()).includes('and plane'));
+
+  // Once handed over the save cannot be taken back, so Cancel and Escape do
+  // nothing until the homeserver has it; then the editor closes. The edit
+  // keeps the reply's implicit mention, learned by the lookup.
   await mobileComposer.click();
   await mobile.keyboard.press('ArrowUp');
   await editingShown.waitFor(PATIENCE);
-  await mobile.evaluate(() => {
-    window.holdEdits = true;
-  });
+  await mobile.evaluate(() => window.held.add('timeline.edit'));
   await mobile.keyboard.press('End');
-  await mobile.keyboard.type(' slowly');
+  await mobile.keyboard.type(' exactly');
   await mobile.keyboard.press('Enter');
-  await mobile.getByText('Saving edit…', { exact: true }).waitFor(PATIENCE);
-  const cancelEditing = mobile.getByRole('button', { name: 'Cancel editing' });
+  await savingShown.waitFor(PATIENCE);
+  await eventually(async () => mobile.evaluate(() => window.heldCount('timeline.edit') > 0));
   assert.ok(await cancelEditing.isDisabled(), 'an edit on its way can still be cancelled');
   await mobile.keyboard.press('Escape');
-  await mobile.waitForTimeout(500);
+  assert.ok(await savingShown.isVisible(), 'Escape cancelled an edit on its way');
+  await mobile.evaluate(() => window.release('timeline.edit'));
+  await savingShown.waitFor({ state: 'detached', ...PATIENCE });
+  await editingShown.waitFor({ state: 'detached', ...PATIENCE });
+  const [saved] = await eventually(async () => {
+    const found = await replacements();
+    return found.length > 0 ? found : undefined;
+  });
+  const savedContent = saved.content['m.new_content'];
+  assert.equal(savedContent.body, 'cut once exactly', JSON.stringify(saved.content));
+  assert.equal(savedContent.msgtype, 'm.notice');
   assert.ok(
-    await mobile.getByText('Saving edit…', { exact: true }).isVisible(),
-    'Escape cancelled an edit on its way'
-  );
-  await mobile.evaluate(() => window.releaseEdits());
-  await mobile
-    .getByText('Saving edit…', { exact: true })
-    .waitFor({ state: 'detached', ...PATIENCE });
-  await eventually(async () =>
-    (
-      await friend.latest(workshop, 20)
-    ).some(
-      (event) =>
-        event.content?.['m.relates_to']?.rel_type === 'm.replace' &&
-        event.content['m.new_content']?.body === 'the pine is drying slowly'
-    )
+    savedContent['m.mentions']?.user_ids?.includes(friend.userId),
+    `the reply's mention is gone: ${JSON.stringify(saved.content)}`
   );
   done.savingEditIsNotCancelled = true;
   await phone.close();

@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createEditor } from 'slate';
-import { getMessageEdit, getMessageEditInitialValue, replySenderOf } from './messageEdit';
+import {
+  EditAborted,
+  MessageEdit,
+  getMessageEdit,
+  getMessageEditInitialValue,
+  replySenderOf,
+  saveMessageEdit,
+} from './messageEdit';
 import { createMentionElement } from '../../../components/editor/utils';
 import { BlockType } from '../../../components/editor/types';
 import { EventItem, InReplyTo, JsonValue } from '../../../../backend/protocol.gen';
@@ -205,4 +212,100 @@ test('a reply target that cannot be fetched leaves the sender unknown', async ()
     await replySenderOf(message({ msgtype: 'm.text', body: 'Hi' }), async () => ({})),
     undefined
   );
+});
+
+/** A reply to a message that is not loaded, and the text of its edit. */
+const farReply = () => {
+  const item = message(
+    { msgtype: 'm.text', body: 'Hello', 'm.mentions': { user_ids: [alice] } },
+    { eventId: '$far-back', event: { t: 'unavailable' } }
+  );
+  const children = [{ type: BlockType.Paragraph, children: [{ text: 'Hello there' }] }];
+  return { item, children: children as ReturnType<typeof getMessageEditInitialValue> };
+};
+
+/** A backend whose `event.raw` answers only when `answer()` is called. */
+const slowLookup = () => {
+  let answer: () => void = () => undefined;
+  const asked = new Promise<void>((resolveAsked) => {
+    answer = resolveAsked;
+  });
+  const sent: MessageEdit[] = [];
+  const handedOver: number[] = [];
+  return {
+    answer: () => answer(),
+    sent,
+    handedOver,
+    fetchEvent: async () => {
+      await asked;
+      return { sender: alice };
+    },
+    sendEdit: async (made: MessageEdit) => {
+      sent.push(made);
+    },
+    onHandOver: () => handedOver.push(sent.length),
+  };
+};
+
+test('a save aborted while the reply is looked up sends nothing', async () => {
+  const { item, children } = farReply();
+  const backend = slowLookup();
+  const controller = new AbortController();
+  const saving = saveMessageEdit({
+    ownUserId: sender,
+    item,
+    children,
+    isMarkdown: false,
+    signal: controller.signal,
+    ...backend,
+  });
+  // Cancel, Escape or leaving the edit, while `event.raw` is out.
+  controller.abort();
+  backend.answer();
+  await assert.rejects(saving, EditAborted);
+  assert.deepEqual(backend.sent, []);
+  assert.deepEqual(backend.handedOver, []);
+});
+
+test('a save sends what the editor held when Save was pressed, with the implicit mention', async () => {
+  const { item, children } = farReply();
+  const backend = slowLookup();
+  const editor = createEditor();
+  editor.children = children;
+  const saving = saveMessageEdit({
+    ownUserId: sender,
+    item,
+    children: editor.children,
+    isMarkdown: false,
+    signal: new AbortController().signal,
+    ...backend,
+  });
+  // Leaving the edit puts another draft into the same editor meanwhile.
+  editor.children = [{ type: BlockType.Paragraph, children: [{ text: 'a draft for later' }] }];
+  backend.answer();
+  assert.equal(await saving, true);
+  assert.equal(backend.sent.length, 1);
+  assert.equal(backend.sent[0].content.body, 'Hello there');
+  assert.deepEqual(backend.sent[0].content['m.mentions'], { user_ids: [alice] });
+  assert.deepEqual(backend.handedOver, [0]);
+});
+
+test('an edit that changes nothing ends at once, without a lookup', async () => {
+  const { item } = farReply();
+  let asked = false;
+  const saved = await saveMessageEdit({
+    ownUserId: sender,
+    item,
+    children: getMessageEditInitialValue(item, false),
+    isMarkdown: false,
+    signal: new AbortController().signal,
+    fetchEvent: async () => {
+      asked = true;
+      return {};
+    },
+    onHandOver: () => assert.fail('handed over'),
+    sendEdit: async () => assert.fail('sent'),
+  });
+  assert.equal(saved, false);
+  assert.equal(asked, false);
 });

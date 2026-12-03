@@ -204,7 +204,10 @@ export type MentionsData = {
 /**
  * The users and the room a draft mentions, the author left out.
  */
-export const collectMentions = (ownUserId: string | null, editor: Editor): MentionsData => {
+export const collectMentions = (
+  ownUserId: string | null,
+  editor: Pick<Editor, 'children'>
+): MentionsData => {
   const mentionData: MentionsData = {
     room: false,
     users: new Set(),
@@ -218,7 +221,7 @@ export const collectMentions = (ownUserId: string | null, editor: Editor): Menti
       if (node.name === '@room') {
         mentionData.room = true;
       }
-      
+
       if (isUserId(node.id) && node.id !== ownUserId) {
         mentionData.users.add(node.id);
       }

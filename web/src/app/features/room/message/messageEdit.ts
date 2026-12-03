@@ -83,7 +83,8 @@ export const replySenderOf = async (
 export const getMessageEdit = (
   ownUserId: string,
   item: EventItem,
-  editor: Editor,
+  /** The editor, or what it held when Save was pressed. */
+  editor: Pick<Editor, 'children'>,
   isMarkdown: boolean,
   /** Who the message answers, when the reply's target is not loaded. */
   knownReplySender?: string
@@ -174,4 +175,58 @@ export const getMessageEdit = (
   }
 
   return { content: newContent, mentions: editMentions };
+};
+
+/** Raised when a save was aborted before it was handed to the backend. */
+export class EditAborted extends Error {
+  constructor() {
+    super('Edit cancelled');
+    this.name = 'EditAborted';
+  }
+}
+
+export type SaveEditOptions = {
+  ownUserId: string;
+  item: EventItem;
+  /** What the editor held when Save was pressed. */
+  children: Descendant[];
+  isMarkdown: boolean;
+  /** Aborts the save, until it is handed to the backend. */
+  signal: AbortSignal;
+  /** The raw event of a reply's target that is not loaded. */
+  fetchEvent: (eventId: string) => Promise<unknown>;
+  /** Called when the edit is handed to the backend: it can no longer be aborted. */
+  onHandOver: () => void;
+  sendEdit: (edit: MessageEdit) => Promise<unknown>;
+};
+
+/**
+ * Saves an edit as v1.9.3 did: from the content captured when Save was
+ * pressed, never from the editor after a wait. An edit that changes nothing
+ * ends at once. Before the edit is handed to the backend the save waits only
+ * for the sender of a reply's target that is not loaded (for the reply's
+ * mention, which v1.9.3 found in its local cache), and an abort (Cancel,
+ * Escape, leaving the editor) ends it with `EditAborted`, sending nothing.
+ * Returns whether an edit was sent.
+ */
+export const saveMessageEdit = async ({
+  ownUserId,
+  item,
+  children,
+  isMarkdown,
+  signal,
+  fetchEvent,
+  onHandOver,
+  sendEdit,
+}: SaveEditOptions): Promise<boolean> => {
+  const snapshot = { children };
+  if (signal.aborted) throw new EditAborted();
+  if (!getMessageEdit(ownUserId, item, snapshot, isMarkdown)) return false;
+  const replySender = await replySenderOf(item, fetchEvent);
+  if (signal.aborted) throw new EditAborted();
+  const edit = getMessageEdit(ownUserId, item, snapshot, isMarkdown, replySender);
+  if (!edit) return false;
+  onHandOver();
+  await sendEdit(edit);
+  return true;
 };

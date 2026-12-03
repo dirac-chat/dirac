@@ -61,6 +61,7 @@ import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { DownloadToasts } from './DownloadToasts';
 import { NoticeToasts } from './NoticeToasts';
 import { useTypingNotice } from '../../hooks/useTypingNotice';
+import { useEscapeWhile } from '../../hooks/useEscapeWhile';
 import { useFilePicker } from '../../hooks/useFilePicker';
 import { useFilePasteHandler } from '../../hooks/useFilePasteHandler';
 import { useFileDropZone } from '../../hooks/useFileDrop';
@@ -109,7 +110,7 @@ import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { getMentionContent, trimReplyFromBody } from '../../utils/room';
 import { scaleSystemEmojiWithSpoilers } from '../../plugins/react-custom-html-parser';
-import { getMessageEdit, replySenderOf, getMessageEditInitialValue } from './message/messageEdit';
+import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './message/messageEdit';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { isInstallingUpdate } from '../../utils/desktop';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
@@ -228,11 +229,43 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // and ignores this.
     const composerEdit = mobileOrTablet();
     const editing = composerEdit && !!editItem;
+    // A save is under way from Save until the homeserver's answer. Until the
+    // edit is handed to the backend, Cancel, Escape and leaving the edit
+    // abort it (`editSaveRef`); after that they are locked
+    // (`editSavingRef`), as v1.9.3 locked them while its request was out.
     const [editSaving, setEditSaving] = useState(false);
+    const [editHandedOver, setEditHandedOver] = useState(false);
+    const editSaveRef = useRef<AbortController>(undefined);
     const editSavingRef = useRef(false);
     const cancelEdit = useCallback(() => {
       onEdit?.(undefined);
     }, [onEdit]);
+    /** Ends the save under way, if it has not been handed over. */
+    const abortSave = useCallback((): boolean => {
+      if (editSavingRef.current) return false;
+      const save = editSaveRef.current;
+      if (save) {
+        save.abort();
+        editSaveRef.current = undefined;
+        setEditSaving(false);
+      }
+      return true;
+    }, []);
+    // The message being edited now, for a save that ends later.
+    const editItemRef = useRef(editItem);
+    editItemRef.current = editItem;
+    const abortEdit = useCallback(() => {
+      if (abortSave()) cancelEdit();
+    }, [abortSave, cancelEdit]);
+    useEscapeWhile(editing && editSaving && !editHandedOver, abortEdit);
+    // Leaving the edit (another message, the thread, the room) aborts a save
+    // that has not been handed over yet.
+    useEffect(
+      () => () => {
+        abortSave();
+      },
+      [editItem?.id, roomId, abortSave]
+    );
 
     // The same color the timeline gives the name.
     const details = useRoomDetails(roomId);
@@ -669,39 +702,51 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       // composer keeps what was typed.
       if (isInstallingUpdate()) return;
       if (editing && editItem) {
-        if (editSavingRef.current) return;
-        const submittedValue = editor.children;
-        editSavingRef.current = true;
+        if (editSaveRef.current) return;
+        // The edit is what the editor holds now; leaving the edit may put
+        // another draft into the same editor before the save ends.
+        const { children } = editor;
+        const controller = new AbortController();
+        editSaveRef.current = controller;
         setEditSaving(true);
-        replySenderOf(editItem, (eventId) => command('event.raw', { roomId, eventId }))
-          .then((replySender) => {
-            const edit = getMessageEdit(ownUserId, editItem, editor, isMarkdown, replySender);
-            if (!edit) {
-              cancelEdit();
-              sendTypingStatus(false);
-              return undefined;
-            }
-            return command('timeline.edit', {
+        saveMessageEdit({
+          ownUserId,
+          item: editItem,
+          children,
+          isMarkdown,
+          signal: controller.signal,
+          fetchEvent: (eventId) => command('event.raw', { roomId, eventId }),
+          onHandOver: () => {
+            editSavingRef.current = true;
+            setEditHandedOver(true);
+          },
+          sendEdit: (edit) =>
+            command('timeline.edit', {
               roomId,
               focus: editFocus,
               itemId: editItem.id,
               content: edit.content as JsonValue,
               mentions: edit.mentions as JsonValue,
-            }).then(() => {
-              // A late completion must not consume a new draft.
-              if (editor.children === submittedValue) {
-                cancelEdit();
-                sendTypingStatus(false);
-              }
-            });
+            }),
+        })
+          .then(() => {
+            // Not when the user moved on to another edit meanwhile.
+            if (controller.signal.aborted || editItemRef.current?.id !== editItem.id) return;
+            cancelEdit();
+            sendTypingStatus(false);
           })
           .catch((error) => {
+            if (error instanceof EditAborted || controller.signal.aborted) return;
+            // The editor stays open with the user's text.
             logSendError(error);
-            pushNotice('Failed to send edit', 'error');
+            pushNotice('Failed to save edit', 'error');
           })
           .finally(() => {
+            if (editSaveRef.current !== controller) return;
+            editSaveRef.current = undefined;
             editSavingRef.current = false;
             setEditSaving(false);
+            setEditHandedOver(false);
           });
         return;
       }
@@ -918,13 +963,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           }
           if (editing) {
             // A save on its way cannot be taken back.
-            if (!editSavingRef.current) cancelEdit();
+            abortEdit();
             return;
           }
           setReplyDraft(undefined);
         }
       },
-      [submit, setReplyDraft, enterForNewline, autocompleteQuery, isComposing, editing, cancelEdit]
+      [submit, setReplyDraft, enterForNewline, autocompleteQuery, isComposing, editing, abortEdit]
     );
 
     const handleKeyUp: KeyboardEventHandler = useCallback(
@@ -1317,8 +1362,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                     {/* Once the edit is on its way it cannot be taken back,
                         so it cannot be cancelled either. */}
                     <IconButton
-                      onClick={cancelEdit}
-                      disabled={editSaving}
+                      onClick={abortEdit}
+                      disabled={editHandedOver}
                       variant="SurfaceVariant"
                       size="300"
                       radii="300"
