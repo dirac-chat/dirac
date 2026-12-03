@@ -1,27 +1,61 @@
-import React, { MouseEventHandler } from 'react';
+import React, { MouseEventHandler, createContext, useContext, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Box, Chip, Icon, IconSrc, Icons, Text, toRem } from 'folds';
 import { scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
-import { useAccount, useCommand } from '../../../backend/hooks';
+import { useAccount, useCommand, useStreamList, useStreamStatus } from '../../../backend/hooks';
+import { EventItem, Focus } from '../../../backend/protocol.gen';
 import { memberName, useMember } from '../../hooks/useMembers';
-import { previewOfRawEvent } from './eventPreviewText';
+import { previewOf } from './eventPreviewText';
 import { rawEventQuery } from './rawEventQuery';
 
-/** An event of a room as the homeserver has it: `undefined` while it loads, `null` on a miss. */
-const useRawEvent = (roomId: string, eventId: string): unknown => {
+/** The events of the timeline previews are shown in, by event ID. */
+export const ShownEventsContext = createContext<ReadonlyMap<string, EventItem> | undefined>(
+  undefined
+);
+
+const PINNED: Focus = { t: 'pinned' };
+
+/**
+ * The room's pinned messages as the backend follows them, the same list the
+ * Pinned Messages menu shows, and whether it has arrived.
+ */
+const usePinnedEvents = (roomId: string): [ReadonlyMap<string, EventItem>, boolean] => {
+  const account = useAccount();
+  const params = useMemo(() => ({ roomId, focus: PINNED, showHidden: false }), [roomId]);
+  const items = useStreamList('timeline', params, account);
+  const status = useStreamStatus('timeline', params, account);
+  const byEventId = useMemo(() => {
+    const events = new Map<string, EventItem>();
+    items.forEach((item) => {
+      if (item.kind === 'event' && item.eventId) events.set(item.eventId, item);
+    });
+    return events;
+  }, [items]);
+  return [byEventId, status !== 'loading'];
+};
+
+/**
+ * An event of a room as the homeserver has it, when no timeline here has
+ * it: `undefined` while it loads, `null` on a miss.
+ */
+const useRawEvent = (roomId: string, eventId: string, wanted: boolean): unknown => {
   const account = useAccount();
   const command = useCommand();
-  const { data } = useQuery(
-    rawEventQuery(account, roomId, eventId, (room, event) =>
+  const { data } = useQuery({
+    ...rawEventQuery(account, roomId, eventId, (room, event) =>
       command('event.raw', { roomId: room, eventId: event })
-    )
-  );
+    ),
+    enabled: wanted,
+  });
   return data;
 };
 
 type EventPreviewProps = {
   roomId: string;
   eventId: string;
+  /** The event among the room's pinned messages, once they arrived. */
+  pinned: EventItem | undefined;
+  pinnedArrived: boolean;
   icon?: IconSrc;
   onClick?: MouseEventHandler;
 };
@@ -30,9 +64,17 @@ type EventPreviewProps = {
  * Compact, clickable one-line preview of another event in the room.
  * Used by timeline state events (pins) to show *which* message they are about.
  */
-export function EventPreview({ roomId, eventId, icon, onClick }: EventPreviewProps) {
-  const event = useRawEvent(roomId, eventId);
-  const { sender: senderId, body, muted } = previewOfRawEvent(event);
+export function EventPreview({
+  roomId,
+  eventId,
+  pinned,
+  pinnedArrived,
+  icon,
+  onClick,
+}: EventPreviewProps) {
+  const shown = useContext(ShownEventsContext)?.get(eventId);
+  const event = useRawEvent(roomId, eventId, !shown && pinnedArrived && !pinned);
+  const { sender: senderId, body, muted } = previewOf(shown, pinned, event);
   const member = useMember(roomId, senderId ?? '');
   const sender = senderId ? memberName(member, senderId) : undefined;
 
@@ -44,8 +86,9 @@ export function EventPreview({ roomId, eventId, icon, onClick }: EventPreviewPro
       radii="Pill"
       size="400"
       data-event-id={eventId}
+      data-event-preview
       onClick={onClick}
-      disabled={!onClick || event === null}
+      disabled={!onClick || (!shown && !pinned && event === null)}
       before={<Icon size="50" src={icon ?? Icons.Pin} />}
       style={{ maxWidth: '100%' }}
     >
@@ -72,18 +115,21 @@ export function EventPreviewList({
   icon,
   onClick,
 }: EventPreviewListProps) {
-  const shown = eventIds.slice(0, max);
-  const hidden = eventIds.length - shown.length;
+  const [pinned, pinnedArrived] = usePinnedEvents(roomId);
+  const listed = eventIds.slice(0, max);
+  const hidden = eventIds.length - listed.length;
 
-  if (shown.length === 0) return null;
+  if (listed.length === 0) return null;
 
   return (
     <Box direction="Column" gap="100" alignItems="Start" style={{ marginTop: toRem(2) }}>
-      {shown.map((eventId) => (
+      {listed.map((eventId) => (
         <EventPreview
           key={eventId}
           roomId={roomId}
           eventId={eventId}
+          pinned={pinned.get(eventId)}
+          pinnedArrived={pinnedArrived}
           icon={icon}
           onClick={onClick}
         />

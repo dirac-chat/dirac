@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { QueryClient } from '@tanstack/react-query';
-import { rawEventQuery } from './rawEventQuery';
+import {
+  FOUND_STALE_MS,
+  MISS_STALE_MS,
+  UNDECRYPTED_STALE_MS,
+  rawEventQuery,
+} from './rawEventQuery';
 
 const counting = (answer: (eventId: string) => unknown) => {
   const asked: string[] = [];
@@ -33,4 +38,20 @@ test('an event that cannot be had is not asked for again at once', async () => {
   assert.equal(await client.fetchQuery(query()), null);
   assert.deepEqual(asked, ['$gone']);
   client.clear();
+});
+
+test('a miss and an event still encrypted are asked for again while shown', () => {
+  const query = rawEventQuery('@me:example.org', '!room:example.org', '$e', async () => null);
+  const interval = (data: unknown) => query.refetchInterval({ state: { data } });
+  assert.equal(interval(null), MISS_STALE_MS);
+  assert.equal(interval({ type: 'm.room.encrypted' }), UNDECRYPTED_STALE_MS);
+  assert.equal(interval({ type: 'm.room.message' }), false);
+  assert.equal(interval(undefined), false);
+});
+
+test('an event as the homeserver had it is asked for again after a while', () => {
+  const query = rawEventQuery('@me:example.org', '!room:example.org', '$e', async () => null);
+  const stale = query.staleTime({ state: { data: { type: 'm.room.message' } } });
+  assert.equal(stale, FOUND_STALE_MS);
+  assert.ok(Number.isFinite(stale));
 });

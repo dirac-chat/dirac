@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { previewOfRawEvent } from './eventPreviewText';
+import { EventItem } from '../../../backend/protocol.gen';
+import { previewOf, previewOfRawEvent } from './eventPreviewText';
 
 const message = (body: string, extra: Record<string, unknown> = {}) => ({
   type: 'm.room.message',
@@ -55,4 +56,23 @@ test('a message this device cannot decrypt says so', () => {
     }),
     { sender: '@ada:example.org', body: 'Unable to decrypt message', muted: true }
   );
+});
+
+const item = (body: EventItem['body']): EventItem =>
+  ({ id: 'i', eventId: '$pinned', sender: '@ada:example.org', body } as unknown as EventItem);
+
+test('the message as the timeline shows it now beats the copy fetched before', () => {
+  const fetched = message('Meeting at noon');
+  assert.equal(previewOf(item({ t: 'redacted' }), undefined, fetched).body, 'Message deleted');
+  const edited = item({
+    t: 'message',
+    eventType: 'm.room.message',
+    content: { msgtype: 'm.text', body: 'Meeting at one' },
+  });
+  assert.equal(previewOf(undefined, edited, fetched).body, 'Meeting at one');
+  assert.equal(
+    previewOf(undefined, item({ t: 'utd', cause: 'unknown' }), fetched).body,
+    'Unable to decrypt message'
+  );
+  assert.equal(previewOf(undefined, undefined, fetched).body, 'Meeting at noon');
 });

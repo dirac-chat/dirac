@@ -292,6 +292,28 @@ const run = async (page) => {
   await inList(other).waitFor(PATIENCE);
   await dismiss(seenBy);
 
+  // A pin's preview follows the message: an edit shows, and so does its
+  // deletion.
+  await page.goto(linkTo());
+  await message('a thread starts here').waitFor(PATIENCE);
+  await me.setState(room, 'm.room.pinned_events', '', { pinned: [third] });
+  const thirdPreview = timeline.locator(`button[data-event-id="${third}"]`).first();
+  await thirdPreview.getByText('third of three').waitFor(PATIENCE);
+  await friend.sendEvent(room, 'm.room.message', {
+    msgtype: 'm.text',
+    body: '* third, edited',
+    'm.new_content': { msgtype: 'm.text', body: 'third, edited' },
+    'm.relates_to': { rel_type: 'm.replace', event_id: third },
+  });
+  await thirdPreview.getByText('third, edited').waitFor(PATIENCE);
+  await friend.put(
+    `/rooms/${encodeURIComponent(room)}/redact/${encodeURIComponent(
+      second
+    )}/p1-redact-${Date.now()}`,
+    {}
+  );
+  await pinPreview.first().getByText('Message deleted').waitFor(PATIENCE);
+
   // In another room this account has read nothing of yet, the list follows
   // it reading on another device while the list is open.
   const far = await friend.createRoom({ name: 'Far', preset: 'public_chat' });
@@ -355,6 +377,7 @@ try {
       readers: true,
       threadReaders: true,
       farReaders: true,
+      previewsFollow: true,
       profiles: true,
       pinPreviews: true,
     })
