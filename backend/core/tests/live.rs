@@ -8052,7 +8052,7 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
     let mut ui = Ui::connect(&backend);
     // Everything the viewer sends passes the proxy, which counts it.
     let proxy = Proxy::start(&homeserver, |_| Verdict::Forward).await;
-    let viewer = login(&mut ui, &proxy.url, &accounts[8]).await;
+    let viewer = login(&mut ui, &proxy.url, &accounts[6]).await;
     let other = login(&mut ui, &homeserver, &accounts[9]).await;
 
     let room_id = ui
@@ -8213,7 +8213,7 @@ async fn presence_checks_pause_while_the_homeserver_limits_them() {
         }
     })
     .await;
-    let viewer = login(&mut ui, &proxy.url, &accounts[7]).await;
+    let viewer = login(&mut ui, &proxy.url, &accounts[3]).await;
     let server = viewer.split_once(':').unwrap().1.to_owned();
     let users: Vec<String> = (0..8).map(|n| format!("@nobody-{n}:{server}")).collect();
     let shown = ui
@@ -8285,7 +8285,7 @@ async fn a_homeserver_without_presence_costs_one_look() {
             }
         })
         .await;
-        let viewer = login(&mut ui, &proxy.url, &accounts[7]).await;
+        let viewer = login(&mut ui, &proxy.url, &accounts[3]).await;
         let server = viewer.split_once(':').unwrap().1.to_owned();
         let window = ui
             .subscribe::<p::OwnPresenceStream>(
@@ -8359,7 +8359,7 @@ async fn a_status_set_elsewhere_stays() {
         }
     })
     .await;
-    let viewer = login(&mut ui, &proxy.url, &accounts[7]).await;
+    let viewer = login(&mut ui, &proxy.url, &accounts[3]).await;
     let window = ui
         .subscribe::<p::OwnPresenceStream>(
             Some(&viewer),
