@@ -105,28 +105,18 @@ pub struct DeclineParams {
     pub event_id: String,
 }
 
-/// The call a request is about, by the `callId` its `call` stream started
-/// with.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct CallRefParams {
-    pub call_id: String,
-}
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
 
-/// The devices in a room's call whose call server answers only the token
-/// requests of older versions of Element Call (`/sfu/get`, not
-/// `/get_token`): the version the app carries gets no media from them.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct OldCallServers {
-    pub members: Vec<OldCallServer>,
-}
+    use crate::{ParseError, Request};
 
-/// A device in a call, and the host of its call server.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct OldCallServer {
-    pub user_id: String,
-    pub device_id: String,
-    pub host: String,
+    /// The backend never contacts an address a participant advertises: the
+    /// command that asked participants' call servers is gone, and the
+    /// backend refuses it by name.
+    #[test]
+    fn no_command_asks_a_participants_call_server() {
+        let asked = Request::parse("call.oldServers", json!({ "callId": "call-1" }));
+        assert!(matches!(asked, Err(ParseError::Unknown(name)) if name == "call.oldServers"));
+    }
 }

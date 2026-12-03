@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -160,12 +160,6 @@ widgetId: string,
  * The address the widget was loaded from.
  */
 url: string, };
-
-/**
- * The call a request is about, by the `callId` its `call` stream started
- * with.
- */
-export type CallRefParams = { callId: string, };
 
 /**
  * What the `call` stream carries. Each snapshot is one delivery, not a
@@ -1019,18 +1013,6 @@ export type NotificationMode = "all" | "mentionsAndKeywords" | "mute";
  * A page of the homeserver's record of notifications, newest first.
  */
 export type NotificationsPage = { notifications: Array<ListedNotification>, nextToken?: string, };
-
-/**
- * A device in a call, and the host of its call server.
- */
-export type OldCallServer = { userId: string, deviceId: string, host: string, };
-
-/**
- * The devices in a room's call whose call server answers only the token
- * requests of older versions of Element Call (`/sfu/get`, not
- * `/get_token`): the version the app carries gets no media from them.
- */
-export type OldCallServers = { members: Array<OldCallServer>, };
 
 /**
  * What the account last told its homeserver about itself.
@@ -2380,7 +2362,6 @@ export interface Commands {
   'homeserver.features': { params: Empty; result: HomeserverFeatures };
   'call.fromWidget': { params: FromWidgetParams; result: null };
   'call.transports': { params: Empty; result: RtcTransports };
-  'call.oldServers': { params: CallRefParams; result: OldCallServers };
   'call.decline': { params: DeclineParams; result: null };
   'raw.request': { params: RawRequestParams; result: JsonValue };
 }
@@ -2515,7 +2496,6 @@ export const COMMANDS = {
   'homeserver.features': { scope: 'account' },
   'call.fromWidget': { scope: 'account' },
   'call.transports': { scope: 'account' },
-  'call.oldServers': { scope: 'account' },
   'call.decline': { scope: 'account' },
   'raw.request': { scope: 'account' },
 } as const;
