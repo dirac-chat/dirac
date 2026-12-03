@@ -3603,9 +3603,12 @@ async fn a_room_lists_its_threads() {
     ui.wait(vault_threads, "the encrypted thread", |r| {
         let listed = r.keyed.get(&secret)?;
         (summary_text(&listed["root"]) == Some("secret question")
-            && summary_text(&listed["latest"]) == Some("secret answer")
-            && unread_in(listed) == Some(1))
+            && summary_text(&listed["latest"]) == Some("secret answer"))
         .then_some(())
+    })
+    .await;
+    ui.wait(vault_threads, "the encrypted thread's unread reply", |r| {
+        (unread_in(r.keyed.get(&secret)?) == Some(1)).then_some(())
     })
     .await;
 
