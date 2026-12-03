@@ -92,10 +92,14 @@ export const isNativeMediaAddress = (src: string): boolean => {
 /**
  * Whether a download that failed in the webview may be asked for again
  * through the native HTTP client, outside the webview's policies: only a
- * plain http(s) address, never the backend's media scheme.
+ * plain http(s) address, never the backend's media scheme, and never in the
+ * Android app (`onAndroid`), whose connections off the device are https
+ * only and go through the backend's rules, which that client does not keep.
  */
-export const mayRetryOutsideWebview = (src: string): boolean =>
-  /^https?:/i.test(src.trim()) && !isNativeMediaAddress(src);
+export const mayRetryOutsideWebview = (
+  src: string,
+  onAndroid = /Android/i.test(globalThis.navigator?.userAgent ?? '')
+): boolean => !onAndroid && /^https?:/i.test(src.trim()) && !isNativeMediaAddress(src);
 
 /** Whether `src` is an address the apps' backend serves. */
 export const isNativeMediaSrc = (src: string): boolean => {
