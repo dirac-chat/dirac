@@ -8072,27 +8072,40 @@ impl CleanUp {
 impl Drop for CleanUp {
     fn drop(&mut self) {
         let (homeserver, accounts) = (self.homeserver.clone(), self.accounts.clone());
-        tokio::task::block_in_place(|| {
+        let failed: Vec<String> = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
+                let mut failed = Vec::new();
                 for account in &accounts {
                     if let Err(error) = clean_account(&homeserver, account).await {
-                        eprintln!("could not clean up {}: {error}", account.user);
+                        failed.push(format!("could not clean up {}: {error}", account.user));
                     }
                 }
+                failed
             })
         });
         for dir in &self.dirs {
             let _ = std::fs::remove_dir_all(dir);
         }
+        // A test that passed fails when it left something behind; one that
+        // failed already says why.
+        if !failed.is_empty() {
+            if std::thread::panicking() {
+                eprintln!("{failed:?}");
+            } else {
+                panic!("{failed:?}");
+            }
+        }
     }
 }
 
 /// Leaves and forgets every room of the account, and signs out every one of
-/// its sessions. Never panics: it runs while a failed test unwinds.
+/// its sessions; any request the homeserver refuses is an error. Never
+/// panics: it runs while a failed test unwinds.
 async fn clean_account(homeserver: &str, account: &support::TestAccount) -> Result<(), String> {
     let http = matrix_sdk::reqwest::Client::new();
     let call =
         |method: matrix_sdk::reqwest::Method, path: String, token: Option<String>, body: Value| {
+            let what = format!("{method} {path}");
             let mut request = http
                 .request(method, format!("{homeserver}/_matrix/client/v3{path}"))
                 .header("Content-Type", "application/json")
@@ -8101,13 +8114,32 @@ async fn clean_account(homeserver: &str, account: &support::TestAccount) -> Resu
                 request = request.bearer_auth(token);
             }
             async move {
-                let answer = request.send().await.map_err(|e| e.to_string())?;
-                let status = answer.status().as_u16();
-                let bytes = answer.bytes().await.map_err(|e| e.to_string())?;
-                Ok::<_, String>((
-                    status,
-                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
-                ))
+                // A limit (Synapse's on logins) is waited out.
+                let mut tries = 0;
+                let (status, body) = loop {
+                    let answer = request
+                        .try_clone()
+                        .expect("a body in memory")
+                        .send()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let status = answer.status().as_u16();
+                    let bytes = answer.bytes().await.map_err(|e| e.to_string())?;
+                    let body = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+                    tries += 1;
+                    if status != 429 || tries == 5 {
+                        break (status, body);
+                    }
+                    let wait = body["retry_after_ms"].as_u64().unwrap_or(1_000);
+                    tokio::time::sleep(std::time::Duration::from_millis(wait + 100)).await;
+                };
+                // The homeserver asks for the password again to sign out
+                // other sessions: the caller answers that.
+                if (200..300).contains(&status) || (status == 401 && body["session"].is_string()) {
+                    Ok::<_, String>((status, body))
+                } else {
+                    Err(format!("{what}: {status} {body}"))
+                }
             }
         };
     use matrix_sdk::reqwest::Method;
@@ -8181,13 +8213,16 @@ async fn clean_account(homeserver: &str, account: &support::TestAccount) -> Resu
                 "password": account.password,
                 "session": asked["session"],
             });
-            call(
+            let (status, _) = call(
                 Method::POST,
                 "/delete_devices".to_owned(),
                 Some(token.clone()),
                 json!({ "devices": others, "auth": auth }),
             )
             .await?;
+            if status == 401 {
+                return Err("the password was refused for signing out".to_owned());
+            }
         }
     }
     call(Method::POST, "/logout".to_owned(), Some(token), json!({})).await?;
