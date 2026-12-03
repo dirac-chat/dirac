@@ -4855,10 +4855,29 @@ async fn a_thread_root_removed_later_reads_as_removed() {
     })
     .await;
 
+    // The new device pages back no history at all, so the root it lists is
+    // only the copy the homeserver's list gave, never one its event cache
+    // holds (where a removal would apply in place).
+    let no_history = Proxy::start(&homeserver, |seen| {
+        if seen.path.ends_with("/messages") {
+            Verdict::Edit(Box::new(|status, mut body| {
+                if status == 200
+                    && let Some(page) = body.as_object_mut()
+                {
+                    page.insert("chunk".to_owned(), json!([]));
+                    page.remove("end");
+                }
+                (status, body)
+            }))
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
     let new_dir = data_dir("thread-root-removed-new");
     let new_backend = start(&new_dir).await;
     let mut new = Ui::connect(&new_backend);
-    let me_again = login(&mut new, &homeserver, &accounts[2]).await;
+    let me_again = login(&mut new, &no_history.url, &accounts[2]).await;
     let new_rooms = new.subscribe::<p::Rooms>(Some(&me_again), Empty {}).await;
     new.wait(new_rooms, "the room on the new device", |r| {
         r.keyed.get(&room_id).map(|_| ())
