@@ -153,12 +153,24 @@ pub fn generate() -> String {
         .unwrap();
     }
     out.push_str("} as const;\n");
-    out
+    // ts-rs leaves a space after a field followed by its doc comment.
+    out.lines()
+        .map(|line| format!("{}\n", line.trim_end()))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_line_ends_in_whitespace() {
+        let ts = generate();
+        assert!(ts.ends_with('\n'));
+        for (number, line) in ts.lines().enumerate() {
+            assert_eq!(line, line.trim_end(), "line {}", number + 1);
+        }
+    }
 
     #[test]
     fn generates_every_table_entry() {
