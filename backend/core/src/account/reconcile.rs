@@ -20,7 +20,9 @@
 //! A room the account is no longer in is recorded as a sync would have: left
 //! or banned, with the account's own member event when the homeserver lets it
 //! read that, and only if neither the sync nor this client changed the room
-//! meanwhile. The other way round, a room this device has as left or banned
+//! meanwhile. A refused read is evidence only with a list fetched after it
+//! that lacks the room, and only when two checks in a row, at least
+//! `Checks::apart` apart, found both (`Checks::doubt`). The other way round, a room this device has as left or banned
 //! that the homeserver lists goes back to joined when the account's own member
 //! event says so: that corrects a wrong mark as it corrects a join the sync
 //! lost. Nothing but reads go to the homeserver: leaving through the SDK would
@@ -29,16 +31,21 @@
 //! The other gap filled here is the account's own membership of each room,
 //! which some servers do not send; see `own_membership_task`.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use dirac_protocol::BackendError;
 use matrix_sdk::{
     Room, RoomState,
     reqwest::Method,
     ruma::{
-        OwnedRoomId, RoomId,
+        OwnedEventId, OwnedRoomId, RoomId,
         events::{AnySyncStateEvent, room::member::SyncRoomMemberEvent},
         serde::Raw,
+        time::Instant,
     },
     send_queue::LocalEchoContent,
     sleep::sleep,
@@ -58,6 +65,78 @@ const SETTLE: Duration = Duration::from_secs(20);
 /// room where the homeserver refuses what the account does, are checked on
 /// their own and at once; this catches the others.
 const INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// How far apart two checks of a room must be for both of their refusals to
+/// hide it (`Checks::doubt`).
+const APART: Duration = Duration::from_secs(30);
+
+/// What the checks of the account's membership keep between them, whatever
+/// started them: the UI, a refused command, or a pass.
+pub(crate) struct Checks {
+    /// Rooms being checked in the background.
+    running: HashSet<OwnedRoomId>,
+    /// When a check first found each room refused and missing from a list
+    /// fetched after the refusal, with no check since finding otherwise, and
+    /// the room's own membership here at the time.
+    doubted: HashMap<OwnedRoomId, Doubt>,
+    /// How far apart two such findings must be to hide the room.
+    pub(crate) apart: Duration,
+}
+
+/// A room found refused and missing from the list once.
+struct Doubt {
+    since: Instant,
+    member_event_id: Option<OwnedEventId>,
+    actions: u64,
+}
+
+impl Default for Checks {
+    fn default() -> Self {
+        Self {
+            running: HashSet::new(),
+            doubted: HashMap::new(),
+            apart: APART,
+        }
+    }
+}
+
+impl Checks {
+    /// Notes that a check found the room refused and missing from a list
+    /// fetched after the refusal, with `own` and `actions` as the room's
+    /// membership here when the check began. Returns whether an earlier
+    /// check, at least `apart` before, found the same of the same membership
+    /// and nothing since found otherwise: one refusal can be a homeserver
+    /// restarting or a worker behind, two that far apart are taken as the
+    /// account being out of the room.
+    fn doubt(&mut self, room_id: &RoomId, own: &OwnMembership, actions: u64) -> bool {
+        let same = |first: &Doubt| {
+            first.member_event_id == own.member_event_id && first.actions == actions
+        };
+        match self.doubted.get(room_id) {
+            Some(first) if same(first) && first.since.elapsed() >= self.apart => {
+                self.doubted.remove(room_id);
+                true
+            }
+            Some(first) if same(first) => false,
+            _ => {
+                self.doubted.insert(
+                    room_id.to_owned(),
+                    Doubt {
+                        since: Instant::now(),
+                        member_event_id: own.member_event_id.clone(),
+                        actions,
+                    },
+                );
+                false
+            }
+        }
+    }
+
+    /// Notes that a check found something other than a refusal confirmed
+    /// by the list: the next refusal starts over.
+    fn trust(&mut self, room_id: &RoomId) {
+        self.doubted.remove(room_id);
+    }
+}
 
 /// What the homeserver said of the account's membership of a room. Each
 /// carries the account's own member event, when the homeserver sent it whole.
@@ -77,7 +156,8 @@ enum Asked {
     /// Refused as if the account were not in the room (403 or 404), or a
     /// leave or ban answered without the event (a homeserver that ignores
     /// `format=event`): either may mean that the account is out, and only a
-    /// list of joined rooms fetched after it can confirm that.
+    /// list of joined rooms fetched after it, lacking the room in two checks
+    /// in a row (`Checks::doubt`), can confirm that.
     Refused,
     /// An answer that is no evidence: no membership, or not the account's
     /// own member event for this room.
@@ -269,6 +349,12 @@ impl Active {
         *actions.entry(room_id.to_owned()).or_default() += 1;
     }
 
+    fn checks(&self) -> std::sync::MutexGuard<'_, Checks> {
+        self.membership_checks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn membership_actions(&self, room_id: &RoomId) -> u64 {
         let actions = self
             .membership_actions
@@ -341,7 +427,8 @@ impl Active {
     ///
     /// - a room joined here and missing from the homeserver's list becomes
     ///   left or banned when that event says so, or left when it may not be
-    ///   read and a list fetched after the refusal still lacks the room;
+    ///   read and a list fetched after the refusal still lacks the room, the
+    ///   second time running that a check finds that (`Checks::doubt`);
     /// - a room left or banned here and on the homeserver's list becomes
     ///   joined when that event, whole and valid, says join.
     ///
@@ -375,6 +462,9 @@ impl Active {
         for (room, state, actions) in &rooms {
             let joined = *state == RoomState::Joined;
             if joined == server.contains(room.room_id()) {
+                if joined {
+                    self.checks().trust(room.room_id());
+                }
                 continue;
             }
             let own = match room.own_membership().await {
@@ -395,6 +485,9 @@ impl Active {
                     continue;
                 }
             };
+            if joined && asked != Asked::Refused {
+                self.checks().trust(room.room_id());
+            }
             let change = match (joined, asked) {
                 (true, Asked::Said(Said::Left(event))) => Some((RoomState::Left, event)),
                 (true, Asked::Said(Said::Banned(event))) => Some((RoomState::Banned, event)),
@@ -431,6 +524,10 @@ impl Active {
             let confirm = self.joined_on_server().await?;
             for (room, own, actions) in refused {
                 if confirm.contains(room.room_id()) {
+                    self.checks().trust(room.room_id());
+                    continue;
+                }
+                if !self.checks().doubt(room.room_id(), &own, actions) {
                     continue;
                 }
                 match self
@@ -450,7 +547,8 @@ impl Active {
     /// Checks one room this device has as joined, by the rules of a pass:
     /// recorded as left or banned when the account's own member event,
     /// validated as in a pass, says so, or as left when that read is refused
-    /// and a list of joined rooms fetched after the refusal lacks the room.
+    /// and a list of joined rooms fetched after the refusal lacks the room,
+    /// the second time running that a check finds that (`Checks::doubt`).
     /// Nothing else changes the room, a sync or a join, leave or forget by
     /// this client since the check began keeps it as they left it, and it
     /// never brings a room back (that needs the list; the pass does it).
@@ -470,11 +568,19 @@ impl Active {
         if own.state != RoomState::Joined {
             return Ok(false);
         }
-        let (state, event) = match self.ask_membership(room_id).await? {
+        let asked = self.ask_membership(room_id).await?;
+        if asked != Asked::Refused {
+            self.checks().trust(room_id);
+        }
+        let (state, event) = match asked {
             Asked::Said(Said::Left(event)) => (RoomState::Left, event),
             Asked::Said(Said::Banned(event)) => (RoomState::Banned, event),
             Asked::Refused => {
                 if self.joined_on_server().await?.contains(room_id) {
+                    self.checks().trust(room_id);
+                    return Ok(false);
+                }
+                if !self.checks().doubt(room_id, &own, actions) {
                     return Ok(false);
                 }
                 (RoomState::Left, None)
@@ -488,11 +594,7 @@ impl Active {
     /// something the account did in it in a way that may mean the account is
     /// no longer in it. A room already being checked is not asked about twice.
     pub(crate) fn check_in_background(self: &Arc<Self>, room_id: &RoomId) {
-        let started = self
-            .membership_checks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(room_id.to_owned());
+        let started = self.checks().running.insert(room_id.to_owned());
         if !started {
             return;
         }
@@ -502,11 +604,7 @@ impl Active {
             if let Err(error) = active.check_room(&room_id).await {
                 tracing::debug!(room = %room_id, %error.message, "could not check the room's membership");
             }
-            active
-                .membership_checks
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&room_id);
+            active.checks().running.remove(&room_id);
         }));
     }
 }
@@ -823,12 +921,21 @@ mod tests {
                 .expect("joined");
         }
         log.lock().unwrap().clear();
+        active.membership_checks.lock().unwrap().apart = APART_HERE;
         Fixture {
             account,
             active,
             dir,
             log,
         }
+    }
+
+    /// How far apart two refusals must be to hide a room, in these tests.
+    const APART_HERE: Duration = Duration::from_millis(300);
+
+    /// Waits until a refusal found now may confirm one found before.
+    async fn apart() {
+        sleep(APART_HERE + Duration::from_millis(50)).await;
     }
 
     fn marked(n: usize) -> Pass {
@@ -865,11 +972,21 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_refused_read_is_confirmed_by_a_list_fetched_after_it() {
-        // Continuwuity lets a removed account read nothing of the room.
+        // Continuwuity lets a removed account read nothing of the room. Once
+        // can be a homeserver restarting, and so can twice in quick
+        // succession: the room stays.
         let f = account_in(&[HALL], |_| refused(404), |_| listing(&[])).await;
+        let once = ["joined_rooms", "state hall", "joined_rooms"];
+        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        assert_eq!(f.asked(), once);
+        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        // Found again a while after the first time: the account is out.
+        apart().await;
         assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(1));
         assert_eq!(f.room(HALL).state(), RoomState::Left);
-        assert_eq!(f.asked(), ["joined_rooms", "state hall", "joined_rooms"]);
+        assert_eq!(f.asked(), once.repeat(3));
         assert!(f.only_reads(), "{:?}", f.log);
         f.end().await;
     }
@@ -882,7 +999,7 @@ mod tests {
             &[HALL, YARD],
             |_| refused(404),
             |n| {
-                if n == 0 {
+                if n % 2 == 0 {
                     listing(&[])
                 } else {
                     listing(&[YARD])
@@ -890,16 +1007,20 @@ mod tests {
             },
         )
         .await;
-        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(1));
+        for pass in [marked(0), marked(1)] {
+            apart().await;
+            f.log.lock().unwrap().clear();
+            assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), pass);
+            let asked = f.asked();
+            assert_eq!(asked.len(), 4, "{asked:?}");
+            assert_eq!(asked[0], "joined_rooms");
+            assert_eq!(asked[3], "joined_rooms");
+            let mut reads = asked[1..3].to_vec();
+            reads.sort();
+            assert_eq!(reads, ["state hall", "state yard"]);
+        }
         assert_eq!(f.room(HALL).state(), RoomState::Left);
         assert_eq!(f.room(YARD).state(), RoomState::Joined);
-        let asked = f.asked();
-        assert_eq!(asked.len(), 4, "{asked:?}");
-        assert_eq!(asked[0], "joined_rooms");
-        assert_eq!(asked[3], "joined_rooms");
-        let mut reads = asked[1..3].to_vec();
-        reads.sort();
-        assert_eq!(reads, ["state hall", "state yard"]);
         f.end().await;
     }
 
@@ -1225,14 +1346,14 @@ mod tests {
         let f = account_in(
             &[HALL],
             move |_| {
-                if reads.fetch_add(1, SeqCst) == 0 {
+                if reads.fetch_add(1, SeqCst) < 2 {
                     refused(404)
                 } else {
                     (200, member(HALL, "join", "$back"))
                 }
             },
             |n| {
-                if n < 2 {
+                if n < 4 {
                     listing(&[])
                 } else {
                     listing(&[HALL])
@@ -1249,6 +1370,8 @@ mod tests {
             .await
             .expect("queued");
         let txn = handle.transaction_id().to_string();
+        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
+        apart().await;
         assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(1));
 
         // The queue tries while the room is left here, and gives up on it.
@@ -1484,11 +1607,87 @@ mod tests {
         assert!(f.only_reads(), "{:?}", f.log);
         f.end().await;
 
-        // Refused (Continuwuity), and confirmed by a list fetched after it.
+        // Refused (Continuwuity), and confirmed by a list fetched after it,
+        // twice in a row a while apart.
         let f = account_in(&[HALL], |_| refused(404), |_| listing(&[YARD])).await;
+        assert!(!f.active.check_room(&hall()).await.unwrap());
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        assert!(!f.active.check_room(&hall()).await.unwrap());
+        apart().await;
         assert!(f.active.check_room(&hall()).await.unwrap());
         assert_eq!(f.room(HALL).state(), RoomState::Left);
-        assert_eq!(f.asked(), ["state hall", "joined_rooms"]);
+        assert_eq!(f.asked(), ["state hall", "joined_rooms"].repeat(3));
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refusal_hides_a_room_only_when_two_checks_in_a_row_find_it() {
+        // Anything else found between the two starts it over: the room
+        // listed after a refusal, the account's join, or this device's
+        // membership of the room changing.
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = reads.clone();
+        let f = account_in(
+            &[HALL],
+            move |_| {
+                if counted.fetch_add(1, SeqCst) == 1 {
+                    (200, member(HALL, "join", "$j"))
+                } else {
+                    refused(404)
+                }
+            },
+            |n| {
+                if n == 2 {
+                    listing(&[HALL])
+                } else {
+                    listing(&[])
+                }
+            },
+        )
+        .await;
+        let room_id = hall();
+        let check = || f.active.check_room(&room_id);
+        // Refused, listed nowhere: a first finding.
+        assert!(!check().await.unwrap());
+        // The account's join: no evidence, and the first finding is void.
+        apart().await;
+        assert!(!check().await.unwrap());
+        // Refused, listed nowhere: a first finding again.
+        apart().await;
+        assert!(!check().await.unwrap());
+        // Refused, and listed after the refusal: void again.
+        apart().await;
+        assert!(!check().await.unwrap());
+        // Refused, listed nowhere, then this client acts on the room.
+        apart().await;
+        assert!(!check().await.unwrap());
+        f.active.note_membership_action(&hall());
+        apart().await;
+        assert!(!check().await.unwrap());
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        // The same membership, found twice in a row a while apart.
+        apart().await;
+        assert!(check().await.unwrap());
+        assert_eq!(f.room(HALL).state(), RoomState::Left);
+        assert_eq!(reads.load(SeqCst), 7);
+        f.end().await;
+
+        // A check and a pass keep the same count: a pass a while after a
+        // check confirms what the check found, and the other way round.
+        let f = account_in(&[HALL, YARD], |_| refused(404), |_| listing(&[])).await;
+        assert!(!f.active.check_room(&hall()).await.unwrap());
+        apart().await;
+        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(1));
+        assert_eq!(f.room(HALL).state(), RoomState::Left);
+        assert_eq!(f.room(YARD).state(), RoomState::Joined);
+        apart().await;
+        assert!(
+            f.active
+                .check_room(&RoomId::parse(YARD).unwrap())
+                .await
+                .unwrap()
+        );
+        assert_eq!(f.room(YARD).state(), RoomState::Left);
         f.end().await;
     }
 
@@ -1647,7 +1846,13 @@ mod tests {
         f.active.check_in_background(&hall());
         gate.open();
         for _ in 0..100 {
-            if f.active.membership_checks.lock().unwrap().is_empty() {
+            if f.active
+                .membership_checks
+                .lock()
+                .unwrap()
+                .running
+                .is_empty()
+            {
                 break;
             }
             sleep(Duration::from_millis(20)).await;

@@ -176,9 +176,8 @@ pub(crate) struct Active {
     /// A comparison with the homeserver that started before such a change
     /// records nothing for that room.
     pub membership_actions: std::sync::Mutex<std::collections::HashMap<OwnedRoomId, u64>>,
-    /// Rooms being checked in the background after a refusal
-    /// (`reconcile::check_in_background`).
-    pub membership_checks: std::sync::Mutex<std::collections::HashSet<OwnedRoomId>>,
+    /// What the checks of the account's membership keep between them.
+    pub membership_checks: std::sync::Mutex<reconcile::Checks>,
     /// True once the homeserver said this session is over for good (signed
     /// out elsewhere). The sync is stopped then, whatever state the SDK left
     /// it in.
