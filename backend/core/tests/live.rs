@@ -3612,6 +3612,24 @@ async fn a_room_lists_its_threads() {
     })
     .await;
 
+    // The thread that started first has the newest reply now: it comes
+    // first, by when its reply was sent.
+    let (_, later_item) = say(
+        &mut ui,
+        &ivan,
+        &workshop,
+        thread(&first),
+        "first answer, later",
+    )
+    .await;
+    ui.wait(threads, "the later reply on top", |r| {
+        let first = r.keyed.get(&first)?;
+        (summary_text(&first["latest"]) == Some("first answer, later")
+            && first["ts"].as_u64() > r.keyed.get(&second)?["ts"].as_u64())
+        .then_some(())
+    })
+    .await;
+
     // A device that never saw the room's events lists the threads the
     // homeserver keeps, without the room being opened.
     for index in 0..5 {
@@ -3646,23 +3664,42 @@ async fn a_room_lists_its_threads() {
     // The homeserver's list comes before the snapshot: the room's events,
     // which the sync brought only the newest of, do not show the first
     // thread.
+    // Its threads are in the order of their latest replies, not of the
+    // messages they start at.
     let first_listed = &new.replica(new_threads).keyed;
     assert!(
-        first_listed
-            .get(&first)
-            .is_some_and(|listed| summary_text(&listed["latest"]) == Some("first answer")),
+        first_listed.get(&first).is_some_and(|listed| {
+            summary_text(&listed["latest"]) == Some("first answer, later")
+                && first_listed
+                    .get(&second)
+                    .is_some_and(|second| listed["ts"].as_u64() > second["ts"].as_u64())
+        }),
         "{first_listed:?}"
     );
     new.wait(new_threads, "the threads the homeserver lists", |r| {
         let first = r.keyed.get(&first)?;
         let second = r.keyed.get(&second)?;
         (summary_text(&first["root"]) == Some("first question")
-            && summary_text(&first["latest"]) == Some("first answer")
+            && summary_text(&first["latest"]) == Some("first answer, later")
             && summary_text(&second["root"]) == Some("second question")
-            && summary_text(&second["latest"]).is_some_and(|text| {
-                text.starts_with("second answer") && text != "second answer, again"
-            }))
+            && summary_text(&second["latest"]) == Some("second answer, edited"))
         .then_some(())
+    })
+    .await;
+    // When the latest reply is removed there, the thread stays, with the
+    // reply before it.
+    ui.request::<p::TimelineRedact>(
+        Some(&ivan),
+        RedactParams {
+            room_id: workshop.clone(),
+            focus: thread(&first),
+            item_id: later_item,
+            reason: None,
+        },
+    )
+    .await;
+    new.wait(new_threads, "the reply before the removed one", |r| {
+        (summary_text(&r.keyed.get(&first)?["latest"]) == Some("first answer")).then_some(())
     })
     .await;
 

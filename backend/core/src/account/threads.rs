@@ -22,8 +22,8 @@ use matrix_sdk::{
     Room,
     deserialized_responses::TimelineEvent,
     event_cache::{RoomEventCache, RoomEventCacheUpdate},
-    room::ListThreadsOptions,
-    ruma::{EventId, OwnedEventId, events::relation::RelationType},
+    room::{IncludeRelations, ListThreadsOptions, RelationsOptions},
+    ruma::{EventId, OwnedEventId, UInt, api::Direction, events::relation::RelationType},
 };
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
@@ -42,16 +42,29 @@ use crate::{
 /// How many threads the stream asks the homeserver for: one page of its
 /// list, the newest.
 const LISTED: u32 = 30;
+/// How many of a thread's newest replies are asked for when every reply the
+/// stream knows of was removed.
+const REFETCHED: u32 = 20;
 
 /// What the stream knows of one thread besides what the event cache holds.
 #[derive(Default)]
 struct Known {
     /// The root, as the homeserver's list or a fetch gave it.
     root: Option<TimelineEvent>,
-    /// The latest reply, as the homeserver's list bundled it with the root.
+    /// The latest reply, as the homeserver's list bundled it with the root,
+    /// or as the homeserver gave it when the replies known were removed.
     latest: Option<TimelineEvent>,
+    /// The newest reply that came in while the stream ran, or that the
+    /// device held when it started.
+    seen: Option<TimelineEvent>,
+    /// The latest reply (or the latest edit of it) by the event cache's own
+    /// summary of the thread.
+    pointed: Option<OwnedEventId>,
     /// The root was asked for once, whatever came of it.
     fetched: bool,
+    /// The homeserver was asked for the thread's replies and had none that
+    /// were not removed; asked again when a reply comes.
+    emptied: bool,
     /// What the stream shows for the thread; `None` while it has no reply
     /// to show.
     shown: Option<RoomThread>,
@@ -94,8 +107,17 @@ fn removed(event: &Value) -> bool {
     event.pointer("/unsigned/redacted_because").is_some()
 }
 
-fn event_ts(event: &TimelineEvent) -> u64 {
-    event.timestamp().map(|ts| ts.0.into()).unwrap_or_default()
+/// When the event was sent, by its own field: the SDK's timestamp of a
+/// bundled reply is capped at its root's.
+fn sent_at(event: &Value) -> u64 {
+    event
+        .get("origin_server_ts")
+        .and_then(Value::as_u64)
+        .unwrap_or_default()
+}
+
+fn event_id_of(event: &Value) -> Option<OwnedEventId> {
+    EventId::parse(event.get("event_id")?.as_str()?).ok()
 }
 
 /// The content an edit gives the event it replaces, if it may: an edit
@@ -180,6 +202,70 @@ async fn edits_of(cache: &RoomEventCache, event_id: &EventId) -> Vec<Value> {
         .collect()
 }
 
+/// The newest of the replies the stream knows of for a thread that is not
+/// removed, with when it was sent. The event cache's copy of a reply says
+/// whether it was removed; a copy that can be read wins over one that
+/// cannot.
+async fn newest_reply(
+    room: &Room,
+    cache: &RoomEventCache,
+    root_id: &EventId,
+    known: &mut Known,
+    gone: &HashSet<OwnedEventId>,
+) -> Option<(u64, Value)> {
+    let mut candidates = Vec::new();
+    for event in [known.latest.as_mut(), known.seen.as_mut()]
+        .into_iter()
+        .flatten()
+    {
+        readable(room, event).await;
+        candidates.push(event.clone());
+    }
+    if let Some(id) = &known.pointed
+        && let Ok(Some(event)) = cache.find_event(id).await
+    {
+        // The summary names the latest edit of a reply when there is one.
+        let target = raw_value(event.raw())
+            .and_then(|json| relation(&json))
+            .filter(|relation| relation.rel_type == "m.replace")
+            .map(|relation| relation.event_id);
+        match target {
+            Some(target) => {
+                if let Ok(Some(original)) = cache.find_event(&target).await {
+                    candidates.push(original);
+                }
+            }
+            None => candidates.push(event),
+        }
+    }
+    let mut newest: Option<(u64, Value)> = None;
+    for candidate in candidates {
+        let Some(id) = candidate.event_id().map(ToOwned::to_owned) else {
+            continue;
+        };
+        if gone.contains(&id) {
+            continue;
+        }
+        let held = cache.find_event(&id).await.ok().flatten();
+        let copy = match &held {
+            Some(held) if !held.kind.is_utd() || candidate.kind.is_utd() => held,
+            Some(held) if raw_value(held.raw()).is_some_and(|json| removed(&json)) => held,
+            _ => &candidate,
+        };
+        let Some(json) = raw_value(copy.raw()) else {
+            continue;
+        };
+        if removed(&json) || thread_of(&json).as_deref() != Some(root_id) {
+            continue;
+        }
+        let ts = sent_at(&json);
+        if newest.as_ref().is_none_or(|(at, _)| ts > *at) {
+            newest = Some((ts, json));
+        }
+    }
+    newest
+}
+
 /// Works out what the list shows for a thread, from the event cache and
 /// what the homeserver gave.
 async fn refresh(
@@ -202,45 +288,32 @@ async fn refresh(
         root = known.root.clone();
     }
 
-    // The latest reply that is not removed: among those the event cache
-    // holds, and the one the homeserver bundled, unless the cache knows it
-    // was removed since.
-    let replies = cache
-        .find_event_relations(root_id, Some(vec![RelationType::Thread]))
-        .await
-        .unwrap_or_default();
-    let mut latest: Option<(u64, Value)> = None;
-    let mut consider = |ts: u64, json: Value| {
-        if removed(&json) || thread_of(&json).as_deref() != Some(root_id) {
-            return;
-        }
-        if json
-            .get("event_id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| gone.iter().any(|gone| gone.as_str() == id))
-        {
-            return;
-        }
-        if latest.as_ref().is_none_or(|(newest, _)| ts > *newest) {
-            latest = Some((ts, json));
-        }
-    };
-    for reply in &replies {
-        if let Some(json) = raw_value(reply.raw()) {
-            consider(event_ts(reply), json);
-        }
-    }
-    if let Some(bundled) = known.latest.as_mut() {
-        readable(room, bundled).await;
-        let held = match bundled.event_id() {
-            Some(id) => cache.find_event(id).await.ok().flatten(),
-            None => None,
+    // The latest reply that is not removed, among the replies the stream
+    // knows of. Only when all of them were removed are the thread's newest
+    // replies asked for.
+    let mut latest = newest_reply(room, cache, root_id, known, gone).await;
+    if latest.is_none() && !known.emptied {
+        let options = RelationsOptions {
+            dir: Direction::Backward,
+            limit: Some(UInt::from(REFETCHED)),
+            include_relations: IncludeRelations::RelationsOfType(RelationType::Thread),
+            ..Default::default()
         };
-        // The cache's copy says whether it was removed since.
-        let copy = held.as_ref().unwrap_or(&*bundled);
-        if let Some(json) = raw_value(copy.raw()) {
-            consider(event_ts(copy), json);
-        }
+        let replies = room
+            .relations(root_id.to_owned(), options)
+            .await
+            .map(|relations| relations.chunk)
+            .unwrap_or_default();
+        known.latest = replies
+            .into_iter()
+            .filter(|reply| {
+                raw_value(reply.raw()).is_some_and(|json| {
+                    !removed(&json) && event_id_of(&json).is_none_or(|id| !gone.contains(&id))
+                })
+            })
+            .max_by_key(|reply| raw_value(reply.raw()).map(|json| sent_at(&json)));
+        known.emptied = known.latest.is_none();
+        latest = newest_reply(room, cache, root_id, known, gone).await;
     }
     let Some((ts, latest)) = latest else {
         known.shown = None;
@@ -266,26 +339,52 @@ async fn refresh(
     });
 }
 
-/// The threads among the events the event cache holds in memory: those
-/// replied to, and roots the homeserver sent with a summary.
-async fn held_threads(cache: &RoomEventCache) -> BTreeSet<OwnedEventId> {
-    let mut found = BTreeSet::new();
+/// The threads among the events the event cache holds in memory (those
+/// replied to, and roots the homeserver sent with a summary), each with
+/// replies found for it.
+async fn held_threads(cache: &RoomEventCache) -> Vec<(OwnedEventId, Option<TimelineEvent>)> {
+    let mut found = Vec::new();
     let _ = cache
         .rfind_map_event_in_memory_by(|event| {
-            if let Some(json) = raw_value(event.raw())
-                && let Some(root) = thread_of(&json)
-            {
-                found.insert(root);
-            }
-            if event.thread_summary().is_some_and(|s| s.num_replies > 0)
-                && let Some(id) = event.event_id()
-            {
-                found.insert(id.to_owned());
-            }
+            found.extend(replies_in(event));
             None::<()>
         })
         .await;
     found
+}
+
+/// The thread an event adds a reply to, if it is a reply, or a root the
+/// homeserver bundled its latest reply with.
+fn replies_in(event: &TimelineEvent) -> Option<(OwnedEventId, Option<TimelineEvent>)> {
+    if let Some(json) = raw_value(event.raw())
+        && let Some(root) = thread_of(&json)
+    {
+        return Some((root, Some(event.clone())));
+    }
+    if event.thread_summary().is_some_and(|s| s.num_replies > 0)
+        && let Some(id) = event.event_id()
+    {
+        return Some((id.to_owned(), event.bundled_latest_thread_event()));
+    }
+    None
+}
+
+/// Takes in a reply the stream learned of: it stands for its thread if it
+/// is newer than the one that does.
+fn learn(known: &mut Known, reply: Option<TimelineEvent>) {
+    let Some(reply) = reply else {
+        return;
+    };
+    let at = |event: &TimelineEvent| raw_value(event.raw()).map(|json| sent_at(&json));
+    let same = |event: &TimelineEvent| event.event_id() == reply.event_id();
+    if known
+        .seen
+        .as_ref()
+        .is_none_or(|seen| same(seen) || at(&reply) >= at(seen))
+    {
+        known.seen = Some(reply);
+        known.emptied = false;
+    }
 }
 
 /// What the stream shows, keyed by root, with what is unread in each
@@ -357,8 +456,8 @@ impl Active {
                 tracing::warn!(room = %room.room_id(), %error, "could not list the room's threads");
             }
         }
-        for root in held_threads(&cache).await {
-            threads.entry(root).or_default();
+        for (root, reply) in held_threads(&cache).await {
+            learn(threads.entry(root).or_default(), reply);
         }
         // Replies known to be removed, also where the copy at hand is older.
         let mut gone: HashSet<OwnedEventId> = HashSet::new();
@@ -411,11 +510,22 @@ impl Active {
                 all,
                 removed,
                 counts,
+                replies,
+                pointed,
             } = changes;
             gone.extend(removed);
             if all {
                 dirty.extend(threads.keys().cloned());
-                dirty.extend(held_threads(&cache).await);
+                for (root, reply) in held_threads(&cache).await {
+                    learn(threads.entry(root.clone()).or_default(), reply);
+                    dirty.insert(root);
+                }
+            }
+            for (root, reply) in replies {
+                learn(threads.entry(root).or_default(), Some(reply));
+            }
+            for (root, latest) in pointed {
+                threads.entry(root).or_default().pointed = latest;
             }
             if dirty.is_empty() && !counts {
                 continue;
@@ -449,6 +559,10 @@ struct Changes {
     removed: Vec<OwnedEventId>,
     /// What is unread may have changed.
     counts: bool,
+    /// Replies that came, by thread.
+    replies: Vec<(OwnedEventId, TimelineEvent)>,
+    /// The event cache's summaries of threads: their latest reply.
+    pointed: Vec<(OwnedEventId, Option<OwnedEventId>)>,
 }
 
 impl Changes {
@@ -465,7 +579,12 @@ impl Changes {
                 }
                 true
             }
-            Ok(RoomEventCacheUpdate::UpdateThreadSummary { thread_root, .. }) => {
+            Ok(RoomEventCacheUpdate::UpdateThreadSummary {
+                thread_root,
+                thread_summary,
+            }) => {
+                self.pointed
+                    .push((thread_root.clone(), thread_summary.latest_reply));
                 self.dirty.insert(thread_root);
                 true
             }
@@ -482,13 +601,11 @@ impl Changes {
         let Some(json) = raw_value(event.raw()) else {
             return;
         };
-        if let Some(root) = thread_of(&json) {
-            self.dirty.insert(root);
-        }
-        if let Some(id) = event.event_id()
-            && event.thread_summary().is_some_and(|s| s.num_replies > 0)
-        {
-            self.dirty.insert(id.to_owned());
+        if let Some((root, reply)) = replies_in(event) {
+            self.dirty.insert(root.clone());
+            if let Some(reply) = reply {
+                self.replies.push((root, reply));
+            }
         }
         let target = redacts(&json);
         if let Some(target) = &target {
