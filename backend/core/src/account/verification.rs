@@ -6,6 +6,18 @@
 //! the QR code the other shows and the user says on the shown side that the
 //! scan worked. The account's own devices ask each other from device to
 //! device; another user is asked in a direct chat, and may ask either way.
+//!
+//! Whether another device of the account answered, canceled or finished a
+//! request from another user first is decided by the SDK, in the room's
+//! order, as it takes the room's events in; the dialog says "answered on
+//! another device" only once the SDK ended the request so. The events come
+//! from sync, from the history looked back through when a room is joined,
+//! and from the answers read once a request is followed: the homeserver's
+//! relations of the request's event, at most `ANSWERS_PAGES` pages of
+//! `ANSWERS_PAGE`. An answer beyond those, or one the homeserver does not
+//! list, is not read; the request then ends when the user who asked ends it
+//! or it times out. Two devices that answer at the same moment can both go
+//! on with it, see the SDK's `verification::requests`.
 
 use std::{
     collections::{HashMap, HashSet},
