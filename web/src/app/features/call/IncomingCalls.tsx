@@ -1,5 +1,5 @@
-import React, { useEffect, useRef } from 'react';
-import { Avatar, Box, Button, Icon, Icons, Text } from 'folds';
+import React, { useEffect, useRef, useState } from 'react';
+import { Avatar, Box, Button, Icon, Icons, Text, color } from 'folds';
 import { useAtomValue } from 'jotai';
 import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
 import { IncomingCall as Ring } from '../../../backend/protocol.gen';
@@ -21,13 +21,15 @@ import { startRingtone } from './ringtone';
 import * as css from './IncomingCalls.css';
 
 /**
- * Rings on this tab: the tone and a system notification, in the one tab that
- * claims the ring. Every tab shows the ring itself.
+ * Rings on this tab: the tone (unless notification sounds are off) and a
+ * system notification, in the one tab that claims the ring. Every tab shows
+ * the ring itself.
  */
 function useRinging(ring: Ring, title: string) {
   const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
-  const settings = useRef({ showNotifications, title });
-  settings.current = { showNotifications, title };
+  const [sounds] = useSetting(settingsAtom, 'isNotificationSounds');
+  const settings = useRef({ showNotifications, sounds, title });
+  settings.current = { showNotifications, sounds, title };
 
   useEffect(() => {
     let stopTone: (() => void) | undefined;
@@ -35,7 +37,7 @@ function useRinging(ring: Ring, title: string) {
     let over = false;
     claimNotification(`ring:${ring.eventId}`).then((mine) => {
       if (!mine || over) return;
-      stopTone = startRingtone();
+      if (settings.current.sounds) stopTone = startRingtone();
       if (
         settings.current.showNotifications &&
         notificationPermission('granted') &&
@@ -83,8 +85,17 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
     startCall(roomId, true, { microphone, video, sound: true });
     navigateRoom(roomId);
   };
+  // The ring stays until the decline reached the homeserver: until then the
+  // caller and the account's other devices go on ringing.
+  const [declining, setDeclining] = useState(false);
+  const [declineError, setDeclineError] = useState<string>();
   const decline = () => {
-    command('call.decline', { roomId, eventId: ring.eventId }).catch(() => undefined);
+    setDeclining(true);
+    setDeclineError(undefined);
+    command('call.decline', { roomId, eventId: ring.eventId }).catch((error: unknown) => {
+      setDeclining(false);
+      setDeclineError(error instanceof Error ? error.message : String(error));
+    });
   };
 
   let reason: string | undefined;
@@ -118,6 +129,11 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
           {reason}
         </Text>
       )}
+      {declineError && (
+        <Text size="T200" style={{ color: color.Critical.Main }} role="alert">
+          Could not decline: {declineError}
+        </Text>
+      )}
       <Box gap="200" justifyContent="End">
         <Button
           variant="Critical"
@@ -125,9 +141,10 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
           size="300"
           radii="Pill"
           onClick={decline}
+          disabled={declining}
           before={<Icon size="100" src={Icons.PhoneDown} filled />}
         >
-          <Text size="B300">Decline</Text>
+          <Text size="B300">{declining ? 'Declining…' : 'Decline'}</Text>
         </Button>
         <Button
           variant="Success"

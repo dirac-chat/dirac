@@ -300,6 +300,21 @@ const run = async (sessions) => {
   // The call bar shows the room and the one person in it.
   await callBar(one.page, 1).waitFor(PATIENCE);
 
+  // A ring in a room that is not a direct chat with its sender does not
+  // ring, though the sender is in the room's call.
+  await caller.put(
+    `/rooms/${encodeURIComponent(roomId)}/send/org.matrix.msc4075.rtc.notification/ring-${Date.now()}`,
+    {
+      notification_type: 'ring',
+      sender_ts: Date.now(),
+      lifetime: 30_000,
+      'm.mentions': { user_ids: [callee.userId], room: false },
+    }
+  );
+  await two.page.waitForTimeout(4_000);
+  assert.equal(await two.page.getByTestId('incoming-calls').count(), 0, 'a room that is not a direct chat rang');
+  results.groupRing = 'not rung';
+
   // The second account sees the call going on in the room, and joins it.
   await roomRow(two.page, 1).waitFor(PATIENCE);
   await eventually(
