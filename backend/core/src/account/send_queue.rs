@@ -9,7 +9,8 @@
 //! nobody opens. A failure the SDK calls recoverable (no connection, a
 //! homeserver that is down) stops a room's queue, and nothing in the SDK
 //! starts it again: [`keep_going`] does, after a pause that grows while the
-//! room keeps failing. When a session ends and the account stays, what was
+//! room keeps failing, and once sync has had a response if it had lost the
+//! homeserver. When a session ends and the account stays, what was
 //! queued is deleted, so that it never goes out in a later session.
 
 use std::{
@@ -24,11 +25,12 @@ use std::{
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use matrix_sdk::{
     Client, Room,
+    executor::spawn,
     ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId},
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
     sleep::sleep,
 };
-use matrix_sdk_ui::sync_service::{State, SyncService};
+use matrix_sdk_ui::sync_service::State;
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -244,17 +246,13 @@ pub(super) async fn follow_sync(active: Arc<Active>) {
     }
 }
 
-/// Waits while the sync has no connection to the homeserver.
-async fn online(sync: &SyncService) {
-    let mut states = sync.state();
-    loop {
-        if !matches!(states.get(), State::Offline) {
-            return;
-        }
-        if states.next().await.is_none() {
-            return;
-        }
-    }
+/// Waits out a stopped queue's pause, then until sync has had a response if
+/// it lost the homeserver meanwhile: whether a room turned encryption on
+/// while this device was offline comes with that response, as for a file
+/// uploaded straight away. Says whether the queue may start again.
+async fn may_restart(gate: &Gate, pause: Duration) -> bool {
+    sleep(pause).await;
+    gate.caught_up().await.is_ok() && gate.open()
 }
 
 /// Starts each room's queue again after a recoverable failure stopped it,
@@ -275,12 +273,11 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                     let delay = pause(*count);
                     *count = count.saturating_add(1);
                     tracing::info!(room_id = %error.room_id, ?delay, "the room's queue stopped; trying again later");
-                    let sync = active.sync.clone();
+                    let active = active.clone();
                     let room_id = error.room_id;
                     waiting.push(async move {
-                        sleep(delay).await;
-                        online(&sync).await;
-                        room_id
+                        let restart = may_restart(&active.queue_gate, delay).await;
+                        (room_id, restart)
                     });
                 }
                 Ok(_) | Err(RecvError::Lagged(_)) => {}
@@ -306,8 +303,8 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => return,
             },
-            Some(room_id) = waiting.next() => {
-                if active.queue_gate.open()
+            Some((room_id, restart)) = waiting.next() => {
+                if restart
                     && let Some(room) = active.client.get_room(&room_id)
                 {
                     room.send_queue().set_enabled(true);
@@ -317,12 +314,17 @@ pub(super) async fn keep_going(active: Arc<Active>) {
     }
 }
 
-/// Starts a room's queue again, for a retry the user asked for. Before the
-/// queue is released, the release starts it.
-pub(super) fn resume(gate: &Gate, room: &Room) {
-    if gate.open() {
-        room.send_queue().set_enabled(true);
-    }
+/// Starts a room's queue again, for a retry the user asked for, at once or
+/// once sync has had a response if it lost the homeserver. Before the queue
+/// is released, the release starts it.
+pub(super) fn resume(gate: &Arc<Gate>, room: &Room) {
+    let gate = gate.clone();
+    let room = room.clone();
+    spawn(async move {
+        if may_restart(&gate, Duration::ZERO).await {
+            room.send_queue().set_enabled(true);
+        }
+    });
 }
 
 /// Deletes everything the account queued, the bytes of queued files
@@ -402,6 +404,30 @@ mod tests {
             .expect("the end wakes the upload")
             .unwrap();
         assert_eq!(ended.unwrap_err().code, ErrorCode::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_queue_waits_for_a_response_after_being_offline() {
+        let gate = Arc::new(Gate::default());
+        let restart = |gate: &Arc<Gate>| {
+            let gate = gate.clone();
+            tokio::spawn(async move { may_restart(&gate, Duration::from_millis(10)).await })
+        };
+        // Not released yet: the release starts the queue.
+        assert!(!restart(&gate).await.unwrap());
+        gate.released.store(true, Ordering::SeqCst);
+        assert!(restart(&gate).await.unwrap(), "never offline");
+
+        gate.fall_behind();
+        let waiter = restart(&gate);
+        sleep(Duration::from_millis(60)).await;
+        assert!(!waiter.is_finished(), "offline since the last response");
+        gate.catch_up();
+        let restarted = tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("a response lets the queue start")
+            .unwrap();
+        assert!(restarted);
     }
 
     #[test]
