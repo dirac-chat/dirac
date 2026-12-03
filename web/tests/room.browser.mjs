@@ -287,7 +287,9 @@ const run = async (page) => {
   await threadHeader.waitFor(PATIENCE);
   await page.locator(`[data-thread-id="${question}"][aria-selected="true"]`).waitFor(PATIENCE);
   await message('only the tests are left').waitFor(PATIENCE);
-  // Staying in the thread reads it: its row counts nothing more.
+  // Staying in the thread reads what was left unread there (whether a badge
+  // showed depends on how long the steps before stayed in the thread), so
+  // the count below starts from nothing.
   await threadRow
     .locator('[data-testid="unread-badge"]')
     .waitFor({ state: 'detached', ...PATIENCE });
