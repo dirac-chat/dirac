@@ -12,45 +12,69 @@ const pack = (...urls: string[]) => ({
 
 type Account = {
   phase: string;
-  /** Whether the session has listed every room; listed unless said. */
-  listed?: boolean;
   userPack?: unknown;
-  rooms: Array<{ roomId: string; membership: string; packs?: unknown[] }>;
+  /** The rooms the homeserver lists; the room list may have fewer yet. */
+  rooms: Array<{ roomId: string; packs?: unknown[] }>;
 };
 
-/** A backend that answers the streams and the state requests the sweep reads. */
-const backend = (accounts: Record<string, Account>, failing?: string) => {
+/**
+ * A backend that answers the streams and requests the sweep makes. `during`
+ * runs once the first room states were asked for, as something that happens
+ * while the sweep reads.
+ */
+const backend = (
+  accounts: Record<string, Account>,
+  failing?: string,
+  during?: (accounts: Record<string, Account>) => void
+) => {
   const transport: Transport & { onMessage: (down: Down) => void } = {
     onMessage: () => undefined,
     send(up: Up) {
       const answer = (down: Down) => queueMicrotask(() => transport.onMessage(down));
+      const fail = () =>
+        answer({
+          t: 'res',
+          id: up.t === 'req' ? up.id : 0,
+          ok: false,
+          error: { code: 'internal', message: 'no' },
+        });
       if (up.t === 'sub') {
         const snap = (data: unknown) => answer({ t: 'snap', sub: up.id, seq: 0, data });
         if (up.stream === 'accounts') {
           snap(Object.entries(accounts).map(([account, { phase }]) => ({ account, phase })));
-        } else if (up.stream === 'session') {
-          snap({ roomListLoaded: accounts[up.account!].listed ?? true });
         } else if (up.stream === 'accountData') {
           snap(accounts[up.account!].userPack ?? null);
-        } else if (up.stream === 'rooms') {
-          snap(
-            accounts[up.account!].rooms.map(({ roomId, membership }) => ({ roomId, membership }))
-          );
         }
-      } else if (up.t === 'req' && up.method === 'room.getState') {
-        const { roomId, complete } = up.params as { roomId: string; complete?: boolean };
-        // The sweep must not take packs that could not be read for none.
-        if (roomId === failing || !complete) {
-          answer({ t: 'res', id: up.id, ok: false, error: { code: 'internal', message: 'no' } });
+      } else if (up.t === 'req' && up.method === 'raw.request') {
+        const { path } = up.params as { path: string };
+        if (path !== '/_matrix/client/v3/joined_rooms') {
+          fail();
           return;
         }
-        const room = accounts[up.account!].rooms.find((r) => r.roomId === roomId);
-        const events = (room?.packs ?? []).map((content, index) => ({
-          type: 'im.ponies.room_emotes',
-          state_key: `${index}`,
-          content,
-        }));
-        answer({ t: 'res', id: up.id, ok: true, result: events });
+        const joined = accounts[up.account!].rooms.map(({ roomId }) => roomId);
+        answer({ t: 'res', id: up.id, ok: true, result: { joined_rooms: joined } });
+      } else if (up.t === 'req' && up.method === 'room.getStates') {
+        const { roomIds } = up.params as { roomIds: string[] };
+        // The sweep must not take packs that could not be read for none.
+        if (failing && roomIds.includes(failing)) {
+          fail();
+          return;
+        }
+        const result = roomIds.map((roomId) => {
+          const room = accounts[up.account!].rooms.find((r) => r.roomId === roomId);
+          return {
+            roomId,
+            events: (room?.packs ?? []).map((content, index) => ({
+              type: 'im.ponies.room_emotes',
+              state_key: `${index}`,
+              content,
+            })),
+          };
+        });
+        answer({ t: 'res', id: up.id, ok: true, result });
+        during?.(accounts);
+      } else if (up.t === 'req') {
+        fail();
       }
     },
     stage: async () => ({ id: 'file' }),
@@ -82,33 +106,17 @@ test('the pictures of a pack are its images, their thumbnails and its avatar', (
   ]);
 });
 
-test('every account and every joined room counts, whichever board asks', async () => {
+test('every account and every room the homeserver lists counts, whichever board asks', async () => {
   const replica = backend({
     '@a:example.org': {
       phase: 'ready',
       userPack: pack('mxc://example.org/mine'),
-      rooms: [
-        {
-          roomId: '!one:example.org',
-          membership: 'joined',
-          packs: [pack('mxc://example.org/one')],
-        },
-        {
-          roomId: '!left:example.org',
-          membership: 'left',
-          packs: [pack('mxc://example.org/gone')],
-        },
-      ],
+      rooms: [{ roomId: '!one:example.org', packs: [pack('mxc://example.org/one')] }],
     },
     '@b:example.org': {
       phase: 'ready',
-      rooms: [
-        {
-          roomId: '!two:example.org',
-          membership: 'joined',
-          packs: [pack('mxc://example.org/two')],
-        },
-      ],
+      // Joined, though the room list may not have it yet.
+      rooms: [{ roomId: '!two:example.org', packs: [pack('mxc://example.org/two')] }],
     },
   });
   assert.deepEqual([...(await referencedPackMedia(replica))].sort(), [
@@ -119,7 +127,7 @@ test('every account and every joined room counts, whichever board asks', async (
 });
 
 test('nothing is swept while any account cannot say what it refers to', async () => {
-  const rooms = [{ roomId: '!one:example.org', membership: 'joined', packs: [] }];
+  const rooms = [{ roomId: '!one:example.org', packs: [] }];
   await assert.rejects(
     referencedPackMedia(
       backend({
@@ -133,8 +141,13 @@ test('nothing is swept while any account cannot say what it refers to', async ()
       backend({ '@a:example.org': { phase: 'ready', rooms } }, '!one:example.org')
     )
   );
-  // Rooms the session has not listed yet would count as rooms without packs.
+  // An account added while the sweep reads.
   await assert.rejects(
-    referencedPackMedia(backend({ '@a:example.org': { phase: 'ready', listed: false, rooms } }))
+    referencedPackMedia(
+      backend({ '@a:example.org': { phase: 'ready', rooms } }, undefined, (accounts) => {
+        // eslint-disable-next-line no-param-reassign
+        accounts['@new:example.org'] = { phase: 'ready', rooms: [] };
+      })
+    )
   );
 });

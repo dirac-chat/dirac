@@ -51,72 +51,95 @@ const readOnce = async <T>(replica: Replica, stores: StreamStore[], read: () => 
   }
 };
 
+/** The rooms an account is in, as the homeserver lists them. */
+const joinedRooms = async (replica: Replica, account: string): Promise<string[]> => {
+  const answer = await replica.client.request(
+    'raw.request',
+    { method: 'GET', path: '/_matrix/client/v3/joined_rooms' },
+    account
+  );
+  const rooms = isObject(answer) ? answer.joined_rooms : undefined;
+  if (!Array.isArray(rooms)) throw new Error(`no list of the rooms of ${account}`);
+  return rooms.filter((room): room is string => typeof room === 'string');
+};
+
 const addAccountMedia = async (replica: Replica, account: string, into: Set<string>) => {
   const userPack = replica.store('accountData', { type: USER_PACK }, account);
-  const rooms = replica.store('rooms', {}, account);
-  const session = replica.store('session', {}, account);
-  const joined = await readOnce(replica, [userPack, rooms, session], () => {
-    // Rooms not listed yet would count as rooms without packs.
-    if (session.get()?.roomListLoaded !== true) {
-      throw new Error(`the rooms of ${account} are not all listed yet`);
-    }
-    addPackContentMedia(userPack.get(), into);
-    return rooms
-      .all()
-      .filter((room) => room.membership === 'joined')
-      .map((room) => room.roomId);
-  });
-  // One room at a time: the sweep waits for an idle moment and is in no
-  // hurry, and the homeserver is asked for each room's packs.
-  await joined.reduce(async (previous, roomId) => {
-    await previous;
-    const events = await replica.client.request(
-      'room.getState',
-      { roomId, type: ROOM_PACK, complete: true },
-      account
-    );
+  await readOnce(replica, [userPack], () => addPackContentMedia(userPack.get(), into));
+  // The homeserver's list, not the room list: that one may not have every
+  // room yet, and a room missing from it would count as one without packs.
+  const joined = await joinedRooms(replica, account);
+  if (joined.length === 0) return;
+  // A few requests for all of them, which fail if any room's packs could
+  // not be read.
+  const states = await replica.client.request(
+    'room.getStates',
+    { roomIds: joined, type: ROOM_PACK },
+    account
+  );
+  states.forEach(({ events }) =>
     events.forEach((event) => {
       if (isObject(event)) addPackContentMedia(event.content, into);
-    });
-  }, Promise.resolve());
+    })
+  );
+};
+
+const accountsNow = async (replica: Replica): Promise<string> => {
+  const accounts = replica.store('accounts', {}, undefined);
+  const summaries = await readOnce(replica, [accounts], () => accounts.all());
+  return JSON.stringify(
+    summaries.map(({ account, phase }) => [account, phase]).sort((a, b) => (a[0] < b[0] ? -1 : 1))
+  );
 };
 
 /**
  * Every picture a pack of any account on this device refers to: the user's
  * own pack and the packs of every joined room, whichever room or account the
  * board is open in, since the store of pack pictures is shared by them all.
- * Throws when an account's packs cannot all be read, so that nothing is
- * swept on a partial picture.
+ * Throws when an account's packs cannot all be read, or the accounts changed
+ * meanwhile, so that nothing is swept on a partial picture.
  */
 export const referencedPackMedia = async (replica: Replica): Promise<Set<string>> => {
   const referenced = new Set<string>();
   const accounts = replica.store('accounts', {}, undefined);
   const summaries = await readOnce(replica, [accounts], () => accounts.all());
+  const before = await accountsNow(replica);
   await summaries.reduce(async (previous, summary) => {
     await previous;
     if (summary.phase !== 'ready') throw new Error(`the account ${summary.account} is not ready`);
     await addAccountMedia(replica, summary.account, referenced);
   }, Promise.resolve());
+  if ((await accountsNow(replica)) !== before) throw new Error('the accounts changed meanwhile');
   return referenced;
 };
 
-let scheduled = false;
+// How long after a sweep the next may run, in the same session.
+const SWEEP_EVERY_MS = 60 * 60 * 1000;
+let running = false;
+let lastSwept: number | undefined;
 
 /**
  * Clears pictures of packs no account refers to any more from the store, in
- * an idle moment, once a session. It does not depend on what scheduled it:
- * a board closed at once, as when an emoji is picked quickly, still has it
- * run. Should it fail, the next call schedules it again.
+ * an idle moment, at most once an hour. It does not depend on what scheduled
+ * it: a board closed at once, as when an emoji is picked quickly, still has
+ * it run. Should it fail, the next call schedules it again. Pictures shown in
+ * the last week stay, whatever refers to them: a draft, a message not sent
+ * yet, a pack being edited.
  */
 export const schedulePackMediaSweep = (replica: Replica): void => {
-  if (scheduled) return;
-  scheduled = true;
+  if (running || (lastSwept !== undefined && Date.now() - lastSwept < SWEEP_EVERY_MS)) return;
+  running = true;
   const run = () => {
     referencedPackMedia(replica)
       .then((referenced) => sweepPackMedia(referenced))
+      .then(() => {
+        lastSwept = Date.now();
+      })
       .catch((error) => {
-        scheduled = false;
         console.warn('[pack-media-sweep] Skipped:', error);
+      })
+      .finally(() => {
+        running = false;
       });
   };
   if (typeof requestIdleCallback === 'function') {
