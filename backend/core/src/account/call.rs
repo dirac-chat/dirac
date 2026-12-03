@@ -79,7 +79,77 @@ struct Running {
     answers: mpsc::UnboundedSender<String>,
     /// What the call did that its later requests may refer to.
     scope: Arc<Mutex<Scope>>,
+    /// The widget's requests answered here.
+    work: Arc<Work>,
     task: JoinHandle<()>,
+}
+
+/// The widget's requests a call answers itself (transports, avatars): at
+/// most [`WORK_AT_ONCE`] run at once and [`WORK_WAITING`] more wait, and
+/// those still going end with the call.
+struct Work {
+    at_once: Arc<tokio::sync::Semaphore>,
+    tasks: Mutex<WorkTasks>,
+}
+
+#[derive(Default)]
+struct WorkTasks {
+    next: u64,
+    going: std::collections::HashMap<u64, futures_util::future::AbortHandle>,
+    ended: bool,
+}
+
+const WORK_AT_ONCE: usize = 4;
+const WORK_WAITING: usize = 32;
+
+impl Work {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            at_once: Arc::new(tokio::sync::Semaphore::new(WORK_AT_ONCE)),
+            tasks: Mutex::default(),
+        })
+    }
+
+    /// Runs `job` when its turn comes; `false` when too many wait already
+    /// or the call is over.
+    fn run(
+        self: &Arc<Self>,
+        job: impl std::future::Future<Output = ()> + matrix_sdk::SendOutsideWasm + 'static,
+    ) -> bool {
+        let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+        let id = {
+            let mut tasks = self.tasks.lock().unwrap();
+            if tasks.ended || tasks.going.len() >= WORK_AT_ONCE + WORK_WAITING {
+                return false;
+            }
+            let id = tasks.next;
+            tasks.next += 1;
+            tasks.going.insert(id, abort);
+            id
+        };
+        let work = self.clone();
+        let at_once = self.at_once.clone();
+        spawn(async move {
+            let turn = async move {
+                let Ok(_permit) = at_once.acquire_owned().await else {
+                    return;
+                };
+                job.await;
+            };
+            let _ = futures_util::future::Abortable::new(turn, registration).await;
+            work.tasks.lock().unwrap().going.remove(&id);
+        });
+        true
+    }
+
+    /// Ends what is going, and refuses anything more.
+    fn end(&self) {
+        let mut tasks = self.tasks.lock().unwrap();
+        tasks.ended = true;
+        for (_, abort) in tasks.going.drain() {
+            abort.abort();
+        }
+    }
 }
 
 impl Calls {
@@ -104,6 +174,7 @@ impl Drop for Running {
     fn drop(&mut self) {
         // The driver's own task ends with it; its handle is dropped with us.
         self.task.abort();
+        self.work.end();
     }
 }
 
@@ -155,11 +226,13 @@ const WELL_KNOWN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(
 const MEMBERS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The widget actions answered here.
-const GET_RTC_TRANSPORTS: &str = "org.matrix.msc4515.get_rtc_transports";
-const DOWNLOAD_FILE: &str = "org.matrix.msc4039.download_file";
+pub(crate) const GET_RTC_TRANSPORTS: &str = "org.matrix.msc4515.get_rtc_transports";
+pub(crate) const DOWNLOAD_FILE: &str = "org.matrix.msc4039.download_file";
 pub(crate) const LIVEKIT_GET_TOKEN: &str = "org.matrix.msc4533.rtc_livekit_get_token";
 pub(crate) const LIVEKIT_DELEGATE_LEAVE: &str =
     "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave";
+/// The answer to a request of the widget when too many wait.
+const TOO_MANY: &str = "too many requests at once";
 /// The request IDs of the to-device sends tried again here.
 const RETRY: &str = "dirac-retry-";
 /// When a to-device send is tried again for the devices it did not reach.
@@ -195,6 +268,7 @@ impl Active {
         let handle = Arc::new(handle);
         let ready = Arc::new(tokio::sync::Notify::new());
         let scope: Arc<Mutex<Scope>> = Arc::default();
+        let work = Work::new();
         {
             let mut current = self.calls.current.lock().unwrap();
             if let Some(running) = current.as_ref() {
@@ -231,6 +305,7 @@ impl Active {
                 driver: handle.clone(),
                 answers,
                 scope: scope.clone(),
+                work,
                 task,
             });
         }
@@ -299,7 +374,7 @@ impl Active {
         params: FromWidgetParams,
         asking: &Arc<Connection>,
     ) -> Result<()> {
-        let (driver, answers, room_id, scope) = {
+        let (driver, answers, room_id, scope, work) = {
             let current = self.calls.current.lock().unwrap();
             match current.as_ref() {
                 // Only the window whose stream runs the call speaks for its
@@ -312,6 +387,7 @@ impl Active {
                         running.answers.clone(),
                         running.room_id.clone(),
                         running.scope.clone(),
+                        running.work.clone(),
                     )
                 }
                 _ => return Err(BackendError::not_found("the call is over")),
@@ -335,7 +411,8 @@ impl Active {
         match (action, request.clone()) {
             (Some(GET_RTC_TRANSPORTS), Some(request)) => {
                 let active = self.clone();
-                spawn(async move {
+                let refused = (answers.clone(), request.clone());
+                let job = async move {
                     let response = match active.rtc_transports().await {
                         Ok(found) if !found.transports.is_empty() => {
                             scope.lock().unwrap().offered(&found.transports);
@@ -345,11 +422,16 @@ impl Active {
                         Err(error) => error_response(&error.message),
                     };
                     let _ = answers.send(answer(request, response));
-                });
+                };
+                if !work.run(job) {
+                    let (answers, request) = refused;
+                    let _ = answers.send(answer(request, error_response(TOO_MANY)));
+                }
             }
             (Some(DOWNLOAD_FILE), Some(request)) => {
                 let active = self.clone();
-                spawn(async move {
+                let refused = (answers.clone(), request.clone());
+                let job = async move {
                     let uri = request
                         .pointer("/data/content_uri")
                         .and_then(Value::as_str)
@@ -362,7 +444,11 @@ impl Active {
                         None => error_response("no content_uri"),
                     };
                     let _ = answers.send(answer(request, response));
-                });
+                };
+                if !work.run(job) {
+                    let (answers, request) = refused;
+                    let _ = answers.send(answer(request, error_response(TOO_MANY)));
+                }
             }
             _ => {
                 if !driver.send(params.message) {
@@ -431,6 +517,7 @@ impl Active {
         let Ok(parsed) = serde_json::from_str::<Value>(message) else {
             return true;
         };
+        scope.lock().unwrap().told(&parsed);
         if parsed.get("api").and_then(Value::as_str) == Some("fromWidget")
             && parsed.get("response").is_some()
         {
@@ -791,6 +878,37 @@ impl CapabilitiesProvider for Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_call_runs_few_requests_at_once_and_ends_them_with_it() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let work = Work::new();
+        let started = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let job = || {
+            let (started, finished, hold) = (started.clone(), finished.clone(), hold.clone());
+            async move {
+                started.fetch_add(1, Ordering::SeqCst);
+                hold.notified().await;
+                finished.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        for _ in 0..WORK_AT_ONCE + WORK_WAITING {
+            assert!(work.run(job()));
+        }
+        // One more than may wait is refused.
+        assert!(!work.run(job()));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(started.load(Ordering::SeqCst), WORK_AT_ONCE);
+        // The call ends: nothing that was going or waiting goes on.
+        work.end();
+        hold.notify_waiters();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(finished.load(Ordering::SeqCst), 0);
+        assert_eq!(started.load(Ordering::SeqCst), WORK_AT_ONCE);
+        assert!(!work.run(job()));
+    }
 
     #[test]
     fn call_ids_cannot_be_guessed_from_an_earlier_run() {

@@ -14,6 +14,9 @@
 //! - A LiveKit token is asked for this device's own membership, from a
 //!   service the homeserver offered for the call or a participant in the
 //!   room advertises.
+//! - The requests answered by the backend instead of the driver (the RTC
+//!   transports, avatars) wait, as the driver's own do, until the widget has
+//!   the capability for them.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -24,6 +27,10 @@ use super::membership::MEMBERSHIP;
 /// The most event and delay IDs a call remembers.
 const REMEMBERED: usize = 512;
 
+/// The capabilities of the requests answered by the backend.
+const RTC_TRANSPORTS: &str = "org.matrix.msc4515.rtc_transports";
+const DOWNLOAD_FILE: &str = "org.matrix.msc4039.download_file";
+
 /// The to-device message types a call sends and receives.
 pub(crate) const TO_DEVICE_TYPES: [&str; 2] =
     ["io.element.call.encryption_keys", "m.rtc.encryption_key"];
@@ -33,6 +40,8 @@ pub(crate) const TO_DEVICE_TYPES: [&str; 2] =
 pub(crate) struct Scope {
     sent: Remembered,
     delays: Remembered,
+    /// The capabilities the widget was given, once they are agreed.
+    capabilities: Option<HashSet<String>>,
     /// The transports offered for the call.
     transports: Vec<String>,
 }
@@ -189,6 +198,19 @@ impl Scope {
         let Some(action) = request.get("action").and_then(Value::as_str) else {
             return Ok(());
         };
+        let needed = match action {
+            super::call::GET_RTC_TRANSPORTS => Some(RTC_TRANSPORTS),
+            super::call::DOWNLOAD_FILE => Some(DOWNLOAD_FILE),
+            _ => None,
+        };
+        if let Some(needed) = needed
+            && !self
+                .capabilities
+                .as_ref()
+                .is_some_and(|given| given.contains(needed))
+        {
+            return Err("the widget does not have the capability for that");
+        }
         let Some(data) = data(request) else {
             return Ok(());
         };
@@ -252,6 +274,25 @@ impl Scope {
                 Ok(())
             }
             _ => Err("the transport is not one of the call's"),
+        }
+    }
+
+    /// Takes in a request of the driver to the widget: the capabilities it
+    /// gave the widget.
+    pub(crate) fn told(&mut self, message: &Value) {
+        if message.get("api").and_then(Value::as_str) != Some("toWidget")
+            || message.get("action").and_then(Value::as_str) != Some("notify_capabilities")
+        {
+            return;
+        }
+        if let Some(approved) = message.pointer("/data/approved").and_then(Value::as_array) {
+            self.capabilities = Some(
+                approved
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+            );
         }
     }
 
@@ -572,6 +613,31 @@ mod tests {
         let fine =
             json!({ "action": "send_to_device", "data": { "messages": {} }, "response": {} });
         assert!(retry_for_failures(&fine).is_none());
+    }
+
+    #[test]
+    fn what_the_backend_answers_waits_for_the_capability() {
+        use super::super::call::{DOWNLOAD_FILE as DOWNLOAD, GET_RTC_TRANSPORTS};
+        let mut scope = Scope::default();
+        let avatar = json!({ "content_uri": "mxc://example.org/a" });
+        // Before the capabilities are agreed: refused.
+        assert!(check(&scope, &room(), GET_RTC_TRANSPORTS, json!({})).is_err());
+        assert!(check(&scope, &room(), DOWNLOAD, avatar.clone()).is_err());
+        // A widget given the transports but not downloads.
+        scope.told(&json!({
+            "api": "toWidget",
+            "action": "notify_capabilities",
+            "data": { "requested": [RTC_TRANSPORTS, DOWNLOAD_FILE], "approved": [RTC_TRANSPORTS] },
+        }));
+        assert!(check(&scope, &room(), GET_RTC_TRANSPORTS, json!({})).is_ok());
+        assert!(check(&scope, &room(), DOWNLOAD, avatar.clone()).is_err());
+        // The widget saying the same is not the driver giving it.
+        scope.told(&json!({
+            "api": "fromWidget",
+            "action": "notify_capabilities",
+            "data": { "approved": [DOWNLOAD_FILE] },
+        }));
+        assert!(check(&scope, &room(), DOWNLOAD, avatar).is_err());
     }
 
     #[test]
