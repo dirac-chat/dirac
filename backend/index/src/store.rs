@@ -41,6 +41,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 const SCHEMA: i64 = 5;
 /// How often a checkpoint that is kept busy is tried (`Index::scrub`).
 const CHECKPOINT_TRIES: u64 = 50;
+/// From how many messages, at least, a deleted room's words leave the word
+/// index by one rewrite of it rather than one by one: each delete under FTS5
+/// secure-delete rewrites the pages of every word the message has, which
+/// for common words in a large index is about a millisecond a message.
+const BULK_FORGET: usize = 1_000;
 /// How long a sealed event waits for its key at most: milliseconds.
 const SEALED_MAX_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// How many sealed events wait at most; beyond that the oldest go.
@@ -724,12 +729,32 @@ impl Index {
             let ids: Vec<i64> = ids
                 .query_map([room_id], |r| r.get(0))?
                 .collect::<Result<_>>()?;
+            // The rewrite costs about two microseconds for every message
+            // in the index, a delete one by one about a millisecond.
+            let total: i64 = tx.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))?;
+            let bulk = ids.len() >= BULK_FORGET.max(total as usize / 500);
+            if bulk {
+                // Deletes are recorded as markers, and the rewrite below
+                // merges the whole word index into one segment without
+                // the deleted entries; `secure_delete` zeroes the old one.
+                tx.execute(
+                    "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 0)",
+                    [],
+                )?;
+            }
             let mut mentions = tx.prepare_cached("DELETE FROM mentions WHERE message = ?1")?;
             let mut domains = tx.prepare_cached("DELETE FROM domains WHERE message = ?1")?;
             for id in ids {
                 unindex(&tx, id)?;
                 mentions.execute([id])?;
                 domains.execute([id])?;
+            }
+            if bulk {
+                tx.execute("INSERT INTO fts (fts) VALUES ('optimize')", [])?;
+                tx.execute(
+                    "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 1)",
+                    [],
+                )?;
             }
         }
         for table in [

@@ -1201,6 +1201,64 @@ fn deleted_text_leaves_the_files() {
 }
 
 #[test]
+fn a_large_room_deleted_at_once_leaves_no_words() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-bulk-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    let mut index = Index::open(&path, Journal::Wal).unwrap();
+    let count = super::BULK_FORGET + 10;
+    let changes: Vec<Change> = (0..count * 2)
+        .map(|i| {
+            let (room, text) = if i % 2 == 0 {
+                (OTHER, format!("gone zqxbulk{i}mark"))
+            } else {
+                (ROOM, "kept words".to_owned())
+            };
+            Change::Message(message(&format!("$b{i}"), room, BOB, 10 + i as u64, &text))
+        })
+        .collect();
+    apply(&mut index, changes);
+    assert!(on_disk(&path, "zqxbulk0mark"));
+    index
+        .handle(Op::Forget {
+            room_id: OTHER.to_owned(),
+        })
+        .unwrap();
+    for i in [0, 2, count, count * 2 - 2] {
+        assert!(!on_disk(&path, &format!("zqxbulk{i}mark")), "{i} forgotten");
+    }
+    index
+        .conn
+        .execute("INSERT INTO fts (fts) VALUES ('integrity-check')", [])
+        .unwrap();
+    assert_eq!(find(&index, filter("gone")), Vec::<String>::new());
+    assert_eq!(find(&index, filter("kept")).len(), 100);
+    // Deletes one by one again afterwards.
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$late", ROOM, BOB, 1, "later zqxlatemark")),
+            Change::Redaction {
+                room_id: ROOM.to_owned(),
+                event_id: "$late".to_owned(),
+            },
+        ],
+    );
+    let secure: i64 = index
+        .conn
+        .query_row(
+            "SELECT v FROM fts_config WHERE k = 'secure-delete'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(secure, 1);
+    assert!(!on_disk(&path, "zqxlatemark"));
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn an_index_is_its_owners_alone() {
     let mut index = Index::in_memory().unwrap();
     assert!(
