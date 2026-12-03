@@ -1523,17 +1523,34 @@ fn ended_elsewhere(verification: &mut Verification, elsewhere: &SdkEndedElsewher
 }
 
 fn cancelled(verification: &mut Verification, info: &CancelInfo) {
-    cancelled_with(
-        verification,
-        info.reason(),
-        info.cancel_code(),
-        info.cancelled_by_us(),
-    );
+    cancelled_with(verification, info.cancel_code(), info.cancelled_by_us());
 }
 
-fn cancelled_with(verification: &mut Verification, reason: &str, code: &CancelCode, by_us: bool) {
+/// Why a verification was canceled, said by Dirac from the code alone: the
+/// reason another client writes is its own text, in its own spelling, and
+/// the SDK's is written for developers. None where the heading says it all.
+fn cancel_reason(code: &CancelCode) -> Option<&'static str> {
+    Some(match code {
+        CancelCode::Timeout => "It took too long.",
+        CancelCode::MismatchedSas => "The emoji or numbers did not match.",
+        CancelCode::UnknownMethod => "The two devices have no way of verifying in common.",
+        CancelCode::UserMismatch => "The code shown belongs to someone else.",
+        CancelCode::InvalidMessage
+        | CancelCode::UnexpectedMessage
+        | CancelCode::UnknownTransaction => {
+            "One device did not understand what the other sent. Try again."
+        }
+        CancelCode::MismatchedCommitment => {
+            "What one device sent did not match what it announced. Try again, and if it \
+             happens again, do not trust that device."
+        }
+        _ => return None,
+    })
+}
+
+fn cancelled_with(verification: &mut Verification, code: &CancelCode, by_us: bool) {
     verification.phase = VerificationPhase::Cancelled;
-    verification.cancel_reason = Some(reason.to_owned());
+    verification.cancel_reason = cancel_reason(code).map(ToOwned::to_owned);
     verification.cancelled_here = by_us;
     verification.keys_mismatched = *code == CancelCode::KeyMismatch;
     // The device that asked tells the others that one of them took it up.
@@ -2052,6 +2069,27 @@ mod tests {
             assert_eq!(v.cancel_reason, None);
             assert!(!v.cancelled_here);
         }
+    }
+
+    /// A cancellation says why in Dirac's words, from its code, whatever
+    /// text the other client sent; a plain cancel adds nothing to the
+    /// heading.
+    #[test]
+    fn a_cancellation_says_why_from_its_code() {
+        let mut v = shown(VerificationPhase::Compare);
+        cancelled_with(&mut v, &CancelCode::Timeout, false);
+        assert_eq!(v.phase, VerificationPhase::Cancelled);
+        assert_eq!(v.cancel_reason.as_deref(), Some("It took too long."));
+        assert!(!v.keys_mismatched);
+
+        let mut v = shown(VerificationPhase::Compare);
+        cancelled_with(&mut v, &CancelCode::User, true);
+        assert_eq!(v.cancel_reason, None);
+        assert!(v.cancelled_here);
+
+        let mut v = shown(VerificationPhase::Compare);
+        cancelled_with(&mut v, &CancelCode::KeyMismatch, false);
+        assert!(v.keys_mismatched);
     }
 
     /// The answers to a request are read from the homeserver's relations of

@@ -2025,7 +2025,8 @@ emojis?: Array<VerificationEmoji>,
  */
 decimals?: Array<number>,
 /**
- * Why it was cancelled, in English.
+ * Why it was cancelled, in English, said from its code; none when the
+ * code adds nothing to the phase.
  */
 cancelReason?: string,
 /**

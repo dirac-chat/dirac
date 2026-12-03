@@ -134,7 +134,8 @@ pub struct Verification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub decimals: Option<Vec<u16>>,
-    /// Why it was cancelled, in English.
+    /// Why it was cancelled, in English, said from its code; none when the
+    /// code adds nothing to the phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cancel_reason: Option<String>,
