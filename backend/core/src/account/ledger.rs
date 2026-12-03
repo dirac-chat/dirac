@@ -55,11 +55,14 @@
 //! they deliver only with the next sync), so they never raise a count the
 //! events give once they are all there. Until then (a room that is behind,
 //! encrypted or not, waiting for its history or past the most one receipt
-//! may fetch, and a room not counted yet) a room shows at least the
-//! homeserver's notification and highlight counts as the SDK holds them:
-//! what earlier versions showed, so no unread room shows zero and no mention
-//! is hidden while the history is missing. When the history makes the room
-//! exact, a homeserver that counted more gives way to the exact count.
+//! may fetch, and a room not counted yet) a room shows what its events give
+//! and, on top of that, the homeserver's notification and highlight counts
+//! as the SDK holds them less what the events held account for (what the
+//! homeserver's push rules make of them), its highlights only where
+//! messages that name the user show at all (`unread::floor`): v1.9.3's
+//! fallback, so no unread room shows zero and no mention is hidden while
+//! the history is missing. When the history makes the room exact, a
+//! homeserver that counted more gives way to the exact count.
 //!
 //! # One writer per room
 //!
@@ -80,7 +83,7 @@ use futures_util::{FutureExt, StreamExt, stream};
 use matrix_sdk::{
     Client, Room, RoomState, SendOutsideWasm, SyncOutsideWasm,
     event_cache::{PaginationStatus, RoomEventCache},
-    executor::spawn,
+    executor::{AbortHandle, spawn},
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
         events::{
@@ -102,8 +105,8 @@ use super::{
     matching::{Matcher, Me, same_room_notifiers},
     unread::{
         self, Counted, Counts, Edit, EditMemo, Revision, RoomKind, Rules, SCAN_LIMIT, Tallied,
-        Tally, latest_revision, peek, read_up_to, redaction_target, sdk_counts, server_counts,
-        thread_root, ts_of,
+        Tally, floor, latest_revision, peek, pushed, read_up_to, redaction_target, sdk_counts,
+        server_counts, specials_shown, thread_root, ts_of,
     },
 };
 use crate::util::{BoxStream, boxed, clamp_u32};
@@ -188,6 +191,8 @@ struct Entry {
     tallied: Tallied,
     revision: Option<(u64, OwnedEventId)>,
     encrypted: bool,
+    /// What the homeserver's push rules make of it.
+    pushed: Counts,
 }
 
 /// A reply in a thread, as the look found it.
@@ -198,6 +203,8 @@ struct Reply {
     revision: Option<(u64, OwnedEventId)>,
     counts: Counts,
     encrypted: bool,
+    /// What the homeserver's push rules make of it.
+    pushed: Counts,
     /// Met before the newest event of the last complete look: newer.
     fresh: bool,
 }
@@ -347,6 +354,11 @@ async fn look(
                         revision: used,
                         counts,
                         encrypted: peek.kind == "m.room.encrypted",
+                        pushed: if own {
+                            Counts::default()
+                        } else {
+                            pushed(event, &peek)
+                        },
                         fresh: exact_at.is_some() && !look.met_exact,
                     });
                 }
@@ -366,6 +378,7 @@ async fn look(
                 tallied: tally.event(event, &peek, revision),
                 revision: used,
                 encrypted: peek.kind == "m.room.encrypted",
+                pushed: pushed(event, &peek),
             });
             None
         })
@@ -571,8 +584,9 @@ impl Target {
 }
 
 /// How many events of history are fetched at most for one receipt of a
-/// room: past it, the room shows what was found, and at least the
-/// homeserver's counts, until it is read or the user scrolls back.
+/// room: past it, the room shows what was found, and the homeserver's
+/// counts it does not account for, until it is read or the user scrolls
+/// back.
 const CHASE_EVENTS: usize = 1000;
 /// How many events one page asks for. Homeservers may send fewer.
 const CHASE_PAGE: u16 = 100;
@@ -583,6 +597,11 @@ const CHASE_PAGE: u16 = 100;
 const CHASE_PAGES: u32 = 50;
 /// How many rooms are paged back at once.
 const CHASES_AT_ONCE: usize = 2;
+/// How long one call for a page may take at most. The SDK fetches the page
+/// again by itself when a sync replaced the place it was to go, and not
+/// every such request shows from outside: a call that takes longer is given
+/// up and counts as the rest of the position's pages.
+const CALL_AT_MOST: Duration = Duration::from_secs(30);
 /// How long the pacer leaves between two pages of history, across rooms.
 const PAGE_EVERY: Duration = Duration::from_secs(1);
 /// How long history waits after something the user did in a timeline.
@@ -615,9 +634,8 @@ pub(crate) struct Pacer {
     /// How long one action holds history at most: a timeline that never
     /// finishes building holds it no longer.
     hold_at_most: Duration,
-    /// Pages waiting, by (priority, order of arrival reversed), with when
-    /// each began to wait (ms).
-    waiting: Mutex<BTreeMap<(u64, u64), u64>>,
+    /// Pages waiting: one per room, the newest.
+    waiting: Mutex<Waiting>,
     arrivals: std::sync::atomic::AtomicU64,
     /// How long a page waits before it goes ahead of newer activity.
     waits_at_most: Duration,
@@ -629,6 +647,58 @@ pub(crate) struct Pacer {
     viewed: Mutex<HashMap<OwnedRoomId, u32>>,
     /// Where a room the user closed is announced, to be counted again.
     closed: broadcast::Sender<OwnedRoomId>,
+}
+
+/// The pages waiting for their turn, each by its key: (priority, order of
+/// arrival reversed), so the last key goes first. Kept in order by key and
+/// by age as well, so finding the page whose turn it is costs no pass over
+/// all of them, however many rooms wait.
+#[derive(Default)]
+struct Waiting {
+    /// By key, with when each began to wait (ms) and its room.
+    by_key: BTreeMap<(u64, u64), (u64, OwnedRoomId)>,
+    /// By when each began to wait, then by arrival.
+    by_age: BTreeMap<(u64, u64), (u64, u64)>,
+    by_room: HashMap<OwnedRoomId, (u64, u64)>,
+}
+
+impl Waiting {
+    /// Adds a page of the room, in place of the room's page waiting.
+    fn insert(&mut self, key: (u64, u64), since: u64, room_id: &RoomId) {
+        if let Some(old) = self.by_room.get(room_id).copied() {
+            self.remove(old);
+        }
+        self.by_key.insert(key, (since, room_id.to_owned()));
+        self.by_age.insert((since, u64::MAX - key.1), key);
+        self.by_room.insert(room_id.to_owned(), key);
+    }
+
+    fn remove(&mut self, key: (u64, u64)) {
+        if let Some((since, room_id)) = self.by_key.remove(&key) {
+            self.by_age.remove(&(since, u64::MAX - key.1));
+            if self.by_room.get(&room_id) == Some(&key) {
+                self.by_room.remove(&room_id);
+            }
+        }
+    }
+
+    fn contains(&self, key: (u64, u64)) -> bool {
+        self.by_key.contains_key(&key)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.by_key.len()
+    }
+
+    /// The page whose turn it is: the one that waited longest once it
+    /// waited `long` (ms); else the one with the latest activity.
+    fn first(&self, now: u64, long: u64) -> Option<(u64, u64)> {
+        match self.by_age.iter().next() {
+            Some((&(since, _), &key)) if since + long <= now => Some(key),
+            _ => self.by_key.keys().next_back().copied(),
+        }
+    }
 }
 
 fn now_ms() -> u64 {
@@ -702,20 +772,23 @@ impl Pacer {
         futures_util::future::select(notified, quiet).await;
     }
 
-    /// Waits until a page of history may be fetched, and holds one of the
-    /// places for a page under way until the returned guard goes: a page
-    /// that has its turn starts at once, so pages never bunch up behind a
-    /// full set of pages under way, nor start while the user acts.
-    async fn turn(self: &Arc<Self>, priority: u64) -> Slot {
+    /// Waits until a page of history for the room may be fetched, and holds
+    /// one of the places for a page under way until the returned guard
+    /// goes: a page that has its turn starts at once, so pages never bunch
+    /// up behind a full set of pages under way, nor start while the user
+    /// acts. A room waits once: a newer page of the room takes the place of
+    /// one waiting, which then gets no turn (`None`).
+    async fn turn(self: &Arc<Self>, room_id: &RoomId, priority: u64) -> Option<Slot> {
         let arrival = self
             .arrivals
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let key = (priority, u64::MAX - arrival);
-        self.waiting.lock().unwrap().insert(key, now_ms());
+        self.waiting.lock().unwrap().insert(key, now_ms(), room_id);
+        self.changed.notify_waiters();
         struct Leave<'a>(&'a Pacer, (u64, u64));
         impl Drop for Leave<'_> {
             fn drop(&mut self) {
-                self.0.waiting.lock().unwrap().remove(&self.1);
+                self.0.waiting.lock().unwrap().remove(self.1);
                 self.0.changed.notify_waiters();
             }
         }
@@ -724,6 +797,9 @@ impl Pacer {
             let notified = self.changed.notified();
             futures_util::pin_mut!(notified);
             notified.as_mut().enable();
+            if !self.waiting.lock().unwrap().contains(key) {
+                return None;
+            }
             if !*self.open.borrow() {
                 notified.await;
                 continue;
@@ -751,16 +827,11 @@ impl Pacer {
             }
             // The page that waited longest goes first once it waited too
             // long; else the one with the latest activity.
-            let first = {
-                let waiting = self.waiting.lock().unwrap();
-                let long = self.waits_at_most.as_millis() as u64;
-                waiting
-                    .iter()
-                    .filter(|(_, since)| *since + long <= now)
-                    .min_by_key(|(key, since)| (**since, std::cmp::Reverse(key.1)))
-                    .map(|(key, _)| *key)
-                    .or_else(|| waiting.keys().next_back().copied())
-            };
+            let first = self
+                .waiting
+                .lock()
+                .unwrap()
+                .first(now, self.waits_at_most.as_millis() as u64);
             if first != Some(key) {
                 // Waiting long enough puts a page first without a change.
                 Self::changed_within(notified, 1_000).await;
@@ -784,7 +855,7 @@ impl Pacer {
                 continue;
             }
             *self.next.lock().unwrap() = now + self.interval.as_millis() as u64;
-            return Slot(self.clone());
+            return Some(Slot(self.clone()));
         }
     }
 }
@@ -873,9 +944,15 @@ struct Chases {
     retry: Duration,
     /// A room whose paging back ended, to be counted again.
     ended: broadcast::Sender<OwnedRoomId>,
+    /// Per room, the run under way and its number: a run that no longer
+    /// serves its room is aborted, with its turn and its fetch.
+    runs: Arc<Mutex<HashMap<OwnedRoomId, (u64, AbortHandle)>>>,
+    /// How long one call for a page may take (ms); see `CALL_AT_MOST`.
+    call_at_most: std::sync::atomic::AtomicU64,
     pacer: Arc<Pacer>,
     /// The runs under way. Each holds its room's event cache, and with it
-    /// the account's stores: they stop with the account.
+    /// the account's stores: they are aborted with the account, the same
+    /// way as one that no longer serves its room.
     tasks: super::Tasks,
 }
 
@@ -886,6 +963,8 @@ impl Default for Chases {
             chased: Arc::default(),
             generations: std::sync::atomic::AtomicU64::new(0),
             retry: RETRY_AFTER,
+            runs: Arc::default(),
+            call_at_most: std::sync::atomic::AtomicU64::new(CALL_AT_MOST.as_millis() as u64),
             pacer: Arc::new(Pacer::new(PAGE_EVERY, ended.clone())),
             ended,
             tasks: super::Tasks::default(),
@@ -916,6 +995,7 @@ impl Chases {
         let entry = chased.entry(room_id.to_owned()).or_insert_with(fresh);
         if entry.0 != *position {
             *entry = fresh();
+            self.abort(room_id);
         }
         if entry.1.running || chase_spent(&entry.1) {
             return None;
@@ -926,7 +1006,27 @@ impl Chases {
 
     /// Stops paging the room back: it is exact, or gone.
     fn stop(&self, room_id: &RoomId) {
-        self.chased.lock().unwrap().remove(room_id);
+        if self.chased.lock().unwrap().remove(room_id).is_some() {
+            self.abort(room_id);
+        }
+    }
+
+    /// Aborts the room's run, if one is under way: its turn and its fetch
+    /// go with it (the SDK's own tries of a page run inside the fetch).
+    fn abort(&self, room_id: &RoomId) {
+        if let Some((_, run)) = self.runs.lock().unwrap().remove(room_id) {
+            run.abort();
+        }
+    }
+
+    /// Stops paging back for good: the account stopped. Every run is
+    /// aborted as one that no longer serves its room is, and none starts.
+    fn stop_all(&self) {
+        self.tasks.stop();
+        self.chased.lock().unwrap().clear();
+        for (_, (_, run)) in self.runs.lock().unwrap().drain() {
+            run.abort();
+        }
     }
 
     /// Pages the room back until its target is held, a run's worth at a
@@ -936,11 +1036,15 @@ impl Chases {
             return;
         };
         let room_id = room_id.to_owned();
+        let room_id_kept = room_id.clone();
         let pacer = self.pacer.clone();
         let chased = self.chased.clone();
         let ended = self.ended.clone();
         let retry = self.retry;
-        self.tasks.keep(spawn(async move {
+        let runs = self.runs.clone();
+        let call_at_most =
+            Duration::from_millis(self.call_at_most.load(std::sync::atomic::Ordering::Relaxed));
+        let run = spawn(async move {
             let mut how = How::Short { fetched: 0 };
             let mut fetched = 0;
             loop {
@@ -961,8 +1065,12 @@ impl Chases {
                 }
                 // Each page waits its turn: after the room list, behind
                 // what the user does, a few at a time, the rooms with the
-                // latest activity first.
-                let _slot = pacer.turn(target.priority).await;
+                // latest activity first. A run that stops serving the room
+                // is aborted, and leaves the queue with it.
+                let Some(_slot) = pacer.turn(&room_id, target.priority).await else {
+                    how = How::Cancelled;
+                    break;
+                };
                 if !Self::current(&chased, &room_id, generation) {
                     how = How::Cancelled;
                     break;
@@ -971,22 +1079,43 @@ impl Chases {
                     how = How::Yielded;
                     break;
                 }
-                // The SDK fetches the page again by itself when a sync
-                // replaced the place it was to go; each try counts.
-                let page = page_back(&cache, || {
-                    Self::paged(&chased, &room_id, generation, 0);
-                    !Self::spent(&chased, &room_id, generation)
-                })
-                .await;
+                // The call counts before it can reach the homeserver. The
+                // SDK fetches the page again by itself when a sync replaced
+                // the place it was to go; each try that shows counts too,
+                // and a call that takes too long counts as all the pages
+                // left. A run that stops serving the room is aborted, and
+                // the fetch with it.
+                Self::paged(&chased, &room_id, generation, 1, 0);
+                let page = {
+                    let fetch = page_back(&cache, || {
+                        Self::paged(&chased, &room_id, generation, 1, 0);
+                        Self::current(&chased, &room_id, generation)
+                            && !Self::spent(&chased, &room_id, generation)
+                    });
+                    let late = sleep(call_at_most);
+                    futures_util::pin_mut!(fetch, late);
+                    match futures_util::future::select(fetch, late).await {
+                        futures_util::future::Either::Left((page, _)) => page,
+                        futures_util::future::Either::Right(_) => {
+                            tracing::debug!(room = %room_id, "a page of history took too long");
+                            Self::paged(&chased, &room_id, generation, CHASE_PAGES, 0);
+                            break;
+                        }
+                    }
+                };
                 let Some(page) = page else {
-                    // Retried until the room's pages were used up.
+                    // Retried until the room's pages were used up, or no
+                    // longer the room's.
+                    if !Self::current(&chased, &room_id, generation) {
+                        how = How::Cancelled;
+                    }
                     break;
                 };
                 match page {
                     Ok(outcome) if !outcome.reached_start => {
                         let events = outcome.events.len();
                         fetched += events;
-                        Self::paged(&chased, &room_id, generation, events);
+                        Self::paged(&chased, &room_id, generation, 0, events);
                         // The count climbs page by page.
                         if events > 0 {
                             let _ = ended.send(room_id.clone());
@@ -1026,8 +1155,33 @@ impl Chases {
             } else {
                 Self::finish(&chased, &room_id, generation, how, false);
             }
+            {
+                let mut runs = runs.lock().unwrap();
+                if runs
+                    .get(&room_id)
+                    .is_some_and(|(run, _)| *run == generation)
+                {
+                    runs.remove(&room_id);
+                }
+            }
             let _ = ended.send(room_id);
-        }));
+        });
+        // A newer position may have taken the room meanwhile: then this run
+        // is aborted at once, as it would have been.
+        let handle = run.abort_handle();
+        if Self::current(&self.chased, &room_id_kept, generation) {
+            let replaced = self
+                .runs
+                .lock()
+                .unwrap()
+                .insert(room_id_kept, (generation, handle));
+            if let Some((_, older)) = replaced {
+                older.abort();
+            }
+        } else {
+            handle.abort();
+        }
+        self.tasks.keep(run);
     }
 
     /// Whether this run is still the room's.
@@ -1046,12 +1200,12 @@ impl Chases {
         )
     }
 
-    /// Records a page fetched by the run.
-    fn paged(chased: &Chased, room_id: &RoomId, generation: u64, events: usize) {
+    /// Records pages asked for by the run, and events they brought.
+    fn paged(chased: &Chased, room_id: &RoomId, generation: u64, pages: u32, events: usize) {
         if let Some((_, chase)) = chased.lock().unwrap().get_mut(room_id)
             && chase.generation == generation
         {
-            chase.pages += 1;
+            chase.pages = chase.pages.saturating_add(pages);
             chase.events += events;
         }
     }
@@ -1158,10 +1312,12 @@ impl How {
 /// Each room's unread state, for every consumer; see the module's
 /// documentation.
 /// The homeserver's counts for a room as last given, not taking a drop to
-/// nothing for the same receipt.
+/// nothing for the same read position.
 struct High {
+    /// The read position they were given for: the SDK's receipt, and the
+    /// stored receipts for the room as a whole once a count read them.
     receipt: Option<OwnedEventId>,
-    redactions: usize,
+    unthreaded: Option<Vec<OwnedEventId>>,
     server: Counts,
 }
 
@@ -1231,7 +1387,7 @@ impl Book {
     /// stopped (logout, shutdown). A run waiting for its turn would
     /// otherwise hold its room's event cache, and with it the client.
     pub(crate) fn stop(&self) {
-        self.chases.tasks.stop();
+        self.chases.stop_all();
     }
 
     /// Tests: the runs paging back that are kept.
@@ -1255,7 +1411,12 @@ impl Book {
         }
         let unread = room.unread_notification_counts();
         let held = sdk_counts(room);
-        let counts = held.at_least(self.server_high(room, server_counts(room), None));
+        let counts = sdk_floor(
+            room,
+            rules,
+            held,
+            self.server_high(room, server_counts(room), None),
+        );
         Counting {
             counts,
             kind: RoomKind {
@@ -1347,29 +1508,37 @@ impl Book {
         self.server_high.lock().unwrap().remove(room_id);
     }
 
-    /// The homeserver's counts for the room as last given: the SDK's copy
-    /// of them drops to nothing now and then (a sliding sync response
-    /// without them) and comes back with the next, and a count must not step
-    /// down with it. Nothing is taken as it is when the account's receipt
-    /// moved, or when a look met more redactions (`redactions`) than the one
-    /// before (the homeserver may stop counting a redacted message); any
-    /// other number always (the homeserver corrects its count).
-    fn server_high(&self, room: &Room, now: Counts, redactions: Option<usize>) -> Counts {
+    /// The homeserver's counts for the room as last given. The SDK makes a
+    /// count a sliding sync response leaves out a zero (`UnreadNotificationsCount`
+    /// in `matrix-sdk-base`'s `sync.rs`), so a zero from it is either; it is
+    /// told apart by the read position: a zero is taken only when a receipt
+    /// that defines where the room was read moved since the last number
+    /// (`unthreaded`: the stored receipts for the room as a whole, as the
+    /// count read them; `None` where they were not read). Any other number
+    /// is taken always (the homeserver corrects its count). A redaction
+    /// alone never makes a zero real: Tuwunel and Continuwuity count a
+    /// redacted message until it is read, and Synapse gives no counts over
+    /// sliding sync.
+    fn server_high(&self, room: &Room, now: Counts, unthreaded: Option<&[OwnedEventId]>) -> Counts {
         let receipt = room.read_receipts().latest_active.map(|r| r.event_id);
         let mut highs = self.server_high.lock().unwrap();
         let high = highs.entry(room.room_id().to_owned()).or_insert(High {
             receipt: receipt.clone(),
-            redactions: 0,
+            unthreaded: unthreaded.map(ToOwned::to_owned),
             server: now,
         });
-        if high.receipt != receipt || redactions.is_some_and(|seen| seen > high.redactions) {
-            high.receipt = receipt;
-            high.server = now;
-        } else if now != Counts::default() {
+        let moved = high.receipt != receipt
+            || unthreaded.is_some_and(|now| {
+                high.unthreaded
+                    .as_deref()
+                    .is_some_and(|before| before != now)
+            });
+        if moved || now != Counts::default() {
             high.server = now;
         }
-        if let Some(seen) = redactions {
-            high.redactions = seen;
+        high.receipt = receipt;
+        if let Some(unthreaded) = unthreaded {
+            high.unthreaded = Some(unthreaded.to_owned());
         }
         high.server
     }
@@ -1507,10 +1676,15 @@ impl Book {
             highlights: clamp_u32(unread.highlight_count),
         };
         let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
-            // Nothing to count from: what the SDK counts, and at least the
-            // homeserver's counts.
+            // Nothing to count from: what the SDK counts, and the
+            // homeserver's counts it does not account for.
             let held = sdk_counts(room);
-            let counts = held.at_least(self.server_high(room, server_counts(room), None));
+            let counts = sdk_floor(
+                room,
+                rules,
+                held,
+                self.server_high(room, server_counts(room), None),
+            );
             return Some(Counting {
                 counts,
                 kind,
@@ -1668,6 +1842,7 @@ impl Book {
                             revision: entry.revision.map(|(_, id)| id),
                             edit: None,
                             encrypted: entry.encrypted,
+                            pushed: entry.pushed,
                         });
                     }
                 }
@@ -1815,6 +1990,7 @@ impl Book {
                         revision: reply.revision.map(|(_, id)| id),
                         edit: None,
                         encrypted: reply.encrypted,
+                        pushed: reply.pushed,
                     });
                 }
             }
@@ -1835,9 +2011,11 @@ impl Book {
         });
 
         // The look's findings are newer than what the ledger kept; one that
-        // counts nothing takes the place of what was kept for the event.
+        // counts nothing takes the place of what was kept for the event. One
+        // that counts nothing by the rules here but that the homeserver
+        // counts stays: it is part of the homeserver's counts.
         for entry in kept.into_iter().chain(found) {
-            if entry.counts == Counts::default() {
+            if entry.counts == Counts::default() && entry.pushed == Counts::default() {
                 ledger.entries.remove(&entry.id);
             } else {
                 ledger.entries.insert(entry.id.clone(), entry);
@@ -1856,15 +2034,21 @@ impl Book {
             let receipt = ledger.position.as_ref().and_then(|p| p.receipt.clone());
             // Until the history is there (it is fetched, it waits for its
             // turn, it failed, or it reached the most one receipt may
-            // fetch), at least the homeserver's counts, encrypted or not, as
-            // it sends them now (it lowers them when it counted too much).
-            // Taken as they are: which redacted message it still counts
-            // (Tuwunel and Continuwuity count one until it is read, Synapse
-            // does not) cannot be told, and taking one off the wrong message
-            // could hide a mention.
+            // fetch), what the events give and the homeserver's counts they
+            // do not account for, encrypted or not, as it sends them now (it
+            // lowers them when it counted too much): v1.9.3's fallback
+            // (`unread::floor`). Taken as they are: which redacted message
+            // it still counts (Tuwunel and Continuwuity count one until it
+            // is read, Synapse does not) cannot be told, and taking one off
+            // the wrong message could hide a mention.
             let held = counts;
-            counts =
-                counts.at_least(self.server_high(room, look.server, Some(look.redacted.len())));
+            let known = ledger
+                .entries
+                .values()
+                .fold(Counts::default(), |sum, entry| sum.plus(entry.pushed));
+            let unthreaded = ledger.position.as_ref().map(|p| p.unthreaded.as_slice());
+            let server = self.server_high(room, look.server, unthreaded);
+            counts = floor(held, known, server, specials_shown(rules, room_id.as_str()));
             floored = counts != held;
             if muted {
                 self.chases.stop(room_id);
@@ -2190,6 +2374,18 @@ pub(super) async fn drive(
             })
             .await;
     }
+}
+
+/// `unread::floor` over what the SDK counts from the events it holds: it
+/// counts them by the homeserver's push rules, so they account for as much
+/// of the homeserver's counts.
+fn sdk_floor(room: &Room, rules: &Rules, held: Counts, server: Counts) -> Counts {
+    floor(
+        held,
+        held,
+        server,
+        specials_shown(rules, room.room_id().as_str()),
+    )
 }
 
 /// The unread state of a room as the protocol carries it, from a count.

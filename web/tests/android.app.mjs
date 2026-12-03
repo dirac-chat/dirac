@@ -31,6 +31,7 @@ import { startRtcProxy } from './support/rtcProxy.mjs';
 import { scrubber } from './support/scrub.mjs';
 import { HIDE_SECRETS, captureFailure, sameSecret, secretMatches } from './support/secrets.mjs';
 import { within } from './support/bounded.mjs';
+import { authorityOutcome, authorityScript, leftByRun } from './support/androidDevice.mjs';
 
 /** How long each step of a failure's diagnostics may take. */
 const DIAGNOSTIC_WAIT = 15_000;
@@ -191,14 +192,51 @@ const asRoot = async (commands) => {
   }
 };
 // The test authority is taken off the device however the run ends, from
-// the moment it is there; one the device had already under the same name is
-// never replaced (the run stops instead).
+// the moment this run put it there. The suite's own, found there already
+// (a run killed outright cannot take it away), is used as it is and left;
+// another one under the same name is never replaced (the run stops).
 let authorityPlaced = false;
 const removeAuthority = async () => {
   if (!authorityPlaced) return;
   await asRoot(`rm -f ${userAuthority}`);
   authorityPlaced = false;
 };
+// What shared storage held when the run started: what the run saved or put
+// there is taken away when it ends, and nothing else (the emulators are
+// shared, and the saved files filled their data partitions).
+const listShared = () =>
+  adb('shell', 'find /sdcard/ -type f 2>/dev/null; true')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+const sharedBefore = listShared();
+const removeSaved = () => {
+  const left = leftByRun(sharedBefore, listShared());
+  left.forEach((path) => adb('shell', 'rm', '-f', `'${path.replaceAll("'", "'\\''")}'`));
+  if (left.length > 0) console.log(`removed what the run saved: ${left.length} files`);
+};
+// Everything the run leaves goes, once, however it ends: at its end, on a
+// failure, and when it is stopped (`timeout` sends SIGTERM; only SIGKILL
+// cannot be answered, which the reuse of the suite's own authority covers).
+let cleaned = false;
+const cleanDevice = async () => {
+  if (cleaned) return;
+  cleaned = true;
+  try {
+    removeSaved();
+  } catch (error) {
+    console.error(`what the run saved may still be on the device: ${error.message}`);
+  }
+  await removeAuthority().catch((error) => {
+    console.error(`the test authority is still on the device: ${error.message}`);
+  });
+};
+['SIGTERM', 'SIGINT', 'SIGHUP'].forEach((signal) => {
+  process.once(signal, () => {
+    console.error(`stopped by ${signal}: taking away what the run left on the device`);
+    cleanDevice().finally(() => process.exit(1));
+  });
+});
 const { phone, page } = await (async () => {
   try {
     if (tlsStep) {
@@ -209,15 +247,15 @@ const { phone, page } = await (async () => {
       const pushed = '/data/local/tmp/dirac-test-ca.pem';
       adb('push', tlsAuthority, pushed);
       const placing = await asRoot(
-        `if [ -e ${userAuthority} ] && ! cmp -s ${pushed} ${userAuthority}; then echo occupied; exit 0; fi; mkdir -p ${userAuthorities} && chown system:system ${userAuthorities} && chmod 755 ${userAuthorities} && cp ${pushed} ${userAuthority} && echo placed && chown system:system ${userAuthority} && chmod 644 ${userAuthority} && restorecon -R ${userAuthorities}`
+        authorityScript({
+          pushed,
+          target: userAuthority,
+          prepare: `mkdir -p ${userAuthorities} && chown system:system ${userAuthorities} && chmod 755 ${userAuthorities}`,
+          seal: (file) => `chown system:system '${file}' && chmod 644 '${file}'`,
+          settle: `restorecon -R ${userAuthorities}`,
+        })
       );
-      authorityPlaced = placing.includes('placed');
-      if (placing.includes('occupied')) {
-        throw new Error(
-          `${userAuthority} holds another certificate authority of this device; the https step does not replace it`
-        );
-      }
-      if (!authorityPlaced) throw new Error(`the test authority was not installed: ${placing}`);
+      authorityPlaced = authorityOutcome(placing, { target: userAuthority, serial }).installed;
       adb('shell', 'am', 'force-stop', pkg);
       adb('shell', 'am', 'start', '-n', `${pkg}/.MainActivity`);
       await new Promise((resolve) => {
@@ -230,7 +268,7 @@ const { phone, page } = await (async () => {
     const webview = await found.webView({ pkg });
     return { phone: found, page: await webview.page() };
   } catch (error) {
-    await removeAuthority().catch(() => undefined);
+    await cleanDevice();
     throw error;
   }
 })();
@@ -1590,9 +1628,7 @@ try {
       setTimeout(resolve, 10_000).unref();
     }),
   ]);
-  await removeAuthority().catch((error) => {
-    console.error(`the test authority is still on the device: ${error.message}`);
-  });
+  await cleanDevice();
   proxy?.close();
 }
 process.exit(process.exitCode ?? 0);

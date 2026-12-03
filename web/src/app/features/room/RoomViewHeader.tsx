@@ -40,6 +40,8 @@ import {
   useRoomsNotificationPreferencesContext,
 } from '../../hooks/useRoomsNotificationPreferences';
 import { RoomPinMenu } from './room-pin-menu';
+import { RoomMentionsMenu } from './room-mentions-menu/RoomMentionsMenu';
+import { JumpToTime } from './jump-to-time';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -68,6 +70,7 @@ type RoomMenuProps = {
 const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
   ({ room, canInvite, requestClose }, ref) => {
     const command = useCommand();
+    const { navigateRoom } = useRoomNavigate();
     const [invitePrompt, setInvitePrompt] = useState(false);
     const openSettings = useOpenRoomSettings();
     const spaceId = useSpaceIdOptionally();
@@ -174,6 +177,34 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
               Room Settings
             </Text>
           </MenuItem>
+          <UseStateProvider initial={false}>
+            {(promptJump, setPromptJump) => (
+              <>
+                <MenuItem
+                  onClick={() => setPromptJump(true)}
+                  size="300"
+                  after={<Icon size="100" src={Icons.RecentClock} />}
+                  radii="300"
+                  aria-pressed={promptJump}
+                >
+                  <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+                    Jump to Time
+                  </Text>
+                </MenuItem>
+                {promptJump && (
+                  <JumpToTime
+                    roomId={room.roomId}
+                    onSubmit={(eventId) => {
+                      setPromptJump(false);
+                      navigateRoom(room.roomId, eventId);
+                      requestClose();
+                    }}
+                    onCancel={() => setPromptJump(false)}
+                  />
+                )}
+              </>
+            )}
+          </UseStateProvider>
         </Box>
         <Line variant="Surface" size="300" />
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
@@ -238,9 +269,9 @@ export function RoomViewHeader({
   const [chatOpen, setChatOpen] = useAtom(callChatAtom);
   const mediaUrl = useMediaUrl();
   const screenSize = useScreenSizeContext();
-  const { navigateRoom } = useRoomNavigate();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [pinMenuAnchor, setPinMenuAnchor] = useState<RectCords>();
+  const [mentionsMenuAnchor, setMentionsMenuAnchor] = useState<RectCords>();
 
   const { name, topic } = room;
   const avatarUrl = mediaUrl(roomAvatarMxc(room, direct), 96);
@@ -369,26 +400,6 @@ export function RoomViewHeader({
             offset={4}
             tooltip={
               <Tooltip>
-                <Text>Search in {`${direct ? '@' : '#'}${name}`}</Text>
-              </Tooltip>
-            }
-          >
-            {(triggerRef) => (
-              <IconButton
-                fill="None"
-                ref={triggerRef}
-                onClick={handleSearchClick}
-                aria-label="Search in this room"
-              >
-                <Icon size="400" src={Icons.Search} />
-              </IconButton>
-            )}
-          </TooltipProvider>
-          <TooltipProvider
-            position="Bottom"
-            offset={4}
-            tooltip={
-              <Tooltip>
                 <Text>Pinned Messages</Text>
               </Tooltip>
             }
@@ -443,15 +454,82 @@ export function RoomViewHeader({
               >
                 <RoomPinMenu
                   roomId={room.roomId}
+                  encrypted={room.encrypted}
                   pinnedEventIds={pinnedEventIds}
                   canPinEvent={canPinEvent}
                   direct={direct}
-                  onOpen={(eventId) => navigateRoom(room.roomId, eventId)}
                   requestClose={() => setPinMenuAnchor(undefined)}
                 />
               </FocusTrap>
             }
           />
+          <TooltipProvider
+            position="Bottom"
+            offset={4}
+            tooltip={
+              <Tooltip>
+                <Text>Recent Mentions</Text>
+              </Tooltip>
+            }
+          >
+            {(triggerRef) => (
+              <IconButton
+                fill="None"
+                onClick={(evt: React.MouseEvent<HTMLButtonElement>) =>
+                  setMentionsMenuAnchor(evt.currentTarget.getBoundingClientRect())
+                }
+                ref={triggerRef}
+                aria-label="Recent mentions"
+                aria-pressed={!!mentionsMenuAnchor}
+              >
+                <Icon size="400" src={Icons.MessageUnread} filled={!!mentionsMenuAnchor} />
+              </IconButton>
+            )}
+          </TooltipProvider>
+          <PopOut
+            anchor={mentionsMenuAnchor}
+            position="Bottom"
+            content={
+              <FocusTrap
+                focusTrapOptions={{
+                  initialFocus: false,
+                  returnFocusOnDeactivate: false,
+                  onDeactivate: () => setMentionsMenuAnchor(undefined),
+                  clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                  allowOutsideClick: drawerAwareAllowOutsideClick,
+                  isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
+                  isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
+                  escapeDeactivates: stopPropagation,
+                }}
+              >
+                <RoomMentionsMenu
+                  room={room}
+                  direct={direct}
+                  requestClose={() => setMentionsMenuAnchor(undefined)}
+                />
+              </FocusTrap>
+            }
+          />
+          <TooltipProvider
+            position="Bottom"
+            offset={4}
+            tooltip={
+              <Tooltip>
+                <Text>Search in {`${direct ? '@' : '#'}${name}`}</Text>
+              </Tooltip>
+            }
+          >
+            {(triggerRef) => (
+              <IconButton
+                fill="None"
+                ref={triggerRef}
+                onClick={handleSearchClick}
+                aria-label="Search in this room"
+              >
+                <Icon size="400" src={Icons.Search} />
+              </IconButton>
+            )}
+          </TooltipProvider>
           <TooltipProvider
             position="Bottom"
             offset={4}

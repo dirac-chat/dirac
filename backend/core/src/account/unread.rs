@@ -112,14 +112,6 @@ impl Counts {
             mentions: self.mentions.saturating_add(other.mentions),
         }
     }
-
-    pub(super) fn at_least(self, other: Counts) -> Counts {
-        Counts {
-            messages: self.messages.max(other.messages),
-            notifications: self.notifications.max(other.notifications),
-            mentions: self.mentions.max(other.mentions),
-        }
-    }
 }
 
 /// The level a room's messages are at: the room's own, or the default for
@@ -557,15 +549,35 @@ impl<'a> Tally<'a> {
             if !replacing {
                 continue;
             }
-            if let Some(edit) = edits.iter().max_by(|a, b| a.order().cmp(&b.order())) {
+            // What is kept goes by the newest edit that may replace the
+            // message, never by one the chain rejects (another sender's),
+            // also when both come in one batch; and its sender is the
+            // message's author's where the message is held.
+            let newest = edits
+                .iter()
+                .filter(|edit| {
+                    !matches!(
+                        chain.as_ref().map(|chain| chain.check(edit, true)),
+                        Some(Checked::Invalid)
+                    )
+                })
+                .max_by(|a, b| a.order().cmp(&b.order()));
+            if let Some(edit) = newest {
+                let author = chain.as_ref().map_or_else(
+                    || edit.sender.clone(),
+                    |chain| chain.original.sender.clone(),
+                );
                 let done = Counted {
                     id: target.clone(),
                     root: None,
                     ts: edit.ts,
                     counts: these,
                     revision: Some(edit.id.clone()),
-                    edit: Some((edit.sender.clone(), edit.content.clone())),
+                    edit: Some((author, edit.content.clone())),
                     encrypted: edit.event_type == "m.room.encrypted",
+                    // The homeserver counts no edit: its default rules
+                    // suppress them (`.m.rule.suppress_edits`).
+                    pushed: Counts::default(),
                 };
                 if settled {
                     fresh.insert(target, (key, done.clone()));
@@ -925,11 +937,9 @@ pub(crate) struct ReadMarks {
 /// What marking a room as read is to do.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum MarkRead {
-    /// Nothing is unread: no marks are sent.
-    Nothing,
     /// Send these marks.
     Marks(ReadMarks),
-    /// The room is unread, but none of its events can carry a receipt.
+    /// None of the room's events can carry a receipt.
     NoTarget,
 }
 
@@ -952,12 +962,8 @@ const READ_PAGE: u16 = 20;
 /// Finds where marking a room as read puts its marks: on what is held, the
 /// newest the sync and the event cache have; only when that is not enough,
 /// on what paging back brings in. Paged events go before the held ones, so a
-/// mark never lands on an event older than what the sync delivered. A room
-/// with nothing unread makes no request at all.
-pub(crate) async fn mark_read(unread: bool, source: &impl ReadSource) -> MarkRead {
-    if !unread {
-        return MarkRead::Nothing;
-    }
+/// mark never lands on an event older than what the sync delivered.
+pub(crate) async fn mark_read(source: &impl ReadSource) -> MarkRead {
     let mut marks = source.held().await;
     for _ in 0..READ_PAGES {
         // The receipt alone could do, but a room that holds only thread
@@ -1061,6 +1067,66 @@ pub(crate) struct Counted {
     /// Still waiting to be decrypted: the list of messages shows it again
     /// once it is, though it counts the same.
     pub encrypted: bool,
+    /// What the homeserver's push rules make of it (`pushed`): the part of
+    /// the homeserver's counts it accounts for.
+    pub pushed: Counts,
+}
+
+/// What the homeserver's push rules make of an event, as the SDK worked it
+/// out with the account's push rules: what the homeserver's counts take in
+/// for it. A redacted event takes in nothing here.
+pub(crate) fn pushed(event: &TimelineEvent, peek: &Peek) -> Counts {
+    if peek.unsigned.redacted_because.is_some() {
+        return Counts::default();
+    }
+    let actions = event.push_actions().unwrap_or_default();
+    let notify = actions.iter().any(|a| a.should_notify());
+    Counts {
+        messages: u32::from(notify),
+        notifications: u32::from(notify),
+        mentions: u32::from(actions.iter().any(|a| a.is_highlight())),
+    }
+}
+
+/// Whether messages that name the user show at all in the room by the
+/// rules: the room's own level for them, or any of the account's.
+pub(crate) fn specials_shown(rules: &Rules, room_id: &str) -> bool {
+    use dirac_protocol::notifications::SpecialLevel::Disable;
+    match rules.room(room_id).and_then(|rule| rule.special) {
+        Some(level) => level != Disable,
+        None => {
+            let specials = &rules.rules.specials;
+            [
+                specials.user_mention,
+                specials.display_name,
+                specials.username,
+                specials.room_mention,
+                specials.at_room,
+                specials.keyword,
+            ]
+            .into_iter()
+            .any(|level| level != Disable)
+        }
+    }
+}
+
+/// The counts of a room whose events do not reach back to where it was
+/// read, as v1.9.3 made them: what its events give (`held`), and on top of
+/// that what the homeserver counted that they do not account for (`known`:
+/// what its push rules make of them). Its highlights only where messages
+/// that name the user show at all (`specials`).
+pub(crate) fn floor(held: Counts, known: Counts, server: Counts, specials: bool) -> Counts {
+    let notifications = server.notifications.saturating_sub(known.notifications);
+    let mentions = if specials {
+        server.mentions.saturating_sub(known.mentions)
+    } else {
+        0
+    };
+    held.plus(Counts {
+        messages: notifications,
+        notifications,
+        mentions,
+    })
 }
 
 /// What a message as it reads now (`content`: its latest revision) adds to
@@ -1519,23 +1585,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_read_room_is_marked_without_a_request() {
-        let room = Scripted::default();
-        room.pages
-            .borrow_mut()
-            .push_back((vec![message("$a", None)], true));
-        assert_eq!(mark_read(false, &room).await, MarkRead::Nothing);
-        assert_eq!(room.requests.get(), 0);
-    }
-
-    #[tokio::test]
     async fn the_held_events_are_marked_without_a_request() {
         let room = Scripted::default();
         room.held
             .borrow_mut()
             .extend([message("$new", None), message("$old", None)]);
         assert_eq!(
-            mark_read(true, &room).await,
+            mark_read(&room).await,
             MarkRead::Marks(marks(Some("$new"), Some("$new")))
         );
         assert_eq!(room.requests.get(), 0);
@@ -1551,7 +1607,7 @@ mod tests {
             (vec![message("$b", None), message("$a", None)], true),
         ]);
         assert_eq!(
-            mark_read(true, &room).await,
+            mark_read(&room).await,
             MarkRead::Marks(marks(Some("$b"), Some("$b")))
         );
         assert_eq!(room.requests.get(), 2);
@@ -1569,7 +1625,7 @@ mod tests {
             .borrow_mut()
             .push_back((vec![message("$older", None), message("$root", None)], true));
         assert_eq!(
-            mark_read(true, &room).await,
+            mark_read(&room).await,
             MarkRead::Marks(marks(Some("$reply"), Some("$older")))
         );
         assert_eq!(room.requests.get(), 1);
@@ -1579,13 +1635,13 @@ mod tests {
     async fn an_unread_room_without_events_is_not_reported_marked() {
         let room = Scripted::default();
         room.pages.borrow_mut().push_back((vec![], false));
-        assert_eq!(mark_read(true, &room).await, MarkRead::NoTarget);
+        assert_eq!(mark_read(&room).await, MarkRead::NoTarget);
         // Empty pages that keep leading further stop after a few.
         let room = Scripted::default();
         room.pages
             .borrow_mut()
             .extend(std::iter::repeat_with(|| (vec![], true)).take(20));
-        assert_eq!(mark_read(true, &room).await, MarkRead::NoTarget);
+        assert_eq!(mark_read(&room).await, MarkRead::NoTarget);
         assert_eq!(room.requests.get(), READ_PAGES);
     }
 

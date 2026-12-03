@@ -27,7 +27,15 @@ test('the old index held open by an older tab is removed once it lets go', async
     },
     1
   );
-  await settle(50);
+  // However slow the machine, the third try comes: it is waited for, up to
+  // a deadline, rather than expected within a fixed time.
+  const deadline = Date.now() + 5_000;
+  while (done === 0 && Date.now() < deadline) {
+    // eslint-disable-next-line no-await-in-loop
+    await settle(5);
+  }
+  // Removed: nothing more is tried.
+  await settle(20);
   assert.equal(tries, 3);
   assert.equal(done, 1);
 });

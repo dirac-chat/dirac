@@ -5,8 +5,8 @@
 use dirac_protocol::{
     BackendError,
     crypto::{
-        BackupInfo, EnableRecoveryParams, KeyBackup, KeyBackupState, KeyChangeParams, RecoveryKey,
-        RestoreProgress, RestoredBackup,
+        BackupInfo, DisableRecoveryPlan, EnableRecoveryParams, KeyBackup, KeyBackupState,
+        KeyChangeParams, RecoveryKey, RestoreProgress, RestoredBackup,
     },
 };
 use futures_util::{StreamExt, stream::select_all};
@@ -307,14 +307,48 @@ impl Active {
         }
     }
 
-    /// Turns recovery and the key backup off for the account.
-    pub(super) async fn disable_recovery(&self) -> Result<()> {
+    /// What `disable_recovery` would delete now, read from the homeserver
+    /// once: the backup it has, unless recovery is turned off already, in
+    /// which case nothing is done. A turn off that stopped half way deletes
+    /// the backup too, whether the one it recorded or one another client made
+    /// since, which is turned off as any other. Where the turn off would
+    /// fail, naming the backup says too much, never too little.
+    pub(super) async fn disable_recovery_plan(&self) -> Result<DisableRecoveryPlan> {
+        let encryption = self.client.encryption();
+        let Some(current) = encryption
+            .backups()
+            .current_backup()
+            .await
+            .map_err(IntoBackendError::into_backend_error)?
+        else {
+            return Ok(DisableRecoveryPlan::default());
+        };
+        let recovery = encryption.recovery();
+        let deleted = recovery.disabling().await.map_err(recovery_error)?
+            || !matches!(recovery.state(), RecoveryState::Disabled);
+        Ok(DisableRecoveryPlan {
+            backup: deleted.then_some(current.version),
+        })
+    }
+
+    /// Turns recovery and the key backup off for the account, deleting the
+    /// backup `plan` names, or none: when the homeserver has another one by
+    /// then, nothing is turned off.
+    pub(super) async fn disable_recovery(&self, plan: DisableRecoveryPlan) -> Result<()> {
         let _resetting = self.resetting.lock().await;
         let recovery = self.client.encryption().recovery();
         // A turn off that stopped half way is finished, whatever state it
         // left recovery in, unless another client set recovery up since: that
         // is turned off as any other.
-        if recovery.resume_disable().await.map_err(recovery_error)? {
+        // Only once the homeserver's backup is checked to be the one the plan
+        // names, or none: the dialog the user confirmed said that one is
+        // deleted, or that none is. It deletes only that backup, and only
+        // while it is still the homeserver's.
+        if recovery
+            .resume_disable_expecting(plan.backup.as_deref())
+            .await
+            .map_err(recovery_error)?
+        {
             return Ok(());
         }
         match recovery.state() {
@@ -332,6 +366,9 @@ impl Active {
                 ));
             }
         }
-        recovery.disable().await.map_err(recovery_error)
+        recovery
+            .disable_expecting(plan.backup.as_deref())
+            .await
+            .map_err(recovery_error)
     }
 }
