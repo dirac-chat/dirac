@@ -567,7 +567,7 @@ const run = async () => {
   await row.click();
   await page.getByTestId('timeline').getByText('morning from the other side').waitFor(PATIENCE);
   // With the keyboard up, Back would only close the keyboard.
-  await page.evaluate(() => document.activeElement?.blur());
+  await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
   await eventually(
     async () => !/mInputShown=true/.test((await phone.shell('dumpsys input_method')).toString()),
     { timeout: 15_000 }

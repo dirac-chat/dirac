@@ -44,7 +44,7 @@ export const askWindowToClose = async (windowId, display = process.env.DISPLAY) 
   let received = Buffer.alloc(0);
   let waiting;
   socket.on('data', (chunk) => {
-    received = Buffer.concat([received, chunk]);
+    received = Buffer.concat([received, /** @type {Buffer} */ (chunk)]);
     waiting?.();
   });
   const take = (length) =>

@@ -148,7 +148,7 @@ try {
   // Every change of the history, for when a step fails.
   await context.addInitScript(() => {
     const log = [];
-    window.__historyLog = log;
+    /** @type {any} */ (window).__historyLog = log;
     const note = (what) =>
       log.push(
         `${Math.round(performance.now())} ${what} ${window.location.hash} ${JSON.stringify(
@@ -183,7 +183,9 @@ try {
     console.error(['PAGE', text.slice(0, 1500)].join(': '));
     console.error(['ERRORS', JSON.stringify(errors)].join(': '));
     console.error(['CONSOLE', ...lines].join(' | '));
-    const history = await page.evaluate(() => window.__historyLog ?? []).catch(() => []);
+    const history = await page
+      .evaluate(() => /** @type {any} */ (window).__historyLog ?? [])
+      .catch(() => []);
     console.error(['HISTORY', ...history].join('\n'));
     throw error;
   }
