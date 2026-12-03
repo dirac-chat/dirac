@@ -893,7 +893,8 @@ const run = async () => {
         done(out);
       },
       (error) => {
-        out.error = String(error);
+        // Not "error": the WebDriver helper takes a value naming one as a failed command.
+        out.refused = String(error);
         done(out);
       }
     );
@@ -931,7 +932,7 @@ const run = async () => {
     await open('call', true);
     assert.deepEqual(await given(), { microphone: true, camera: true, screen: true }, 'in a call');
     const inCall = await probe();
-    assert.deepEqual([...(inCall.tracks ?? [])].sort(), ['audio', 'video'], inCall.error);
+    assert.deepEqual([...(inCall.tracks ?? [])].sort(), ['audio', 'video'], inCall.refused);
     await open('call', false);
     assert.deepEqual(await given(), none, 'media given after the call closed');
     await open('scan', true);
