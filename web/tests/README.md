@@ -8,7 +8,11 @@ Some suites without a homeserver still fail on `master`: at least `avatar-media`
 
 `node tests/harness-suites.mjs` runs the harness suites that need neither a homeserver nor the backend package, one after another, on a dev server it starts itself (`HARNESS_PORT`, by default 8099), in the browser that `HARNESS_BROWSER` names (by default `msedge`); suite names as arguments run only those. A suite that runs longer than `HARNESS_SUITE_SECONDS` (by default 300) is stopped with its browser and fails. A suite that waits for a change elsewhere is listed with it in the script, runs only when named, and is named in the summary with what it waits for. The Checks workflow runs it on every push and pull request, in Chrome. The other suites do not run in CI: run the ones that cover what you changed, and before a release the ones for the areas it touches.
 
-`npm run typecheck` checks the harness pages under the app's own settings (`tsconfig.harness.json`) and the suites as JavaScript (`tsconfig.suites.json`, with `suites.d.ts` for what the pages put on `window`), so a page or suite that no longer fits the app fails in CI.
+`npm run typecheck` checks the harness pages and the suites, so a page or suite that no longer fits the app fails in CI:
+
+- The harness pages are checked under the app's own settings (`tsconfig.harness.json`).
+- The suites are checked as JavaScript (`tsconfig.suites.json`). A harness page declares the API it puts on `window` with its type (`declare global`), and `suites-globals.ts` brings those declarations in, so a suite calling a helper that is gone, misspelled or given the wrong arguments fails, as do wrong imports and misused Playwright or Node APIs.
+- What the suites pass does not catch: the suites carry no annotations, so values without an inferable type are `any`, and null access, `catch` values and `call`/`apply` arguments are not checked. `suites-globals.ts` lets page code read any found element as an HTML element (`innerText`, `src`, `click()`), and leaves untyped the globals a suite installs itself and those of harness pages that build their API inline (it names them).
 
 ## Running a suite
 

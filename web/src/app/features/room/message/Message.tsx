@@ -77,8 +77,8 @@ import { mediaStableId } from '../../../utils/downloadName';
 import { useMediaDownload } from '../../../hooks/useMediaDownload';
 import { MessageEmojisItem } from './MessageEmojisItem';
 import { messageContent } from './messageEmojis';
-import { EventItem, Focus } from '../../../../backend/protocol.gen';
-import { useCommand } from '../../../../backend/hooks';
+import { EventItem, Focus, SendQueueWait } from '../../../../backend/protocol.gen';
+import { useAccount, useCommand, useStreamValue } from '../../../../backend/hooks';
 import { usePushNotice } from '../../../hooks/useNotice';
 import { memberName, useMember } from '../../../hooks/useMembers';
 import { useMediaClient, useMediaUrl } from '../../../hooks/useMediaClient';
@@ -575,16 +575,38 @@ type EchoProps = {
   focus: Focus;
   item: EventItem;
 };
+/** What a message its room's queue tries again by itself waits for. */
+export const queueWaitText = (wait: SendQueueWait | null | undefined): string => {
+  if (!wait) return 'Failed to send';
+  const at = new Date(wait.until).toLocaleTimeString([], {
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  return wait.forHomeserver
+    ? `Not sent yet: waiting for the homeserver to answer, trying again by ${at}`
+    : `Not sent yet: trying again at ${at}`;
+};
+
+function QueueWait({ roomId }: { roomId: string }) {
+  const account = useAccount();
+  const wait = useStreamValue('sendQueueWait', { roomId }, account);
+  return <>{queueWaitText(wait)}</>;
+}
+
 function MessageFailedToSend({ roomId, focus, item }: EchoProps) {
   const { resend, discard } = useEchoActions(roomId, focus, item);
-  const tooLarge = item.sendState?.t === 'failed' && item.sendState.tooLarge;
+  const failed = item.sendState?.t === 'failed' ? item.sendState : undefined;
+  let label: React.ReactNode = 'Failed to send';
+  if (failed?.tooLarge) label = 'Too large for your homeserver';
+  else if (failed?.recoverable) label = <QueueWait roomId={roomId} />;
 
   return (
     <Box className={css.MessageFailedToSend} alignItems="Center" gap="200">
       <Box alignItems="Center" gap="100" shrink="No">
         <Icon size="50" src={Icons.Warning} />
         <Text as="span" size="T200">
-          {tooLarge ? 'Too large for your homeserver' : 'Failed to send'}
+          {label}
         </Text>
       </Box>
       <Box className={css.MessageFailedToSendActions} alignItems="Center" gap="400" shrink="No">

@@ -316,6 +316,61 @@ const answerSaveDialog = async (path) => {
   }
 };
 
+/** The names of the windows on the display, to say what is up when one is missing. */
+const windowNames = () => {
+  try {
+    return execFileSync(
+      xdotool,
+      ['search', '--onlyvisible', '--name', '.', 'getwindowname', '%@'],
+      { encoding: 'utf8' }
+    )
+      .trim()
+      .split('\n');
+  } catch {
+    return [];
+  }
+};
+
+/** Whether a window titled `title` is up. */
+const shown = (title) => {
+  try {
+    execFileSync(xdotool, ['search', '--onlyvisible', '--name', title], { stdio: 'ignore' });
+    return true;
+  } catch (e) {
+    if (e.code === 'ENOENT') throw new Error(`no xdotool at "${xdotool}" (set XDOTOOL)`);
+    return false;
+  }
+};
+
+/** Closes the native message box titled `title` with Escape, which declines it. */
+const declineMessageBox = async (title) => {
+  await eventually(() => shown(title) || undefined, {
+    ...PATIENCE,
+    what: `the message box "${title}"`,
+  }).catch((error) => {
+    throw new Error(`${error.message}; windows up: ${JSON.stringify(windowNames())}`);
+  });
+  try {
+    execFileSync(
+      xdotool,
+      ['search', '--onlyvisible', '--name', title, 'windowfocus', '--sync', '%1', 'key', 'Escape'],
+      { stdio: 'ignore' }
+    );
+  } catch {
+    // xdotool can fail on the window the key closed; whether it closed is
+    // checked below.
+  }
+  try {
+    execFileSync(xdotool, ['keyup', 'Escape'], { stdio: 'ignore' });
+  } catch {
+    // Nothing was held.
+  }
+  await eventually(() => !shown(title) || undefined, {
+    ...PATIENCE,
+    what: `the message box "${title}" to close`,
+  });
+};
+
 /** The files in the download folder. */
 const downloaded = () => readdirSync(downloads).filter((name) => !name.startsWith('.'));
 
@@ -1121,6 +1176,7 @@ const run = async () => {
     /^-----BEGIN MEGOLM SESSION DATA-----/
   );
   assert.equal(
+    // eslint-disable-next-line no-bitwise
     statSync(join(downloads, exported)).mode & 0o077,
     0,
     'the exported keys are readable by others'
@@ -1164,6 +1220,35 @@ const run = async () => {
     what: 'the page shown with its window',
   });
   assert.equal(await myPresence(), 'online', 'the account once its window shows again');
+
+  // Restarting the app (a new proxy, an installed update) while a message is
+  // still being prepared asks first, as quitting does. Declined, nothing
+  // restarts: the page is the same one.
+  await js('window.__diracBeforeRestart = true;');
+  const asked = await session.executeAsync(
+    `const done = arguments[arguments.length - 1];
+     const { invoke } = window.__TAURI_INTERNALS__;
+     invoke('set_sends_in_hand', { pending: true })
+       .then(() => {
+         invoke('restart_app').catch(() => undefined);
+         done(true);
+       })
+       .catch((e) => done(String(e)));`
+  );
+  assert.equal(asked, true, `could not ask for a restart: ${asked}`);
+  await declineMessageBox('^Restart before the message is sent');
+  await new Promise((resolve) => {
+    setTimeout(resolve, 2000);
+  });
+  assert.equal(
+    await js('return window.__diracBeforeRestart === true'),
+    true,
+    'the app restarted although a message was still being prepared'
+  );
+  await session.executeAsync(
+    `const done = arguments[arguments.length - 1];
+     window.__TAURI_INTERNALS__.invoke('set_sends_in_hand', { pending: false }).then(done, done);`
+  );
 
   // A reload attaches the page again; the session and the lists are there.
   await reload();

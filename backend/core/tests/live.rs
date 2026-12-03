@@ -3361,6 +3361,169 @@ async fn a_logout_does_not_wait_for_a_sync_that_hangs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A room's queue stopped by a failure it tries again by itself starts at
+/// once on a retry, though sync has not answered since it lost the
+/// homeserver; without a retry, it tries again after its pause and one long
+/// poll without an answer, and says meanwhile what it waits for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_queue_goes_on_without_sync() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let sends_fail = Arc::new(AtomicBool::new(false));
+    let syncs_fail = Arc::new(AtomicBool::new(false));
+    let proxy = {
+        let (sends_fail, syncs_fail) = (sends_fail.clone(), syncs_fail.clone());
+        Proxy::start(&homeserver, move |seen| {
+            let down = json!({ "errcode": "M_UNKNOWN", "error": "down for the test" });
+            let sync = seen.path.ends_with("/sync");
+            let send = seen.method == "PUT" && seen.path.contains("/send/");
+            if (sync && syncs_fail.load(Ordering::SeqCst))
+                || (send && sends_fail.load(Ordering::SeqCst))
+            {
+                Verdict::Answer(503, down)
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let dir = data_dir("queue-without-sync");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    ui.wait(session, "the first sync", |r| {
+        (r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&me),
+            CreateRoomParams {
+                request: json!({ "name": "Outage" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    let waits = ui
+        .subscribe::<p::SendQueueWaitStream>(
+            Some(&me),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    assert!(ui.replica(waits).value.is_null(), "nothing waits yet");
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let failed = |body: &'static str| {
+        move |r: &support::Replica| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, text)| {
+                    *text == body
+                        && item["sendState"]["t"] == "failed"
+                        && item["sendState"]["recoverable"] == true
+                })
+                .and_then(|(item, _)| item["id"].as_str().map(str::to_owned))
+        }
+    };
+    let sent = |body: &'static str| {
+        move |r: &support::Replica| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, text)| *text == body && item["eventId"].is_string())
+                .map(|_| ())
+        }
+    };
+
+    // The homeserver stops answering sync and taking messages.
+    syncs_fail.store(true, Ordering::SeqCst);
+    sends_fail.store(true, Ordering::SeqCst);
+    ui.wait(session, "sync to lose the homeserver", |r| {
+        matches!(r.value["sync"].as_str(), Some("error" | "offline")).then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineSend>(Some(&me), send("first"))
+        .await;
+    let item_id = ui
+        .wait(timeline, "the first to fail for now", failed("first"))
+        .await;
+    ui.wait(waits, "the wait to be shown", |r| {
+        r.value["until"].is_u64().then_some(())
+    })
+    .await;
+
+    // It takes messages again; sync still gets no answer. A retry sends at
+    // once, long before the pause and the wait for sync would end.
+    sends_fail.store(false, Ordering::SeqCst);
+    let retried = std::time::Instant::now();
+    ui.request::<p::TimelineRetry>(
+        Some(&me),
+        ItemParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id,
+        },
+    )
+    .await;
+    ui.wait(timeline, "the first to be sent", sent("first"))
+        .await;
+    assert!(
+        retried.elapsed() < std::time::Duration::from_secs(20),
+        "the retry waited {:?}",
+        retried.elapsed()
+    );
+    ui.wait(waits, "the wait to end", |r| {
+        r.value.is_null().then_some(())
+    })
+    .await;
+
+    // Without a retry, the queue waits out its pause, then waits for sync,
+    // and says so, and then tries anyway.
+    sends_fail.store(true, Ordering::SeqCst);
+    ui.request::<p::TimelineSend>(Some(&me), send("second"))
+        .await;
+    ui.wait(timeline, "the second to fail for now", failed("second"))
+        .await;
+    ui.wait(waits, "the wait for the homeserver", |r| {
+        (r.value["forHomeserver"] == true).then_some(())
+    })
+    .await;
+    sends_fail.store(false, Ordering::SeqCst);
+    ui.wait(
+        timeline,
+        "the second to be sent without a retry",
+        sent("second"),
+    )
+    .await;
+    // Every sync since the outage began got the proxy's 503.
+    ui.wait(waits, "the wait to end", |r| {
+        r.value.is_null().then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Waits until the member list has a user under a membership.
 async fn membership(ui: &mut Ui, members: u32, user_id: &str, wanted: &'static str) {
     ui.wait(members, wanted, |r| {

@@ -1426,6 +1426,7 @@ impl Inner {
         active.keep(spawn(super::reconcile::own_membership_task(active.clone())));
         active.keep(spawn(super::warm::warm_task(active.clone())));
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
+        active.keep(spawn(super::send_queue::follow_sync(active.clone())));
         active.keep(spawn(super::send_queue::release(active.clone())));
         active.keep(spawn(super::presence::check_task(active.clone())));
         active.keep(spawn(super::presence::own_task(active.clone())));

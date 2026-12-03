@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { mobileOrTablet } from './user-agent';
 import { NativeDestination, nativeSaveBytes } from './nativeSave';
 import type { DownloadSaveMode } from '../state/downloads';
+import { followHold } from './updateHold';
 
 export type DesktopSettings = {
   closeToTrayEnabled: boolean;
@@ -210,6 +211,33 @@ export const setSendsInHand = async (pending: boolean): Promise<void> => {
   } catch {
     // An older shell without the command quits without asking.
   }
+};
+
+const updateInstallingEvent = 'update-installing';
+
+export { followSendsInHand, isInstallingUpdate } from './updateHold';
+
+/**
+ * Follows the desktop app installing an update (see `followHold`): the app is
+ * answered with whether a message would be lost, as the page knows it then.
+ * No-op elsewhere.
+ */
+export const followUpdateInstall = (onChange: (installing: boolean) => void): (() => void) => {
+  if (!isDesktopApp()) return () => undefined;
+  return followHold(
+    {
+      listen: (onHold) => {
+        const unlisten = listen<boolean>(updateInstallingEvent, ({ payload }) => onHold(payload));
+        return () => {
+          unlisten.then((stop) => stop()).catch(() => undefined);
+        };
+      },
+      answer: (inHand) => {
+        invoke('update_install_blocked', { inHand }).catch(() => undefined);
+      },
+    },
+    onChange
+  );
 };
 
 export const getDesktopSettings = async (): Promise<DesktopSettings> =>

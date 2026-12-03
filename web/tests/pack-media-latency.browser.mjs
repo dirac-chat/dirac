@@ -34,11 +34,12 @@ try {
       const { load, memory, disk } = window.packTests.modules;
       const png = await (await fetch('/tests/fixtures/pack-media/small.png')).blob();
       const gif = await (await fetch('/tests/fixtures/pack-media/animation.gif')).blob();
-      const mx = {
+      // Plays the client for the media code, which uses these two of it.
+      const mx = /** @type {any} */ ({
         getAccessToken: () => 'fixture',
         mxcUrlToHttp: (mxc, width) =>
           location.origin + '/__latency/' + mxc.slice(6) + '?width=' + (width ?? ''),
-      };
+      });
       const opts = {
         size: 64,
         animate: true,
