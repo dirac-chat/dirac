@@ -70,6 +70,9 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     for (const action of ['SEND', 'SEND_MULTIPLE']) assert.equal(main.split(`android.intent.action.${action}"`).length, 2);
     assert.ok(activity.startsWith(`package ${identity}\n`));
     assert.match(activity, /view.setPadding\(0, 0, 0, ime\)/);
+    // A capture request is asked of the app again after Android's prompt.
+    assert.match(activity, /class RecheckingChromeClient/);
+    assert.match(activity, /webView.webChromeClient = RecheckingChromeClient\(inner\)/);
     const security = readFileSync(join(f.main, 'res/xml/network_security_config.xml'), 'utf8');
     assert.match(security, />localhost<\/domain>/);
     assert.match(security, />127\.0\.0\.1<\/domain>/);

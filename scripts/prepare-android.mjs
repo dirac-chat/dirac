@@ -158,13 +158,24 @@ ${revocation}
     if (activities.length !== 1) throw new Error(`Expected one MainActivity.kt, found ${activities.length}`);
     const activityPath = join(javaDir, activities[0]);
     const activity = readFileSync(activityPath, 'utf8');
-    if (!activity.includes('setOnApplyWindowInsetsListener')) {
+    if (!activity.includes('class RecheckingChromeClient')) {
       const pkg = activity.match(/^package [^\r\n]+/m)?.[0];
       if (!pkg) throw new Error('MainActivity package declaration missing');
       writeFileSync(activityPath, `${pkg}
 
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.webkit.ConsoleMessage
+import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -183,6 +194,79 @@ class MainActivity : TauriActivity() {
       insets
     }
   }
+
+  // The app decides a capture request before Android's own prompt, whose
+  // answer may come after the call or the scanner it was for has ended. The
+  // webview's client is set right after this; it is wrapped once it is.
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    webView.post {
+      val inner = webView.webChromeClient ?: return@post
+      if (inner !is RecheckingChromeClient) webView.webChromeClient = RecheckingChromeClient(inner)
+    }
+  }
+}
+
+// Asks the app again, once Android has answered its prompt, before a capture
+// request is granted: only what the app still allows then is granted
+// (scripts/prepare-android.mjs).
+class RecheckingChromeClient(private val inner: WebChromeClient) : WebChromeClient() {
+  override fun onPermissionRequest(request: PermissionRequest) {
+    inner.onPermissionRequest(object : PermissionRequest() {
+      override fun getOrigin(): Uri = request.origin
+      override fun getResources(): Array<String> = request.resources
+      override fun deny() = request.deny()
+      override fun grant(resources: Array<String>) {
+        inner.onPermissionRequest(object : PermissionRequest() {
+          override fun getOrigin(): Uri = request.origin
+          override fun getResources(): Array<String> = resources
+          override fun deny() = request.deny()
+          override fun grant(again: Array<String>) = request.grant(again)
+        })
+      }
+    })
+  }
+
+  override fun onPermissionRequestCanceled(request: PermissionRequest) =
+    inner.onPermissionRequestCanceled(request)
+
+  override fun onShowCustomView(view: View, callback: CustomViewCallback) =
+    inner.onShowCustomView(view, callback)
+
+  override fun onHideCustomView() = inner.onHideCustomView()
+
+  override fun getDefaultVideoPoster(): Bitmap? = inner.defaultVideoPoster
+
+  override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean =
+    inner.onJsAlert(view, url, message, result)
+
+  override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean =
+    inner.onJsConfirm(view, url, message, result)
+
+  override fun onJsPrompt(
+    view: WebView,
+    url: String,
+    message: String,
+    defaultValue: String,
+    result: JsPromptResult
+  ): Boolean = inner.onJsPrompt(view, url, message, defaultValue, result)
+
+  override fun onGeolocationPermissionsShowPrompt(
+    origin: String,
+    callback: GeolocationPermissions.Callback
+  ) = inner.onGeolocationPermissionsShowPrompt(origin, callback)
+
+  override fun onShowFileChooser(
+    webView: WebView,
+    filePathCallback: ValueCallback<Array<Uri>>,
+    fileChooserParams: FileChooserParams
+  ): Boolean = inner.onShowFileChooser(webView, filePathCallback, fileChooserParams)
+
+  override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean =
+    inner.onConsoleMessage(consoleMessage)
+
+  override fun onReceivedTitle(view: WebView, title: String) = inner.onReceivedTitle(view, title)
 }
 `);
     }
