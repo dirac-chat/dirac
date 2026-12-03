@@ -74,7 +74,9 @@ enum Said {
 #[derive(Debug, PartialEq)]
 enum Asked {
     Said(Said),
-    /// Refused as if the account were not in the room (403 or 404). Only a
+    /// Refused as if the account were not in the room (403 or 404), or a
+    /// leave or ban answered without the event (a homeserver that ignores
+    /// `format=event`): either may mean that the account is out, and only a
     /// list of joined rooms fetched after it can confirm that.
     Refused,
     /// An answer that is no evidence: no membership, or not the account's
@@ -215,10 +217,13 @@ impl Active {
         );
         let query = [("format".to_owned(), "event".to_owned())];
         match self.send_raw(Method::GET, &path, Some(&query), None).await {
-            Ok(answer) => {
-                Ok(said(&answer, room_id, self.user_id.as_str())
-                    .map_or(Asked::Nothing, Asked::Said))
-            }
+            Ok(answer) => Ok(match said(&answer, room_id, self.user_id.as_str()) {
+                // Content alone is not the account's own event: anyone, or
+                // anything in between, could have written it.
+                Some(Said::Left(None) | Said::Banned(None)) => Asked::Refused,
+                Some(said) => Asked::Said(said),
+                None => Asked::Nothing,
+            }),
             // Synapse after a ban, Continuwuity after either, as the account
             // is not in the room; but also a room the homeserver has not
             // caught up with yet.
@@ -918,6 +923,39 @@ mod tests {
         assert_eq!(f.asked(), ["joined_rooms", "state hall", "joined_rooms"]);
         f.end().await;
 
+        // A leave or a ban without the event is no more than a refusal: the
+        // list fetched after it has the room, so it stays.
+        for content in [
+            json!({ "membership": "leave" }),
+            json!({ "membership": "ban" }),
+        ] {
+            let shown = content.to_string();
+            let f = account_in(
+                &[HALL],
+                move |_| (200, content.clone()),
+                |n| {
+                    if n == 0 {
+                        listing(&[])
+                    } else {
+                        listing(&[HALL])
+                    }
+                },
+            )
+            .await;
+            assert_eq!(
+                f.active.reconcile_joined_rooms().await.unwrap(),
+                marked(0),
+                "{shown}"
+            );
+            assert_eq!(f.room(HALL).state(), RoomState::Joined, "{shown}");
+            assert_eq!(
+                f.asked(),
+                ["joined_rooms", "state hall", "joined_rooms"],
+                "{shown}"
+            );
+            f.end().await;
+        }
+
         // The homeserver failing to answer says nothing at all.
         let f = account_in(
             &[HALL],
@@ -1456,10 +1494,13 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn one_room_is_never_marked_without_evidence() {
-        let answers: [(u16, Value); 6] = [
-            // Refused, but the list fetched after it still has the room.
+        let answers: [(u16, Value); 8] = [
+            // Refused, or a leave or a ban without the event, but the list
+            // fetched after it still has the room.
             refused(403),
             refused(404),
+            (200, json!({ "membership": "leave" })),
+            (200, json!({ "membership": "ban" })),
             // A member, or an answer that is no evidence.
             (200, member(HALL, "join", "$j")),
             (200, json!({ "membership": "invite" })),
