@@ -5085,7 +5085,7 @@ async fn a_thread_root_removed_later_reads_as_removed() {
     let mut ui = Ui::connect(&backend);
     let me = login(&mut ui, &homeserver, &accounts[2]).await;
     let room_id = new_room(&mut ui, &me, "Removed root").await;
-    let (root, root_item) = say_in(&mut ui, &me, &room_id, Focus::Live, "a root to remove").await;
+    let (root, _) = say_in(&mut ui, &me, &room_id, Focus::Live, "a root to remove").await;
     let (reply, _) = say_in(
         &mut ui,
         &me,
@@ -5215,26 +5215,6 @@ async fn a_thread_root_removed_later_reads_as_removed() {
             .then_some(())
     })
     .await;
-    ui.request::<p::TimelineRedact>(
-        Some(&me),
-        RedactParams {
-            room_id: room_id.clone(),
-            focus: Focus::Live,
-            item_id: root_item,
-            reason: None,
-        },
-    )
-    .await;
-    new.wait(threads, "the root, removed", |r| {
-        let listed = r.keyed.get(&root)?;
-        (listed["root"]["body"]["t"] == "redacted"
-            && summary_text(&listed["latest"]) == Some("a reply that stays"))
-        .then_some(())
-    })
-    .await;
-
-    // An edit of the latest reply shows in the list, and removing the edit
-    // brings back the text it replaced.
     let raw = async |ui: &mut Ui, method: &str, path: String, body: Value| {
         ui.request::<p::RawRequest>(
             Some(&me),
@@ -5247,6 +5227,25 @@ async fn a_thread_root_removed_later_reads_as_removed() {
         )
         .await
     };
+    // By its event ID: the item ID was the timeline's that sent it, which
+    // may be gone by now.
+    raw(
+        &mut ui,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/redact/{root}/thread-root-gone"),
+        json!({}),
+    )
+    .await;
+    new.wait(threads, "the root, removed", |r| {
+        let listed = r.keyed.get(&root)?;
+        (listed["root"]["body"]["t"] == "redacted"
+            && summary_text(&listed["latest"]) == Some("a reply that stays"))
+        .then_some(())
+    })
+    .await;
+
+    // An edit of the latest reply shows in the list, and removing the edit
+    // brings back the text it replaced.
     let edit = raw(
         &mut ui,
         "PUT",
