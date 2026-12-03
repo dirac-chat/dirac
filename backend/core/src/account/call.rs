@@ -28,7 +28,6 @@ use dirac_protocol::{
 };
 use futures_util::future::{Either, select};
 use matrix_sdk::{
-    Room,
     executor::{JoinHandle, spawn},
     media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
     reqwest::Method,
@@ -44,7 +43,7 @@ use matrix_sdk::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::Active;
+use super::{Active, membership::Owner};
 use crate::{
     conn::{Connection, Emitter},
     error::{Context, Result},
@@ -65,38 +64,15 @@ struct Running {
     driver: Arc<WidgetDriverHandle>,
     /// Answers given here, for the widget.
     answers: mpsc::UnboundedSender<String>,
-    /// The call membership the widget holds in the room.
-    held: Held,
     task: JoinHandle<()>,
 }
 
-/// A call membership a widget holds: its event type and state key.
-type Held = Arc<Mutex<Option<(String, String)>>>;
-
-/// The event types of call memberships.
-const MEMBERSHIP_TYPES: [&str; 2] = ["org.matrix.msc3401.call.member", "m.call.member"];
-
-/// What a widget request does to the account's call membership: held under
-/// an event type and state key, given up (`Some(None)`), or nothing (`None`).
-/// A delayed one is the homeserver's leave for later, not a change now.
-fn membership_change(request: &Value) -> Option<Option<(String, String)>> {
-    if request.get("action").and_then(Value::as_str) != Some("send_event") {
-        return None;
+impl Calls {
+    /// Ends the call, whichever connection runs it: its stream ends.
+    pub(crate) fn end(&self) {
+        let running = self.current.lock().unwrap().take();
+        drop(running);
     }
-    let data = request.get("data")?;
-    let event_type = data.get("type")?.as_str()?;
-    let state_key = data.get("state_key")?.as_str()?;
-    if !MEMBERSHIP_TYPES.contains(&event_type)
-        || data.get("delay").is_some()
-        || data.get("parent_delay_id").is_some()
-    {
-        return None;
-    }
-    let holds = data
-        .get("content")
-        .and_then(Value::as_object)
-        .is_some_and(|content| !content.is_empty());
-    Some(holds.then(|| (event_type.to_owned(), state_key.to_owned())))
 }
 
 /// Whether a task can be started here: not while the runtime shuts down.
@@ -121,43 +97,36 @@ impl Drop for Running {
 struct Ending {
     current: Arc<Mutex<Option<Running>>>,
     id: String,
-    room: Room,
-    held: Held,
+    active: Weak<Active>,
+    /// The room's membership, once the call has it.
+    owner: Option<Owner>,
 }
 
 impl Drop for Ending {
     fn drop(&mut self) {
-        let mut current = self.current.lock().unwrap();
-        if current
-            .as_ref()
-            .is_some_and(|running| running.id == self.id)
         {
-            current.take();
+            let mut current = self.current.lock().unwrap();
+            if current
+                .as_ref()
+                .is_some_and(|running| running.id == self.id)
+            {
+                current.take();
+            }
         }
-        // A call that took this one's place in the room writes the same
-        // membership itself.
-        let replaced = current
-            .as_ref()
-            .is_some_and(|running| running.room_id == self.room.room_id());
-        drop(current);
-        // The widget went away without leaving (its tab was closed while
-        // another kept the backend): the call is left for it, rather than
-        // left to a delayed leave some homeservers do not have.
-        let Some((event_type, state_key)) = self.held.lock().unwrap().take() else {
+        // Whatever the widget did or asked for, the device's membership is
+        // left if the homeserver still has it: the widget may have gone
+        // without leaving (its tab closed while another kept the backend),
+        // or its leave may not have reached the homeserver. A backend that
+        // stops leaves it at its next start instead.
+        let Some(owner) = self.owner.take() else {
             return;
         };
-        if replaced || !can_spawn() {
+        if !can_spawn() {
             return;
         }
-        let room = self.room.clone();
-        spawn(async move {
-            if let Err(error) = room
-                .send_state_event_raw(&event_type, &state_key, json!({}))
-                .await
-            {
-                tracing::warn!(room = %room.room_id(), %error, "could not leave a call its widget left behind");
-            }
-        });
+        if let Some(active) = self.active.upgrade() {
+            active.leave_in_background(owner);
+        }
     }
 }
 
@@ -179,7 +148,11 @@ const LIVEKIT_DELEGATE_LEAVE: &str = "org.matrix.msc4533.rtc_livekit_delegate_de
 impl Active {
     /// The `call` stream: runs the widget driver in a room until the stream
     /// is closed.
-    pub(super) async fn call_stream(&self, params: CallParams, emitter: &Emitter) -> Result<()> {
+    pub(super) async fn call_stream(
+        self: &Arc<Self>,
+        params: CallParams,
+        emitter: &Emitter,
+    ) -> Result<()> {
         let room = self.room(&params.room_id)?;
         if room.state() != matrix_sdk::RoomState::Joined {
             return Err(BackendError::bad_request(
@@ -196,7 +169,6 @@ impl Active {
         let (answers, mut answered) = mpsc::unbounded_channel();
         let (driver, handle) = WidgetDriver::new(settings);
         let handle = Arc::new(handle);
-        let held: Held = Arc::default();
         let ready = Arc::new(tokio::sync::Notify::new());
         {
             let mut current = self.calls.current.lock().unwrap();
@@ -233,16 +205,22 @@ impl Active {
                 conn: Arc::downgrade(&conn),
                 driver: handle.clone(),
                 answers,
-                held: held.clone(),
                 task,
             });
         }
-        let _ending = Ending {
+        let mut ending = Ending {
             current: self.calls.current.clone(),
             id: id.clone(),
-            room: room.clone(),
-            held,
+            active: Arc::downgrade(self),
+            owner: None,
         };
+        // The room's membership is this call's once the leave of a call that
+        // ended there is done; it is recorded before anything is written.
+        let owner = self.memberships.take(room.room_id()).await;
+        if let Err(error) = self.record_membership(room.room_id()).await {
+            tracing::warn!(%error, "could not record a call membership");
+        }
+        ending.owner = Some(owner);
 
         // Element Call takes the room's members and call memberships from
         // what is stored. A subscribed room keeps them current, and it gets
@@ -289,14 +267,13 @@ impl Active {
 
     /// `call.fromWidget`.
     pub(super) async fn call_from_widget(self: &Arc<Self>, params: FromWidgetParams) -> Result<()> {
-        let (driver, answers, room_id, held) = {
+        let (driver, answers, room_id) = {
             let current = self.calls.current.lock().unwrap();
             match current.as_ref() {
                 Some(running) if running.id == params.call_id => (
                     running.driver.clone(),
                     running.answers.clone(),
                     running.room_id.clone(),
-                    running.held.clone(),
                 ),
                 _ => return Err(BackendError::not_found("the call is over")),
             }
@@ -306,9 +283,6 @@ impl Active {
             // Every `fromWidget` message is a request to the driver, as it
             // reads them: the checks below see all it would serve.
             .filter(|message| message.get("api").and_then(Value::as_str) == Some("fromWidget"));
-        if let Some(change) = request.as_ref().and_then(membership_change) {
-            *held.lock().unwrap() = change;
-        }
         let action = request
             .as_ref()
             .and_then(|r| r.get("action"))
@@ -741,38 +715,6 @@ mod tests {
         let broken = json!({ "type": "livekit" });
         let found = offered(Ok(json!({ "rtc_transports": [broken] })), Vec::new()).unwrap();
         assert!(found.transports.is_empty() && !found.livekit);
-    }
-
-    #[test]
-    fn a_membership_held_and_given_up_now_counts_and_a_delayed_one_does_not() {
-        let send =
-            |data: Value| json!({ "api": "fromWidget", "action": "send_event", "data": data });
-        let key = "_@alice:example.org_ALICEDEVICE_m.call";
-        let member = "org.matrix.msc3401.call.member";
-        assert_eq!(
-            membership_change(&send(
-                json!({ "type": member, "state_key": key, "content": { "application": "m.call" } })
-            )),
-            Some(Some((member.to_owned(), key.to_owned())))
-        );
-        assert_eq!(
-            membership_change(&send(
-                json!({ "type": member, "state_key": key, "content": {} })
-            )),
-            Some(None)
-        );
-        assert_eq!(
-            membership_change(&send(
-                json!({ "type": member, "state_key": key, "content": {}, "delay": 8000 })
-            )),
-            None
-        );
-        assert_eq!(
-            membership_change(&send(
-                json!({ "type": "m.room.message", "content": { "body": "hi" } })
-            )),
-            None
-        );
     }
 
     fn provider() -> Provider {

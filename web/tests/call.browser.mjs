@@ -137,8 +137,10 @@ const run = async (sessions) => {
   await callee.join(roomId);
   await caller.send(roomId, 'ready when you are');
 
-  // The call memberships someone holds in the room (an empty one is a leave).
-  const membership = async (who) => {
+  // The call memberships someone holds in the room (an empty one is a leave),
+  // leaving out the one of another device of theirs that a step below writes.
+  const OTHER_DEVICE = 'OTHERDEVICE';
+  const memberships = async (who) => {
     const state = await caller.get(`/rooms/${encodeURIComponent(roomId)}/state`);
     return state.filter(
       (each) =>
@@ -147,6 +149,8 @@ const run = async (sessions) => {
         Object.keys(each.content ?? {}).length > 0
     );
   };
+  const membership = async (who) =>
+    (await memberships(who)).filter((each) => !each.state_key.includes(OTHER_DEVICE));
 
   // A direct chat, for the ringing below. Both are in it before they sign
   // in: Continuwuity does not tell a running client about a join made
@@ -304,6 +308,37 @@ const run = async (sessions) => {
     PATIENCE
   );
 
+  // Another device of the second account is in the call too (written here
+  // for it), and the second one's Element Call asks to write that device's
+  // membership, which the app refuses: what the app leaves for this device
+  // never comes from what a widget asked for.
+  const otherKey = `_${callee.userId}_${OTHER_DEVICE}_m.call`;
+  await callee.put(`/rooms/${encodeURIComponent(roomId)}/state/${MEMBER}/${encodeURIComponent(otherKey)}`, {
+    application: 'm.call',
+    call_id: '',
+    scope: 'm.room',
+    device_id: OTHER_DEVICE,
+    focus_active: { type: 'livekit', focus_selection: 'oldest_membership' },
+    foci_preferred: [],
+  });
+  await two.page
+    .frameLocator('iframe[title="Call Embed"]')
+    .locator('body')
+    .evaluate(
+      (element, [type, key, device]) =>
+        window.parent.postMessage(
+          {
+            api: 'fromWidget',
+            widgetId: 'call-embed',
+            requestId: 'test-other-device',
+            action: 'send_event',
+            data: { type, state_key: key, content: { application: 'm.call', device_id: device } },
+          },
+          window.location.origin
+        ),
+      [MEMBER, otherKey, OTHER_DEVICE]
+    );
+
   // The second one's tab closes in the call while another tab of the same
   // browser keeps the app: the call is left for it at once, whether the
   // homeserver has delayed leaves (Continuwuity has none) or not.
@@ -317,12 +352,40 @@ const run = async (sessions) => {
   await eventually(async () => (await membership(callee)).length === 0, { timeout: 15_000 });
   results.closedTab = `left in ${((Date.now() - closed) / 1000).toFixed(1)} s`;
   two.page = spare;
+  // The other device is still in the call; it leaves.
+  assert.equal((await memberships(callee)).length, 1, "the other device's membership stays");
+  await callee.put(
+    `/rooms/${encodeURIComponent(roomId)}/state/${MEMBER}/${encodeURIComponent(otherKey)}`,
+    {}
+  );
+  results.otherDevice = 'kept';
   // And the call is over.
   await eventually(
     async () => (await callButton(one.page).getAttribute('aria-label')) === 'Start Call',
     PATIENCE
   );
   results.call = 'start, join, media, leave';
+
+  // The second account's last tab closes in a call: nothing of the app is
+  // left to leave it then, so the app leaves it when it starts again. (Where
+  // the homeserver has delayed leaves, the homeserver may have done so
+  // first.)
+  await openRoom(two);
+  await callButton(two.page).click(PATIENCE);
+  await eventually(async () => (await membership(callee)).length === 1, PATIENCE);
+  await two.page.close();
+  const stillIn = (await membership(callee)).length === 1;
+  const again = await two.context.newPage();
+  again.on('pageerror', (error) => errors.push(`${callee.userId}: ${error.message}`));
+  again.on('console', (message) => two.lines.push(`${message.type()}: ${message.text()}`));
+  const reopened = Date.now();
+  await again.goto(`${base}/#/home/`);
+  await eventually(async () => (await membership(callee)).length === 0, PATIENCE);
+  results.lastTab = stillIn
+    ? `left ${((Date.now() - reopened) / 1000).toFixed(1)} s after the app started again`
+    : 'left as the tab closed';
+  two.page = again;
+  await two.page.locator(`[data-room-id="${roomId}"]`).waitFor(PATIENCE);
 
   // A call in a direct chat rings the other account: once it declines, and
   // once it answers.
@@ -403,6 +466,22 @@ const run = async (sessions) => {
   await hangUp(caller, one.page);
   await hangUp(callee, two.page);
   results.ring = 'decline, answer';
+
+  // The first account logs out in a call: the call is left before the
+  // session ends, since the session cannot leave it afterwards.
+  await callButton(one.page).click(PATIENCE);
+  await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);
+  const loggingOut = Date.now();
+  await one.page.getByTestId('account-tab').click();
+  await one.page.getByRole('button', { name: 'Logout', exact: true }).click();
+  await one.page
+    .getByTestId('logout-dialog')
+    .getByRole('button', { name: 'Logout', exact: true })
+    .click();
+  await one.page.waitForURL(/#\/login\//, PATIENCE);
+  // Well before a delayed leave, on a homeserver that has them.
+  await eventually(async () => (await dmMembership(caller)).length === 0, { timeout: 8_000 });
+  results.logout = `left in ${((Date.now() - loggingOut) / 1000).toFixed(1)} s`;
 
   // The token requests turned down on purpose are the only errors.
   assert.deepEqual(

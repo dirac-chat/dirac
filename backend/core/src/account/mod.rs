@@ -18,6 +18,7 @@ mod feed;
 mod loopback;
 mod matching;
 mod media;
+mod membership;
 mod notifications;
 mod profile;
 mod raw;
@@ -185,6 +186,8 @@ pub(crate) struct Active {
     pub restoring: tokio::sync::Mutex<()>,
     /// The call the account is in, from this device.
     pub calls: call::Calls,
+    /// Who owns this device's call membership in each room.
+    pub memberships: Arc<membership::Memberships>,
     /// The calls that ring the account.
     pub rings: Arc<rings::Rings>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -220,6 +223,9 @@ impl Active {
 /// How long stopping an account's sync may take before the account goes on
 /// without it.
 pub(crate) const STOP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long a logout or a stop waits for a call to be left.
+pub(crate) const LEAVE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Stops a sync service, waiting for it for `STOP_PATIENCE` at most, and
 /// says whether it stopped.
@@ -484,6 +490,8 @@ impl AccountBackend {
             .ok();
         let phase = self.inner.phase.borrow().clone();
         if let Phase::Active(active) = phase {
+            // A call is left while the session still works.
+            active.end_calls(LEAVE_PATIENCE).await;
             stop_sync(&active.sync).await;
             active.stop_tasks();
         }
