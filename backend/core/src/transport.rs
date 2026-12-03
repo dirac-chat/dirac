@@ -256,6 +256,181 @@ pub(crate) fn client_where(
         .map_err(|error| BackendError::internal(format!("the HTTP client: {error}")))
 }
 
+/// What the user sees for a linked picture that is not fetched: one not on
+/// a public website, or not over a secure connection.
+pub(crate) const NOT_PUBLIC: &str =
+    "Dirac saves a linked picture only from a public website over a secure connection.";
+
+/// A linked picture's address, or an address it redirects to, that
+/// [`linked_destination`] refuses, or a name that resolves to an address
+/// that is not [`public`].
+#[derive(Debug)]
+pub(crate) struct LinkedRefused;
+
+impl std::fmt::Display for LinkedRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(NOT_PUBLIC)
+    }
+}
+
+impl std::error::Error for LinkedRefused {}
+
+/// Whether `error` comes down to a linked picture's destination refused.
+pub(crate) fn refused_linked(error: &(dyn std::error::Error + 'static)) -> bool {
+    comes_down_to::<LinkedRefused>(error)
+}
+
+/// Whether `ip` is an address on the public internet: not this device, not
+/// a private, shared, link-local, multicast, documentation or reserved
+/// network, and, for an IPv6 address that carries an IPv4 one (mapped,
+/// NAT64, 6to4), not one whose IPv4 address is any of those.
+pub(crate) fn public(ip: std::net::IpAddr) -> bool {
+    use std::net::{IpAddr, Ipv4Addr};
+    fn public_v4(ip: Ipv4Addr) -> bool {
+        let [a, b, c, _] = ip.octets();
+        !(ip.is_private()
+            || ip.is_loopback()
+            || ip.is_link_local()
+            || ip.is_unspecified()
+            || ip.is_broadcast()
+            || ip.is_documentation()
+            || ip.is_multicast()
+            || a == 0
+            // Shared address space (carrier-grade NAT).
+            || (a == 100 && (b & 0xc0) == 64)
+            // IETF protocol assignments.
+            || (a == 192 && b == 0 && c == 0)
+            // Benchmarking.
+            || (a == 198 && (b & 0xfe) == 18)
+            // Reserved.
+            || a >= 240)
+    }
+    match ip {
+        IpAddr::V4(ip) => public_v4(ip),
+        IpAddr::V6(ip) => {
+            if let Some(v4) = ip.to_ipv4_mapped() {
+                return public_v4(v4);
+            }
+            let s = ip.segments();
+            let embedded = |high: u16, low: u16| {
+                public_v4(Ipv4Addr::new(
+                    (high >> 8) as u8,
+                    high as u8,
+                    (low >> 8) as u8,
+                    low as u8,
+                ))
+            };
+            match s {
+                // NAT64, as DNS64 networks answer for IPv4-only names.
+                [0x64, 0xff9b, 0, 0, 0, 0, high, low] => embedded(high, low),
+                // 6to4.
+                [0x2002, high, low, ..] => embedded(high, low),
+                // IPv4-compatible (deprecated), loopback and unspecified.
+                [0, 0, 0, 0, 0, 0, _, _] => false,
+                // Teredo, documentation.
+                [0x2001, 0, ..] | [0x2001, 0x0db8, ..] => false,
+                _ => {
+                    !(ip.is_multicast()
+                        // Unique local.
+                        || (s[0] & 0xfe00) == 0xfc00
+                        // Link-local and the old site-local.
+                        || (s[0] & 0xffc0) == 0xfe80
+                        || (s[0] & 0xffc0) == 0xfec0
+                        // Other NAT64 prefixes (local use).
+                        || (s[0] == 0x64 && s[1] == 0xff9b))
+                }
+            }
+        }
+    }
+}
+
+/// Whether a linked picture may be fetched from `url`, or followed to it on
+/// a redirect: https, no user name or password in the address, and a host
+/// that is not this device by name or a non-[`public`] address by number.
+/// A name is checked again on the addresses it resolves to ([`PublicOnly`]).
+pub(crate) fn linked_destination(url: &Url) -> std::result::Result<(), LinkedRefused> {
+    let host_ok = match url.host() {
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name != "localhost" && !name.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => public(ip.into()),
+        Some(url::Host::Ipv6(ip)) => public(ip.into()),
+        None => false,
+    };
+    let ok = url.scheme() == "https" && url.username().is_empty() && url.password().is_none();
+    if ok && host_ok {
+        Ok(())
+    } else {
+        Err(LinkedRefused)
+    }
+}
+
+/// Resolves a name as the system does, and refuses it when any address it
+/// resolves to is not [`public`]: one bad address is enough, so that a name
+/// cannot mix a public address with one on the user's network.
+struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addrs: Vec<std::net::SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            if addrs.is_empty() || addrs.iter().any(|addr| !public(addr.ip())) {
+                return Err(Box::new(LinkedRefused) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// The client that fetches a picture a message links to (outside Matrix,
+/// so under a policy of its own, not the homeserver's): every address it
+/// goes to, redirects included, passes [`linked_destination`], names are
+/// resolved by [`PublicOnly`], and no `Referer` is sent. With `proxy`, the
+/// proxy resolves names, so only the addresses themselves are checked.
+pub(crate) fn linked_client(proxy: Option<String>) -> Result<reqwest::Client> {
+    linked_client_where(proxy, linked_destination, true)
+}
+
+fn linked_client_where(
+    proxy: Option<String>,
+    allowed: fn(&Url) -> std::result::Result<(), LinkedRefused>,
+    public_only: bool,
+) -> Result<reqwest::Client> {
+    let mut client = reqwest::Client::builder()
+        .user_agent("Dirac")
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() > 10 {
+                return attempt.error("too many redirects");
+            }
+            match allowed(attempt.url()) {
+                Ok(()) => attempt.follow(),
+                Err(refused) => attempt.error(refused),
+            }
+        }));
+    client = match proxy {
+        Some(proxy) => client.proxy(
+            reqwest::Proxy::all(proxy.as_str())
+                .map_err(|error| BackendError::internal(format!("the proxy: {error}")))?,
+        ),
+        None => {
+            let client = client.no_proxy();
+            if public_only {
+                client.dns_resolver(PublicOnly)
+            } else {
+                client
+            }
+        }
+    };
+    client
+        .build()
+        .map_err(|error| BackendError::internal(format!("the HTTP client: {error}")))
+}
+
 /// Why the homeserver at `base` (a base URL) cannot be reached, when it is
 /// a reason the user can act on: its certificate was refused, or it would
 /// be reached in cleartext. Asks it for its versions over `client`.
@@ -812,5 +987,164 @@ mod tests {
             .unwrap();
         assert_eq!(ways.status(), 200);
         assert_eq!(ways.url().port(), Some(target.port()));
+    }
+
+    #[test]
+    fn only_public_addresses_are_public() {
+        for private in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.77.16",
+            "169.254.1.1",
+            "100.64.0.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "224.0.0.1",
+            "192.0.2.1",
+            "198.18.0.1",
+            "240.0.0.1",
+            "::1",
+            "::",
+            "fc00::1",
+            "fd12::1",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+            "2001:db8::1",
+            "::ffff:10.20.30.1",
+            "::ffff:127.0.0.1",
+            "64:ff9b::a01:203",
+            "2002:c0a8:101::1",
+            "2001:0:4136:e378::1",
+            "::7f00:1",
+        ] {
+            assert!(!public(private.parse().unwrap()), "{private}");
+        }
+        for open in [
+            "93.184.215.14",
+            "1.1.1.1",
+            "2606:4700::1111",
+            "::ffff:1.1.1.1",
+            "64:ff9b::101:101",
+        ] {
+            assert!(public(open.parse().unwrap()), "{open}");
+        }
+    }
+
+    #[test]
+    fn a_linked_picture_is_fetched_only_over_https_from_a_public_host_and_without_credentials() {
+        assert!(linked_destination(&url("https://example.org/a.png")).is_ok());
+        assert!(linked_destination(&url("https://1.1.1.1:8443/a.png")).is_ok());
+        for refused in [
+            "http://example.org/a.png",
+            "https://user:secret@example.org/a.png",
+            "https://user@example.org/a.png",
+            "https://localhost/a.png",
+            "https://LOCALHOST./a.png",
+            "https://printer.localhost/a.png",
+            "https://127.0.0.1/a.png",
+            "https://192.168.77.1/a.png",
+            "https://[::1]/a.png",
+            "https://[fe80::1]/a.png",
+            "https://[::ffff:10.0.0.1]/a.png",
+            "ftp://example.org/a.png",
+        ] {
+            assert!(linked_destination(&url(refused)).is_err(), "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_that_resolves_to_this_device_is_refused_for_a_linked_picture() {
+        use reqwest::dns::Resolve;
+        let refused = PublicOnly
+            .resolve("localhost".parse().unwrap())
+            .await
+            .err()
+            .unwrap();
+        assert!(refused.is::<LinkedRefused>());
+        // The client resolves through it: a name of this device is refused
+        // before anything connects, and the error says why.
+        let client = linked_client_where(None, |_| Ok(()), true).unwrap();
+        let error = client
+            .get("http://localhost:9/a.png")
+            .send()
+            .await
+            .unwrap_err();
+        assert!(refused_linked(&error), "{error:?}");
+    }
+
+    /// A server that answers `/start` with a redirect to `location`, and
+    /// anything else with a picture, and reports each request it reads.
+    async fn linking(
+        location: String,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::sync::mpsc::UnboundedReceiver<String>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (seen, requests) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0u8; 4096];
+                let read = socket.read(&mut request).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                let answer = if request.starts_with("GET /start") {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_owned()
+                };
+                let _ = seen.send(request);
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        (address, requests)
+    }
+
+    #[tokio::test]
+    async fn a_linked_picture_is_not_followed_to_the_users_network_or_with_credentials() {
+        // The first address is checked before the client is used; here a
+        // server on this device stands in for a public site that redirects.
+        for location in [
+            "https://10.1.2.3/a.png",
+            "https://192.168.77.1/a.png",
+            "https://[fd00::1]/a.png",
+            "https://localhost/a.png",
+            "https://user:secret@example.org/a.png",
+            "http://example.org/a.png",
+        ] {
+            let (address, mut requests) = linking(location.to_owned()).await;
+            let client = linked_client_where(None, linked_destination, true).unwrap();
+            let error = client
+                .get(format!("http://{address}/start"))
+                .send()
+                .await
+                .unwrap_err();
+            assert!(refused_linked(&error), "{location}: {error:?}");
+            assert!(requests.recv().await.unwrap().starts_with("GET /start"));
+        }
+    }
+
+    #[tokio::test]
+    async fn no_referer_goes_with_a_linked_picture() {
+        let (address, mut requests) = linking("/end?signed=secret".to_owned()).await;
+        let client = linked_client_where(None, |_| Ok(()), false).unwrap();
+        let answer = client
+            .get(format!("http://{address}/start?token=secret"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 200);
+        requests.recv().await.unwrap();
+        let followed = requests.recv().await.unwrap();
+        assert!(followed.starts_with("GET /end"), "{followed}");
+        assert!(
+            !followed.to_ascii_lowercase().contains("referer"),
+            "{followed}"
+        );
     }
 }

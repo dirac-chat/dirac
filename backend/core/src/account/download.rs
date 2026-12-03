@@ -62,7 +62,25 @@ pub struct MediaDownload {
     received: u64,
     idle: Duration,
     decrypt: Option<Decrypt>,
+    /// The most it may hold and the moment it must be complete by, for a
+    /// linked file ([`MediaDownload::linked`]).
+    bounds: Option<Bounds>,
 }
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    limit: u64,
+    deadline: tokio::time::Instant,
+}
+
+/// The most a linked picture may hold: 50 MiB, Synapse's default upload
+/// limit, the largest picture a Matrix message usually carries. The app has
+/// no limit for its own media downloads (the homeserver's upload limit
+/// bounds them), so this is the one picture size the app knows.
+pub(crate) const LINKED_LIMIT: u64 = 50 * 1024 * 1024;
+
+/// How long a linked picture may take in all, its answer included.
+pub(crate) const LINKED_DEADLINE: Duration = Duration::from_secs(5 * 60);
 
 /// Where the bytes of a download come from.
 enum Body {
@@ -160,6 +178,20 @@ impl Decrypt {
     }
 }
 
+fn refused_linked() -> BackendError {
+    BackendError::new(ErrorCode::Insecure, crate::transport::NOT_PUBLIC)
+}
+
+fn too_large(limit: u64) -> BackendError {
+    BackendError::new(
+        ErrorCode::BadRequest,
+        format!(
+            "The picture is larger than {} MB, the most Dirac saves from a link.",
+            limit / (1024 * 1024)
+        ),
+    )
+}
+
 fn damaged(what: &str) -> BackendError {
     BackendError::new(
         ErrorCode::Internal,
@@ -170,29 +202,59 @@ fn damaged(what: &str) -> BackendError {
 impl MediaDownload {
     /// A file at `url`, linked from a message instead of stored on a
     /// homeserver (the picture of a link preview or of a gallery), fetched
-    /// without any account's token over the backend's own client
-    /// ([`crate::transport::client`]): where cleartext is refused, over
-    /// https, or http to this device only, with redirects under the same
-    /// rules, as every request of the app.
+    /// without any account's token over the client for linked pictures
+    /// ([`crate::transport::linked_client`]): https only, from public
+    /// addresses only, redirects included, with no credentials in the
+    /// address and no `Referer`. It may hold at most [`LINKED_LIMIT`] bytes
+    /// and must be complete within [`LINKED_DEADLINE`].
     pub(crate) async fn linked(url: &str, proxy: Option<String>) -> Result<Self> {
         let parsed =
             url::Url::parse(url.trim()).map_err(|_| BackendError::bad_request("not an address"))?;
         if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
             return Err(BackendError::bad_request("only web addresses are fetched"));
         }
-        crate::transport::check(parsed.as_str())?;
-        let client = crate::transport::client(proxy)?;
-        let request = client
-            .get(parsed)
+        crate::transport::linked_destination(&parsed).map_err(|_| refused_linked())?;
+        let client = crate::transport::linked_client(proxy)?;
+        Self::linked_over(&client, parsed, LINKED_LIMIT, LINKED_DEADLINE).await
+    }
+
+    async fn linked_over(
+        client: &reqwest::Client,
+        url: url::Url,
+        limit: u64,
+        deadline: Duration,
+    ) -> Result<Self> {
+        let deadline = tokio::time::Instant::now() + deadline;
+        let mut request = client
+            .get(url)
             .build()
             .map_err(|e| BackendError::internal(format!("making the request: {e}")))?;
-        let response = send(&client, request, ANSWER_WAIT).await?;
+        *request.timeout_mut() = Some(Duration::MAX);
+        let wait = tokio::time::Instant::now() + ANSWER_WAIT;
+        let response =
+            match tokio::time::timeout_at(wait.min(deadline), client.execute(request)).await {
+                Ok(Ok(response)) => response,
+                Ok(Err(e)) if crate::transport::refused_linked(&e) => return Err(refused_linked()),
+                Ok(Err(e)) => return Err(crate::error::from_reqwest(&e)),
+                Err(_) => {
+                    return Err(BackendError::new(
+                        ErrorCode::Network,
+                        "the website did not answer in time",
+                    ));
+                }
+            };
         let status = response.status();
         if status != StatusCode::OK {
             return Err(BackendError::new(
                 ErrorCode::Network,
                 format!("the server answered {status}"),
             ));
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > limit)
+        {
+            return Err(too_large(limit));
         }
         Ok(MediaDownload {
             length: response.content_length(),
@@ -201,6 +263,7 @@ impl MediaDownload {
             received: 0,
             idle: IDLE_WAIT,
             decrypt: None,
+            bounds: Some(Bounds { limit, deadline }),
         })
     }
 
@@ -217,7 +280,25 @@ impl MediaDownload {
     pub async fn next_part(&mut self) -> Result<Option<Vec<u8>>> {
         loop {
             let part = match &mut self.body {
-                Body::Homeserver(response) => next_chunk(response, self.idle).await?,
+                Body::Homeserver(response) => match self.bounds {
+                    Some(bounds) => {
+                        match tokio::time::timeout_at(
+                            bounds.deadline,
+                            next_chunk(response, self.idle),
+                        )
+                        .await
+                        {
+                            Ok(chunk) => chunk?,
+                            Err(_) => {
+                                return Err(BackendError::new(
+                                    ErrorCode::Network,
+                                    "the picture took too long to download",
+                                ));
+                            }
+                        }
+                    }
+                    None => next_chunk(response, self.idle).await?,
+                },
                 Body::Queued { data, at } => {
                     let end = data.len().min(*at + QUEUED_PART);
                     let part = (*at < end)
@@ -244,6 +325,11 @@ impl MediaDownload {
                 continue;
             }
             self.received += part.len() as u64;
+            if let Some(bounds) = self.bounds
+                && self.received > bounds.limit
+            {
+                return Err(too_large(bounds.limit));
+            }
             if let Some(limit) = self.length
                 && self.received > limit
             {
@@ -316,6 +402,7 @@ impl Active {
                 received: 0,
                 idle: IDLE_WAIT,
                 decrypt: None,
+                bounds: None,
             });
         }
         let (mxc, decrypt) = match source {
@@ -334,6 +421,7 @@ impl Active {
             received: 0,
             idle: IDLE_WAIT,
             decrypt,
+            bounds: None,
         })
     }
 
@@ -612,6 +700,7 @@ mod tests {
                 received: 0,
                 idle: IDLE_WAIT,
                 decrypt: None,
+                bounds: None,
             };
             assert_eq!(download.total(), Some(3 * 1024));
             let mut received = 0;
@@ -635,6 +724,7 @@ mod tests {
             received: 0,
             idle: IDLE_WAIT,
             decrypt: None,
+            bounds: None,
         };
         let mut parts = Vec::new();
         while let Some(part) = download.next_part().await.unwrap() {
@@ -652,36 +742,99 @@ mod tests {
         assert_eq!(error_body(&mut response).await.len(), ERROR_BODY);
     }
 
-    #[tokio::test]
-    async fn a_linked_file_is_fetched_over_the_backends_client_and_nothing_else_is() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    /// A server on this device standing in for a website: it answers once
+    /// with `head` and then `body`, `parts` times, every `every`.
+    async fn website(head: &'static str, body: Vec<u8>, parts: usize, every: Duration) -> url::Url {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
-                let mut request = [0u8; 1024];
-                let read = socket.read(&mut request).await.unwrap_or(0);
-                let missing = String::from_utf8_lossy(&request[..read]).contains("/missing");
-                let answer: &[u8] = if missing {
-                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                } else {
-                    // No CORS headers: a page could not read it.
-                    b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 5\r\nConnection: close\r\n\r\nimage"
-                };
-                let _ = socket.write_all(answer).await;
+                let body = body.clone();
+                tokio::spawn(async move {
+                    let mut request = [0u8; 4096];
+                    let _ = socket.read(&mut request).await;
+                    if socket.write_all(head.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    for _ in 0..parts {
+                        tokio::time::sleep(every).await;
+                        if socket.write_all(&body).await.is_err() {
+                            return;
+                        }
+                    }
+                });
             }
         });
-        let mut linked = MediaDownload::linked(&format!("http://{address}/a.png"), None)
-            .await
-            .unwrap();
-        assert_eq!(linked.total(), Some(5));
+        format!("http://{address}/a.png").parse().unwrap()
+    }
+
+    async fn read_linked(url: url::Url, limit: u64, deadline: Duration) -> Result<Vec<u8>> {
+        let client = reqwest::Client::new();
+        let mut linked = MediaDownload::linked_over(&client, url, limit, deadline).await?;
         let mut bytes = Vec::new();
-        while let Some(part) = linked.next_part().await.unwrap() {
+        while let Some(part) = linked.next_part().await? {
             bytes.extend(part);
         }
-        assert_eq!(bytes, b"image");
-        let missing = MediaDownload::linked(&format!("http://{address}/missing"), None).await;
-        assert!(missing.is_err());
+        Ok(bytes)
+    }
+
+    #[tokio::test]
+    async fn a_linked_file_is_read_within_its_bounds() {
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n";
+        let url = website(ok, b"image".to_vec(), 1, Duration::ZERO).await;
+        assert_eq!(
+            read_linked(url, 5, Duration::from_secs(10)).await.unwrap(),
+            b"image"
+        );
+        let missing = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let url = website(missing, Vec::new(), 0, Duration::ZERO).await;
+        assert!(read_linked(url, 5, Duration::from_secs(10)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_linked_file_larger_than_the_limit_is_refused() {
+        // Said up front.
+        let said = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n";
+        let url = website(said, b"images".to_vec(), 1, Duration::ZERO).await;
+        let error = read_linked(url, 5, Duration::from_secs(10))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::BadRequest);
+        // Not said: the body is read up to the limit, no further.
+        let unsaid = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+        let url = website(unsaid, vec![7; 1024], 1000, Duration::ZERO).await;
+        let error = read_linked(url, 4096, Duration::from_secs(10))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::BadRequest);
+        assert!(error.message.contains("larger"), "{}", error.message);
+    }
+
+    #[tokio::test]
+    async fn a_linked_file_that_never_ends_stops_at_the_deadline() {
+        // A part every 100 ms: never idle for long, never complete.
+        let unsaid = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+        let url = website(unsaid, vec![7; 16], 1000, Duration::from_millis(100)).await;
+        let started = std::time::Instant::now();
+        let error = read_linked(url, u64::MAX, Duration::from_millis(700))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Network);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn a_linked_file_is_refused_unless_it_is_on_a_public_https_address() {
+        for refused in [
+            "http://example.org/a.png",
+            "https://user:secret@example.org/a.png",
+            "https://localhost/a.png",
+            "https://127.0.0.1/a.png",
+            "https://192.168.77.10/a.png",
+        ] {
+            let error = MediaDownload::linked(refused, None).await.err().unwrap();
+            assert_eq!(error.code, ErrorCode::Insecure, "{refused}");
+        }
         for not_web in [
             "file:///etc/hosts",
             "dirac-media://localhost/a",
