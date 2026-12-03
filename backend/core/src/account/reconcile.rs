@@ -1388,6 +1388,7 @@ mod tests {
         assert!(!picked.contains(&HALL.to_owned()), "{picked:?}");
         assert_eq!(closed, [HALL]);
 
+        apart().await;
         assert_eq!(
             f.active.reconcile_joined_rooms().await.unwrap(),
             restored(1)
