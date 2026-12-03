@@ -114,6 +114,10 @@ pub(crate) const NUDGE_AFTER: Duration = Duration::from_secs(30);
 /// leave every answer `stale`: nothing shows as current that could not be
 /// asked again.
 const OUTAGE: Duration = Duration::from_secs(2 * 60);
+/// How long an answer shows as current: older ones go `stale` until they
+/// are answered again, so that a list opened again, or one too large to
+/// keep up with, shows nothing old as current.
+const CURRENT_FOR: Duration = Duration::from_secs(15 * 60);
 /// A subscription with no more users shown than this is a profile, or the
 /// like: its users go first in line.
 const PROFILE_USERS: usize = 3;
@@ -319,6 +323,7 @@ impl Schedule {
         if self.disabled || own.background || self.demands.is_empty() {
             return Next::Idle;
         }
+        let aged_at = self.age(now);
         if own.hold {
             return Next::Until(now + Duration::from_millis(250));
         }
@@ -331,11 +336,11 @@ impl Schedule {
         }
         if let Some(until) = self.paused_until {
             if until > now {
-                return Next::Until(
-                    outage_at
-                        .filter(|at| *at > now)
-                        .map_or(until, |at| at.min(until)),
-                );
+                let wake = [outage_at.filter(|at| *at > now), aged_at]
+                    .into_iter()
+                    .flatten()
+                    .fold(until, Instant::min);
+                return Next::Until(wake);
             }
             self.paused_until = None;
         }
@@ -420,7 +425,7 @@ impl Schedule {
         // A recheck goes first whenever the pace of a minute allows one, so
         // that both make progress: behind a long first sweep, a member
         // active in the room is not left as they were.
-        let mut wait = later;
+        let mut wait = [later, aged_at].into_iter().flatten().min();
         if let Some(user) = recheck {
             let free = self
                 .recheck
@@ -516,6 +521,36 @@ impl Schedule {
     /// ends later stays as it is.
     fn pause_until(&mut self, until: Instant) {
         self.paused_until = Some(extend(self.paused_until, until));
+    }
+
+    /// The homeserver limited a request of the account's own: every
+    /// presence request pauses, as for a limited check, and the time
+    /// without answers counts toward an [`OUTAGE`].
+    fn limited(&mut self, until: Instant, now: Instant) {
+        self.pause_until(until);
+        self.unanswered_since.get_or_insert(now);
+    }
+
+    /// Marks the answers older than [`CURRENT_FOR`] stale, and returns when
+    /// the next one will be.
+    fn age(&mut self, now: Instant) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        for (user, entry) in &mut self.entries {
+            let (Some(answered), Some(_)) = (entry.answered, &entry.known) else {
+                continue;
+            };
+            if entry.stale {
+                continue;
+            }
+            let old_at = answered + CURRENT_FOR;
+            if old_at <= now {
+                entry.stale = true;
+                self.pending.extend(shown(user, entry));
+            } else {
+                next = Some(next.map_or(old_at, |n| n.min(old_at)));
+            }
+        }
+        next
     }
 
     /// When the pause under way ends, if one is.
@@ -913,7 +948,9 @@ impl Presence {
 
     /// What is known about these users, for a snapshot.
     fn known<'u>(&self, users: impl IntoIterator<Item = &'u OwnedUserId>) -> Vec<UserPresence> {
-        let schedule = self.schedule.lock().unwrap();
+        let mut schedule = self.schedule.lock().unwrap();
+        // Nothing old shows as current, in a list opened again too.
+        schedule.age(Instant::now());
         let mut seen = HashSet::new();
         users
             .into_iter()
@@ -1525,7 +1562,7 @@ fn own_failed(presence: &Presence, error: BackendError) {
     let now = Instant::now();
     tracing::debug!(%error, "could not tell the own presence");
     if let Outcome::Limited(pause) = outcome_of_error(error) {
-        presence.schedule.lock().unwrap().pause_until(now + pause);
+        presence.schedule.lock().unwrap().limited(now + pause, now);
         presence.wake.notify_one();
     } else {
         let mut own = presence.own.lock().unwrap();
@@ -2049,9 +2086,14 @@ mod tests {
         let start = Instant::now();
         own_failed(&presence, limited);
         let mut schedule = presence.schedule.lock().unwrap();
-        match schedule.next(start + Duration::from_secs(1), OwnView::default()) {
-            Next::Until(at) => assert!(at >= start + Duration::from_secs(3599), "{:?}", at - start),
-            other => panic!("{other:?}"),
+        // Nothing is asked for the hour; woken once on the way, to mark the
+        // answers stale (`OUTAGE`).
+        let mut now = start + Duration::from_secs(1);
+        while now < start + Duration::from_secs(3599) {
+            match schedule.next(now, OwnView::default()) {
+                Next::Until(at) => now = at.max(now + Duration::from_millis(1)),
+                other => panic!("{other:?} at {:?}", now - start),
+            }
         }
         // The account's own requests wait for it too (`turn`).
         assert!(schedule.paused(start).unwrap() >= start + Duration::from_secs(3599));
@@ -2437,6 +2479,66 @@ mod tests {
                 .is_none_or(|k| k.presence == PresenceState::Unknown)),
             "a late answer was kept"
         );
+    }
+
+    #[test]
+    fn the_account_s_own_limit_counts_toward_an_outage() {
+        let presence = Presence::default();
+        let start = Instant::now();
+        {
+            let mut schedule = presence.schedule.lock().unwrap();
+            schedule.open(vec![user(1)], vec![], start);
+            let Next::Check(u, kind) = schedule.next(start, OwnView::default()) else {
+                panic!("a check");
+            };
+            schedule.sent(&u, kind, start);
+            schedule.answered(&u, state(PresenceState::Online), start);
+        }
+        let limited = BackendError {
+            code: ErrorCode::Matrix,
+            message: "Slow down".to_owned(),
+            matrix: Some(dirac_protocol::MatrixErrorInfo {
+                errcode: "M_LIMIT_EXCEEDED".to_owned(),
+                status: 429,
+                retry_after_ms: Some(60 * 60 * 1000),
+            }),
+        };
+        own_failed(&presence, limited);
+        let mut schedule = presence.schedule.lock().unwrap();
+        schedule.next(Instant::now() + OUTAGE, OwnView::default());
+        assert!(schedule.entries[&user(1)].stale);
+        assert!(schedule.pending.iter().any(|p| p.stale));
+    }
+
+    #[test]
+    fn answers_stop_being_current_after_a_quarter_hour() {
+        let mut schedule = Schedule::default();
+        let start = Instant::now();
+        let id = demand(&mut schedule, vec![user(1)], vec![]);
+        run(&mut schedule, start, Duration::from_secs(1), |_| {
+            state(PresenceState::Online)
+        });
+        // The list closes; the answer is kept, current for a while.
+        schedule.demands.retain(|(d, _)| *d != id);
+        assert_eq!(
+            schedule.age(start + Duration::from_secs(60)),
+            Some(start + CURRENT_FOR)
+        );
+        assert!(!schedule.entries[&user(1)].stale);
+        // Opened again later, it shows the answer as old.
+        schedule.age(start + CURRENT_FOR + Duration::from_secs(1));
+        assert!(schedule.entries[&user(1)].stale);
+        assert!(schedule.pending.iter().any(|p| p.stale));
+        // An open list is woken to show it.
+        let mut schedule = Schedule::default();
+        demand(&mut schedule, vec![], vec![user(1)]);
+        run(&mut schedule, start, Duration::from_secs(1), |_| {
+            state(PresenceState::Offline)
+        });
+        match schedule.next(start + Duration::from_secs(2), OwnView::default()) {
+            Next::Until(at) => assert!(at <= start + CURRENT_FOR, "{:?}", at - start),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
