@@ -2498,12 +2498,22 @@ pub(crate) fn as_unread(rules: &Rules, room: &Room, counting: &Counting) -> Unre
         )
             .hash(&mut hasher);
     }
+    // A message not decrypted yet is among what the homeserver counted, and
+    // so in what is unknown: it counts once, there, as in v1.9.3, and on its
+    // own only where the homeserver's count does not cover it.
+    let sealed: u32 = counting
+        .entries
+        .iter()
+        .filter(|counted| counted.encrypted && counted.edit.is_none())
+        .map(|counted| counted.counts.messages)
+        .sum();
     Unread {
         listed: hasher.finish() as u32,
         messages: counting
             .counts
             .messages
-            .saturating_add(counting.unknown.total),
+            .saturating_sub(sealed)
+            .saturating_add(sealed.max(counting.unknown.total)),
         notifications: shown.notifications,
         mentions: shown.mentions,
         muted: shown.muted,

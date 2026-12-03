@@ -2675,3 +2675,42 @@ async fn a_message_saying_the_accounts_name_in_the_room_is_a_mention() {
     lab.sync(vec![call], (1, 1)).await;
     assert_eq!(lab.count().await.counts, counts(1, 1));
 }
+
+
+/// A message not decrypted yet counts once among the room's unread
+/// messages: the homeserver's count already covers it.
+#[tokio::test]
+async fn a_message_not_decrypted_yet_counts_once() {
+    let mut lab = Lab::new().await;
+    let me = lab.me();
+    lab.apply(json!({
+        "state": { "events": [{
+            "type": "m.room.encryption", "state_key": "", "sender": me,
+            "event_id": "$encryption", "origin_server_ts": 6,
+            "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+        }] },
+    }))
+    .await;
+    lab.ts += 1_000;
+    let sealed = json!({
+        "type": "m.room.encrypted",
+        "event_id": "$sealed",
+        "sender": FRIEND,
+        "origin_server_ts": lab.ts,
+        "room_id": lab.room_id,
+        "content": {
+            "algorithm": "m.megolm.v1.aes-sha2",
+            "ciphertext": "AwgAEhAA",
+            "sender_key": "c2VuZGVy",
+            "device_id": "FRIENDDEVICE",
+            "session_id": "c2Vzc2lvbg",
+        },
+    });
+    lab.sync(vec![sealed], (1, 0)).await;
+    lab.count().await;
+    let raw = lab.book.published(&lab.room_id).unwrap();
+    let unread = super::as_unread(&lab.rules, &lab.room(), &raw);
+    // One unread message, which an encrypted room shows without a number
+    // by default.
+    assert_eq!((unread.messages, unread.notifications), (1, 0), "{raw:?}");
+}
