@@ -162,6 +162,55 @@ impl Active {
     }
 }
 
+/// What a room's member event says of the account: its name and picture.
+type Said = (Option<String>, Option<String>);
+
+/// When to ask the homeserver for the account's profile again.
+#[derive(Default)]
+struct ProfileRefresh {
+    /// What each room last said of the account, so that a room repeating
+    /// itself asks for nothing.
+    seen: HashMap<OwnedRoomId, Said>,
+    /// Fetches that failed in a row. While there are any, the profile shown
+    /// may be stale, and any burst asks again.
+    failures: u32,
+}
+
+impl ProfileRefresh {
+    /// Tries after a failed fetch before waiting for the next burst.
+    const RETRIES: u32 = 5;
+
+    /// Whether a burst of the account's member events calls for a fetch: a
+    /// room's value changed, a room first seen names the account otherwise
+    /// than `shown`, or the last fetch failed.
+    fn burst(
+        &mut self,
+        events: impl IntoIterator<Item = (OwnedRoomId, Said)>,
+        shown: &Said,
+    ) -> bool {
+        let mut ask = self.failures > 0;
+        for (room_id, said) in events {
+            let before = self.seen.insert(room_id, said.clone());
+            ask |= match before {
+                Some(before) => before != said,
+                None => &said != shown,
+            };
+        }
+        ask
+    }
+
+    /// Records how a fetch went; on a failure, how long to wait before the
+    /// next try, until the tries run out.
+    fn fetched(&mut self, ok: bool) -> Option<Duration> {
+        if ok {
+            self.failures = 0;
+            return None;
+        }
+        self.failures += 1;
+        (self.failures <= Self::RETRIES).then(|| Duration::from_secs(5 << (self.failures - 1)))
+    }
+}
+
 /// Keeps the account's summary current for as long as it is logged in.
 pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
     // The profile comes from the server at the start of each run, and again
@@ -205,14 +254,21 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
         };
         let fetch = || async {
             match profile_client.account().fetch_user_profile().await {
-                Ok(profile) => show(
-                    profile.get_static::<DisplayName>().ok().flatten(),
-                    profile.get_static::<AvatarUrl>().ok().flatten(),
-                ),
-                Err(error) => tracing::debug!(%error, "could not fetch the account's profile"),
+                Ok(profile) => {
+                    show(
+                        profile.get_static::<DisplayName>().ok().flatten(),
+                        profile.get_static::<AvatarUrl>().ok().flatten(),
+                    );
+                    true
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "could not fetch the account's profile");
+                    false
+                }
             }
         };
-        fetch().await;
+        let mut refresh = ProfileRefresh::default();
+        let mut retry = refresh.fetched(fetch().await);
         // Then every change the syncs bring. The first value of the profile
         // stream is the stored one, which the fetch has replaced.
         let changes = futures_util::stream::iter(changes)
@@ -221,10 +277,8 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
             .map(Some)
             .chain(futures_util::stream::pending());
         futures_util::pin_mut!(changes);
-        // What each room last said of the account, so that a room repeating
-        // itself asks for nothing.
-        let mut seen: HashMap<OwnedRoomId, (Option<String>, Option<String>)> = HashMap::new();
         loop {
+            let wait = retry;
             tokio::select! {
                 Some(Some(profile)) = changes.next() => show(
                     profile.get_static::<DisplayName>().ok().flatten(),
@@ -240,20 +294,19 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                     let shown = profile_inner.summary.get();
                     let shown = (shown.display_name.clone(), shown.avatar_url.clone());
                     // Every event of the burst is taken, so that it asks once.
-                    let mut ask = false;
-                    for (room_id, said) in std::iter::once(first)
-                        .chain(std::iter::from_fn(|| member_changes.try_recv().ok()))
-                    {
-                        let before = seen.insert(room_id, said.clone());
-                        ask |= match before {
-                            Some(before) => before != said,
-                            None => said != shown,
-                        };
-                    }
-                    if ask {
-                        fetch().await;
+                    let burst = std::iter::once(first)
+                        .chain(std::iter::from_fn(|| member_changes.try_recv().ok()));
+                    if refresh.burst(burst, &shown) {
+                        retry = refresh.fetched(fetch().await);
                     }
                 }
+                // A fetch that failed is tried again, a few times.
+                _ = async {
+                    match wait {
+                        Some(delay) => sleep(delay).await,
+                        None => std::future::pending().await,
+                    }
+                } => retry = refresh.fetched(fetch().await),
                 else => return,
             }
         }
@@ -382,6 +435,49 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn said(name: &str) -> Said {
+        (Some(name.to_owned()), None)
+    }
+
+    #[test]
+    fn a_room_repeating_itself_asks_once() {
+        let room: OwnedRoomId = "!deck:example.org".try_into().unwrap();
+        let mut refresh = ProfileRefresh::default();
+        let shown = said("Ann");
+        // First seen naming the account as shown: nothing to ask.
+        assert!(!refresh.burst([(room.clone(), said("Ann"))], &shown));
+        // A new name: ask, then never again for the same value.
+        assert!(refresh.burst([(room.clone(), said("Bea"))], &shown));
+        assert_eq!(refresh.fetched(true), None);
+        assert!(!refresh.burst([(room.clone(), said("Bea"))], &said("Bea")));
+        // A room where the account has its own nickname asks once.
+        let other: OwnedRoomId = "!nook:example.org".try_into().unwrap();
+        assert!(refresh.burst([(other.clone(), said("Captain"))], &said("Bea")));
+        assert!(!refresh.burst([(other, said("Captain"))], &said("Bea")));
+    }
+
+    #[test]
+    fn a_failed_fetch_stays_pending_with_a_bounded_retry() {
+        let room: OwnedRoomId = "!deck:example.org".try_into().unwrap();
+        let mut refresh = ProfileRefresh::default();
+        assert!(refresh.burst([(room.clone(), said("Bea"))], &said("Ann")));
+        // Each failure waits longer, and the tries run out.
+        let delays: Vec<_> = (0..7).map(|_| refresh.fetched(false)).collect();
+        assert_eq!(
+            delays,
+            [5, 10, 20, 40, 80]
+                .map(|s| Some(Duration::from_secs(s)))
+                .into_iter()
+                .chain([None, None])
+                .collect::<Vec<_>>()
+        );
+        // The same member event, brought again by a sync, still asks.
+        assert!(refresh.burst([(room.clone(), said("Bea"))], &said("Ann")));
+        // Once a fetch went through, it does not.
+        assert_eq!(refresh.fetched(true), None);
+        assert!(!refresh.burst([(room, said("Bea"))], &said("Bea")));
+    }
 
     #[test]
     fn an_ended_session_shows_its_sync_stopped() {
