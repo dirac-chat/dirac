@@ -11,6 +11,7 @@ import {
   nativeDecryptingSrc,
   nativeMediaSrc,
   nativePlayableSrc,
+  resumeNativePlayer,
 } from './mediaClient';
 
 type Internals = { convertFileSrc: (path: string, protocol: string) => string };
@@ -288,6 +289,94 @@ test('a video too large to hold for playing says so, and other failures do not',
     );
   } finally {
     globalThis.fetch = realFetch;
+    globals.window = before;
+  }
+});
+
+/** A player as far as `resumeNativePlayer` uses it. */
+class Player extends EventTarget {
+  currentSrc = '';
+
+  currentTime = 12;
+
+  paused: boolean;
+
+  error: { code: number } | null = { code: 2 };
+
+  loads = 0;
+
+  plays = 0;
+
+  constructor(public src: string, playing: boolean) {
+    super();
+    this.paused = !playing;
+  }
+
+  load() {
+    this.loads += 1;
+    this.currentTime = 0;
+    this.error = null;
+    // Starts on its own, as `autoplay` makes it.
+    this.paused = false;
+    queueMicrotask(() => this.dispatchEvent(new Event('loadedmetadata')));
+  }
+
+  play() {
+    this.plays += 1;
+    this.paused = false;
+    return Promise.resolve();
+  }
+
+  pause() {
+    this.paused = true;
+  }
+}
+
+test('a player whose file had to be fetched again plays on where it was', async () => {
+  const before = globals.window;
+  globals.window = {
+    __TAURI_INTERNALS__: {
+      convertFileSrc: (path, protocol) => `http://${protocol}.localhost/${path}`,
+    },
+  };
+  const settle = () =>
+    new Promise((resolve) => {
+      setTimeout(resolve, 10);
+    });
+  try {
+    const src = nativeMediaSrc(mx, 'mxc://example.org/film') as string;
+    const playing = new Player(src, true);
+    const asked = await answering([[503, { 'Retry-After': '0.01' }], [206]], async () => {
+      assert.equal(await resumeNativePlayer(playing as unknown as HTMLMediaElement), true);
+    });
+    assert.equal(asked.length, 2);
+    await settle();
+    assert.equal(playing.loads, 1);
+    assert.equal(playing.currentTime, 12);
+    assert.equal(playing.paused, false);
+
+    // One the user paused stays paused.
+    const paused = new Player(src, false);
+    await answering([[206]], async () => {
+      assert.equal(await resumeNativePlayer(paused as unknown as HTMLMediaElement), true);
+    });
+    await settle();
+    assert.equal(paused.currentTime, 12);
+    assert.equal(paused.paused, true);
+
+    // A file that cannot be had, another failure, or a file not the
+    // backend's: the player fails as before.
+    const gone = new Player(src, true);
+    await answering([[404]], async () => {
+      assert.equal(await resumeNativePlayer(gone as unknown as HTMLMediaElement), false);
+    });
+    assert.equal(gone.loads, 0);
+    const broken = new Player(src, true);
+    broken.error = { code: 3 };
+    assert.equal(await resumeNativePlayer(broken as unknown as HTMLMediaElement), false);
+    const elsewhere = new Player('blob:http://localhost/film', true);
+    assert.equal(await resumeNativePlayer(elsewhere as unknown as HTMLMediaElement), false);
+  } finally {
     globals.window = before;
   }
 });

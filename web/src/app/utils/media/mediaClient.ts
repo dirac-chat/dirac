@@ -367,6 +367,50 @@ export const nativePlayableSrc = async (
   return URL.createObjectURL(await response.blob());
 };
 
+/** `MediaError.MEDIA_ERR_NETWORK`: a request of the player failed. */
+const PLAYER_REQUEST_FAILED = 2;
+
+/**
+ * Loads a player again where it was after one of its requests failed
+ * because the apps' backend no longer held the file and could not fetch it
+ * again in time: where memory is short (Android) the backend holds one large
+ * file at a time, so another video opened meanwhile takes its place, and
+ * the player cannot ask again by itself. Waits until the backend has the
+ * file once more, then plays on (or stays paused) at the same time. False
+ * when the player's file is not one of the backend's, the failure was
+ * something else, or the file cannot be had.
+ */
+export const resumeNativePlayer = async (
+  element: HTMLMediaElement,
+  signal?: AbortSignal
+): Promise<boolean> => {
+  const src = element.currentSrc || element.src;
+  if (!/^https?:/.test(src) || !isNativeMediaSrc(src)) return false;
+  if (element.error && element.error.code !== PLAYER_REQUEST_FAILED) return false;
+  const at = element.currentTime;
+  const playing = !element.paused;
+  try {
+    const ready = await fetchNative(src, { headers: { Range: 'bytes=0-0' }, signal });
+    if (!ready.ok || signal?.aborted) return false;
+  } catch {
+    return false;
+  }
+  element.addEventListener(
+    'loadedmetadata',
+    () => {
+      // eslint-disable-next-line no-param-reassign
+      element.currentTime = at;
+      // The player starts on its own (`autoplay`); one the user paused stays
+      // paused.
+      if (playing) element.play().catch(() => undefined);
+      else element.pause();
+    },
+    { once: true }
+  );
+  element.load();
+  return true;
+};
+
 /**
  * The `mxc://` address behind a media address this app made, whichever host
  * serves it: the homeserver's media endpoints, or the native backend's.

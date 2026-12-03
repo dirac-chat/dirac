@@ -21,7 +21,11 @@ import {
   MATRIX_BLUR_HASH_PROPERTY_NAME,
 } from '../../../../types/matrix/common';
 import * as css from './style.css';
-import { MediaTooLargeError, nativePlayableSrc } from '../../../utils/media/mediaClient';
+import {
+  MediaTooLargeError,
+  nativePlayableSrc,
+  resumeNativePlayer,
+} from '../../../utils/media/mediaClient';
 import { loopsByRestart, notePause, notePlay, restartVideo } from '../../../utils/media/videoLoop';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -39,12 +43,15 @@ import { useMediaVisibility } from '../../../state/hooks/hiddenMedia';
 import { nextVideoVolume } from '../../../state/videoVolume';
 import { useVideoVolume } from '../../../state/hooks/videoVolume';
 
+/** How often a player is loaded again after its file had to be fetched again. */
+const MAX_RESUMES = 3;
+
 type RenderVideoProps = {
   title: string;
   src: string;
   ref: React.Ref<HTMLVideoElement>;
   onLoadedMetadata: () => void;
-  onError: () => void;
+  onError: React.ReactEventHandler<HTMLVideoElement>;
   autoPlay: boolean;
   muted: boolean;
   onVolumeChange: React.ReactEventHandler<HTMLVideoElement>;
@@ -122,6 +129,7 @@ export const VideoContent = as<'div', VideoContentProps>(
     // stops a fetch nobody asks for, so it does not hold memory another
     // video waits for.
     const loading = useRef<AbortController | undefined>(undefined);
+    const resumes = useRef(0);
     const stopLoading = useCallback(() => loading.current?.abort(), []);
 
     const [srcState, loadSrc] = useAsyncCallback(
@@ -129,6 +137,7 @@ export const VideoContent = as<'div', VideoContentProps>(
         loading.current?.abort();
         const controller = new AbortController();
         loading.current = controller;
+        resumes.current = 0;
         const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
         if (!mediaUrl) throw new Error('Invalid media URL');
         const parsedEncInfo = encInfoKey
@@ -174,9 +183,20 @@ export const VideoContent = as<'div', VideoContentProps>(
     const handleLoad = () => {
       setLoad(true);
     };
-    const handleError = () => {
+    const fail = () => {
       setLoad(false);
       setError(true);
+    };
+    const handleError: React.ReactEventHandler<HTMLVideoElement> = (evt) => {
+      const signal = loading.current?.signal;
+      if (resumes.current >= MAX_RESUMES || signal?.aborted) {
+        fail();
+        return;
+      }
+      resumes.current += 1;
+      resumeNativePlayer(evt.currentTarget, signal).then((resumed) => {
+        if (!resumed && !signal?.aborted) fail();
+      });
     };
 
     const handleRetry = () => {
