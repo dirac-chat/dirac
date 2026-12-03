@@ -3362,21 +3362,93 @@ fn thread_unread(threads: &Replica) -> BTreeMap<String, u64> {
         .collect()
 }
 
-/// A homeserver whose list of threads fails is asked again for minutes by
-/// the SDK on desktop and Android; the list shows the threads the device
-/// holds well before that.
+/// Sends a message and waits for the homeserver to have it; gives its event
+/// ID and its timeline item's ID.
+async fn say_in(
+    ui: &mut Ui,
+    account: &str,
+    room_id: &str,
+    focus: Focus,
+    body: &str,
+) -> (String, String) {
+    let timeline = ui
+        .subscribe::<p::Timeline>(
+            Some(account),
+            TimelineParams {
+                room_id: room_id.to_owned(),
+                focus: focus.clone(),
+                show_hidden: false,
+            },
+        )
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(account),
+        SendParams {
+            room_id: room_id.to_owned(),
+            focus,
+            content: json!({ "msgtype": "m.text", "body": body }),
+            event_type: None,
+            reply_to: None,
+            txn_id: None,
+        },
+    )
+    .await;
+    let sent = ui
+        .wait(timeline, "the message to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(_, text)| *text == body)
+                .and_then(|(item, _)| {
+                    Some((
+                        item["eventId"].as_str()?.to_owned(),
+                        item["id"].as_str()?.to_owned(),
+                    ))
+                })
+        })
+        .await;
+    ui.unsubscribe(timeline);
+    sent
+}
+
+/// Creates a private room and waits for the account's room list to have it.
+async fn new_room(ui: &mut Ui, account: &str, name: &str) -> String {
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(account),
+            CreateRoomParams {
+                request: json!({ "name": name, "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(account), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    ui.unsubscribe(rooms);
+    room_id
+}
+
+/// The list shows the threads the device holds without waiting for the
+/// homeserver: neither for its list of threads, which may never come (the
+/// SDK asks a failing homeserver again for minutes on desktop and Android),
+/// nor for a thread's replies, asked for when every reply the device knows
+/// of was removed. A thread whose replies could not be asked for keeps its
+/// row, and is asked for again at the next sync.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_thread_list_does_not_wait_long_for_the_homeserver() {
     let Some((homeserver, accounts)) = live() else {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    let proxy = Proxy::start(&homeserver, |seen| {
+    let refuse_relations = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let refusing = refuse_relations.clone();
+    let proxy = Proxy::start(&homeserver, move |seen| {
         if seen.path.ends_with("/threads") {
-            Verdict::Answer(
-                502,
-                json!({ "errcode": "M_UNKNOWN", "error": "the gateway is down" }),
-            )
+            Verdict::Hold
+        } else if seen.path.contains("/relations/")
+            && refusing.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            Verdict::Answer(403, json!({ "errcode": "M_FORBIDDEN", "error": "not now" }))
         } else {
             Verdict::Forward
         }
@@ -3386,61 +3458,12 @@ async fn the_thread_list_does_not_wait_long_for_the_homeserver() {
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     let me = login(&mut ui, &proxy.url, &accounts[2]).await;
-    let room_id = ui
-        .request::<p::RoomCreate>(
-            Some(&me),
-            CreateRoomParams {
-                request: json!({ "name": "Slow", "preset": "private_chat" }),
-            },
-        )
-        .await
-        .room_id;
-    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
-    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
-        .await;
-    let say = async |ui: &mut Ui, focus: Focus, body: &str| {
-        let timeline = ui
-            .subscribe::<p::Timeline>(
-                Some(&me),
-                TimelineParams {
-                    room_id: room_id.clone(),
-                    focus: focus.clone(),
-                    show_hidden: false,
-                },
-            )
-            .await;
-        ui.request::<p::TimelineSend>(
-            Some(&me),
-            SendParams {
-                room_id: room_id.clone(),
-                focus,
-                content: json!({ "msgtype": "m.text", "body": body }),
-                event_type: None,
-                reply_to: None,
-                txn_id: None,
-            },
-        )
-        .await;
-        let sent = ui
-            .wait(timeline, "the message to be sent", |r| {
-                messages(&r.list)
-                    .iter()
-                    .find(|(_, text)| *text == body)
-                    .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
-            })
-            .await;
-        ui.unsubscribe(timeline);
-        sent
+    let room_id = new_room(&mut ui, &me, "Slow").await;
+    let thread = |root_id: &str| Focus::Thread {
+        root_id: root_id.to_owned(),
     };
-    let root = say(&mut ui, Focus::Live, "a slow question").await;
-    say(
-        &mut ui,
-        Focus::Thread {
-            root_id: root.clone(),
-        },
-        "a quick answer",
-    )
-    .await;
+    let (root, _) = say_in(&mut ui, &me, &room_id, Focus::Live, "a slow question").await;
+    let (_, answer) = say_in(&mut ui, &me, &room_id, thread(&root), "a quick answer").await;
 
     let started = std::time::Instant::now();
     let threads = ui
@@ -3457,10 +3480,59 @@ async fn the_thread_list_does_not_wait_long_for_the_homeserver() {
     .await;
     let took = started.elapsed();
     assert!(
-        took < std::time::Duration::from_secs(30),
+        took < std::time::Duration::from_secs(10),
         "the list took {took:?}"
     );
-    assert!(proxy.count("/threads") >= 1, "the list was not asked for");
+    // The homeserver's list is asked for all the same; it never answers.
+    let asking = std::time::Instant::now();
+    while proxy.count("/threads") == 0 {
+        assert!(
+            asking.elapsed() < std::time::Duration::from_secs(30),
+            "the list was not asked for"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    // The only reply is removed while the homeserver refuses to give the
+    // thread's replies: the thread stays, its reply shown as removed.
+    refuse_relations.store(true, std::sync::atomic::Ordering::SeqCst);
+    ui.request::<p::TimelineRedact>(
+        Some(&me),
+        RedactParams {
+            room_id: room_id.clone(),
+            focus: thread(&root),
+            item_id: answer,
+            reason: None,
+        },
+    )
+    .await;
+    ui.wait(threads, "the removed reply, shown as removed", |r| {
+        (r.keyed.get(&root)?["latest"]["body"]["t"] == "redacted").then_some(())
+    })
+    .await;
+    // The list keeps following the room meanwhile.
+    let (other, _) = say_in(&mut ui, &me, &room_id, Focus::Live, "another question").await;
+    say_in(&mut ui, &me, &room_id, thread(&other), "another answer").await;
+    ui.wait(threads, "a thread that came meanwhile", |r| {
+        (summary_text(&r.keyed.get(&other)?["latest"]) == Some("another answer")).then_some(())
+    })
+    .await;
+    assert!(
+        proxy.count("/relations/") >= 1,
+        "the replies were not asked for"
+    );
+    assert_eq!(
+        ui.replica(threads).keyed[&root]["latest"]["body"]["t"],
+        "redacted"
+    );
+    // Once the homeserver answers again, a sync has the thread asked for
+    // again, and a thread with no reply left is no thread.
+    refuse_relations.store(false, std::sync::atomic::Ordering::SeqCst);
+    say_in(&mut ui, &me, &room_id, Focus::Live, "a nudge").await;
+    ui.wait(threads, "the thread without replies gone", |r| {
+        (!r.keyed.contains_key(&root)).then_some(())
+    })
+    .await;
 
     drop(ui);
     backend.shutdown().await;
@@ -3929,21 +4001,19 @@ async fn a_room_lists_its_threads() {
             },
         )
         .await;
-    // The homeserver's list comes before the snapshot: the room's events,
-    // which the sync brought only the newest of, do not show the first
-    // thread.
-    // Its threads are in the order of their latest replies, not of the
-    // messages they start at.
-    let first_listed = &new.replica(new_threads).keyed;
-    assert!(
-        first_listed.get(&first).is_some_and(|listed| {
-            summary_text(&listed["latest"]) == Some("first answer, later")
-                && first_listed
-                    .get(&second)
-                    .is_some_and(|second| listed["ts"].as_u64() > second["ts"].as_u64())
-        }),
-        "{first_listed:?}"
-    );
+    // The homeserver's list joins what the device holds. Its threads are in
+    // the order of their latest replies, not of the messages they start at.
+    new.wait(
+        new_threads,
+        "the threads in the order of their replies",
+        |r| {
+            let first = r.keyed.get(&first)?;
+            (summary_text(&first["latest"]) == Some("first answer, later")
+                && first["ts"].as_u64() > r.keyed.get(&second)?["ts"].as_u64())
+            .then_some(())
+        },
+    )
+    .await;
     new.wait(new_threads, "the threads the homeserver lists", |r| {
         let first = r.keyed.get(&first)?;
         let second = r.keyed.get(&second)?;

@@ -517,6 +517,8 @@ pub enum Verdict {
     /// gets the status and the body and returns them as the client sees
     /// them.
     Edit(Box<dyn FnOnce(u16, Value) -> (u16, Value) + Send>),
+    /// Never answers, as a homeserver that hangs.
+    Hold,
 }
 
 /// A request as a [`Proxy`]'s rule sees it.
@@ -653,6 +655,7 @@ async fn relay(
         Verdict::Answer(status, body) => return client.write_all(&response(status, &body)).await,
         Verdict::Forward => None,
         Verdict::Edit(edit) => Some(edit),
+        Verdict::Hold => return std::future::pending().await,
     };
 
     // The homeserver closes the connection after its answer, so that every
