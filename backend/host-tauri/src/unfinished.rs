@@ -379,7 +379,11 @@ mod tests {
         let full = crashed(&old, &picked, b"someone's", false);
         ended(old);
         Journal::new(base.clone(), "new".to_owned()).clean();
+        // Without a file's identity (Windows), a file with content stays.
+        #[cfg(unix)]
         assert!(!made.exists());
+        #[cfg(not(unix))]
+        assert!(made.exists());
         assert!(!empty.exists());
         assert_eq!(std::fs::read(&full).unwrap(), b"someone's");
         assert!(!base.join("old").exists());
@@ -460,7 +464,10 @@ mod tests {
         assert!(base.join("running").exists());
         ended(running);
         Journal::new(base, "later".to_owned()).clean();
+        #[cfg(unix)]
         assert!(!made.exists());
+        #[cfg(not(unix))]
+        assert!(made.exists());
         let _ = std::fs::remove_dir_all(root);
     }
 }
