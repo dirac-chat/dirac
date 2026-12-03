@@ -429,19 +429,36 @@ async fn thread_fallback(timeline: &SdkTimeline, root: &str) -> Option<String> {
         .find(|event| {
             event.event_id().is_some()
                 && event.content().as_msglike().is_some_and(|msg| {
-                    msg.thread_root
-                        .as_ref()
-                        .is_some_and(|id| id.as_str() == root)
-                        && matches!(
-                            msg.kind,
-                            MsgLikeKind::Message(_)
-                                | MsgLikeKind::Sticker(_)
-                                | MsgLikeKind::Poll(_)
-                                | MsgLikeKind::UnableToDecrypt(_)
-                        )
+                    matches!(
+                        msg.kind,
+                        MsgLikeKind::Message(_)
+                            | MsgLikeKind::Sticker(_)
+                            | MsgLikeKind::Poll(_)
+                            | MsgLikeKind::UnableToDecrypt(_)
+                    ) && thread_of(msg.thread_root.as_deref(), event).as_deref() == Some(root)
                 })
         })
         .and_then(|event| event.event_id().map(ToString::to_string))
+}
+
+/// The thread an event is in. The SDK gives none for an event it cannot
+/// decrypt, but an encrypted event carries its relation in the clear, where
+/// v1.9.3 read it.
+fn thread_of(typed: Option<&EventId>, event: &EventTimelineItem) -> Option<String> {
+    typed.map(ToString::to_string).or_else(|| {
+        event
+            .original_json()
+            .and_then(raw_value)
+            .and_then(|json| cleartext_thread(&json))
+    })
+}
+
+/// The thread root in an event's cleartext relation.
+fn cleartext_thread(event: &Value) -> Option<String> {
+    let relation = event.get("content")?.get("m.relates_to")?;
+    (relation.get("rel_type")?.as_str()? == "m.thread")
+        .then(|| relation.get("event_id")?.as_str().map(str::to_owned))
+        .flatten()
 }
 
 /// Whether the user may edit the event. The SDK leaves notices out, but the
@@ -1898,6 +1915,38 @@ mod tests {
             group("A", &[1, 4]),
         ]);
         assert_eq!(keys(&one), keys(&other));
+    }
+
+    #[test]
+    fn an_undecryptable_reply_is_in_the_thread_its_cleartext_relation_names() {
+        let encrypted = json!({
+            "type": "m.room.encrypted",
+            "event_id": "$cipher-reply",
+            "content": {
+                "algorithm": "m.megolm.v1.aes-sha2",
+                "ciphertext": "AwgAEnAbogus",
+                "session_id": "made-up-session",
+                "m.relates_to": {
+                    "rel_type": "m.thread",
+                    "event_id": "$thread-root",
+                    "is_falling_back": true,
+                    "m.in_reply_to": { "event_id": "$earlier" },
+                },
+            },
+        });
+        assert_eq!(
+            cleartext_thread(&encrypted).as_deref(),
+            Some("$thread-root")
+        );
+        let reply = json!({ "content": { "m.relates_to": {
+            "m.in_reply_to": { "event_id": "$thread-root" },
+        } } });
+        assert_eq!(cleartext_thread(&reply), None);
+        let edit = json!({ "content": { "m.relates_to": {
+            "rel_type": "m.replace",
+            "event_id": "$thread-root",
+        } } });
+        assert_eq!(cleartext_thread(&edit), None);
     }
 
     #[test]

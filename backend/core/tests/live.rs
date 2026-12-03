@@ -5668,6 +5668,47 @@ async fn a_thread_keeps_its_replies_together() {
         "neither the hidden event nor the removed reply: {oars}"
     );
 
+    // A reply this device cannot decrypt is shown, so it is the fallback: its
+    // thread relation is read in the clear, as v1.9.3 read it.
+    let cipher = ui
+        .request::<p::RawRequest>(
+            Some(&heidi),
+            raw(
+                "PUT",
+                format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.encrypted/cipher-reply"),
+                Some(json!({
+                    "algorithm": "m.megolm.v1.aes-sha2",
+                    "sender_key": "bm90LWEtcmVhbC1rZXktanVzdC1hLXRlc3Q",
+                    "device_id": "INVENTED",
+                    "session_id": "bm8tc3VjaC1zZXNzaW9uLWZvci10aGlzLXRlc3Q",
+                    "ciphertext": "AwgAEnB0aGlzIGlzIG5vdCBjaXBoZXJ0ZXh0",
+                    "m.relates_to": {
+                        "rel_type": "m.thread",
+                        "event_id": root_id,
+                        "is_falling_back": true,
+                        "m.in_reply_to": { "event_id": oars["event_id"] },
+                    },
+                })),
+            ),
+        )
+        .await;
+    let cipher = cipher["event_id"].as_str().expect("an event ID").to_owned();
+    ui.wait(thread_timeline, "the reply that cannot be decrypted", |r| {
+        r.list
+            .iter()
+            .any(|item| item["eventId"] == cipher.as_str() && item["body"]["t"] == "utd")
+            .then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineSend>(Some(&heidi), send(thread.clone(), "with a compass"))
+        .await;
+    let compass = sent_in(&mut ui, &heidi, &room_id, thread_timeline, "with a compass").await;
+    assert_eq!(
+        compass["content"]["m.relates_to"]["m.in_reply_to"]["event_id"],
+        cipher.as_str(),
+        "the reply that cannot be decrypted: {compass}"
+    );
+
     // A thread without a reply yet: the fallback is its root.
     ui.request::<p::TimelineSend>(Some(&heidi), send(Focus::Live, "or a raft?"))
         .await;
