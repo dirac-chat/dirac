@@ -212,14 +212,22 @@ fn ends(event: &AnySyncMessageLikeEvent, request: &EventId) -> bool {
 
 /// Whether the event, later in a room's history than the request with the
 /// given event ID, means the request can no longer be answered here: a
-/// cancel or done from either side, or an answer from another device of the
-/// account, `own`. The SDK takes a request's room events only from the user
-/// who asked, so it misses the last two.
-fn settles(event: &AnySyncMessageLikeEvent, request: &EventId, own: &UserId) -> bool {
+/// cancel or done from either side, the user who asked, `requester`, or the
+/// account, `own`, or an answer from another device of the account. The SDK
+/// takes a request's room events only from the user who asked, so it misses
+/// the last two. Anyone else in the room's history, such as a member who has
+/// left since, settles nothing.
+fn settles(
+    event: &AnySyncMessageLikeEvent,
+    request: &EventId,
+    requester: &UserId,
+    own: &UserId,
+) -> bool {
+    let sender = event.sender();
     if ends(event, request) {
-        return true;
+        return sender == requester || sender == own;
     }
-    if event.sender() != own {
+    if sender != own {
         return false;
     }
     match event {
@@ -801,10 +809,9 @@ impl Verifications {
             // Ended, or answered on another device of the account, later in
             // the same history: there is nothing left to ask.
             let own = client.user_id();
-            if events[index + 1..]
-                .iter()
-                .any(|later| own.is_some_and(|own| settles(later, &message.event_id, own)))
-            {
+            if events[index + 1..].iter().any(|later| {
+                own.is_some_and(|own| settles(later, &message.event_id, &message.sender, own))
+            }) {
                 self.requests_handed
                     .lock()
                     .unwrap()
@@ -1971,11 +1978,13 @@ mod tests {
 
     /// A request in a room's history is settled by a later cancel or done
     /// from either side, and by an answer from the account itself, which the
-    /// SDK does not take: one of its other devices took it up.
+    /// SDK does not take: one of its other devices took it up. A cancel or
+    /// done from a third member settles nothing.
     #[test]
     fn a_request_answered_by_the_account_is_settled() {
         let request = event_id!("$request");
         let alice = matrix_sdk::ruma::user_id!("@alice:example.org");
+        let bob = matrix_sdk::ruma::user_id!("@bob:example.org");
         let relates = json!({ "rel_type": "m.reference", "event_id": "$request" });
         let from = |sender: &str, kind: &str, content: serde_json::Value| {
             event(json!({
@@ -2005,29 +2014,31 @@ mod tests {
             "m.key.verification.ready",
             ready.clone(),
         );
-        assert!(settles(&alice_ready, request, alice));
-        assert!(!settles(&alice_ready, event_id!("$other"), alice));
+        assert!(settles(&alice_ready, request, bob, alice));
+        assert!(!settles(&alice_ready, event_id!("$other"), bob, alice));
         let alice_start = from(
             "@alice:example.org",
             "m.key.verification.start",
             start.clone(),
         );
-        assert!(settles(&alice_start, request, alice));
+        assert!(settles(&alice_start, request, bob, alice));
         let alice_done = from(
             "@alice:example.org",
             "m.key.verification.done",
             json!({ "m.relates_to": relates }),
         );
-        assert!(settles(&alice_done, request, alice));
+        assert!(settles(&alice_done, request, bob, alice));
         // The user who asked moves the request on: still to be answered here.
         assert!(!settles(
             &from("@bob:example.org", "m.key.verification.ready", ready),
             request,
+            bob,
             alice
         ));
         assert!(!settles(
             &from("@bob:example.org", "m.key.verification.start", start),
             request,
+            bob,
             alice
         ));
         let bob_cancel = from(
@@ -2035,7 +2046,29 @@ mod tests {
             "m.key.verification.cancel",
             json!({ "code": "m.user", "reason": "no", "m.relates_to": relates }),
         );
-        assert!(settles(&bob_cancel, request, alice));
+        assert!(settles(&bob_cancel, request, bob, alice));
+        // A third member's cancel or done, such as one who has left since,
+        // settles nothing.
+        assert!(!settles(
+            &from(
+                "@carol:example.org",
+                "m.key.verification.cancel",
+                json!({ "code": "m.user", "reason": "no", "m.relates_to": relates }),
+            ),
+            request,
+            bob,
+            alice
+        ));
+        assert!(!settles(
+            &from(
+                "@carol:example.org",
+                "m.key.verification.done",
+                json!({ "m.relates_to": relates }),
+            ),
+            request,
+            bob,
+            alice
+        ));
     }
 
     /// A request shown here unanswered ends, saying so, once another device
