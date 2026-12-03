@@ -1483,6 +1483,107 @@ async fn no_page_starts_while_the_user_acts_with_every_place_taken() {
     assert_eq!(during, before, "a page started while the user acted");
 }
 
+/// A room behind whose read position keeps moving while history is held:
+/// each move starts a run for the new position, and the runs for the old
+/// ones leave the pacer's queue at once. The room waits there once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_waits_for_history_once_however_often_its_position_moves() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    lab.count().await;
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.book.pacer().set_open(false);
+    lab.endless_history().await;
+    let two = lab.message("$two");
+    lab.sync_with(vec![two], (2, 0), Some("gap"), None).await;
+    assert!(lab.count().await.behind);
+    for index in 0..5 {
+        // Read up to a message this device does not hold.
+        let receipt = lab.receipt(&format!("$elsewhere{index}"), None);
+        lab.sync_with(vec![], (2, 0), None, Some(receipt)).await;
+        lab.why = Why::Read;
+        assert!(lab.count().await.behind);
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let waiting = lab.book.pacer().waiting.lock().unwrap().len();
+    assert_eq!(waiting, 1, "runs for old positions still queued");
+}
+
+/// With every place for a page taken by slow pages and a third room
+/// waiting, the account leaves one of the rooms being paged back: its run
+/// drops the fetch and its place at once, and the third room's page starts
+/// without waiting for the dropped one to come back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_no_longer_serves_its_room_gives_up_its_place_at_once() {
+    let mut lab = Lab::new().await;
+    let rooms = [
+        lab.room_id.clone(),
+        owned_room_id!("!second:example.org"),
+        owned_room_id!("!third:example.org"),
+    ];
+    for room_id in &rooms[1..] {
+        let room = lab.joined_room(true);
+        lab.apply_to(room_id, room).await;
+    }
+    for (index, room_id) in rooms.iter().enumerate() {
+        let id = format!("$read{index}");
+        let read = lab.message(&id);
+        lab.apply_to(
+            room_id,
+            json!({ "timeline": { "events": [read], "limited": false } }),
+        )
+        .await;
+        let receipt = lab.receipt(&id, None);
+        lab.apply_to(room_id, json!({ "ephemeral": { "events": [receipt] } }))
+            .await;
+    }
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.slow_endless_history(Duration::from_secs(3)).await;
+    for (index, room_id) in rooms.iter().enumerate() {
+        let new = lab.message(&format!("$new{index}"));
+        lab.apply_to(
+            room_id,
+            json!({ "timeline": { "events": [new], "limited": true, "prev_batch": "gap" } }),
+        )
+        .await;
+    }
+    for room_id in &rooms {
+        let room = lab.client.get_room(room_id).unwrap();
+        assert!(lab.book.count(&room, &lab.rules).await.behind);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let requests = lab.server.server().received_requests().await.unwrap();
+    let paged: Vec<&OwnedRoomId> = rooms
+        .iter()
+        .filter(|room_id| {
+            let encoded = room_id.as_str().replace('!', "%21").replace(':', "%3A");
+            requests.iter().any(|request| {
+                let path = request.url.path();
+                path.contains(room_id.as_str()) || path.contains(&encoded)
+            })
+        })
+        .collect();
+    assert_eq!(paged.len(), 2, "two pages at once");
+    lab.book.forget(paged[0]);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(
+        lab.history_requests().await,
+        3,
+        "the waiting room's page waited for a dropped one"
+    );
+}
+
 /// A room that is behind, whose held events count nothing (a reaction)
 /// while the homeserver counts nothing either: Mark as Read still sends a
 /// receipt on its newest event, since the room is not known to be read.
@@ -1814,7 +1915,8 @@ async fn a_hold_that_never_ends_holds_history_for_a_while() {
     pacer.hold_at_most = Duration::from_millis(200);
     let pacer = Arc::new(pacer);
     let _acting = pacer.acting();
-    let turn = tokio::time::timeout(Duration::from_secs(3), pacer.turn(0)).await;
+    let room_id = owned_room_id!("!room:example.org");
+    let turn = tokio::time::timeout(Duration::from_secs(3), pacer.turn(&room_id, 0)).await;
     assert!(turn.is_ok(), "held for good");
 }
 
@@ -1829,17 +1931,19 @@ async fn a_page_that_waited_long_goes_ahead_of_newer_activity() {
     pacer.waits_at_most = Duration::from_millis(200);
     let pacer = Arc::new(pacer);
     let busy: Vec<_> = (0..3)
-        .map(|_| {
+        .map(|index| {
             let pacer = pacer.clone();
+            let room_id = OwnedRoomId::try_from(format!("!busy{index}:example.org")).unwrap();
             tokio::spawn(async move {
                 loop {
-                    drop(pacer.turn(10).await);
+                    drop(pacer.turn(&room_id, 10).await);
                 }
             })
         })
         .collect();
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let quiet = tokio::time::timeout(Duration::from_secs(3), pacer.turn(0)).await;
+    let room_id = owned_room_id!("!quiet:example.org");
+    let quiet = tokio::time::timeout(Duration::from_secs(3), pacer.turn(&room_id, 0)).await;
     for task in busy {
         task.abort();
     }
