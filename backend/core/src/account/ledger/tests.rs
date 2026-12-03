@@ -2330,15 +2330,55 @@ async fn a_read_elsewhere_clears_the_homeservers_count() {
     assert!(counting.counts.messages < 3, "{:?}", counting.counts);
 }
 
+/// An edit by someone else of a read message this device no longer holds,
+/// naming the user: nothing tells who wrote the message, so the edit counts
+/// nothing and its sender is never kept as the message's. Once the message
+/// is fetched back, its sender's own edit counts, kept as theirs.
+#[tokio::test]
+async fn an_edit_without_its_message_never_gives_the_kept_sender() {
+    let mut lab = Lab::new().await;
+    let original = lab.message("$original");
+    lab.sync(vec![original.clone()], (1, 0)).await;
+    let receipt = lab.receipt("$original", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.book.pacer().set_open(false);
+    let wrong = lab.edit_from(OTHER, "$wrong", "$original", true);
+    lab.sync_with(vec![wrong], (0, 0), Some("gap"), None).await;
+    let counting = lab.count().await;
+    assert_eq!(counting.counts.mentions, 0, "{:?}", counting.entries);
+    assert!(counting.entries.is_empty(), "{:?}", counting.entries);
+    let valid = lab.edit_from(FRIEND, "$valid", "$original", true);
+    lab.sync(vec![valid], (0, 0)).await;
+    lab.history("gap", vec![original], None).await;
+    lab.book.pacer().set_open(true);
+    let counting = lab.settle().await;
+    assert_eq!(counting.counts.mentions, 1, "{:?}", counting.entries);
+    let kept: Vec<_> = counting
+        .entries
+        .iter()
+        .filter_map(|entry| entry.edit.as_ref().map(|(sender, _)| sender.as_str()))
+        .collect();
+    assert_eq!(kept, [FRIEND]);
+}
+
 /// A read message gets two edits in one batch: a valid one by its sender
 /// that names the user, and a newer one by someone else, which may not
 /// replace it. What is kept for the message is its author's: after a gap,
-/// the author's next edit, which no longer names the user, replaces it.
+/// the author's next edit, which no longer names the user, replaces it once
+/// the message is held again to tell that it may.
 #[tokio::test]
 async fn a_rejected_edit_in_a_batch_never_gives_the_kept_sender() {
     let mut lab = Lab::new().await;
     let original = lab.message("$original");
-    lab.sync(vec![original], (1, 0)).await;
+    lab.sync(vec![original.clone()], (1, 0)).await;
     let receipt = lab.receipt("$original", None);
     lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
     lab.why = Why::Read;
@@ -2363,10 +2403,15 @@ async fn a_rejected_edit_in_a_batch_never_gives_the_kept_sender() {
         .clear_all_rooms()
         .await
         .unwrap();
-    lab.history("gap", vec![], Some("older")).await;
     let unsaid = lab.edit_from(FRIEND, "$unsaid", "$original", false);
     lab.sync_with(vec![unsaid], (0, 0), Some("gap"), None).await;
+    // The message is not held to tell the edit may replace it: what was
+    // kept stands until it is.
     let counting = lab.count().await;
+    assert_eq!(counting.counts.mentions, 1, "{:?}", counting.entries);
+    lab.history("gap", vec![original], None).await;
+    lab.book.pacer().set_open(true);
+    let counting = lab.settle().await;
     assert_eq!(counting.counts.mentions, 0, "{:?}", counting.entries);
 }
 

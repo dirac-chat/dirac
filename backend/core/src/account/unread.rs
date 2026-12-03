@@ -461,8 +461,9 @@ impl<'a> Tally<'a> {
     /// itself (in `unread`) add nothing: the message counts as its latest
     /// revision reads. The edits of one message count once between them,
     /// as the message they change, which goes into `counted`; a message
-    /// none of whose edits may replace it (another sender's) goes nowhere,
-    /// and what was counted for it stands. What was worked out for a message
+    /// none of whose edits may replace it (another sender's), or one neither
+    /// held nor stored (whose sender is not known), goes nowhere, and what
+    /// was counted for it stands. What was worked out for a message
     /// is kept in `memo` by its edits and the replacements of it held in
     /// memory, so one that arrives later (history fetched before the
     /// receipt) has it worked out again.
@@ -532,16 +533,21 @@ impl<'a> Tally<'a> {
             let chain = found
                 .as_ref()
                 .and_then(|(original, related)| Chain::of(original, related));
+            let Some(chain) = chain else {
+                // The message is neither held nor stored: nothing tells
+                // whether an edit may replace it, nor who wrote it. The
+                // edits count nothing and give nothing to keep until it is
+                // there (they are looked at again with each count that
+                // holds them); what was kept for it from its chain stands.
+                continue;
+            };
             let mut unread = false;
             // The latest edit that counts decides whether it is a ping.
             let mut latest: Option<(&Edit, bool)> = None;
             let mut replacing = false;
             for edit in &edits {
-                replacing |= !matches!(
-                    chain.as_ref().map(|chain| chain.check(edit, true)),
-                    Some(Checked::Invalid)
-                );
-                let Some(traits) = self.edit_traits(chain.as_ref(), edit) else {
+                replacing |= !matches!(chain.check(edit, true), Checked::Invalid);
+                let Some(traits) = self.edit_traits(&chain, edit) else {
                     continue;
                 };
                 let effect = matching::effect(self.rules, self.room_id, self.kind, &traits);
@@ -569,21 +575,13 @@ impl<'a> Tally<'a> {
             // What is kept goes by the newest edit that may replace the
             // message, never by one the chain rejects (another sender's),
             // also when both come in one batch; and its sender is the
-            // message's author's where the message is held.
+            // message's own, never an edit's.
             let newest = edits
                 .iter()
-                .filter(|edit| {
-                    !matches!(
-                        chain.as_ref().map(|chain| chain.check(edit, true)),
-                        Some(Checked::Invalid)
-                    )
-                })
+                .filter(|edit| !matches!(chain.check(edit, true), Checked::Invalid))
                 .max_by(|a, b| a.order().cmp(&b.order()));
             if let Some(edit) = newest {
-                let author = chain.as_ref().map_or_else(
-                    || edit.sender.clone(),
-                    |chain| chain.original.sender.clone(),
-                );
+                let author = chain.original.sender.clone();
                 let done = Counted {
                     id: target.clone(),
                     root: None,
@@ -607,14 +605,9 @@ impl<'a> Tally<'a> {
     }
 
     /// What an edit adds that the message still shows.
-    fn edit_traits(&self, chain: Option<&Chain>, edit: &Edit) -> Option<Traits> {
-        let checked = match chain {
-            Some(chain) => chain.check(edit, true),
-            None => Checked::Unknown,
-        };
-        let (previous, after, current) = match checked {
-            Checked::Invalid => return None,
-            Checked::Unknown => (None, None, edit.content.get("m.new_content")?.clone()),
+    fn edit_traits(&self, chain: &Chain, edit: &Edit) -> Option<Traits> {
+        let (previous, after, current) = match chain.check(edit, true) {
+            Checked::Invalid | Checked::Unknown => return None,
             Checked::Valid {
                 previous,
                 after,
