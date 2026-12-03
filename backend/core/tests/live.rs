@@ -8092,3 +8092,179 @@ async fn attachments_go_through_the_send_queue() {
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Not a test: measures a restore of a large key backup, phase by phase, to
+/// see where its time goes. Run it alone, with `--ignored`; the number of
+/// keys is `DIRAC_MEASURE_KEYS` (20000 if unset).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn measure_a_large_backup_restore() {
+    use dirac_core::protocol::crypto::ImportKeysParams;
+    use matrix_sdk_base::crypto::{
+        encrypt_room_key_export,
+        olm::ExportedRoomKey,
+        vodozemac::{
+            Curve25519SecretKey, Ed25519SecretKey,
+            megolm::{GroupSession, InboundGroupSession, SessionConfig},
+        },
+    };
+    use std::time::{Duration, Instant};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let count: usize = std::env::var("DIRAC_MEASURE_KEYS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(20_000);
+    let account = &accounts[0];
+    let first_dir = data_dir("measure-first");
+    let (first_backend, first_host) = start_with_host(&first_dir).await;
+    let mut first = Ui::connect(&first_backend);
+    let user = login(&mut first, &homeserver, account).await;
+    let session = first
+        .subscribe::<p::SessionStream>(Some(&user), Empty {})
+        .await;
+    first
+        .wait(session, "the first device to be verified", |r| {
+            (r.value["verified"] == true).then_some(())
+        })
+        .await;
+    let recovery_key = first
+        .request::<p::CryptoEnableRecovery>(Some(&user), EnableRecoveryParams::default())
+        .await
+        .recovery_key;
+
+    // Room keys of 100 rooms, as an export of another client.
+    let made = Instant::now();
+    let sender = Curve25519SecretKey::new();
+    let sender = matrix_sdk_base::crypto::vodozemac::Curve25519PublicKey::from(&sender);
+    let signing = Ed25519SecretKey::new().public_key();
+    let keys: Vec<ExportedRoomKey> = (0..count)
+        .map(|index| {
+            let outbound = GroupSession::new(SessionConfig::version_1());
+            let inbound =
+                InboundGroupSession::new(&outbound.session_key(), SessionConfig::version_1());
+            serde_json::from_value(json!({
+                "algorithm": "m.megolm.v1.aes-sha2",
+                "room_id": format!("!measure{}:example.org", index % 100),
+                "sender_key": sender.to_base64(),
+                "session_id": outbound.session_id(),
+                "session_key": inbound.export_at_first_known_index().to_base64(),
+                "sender_claimed_keys": { "ed25519": signing.to_base64() },
+                "forwarding_curve25519_key_chain": [],
+            }))
+            .expect("an exported room key")
+        })
+        .collect();
+    let export = encrypt_room_key_export(&keys, "measure", 1000).expect("the export");
+    eprintln!("MEASURE made {count} keys in {:?}", made.elapsed());
+    first_host.put_file("keys", export.into_bytes());
+    let imported = Instant::now();
+    let result = first
+        .request::<p::CryptoImportKeys>(
+            Some(&user),
+            ImportKeysParams {
+                passphrase: "measure".to_owned(),
+                file: FileRef {
+                    id: "keys".to_owned(),
+                },
+            },
+        )
+        .await;
+    eprintln!("MEASURE imported {result:?} in {:?}", imported.elapsed());
+
+    // The first device backs every key up.
+    let uploaded = Instant::now();
+    let backup = first
+        .subscribe::<p::KeyBackupStream>(Some(&user), Empty {})
+        .await;
+    loop {
+        let waiting = first.replica(backup).value["waiting"].as_u64();
+        if waiting == Some(0)
+            && first.replica(backup).value["state"] == "enabled"
+            && uploaded.elapsed() > Duration::from_secs(5)
+        {
+            break;
+        }
+        assert!(
+            first.pump(Duration::from_secs(600)).await,
+            "the upload stalled: {}",
+            first.replica(backup).value
+        );
+    }
+    eprintln!("MEASURE uploaded in {:?}", uploaded.elapsed());
+
+    // A second device fetches them all.
+    let second_dir = data_dir("measure-second");
+    let second_backend = start(&second_dir).await;
+    let mut second = Ui::connect(&second_backend);
+    login(&mut second, &homeserver, account).await;
+    second
+        .request::<p::CryptoRecover>(
+            Some(&user),
+            RecoverParams {
+                key: recovery_key.clone(),
+            },
+        )
+        .await;
+    let info = second
+        .request::<p::CryptoBackupInfo>(Some(&user), Empty {})
+        .await;
+    eprintln!("MEASURE backup {info:?}");
+    let version = info.version.clone().expect("a backup");
+    let fetched = Instant::now();
+    let all = second
+        .request::<p::RawRequest>(
+            Some(&user),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: "/_matrix/client/v3/room_keys/keys".to_owned(),
+                query: Some(vec![("version".to_owned(), version.clone())]),
+                body: None,
+            },
+        )
+        .await;
+    eprintln!(
+        "MEASURE GET of every key, as raw JSON to the UI: {:?}, {} bytes",
+        fetched.elapsed(),
+        all.to_string().len()
+    );
+    drop(all);
+    let backup = second
+        .subscribe::<p::KeyBackupStream>(Some(&user), Empty {})
+        .await;
+    let started = Instant::now();
+    let restore = second.start::<p::CryptoRestoreBackup>(Some(&user), Empty {});
+    let mut last = Value::Null;
+    let mut seen = false;
+    loop {
+        let now = second.replica(backup).value.get("restore").cloned();
+        if let Some(progress) = &now {
+            seen = true;
+            if *progress != last {
+                eprintln!("MEASURE {:?} restore {progress}", started.elapsed());
+                last = progress.clone();
+            }
+        } else if seen {
+            break;
+        }
+        if !second.pump(Duration::from_secs(1200)).await {
+            panic!("the restore stalled at {last}");
+        }
+    }
+    eprintln!("MEASURE restore over after {:?}", started.elapsed());
+    let restored = second
+        .answer::<p::CryptoRestoreBackup>(restore)
+        .await
+        .expect("the restore");
+    eprintln!("MEASURE restored {restored:?} in {:?}", started.elapsed());
+
+    drop(first);
+    drop(second);
+    first_backend.shutdown().await;
+    second_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+    let _ = std::fs::remove_dir_all(&second_dir);
+}
