@@ -76,6 +76,12 @@ const run = async (page) => {
   await friend.send(cargo, 'crates stacked');
   await me.setState(fleet, 'm.space.child', cargo, { via: [friend.server] });
   await friend.join(fleet);
+  // The friend is online throughout, as a client of theirs would say, so that
+  // whenever the lobby's member list first asks, the answer is online.
+  const sayOnline = () =>
+    friend.put(`/presence/${enc(friend.userId)}/status`, { presence: 'online' }).catch(() => {});
+  await sayOnline();
+  setInterval(sayOnline, 15_000).unref();
   // A public space of someone else's that this account is not in.
   const harbor = await friend.createRoom({
     name: 'Harbor',
@@ -201,7 +207,6 @@ const run = async (page) => {
   // The space's members are listed beside the lobby, with their presence:
   // the account online because the app is in use, the friend because their
   // client says so.
-  await friend.put(`/presence/${enc(friend.userId)}/status`, { presence: 'online' });
   const drawer = page.getByTestId('members-drawer');
   if ((await drawer.count()) === 0) await button('Members').click();
   await drawer.getByText('2 Members').waitFor(PATIENCE);
