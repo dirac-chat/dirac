@@ -30,6 +30,9 @@ import { Settings, SettingsPages } from '../src/app/features/settings/Settings';
 const params = new URLSearchParams(window.location.search);
 const mobile = params.has('mobile');
 const empty = params.has('empty');
+/** The index was written by a newer version; its first reset fails. */
+let unopenable = params.has('newer');
+let resetFails = unopenable;
 const me = '@me:test';
 const mx = createClient({ baseUrl: 'https://example.invalid', userId: me });
 // The page must not reach a homeserver; profile/backfill requests fail locally.
@@ -112,6 +115,7 @@ const row = (roomId: string, messages: number, picked = false): IndexedRoom => (
   picked,
   history: picked ? 'fetching' : 'notPicked',
   waitingForKeys: 0,
+  missing: 0,
 });
 if (!empty) {
   fixtures.forEach((fixture) => {
@@ -122,8 +126,11 @@ if (!empty) {
 const indexState = (): IndexState => ({
   enabled,
   settled: true,
-  rooms: [...index.values()],
-  removals: 0,
+  rooms: unopenable ? [] : [...index.values()],
+  generation: 0,
+  waiting: 0,
+  unsaved: false,
+  ...(unopenable ? { unavailable: 'newer' as const } : {}),
 });
 const summary = (fixture: Fixture): RoomSummary =>
   roomSummary({
@@ -158,6 +165,11 @@ backend
     return null;
   })
   .handle('search.reset', ({ keepPicks }) => {
+    if (resetFails) {
+      resetFails = false;
+      throw backendError('storage', 'the index files could not be deleted');
+    }
+    unopenable = false;
     [...index.values()].forEach((room) => {
       if (keepPicks && room.picked) index.set(room.roomId, row(room.roomId, 0, true));
       else index.delete(room.roomId);

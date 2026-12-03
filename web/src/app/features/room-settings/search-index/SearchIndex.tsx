@@ -40,6 +40,7 @@ const HISTORY_TEXT: Record<HistoryState, string> = {
   fetching: ' (fetching history)',
   retrying: ' (fetching history, trying again)',
   complete: ' (history complete)',
+  incomplete: ' (history fetched, some messages missing)',
 };
 
 export function SearchIndex({ requestClose }: SearchIndexProps) {
@@ -79,6 +80,16 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
   const statusText = status
     ? `${status.messages} messages indexed${HISTORY_TEXT[status.history]}`
     : 'Not indexed yet';
+
+  // As v1.9.3 offered: delete the room's index, and fetch its history again.
+  const missingText =
+    status && status.missing > 0
+      ? `${
+          status.missing === 1
+            ? '1 message could not be read: it waited too long for its keys and was let go.'
+            : `${status.missing} messages could not be read: they waited too long for their keys and were let go.`
+        } To fetch them again, delete the index, then enable continuous backfetching.`
+      : undefined;
 
   const jobStatusText =
     status && status.waitingForKeys > 0
@@ -152,6 +163,11 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                         {jobStatusText}
                       </Text>
                     )}
+                    {missingText && (
+                      <Text size="T300" priority="300">
+                        {missingText}
+                      </Text>
+                    )}
                   </Box>
                 )}
               </Box>
@@ -173,7 +189,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                 )}
 
                 <Box gap="200" wrap="Wrap">
-                  {status && status.messages > 0 && (
+                  {status && (status.messages > 0 || status.missing > 0) && (
                     <Button
                       size="300"
                       variant="Critical"

@@ -486,6 +486,8 @@ impl Active {
             .context("recording the room's membership")?;
         if changed {
             tracing::info!(room = %room.room_id(), ?state, "recorded the account's membership");
+            self.search_membership_recorded(room.room_id().as_str(), state == RoomState::Joined)
+                .await;
         }
         Ok(changed)
     }
@@ -808,6 +810,7 @@ mod tests {
     use dirac_protocol::{
         RawRequestParams,
         rooms::{JoinParams, RoomParams, TypingParams},
+        search::PickRoomParams,
     };
     use matrix_sdk::{
         StateChanges,
@@ -1347,6 +1350,50 @@ mod tests {
         );
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
         assert_eq!(f.own_event_id(HALL).await.as_deref(), Some("$back"));
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_search_index_follows_a_recorded_leave_and_return() {
+        let reads = AtomicUsize::new(0);
+        let f = account_in(
+            &[HALL],
+            move |_| {
+                if reads.fetch_add(1, SeqCst) == 0 {
+                    (200, member(HALL, "leave", "$leave"))
+                } else {
+                    (200, member(HALL, "join", "$back"))
+                }
+            },
+            |n| {
+                if n == 0 {
+                    listing(&[])
+                } else {
+                    listing(&[HALL])
+                }
+            },
+        )
+        .await;
+        f.active
+            .search_pick_room(PickRoomParams {
+                room_id: HALL.to_owned(),
+                picked: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(1));
+        // As a leave the sync brought: the room takes no more text, and is
+        // no longer picked.
+        let (picked, closed) = f.active.search_picks_and_closed().await;
+        assert!(!picked.contains(&HALL.to_owned()), "{picked:?}");
+        assert_eq!(closed, [HALL]);
+
+        assert_eq!(
+            f.active.reconcile_joined_rooms().await.unwrap(),
+            restored(1)
+        );
+        let (_, closed) = f.active.search_picks_and_closed().await;
+        assert!(closed.is_empty(), "{closed:?}");
         f.end().await;
     }
 
