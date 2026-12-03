@@ -238,7 +238,27 @@ try {
       await context.close();
     }
 
-    console.log(JSON.stringify({ mobile, populated: true, empty: true }));
+    // --- An index a newer version wrote: the reason, and a reset that
+    // fails once, then makes it again.
+    {
+      const { context, page, errors } = await open('newer');
+      await page.getByText('The Search Index Cannot Be Opened', { exact: true }).waitFor();
+      await page.getByText(/made by a newer version of Dirac/).waitFor();
+      const remake = page.getByRole('button', { name: 'Delete and Make Again', exact: true });
+      await activate(remake);
+      await page.getByText('the index files could not be deleted').waitFor();
+      await activate(remake);
+      await page
+        .getByText('The Search Index Cannot Be Opened', { exact: true })
+        .waitFor({ state: 'detached' });
+      assert.equal(await page.getByText('the index files could not be deleted').count(), 0);
+      assert.equal(await pageOverflow(page), 0);
+      assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    console.log(JSON.stringify({ mobile, populated: true, empty: true, newer: true }));
   }
 } finally {
   await browser.close();

@@ -95,6 +95,14 @@ pub struct Sealed {
     pub raw: String,
 }
 
+/// A sealed event, by its room and ID: an ID alone may name an event of
+/// another room.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedRef {
+    pub room_id: String,
+    pub event_id: String,
+}
+
 /// One thing that happened in a room.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,8 +118,9 @@ pub enum Change {
     },
     Sealed(Sealed),
     /// A sealed event that will never be read: its room is gone, or it
-    /// turned out to be nothing the index takes.
+    /// turned out to be nothing the index takes. Only that room's goes.
     Unsealed {
+        room_id: String,
         event_id: String,
     },
 }
@@ -197,6 +206,11 @@ pub enum Op {
     /// the app's stored choice, which a new index takes before it indexes
     /// anything.
     SetDefault(bool),
+    /// Applies the redactions among `changes`, whatever else holds: a cut,
+    /// a reset, a job called off, indexing off. The rest is ignored.
+    Remove {
+        changes: Vec<Change>,
+    },
     /// Writes what happened, all of it or, for a page of a job that was
     /// called off since, none. Only redactions are written for a room the
     /// account left, or while indexing is off.
@@ -210,15 +224,18 @@ pub enum Op {
         #[serde(default)]
         joined: Vec<String>,
         /// The cut (`Op::Cuts`) the changes were read under: what a room
-        /// says from before it was left, forgotten or deleted, or the index
-        /// reset, since then is dropped, and so is its word that the
-        /// account is in it. None takes everything, as for tests.
-        #[serde(default)]
-        seen: Option<u64>,
+        /// says from before it was forgotten or deleted, or the index reset,
+        /// since then is dropped, and so are its heads, its progress and its
+        /// word that the account is in it.
+        seen: u64,
     },
-    /// The latest cut: `Reply::Count`. Every leave, forget, deletion of a
-    /// room and reset is one, and answers with its number.
+    /// The latest cut: `Reply::Count`. Every forget, deletion of a room and
+    /// reset is one, and answers with its number. A room left is not: what
+    /// a later sync says of it, that the account is in it again, counts.
     Cuts,
+    /// The rooms left, which take only removals until a sync has the
+    /// account in them again (`Apply::joined`).
+    Closed,
     /// The rooms picked for their history.
     Picked,
     Pick {
@@ -273,14 +290,18 @@ pub enum Op {
     /// Says the sealed events were tried once more, at `at`, and still
     /// cannot be read. The same report twice counts once.
     SealedTried {
-        event_ids: Vec<String>,
+        events: Vec<SealedRef>,
         #[serde(default)]
         at: u64,
     },
     Search(SearchParams),
     Count(SearchFilter),
     Suggest(SuggestParams),
-    Emoji(EmojiParams),
+    /// Custom emoji reacted with in `rooms`, the rooms the account is in.
+    Emoji {
+        params: EmojiParams,
+        rooms: Vec<String>,
+    },
     Message(MessageParams),
     /// Removes everything in the index, for the end of the account.
     Destroy,

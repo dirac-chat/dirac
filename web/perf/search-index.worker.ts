@@ -84,7 +84,7 @@ const run = async (size: number) => {
   for (let i = 1; i <= total; i += PAGE) {
     const changes = [];
     for (let j = i; j < Math.min(i + PAGE, total + 1); j += 1) changes.push(message(j, size));
-    handle({ apply: { changes, heads: [], progress: null } });
+    handle({ apply: { changes, heads: [], progress: null, joined: [], seen: 0 } });
   }
   const fill = performance.now() - start;
   log({
@@ -141,7 +141,7 @@ const run = async (size: number) => {
     for (let n = 0; n < count; n += 1) {
       changes.push({ redaction: { room_id: '!room', event_id: `$${from + n * 2}` } });
     }
-    return { apply: { changes, heads: [], progress: null } };
+    return { apply: { changes, heads: [], progress: null, joined: [], seen: 0 } };
   };
   measure('redact/one', () => redactions(1));
   measure('redact/hundred', () => redactions(100));
@@ -150,6 +150,8 @@ const run = async (size: number) => {
       changes: [{ redaction: { room_id: '!room', event_id: '$unknown' } }],
       heads: [],
       progress: null,
+      joined: [],
+      seen: 0,
     },
   }));
   // Deleting a whole room, once: the smaller one, then the larger.
