@@ -50,6 +50,7 @@ try {
     assert.equal(await page.getByText(/^unrelated/).count(), 0);
     await page.keyboard.press('Escape');
     await page.getByRole('tablist').waitFor({ state: 'detached' });
+    assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ mobile, passed: true }));
     await context.close();

@@ -9,10 +9,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { configClass, varsClass, OverlayContainerProvider } from 'folds';
 import parse from 'html-dom-parser';
 import { settingsAtom } from '../src/app/state/settings';
-import { BackendClient, Transport } from '../src/backend/client';
-import { AccountProvider, BackendProvider } from '../src/backend/hooks';
-import { Replica } from '../src/backend/replica';
-import type { Down, IndexState, SearchPage, SearchParams, Up } from '../src/backend/protocol.gen';
+import type { IndexState, SearchPage, SearchParams } from '../src/backend/protocol.gen';
+import { MockBackend, MockBackendProvider, exposeMockBackend } from './support/mockBackend';
 import { getNotificationText, walkNotificationText } from '../src/app/notifications/matching';
 import { matchesRecentMention } from '../src/app/notifications/mentions';
 import { sanitizeCustomHtml } from '../src/app/utils/sanitize';
@@ -81,83 +79,52 @@ mx.fetchRoomEvent = async (_roomId, id) => {
   if (!event) throw new Error('Unknown fixture event');
   return event.event;
 };
-/** The account's backend, as far as the mentions menu asks it. */
-type Request = Extract<Up, { t: 'req' }>;
-/** A message search: the client built its params to that type. */
-const isSearch = (up: Request): up is Request & { params: SearchParams } =>
-  up.method === 'search.messages';
+/**
+ * The account's backend, as far as the mentions menu asks it, on the mock
+ * backend: the index's state, and its message search.
+ */
+const backend = new MockBackend({ account: '@me:test', latency: 20 });
+const indexState = (): IndexState => ({
+  enabled: true,
+  settled: true,
+  removals: 0,
+  rooms: indexed
+    ? [
+        {
+          roomId: room.roomId,
+          messages: events.size,
+          picked: true,
+          history: 'fetching',
+          waitingForKeys: 0,
+        },
+      ]
+    : [],
+});
+const searchIndex = backend.value('searchIndex', {}, indexState());
 
-/* eslint-disable class-methods-use-this */
-class FakeBackend implements Transport {
-  onMessage: (down: Down) => void = () => undefined;
-
-  state(): IndexState {
-    return {
-      enabled: true,
-      settled: true,
-      removals: 0,
-      rooms: indexed
-        ? [
-            {
-              roomId: room.roomId,
-              messages: events.size,
-              picked: true,
-              history: 'fetching',
-              waitingForKeys: 0,
-            },
-          ]
-        : [],
-    };
-  }
-
-  /** What the index finds: by `m.mentions`, or by a whole word, newest first. */
-  search(args: SearchParams): SearchPage {
-    const term = (args.terms ?? '').toLowerCase();
-    const found = [...events.values()]
-      .map((event) => event.event)
-      .filter((event) => {
-        const content = event.content ?? {};
-        if (args.mentionsMe) {
-          const ids: string[] = content['m.mentions']?.user_ids ?? [];
-          return ids.includes('@me:test');
-        }
-        return !!term && String(content.body).toLowerCase().split(' ').includes(term);
-      })
-      .sort((a, b) => (b.origin_server_ts ?? 0) - (a.origin_server_ts ?? 0));
-    const start = Number(args.cursor ?? 0);
-    const end = start + args.limit;
-    return {
-      results: found.slice(start, end).map((event) => ({ event, reactions: [] })),
-      next: end < found.length ? String(end) : undefined,
-    };
-  }
-
-  send(up: Up) {
-    if (up.t === 'sub') {
-      if (up.stream === 'searchIndex') {
-        this.onMessage({ t: 'snap', sub: up.id, seq: 0, data: this.state() });
+/** What the index finds: by `m.mentions`, or by a whole word, newest first. */
+const search = (args: SearchParams): SearchPage => {
+  const term = (args.terms ?? '').toLowerCase();
+  const found = [...events.values()]
+    .map((event) => event.event)
+    .filter((event) => {
+      const content = event.content ?? {};
+      if (args.mentionsMe) {
+        const ids: string[] = content['m.mentions']?.user_ids ?? [];
+        return ids.includes('@me:test');
       }
-      return;
-    }
-    if (up.t !== 'req') return;
-    if (isSearch(up)) {
-      const result = this.search(up.params);
-      setTimeout(() => this.onMessage({ t: 'res', id: up.id, ok: true, result }), 20);
-      return;
-    }
-    this.onMessage({
-      t: 'res',
-      id: up.id,
-      ok: false,
-      error: { code: 'bad_request', message: `the harness does not answer ${up.method}` },
-    });
-  }
-
-  async stage(): Promise<never> {
-    throw new Error('the harness takes no files');
-  }
-}
-const replica = new Replica(new BackendClient(new FakeBackend()), { linger: 0 });
+      return !!term && String(content.body).toLowerCase().split(' ').includes(term);
+    })
+    .sort((a, b) => (b.origin_server_ts ?? 0) - (a.origin_server_ts ?? 0));
+  const start = Number(args.cursor ?? 0);
+  const end = start + args.limit;
+  return {
+    results: found.slice(start, end).map((event) => ({ event, reactions: [] })),
+    next: end < found.length ? String(end) : undefined,
+  };
+};
+backend.handle('search.messages', search);
+exposeMockBackend(backend);
 
 async function prepare() {
   if (indexed) {
@@ -280,38 +247,37 @@ function Harness() {
     </>
   );
 }
-prepare().then(() =>
+prepare().then(() => {
+  searchIndex.set(indexState());
   createRoot(document.getElementById('root')!).render(
     <Provider store={store}>
-      <BackendProvider replica={replica}>
-        <AccountProvider account="@me:test">
-          <QueryClientProvider client={new QueryClient()}>
-            <MemoryRouter>
-              <MatrixClientProvider value={mx}>
-                <MediaClientProvider value={mx}>
-                  <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
-                    <PowerLevelsContextProvider value={{}}>
-                      <ThemeContextProvider value={LightTheme}>
-                        <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
-                          <OverlayContainerProvider
-                            value={document.getElementById('portalContainer')!}
-                          >
-                            <HiddenMediaProvider value={hiddenMedia}>
-                              <RoomNotificationOverridesProvider value={overrides}>
-                                <Harness />
-                              </RoomNotificationOverridesProvider>
-                            </HiddenMediaProvider>
-                          </OverlayContainerProvider>
-                        </ScreenSizeProvider>
-                      </ThemeContextProvider>
-                    </PowerLevelsContextProvider>
-                  </SpecVersionsProvider>
-                </MediaClientProvider>
-              </MatrixClientProvider>
-            </MemoryRouter>
-          </QueryClientProvider>
-        </AccountProvider>
-      </BackendProvider>
+      <MockBackendProvider backend={backend}>
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter>
+            <MatrixClientProvider value={mx}>
+              <MediaClientProvider value={mx}>
+                <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
+                  <PowerLevelsContextProvider value={{}}>
+                    <ThemeContextProvider value={LightTheme}>
+                      <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
+                        <OverlayContainerProvider
+                          value={document.getElementById('portalContainer')!}
+                        >
+                          <HiddenMediaProvider value={hiddenMedia}>
+                            <RoomNotificationOverridesProvider value={overrides}>
+                              <Harness />
+                            </RoomNotificationOverridesProvider>
+                          </HiddenMediaProvider>
+                        </OverlayContainerProvider>
+                      </ScreenSizeProvider>
+                    </ThemeContextProvider>
+                  </PowerLevelsContextProvider>
+                </SpecVersionsProvider>
+              </MediaClientProvider>
+            </MatrixClientProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </MockBackendProvider>
     </Provider>
-  )
-);
+  );
+});

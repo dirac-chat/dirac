@@ -211,6 +211,7 @@ try {
         await page.getByTestId('settings-state').filter({ hasText: 'closed' }).waitFor();
       }
 
+      assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
       assert.deepEqual(errors, []);
       await context.close();
     }
@@ -229,6 +230,7 @@ try {
       await page.getByText('!z-pick:test', { exact: true }).waitFor();
       await page.getByRole('button', { name: 'Next', exact: true }).waitFor();
       assert.equal(await pageOverflow(page), 0);
+      assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
       assert.deepEqual(errors, []);
       await context.close();
     }

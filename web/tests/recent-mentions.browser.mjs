@@ -61,6 +61,7 @@ try {
     if (mobile) await page.locator('[data-vaul-overlay]').tap({ position: { x: 10, y: 10 } });
     else await page.mouse.click(1200, 700); // Desktop popout backdrop, outside the menu.
     await tabs.waitFor({ state: 'detached' });
+    assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ mobile, repeatedSwitches: 6, keyboard: true, dismissal: true }));
     await context.close();

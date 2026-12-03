@@ -1,5 +1,5 @@
-// Real Search settings page and room picker over a backend that keeps a
-// synthetic search index in memory; synthetic rooms, no account.
+// Real Search settings page and room picker on the mock backend, which
+// keeps a synthetic search index in memory; synthetic rooms, no account.
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createClient, Room, MatrixEvent } from 'matrix-js-sdk';
@@ -9,17 +9,14 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { configClass, varsClass, OverlayContainerProvider } from 'folds';
 import 'folds/dist/style.css';
 import '../src/index.css';
-import { BackendClient, Transport } from '../src/backend/client';
-import { AccountProvider, BackendProvider, useStreamSize } from '../src/backend/hooks';
-import { Replica } from '../src/backend/replica';
-import type {
-  Commands,
-  Down,
-  IndexState,
-  IndexedRoom,
-  RoomSummary,
-  Up,
-} from '../src/backend/protocol.gen';
+import type { IndexState, IndexedRoom, RoomSummary } from '../src/backend/protocol.gen';
+import {
+  MockBackend,
+  MockBackendProvider,
+  backendError,
+  exposeMockBackend,
+} from './support/mockBackend';
+import { roomSummary } from './support/fixtures';
 import { settingsAtom } from '../src/app/state/settings';
 import { allRoomsAtom } from '../src/app/state/room-list/roomList';
 import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
@@ -101,164 +98,86 @@ store.set(settingsAtom, { ...store.get(settingsAtom), encryptedSearchIndex: true
 store.set(allRoomsAtom, { type: 'INITIALIZE', rooms: fixtures.map((f) => f.id) });
 
 /**
- * The backend of the page: the rooms of the fixtures, and an index that keeps
- * counts only. Picking a room that has no timeline fails, a while later.
+ * The backend of the page, on the mock backend: the rooms of the fixtures,
+ * and an index that keeps counts only. Picking a room that has no timeline
+ * fails, a while later.
  */
-type Request = Extract<Up, { t: 'req' }>;
-/** Narrows a request to one command: the client built its params to that type. */
-const is = <M extends keyof Commands>(
-  up: Request,
-  method: M
-): up is Request & { method: M; params: Commands[M]['params'] } => up.method === method;
+const backend = new MockBackend({ account: me });
+const index = new Map<string, IndexedRoom>();
+let enabled = true;
 
-/* eslint-disable class-methods-use-this */
-class FakeBackend implements Transport {
-  onMessage: (down: Down) => void = () => undefined;
-
-  private subs = new Map<number, { stream: string; seq: number }>();
-
-  readonly index = new Map<string, IndexedRoom>();
-
-  private enabled = true;
-
-  constructor() {
-    if (empty) return;
-    fixtures.forEach((fixture) => {
-      if (fixture.indexed) this.index.set(fixture.id, this.row(fixture.id, fixture.indexed));
-    });
-  }
-
-  private row = (roomId: string, messages: number, picked = false): IndexedRoom => ({
-    roomId,
-    messages,
-    picked,
-    history: picked ? 'fetching' : 'notPicked',
-    waitingForKeys: 0,
+const row = (roomId: string, messages: number, picked = false): IndexedRoom => ({
+  roomId,
+  messages,
+  picked,
+  history: picked ? 'fetching' : 'notPicked',
+  waitingForKeys: 0,
+});
+if (!empty) {
+  fixtures.forEach((fixture) => {
+    if (fixture.indexed) index.set(fixture.id, row(fixture.id, fixture.indexed));
   });
-
-  state(): IndexState {
-    return { enabled: this.enabled, settled: true, rooms: [...this.index.values()], removals: 0 };
-  }
-
-  private snapshot(stream: string): unknown {
-    if (stream === 'searchIndex') return this.state();
-    if (stream === 'rooms') {
-      return fixtures.map(
-        (fixture): RoomSummary => ({
-          roomId: fixture.id,
-          name: fixture.name,
-          encrypted: fixture.encrypted !== false && !fixture.space,
-          isSpace: !!fixture.space,
-          membership: 'joined',
-          isDirect: false,
-          directTargets: [],
-          heroes: [],
-          joinedCount: 1,
-          invitedCount: 0,
-          tombstoned: false,
-          unread: {
-            messages: 0,
-            notifications: 0,
-            mentions: 0,
-            muted: false,
-            local: false,
-            server: { notifications: 0, highlights: 0 },
-            markedUnread: false,
-            listed: 0,
-          },
-          hasActiveCall: false,
-          favorite: false,
-          lowPriority: false,
-        })
-      );
-    }
-    return undefined;
-  }
-
-  /** Sends the stream's state again to whoever watches it: the index's by default. */
-  changed(stream = 'searchIndex') {
-    this.subs.forEach((sub, id) => {
-      if (sub.stream !== stream) return;
-      const seq = sub.seq + 1;
-      this.subs.set(id, { ...sub, seq });
-      this.onMessage({ t: 'snap', sub: id, seq, data: this.snapshot(stream) });
-    });
-  }
-
-  private async handle(up: Request): Promise<unknown> {
-    if (is(up, 'search.pickRoom')) {
-      const { roomId, picked } = up.params;
-      const fixture = fixtures.find((f) => f.id === roomId);
-      if (fixture?.liveEvent === false) {
-        await new Promise((resolve) => {
-          setTimeout(resolve, 1500);
-        });
-        throw new Error('the room timeline is not ready');
-      }
-      const known = this.index.get(roomId);
-      this.index.set(roomId, this.row(roomId, known?.messages ?? 0, picked));
-      return null;
-    }
-    if (is(up, 'search.forgetRoom')) {
-      this.index.delete(up.params.roomId);
-      return null;
-    }
-    if (is(up, 'search.reset')) {
-      const { keepPicks } = up.params;
-      [...this.index.values()].forEach((room) => {
-        if (keepPicks && room.picked) this.index.set(room.roomId, this.row(room.roomId, 0, true));
-        else this.index.delete(room.roomId);
-      });
-      return null;
-    }
-    if (is(up, 'search.setIndexing')) {
-      this.enabled = up.params.enabled;
-      return null;
-    }
-    throw new Error(`the harness does not answer ${up.method}`);
-  }
-
-  send(up: Up) {
-    if (up.t === 'sub') {
-      this.subs.set(up.id, { stream: up.stream, seq: 0 });
-      const data = this.snapshot(up.stream);
-      if (data !== undefined) this.onMessage({ t: 'snap', sub: up.id, seq: 0, data });
-      return;
-    }
-    if (up.t === 'unsub') {
-      this.subs.delete(up.id);
-      return;
-    }
-    if (up.t !== 'req') return;
-    this.handle(up).then(
-      (result) => {
-        this.onMessage({ t: 'res', id: up.id, ok: true, result });
-        if (up.method.startsWith('search.')) this.changed();
-      },
-      (error: Error) =>
-        this.onMessage({
-          t: 'res',
-          id: up.id,
-          ok: false,
-          error: { code: 'bad_request', message: error.message },
-        })
-    );
-  }
-
-  async stage(): Promise<never> {
-    throw new Error('the harness takes no files');
-  }
 }
 
-const backend = new FakeBackend();
-const replica = new Replica(new BackendClient(backend), { linger: 0 });
+const indexState = (): IndexState => ({
+  enabled,
+  settled: true,
+  rooms: [...index.values()],
+  removals: 0,
+});
+const summary = (fixture: Fixture): RoomSummary =>
+  roomSummary({
+    roomId: fixture.id,
+    name: fixture.name,
+    joinedCount: 1,
+    encrypted: fixture.encrypted !== false && !fixture.space,
+    isSpace: !!fixture.space,
+  });
+
+const rooms = backend.keyed('rooms', {}, fixtures.map(summary));
+const searchIndex = backend.value('searchIndex', {}, indexState());
+/** Sends the index's state again, as the backend does after every change. */
+const changed = () => searchIndex.set(indexState());
+
+backend
+  .handle('search.pickRoom', async ({ roomId, picked }) => {
+    const fixture = fixtures.find((f) => f.id === roomId);
+    if (fixture?.liveEvent === false) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 1500);
+      });
+      throw backendError('bad_request', 'the room timeline is not ready');
+    }
+    index.set(roomId, row(roomId, index.get(roomId)?.messages ?? 0, picked));
+    changed();
+    return null;
+  })
+  .handle('search.forgetRoom', ({ roomId }) => {
+    index.delete(roomId);
+    changed();
+    return null;
+  })
+  .handle('search.reset', ({ keepPicks }) => {
+    [...index.values()].forEach((room) => {
+      if (keepPicks && room.picked) index.set(room.roomId, row(room.roomId, 0, true));
+      else index.delete(room.roomId);
+    });
+    changed();
+    return null;
+  })
+  .handle('search.setIndexing', (choice) => {
+    enabled = choice.enabled;
+    changed();
+    return null;
+  });
+exposeMockBackend(backend);
 
 /** Adds messages to a room's index, as the backend would while indexing. */
 const grow = (roomId: string, count: number) => {
-  const room = backend.index.get(roomId);
+  const room = index.get(roomId);
   if (!room) return;
-  backend.index.set(roomId, { ...room, messages: room.messages + count });
-  backend.changed();
+  index.set(roomId, { ...room, messages: room.messages + count });
+  changed();
 };
 
 document.body.classList.add(configClass, varsClass, ...LightTheme.classNames);
@@ -267,13 +186,13 @@ const rename = (roomId: string, name: string) => {
   const fixture = fixtures.find((f) => f.id === roomId);
   if (!fixture) return;
   fixture.name = name;
-  backend.changed('rooms');
+  rooms.upsert(summary(fixture));
 };
 
 const searchHarness = {
   grow,
   rename,
-  roomStatus: (roomId: string) => backend.index.get(roomId) ?? null,
+  roomStatus: (roomId: string) => index.get(roomId) ?? null,
   longName: LONG_NAME,
 };
 declare global {
@@ -285,8 +204,6 @@ window.searchHarness = searchHarness;
 
 function Harness() {
   const [open, setOpen] = useState(true);
-  // The client root keeps the room list open; the settings only look rooms up.
-  useStreamSize('rooms', {}, me);
   return (
     <>
       <output data-testid="settings-state">{open ? 'open' : 'closed'}</output>
@@ -300,27 +217,26 @@ function Harness() {
 }
 
 createRoot(document.getElementById('root')!).render(
-  <BackendProvider replica={replica}>
-    <AccountProvider account={me}>
-      <Provider store={store}>
-        <QueryClientProvider client={new QueryClient()}>
-          <MemoryRouter>
-            <MatrixClientProvider value={mx}>
-              <MediaClientProvider value={mx}>
-                <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
-                  <ThemeContextProvider value={LightTheme}>
-                    <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
-                      <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
-                        <Harness />
-                      </OverlayContainerProvider>
-                    </ScreenSizeProvider>
-                  </ThemeContextProvider>
-                </SpecVersionsProvider>
-              </MediaClientProvider>
-            </MatrixClientProvider>
-          </MemoryRouter>
-        </QueryClientProvider>
-      </Provider>
-    </AccountProvider>
-  </BackendProvider>
+  // The mock backend keeps the room list open, as the client root does.
+  <MockBackendProvider backend={backend}>
+    <Provider store={store}>
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <MatrixClientProvider value={mx}>
+            <MediaClientProvider value={mx}>
+              <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
+                <ThemeContextProvider value={LightTheme}>
+                  <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
+                    <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
+                      <Harness />
+                    </OverlayContainerProvider>
+                  </ScreenSizeProvider>
+                </ThemeContextProvider>
+              </SpecVersionsProvider>
+            </MediaClientProvider>
+          </MatrixClientProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </Provider>
+  </MockBackendProvider>
 );
