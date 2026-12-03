@@ -360,11 +360,28 @@ const run = async (page) => {
   await eventually(async () =>
     (await friend.latest(talk)).some((event) => event.content?.body === 'ignore this one')
   );
+  const doomedEventId = await doomed.getAttribute('data-message-id');
   await doomed.hover();
   await doomed.getByRole('button', { name: 'Message options' }).click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.locator('form').getByRole('button', { name: 'Delete', exact: true }).click();
   await doomed.waitFor({ state: 'detached', ...PATIENCE });
+  // With hidden events shown, the deleted message stays in the timeline and
+  // takes reactions. The setting opens a timeline of its own, whose rows have
+  // new item IDs: the row is found by its event.
+  const showHidden = (on) =>
+    page.evaluate((value) => {
+      const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
+      localStorage.setItem('settings', JSON.stringify({ ...settings, showHiddenEvents: value }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'settings' }));
+    }, on);
+  await showHidden(true);
+  const deleted = timeline.locator(`[data-message-id="${doomedEventId}"]`);
+  await deleted.hover();
+  await deleted.getByRole('button', { name: 'React with tada', exact: true }).waitFor(PATIENCE);
+  await deleted.getByRole('button', { name: 'Add reaction' }).waitFor(PATIENCE);
+  await showHidden(false);
+  await deleted.waitFor({ state: 'detached', ...PATIENCE });
   await eventually(async () =>
     (await friend.latest(talk, 20)).every((event) => event.content?.body !== 'ignore this one')
   );

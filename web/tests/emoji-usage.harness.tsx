@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
+import { useHover } from 'react-aria';
+import { ToolbarReactions, createFlag } from '../src/app/features/room/message/ToolbarReactions';
 import { useRecentEmoji } from '../src/app/hooks/useRecentEmoji';
 import type { RecentEmojiList } from '../src/app/hooks/useRecentEmoji';
 import type { EmojiUse, RecentEmoji } from '../src/backend/protocol.gen';
@@ -16,7 +18,26 @@ const keys = (list: RecentEmojiList) =>
     .map((emoji) => ('url' in emoji ? `${emoji.shortcode}=${emoji.url}` : emoji.unicode))
     .join(',');
 
+/** A message row as the timeline has it: its toolbar's reactions hold still while the pointer is on the row. */
+function Row() {
+  const pointerOn = useMemo(createFlag, []);
+  const { hoverProps } = useHover({ onHoverChange: pointerOn.set });
+  return (
+    <div id="row" {...hoverProps} style={{ padding: 40, margin: 40, border: '1px solid' }}>
+      a message
+      <div id="toolbar">
+        <ToolbarReactions pointerOn={pointerOn} held={false} onReaction={() => undefined} />
+      </div>
+    </div>
+  );
+}
+
+// The row comes once the toolbar step starts, when the list holds no custom
+// emoji: their pictures need a media client this page does not have.
+const rowShown = createFlag();
+
 function Suggestions() {
+  const withRow = useSyncExternalStore(rowShown.subscribe, rowShown.get);
   const [frozen, setFrozen] = useState(false);
   const reaction = useRecentEmoji(3, 'reaction', frozen);
   const message = useRecentEmoji(20, 'message', frozen);
@@ -27,6 +48,7 @@ function Suggestions() {
       </button>
       <div id="reaction">{keys(reaction)}</div>
       <div id="message">{keys(message)}</div>
+      {withRow && <Row />}
     </>
   );
 }
@@ -43,6 +65,8 @@ const emojiUsageTests = {
     const value: RecentEmoji = { reaction: uses(reaction), message: uses(message) };
     recent.set(value);
   },
+  /** Shows a message row with its toolbar's reactions. */
+  showRow: () => rowShown.set(true),
 };
 declare global {
   interface Window {

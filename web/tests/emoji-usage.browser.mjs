@@ -50,6 +50,28 @@ try {
     await shows('reaction', '🎉,👍');
     await shows('message', '🎉');
 
+    // A message's toolbar keeps its reactions in place while the pointer is
+    // anywhere on the message.
+    if (!mobile) {
+      const toolbar = () =>
+        page.$$eval('#toolbar button', (buttons) => buttons.map((b) => b.getAttribute('title')));
+      await page.evaluate(() => window.emojiUsageTests.showRow());
+      await page.waitForFunction(() => document.querySelectorAll('#toolbar button').length === 2);
+      const before = await toolbar();
+      await page.locator('#row').hover({ position: { x: 5, y: 5 } });
+      await set(['👍', '🎉'], ['🎉']);
+      await page.waitForTimeout(300);
+      assert.deepEqual(await toolbar(), before, 'the toolbar holds still on the message');
+      await page.mouse.move(0, 0);
+      await page.waitForFunction(
+        (b) =>
+          JSON.stringify(
+            [...document.querySelectorAll('#toolbar button')].map((x) => x.getAttribute('title'))
+          ) !== JSON.stringify(b),
+        before
+      );
+    }
+
     assert.deepEqual(errors, []);
     assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
     await context.close();

@@ -20,6 +20,7 @@ import React, {
   ReactNode,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -85,6 +86,7 @@ import { memberName, useMember } from '../../../hooks/useMembers';
 import { useMediaClient, useMediaUrl } from '../../../hooks/useMediaClient';
 import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
 import { PackMedia } from '../../../components/PackMedia';
+import { ToolbarReactions, createFlag } from './ToolbarReactions';
 
 export type ReactionHandler = (keyOrMxc: string, shortcode: string) => void;
 
@@ -866,7 +868,8 @@ export const Message = as<'div', MessageProps>(
     // lands.
     const localEcho = isLocalEcho(item);
     const failedToSend = isFailedToSend(item);
-    const echoCanSendReaction = canSendReaction && !localEcho && !redacted;
+    // A deleted message shown in the timeline takes reactions like any other.
+    const echoCanSendReaction = canSendReaction && !localEcho;
     const canEdit = !localEcho && item.editable && item.body.t === 'message' && !!onEditId;
     const canReply = !localEcho && item.canReply;
     // A thread starts at a message that is not itself in one.
@@ -898,22 +901,22 @@ export const Message = as<'div', MessageProps>(
       },
       [autoRevealToolbar]
     );
-    const { hoverProps } = useHover({ onHoverChange: handleAutoRevealChange });
+    // Whether the pointer is on the message, for the toolbar's reactions
+    // alone: kept out of this component's state, so that moving over rows
+    // re-renders none of them.
+    const pointerOn = useMemo(createFlag, []);
+    const { hoverProps } = useHover({
+      onHoverChange: (hovered) => {
+        pointerOn.set(hovered);
+        handleAutoRevealChange(hovered);
+      },
+    });
     const { focusProps, isFocusVisible } = useFocusRing({ within: true });
     useEffect(() => {
       handleAutoRevealChange(isFocusVisible);
     }, [handleAutoRevealChange, isFocusVisible]);
     const [menuAnchor, setMenuAnchor] = useState<RectCords>();
     const [emojiBoardAnchor, setEmojiBoardAnchor] = useState<RectCords>();
-    // The emoji the user reacts with most hold still while the pointer is on
-    // the toolbar or one of its menus is open, so that reacting with one does
-    // not move another under the pointer.
-    const { hoverProps: toolbarHoverProps, isHovered: toolbarHovered } = useHover({});
-    const recentEmojis = useRecentEmoji(
-      3,
-      'reaction',
-      toolbarHovered || isFocusVisible || !!menuAnchor || !!emojiBoardAnchor
-    );
 
     useEffect(
       () => () => {
@@ -1147,43 +1150,16 @@ export const Message = as<'div', MessageProps>(
             })}
             hidden={menuOpenedByTouchRef.current}
           >
-            <Menu
-              className={css.MessageOptionsBar}
-              variant="SurfaceVariant"
-              {...toolbarHoverProps}
-            >
+            <Menu className={css.MessageOptionsBar} variant="SurfaceVariant">
               <Box gap="100">
-                {echoCanSendReaction &&
-                  recentEmojis.map((emoji) => {
-                    const isCustom = 'url' in emoji;
-                    const key = isCustom ? emoji.url : emoji.unicode;
-                    return (
-                      <IconButton
-                        key={key}
-                        className={css.MessageInlineReaction}
-                        variant="SurfaceVariant"
-                        size="300"
-                        radii="300"
-                        title={emoji.shortcode}
-                        aria-label={`React with ${emoji.shortcode}`}
-                        onClick={() => onReactionToggle(item.id, key, emoji.shortcode)}
-                      >
-                        {isCustom ? (
-                          <PackMedia
-                            interactive={false}
-                            roomId={roomId}
-                            mxc={key}
-                            size={32}
-                            alt={emoji.shortcode}
-                            loading="lazy"
-                            style={{ width: '1em', height: '1em', objectFit: 'contain' }}
-                          />
-                        ) : (
-                          <Text size="T300">{emoji.unicode}</Text>
-                        )}
-                      </IconButton>
-                    );
-                  })}
+                {echoCanSendReaction && (
+                  <ToolbarReactions
+                    roomId={roomId}
+                    pointerOn={pointerOn}
+                    held={isFocusVisible || !!menuAnchor || !!emojiBoardAnchor}
+                    onReaction={(key, shortcode) => onReactionToggle(item.id, key, shortcode)}
+                  />
+                )}
                 {echoCanSendReaction && (
                   <PopOut
                     position="Bottom"
