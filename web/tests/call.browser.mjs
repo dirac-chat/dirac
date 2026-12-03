@@ -117,6 +117,57 @@ const callMedia = (page) =>
     })
     .catch(() => ({ playingVideos: 0, liveAudios: 0 }));
 
+/**
+ * How loud the loudest of the other people Element Call plays is, over two
+ * seconds: a live track can be silent, and an encrypted one that could not be
+ * decrypted is.
+ */
+const loudness = (page) =>
+  page
+    .frameLocator('iframe[title="Call Embed"]')
+    .locator('body')
+    .evaluate(async () => {
+      const streams = [...document.querySelectorAll('audio')]
+        .map((audio) => audio.srcObject)
+        .filter(
+          (stream) =>
+            stream instanceof MediaStream &&
+            stream.getAudioTracks().some((track) => track.readyState === 'live')
+        );
+      if (streams.length === 0) return 0;
+      const context = new AudioContext();
+      await context.resume();
+      const analysers = streams.map((stream) => {
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 2048;
+        context.createMediaStreamSource(/** @type {MediaStream} */ (stream)).connect(analyser);
+        return analyser;
+      });
+      const samples = new Float32Array(2048);
+      let loudest = 0;
+      for (let i = 0; i < 40; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => {
+          setTimeout(resolve, 50);
+        });
+        analysers.forEach((analyser) => {
+          analyser.getFloatTimeDomainData(samples);
+          const rms = Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length);
+          loudest = Math.max(loudest, rms);
+        });
+      }
+      await context.close();
+      return loudest;
+    })
+    .catch(() => 0);
+
+/** Whether each one hears the other. */
+const hearEachOther = (pages) =>
+  eventually(
+    async () => (await Promise.all(pages.map(loudness))).every((level) => level > 0.005),
+    { timeout: 30_000, every: 500 }
+  );
+
 const results = {
   server: homeserver.replace(/^https?:\/\//, ''),
   browser: engine,
@@ -155,10 +206,19 @@ const run = async (sessions) => {
   // A direct chat, for the ringing below. Both are in it before they sign
   // in: Continuwuity does not tell a running client about a join made
   // elsewhere, so the app would keep it as an invite.
+  // Encrypted, as the app makes direct chats: the call's media keys then go
+  // to each device in to-device messages.
   const dmId = await caller.createRoom({
     preset: 'trusted_private_chat',
     is_direct: true,
     invite: [callee.userId],
+    initial_state: [
+      {
+        type: 'm.room.encryption',
+        state_key: '',
+        content: { algorithm: 'm.megolm.v1.aes-sha2' },
+      },
+    ],
   });
   await callee.join(dmId);
   await caller.setAccountData('m.direct', { [callee.userId]: [dmId] });
@@ -262,7 +322,8 @@ const run = async (sessions) => {
     },
     { timeout: 60_000, every: 1_000 }
   );
-  results.media = both;
+  await hearEachOther([one.page, two.page]);
+  results.media = { ...both, audible: true };
 
   // What the app's own call controls (CallControl.ts) find in Element
   // Call's page: its leave, settings, screen share and layout buttons, and
@@ -443,17 +504,9 @@ const run = async (sessions) => {
   await rung();
   await ring.getByRole('button', { name: 'Decline' }).click();
   await ring.waitFor({ state: 'detached', ...PATIENCE });
-  await eventually(
-    async () =>
-      (
-        await caller.latest(dmId, 20)
-      ).some(
-        (event) =>
-          event.sender === callee.userId &&
-          ['org.matrix.msc4310.rtc.decline', 'm.rtc.decline'].includes(event.type)
-      ),
-    PATIENCE
-  );
+  // The decline is encrypted in the chat; the caller's Element Call reads it
+  // and ends the call it started.
+  await eventually(async () => (await dmMembership(caller)).length === 0, PATIENCE);
   await hangUp(caller, one.page);
 
   await callButton(one.page).click(PATIENCE);
@@ -463,9 +516,11 @@ const run = async (sessions) => {
   await eventually(async () => (await dmMembership(callee)).length === 1, PATIENCE);
   await ring.waitFor({ state: 'detached', ...PATIENCE });
   await callBar(one.page, 2).waitFor(PATIENCE);
+  // Each hears the other through the call's encryption.
+  await hearEachOther([one.page, two.page]);
   await hangUp(caller, one.page);
   await hangUp(callee, two.page);
-  results.ring = 'decline, answer';
+  results.ring = 'decline, answer (encrypted, heard both ways)';
 
   // The first account logs out in a call: the call is left before the
   // session ends, since the session cannot leave it afterwards.
@@ -500,6 +555,8 @@ try {
       sessions.map(async (session, index) => {
         const text = await session.page.evaluate(() => document.body.innerText).catch(() => '');
         console.error(`PAGE ${index + 1} ${session.page.url()}: ${text.slice(0, 1200)}`);
+        const trouble = session.lines.filter((line) => /^(error|warning)/.test(line));
+        console.error(`TROUBLE ${index + 1}: ${trouble.slice(-30).join(' | ')}`);
         console.error(`CONSOLE ${index + 1}: ${session.lines.slice(-20).join(' | ')}`);
         if (process.env.CALL_TEST_SCREENSHOTS) {
           await session.page
