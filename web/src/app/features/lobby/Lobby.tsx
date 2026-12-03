@@ -45,15 +45,16 @@ import { roomToParentsAtom } from '../../state/room/roomToParents';
 import { AccountDataEvent } from '../../../types/matrix/accountData';
 import { SpaceHierarchy } from './SpaceHierarchy';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { RoomPermissionsAPI } from '../../hooks/useRoomPermissions';
-import { roomPermissions, useRoomsDetails } from '../../hooks/useRoomDetails';
+import { getRoomPermissionsAPI, RoomPermissionsAPI } from '../../hooks/useRoomPermissions';
+import { IPowerLevels } from '../../hooks/usePowerLevels';
+import { privilegedCreators, roomPermissions, useRoomsDetails } from '../../hooks/useRoomDetails';
 import { useAccountDataContent, useRooms } from '../../hooks/useRooms';
 import { useSpaceId } from '../../hooks/useSpaceRooms';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { JsonValue } from '../../../backend/protocol.gen';
 import { aliasOrRoomId } from '../../state/rooms';
 import { isListed, useSpaceChildState } from './spaceChildren';
-import { followsSpaces, JoinRules, MovePermissions, moveRoom } from './moveRoom';
+import { followsSpaces, JoinRules, moveRoom } from './moveRoom';
 import { homeserverStateReader } from '../../utils/homeserverState';
 import { DropFailure } from './DropFailure';
 
@@ -326,7 +327,7 @@ export function Lobby() {
 
   const [reorderRoomState, reorderRoom] = useAsyncCallback(
     useCallback(
-      async (item: HierarchyItem, containerItem: HierarchyItem, may: MovePermissions) => {
+      async (item: HierarchyItem, containerItem: HierarchyItem) => {
         const itemRoom = getRoom(item.roomId);
         if (!item.parentId) {
           return;
@@ -386,6 +387,16 @@ export function Lobby() {
                 stateKey: '',
                 content: content as JsonValue,
               }),
+            mayChange: async (roomId, type) => {
+              const levels = await readState(roomId, StateEvent.RoomPowerLevels, '');
+              const details = roomsDetails.get(roomId);
+              // Who created the room never changes, so what synced is enough.
+              if (!details) return undefined;
+              return getRoomPermissionsAPI(
+                privilegedCreators(details),
+                (levels ?? {}) as IPowerLevels
+              ).stateEvent(type, userId);
+            },
             name,
           },
           {
@@ -400,11 +411,10 @@ export function Lobby() {
               roomId: reorder.item.roomId,
               order: reorder.orderKey,
             })),
-            may,
           }
         );
       },
-      [hierarchy, lex, getRoom, command, childIO, readState, queryClient, userId]
+      [hierarchy, lex, getRoom, command, childIO, readState, queryClient, userId, roomsDetails]
     )
   );
   const reorderingRoom = reorderRoomState.status === AsyncStatus.Loading;
@@ -430,19 +440,10 @@ export function Lobby() {
         if ('space' in item) {
           reorderSpace(item, container.item).catch(fail);
         } else {
-          // What the account may change, as it stands at the drop.
-          const containerSpaceId =
-            'space' in container.item ? container.item.roomId : container.item.parentId;
-          const can = (roomId: string | undefined, type: string) =>
-            roomId ? roomsPermissions.get(roomId)?.stateEvent(type, userId) : undefined;
-          reorderRoom(item, container.item, {
-            from: !!can(item.parentId, StateEvent.SpaceChild),
-            to: !!can(containerSpaceId, StateEvent.SpaceChild),
-            joinRule: can(item.roomId, StateEvent.RoomJoinRules),
-          }).catch(fail);
+          reorderRoom(item, container.item).catch(fail);
         }
       },
-      [reorderRoom, reorderSpace, canDrop, roomsPermissions, userId]
+      [reorderRoom, reorderSpace, canDrop]
     )
   );
 

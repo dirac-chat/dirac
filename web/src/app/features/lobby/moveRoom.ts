@@ -1,4 +1,5 @@
 import { rateLimitedActions } from '../../utils/matrix';
+import { isForbidden } from '../../utils/homeserverState';
 import { ChildContent, isListed } from './spaceChildren';
 
 type AllowEntry = { type?: unknown; room_id?: unknown; [key: string]: unknown };
@@ -20,18 +21,14 @@ export type MoveIO = {
   /** The room's join rule; `undefined` when it has none. Rejects when it cannot be read. */
   readJoinRules(roomId: string): Promise<JoinRules | undefined>;
   writeJoinRules(roomId: string, content: JoinRules): Promise<unknown>;
+  /**
+   * Whether the account may send a state event of a type in a room, decided
+   * from its power levels read from the homeserver now; `undefined` when it
+   * cannot be told. Rejects when they cannot be read.
+   */
+  mayChange(roomId: string, type: string): Promise<boolean | undefined>;
   /** A name to tell the user. */
   name(roomId: string): string;
-};
-
-/** What the account may change, as checked at the drop. */
-export type MovePermissions = {
-  /** Change what the space the room leaves lists. */
-  from: boolean;
-  /** Change what the space the room goes into lists. */
-  to: boolean;
-  /** Change who may join the room; `undefined` when it could not be told. */
-  joinRule: boolean | undefined;
 };
 
 /** A new order key for one room of the space it goes into. */
@@ -42,6 +39,8 @@ export const followsSpaces = (joinRule: unknown): boolean =>
   joinRule === 'restricted' || joinRule === 'knock_restricted';
 
 const MEMBERSHIP = 'm.room_membership';
+const SPACE_CHILD = 'm.space.child';
+const JOIN_RULES = 'm.room.join_rules';
 const isMembershipOf = (entry: AllowEntry | undefined, roomId: string) =>
   entry?.type === MEMBERSHIP && entry.room_id === roomId;
 
@@ -108,10 +107,9 @@ export const moveRoom = async (
     joinRule: string | undefined;
     /** The orders the space it goes into needs, the room's own among them. */
     orders: NewOrder[];
-    may: MovePermissions;
   }
 ): Promise<void> => {
-  const { roomId, from, to, joined, joinRule, orders, may } = move;
+  const { roomId, from, to, joined, joinRule, orders } = move;
   const room = io.name(roomId);
   const fromName = io.name(from);
   const toName = io.name(to);
@@ -123,7 +121,11 @@ export const moveRoom = async (
     }
   };
 
-  if (!may.to) {
+  // What the account may change is read from the homeserver, not taken from
+  // what had synced when the room was dropped.
+  const mayChange = (spaceOrRoom: string, type: string, whose: string) =>
+    read(`What you may change in ${whose}`, () => io.mayChange(spaceOrRoom, type));
+  if ((await mayChange(to, SPACE_CHILD, toName)) !== true) {
     throw new Error(`You may not change what ${toName} lists, so nothing was changed.`);
   }
 
@@ -142,7 +144,7 @@ export const moveRoom = async (
 
   // Everything that decides whether the move may go ahead is checked before
   // the first write.
-  if (!may.from) {
+  if ((await mayChange(from, SPACE_CHILD, fromName)) !== true) {
     throw new Error(`You may not change what ${fromName} lists, so ${room} was not moved.`);
   }
   const source = await read(`What ${fromName} says about ${room}`, () =>
@@ -192,9 +194,11 @@ export const moveRoom = async (
     rule = joinRule;
   }
   const restricted = followsSpaces(rule);
-  if (restricted && may.joinRule !== true) {
+  // A room the account is not in shows its power levels from when it left.
+  const mayJoinRule = restricted && joined ? await mayChange(roomId, JOIN_RULES, room) : undefined;
+  if (restricted && mayJoinRule !== true) {
     throw new Error(
-      may.joinRule === false
+      mayJoinRule === false
         ? `Only members of its spaces may join ${room}, and you may not change who may join it, so it was not moved.`
         : `Only members of its spaces may join ${room}, and whether you may change that could not be told, so it was not moved.`
     );
@@ -282,14 +286,16 @@ export const moveRoom = async (
     const still = await io.readChild(from, roomId);
     if (isListed(still)) await io.writeChild(from, roomId, {});
   } catch (error) {
+    // A space that refuses the account cannot be finished from its menu either.
+    const next = isForbidden(error)
+      ? `You may no longer change what ${fromName} lists, so an admin of ${fromName} has to remove it there.`
+      : `Use Remove in its menu in ${fromName} to finish the move.`;
     throw new Error(
       accessChanged
-        ? `${room} was added to ${toName} but could not be taken out of ${fromName}, where it is still listed. Who may join it has already changed: members of ${toName} can join it through the space, members of ${fromName} no longer can. Use Remove in its menu in ${fromName} to finish the move. (${reason(
+        ? `${room} was added to ${toName} but could not be taken out of ${fromName}, where it is still listed. Who may join it has already changed: members of ${toName} can join it through the space, members of ${fromName} no longer can. ${next} (${reason(
             error
           )})`
-        : `${stillIn}: it could not be taken out of ${fromName}. Use Remove in its menu there to finish the move. (${reason(
-            error
-          )})`
+        : `${stillIn}: it could not be taken out of ${fromName}. ${next} (${reason(error)})`
     );
   }
 };
