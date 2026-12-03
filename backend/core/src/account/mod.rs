@@ -18,8 +18,11 @@ mod loopback;
 mod matching;
 mod media;
 mod notifications;
+mod presence;
+pub use presence::set_in_background;
 mod profile;
 mod raw;
+mod readers;
 mod reconcile;
 mod room;
 mod rooms;
@@ -43,14 +46,15 @@ use dirac_protocol::{
     CryptoKeepRecoveryKey, CryptoRecover, CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete,
     DevicesRename, ErrorCode, EventRaw, HomeserverFeaturesOf, MediaCancelUpload, MediaUpload,
     NotificationsList, NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules,
-    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomForget,
-    RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState,
-    RoomSetTyping, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji, SearchForgetRoom,
-    SearchMessage, SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest,
-    Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
-    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
-    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
-    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
+    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCheckMembership,
+    RoomCreate, RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
+    RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji,
+    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
+    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
+    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
+    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -177,6 +181,8 @@ pub(crate) struct Active {
     /// A comparison with the homeserver that started before such a change
     /// records nothing for that room.
     pub membership_actions: std::sync::Mutex<std::collections::HashMap<OwnedRoomId, u64>>,
+    /// What the checks of the account's membership keep between them.
+    pub membership_checks: std::sync::Mutex<reconcile::Checks>,
     /// True once the homeserver said this session is over for good (signed
     /// out elsewhere). The sync is stopped then, whatever state the SDK left
     /// it in.
@@ -191,6 +197,8 @@ pub(crate) struct Active {
     pub restore: SharedObservable<Option<dirac_protocol::crypto::RestoreProgress>>,
     /// Held while the keys of the backup are being restored.
     pub restoring: tokio::sync::Mutex<()>,
+    /// The checks of other users' presence, and the account's own.
+    pub presence: presence::Presence,
     /// The message search index of this device.
     pub search: Arc<search::SearchIndex>,
     tasks: Tasks,
@@ -441,7 +449,16 @@ impl AccountBackend {
         }
         spawn(async move {
             let asker = Asker::new(conn.clone(), id);
+            let room = reconcile::room_of(&request);
             let result = inner.dispatch(request, &asker).await;
+            // A homeserver that never signals a kick or a ban still refuses
+            // what the account then does in the room.
+            if let (Some(room_id), Err(error)) = (&room, &result)
+                && reconcile::may_mean_removed(error)
+                && let Ok(active) = inner.active().await
+            {
+                active.check_in_background(room_id);
+            }
             conn.respond(id, result);
         });
     }
@@ -525,6 +542,13 @@ impl AccountBackend {
 
     /// Stops syncing. The stores stay. A restore or a login under way ends
     /// first, without starting the account.
+    /// Wakes the account's presence to look at the app's background again.
+    pub(crate) fn wake_presence(&self) {
+        if let Phase::Active(active) = &*self.inner.phase.borrow() {
+            active.presence.woken();
+        }
+    }
+
     pub async fn shutdown(&self) {
         self.inner.close(Closing::ShutDown);
         // A logout or a removal can take a while on a slow homeserver. The
@@ -816,6 +840,12 @@ impl Inner {
             Request::SearchSetIndexing(p) => {
                 reply::<SearchSetIndexing>(self.active().await?.search_set_indexing(p).await?)
             }
+            Request::RoomCheckMembership(p) => {
+                let active = self.active().await?;
+                let room_id = Active::room_id(&p.room_id)?;
+                active.check_room(&room_id).await?;
+                reply::<RoomCheckMembership>(())
+            }
             Request::NotificationsLocal(_) => {
                 reply::<NotificationsLocal>(self.active().await?.local_notifications().await)
             }
@@ -963,7 +993,10 @@ impl Inner {
                 Subscribe::UserVerificationStream(p) => {
                     active.user_verification_stream(p, emitter).await
                 }
+                Subscribe::ReadersStream(p) => active.readers_stream(p, emitter).await,
                 Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
+                Subscribe::PresenceStream(p) => active.presence_stream(p, emitter).await,
+                Subscribe::OwnPresenceStream(_) => active.own_presence_stream(emitter).await,
                 other => Err(BackendError::bad_request(format!(
                     "{} is not an account stream",
                     other.name()

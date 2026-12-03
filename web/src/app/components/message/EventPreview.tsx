@@ -1,35 +1,61 @@
-import React, { MouseEventHandler } from 'react';
-import { Room } from 'matrix-js-sdk';
+import React, { MouseEventHandler, createContext, useContext, useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Box, Chip, Icon, IconSrc, Icons, Text, toRem } from 'folds';
-import { useRoomEvent } from '../../hooks/useRoomEvent';
-import { getEventDisplayBody, getMemberDisplayName, trimReplyFromBody } from '../../utils/room';
-import { getMxIdLocalPart } from '../../utils/matrix';
 import { scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
+import { useAccount, useCommand, useStreamList, useStreamStatus } from '../../../backend/hooks';
+import { EventItem, Focus } from '../../../backend/protocol.gen';
+import { memberName, useMember } from '../../hooks/useMembers';
+import { previewOf } from './eventPreviewText';
+import { rawEventQuery } from './rawEventQuery';
 
-const getPreviewText = (
-  room: Room,
-  eventId: string,
-  event: ReturnType<typeof useRoomEvent>
-): { sender?: string; body: string; muted: boolean } => {
-  if (event === undefined) return { body: 'Loading message…', muted: true };
-  if (event === null) return { body: 'Message unavailable', muted: true };
+/** The events of the timeline previews are shown in, by event ID. */
+export const ShownEventsContext = createContext<ReadonlyMap<string, EventItem> | undefined>(
+  undefined
+);
 
-  const senderId = event.getSender() ?? undefined;
-  const sender = senderId
-    ? getMemberDisplayName(room, senderId) ?? getMxIdLocalPart(senderId) ?? senderId
-    : undefined;
+const PINNED: Focus = { t: 'pinned' };
 
-  if (event.isRedacted()) return { sender, body: 'Message deleted', muted: true };
+/**
+ * The room's pinned messages as the backend follows them, the same list the
+ * Pinned Messages menu shows, and whether it has arrived.
+ */
+const usePinnedEvents = (roomId: string): [ReadonlyMap<string, EventItem>, boolean] => {
+  const account = useAccount();
+  const params = useMemo(() => ({ roomId, focus: PINNED, showHidden: false }), [roomId]);
+  const items = useStreamList('timeline', params, account);
+  const status = useStreamStatus('timeline', params, account);
+  const byEventId = useMemo(() => {
+    const events = new Map<string, EventItem>();
+    items.forEach((item) => {
+      if (item.kind === 'event' && item.eventId) events.set(item.eventId, item);
+    });
+    return events;
+  }, [items]);
+  return [byEventId, status !== 'loading'];
+};
 
-  const body = getEventDisplayBody(event.getType(), event.getContent<Record<string, unknown>>());
-  if (!body) return { sender, body: 'Message', muted: true };
-
-  return { sender, body: trimReplyFromBody(body), muted: false };
+/**
+ * An event of a room as the homeserver has it, when no timeline here has
+ * it: `undefined` while it loads, `null` on a miss.
+ */
+const useRawEvent = (roomId: string, eventId: string, wanted: boolean): unknown => {
+  const account = useAccount();
+  const command = useCommand();
+  const { data } = useQuery({
+    ...rawEventQuery(account, roomId, eventId, (room, event) =>
+      command('event.raw', { roomId: room, eventId: event })
+    ),
+    enabled: wanted,
+  });
+  return data;
 };
 
 type EventPreviewProps = {
-  room: Room;
+  roomId: string;
   eventId: string;
+  /** The event among the room's pinned messages, once they arrived. */
+  pinned: EventItem | undefined;
+  pinnedArrived: boolean;
   icon?: IconSrc;
   onClick?: MouseEventHandler;
 };
@@ -38,9 +64,19 @@ type EventPreviewProps = {
  * Compact, clickable one-line preview of another event in the room.
  * Used by timeline state events (pins) to show *which* message they are about.
  */
-export function EventPreview({ room, eventId, icon, onClick }: EventPreviewProps) {
-  const event = useRoomEvent(room, eventId);
-  const { sender, body, muted } = getPreviewText(room, eventId, event);
+export function EventPreview({
+  roomId,
+  eventId,
+  pinned,
+  pinnedArrived,
+  icon,
+  onClick,
+}: EventPreviewProps) {
+  const shown = useContext(ShownEventsContext)?.get(eventId);
+  const event = useRawEvent(roomId, eventId, !shown && pinnedArrived && !pinned);
+  const { sender: senderId, body, muted } = previewOf(shown, pinned, event);
+  const member = useMember(roomId, senderId ?? '');
+  const sender = senderId ? memberName(member, senderId) : undefined;
 
   return (
     <Chip
@@ -50,8 +86,9 @@ export function EventPreview({ room, eventId, icon, onClick }: EventPreviewProps
       radii="Pill"
       size="400"
       data-event-id={eventId}
+      data-event-preview
       onClick={onClick}
-      disabled={!onClick || event === null}
+      disabled={!onClick || (!shown && !pinned && event === null)}
       before={<Icon size="50" src={icon ?? Icons.Pin} />}
       style={{ maxWidth: '100%' }}
     >
@@ -64,7 +101,7 @@ export function EventPreview({ room, eventId, icon, onClick }: EventPreviewProps
 }
 
 type EventPreviewListProps = {
-  room: Room;
+  roomId: string;
   eventIds: string[];
   max?: number;
   icon?: IconSrc;
@@ -72,21 +109,30 @@ type EventPreviewListProps = {
 };
 
 export function EventPreviewList({
-  room,
+  roomId,
   eventIds,
   max = 3,
   icon,
   onClick,
 }: EventPreviewListProps) {
-  const shown = eventIds.slice(0, max);
-  const hidden = eventIds.length - shown.length;
+  const [pinned, pinnedArrived] = usePinnedEvents(roomId);
+  const listed = eventIds.slice(0, max);
+  const hidden = eventIds.length - listed.length;
 
-  if (shown.length === 0) return null;
+  if (listed.length === 0) return null;
 
   return (
     <Box direction="Column" gap="100" alignItems="Start" style={{ marginTop: toRem(2) }}>
-      {shown.map((eventId) => (
-        <EventPreview key={eventId} room={room} eventId={eventId} icon={icon} onClick={onClick} />
+      {listed.map((eventId) => (
+        <EventPreview
+          key={eventId}
+          roomId={roomId}
+          eventId={eventId}
+          pinned={pinned.get(eventId)}
+          pinnedArrived={pinnedArrived}
+          icon={icon}
+          onClick={onClick}
+        />
       ))}
       {hidden > 0 && (
         <Text size="T200" priority="300">

@@ -114,7 +114,12 @@ export function MessageViewerRenderer() {
 
   return (
     <DrawerOrModal open requestClose={close} scope="message-read-receipts">
-      <EventReaders roomId={viewer.roomId} item={viewer.item} requestClose={close} />
+      <EventReaders
+        roomId={viewer.roomId}
+        focus={viewer.focus}
+        item={viewer.item}
+        requestClose={close}
+      />
     </DrawerOrModal>
   );
 }

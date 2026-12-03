@@ -350,12 +350,18 @@ impl Ui {
     }
 
     /// Takes in messages until `done` says so.
-    pub async fn until<T>(
+    pub async fn until<T>(&mut self, what: &str, done: impl FnMut(&mut Self) -> Option<T>) -> T {
+        self.until_within(PATIENCE, what, done).await
+    }
+
+    /// [`Ui::until`], for something that takes longer than `PATIENCE`.
+    pub async fn until_within<T>(
         &mut self,
+        patience: Duration,
         what: &str,
         mut done: impl FnMut(&mut Self) -> Option<T>,
     ) -> T {
-        let deadline = tokio::time::Instant::now() + PATIENCE;
+        let deadline = tokio::time::Instant::now() + patience;
         loop {
             if let Some(value) = done(self) {
                 return value;
@@ -559,6 +565,10 @@ pub enum Verdict {
     Forward,
     /// Answers it itself, with a status and a JSON body.
     Answer(u16, Value),
+    /// Answers it itself, with a status, headers and a JSON body.
+    AnswerWith(u16, Vec<(&'static str, String)>, Value),
+    /// Passes it on after holding it this long, as a slow link would.
+    Hold(std::time::Duration),
     /// Passes it on, and changes the homeserver's JSON answer: the function
     /// gets the status and the body and returns them as the client sees
     /// them.
@@ -582,7 +592,7 @@ type Rule = dyn Fn(&Seen<'_>) -> Verdict + Send + Sync;
 /// client that looks for one stays with the proxy.
 pub struct Proxy {
     pub url: String,
-    seen: Arc<std::sync::Mutex<Vec<String>>>,
+    seen: Arc<std::sync::Mutex<Vec<(std::time::Instant, String)>>>,
 }
 
 impl Proxy {
@@ -624,19 +634,38 @@ impl Proxy {
     /// How many requests passed whose request line (`POST /path?query`)
     /// contains `part`.
     pub fn count(&self, part: &str) -> usize {
+        self.times(part).len()
+    }
+
+    /// When the requests whose request line contains `part` passed.
+    pub fn times(&self, part: &str) -> Vec<std::time::Instant> {
+        self.lines(part).into_iter().map(|(at, _)| at).collect()
+    }
+
+    /// The request lines that contain `part`, with when they passed.
+    pub fn lines(&self, part: &str) -> Vec<(std::time::Instant, String)> {
         self.seen
             .lock()
             .unwrap()
             .iter()
-            .filter(|line| line.contains(part))
-            .count()
+            .filter(|(_, line)| line.contains(part))
+            .cloned()
+            .collect()
     }
 }
 
 fn response(status: u16, body: &Value) -> Vec<u8> {
+    response_with(status, &[], body)
+}
+
+fn response_with(status: u16, headers: &[(&str, String)], body: &Value) -> Vec<u8> {
     let body = body.to_string();
+    let headers: String = headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect();
     format!(
-        "HTTP/1.1 {status} Proxy\r\nContent-Type: application/json\r\n\
+        "HTTP/1.1 {status} Proxy\r\nContent-Type: application/json\r\n{headers}\
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
@@ -647,7 +676,7 @@ async fn relay(
     mut client: tokio::net::TcpStream,
     upstream: &str,
     rule: &Rule,
-    seen: &std::sync::Mutex<Vec<String>>,
+    seen: &std::sync::Mutex<Vec<(std::time::Instant, String)>>,
 ) -> std::io::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -684,7 +713,9 @@ async fn relay(
     let mut parts = line.split(' ');
     let method = parts.next().unwrap_or_default();
     let target = parts.next().unwrap_or_default();
-    seen.lock().unwrap().push(format!("{method} {target}"));
+    seen.lock()
+        .unwrap()
+        .push((std::time::Instant::now(), format!("{method} {target}")));
     if method == "GET" && target.starts_with("/.well-known/") {
         let refusal = serde_json::json!({ "errcode": "M_NOT_FOUND" });
         return client.write_all(&response(404, &refusal)).await;
@@ -697,7 +728,16 @@ async fn relay(
     });
     let edit = match verdict {
         Verdict::Answer(status, body) => return client.write_all(&response(status, &body)).await,
+        Verdict::AnswerWith(status, headers, body) => {
+            return client
+                .write_all(&response_with(status, &headers, &body))
+                .await;
+        }
         Verdict::Forward => None,
+        Verdict::Hold(time) => {
+            tokio::time::sleep(time).await;
+            None
+        }
         Verdict::Edit(edit) => Some(edit),
     };
 

@@ -1260,6 +1260,15 @@ impl Inner {
             .user_id()
             .ok_or_else(|| BackendError::internal("client has no session"))?
             .to_owned();
+        // The sync carries presence, which Tuwunel applies: an account no
+        // window shows is not online (`presence::own_task`).
+        let _ = client
+            .set_presence(
+                matrix_sdk::ruma::presence::PresenceState::Offline,
+                None,
+                false,
+            )
+            .await;
         let sync = SyncService::builder(client.clone())
             .with_offline_mode()
             .build()
@@ -1299,11 +1308,13 @@ impl Inner {
             reset_unfinished: eyeball::SharedObservable::new(false),
             resets_done: Default::default(),
             membership_actions: Default::default(),
+            membership_checks: Default::default(),
             ended: eyeball::SharedObservable::new(false),
             unreachable: eyeball::SharedObservable::new(None),
             queue_gate: Default::default(),
             restore: eyeball::SharedObservable::new(None),
             restoring: Default::default(),
+            presence: Default::default(),
             search: super::search::SearchIndex::open(
                 &self.host,
                 &self.slot,
@@ -1405,6 +1416,8 @@ impl Inner {
         active.keep(spawn(super::warm::warm_task(active.clone())));
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
         active.keep(spawn(super::send_queue::release(active.clone())));
+        active.keep(spawn(super::presence::check_task(active.clone())));
+        active.keep(spawn(super::presence::own_task(active.clone())));
         // A change of recovery key that the last run left half done.
         let settling = active.clone();
         active.keep(spawn(

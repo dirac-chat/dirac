@@ -10,6 +10,7 @@ import { messageViewerAtom } from './messageViewer';
 import { EventItem } from '../../../../backend/protocol.gen';
 import { useAccount } from '../../../../backend/hooks';
 import { useMemberNames } from '../../../hooks/useMembers';
+import { shownReactions } from './reactionOrder';
 
 export type ReactionsProps = {
   roomId: string;
@@ -22,6 +23,7 @@ export const Reactions = as<'div', ReactionsProps>(
     const myUserId = useAccount();
     const nameOf = useMemberNames(roomId);
     const setViewer = useSetAtom(messageViewerAtom);
+    const reactions = shownReactions(item.reactions);
     const showTooltips = useMediaQuery('(hover: hover) and (pointer: fine)');
     const [touch, setTouch] = useState(false);
     const touched = useRef(false);
@@ -57,10 +59,11 @@ export const Reactions = as<'div', ReactionsProps>(
         }}
         ref={ref}
       >
-        {item.reactions.map(({ key, senders }) => {
-          if (senders.length === 0) return null;
+        {reactions.map(({ key, senders, shortcode }) => {
           const isPressed = senders.some((sender) => sender.userId === myUserId);
-          const toggle = canSendReaction ? () => onReactionToggle(item.id, key) : undefined;
+          const toggle = canSendReaction
+            ? () => onReactionToggle(item.id, key, shortcode)
+            : undefined;
           const inspect = () =>
             setViewer({ kind: 'reactions', roomId, item, initialKey: key, touch: true });
 
@@ -72,6 +75,7 @@ export const Reactions = as<'div', ReactionsProps>(
                 data-reaction-key={key}
                 aria-pressed={isPressed}
                 reaction={key}
+                shortcode={shortcode}
                 count={senders.length}
                 onClick={toggle}
                 onContextMenu={handleViewReaction}
@@ -90,6 +94,7 @@ export const Reactions = as<'div', ReactionsProps>(
                   <EmojiTooltip emoji={key} roomId={roomId}>
                     <ReactionTooltipMsg
                       reaction={key}
+                      shortcode={shortcode}
                       names={senders.map((sender) => nameOf(sender.userId))}
                     />
                   </EmojiTooltip>
@@ -104,6 +109,7 @@ export const Reactions = as<'div', ReactionsProps>(
                   aria-pressed={isPressed}
                   key={key}
                   reaction={key}
+                  shortcode={shortcode}
                   count={senders.length}
                   onClick={toggle}
                   onContextMenu={handleViewReaction}
