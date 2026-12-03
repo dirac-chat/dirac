@@ -361,10 +361,16 @@ type RecoveryDialog = 'verify' | 'setup' | 'unverified' | 'reset' | 'changeKey' 
 type VerificationOptionsProps = {
   /** Recovery is set up and this device holds what it keeps. */
   recoveryOpen: boolean;
+  /** A turn off of recovery stopped before it was done. */
+  turnOffUnfinished: boolean;
   onPick: (dialog: RecoveryDialog) => void;
 };
 /** The rarely wanted things to do about the account's identity. */
-function VerificationOptions({ recoveryOpen, onPick }: VerificationOptionsProps) {
+function VerificationOptions({
+  recoveryOpen,
+  turnOffUnfinished,
+  onPick,
+}: VerificationOptionsProps) {
   const [menuCords, setMenuCords] = useState<RectCords>();
 
   const handleMenu: MouseEventHandler<HTMLButtonElement> = (event) => {
@@ -411,24 +417,24 @@ function VerificationOptions({ recoveryOpen, onPick }: VerificationOptionsProps)
             <Menu>
               <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
                 {recoveryOpen && (
-                  <>
-                    <MenuItem onClick={pick('changeKey')} size="300" radii="300" fill="None">
-                      <Text as="span" size="T300" truncate>
-                        Change Recovery Key
-                      </Text>
-                    </MenuItem>
-                    <MenuItem
-                      variant="Critical"
-                      onClick={pick('disable')}
-                      size="300"
-                      radii="300"
-                      fill="None"
-                    >
-                      <Text as="span" size="T300" truncate>
-                        Turn Off Recovery
-                      </Text>
-                    </MenuItem>
-                  </>
+                  <MenuItem onClick={pick('changeKey')} size="300" radii="300" fill="None">
+                    <Text as="span" size="T300" truncate>
+                      Change Recovery Key
+                    </Text>
+                  </MenuItem>
+                )}
+                {(recoveryOpen || turnOffUnfinished) && (
+                  <MenuItem
+                    variant="Critical"
+                    onClick={pick('disable')}
+                    size="300"
+                    radii="300"
+                    fill="None"
+                  >
+                    <Text as="span" size="T300" truncate>
+                      {turnOffUnfinished ? 'Finish Turning Off Recovery' : 'Turn Off Recovery'}
+                    </Text>
+                  </MenuItem>
                 )}
                 <MenuItem
                   variant="Critical"
@@ -549,6 +555,7 @@ export function Devices({ requestClose }: DevicesProps) {
                         )}
                         <VerificationOptions
                           recoveryOpen={session?.recovery === 'enabled'}
+                          turnOffUnfinished={session?.recoveryTurnOffUnfinished === true}
                           onPick={setDialog}
                         />
                       </Box>

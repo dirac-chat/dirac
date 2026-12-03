@@ -222,7 +222,13 @@ export type DisableRecoveryPlan = {
  * The version of the key backup deleted from the homeserver, none when
  * none is.
  */
-backup?: string, };
+backup?: string,
+/**
+ * Whether the turn off finishes one that stopped before it was done.
+ * Its backup is the one that turn off was to delete, while the
+ * homeserver still has it, and none once it is gone.
+ */
+finishing: boolean, };
 
 export type DiscoverParams = {
 /**
@@ -1641,6 +1647,11 @@ roomListLoaded: boolean,
  * How many rooms the server says the account has, once known.
  */
 roomCount?: number, recovery: RecoveryState,
+/**
+ * Whether a turn off of recovery stopped before it was done, which
+ * `crypto.disableRecovery` finishes.
+ */
+recoveryTurnOffUnfinished: boolean,
 /**
  * Whether this device is verified by the account's own identity.
  */

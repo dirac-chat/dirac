@@ -616,9 +616,12 @@ type DisableRecoveryProps = {
 /**
  * Turns recovery and the key backup off, after saying what that costs: what
  * the backend says the turn off will do, read from the homeserver when the
- * dialog opens, not what the account's settings suggest. The turn off is
- * handed back what the user was told, and the backend turns nothing off when
- * the homeserver has another backup by then.
+ * dialog opens, not what the account's settings suggest, and whether it
+ * finishes a turn off that stopped before it was done. The turn off is handed
+ * back what the user was told, and the backend turns nothing off unless the
+ * homeserver's backup still makes it do just that; the dialog then reads
+ * again and shows what it would do now. It can always be closed: a turn off
+ * under way goes on, and Settings offers to finish one that stopped.
  */
 export function DisableRecovery({ onClose }: DisableRecoveryProps) {
   const command = useCommand();
@@ -630,6 +633,7 @@ export function DisableRecovery({ onClose }: DisableRecoveryProps) {
   }, [readPlan]);
   const told = plan.status === AsyncStatus.Success ? plan.data : undefined;
   const deletesBackup = told === undefined ? undefined : told.backup !== undefined;
+  const finishing = told?.finishing === true;
   const [state, disable] = useAsyncCallback(
     useCallback(async () => {
       if (told === undefined) throw new Error('What turning recovery off deletes is not read yet.');
@@ -647,10 +651,16 @@ export function DisableRecovery({ onClose }: DisableRecoveryProps) {
   return (
     <RecoveryDialog
       title="Turn Off Recovery"
-      onClose={loading ? undefined : onClose}
+      onClose={onClose}
       testId="disable-recovery"
+      phase={finishing ? 'finishing' : undefined}
     >
       <Box direction="Column" gap="400">
+        {finishing && (
+          <Text size="T300">
+            Turning off recovery stopped before it was done. This finishes it.
+          </Text>
+        )}
         <Text size="T300">
           {deletesBackup === undefined && (
             <>
@@ -659,6 +669,7 @@ export function DisableRecovery({ onClose }: DisableRecoveryProps) {
           )}
           {deletesBackup === false && (
             <>
+              {finishing && 'The server has no encryption backup, so none is deleted. '}
               Your <b>Recovery Key</b> and <b>Recovery Passphrase</b> stop working. A new device can
               then be verified only with a device you are logged in on.
             </>

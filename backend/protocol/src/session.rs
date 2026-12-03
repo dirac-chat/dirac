@@ -30,6 +30,10 @@ pub struct Session {
     #[ts(optional)]
     pub room_count: Option<u32>,
     pub recovery: RecoveryState,
+    /// Whether a turn off of recovery stopped before it was done, which
+    /// `crypto.disableRecovery` finishes.
+    #[serde(default)]
+    pub recovery_turn_off_unfinished: bool,
     /// Whether this device is verified by the account's own identity.
     pub verified: bool,
 }

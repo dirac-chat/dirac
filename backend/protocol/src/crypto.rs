@@ -47,6 +47,11 @@ pub struct DisableRecoveryPlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub backup: Option<String>,
+    /// Whether the turn off finishes one that stopped before it was done.
+    /// Its backup is the one that turn off was to delete, while the
+    /// homeserver still has it, and none once it is gone.
+    #[serde(default)]
+    pub finishing: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

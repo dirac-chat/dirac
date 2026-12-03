@@ -433,13 +433,17 @@ commands! {
     /// so that no client of the account makes a new one by itself. The
     /// account's identity and this device's keys stay.
     /// Takes the plan the user was told, from `crypto.disableRecoveryPlan`,
-    /// and fails `bad_request` without turning anything off when the
-    /// homeserver's key backup is no longer the one it names, or it named
-    /// none and the homeserver has one now.
+    /// and fails `bad_request` without turning anything off when the plan
+    /// read from the homeserver now is another: its key backup is no longer
+    /// the one the plan names, or it named none and the homeserver has one,
+    /// or a turn off that stopped is no longer, or newly, finished by it.
     "crypto.disableRecovery" => CryptoDisableRecovery(DisableRecoveryPlan) -> (), Account;
-    /// What `crypto.disableRecovery`, sent now, would delete, read from the
-    /// homeserver: its key backup, unless it has none or recovery is turned
-    /// off already.
+    /// What `crypto.disableRecovery`, sent now, would do, decided from one
+    /// read of the homeserver: the key backup it deletes, unless it has none
+    /// or recovery is turned off already, and whether it finishes a turn off
+    /// that stopped before it was done (the session's
+    /// `recoveryTurnOffUnfinished`), which deletes the backup it was to
+    /// delete while the homeserver still has it, and none once it is gone.
     "crypto.disableRecoveryPlan" => CryptoDisableRecoveryPlan(Empty) -> DisableRecoveryPlan, Account;
     /// The homeserver's latest key backup, and whether this device's key
     /// opens it and it is trusted.

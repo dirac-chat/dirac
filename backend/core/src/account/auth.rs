@@ -1307,6 +1307,7 @@ impl Inner {
             book: Default::default(),
             resetting: Default::default(),
             reset_unfinished: eyeball::SharedObservable::new(false),
+            turn_off_unfinished: eyeball::SharedObservable::new(false),
             resets_done: Default::default(),
             membership_actions: Default::default(),
             ended: eyeball::SharedObservable::new(false),

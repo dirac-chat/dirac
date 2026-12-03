@@ -108,6 +108,7 @@ impl Active {
             room_list_loaded,
             room_count,
             recovery,
+            recovery_turn_off_unfinished: self.turn_off_unfinished.get(),
             verified: self.client.encryption().verification_state().get()
                 == VerificationState::Verified,
         }
@@ -127,6 +128,7 @@ impl Active {
             boxed(self.client.encryption().verification_state().map(|_| ())),
             boxed(self.ended.subscribe().map(|_| ())),
             boxed(self.reset_unfinished.subscribe().map(|_| ())),
+            boxed(self.turn_off_unfinished.subscribe().map(|_| ())),
             boxed(self.unreachable.subscribe().map(|_| ())),
         ]);
         let mut last = None;

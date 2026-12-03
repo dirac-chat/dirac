@@ -13,7 +13,7 @@ use futures_util::{StreamExt, stream::select_all};
 use matrix_sdk::{
     encryption::{
         backups::{BackupState, RestoreError, UploadState},
-        recovery::RecoveryState,
+        recovery::{DisablePlan as SdkDisablePlan, RecoveryState},
     },
     ruma::api::{
         client::backup::{delete_backup_version, get_backup_info, get_latest_backup_info},
@@ -277,25 +277,19 @@ impl Active {
             .map_err(key_change_error)
     }
 
-    /// Whether this device holds every key of the account's identity while
-    /// the homeserver has no key backup.
-    async fn identity_held_without_backup(&self) -> Result<bool> {
-        let encryption = self.client.encryption();
-        let identity_held = encryption
+    /// Whether this device holds every key of the account's identity.
+    async fn identity_held(&self) -> bool {
+        self.client
+            .encryption()
             .cross_signing_status()
             .await
-            .is_some_and(|status| status.is_complete());
-        Ok(identity_held
-            && !encryption
-                .backups()
-                .fetch_exists_on_server()
-                .await
-                .map_err(IntoBackendError::into_backend_error)?)
+            .is_some_and(|status| status.is_complete())
     }
 
     /// Finishes or drops a change of recovery key the last run left half
     /// done, see `crypto.changeRecoveryKey`, and finishes turning recovery
-    /// off.
+    /// off, as the user confirmed then: only while the homeserver has the
+    /// backup that turn off was to delete, or none.
     pub(super) async fn settle_recovery_key_change(&self) {
         let _resetting = self.resetting.lock().await;
         let recovery = self.client.encryption().recovery();
@@ -305,70 +299,75 @@ impl Active {
         if let Err(error) = recovery.resume_disable().await {
             tracing::warn!(%error, "could not finish turning recovery off");
         }
+        self.note_turn_off().await;
     }
 
-    /// What `disable_recovery` would delete now, read from the homeserver
-    /// once: the backup it has, unless recovery is turned off already, in
-    /// which case nothing is done. A turn off that stopped half way deletes
-    /// the backup too, whether the one it recorded or one another client made
-    /// since, which is turned off as any other. Where the turn off would
-    /// fail, naming the backup says too much, never too little.
+    /// Shows in the session whether a turn off of recovery stopped before it
+    /// was done, so that Settings offers to finish it.
+    async fn note_turn_off(&self) {
+        match self.client.encryption().recovery().disabling().await {
+            Ok(unfinished) => {
+                self.turn_off_unfinished.set_if_not_eq(unfinished);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not read whether recovery is being turned off")
+            }
+        }
+    }
+
+    /// What `disable_recovery` would do now, decided by the SDK from one read
+    /// of the homeserver's backup: the backup it deletes, none when it has
+    /// none or recovery is turned off already, and whether it finishes a
+    /// turn off that stopped.
     pub(super) async fn disable_recovery_plan(&self) -> Result<DisableRecoveryPlan> {
-        let encryption = self.client.encryption();
-        let Some(current) = encryption
-            .backups()
-            .current_backup()
+        let plan = self
+            .client
+            .encryption()
+            .recovery()
+            .disable_plan()
             .await
-            .map_err(IntoBackendError::into_backend_error)?
-        else {
-            return Ok(DisableRecoveryPlan::default());
-        };
-        let recovery = encryption.recovery();
-        let deleted = recovery.disabling().await.map_err(recovery_error)?
-            || !matches!(recovery.state(), RecoveryState::Disabled);
+            .map_err(recovery_error)?;
         Ok(DisableRecoveryPlan {
-            backup: deleted.then_some(current.version),
+            backup: plan.backup,
+            finishing: plan.finishing,
         })
     }
 
-    /// Turns recovery and the key backup off for the account, deleting the
-    /// backup `plan` names, or none: when the homeserver has another one by
-    /// then, nothing is turned off.
+    /// Turns recovery and the key backup off for the account as `plan`, the
+    /// one the user confirmed, says: the SDK reads the homeserver's backup
+    /// once more and does nothing unless that read decides the same.
     pub(super) async fn disable_recovery(&self, plan: DisableRecoveryPlan) -> Result<()> {
         let _resetting = self.resetting.lock().await;
         let recovery = self.client.encryption().recovery();
-        // A turn off that stopped half way is finished, whatever state it
-        // left recovery in, unless another client set recovery up since: that
-        // is turned off as any other.
-        // Only once the homeserver's backup is checked to be the one the plan
-        // names, or none: the dialog the user confirmed said that one is
-        // deleted, or that none is. It deletes only that backup, and only
-        // while it is still the homeserver's.
-        if recovery
-            .resume_disable_expecting(plan.backup.as_deref())
-            .await
-            .map_err(recovery_error)?
-        {
-            return Ok(());
-        }
-        match recovery.state() {
-            RecoveryState::Disabled => return Ok(()),
-            RecoveryState::Enabled => {}
-            // Without a backup on the server, a device that holds the
-            // account's identity leaves nothing behind: its recovery is
-            // incomplete only for want of a backup key.
-            RecoveryState::Incomplete if self.identity_held_without_backup().await? => {}
-            // A device without every secret would leave a backup behind that
-            // only another device could still open.
-            RecoveryState::Incomplete | RecoveryState::Unknown => {
-                return Err(BackendError::bad_request(
-                    "this device has not opened recovery",
-                ));
+        // Finishing a turn off goes on whatever state the first part left
+        // recovery in.
+        if !plan.finishing {
+            match recovery.state() {
+                RecoveryState::Disabled | RecoveryState::Enabled => {}
+                // Without a backup on the server, which the plan says and the
+                // SDK's read checks, a device that holds the account's
+                // identity leaves nothing behind: its recovery is incomplete
+                // only for want of a backup key.
+                RecoveryState::Incomplete
+                    if plan.backup.is_none() && self.identity_held().await => {}
+                // A device without every secret would leave a backup behind
+                // that only another device could still open.
+                RecoveryState::Incomplete | RecoveryState::Unknown => {
+                    return Err(BackendError::bad_request(
+                        "this device has not opened recovery",
+                    ));
+                }
             }
         }
-        recovery
-            .disable_expecting(plan.backup.as_deref())
+        let told = SdkDisablePlan {
+            backup: plan.backup,
+            finishing: plan.finishing,
+        };
+        let result = recovery
+            .disable_as_planned(&told)
             .await
-            .map_err(recovery_error)
+            .map_err(recovery_error);
+        self.note_turn_off().await;
+        result
     }
 }

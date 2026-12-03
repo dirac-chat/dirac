@@ -174,6 +174,9 @@ pub(crate) struct Active {
     /// True while a reset's new identity is in place and its recovery is not
     /// set up yet: recovery reads as not set up then.
     pub reset_unfinished: SharedObservable<bool>,
+    /// True while a turn off of recovery is recorded as stopped before it
+    /// was done.
+    pub turn_off_unfinished: SharedObservable<bool>,
     /// How many resets of the account's identity this backend finished.
     pub resets_done: std::sync::atomic::AtomicU64,
     /// How many times this client joined, left or forgot each room itself.
