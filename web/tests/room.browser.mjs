@@ -416,6 +416,29 @@ const run = async (page) => {
     { timeout: 60_000, every: 400 }
   );
   assert.equal(await pins.getByText('Failed to load message!').count(), 0);
+  // Two unpinned one right after the other are both gone, whatever sync has
+  // brought back in between.
+  await pins.evaluate((menu) => {
+    menu.querySelectorAll('*').forEach((element) => {
+      // eslint-disable-next-line no-param-reassign
+      if (element.scrollHeight > element.clientHeight + 1) element.scrollTop = 0;
+    });
+  });
+  const unpinOf = (index) =>
+    pins.locator(`[data-event-id="${entryIds[index]}"]`).getByRole('button', { name: 'Unpin' });
+  await unpinOf(HISTORY - 1).waitFor(PATIENCE);
+  await unpinOf(HISTORY - 1).click();
+  await unpinOf(HISTORY - 2).click();
+  await eventually(async () => {
+    const { pinned } = await me.get(
+      `/rooms/${encodeURIComponent(archive)}/state/m.room.pinned_events/`
+    );
+    return (
+      pinned.length === HISTORY - 2 &&
+      !pinned.includes(entryIds[HISTORY - 1]) &&
+      !pinned.includes(entryIds[HISTORY - 2])
+    );
+  }, PATIENCE);
   await page.keyboard.press('Escape');
   await me.setState(archive, 'm.room.pinned_events', '', { pinned: [entryIds[HISTORY - 1]] });
 

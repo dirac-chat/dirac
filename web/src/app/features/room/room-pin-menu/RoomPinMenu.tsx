@@ -49,16 +49,17 @@ function PinnedMessageAction({ onUnpin }: PinnedMessageActionProps) {
 
   return (
     <IconButton
-      variant="Secondary"
+      variant={unpinState.status === AsyncStatus.Error ? 'Critical' : 'Secondary'}
       size="300"
       radii="Pill"
       onClick={unpinState.status === AsyncStatus.Loading ? undefined : handleUnpinClick}
       aria-disabled={unpinState.status === AsyncStatus.Loading}
-      aria-label="Unpin"
+      aria-label={unpinState.status === AsyncStatus.Error ? 'Unpinning failed, try again' : 'Unpin'}
+      title={unpinState.status === AsyncStatus.Error ? 'Unpinning failed, try again' : undefined}
     >
-      {unpinState.status === AsyncStatus.Loading ? (
-        <Spinner size="100" />
-      ) : (
+      {unpinState.status === AsyncStatus.Loading && <Spinner size="100" />}
+      {unpinState.status === AsyncStatus.Error && <Icon src={Icons.Warning} size="100" />}
+      {unpinState.status !== AsyncStatus.Loading && unpinState.status !== AsyncStatus.Error && (
         <Icon src={Icons.Cross} size="100" />
       )}
     </IconButton>
@@ -146,14 +147,36 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
       overscan: 4,
     });
 
+    // Unpins one at a time, each from the list as the room has it then, less
+    // what this menu already unpinned that sync has not brought back yet.
+    const unpinned = useRef(new Set<string>());
+    const unpinQueue = useRef<Promise<unknown>>(Promise.resolve());
     const unpin = useCallback(
-      (eventId: string) =>
-        command('room.setState', {
-          roomId,
-          type: 'm.room.pinned_events',
-          stateKey: '',
-          content: { pinned: pinnedEventIds.filter((id) => id !== eventId) },
-        }),
+      (eventId: string) => {
+        const run = async () => {
+          const [state] = await command('room.getState', {
+            roomId,
+            type: 'm.room.pinned_events',
+            stateKey: '',
+          });
+          const current = (state as { content?: { pinned?: unknown } } | undefined)?.content
+            ?.pinned;
+          const pinned = (Array.isArray(current) ? current : pinnedEventIds).filter(
+            (id): id is string =>
+              typeof id === 'string' && id !== eventId && !unpinned.current.has(id)
+          );
+          await command('room.setState', {
+            roomId,
+            type: 'm.room.pinned_events',
+            stateKey: '',
+            content: { pinned },
+          });
+          unpinned.current.add(eventId);
+        };
+        const next = unpinQueue.current.then(run, run);
+        unpinQueue.current = next.catch(() => undefined);
+        return next;
+      },
       [command, roomId, pinnedEventIds]
     );
 
