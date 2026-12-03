@@ -742,6 +742,7 @@ impl AccountBackend {
             sync: SyncState::Idle,
             unread: UnreadTotals::default(),
             attention: None,
+            cleaning: None,
         };
         let lifecycle = Arc::new(tokio::sync::Mutex::new(()));
         // Taken before anything can ask for it: whatever is sent to the

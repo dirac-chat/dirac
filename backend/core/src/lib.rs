@@ -322,15 +322,25 @@ impl Inner {
     /// gone. Says whether the homeserver took the end of its session.
     async fn finish_removal(&self, slot: &str) -> Result<bool> {
         let cleanup = self.app.cleanup_of(slot).unwrap_or_else(Cleanup::removal);
-        let account = self.accounts.lock().unwrap().get(slot).cloned();
-        let session_ended = match account {
-            Some(account) => account.wipe().await?,
-            // Not running: what it stored is all that is left.
-            None => account::erase(self.host.as_ref(), slot, &cleanup, true).await?,
-        };
-        self.app.finish_cleanup(slot, &cleanup).await?;
-        self.accounts.lock().unwrap().remove(slot);
-        Ok(session_ended)
+        self.app.cleanup_running(slot, true);
+        let removed = async {
+            let account = self.accounts.lock().unwrap().get(slot).cloned();
+            let session_ended = match account {
+                Some(account) => account.wipe().await?,
+                // Not running: what it stored is all that is left.
+                None => account::erase(self.host.as_ref(), slot, &cleanup, true).await?,
+            };
+            self.app.finish_cleanup(slot, &cleanup).await?;
+            Ok(session_ended)
+        }
+        .await;
+        match removed {
+            Ok(_) => {
+                self.accounts.lock().unwrap().remove(slot);
+            }
+            Err(_) => self.app.cleanup_running(slot, false),
+        }
+        removed
     }
 
     /// Creates the account for a slot and forwards what it reports about

@@ -1238,6 +1238,10 @@ impl Hub {
                 .unwrap_or_else(|_| Err(BackendError::internal("the removal stopped part way")));
         }
         let outcome = self.wipe(slot, mark, was_taken, finished).await;
+        if outcome.is_err() {
+            // Shown as unfinished, for the user to try again.
+            self.app.cleanup_running(slot, false);
+        }
         if let Some(wiping) = self.wiping.borrow_mut().remove(slot) {
             for joined in wiping.joined {
                 let _ = joined.send(outcome.clone());
@@ -1258,6 +1262,8 @@ impl Hub {
             // switches to it, and a removal that stops part way is
             // finished.
             self.app.begin_cleanup(slot, Cleanup::removal()).await?;
+        } else {
+            self.app.cleanup_running(slot, true);
         }
         // From here a worker that starts is asked again (see `Hub::start`).
         if let Some(wiping) = self.wiping.borrow_mut().get_mut(slot) {

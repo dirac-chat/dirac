@@ -13,7 +13,9 @@ use std::{
 
 use dirac_protocol::{
     BackendError, ErrorCode, Hello, HelloParams, PROTOCOL_VERSION,
-    accounts::{AccountPhase, AccountSummary, AppState, Attention, SessionLeft, UnreadTotals},
+    accounts::{
+        AccountPhase, AccountSummary, AppState, Attention, Cleaning, SessionLeft, UnreadTotals,
+    },
     session::SyncState,
 };
 use serde::{Deserialize, Serialize};
@@ -190,7 +192,16 @@ impl Entry {
     /// The account as the switcher shows it, from what it last reported or,
     /// before it has, from the registry alone. The registry decides the
     /// key, the label and the position.
-    fn listed(&self, order: usize, reported: Option<&AccountSummary>) -> AccountSummary {
+    ///
+    /// A cleanup the registry records is merged last: an account's report
+    /// can neither hide one nor make one up. One that is not `running`
+    /// stopped part way, and shows so.
+    fn listed(
+        &self,
+        order: usize,
+        reported: Option<&AccountSummary>,
+        running: bool,
+    ) -> AccountSummary {
         let mut summary = reported.cloned().unwrap_or_else(|| AccountSummary {
             account: String::new(),
             slot: self.slot.clone(),
@@ -215,7 +226,16 @@ impl Entry {
             } else {
                 self.stranded.as_ref().map(|_| Attention::LoggedOut)
             },
+            cleaning: None,
         });
+        summary.cleaning = self.cleanup.as_ref().map(|c| Cleaning {
+            removing: c.ends == Ends::Removed,
+            running,
+        });
+        if self.cleanup.is_some() && !running {
+            summary.phase = AccountPhase::Failed;
+            summary.attention = Some(Attention::TeardownUnfinished);
+        }
         summary.account = self
             .user_id
             .clone()
@@ -230,6 +250,7 @@ impl Entry {
 struct Seen<'a> {
     summaries: &'a HashMap<String, AccountSummary>,
     removing: &'a HashSet<String>,
+    running: &'a HashSet<String>,
 }
 
 /// What `AppBackend::load` found to do.
@@ -252,6 +273,9 @@ struct State {
     /// Slots whose removal has started, from the moment it starts: before
     /// the registry has recorded it, which waits its turn.
     removing: HashSet<String>,
+    /// Slots whose recorded cleanup is under way now, in this process or in
+    /// an account that said so; the others stopped part way.
+    running: HashSet<String>,
 }
 
 pub struct AppBackend {
@@ -326,6 +350,7 @@ impl AppBackend {
             host,
             state: Mutex::new(State {
                 summaries: HashMap::new(),
+                running: HashSet::new(),
                 removing: registry
                     .accounts
                     .iter()
@@ -405,11 +430,13 @@ impl AppBackend {
                 registry,
                 summaries,
                 removing,
+                running,
             } = &mut *guard;
             let before = registry.clone();
             let seen = Seen {
                 summaries,
                 removing,
+                running,
             };
             let value = match change(registry, &seen) {
                 Ok(value) => value,
@@ -545,8 +572,20 @@ impl AppBackend {
                     .enumerate()
                     .find(|(_, e)| e.slot != slot && e.user_id.as_deref() == Some(user_id))
                 {
-                    let listed = existing.listed(order, seen.summaries.get(&existing.slot));
+                    let listed = existing.listed(
+                        order,
+                        seen.summaries.get(&existing.slot),
+                        seen.running.contains(&existing.slot),
+                    );
                     let removing = existing.removed() || seen.removing.contains(&existing.slot);
+                    if existing.cleanup.is_some() && !removing {
+                        return Err(BackendError::new(
+                            ErrorCode::Conflict,
+                            format!(
+                                "{user_id} is being signed out on this device. Try again once that is done."
+                            ),
+                        ));
+                    }
                     return switch_to(user_id, removing, &listed);
                 }
                 let Some(entry) = entries.iter_mut().find(|e| e.slot == slot) else {
@@ -602,7 +641,10 @@ impl AppBackend {
             })
             .await;
         match &recorded {
-            Ok(_) => self.notify(),
+            Ok(_) => {
+                self.state.lock().unwrap().running.insert(slot.to_owned());
+                self.notify();
+            }
             Err(_) if removal => {
                 let mut state = self.state.lock().unwrap();
                 let recorded = state
@@ -617,6 +659,21 @@ impl AppBackend {
             Err(_) => {}
         }
         recorded
+    }
+
+    /// Says whether the cleanup recorded for `slot` is under way: it is from
+    /// the moment it is recorded, and a caller that goes on with one
+    /// recorded earlier says so, and says when it stopped part way.
+    pub fn cleanup_running(&self, slot: &str, running: bool) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if running {
+                state.running.insert(slot.to_owned());
+            } else {
+                state.running.remove(slot);
+            }
+        }
+        self.notify();
     }
 
     /// The cleanup recorded for a slot, if any.
@@ -673,6 +730,7 @@ impl AppBackend {
             {
                 let mut state = self.state.lock().unwrap();
                 state.removing.remove(slot);
+                state.running.remove(slot);
                 if ends == Ends::Removed {
                     state.summaries.remove(slot);
                 }
@@ -830,6 +888,9 @@ impl AppBackend {
             {
                 return Ok(false);
             }
+            if summary.cleaning.is_some_and(|c| !c.running) {
+                state.running.remove(&summary.slot);
+            }
             state.summaries.insert(summary.slot.clone(), summary);
         }
         self.notify();
@@ -844,7 +905,13 @@ impl AppBackend {
             .accounts
             .iter()
             .enumerate()
-            .map(|(order, entry)| entry.listed(order, state.summaries.get(&entry.slot)))
+            .map(|(order, entry)| {
+                entry.listed(
+                    order,
+                    state.summaries.get(&entry.slot),
+                    state.running.contains(&entry.slot),
+                )
+            })
             .collect()
     }
 
@@ -1270,6 +1337,78 @@ mod tests {
         assert_eq!(removal.ends, Ends::Removed);
         app.finish_cleanup(&second, &removal).await.unwrap();
         assert_eq!(app.slot_of(&pending_key(&second)), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The account list shows a recorded cleanup whatever the account
+    /// reports: under way while it runs, unfinished once it stopped.
+    #[tokio::test]
+    async fn a_cleanup_shows_in_the_list_whatever_the_account_reports() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let (first, _) = signed_in_and_blank(&app).await;
+        let listed = |app: &AppBackend| {
+            app.accounts()
+                .into_iter()
+                .find(|s| s.slot == first)
+                .unwrap()
+        };
+        assert_eq!(listed(&app).cleaning, None);
+
+        app.begin_cleanup(&first, sign_out_of("a")).await.unwrap();
+        let running = listed(&app);
+        assert_eq!(
+            running.cleaning,
+            Some(Cleaning {
+                removing: false,
+                running: true
+            })
+        );
+        // Still as the account reports itself while it signs out.
+        assert_eq!(running.phase, AccountPhase::Ready);
+
+        // The account says it stopped part way.
+        let mut stopped = running.clone();
+        stopped.cleaning = Some(Cleaning {
+            removing: false,
+            running: false,
+        });
+        app.update_summary(stopped).await.unwrap();
+        let unfinished = listed(&app);
+        assert_eq!(unfinished.phase, AccountPhase::Failed);
+        assert_eq!(unfinished.attention, Some(Attention::TeardownUnfinished));
+        // A report of a session running cannot hide it.
+        let mut ready = running.clone();
+        ready.cleaning = None;
+        ready.attention = None;
+        app.update_summary(ready.clone()).await.unwrap();
+        assert_eq!(listed(&app).attention, Some(Attention::TeardownUnfinished));
+        // Nor can one make a cleanup up.
+        let second = app.begin_login().await.unwrap();
+        let mut made_up = ready;
+        made_up.slot = second.clone();
+        made_up.cleaning = Some(Cleaning {
+            removing: true,
+            running: true,
+        });
+        app.update_summary(made_up).await.unwrap();
+        let listed_second = app
+            .accounts()
+            .into_iter()
+            .find(|s| s.slot == second)
+            .unwrap();
+        assert_eq!(listed_second.cleaning, None);
+
+        // Tried again: under way, with the slot going.
+        app.begin_cleanup(&first, Cleanup::removal()).await.unwrap();
+        assert_eq!(
+            listed(&app).cleaning,
+            Some(Cleaning {
+                removing: true,
+                running: true
+            })
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

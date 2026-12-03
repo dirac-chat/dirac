@@ -12,7 +12,7 @@ use tokio::sync::{broadcast::error::RecvError, watch};
 
 use dirac_protocol::{
     BackendError, ErrorCode,
-    accounts::{AccountPhase, AccountSummary, Attention, Removed},
+    accounts::{AccountPhase, AccountSummary, Attention, Cleaning, Removed},
     auth::{
         DiscoverParams, LoggedIn, LoginPasswordParams, LoginSsoParams, LoginTokenParams,
         RegisterFlows, RegisterFlowsParams, RegisterParams, Registered, RegistrationStatus,
@@ -690,8 +690,9 @@ impl Inner {
                         self.phase.send_replace(Phase::NoSession);
                     }
                     // A removal: whoever removes the slot finishes it.
-                    Ok(_) => self
-                        .teardown_failed(&BackendError::internal("the account is being removed")),
+                    Ok(_) => {
+                        self.phase.send_replace(Phase::NoSession);
+                    }
                     Err(error) => self.teardown_failed(&error),
                 }
                 return;
@@ -771,7 +772,13 @@ impl Inner {
     /// build left unfinished. Fails when the registry cannot say.
     async fn pending_cleanup(&self) -> Result<Option<Cleanup>> {
         if let Some(cleanup) = super::stored_cleanup(self.host.as_ref(), &self.slot).await? {
-            return Ok(Some(cleanup));
+            // Asked for again, which leaves it as it is and says that this
+            // account is going on with it.
+            return self
+                .claims
+                .begin_cleanup(&self.slot, cleanup)
+                .await
+                .map(Some);
         }
         let stored = self
             .host
@@ -1943,6 +1950,7 @@ impl Inner {
                 sync: Default::default(),
                 unread: Default::default(),
                 attention: None,
+                cleaning: None,
             };
         });
     }
@@ -1955,6 +1963,12 @@ impl Inner {
         self.update_summary(|s| {
             s.phase = AccountPhase::Failed;
             s.attention = Some(Attention::TeardownUnfinished);
+            // Stopped: the registry, which knows what the cleanup is, shows
+            // it as unfinished.
+            s.cleaning = Some(Cleaning {
+                removing: false,
+                running: false,
+            });
         });
         if !matches!(*self.phase.borrow(), Phase::Active(_)) {
             self.phase.send_replace(Phase::NoSession);
@@ -1999,6 +2013,13 @@ impl Inner {
     /// the session could not be recorded to end later either, so that the
     /// cleanup ends it from its stored record.
     async fn stop_session(&self, active: Arc<Active>) -> Option<bool> {
+        // Admission closes first, before anything waits on the homeserver:
+        // streams end once they see the phase change, commands still under
+        // way stop (an identity reset waiting on the user, say) and their
+        // questions are withdrawn, and those that come after find no
+        // session. What is done below goes through `active` itself.
+        self.phase.send_replace(Phase::NoSession);
+        self.stop_commands();
         // The session is recorded to end before anything is undone, and
         // forgotten once the homeserver took its end: whatever stops this
         // part way, the device is signed out on the homeserver later, never
@@ -2053,11 +2074,6 @@ impl Inner {
         active.stop_tasks_and_writes().await;
         // Closed before its file goes with the stores.
         active.search.close().await;
-        // Streams end once they see the phase change, and commands still
-        // under way stop: an identity reset waiting on the user, say. Those
-        // that come after find no session.
-        self.phase.send_replace(Phase::NoSession);
-        self.stop_commands();
         drop(active);
         (ended || recorded).then_some(ended)
     }
@@ -2708,6 +2724,40 @@ pub(super) mod tests {
             Some(signed_in.device_id)
         );
         drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sign-out closes the session to commands before it waits on the
+    /// homeserver: one that comes meanwhile finds no session.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sign_out_takes_no_command_while_the_homeserver_answers() {
+        let counting = counting_homeserver().await;
+        let (account, claims, dir) = test_account(&counting.url).await;
+        account
+            .inner
+            .login_password(password(&counting.url))
+            .await
+            .expect("signed in");
+        let held = counting.hold_logouts();
+        let logging_out = tokio::spawn({
+            let inner = account.inner.clone();
+            async move { inner.logout().await }
+        });
+        counting.logout_arrived().await;
+        assert!(
+            claims
+                .0
+                .lock()
+                .unwrap()
+                .contains(&"cleanup slot SignOut".to_owned())
+        );
+        let Err(refused) = account.inner.active().await else {
+            panic!("the session still takes commands");
+        };
+        assert_eq!(refused.code, ErrorCode::NotFound);
+        drop(held);
+        logging_out.await.unwrap().expect("signed out");
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

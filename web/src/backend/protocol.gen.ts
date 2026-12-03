@@ -79,7 +79,15 @@ label?: string,
 /**
  * Position in the switcher.
  */
-order: number, sync: SyncState, unread: UnreadTotals, attention?: Attention, };
+order: number, sync: SyncState, unread: UnreadTotals, attention?: Attention,
+/**
+ * Set from the moment the deletion of what this device stored for the
+ * account's sign-in (a sign-out, a removal, a sign-in that failed) is
+ * recorded until all of it is gone. Nothing signs in on the slot, nor
+ * switches to it, meanwhile. The registry sets it, whatever the account
+ * reports.
+ */
+cleaning?: Cleaning, };
 
 /**
  * App-level state that is not per account.
@@ -243,6 +251,21 @@ export type Capability = "localSearch" | "pushNotifications" | "mediaCache" | "i
  * A value before and after a profile change.
  */
 export type Change = { old?: string, new?: string, };
+
+/**
+ * A slot whose sign-in is being deleted from this device.
+ */
+export type Cleaning = {
+/**
+ * The slot goes once it is done; otherwise it is a blank login again.
+ */
+removing: boolean,
+/**
+ * Under way now. Otherwise it stopped part way and waits to be tried
+ * again (`Attention::TeardownUnfinished`): removing the account
+ * finishes it.
+ */
+running: boolean, };
 
 export type CreateRoomParams = {
 /**
