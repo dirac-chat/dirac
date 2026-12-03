@@ -310,10 +310,11 @@ test('MainActivity: Back stays in the app only while the page has somewhere to g
   assert.match(activity, /override fun onWebViewHistoryChanged\(webView: WebView\)/);
   assert.match(activity, /window\.__diracBackInApp/);
   assert.ok(activity.indexOf('addCallback(this, leave)') < activity.indexOf('addCallback(this, inApp)'));
-  // Tauri's handler, always on, goes; so does leave from Android 12 on,
-  // which lets the system show the way home.
+  // Tauri's handler, which goes back whenever the WebView can, goes; leave
+  // stays on, as the system's own Back would close the activity.
   assert.match(activity, /startsWith\("app\.tauri\."\)/);
-  assert.match(activity, /leave\.isEnabled = Build\.VERSION\.SDK_INT < Build\.VERSION_CODES\.S/);
+  assert.match(activity, /val leave = object : OnBackPressedCallback\(true\)/);
+  assert.ok(!activity.includes('leave.isEnabled'));
 });
 
 test('MainActivity: the page gets the system bars and the cutout', (t) => {

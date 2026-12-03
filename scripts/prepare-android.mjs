@@ -247,9 +247,7 @@ class MainActivity : TauriActivity() {
 
   // Back goes back in the page's history only while the page has somewhere
   // to go back to in the app, as it says on every change of its history
-  // (window.__diracBackInApp). Otherwise no callback takes Back: the system
-  // puts the app in the background, as Home does, and the predictive back
-  // gesture shows the way home. An entry the page did not make, such as one
+  // (window.__diracBackInApp). An entry the page did not make, such as one
   // left from before its first redirect, is not somewhere to go back to.
   private val inApp = object : OnBackPressedCallback(false) {
     override fun handleOnBackPressed() {
@@ -257,11 +255,12 @@ class MainActivity : TauriActivity() {
     }
   }
 
-  // Puts the app in the background instead of closing it, where the system
-  // would close it: before Android 12, and while Tauri's own Back handler is
-  // there, which hands Back on to here. Closing ends the process, which
-  // loses what the page stored just before and takes along the app when it
-  // is opened again too soon.
+  // Otherwise Back puts the app in the background, as Home does, instead of
+  // closing it. Closing ends the process, which loses what the page stored
+  // just before and takes along the app when it is opened again too soon.
+  // The system's own Back closes the activity of a task that was not
+  // started from the launcher, so this stays on, and the predictive back
+  // gesture cannot show the way home.
   private val leave = object : OnBackPressedCallback(true) {
     override fun handleOnBackPressed() {
       moveTaskToBack(true)
@@ -287,6 +286,18 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  override fun onWebViewHistoryChanged(webView: WebView) {
+    super.onWebViewHistoryChanged(webView)
+    dropTauriBack()
+    webView.evaluateJavascript("window.__diracBackInApp ? window.__diracBackInApp() : null") { result ->
+      inApp.isEnabled = if (result == "true" || result == "false") result == "true" else webView.canGoBack()
+    }
+  }
+
+  // Tauri's app plugin adds a Back handler that goes back in the WebView's
+  // history whenever there is any. It has no switch, so it is found among
+  // the dispatcher's callbacks and removed. Should that fail, it stays and
+  // hands Back on to leave when there is none.
   private fun dropTauriBack() {
     if (tauriBackDropped) return
     try {
@@ -298,7 +309,6 @@ class MainActivity : TauriActivity() {
         if (tauri.isEmpty()) continue
         tauri.forEach { it.remove() }
         tauriBackDropped = true
-        leave.isEnabled = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
         return
       }
     } catch (error: Exception) {
