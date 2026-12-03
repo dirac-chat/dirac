@@ -339,18 +339,40 @@ const run = async () => {
   done.previewQuestion = true;
 
   // Someone typing in a room that is not open shows in its row, and goes
-  // when they stop. The open room's row shows nothing.
+  // when they stop.
   const row = (roomId) => page.locator(`[data-room-id="${roomId}"]`);
+  const typing = () => row(details).getByTestId('room-typing');
   await friend.setTyping(details, true);
-  await row(details).getByTestId('room-typing').waitFor(PATIENCE);
+  await typing().waitFor(PATIENCE);
   await friend.setTyping(details, false);
-  await row(details)
-    .getByTestId('room-typing')
-    .waitFor({ state: 'detached', ...PATIENCE });
-  await friend.setTyping(notes, true);
-  await friendPage.waitForTimeout(3000);
-  assert.equal(await row(notes).getByTestId('room-typing').count(), 0);
-  await friend.setTyping(notes, false);
+  await typing().waitFor({ state: 'detached', ...PATIENCE });
+  // Opened while they type, the room's row shows it no more; left, it shows
+  // it again, as they are still typing.
+  await friend.setTyping(details, true);
+  await typing().waitFor(PATIENCE);
+  await openRoom(page, details, 'Details');
+  await typing().waitFor({ state: 'detached', ...PATIENCE });
+  await openRoom(page, notes, 'Field notes');
+  await typing().waitFor(PATIENCE);
+  // With "Hide Typing & Read Receipts" switched on while they type, no row
+  // shows it; switched off again, the row shows it again.
+  const switchHideActivity = async () => {
+    await page.getByTestId('account-tab').click();
+    await page.getByRole('button', { name: 'General', exact: true }).click(PATIENCE);
+    const title = page.getByText('Hide Typing & Read Receipts', { exact: true });
+    const toggle = title.locator('xpath=../..').getByRole('switch');
+    await toggle.click(PATIENCE);
+    const on = await toggle.getAttribute('aria-checked');
+    await page.keyboard.press('Escape');
+    await title.waitFor({ state: 'detached', ...PATIENCE });
+    return on;
+  };
+  await friend.setTyping(details, true);
+  assert.equal(await switchHideActivity(), 'true');
+  await typing().waitFor({ state: 'detached', ...PATIENCE });
+  assert.equal(await switchHideActivity(), 'false');
+  await typing().waitFor(PATIENCE);
+  await friend.setTyping(details, false);
   done.typing = true;
 
   // A session ended elsewhere, as when a lost device is signed out from

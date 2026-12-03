@@ -61,6 +61,8 @@ import { PopOut } from '../../components/popout';
 import { useAccount, useCommand, useStreamItem } from '../../../backend/hooks';
 import { TypingIndicator } from '../../components/typing-indicator';
 import { useWarmRoom } from '../../hooks/useWarmRoom';
+import { useSetting } from '../../state/hooks/settings';
+import { settingsAtom } from '../../state/settings';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { useRoomSummary, useRooms } from '../../hooks/useRooms';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
@@ -417,7 +419,9 @@ function RoomNavRow({
   const optionsVisible = hover || !!menuAnchor;
   const account = useAccount();
   const typing = useStreamItem('typingRooms', {}, account, room.roomId);
-  const hideRoomActivity = shouldHideRoomActivityOutsideRoom(notificationMode);
+  // "Hide Typing & Read Receipts" hides who is typing here too.
+  const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+  const hideRoomActivity = shouldHideRoomActivityOutsideRoom(notificationMode) || hideActivity;
 
   const callRoom = isCallRoom(room);
   const participants = room.call?.participants ?? [];
