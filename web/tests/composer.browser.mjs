@@ -250,7 +250,8 @@ const run = async (page) => {
       'm.in_reply_to': { event_id: asked },
     },
   });
-  const answerRow = message('the long one, surely');
+  // By its ID: replies to it quote its text.
+  const answerRow = timeline.locator(`[data-message-id="${answer}"]`);
   await answerRow.waitFor(PATIENCE);
   await answerRow.hover();
   await answerRow.getByRole('button', { name: 'Reply', exact: true }).click();
@@ -272,6 +273,44 @@ const run = async (page) => {
   assert.equal(relation['m.in_reply_to']?.event_id, answer);
   await page.getByRole('button', { name: 'Back to the room' }).click();
   await page.getByTestId('thread-header').waitFor({ state: 'detached', ...PATIENCE });
+
+  // A reply started in the thread still goes into it when the user is back in
+  // the room before sending, a sticker and text alike.
+  const replyFromTheRoom = async (send) => {
+    await starter.hover();
+    await starter.getByRole('button', { name: 'Reply in thread' }).click();
+    await page.getByTestId('thread-header').waitFor(PATIENCE);
+    await answerRow.waitFor(PATIENCE);
+    await answerRow.hover();
+    await answerRow.getByRole('button', { name: 'Reply', exact: true }).click();
+    await page.getByRole('button', { name: 'Back to the room' }).click();
+    await page.getByTestId('thread-header').waitFor({ state: 'detached', ...PATIENCE });
+    await page.getByRole('button', { name: 'Cancel reply' }).waitFor();
+    const before = new Set((await friend.latest(workshop, 20)).map((event) => event.event_id));
+    await send();
+    const sent = await eventually(async () =>
+      (
+        await friend.latest(workshop, 20)
+      ).find((event) => event.sender === me.userId && !before.has(event.event_id))
+    );
+    const where = sent.content['m.relates_to'] ?? {};
+    assert.equal(
+      where.rel_type,
+      'm.thread',
+      `${sent.type} left the thread: ${JSON.stringify(where)}`
+    );
+    assert.equal(where.event_id, asked);
+    assert.equal(where['m.in_reply_to']?.event_id, answer);
+  };
+  await replyFromTheRoom(async () => {
+    await page.getByRole('button', { name: 'Stickers', exact: true }).click();
+    await page.getByRole('button', { name: 'a plank emoji', exact: true }).click(PATIENCE);
+  });
+  await replyFromTheRoom(async () => {
+    await composer.click();
+    await page.keyboard.type('the short one, then');
+    await page.keyboard.press('Enter');
+  });
   done.stickerReplyInThread = true;
 
   // The user's own notices are edited like their other messages, mention

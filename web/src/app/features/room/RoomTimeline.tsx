@@ -1216,6 +1216,7 @@ export function RoomTimeline({
         body,
         formattedBody:
           typeof content.formatted_body === 'string' ? content.formatted_body : undefined,
+        threadRoot: item.threadRoot,
       });
       setTimeout(() => ReactEditor.focus(editor), 100);
     },

@@ -66,6 +66,7 @@ import { useFilePasteHandler } from '../../hooks/useFilePasteHandler';
 import { useFileDropZone } from '../../hooks/useFileDrop';
 import { TUploadContent } from '../../utils/matrix';
 import {
+  IReplyDraft,
   TUploadCaption,
   TUploadItem,
   TUploadMetadata,
@@ -251,26 +252,31 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
      * its way to the send queue, this one queues up behind it, so it never
      * overtakes what was sent first.
      */
+    // A reply goes into the thread of the message it answers, also when the
+    // user left that thread or opened another one before sending; anything
+    // else goes where the composer is.
+    const threadFor = useCallback(
+      (reply?: IReplyDraft): string | undefined =>
+        reply?.threadRoot ?? (focus.t === 'thread' ? focus.rootId : undefined),
+      [focus]
+    );
     const sendMessage = useCallback(
-      (content: Record<string, JsonValue>, replyTo?: string, eventType?: string) => {
+      (content: Record<string, JsonValue>, reply?: IReplyDraft, eventType?: string) => {
+        const threadId = threadFor(reply);
+        const replyTo = reply?.eventId;
         if (roomHasOutboxEntries(jotaiStore, roomId)) {
           setOutbox({
             type: 'ADD',
-            entry: createTextOutboxEntry({
-              roomId,
-              threadId: focus.t === 'thread' ? focus.rootId : undefined,
-              content,
-              replyTo,
-              eventType,
-            }),
+            entry: createTextOutboxEntry({ roomId, threadId, content, replyTo, eventType }),
           });
           return;
         }
-        command('timeline.send', { roomId, focus, content, replyTo, eventType }).catch(
+        const target: Focus = threadId ? { t: 'thread', rootId: threadId } : focus;
+        command('timeline.send', { roomId, focus: target, content, replyTo, eventType }).catch(
           logSendError
         );
       },
-      [jotaiStore, roomId, focus, setOutbox, command]
+      [jotaiStore, roomId, focus, threadFor, setOutbox, command]
     );
     // Same limit (and same `>=` comparison) the upload card uses for its
     // `fileSizeExceeded` error and "Compress to send" rescue.
@@ -714,7 +720,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         if (items.length === 0) return;
         const entry = createOutboxEntry({
           roomId,
-          threadId: focus.t === 'thread' ? focus.rootId : undefined,
+          threadId: threadFor(replyDraft),
           items,
           caption,
           replyTo: replyDraft,
@@ -828,7 +834,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         content.format = 'org.matrix.custom.html';
         content.formatted_body = formattedBody;
       }
-      sendMessage(content, replyDraft?.eventId);
+      sendMessage(content, replyDraft);
       onSent?.();
       composerSent(ownUserId, movedTextsRoom);
       resetEditor(editor);
@@ -840,7 +846,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       ownUserId,
       roomId,
       movedTextsRoom,
-      focus,
       editFocus,
       onSent,
       editor,
@@ -856,6 +861,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       setSelectedFiles,
       setOutbox,
       sendMessage,
+      threadFor,
       maxUploadSize,
     ]);
 
@@ -926,7 +932,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         replyDraft,
         ownUserId
       );
-      sendMessage(content as Record<string, JsonValue>, replyDraft?.eventId, 'm.sticker');
+      sendMessage(content as Record<string, JsonValue>, replyDraft, 'm.sticker');
       onSent?.();
       setReplyDraft(undefined);
     };

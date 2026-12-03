@@ -108,6 +108,11 @@ export type IReplyDraft = {
   body: string;
   formattedBody?: string | undefined;
   relation?: IEventRelation | undefined;
+  /**
+   * The thread the message answered is in. The reply goes into it, also
+   * when the user has left the thread or opened another one before sending.
+   */
+  threadRoot?: string | undefined;
 };
 const createReplyDraftAtom = () => atom<IReplyDraft | undefined>(undefined);
 export type TReplyDraftAtom = ReturnType<typeof createReplyDraftAtom>;
