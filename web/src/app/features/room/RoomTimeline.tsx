@@ -607,7 +607,11 @@ export function RoomTimeline({
   );
   const items = useStreamList('timeline', params, account);
   const status = useStreamStatus('timeline', params, account);
-  const atStart = reachedStart(items);
+  // A timeline around an event says it reached the start only by what
+  // loading older events answers: it has no item for the start.
+  const [startReachedFor, setStartReachedFor] = useState<typeof params>();
+  const atRoomStart = reachedStart(items);
+  const atStart = atRoomStart || startReachedFor === params;
 
   const allRows = useMemo(
     () =>
@@ -760,9 +764,10 @@ export function RoomTimeline({
     loadingBackRef.current = true;
     setLoadingBack(true);
     command('timeline.paginate', { roomId, focus, dir: 'back', count: PAGE_ROWS })
-      .then(() => {
+      .then(({ reachedEnd }) => {
         // What arrived is rendered too.
         setLimit((current) => current + PAGE_ROWS);
+        if (reachedEnd) setStartReachedFor(params);
       })
       .catch((error) => {
         console.error('[RoomTimeline] Failed to load older events:', error);
@@ -771,7 +776,7 @@ export function RoomTimeline({
         loadingBackRef.current = false;
         setLoadingBack(false);
       });
-  }, [command, roomId, focus]);
+  }, [command, roomId, focus, params]);
 
   // Newer events, which only a timeline around an event lacks.
   const [atEnd, setAtEnd] = useState(live);
@@ -1362,7 +1367,7 @@ export function RoomTimeline({
             justifyContent="End"
             style={{ minHeight: '100%', padding: `${config.space.S600} 0` }}
           >
-            {!showPlaceholders && rows.length > 0 && !inThread && (
+            {!showPlaceholders && atRoomStart && rows.length > 0 && !inThread && (
               <div
                 style={{
                   padding: `${config.space.S700} ${config.space.S400} ${config.space.S600} ${
@@ -1373,38 +1378,41 @@ export function RoomTimeline({
                 <RoomIntro room={room} details={details} direct={direct} />
               </div>
             )}
-            {showPlaceholders &&
-              (messageLayout === MessageLayout.Compact ? (
-                <>
-                  <MessageBase>
-                    <CompactPlaceholder />
-                  </MessageBase>
-                  <MessageBase>
-                    <CompactPlaceholder />
-                  </MessageBase>
-                  <MessageBase>
-                    <CompactPlaceholder />
-                  </MessageBase>
-                  <MessageBase>
-                    <CompactPlaceholder />
-                  </MessageBase>
-                  <MessageBase>
-                    <CompactPlaceholder />
-                  </MessageBase>
-                </>
-              ) : (
-                <>
-                  <MessageBase>
-                    <DefaultPlaceholder />
-                  </MessageBase>
-                  <MessageBase>
-                    <DefaultPlaceholder />
-                  </MessageBase>
-                  <MessageBase>
-                    <DefaultPlaceholder />
-                  </MessageBase>
-                </>
-              ))}
+            {showPlaceholders && (
+              <div data-older-placeholders>
+                {messageLayout === MessageLayout.Compact ? (
+                  <>
+                    <MessageBase>
+                      <CompactPlaceholder />
+                    </MessageBase>
+                    <MessageBase>
+                      <CompactPlaceholder />
+                    </MessageBase>
+                    <MessageBase>
+                      <CompactPlaceholder />
+                    </MessageBase>
+                    <MessageBase>
+                      <CompactPlaceholder />
+                    </MessageBase>
+                    <MessageBase>
+                      <CompactPlaceholder />
+                    </MessageBase>
+                  </>
+                ) : (
+                  <>
+                    <MessageBase>
+                      <DefaultPlaceholder />
+                    </MessageBase>
+                    <MessageBase>
+                      <DefaultPlaceholder />
+                    </MessageBase>
+                    <MessageBase>
+                      <DefaultPlaceholder />
+                    </MessageBase>
+                  </>
+                )}
+              </div>
+            )}
 
             {rows.map(renderRow)}
             {!atEnd && status === 'ready' && (

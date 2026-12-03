@@ -279,6 +279,10 @@ const run = async (page) => {
   // thread's.
   await page.goto(linkTo(firstReply));
   await message('first reply').waitFor(PATIENCE);
+  // Nothing is older than the thread's first message, and the timeline stops
+  // looking for more.
+  await message('a thread starts here').waitFor(PATIENCE);
+  await timeline.locator('[data-older-placeholders]').waitFor({ ...PATIENCE, state: 'detached' });
   await openMenu(message('first reply'), 'Read Receipts');
   await Promise.all([friend, other, reader].map((account) => inList(account).waitFor(PATIENCE)));
   await dismiss(seenBy);
