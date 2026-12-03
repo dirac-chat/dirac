@@ -233,8 +233,11 @@ impl Drop for Ending {
 const AVATAR_SIZE: u32 = 400;
 const AVATAR_MAX_BYTES: usize = 2 * 1024 * 1024;
 
-/// How long a `.well-known` lookup may take.
+/// How long a `.well-known` lookup may take to answer, and then to send its
+/// document.
 const WELL_KNOWN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+/// The most a `.well-known` document may weigh.
+const WELL_KNOWN_MAX_BYTES: usize = 64 * 1024;
 /// How long a call's start waits for the room's member list.
 const MEMBERS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -614,10 +617,9 @@ impl Active {
             if !response.status().is_success() {
                 continue;
             }
-            let Ok(bytes) = response.bytes().await else {
-                continue;
-            };
-            let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
+            let Some(body) =
+                well_known_document(response.bytes_stream(), WELL_KNOWN_PATIENCE).await
+            else {
                 continue;
             };
             let foci: Vec<Value> = ["org.matrix.msc4143.rtc_foci", "m.rtc_foci"]
@@ -754,6 +756,19 @@ async fn read_capped<E: std::fmt::Display>(
         read.extend_from_slice(part);
     }
     Ok(read)
+}
+
+/// A `.well-known` document: what `body` holds, given up past
+/// [`WELL_KNOWN_MAX_BYTES`] or once `patience` is over.
+async fn well_known_document<E: std::fmt::Display>(
+    body: impl futures_util::Stream<Item = std::result::Result<impl AsRef<[u8]>, E>>,
+    patience: std::time::Duration,
+) -> Option<Value> {
+    let bytes = matrix_sdk::timeout::timeout(read_capped(body, WELL_KNOWN_MAX_BYTES), patience)
+        .await
+        .ok()?
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// Refuses anything but a raster picture of a size an avatar can have.
@@ -1049,6 +1064,34 @@ mod tests {
             read_capped(small, AVATAR_MAX_BYTES).await.unwrap().len(),
             128 * 1024
         );
+    }
+
+    #[tokio::test]
+    async fn a_well_known_document_is_read_no_further_and_no_longer_than_its_limits() {
+        let part = || Ok::<_, std::convert::Infallible>(vec![b' '; 16 * 1024]);
+        let patience = std::time::Duration::from_millis(200);
+        // A document that never ends is given up once it passes the limit.
+        let endless = futures_util::stream::repeat_with(part);
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            well_known_document(endless, patience),
+        )
+        .await
+        .expect("an endless document was read on");
+        assert_eq!(read, None);
+        // One that stops sending is given up when the patience is over.
+        let stalled = futures_util::stream::iter([part()]).chain(futures_util::stream::pending());
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            well_known_document(stalled, patience),
+        )
+        .await
+        .expect("a stalled document was waited for");
+        assert_eq!(read, None);
+        let small = futures_util::stream::iter([Ok::<_, std::convert::Infallible>(
+            br#"{"m.homeserver":{}}"#.to_vec(),
+        )]);
+        assert!(well_known_document(small, patience).await.is_some());
     }
 
     #[test]
