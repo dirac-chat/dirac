@@ -424,6 +424,46 @@ const run = async (page) => {
     await page.keyboard.press('Enter');
   });
   assert.equal(file.content.msgtype, 'm.image', JSON.stringify(file.content));
+
+  // Files staged in another thread's view, with the message picked by
+  // "Reply in thread" still answered, go to the picked message's thread,
+  // which then opens.
+  const dowels = await friend.send(workshop, 'and the dowels?');
+  await friend.sendEvent(workshop, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'oak ones',
+    'm.relates_to': {
+      rel_type: 'm.thread',
+      event_id: dowels,
+      is_falling_back: true,
+      'm.in_reply_to': { event_id: dowels },
+    },
+  });
+  // Once the new thread shows, so that nothing moves under the pointer.
+  const dowelsThread = timeline.locator(`[data-thread-root="${dowels}"]`);
+  await dowelsThread.waitFor(PATIENCE);
+  await starter.scrollIntoViewIfNeeded();
+  await starter.hover();
+  await starter.getByRole('button', { name: 'Reply in thread' }).click(PATIENCE);
+  await dowelsThread.click(PATIENCE);
+  await threadHeader.waitFor(PATIENCE);
+  await timeline.getByText('oak ones').waitFor(PATIENCE);
+  const banner = page.getByRole('button', { name: 'Cancel reply' }).locator('..');
+  await banner.getByText('which plank?').waitFor(PATIENCE);
+  const routed = await nextSent(async () => {
+    const fileChooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Attach' }).click();
+    await (
+      await fileChooser
+    ).setFiles([{ name: 'shaving.png', mimeType: 'image/png', buffer: png(24, [200, 170, 120]) }]);
+    await page.getByTestId('upload-board').getByText('shaving.png').waitFor(PATIENCE);
+    await composer.click();
+    await page.keyboard.press('Enter');
+  });
+  assertThreadReply(routed, asked);
+  await timeline.locator(`[data-message-id="${answer}"]`).waitFor(PATIENCE);
+  await threadHeader.waitFor(PATIENCE);
+  await backToTheRoom();
   done.stickerReplyInThread = true;
 
   // A poll made in a thread goes to the room's main timeline, as in v1.9.3.
@@ -729,6 +769,18 @@ const run = async (page) => {
   assert.ok(await cancelEditing.isDisabled(), 'an edit on its way can still be cancelled');
   await mobile.keyboard.press('Escape');
   assert.ok(await savingShown.isVisible(), 'Escape cancelled an edit on its way');
+  // Nothing changes the editor while the save is out, the emoji board
+  // included: what is saved is what it shows, and nothing added meanwhile is
+  // lost when it closes.
+  await mobile.getByRole('button', { name: 'Emoji', exact: true }).click();
+  const emojiItem = mobile.locator('[data-emoji-type="emoji"]').first();
+  await emojiItem.click(PATIENCE);
+  const emoji = await emojiItem.getAttribute('data-emoji-data');
+  assert.ok(emoji);
+  assert.ok(
+    !(await mobileComposer.innerText()).includes(emoji),
+    'an emoji went into an edit being saved'
+  );
   await mobile.evaluate(() => window.release('timeline.edit'));
   await savingShown.waitFor({ state: 'detached', ...PATIENCE });
   await editingShown.waitFor({ state: 'detached', ...PATIENCE });
@@ -738,12 +790,14 @@ const run = async (page) => {
   });
   const savedContent = saved.content['m.new_content'];
   assert.equal(savedContent.body, 'cut once exactly', JSON.stringify(saved.content));
+  assert.ok(!(await mobileComposer.innerText()).includes(emoji));
   assert.equal(savedContent.msgtype, 'm.notice');
   assert.ok(
     savedContent['m.mentions']?.user_ids?.includes(friend.userId),
     `the reply's mention is gone: ${JSON.stringify(saved.content)}`
   );
   done.savingEditIsNotCancelled = true;
+  done.nothingChangesAnEditBeingSaved = true;
   await phone.close();
 
   assert.deepEqual(errors, []);
