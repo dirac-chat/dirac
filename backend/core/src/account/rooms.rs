@@ -301,7 +301,27 @@ pub(crate) fn room_call(room: &Room) -> Option<RoomCall> {
         devices: clamp_u32(devices.len()),
         mine,
         intent,
+        audio_only: audio_only(&room.active_room_call_intents()),
     })
+}
+
+/// The users all of whose call memberships say they joined for a voice call,
+/// in the order they joined.
+fn audio_only(
+    memberships: &[(matrix_sdk::ruma::OwnedUserId, Option<RtcCallIntent>)],
+) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    memberships
+        .iter()
+        .filter(|(user, _)| seen.insert(user))
+        .filter(|(user, _)| {
+            memberships
+                .iter()
+                .filter(|(other, _)| other == user)
+                .all(|(_, intent)| matches!(intent, Some(RtcCallIntent::Audio)))
+        })
+        .map(|(user, _)| user.to_string())
+        .collect()
 }
 
 /// How often the rooms with a call are summarized again: a call membership
@@ -431,5 +451,26 @@ impl Active {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::{OwnedUserId, events::rtc::notification::CallIntent as Rtc};
+
+    use super::audio_only;
+
+    #[test]
+    fn a_participant_is_on_voice_only_when_each_of_their_devices_says_so() {
+        let user = |name: &str| OwnedUserId::try_from(format!("@{name}:example.org")).unwrap();
+        let (alice, bob, carol) = (user("alice"), user("bob"), user("carol"));
+        let memberships = [
+            (alice.clone(), Some(Rtc::Audio)),
+            (bob.clone(), Some(Rtc::Audio)),
+            (carol.clone(), None),
+            (bob.clone(), Some(Rtc::Video)),
+            (alice.clone(), Some(Rtc::Audio)),
+        ];
+        assert_eq!(audio_only(&memberships), [alice.to_string()]);
     }
 }

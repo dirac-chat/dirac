@@ -1031,7 +1031,12 @@ mine: boolean,
 /**
  * What the members say the call is for, when those who say agree.
  */
-intent?: CallIntent, };
+intent?: CallIntent, 
+/**
+ * The participants who joined for a voice call: each of their
+ * memberships says so.
+ */
+audioOnly: Array<string>, };
 
 /**
  * The `room` stream: what an open room needs beyond its summary.

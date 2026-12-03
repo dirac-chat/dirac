@@ -11,7 +11,7 @@ import * as css from './styles.css';
 type CallMemberCardProps = {
   roomId: string;
   userId: string;
-  /** Whether the call is a voice call. */
+  /** Whether the member joined for a voice call. */
   audioOnly?: boolean;
 };
 export function CallMemberCard({ roomId, userId, audioOnly }: CallMemberCardProps) {
@@ -61,7 +61,8 @@ export function CallMemberRenderer({
   roomId: string;
   /** The users in the call. */
   members: string[];
-  audioOnly?: boolean;
+  /** Those of them who joined for a voice call. */
+  audioOnly?: string[];
   max?: number;
 }) {
   const [viewMore, setViewMore] = useState(false);
@@ -72,7 +73,12 @@ export function CallMemberRenderer({
   return (
     <>
       {truncatedMembers.map((userId) => (
-        <CallMemberCard key={userId} roomId={roomId} userId={userId} audioOnly={audioOnly} />
+        <CallMemberCard
+          key={userId}
+          roomId={roomId}
+          userId={userId}
+          audioOnly={audioOnly?.includes(userId)}
+        />
       ))}
       {members.length > max && (
         <SequenceCard

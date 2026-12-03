@@ -93,6 +93,10 @@ pub struct RoomCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub intent: Option<CallIntent>,
+    /// The participants who joined for a voice call: each of their
+    /// memberships says so.
+    #[serde(default)]
+    pub audio_only: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

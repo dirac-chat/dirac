@@ -160,11 +160,7 @@ function CallPrescreen({ details, direct }: CallViewProps) {
               </Badge>
             </Header>
           )}
-          <CallMemberRenderer
-            roomId={roomId}
-            members={callMembers}
-            audioOnly={call?.intent === 'audio'}
-          />
+          <CallMemberRenderer roomId={roomId} members={callMembers} audioOnly={call?.audioOnly} />
           <PrescreenControls
             roomId={roomId}
             direct={direct}
