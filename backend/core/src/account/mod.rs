@@ -863,9 +863,12 @@ impl Inner {
             Request::RawRequest(p) => {
                 reply::<RawRequest>(self.active().await?.raw_request(p).await?)
             }
-            Request::CallFromWidget(p) => {
-                reply::<CallFromWidget>(self.active().await?.call_from_widget(p).await?)
-            }
+            Request::CallFromWidget(p) => reply::<CallFromWidget>(
+                self.active()
+                    .await?
+                    .call_from_widget(p, asker.connection())
+                    .await?,
+            ),
             Request::CallDecline(p) => {
                 reply::<CallDecline>(self.active().await?.call_decline(p).await?)
             }

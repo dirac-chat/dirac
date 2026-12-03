@@ -17,10 +17,7 @@
 //! - LiveKit token requests (MSC4533) that name another room are refused,
 //!   since the driver passes the room the widget names to the homeserver.
 
-use std::sync::{
-    Arc, Mutex, Weak,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, Mutex, Weak};
 
 use dirac_protocol::{
     BackendError, ErrorCode,
@@ -57,7 +54,19 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct Calls {
     current: Arc<Mutex<Option<Running>>>,
-    next: AtomicU64,
+}
+
+/// A new call's identifier: random, so that no page can name a call it was
+/// not told of, in this run of the backend or the next.
+fn new_call_id() -> String {
+    format!("call-{}", crate::util::random_id())
+}
+
+/// Whether `asking` is the connection that hosts a call, the one its
+/// widget's messages may come from.
+fn hosted_by(host: &Weak<Connection>, asking: &Arc<Connection>) -> bool {
+    host.upgrade()
+        .is_some_and(|host| Arc::ptr_eq(&host, asking))
 }
 
 struct Running {
@@ -180,7 +189,7 @@ impl Active {
 
         // Taken before anything is waited for, so that two connections that
         // start at once cannot both get it.
-        let id = format!("call-{}", self.calls.next.fetch_add(1, Ordering::Relaxed));
+        let id = new_call_id();
         let (answers, mut answered) = mpsc::unbounded_channel();
         let (driver, handle) = WidgetDriver::new(settings);
         let handle = Arc::new(handle);
@@ -285,16 +294,26 @@ impl Active {
     }
 
     /// `call.fromWidget`.
-    pub(super) async fn call_from_widget(self: &Arc<Self>, params: FromWidgetParams) -> Result<()> {
+    pub(super) async fn call_from_widget(
+        self: &Arc<Self>,
+        params: FromWidgetParams,
+        asking: &Arc<Connection>,
+    ) -> Result<()> {
         let (driver, answers, room_id, scope) = {
             let current = self.calls.current.lock().unwrap();
             match current.as_ref() {
-                Some(running) if running.id == params.call_id => (
-                    running.driver.clone(),
-                    running.answers.clone(),
-                    running.room_id.clone(),
-                    running.scope.clone(),
-                ),
+                // Only the window whose stream runs the call speaks for its
+                // widget; to any other the call does not exist.
+                Some(running)
+                    if running.id == params.call_id && hosted_by(&running.conn, asking) =>
+                {
+                    (
+                        running.driver.clone(),
+                        running.answers.clone(),
+                        running.room_id.clone(),
+                        running.scope.clone(),
+                    )
+                }
                 _ => return Err(BackendError::not_found("the call is over")),
             }
         };
@@ -772,6 +791,27 @@ impl CapabilitiesProvider for Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn call_ids_cannot_be_guessed_from_an_earlier_run() {
+        // A backend that starts again starts its calls with other names.
+        let first = new_call_id();
+        let again = new_call_id();
+        assert_ne!(first, again);
+        assert!(first.len() >= "call-".len() + 16, "{first}");
+    }
+
+    #[test]
+    fn only_the_hosting_connection_speaks_for_the_widget() {
+        let sink = || -> crate::conn::Sink { Arc::new(|_| {}) };
+        let host = Connection::new(sink());
+        let other = Connection::new(sink());
+        let hosting = Arc::downgrade(&host);
+        assert!(hosted_by(&hosting, &host));
+        assert!(!hosted_by(&hosting, &other));
+        drop(host);
+        assert!(!hosted_by(&hosting, &other));
+    }
 
     fn failed(status: u16) -> BackendError {
         let mut error = BackendError::internal("the homeserver failed");
