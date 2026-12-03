@@ -180,8 +180,10 @@ impl Scope {
         {
             return Err("the widget does not have the capability for that");
         }
-        let Some(data) = data(request) else {
-            return Ok(());
+        // Every request names its fields in an object: what the driver would
+        // read another way, the checks here could not see.
+        let Some(data) = data(request).filter(|data| data.is_object()) else {
+            return Err("the request's data is not an object");
         };
         match action {
             "send_event" => self.check_send(call, data),
@@ -816,6 +818,49 @@ mod tests {
             "data": { "approved": [DOWNLOAD_FILE] },
         }));
         assert!(check(&scope, &room(), DOWNLOAD, avatar).is_err());
+    }
+
+    #[test]
+    fn a_request_whose_data_is_not_an_object_is_refused_whatever_it_asks() {
+        let scope = Scope::default();
+        for action in [
+            "send_event",
+            "send_to_device",
+            "org.matrix.msc4157.update_delayed_event",
+            super::super::call::LIVEKIT_GET_TOKEN,
+            super::super::call::LIVEKIT_DELEGATE_LEAVE,
+            "read_events",
+            "get_openid",
+            "supported_api_versions",
+            "content_loaded",
+        ] {
+            for data in [
+                json!([MEMBERSHIP, key(), {}]),
+                json!("text"),
+                json!(null),
+                json!(1),
+            ] {
+                assert!(
+                    check(&scope, &Room::default(), action, data.clone()).is_err(),
+                    "{action} {data}"
+                );
+            }
+            assert!(
+                scope
+                    .check(
+                        &Call {
+                            room_id: ROOM,
+                            user_id: ME,
+                            device_id: DEVICE,
+                            own_key: &key(),
+                        },
+                        &Room::default(),
+                        &json!({ "api": "fromWidget", "action": action }),
+                    )
+                    .is_err(),
+                "{action} without data"
+            );
+        }
     }
 
     #[test]
