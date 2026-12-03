@@ -32,9 +32,9 @@ The web package's module ships without the names of its functions, which would b
 | Variable | Value |
 | --- | --- |
 | `DIRAC_TEST_HOMESERVER` | The homeserver's base URL. It must offer simplified sliding sync. |
-| `DIRAC_TEST_ACCOUNTS` | A JSON array of `{"user": "...", "password": "..."}`, at least ten accounts. |
+| `DIRAC_TEST_ACCOUNTS` | A JSON array of `{"user": "...", "password": "..."}`, at least fifteen accounts. |
 
-Use a throwaway homeserver and accounts made for the purpose. The tests create rooms and devices and never clean them up.
+Use a throwaway homeserver and accounts made for the purpose. Most tests create rooms and devices and never clean them up; the presence tests use the last five accounts alone and clean up after themselves.
 
 `core/tests/cost.rs` measures what the unread counts cost in a large account (a few hundred rooms, a message edited two hundred times, an inbox of a thousand unread messages) and fails only far past what the counts need. It makes thousands of requests and does not run by default: `cargo test -p dirac-core --test cost -- --ignored --nocapture`, with the same two variables.
 

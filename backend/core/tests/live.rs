@@ -1,8 +1,10 @@
 //! End-to-end tests of the backend against a real homeserver.
 //!
 //! They run only when `DIRAC_TEST_HOMESERVER` and `DIRAC_TEST_ACCOUNTS` are
-//! set (see `backend/README.md`), with accounts made for the purpose: the
-//! tests create rooms and devices and never clean them up.
+//! set (see `backend/README.md`), with accounts made for the purpose: most
+//! tests create rooms and devices and never clean them up. The presence
+//! tests have accounts of their own (`PRESENCE_ACCOUNTS`) and leave them as
+//! they found them.
 
 // The SDK's futures nest deeply; matrix-sdk itself raises the limit too.
 #![recursion_limit = "256"]
@@ -8036,6 +8038,162 @@ fn not_tuwunel() -> Verdict {
     )
 }
 
+/// The accounts only the presence tests use, one test each (the others
+/// share accounts 0 to 9): another test's sessions and rooms would change
+/// what they count, and theirs what the others see.
+const PRESENCE_ACCOUNTS: std::ops::Range<usize> = 10..15;
+
+/// Leaves nothing of a test on its accounts and disk, however the test
+/// ends: every room left and forgotten, every session signed out, every
+/// data directory removed. Declared first, it runs last, once the backend
+/// is gone. Only for accounts no other test uses at the same time.
+struct CleanUp {
+    homeserver: String,
+    accounts: Vec<support::TestAccount>,
+    dirs: Vec<std::path::PathBuf>,
+}
+
+impl CleanUp {
+    fn new(homeserver: &str, accounts: &[&support::TestAccount]) -> Self {
+        Self {
+            homeserver: homeserver.to_owned(),
+            accounts: accounts.iter().map(|a| (*a).clone()).collect(),
+            dirs: Vec::new(),
+        }
+    }
+
+    fn dir(&mut self, name: &str) -> std::path::PathBuf {
+        let dir = data_dir(name);
+        self.dirs.push(dir.clone());
+        dir
+    }
+}
+
+impl Drop for CleanUp {
+    fn drop(&mut self) {
+        let (homeserver, accounts) = (self.homeserver.clone(), self.accounts.clone());
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async move {
+                for account in &accounts {
+                    if let Err(error) = clean_account(&homeserver, account).await {
+                        eprintln!("could not clean up {}: {error}", account.user);
+                    }
+                }
+            })
+        });
+        for dir in &self.dirs {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Leaves and forgets every room of the account, and signs out every one of
+/// its sessions. Never panics: it runs while a failed test unwinds.
+async fn clean_account(homeserver: &str, account: &support::TestAccount) -> Result<(), String> {
+    let http = matrix_sdk::reqwest::Client::new();
+    let call =
+        |method: matrix_sdk::reqwest::Method, path: String, token: Option<String>, body: Value| {
+            let mut request = http
+                .request(method, format!("{homeserver}/_matrix/client/v3{path}"))
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
+            }
+            async move {
+                let answer = request.send().await.map_err(|e| e.to_string())?;
+                let status = answer.status().as_u16();
+                let bytes = answer.bytes().await.map_err(|e| e.to_string())?;
+                Ok::<_, String>((
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                ))
+            }
+        };
+    use matrix_sdk::reqwest::Method;
+    let identifier = json!({ "type": "m.id.user", "user": account.user });
+    let (_, login) = call(
+        Method::POST,
+        "/login".to_owned(),
+        None,
+        json!({ "type": "m.login.password", "identifier": identifier, "password": account.password }),
+    )
+    .await?;
+    let token = login["access_token"]
+        .as_str()
+        .ok_or_else(|| format!("no login: {login}"))?
+        .to_owned();
+    let (_, rooms) = call(
+        Method::GET,
+        "/joined_rooms".to_owned(),
+        Some(token.clone()),
+        json!({}),
+    )
+    .await?;
+    for room in rooms["joined_rooms"].as_array().into_iter().flatten() {
+        let room = room
+            .as_str()
+            .unwrap_or_default()
+            .replace('!', "%21")
+            .replace(':', "%3A");
+        call(
+            Method::POST,
+            format!("/rooms/{room}/leave"),
+            Some(token.clone()),
+            json!({}),
+        )
+        .await?;
+        call(
+            Method::POST,
+            format!("/rooms/{room}/forget"),
+            Some(token.clone()),
+            json!({}),
+        )
+        .await?;
+    }
+    // Every other session goes, with the password if the homeserver asks.
+    let (_, devices) = call(
+        Method::GET,
+        "/devices".to_owned(),
+        Some(token.clone()),
+        json!({}),
+    )
+    .await?;
+    let others: Vec<Value> = devices["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["device_id"] != login["device_id"])
+        .map(|d| d["device_id"].clone())
+        .collect();
+    if !others.is_empty() {
+        let (status, asked) = call(
+            Method::POST,
+            "/delete_devices".to_owned(),
+            Some(token.clone()),
+            json!({ "devices": others }),
+        )
+        .await?;
+        if status == 401 {
+            let auth = json!({
+                "type": "m.login.password",
+                "identifier": identifier,
+                "password": account.password,
+                "session": asked["session"],
+            });
+            call(
+                Method::POST,
+                "/delete_devices".to_owned(),
+                Some(token.clone()),
+                json!({ "devices": others, "auth": auth }),
+            )
+            .await?;
+        }
+    }
+    call(Method::POST, "/logout".to_owned(), Some(token), json!({})).await?;
+    Ok(())
+}
+
 /// Presence requests that passed a proxy.
 fn presence_requests(proxy: &Proxy) -> usize {
     proxy.count("/presence/")
@@ -8061,16 +8219,22 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 10, "this test needs ten accounts");
-    let dir = data_dir("presence");
+    assert!(
+        accounts.len() >= 15,
+        "the presence tests need fifteen accounts"
+    );
+    let viewer_account = &accounts[PRESENCE_ACCOUNTS.start];
+    let other_account = &accounts[PRESENCE_ACCOUNTS.start + 1];
+    let mut clean = CleanUp::new(&homeserver, &[viewer_account, other_account]);
+    let dir = clean.dir("presence");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     // Everything the viewer sends passes the proxy, which counts it.
     let proxy = Proxy::start(&homeserver, |_| Verdict::Forward).await;
-    let viewer = login(&mut ui, &proxy.url, &accounts[6]).await;
+    let viewer = login(&mut ui, &proxy.url, viewer_account).await;
     // The other account's requests pass a proxy of their own.
     let other_proxy = Proxy::start(&homeserver, |_| Verdict::Forward).await;
-    let other = login(&mut ui, &other_proxy.url, &accounts[9]).await;
+    let other = login(&mut ui, &other_proxy.url, other_account).await;
     let tuwunel = is_tuwunel(&homeserver).await;
     let continuwuity =
         matrix_sdk::reqwest::get(format!("{homeserver}/_continuwuity/server_version"))
@@ -8230,8 +8394,13 @@ async fn presence_checks_pause_while_the_homeserver_limits_them() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 8, "this test needs eight accounts");
-    let dir = data_dir("presence-limited");
+    assert!(
+        accounts.len() >= 15,
+        "the presence tests need fifteen accounts"
+    );
+    let account = &accounts[PRESENCE_ACCOUNTS.start + 2];
+    let mut clean = CleanUp::new(&homeserver, &[account]);
+    let dir = clean.dir("presence-limited");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     let limiting = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -8249,7 +8418,7 @@ async fn presence_checks_pause_while_the_homeserver_limits_them() {
         }
     })
     .await;
-    let viewer = login(&mut ui, &proxy.url, &accounts[3]).await;
+    let viewer = login(&mut ui, &proxy.url, account).await;
     let server = viewer.split_once(':').unwrap().1.to_owned();
     let users: Vec<String> = (0..8).map(|n| format!("@nobody-{n}:{server}")).collect();
     let shown = ui
@@ -8288,15 +8457,20 @@ async fn a_homeserver_without_presence_costs_one_look() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 8, "this test needs eight accounts");
+    assert!(
+        accounts.len() >= 15,
+        "the presence tests need fifteen accounts"
+    );
+    let account = &accounts[PRESENCE_ACCOUNTS.start + 3];
+    let mut clean = CleanUp::new(&homeserver, &[account]);
     // Synapse with presence off answers every read with a bare `offline`
     // and takes every change without keeping it; Tuwunel and Continuwuity
     // refuse both. The third time, the account's first two changes fail
     // (a homeserver in trouble): the checks wait for them all the same.
     for (synapse_like, failing) in [(true, 0), (false, 0), (true, 2)] {
-        let dir = data_dir(match (synapse_like, failing) {
+        let dir = clean.dir(match (synapse_like, failing) {
             (true, 0) => "presence-off-synapse",
-            (false, _) => "presence-off-conduit",
+            (false, _) => "presence-off-refused",
             (true, _) => "presence-off-synapse-failing",
         });
         let backend = start(&dir).await;
@@ -8323,7 +8497,7 @@ async fn a_homeserver_without_presence_costs_one_look() {
             }
         })
         .await;
-        let viewer = login(&mut ui, &proxy.url, &accounts[3]).await;
+        let viewer = login(&mut ui, &proxy.url, account).await;
         let server = viewer.split_once(':').unwrap().1.to_owned();
         let window = ui
             .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
@@ -8467,8 +8641,13 @@ async fn a_status_set_elsewhere_stays() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 8, "this test needs eight accounts");
-    let dir = data_dir("presence-status");
+    assert!(
+        accounts.len() >= 15,
+        "the presence tests need fifteen accounts"
+    );
+    let account = &accounts[PRESENCE_ACCOUNTS.start + 4];
+    let mut clean = CleanUp::new(&homeserver, &[account]);
+    let dir = clean.dir("presence-status");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     let told: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
@@ -8490,7 +8669,7 @@ async fn a_status_set_elsewhere_stays() {
         }
     })
     .await;
-    let viewer = login(&mut ui, &proxy.url, &accounts[3]).await;
+    let viewer = login(&mut ui, &proxy.url, account).await;
     let window = ui
         .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
         .await;
@@ -8504,7 +8683,7 @@ async fn a_status_set_elsewhere_stays() {
     }
 
     // Another client of the account sets a status, on the homeserver.
-    let elsewhere = OtherClient::login(&homeserver, &accounts[3]).await;
+    let elsewhere = OtherClient::login(&homeserver, account).await;
     elsewhere
         .set_presence(json!({ "presence": "online", "status_msg": "Out to lunch" }))
         .await;
@@ -8566,7 +8745,6 @@ async fn a_status_set_elsewhere_stays() {
     assert_eq!(told.len(), before, "{told:?}");
     let seen = elsewhere.presence(&elsewhere.user_id).await;
     assert_eq!(seen["status_msg"], "Out to lunch", "{seen}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A member list of a few hundred members on a real homeserver: how fast it
