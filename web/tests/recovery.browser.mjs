@@ -6,6 +6,7 @@
 // needs; see the README.
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, say } from './support/homeserver.mjs';
 
@@ -30,6 +31,16 @@ const SECRET = 'the combination is 12-34';
 const errors = [];
 const consoleLines = [];
 const pages = [];
+
+// A recovery key is never printed, not even by a failed assertion or in what
+// the pages showed when a step failed: keys are compared by their digests,
+// and taken out of anything the suite prints.
+const KEY_SHAPE = /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/;
+const digest = (key) => createHash('sha256').update(key).digest('hex');
+const assertKeyShape = (key, what) =>
+  assert.ok(KEY_SHAPE.test(key), `${what} is groups of four letters and digits`);
+const redact = (text) =>
+  text.replace(/[A-Za-z0-9]{4}( [A-Za-z0-9]{4}){3,}/g, '[a recovery key, left out]');
 
 /** A browser of its own: to the homeserver, another device of the account. */
 const newDevice = async () => {
@@ -108,7 +119,7 @@ const run = async () => {
   // on.
   await dialog.getByText('Show', { exact: true }).click();
   const recoveryKey = (await shown.innerText()).trim();
-  assert.ok(/^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/.test(recoveryKey), 'the key has its shape');
+  assertKeyShape(recoveryKey, 'the recovery key');
   await eventually(async () => !(await done.isDisabled()), PATIENCE);
   await dialog.getByRole('button', { name: 'Download', exact: true }).click();
   await done.click();
@@ -207,17 +218,23 @@ const run = async () => {
   await newKey.waitFor(PATIENCE);
   await change.getByText('Show', { exact: true }).click();
   const changedKey = (await newKey.innerText()).trim();
-  assert.match(changedKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/);
-  assert.notEqual(changedKey, recoveryKey);
+  assertKeyShape(changedKey, 'the new recovery key');
+  assert.notEqual(digest(changedKey), digest(recoveryKey), 'the new key is not the old one');
   // The dialog goes on once the key is saved, copied or shown.
   await change.getByRole('button', { name: 'Download', exact: true }).click();
   await change.getByRole('button', { name: 'I Have Saved It' }).click();
   await change.waitFor({ state: 'detached', ...PATIENCE });
 
-  // Turning recovery off deletes the backup on the homeserver.
+  // Turning recovery off deletes the backup on the homeserver. Another
+  // client marked the backup as turned off, though it is still there: the
+  // dialog says what the turn off will do, not what that setting suggests.
+  await outside.setAccountData('m.key_backup', { enabled: false });
   await security.getByLabel('Verification Options').click();
   await second.getByText('Turn Off Recovery', { exact: true }).click();
   const off = second.getByTestId('disable-recovery');
+  await off
+    .getByText('Your encryption backup is deleted from the server', { exact: false })
+    .waitFor(PATIENCE);
   await off.getByRole('button', { name: 'Turn Off', exact: true }).click();
   await off.waitFor({ state: 'detached', ...PATIENCE });
   await second
@@ -232,6 +249,25 @@ const run = async () => {
     PATIENCE
   );
   await second.locator('[data-testid="key-backup"]:not([data-state="enabled"])').waitFor(PATIENCE);
+
+  // A backup another device makes since is shown as soon as the menu opens,
+  // though nothing changed in this device's part. Its key is not this
+  // device's, so it offers nothing to restore.
+  const made = await outside.post('/room_keys/version', {
+    algorithm: 'm.megolm_backup.v1.curve25519-aes-sha2',
+    auth_data: { public_key: '3f3HZ0yI1k1nNzpMmxGSmQ3ZRoaIvbkyXgsIQ8ADK2o', signatures: {} },
+  });
+  await second.getByTestId('key-backup').getByLabel('Backup Options').click();
+  await second
+    .getByTestId('backup-details')
+    .getByText(`Version: ${made.version}`, { exact: true })
+    .waitFor(PATIENCE);
+  assert.equal(
+    await second.getByRole('button', { name: 'Restore Backup' }).getAttribute('aria-disabled'),
+    'true'
+  );
+  await second.keyboard.press('Escape');
+  await second.getByTestId('backup-details').waitFor({ state: 'detached', ...PATIENCE });
 
   // Both other devices are signed out at once. A homeserver that asks who is
   // there gets the password: a wrong one is refused, the right one goes
@@ -275,11 +311,15 @@ try {
     );
     pages.forEach((page, index) => {
       console.error(['URL', page.url()].join(': '));
-      console.error(['PAGE', texts[index].slice(0, 1200)].join(': '));
+      console.error(['PAGE', redact(texts[index].slice(0, 1200))].join(': '));
     });
     const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
-    console.error(['ERRORS', JSON.stringify(errors)].join(': '));
-    console.error(['CONSOLE', ...lines].join(' | '));
+    console.error(['ERRORS', redact(JSON.stringify(errors))].join(': '));
+    console.error(['CONSOLE', ...lines.map(redact)].join(' | '));
+    if (error instanceof Error) {
+      error.message = redact(error.message);
+      if (error.stack) error.stack = redact(error.stack);
+    }
     throw error;
   }
   console.log(

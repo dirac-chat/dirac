@@ -432,7 +432,15 @@ commands! {
     /// secrets recovery keeps there, and records the backup as turned off,
     /// so that no client of the account makes a new one by itself. The
     /// account's identity and this device's keys stay.
-    "crypto.disableRecovery" => CryptoDisableRecovery(Empty) -> (), Account;
+    /// Takes the plan the user was told, from `crypto.disableRecoveryPlan`,
+    /// and fails `bad_request` without turning anything off when the
+    /// homeserver's key backup is no longer the one it names, or it named
+    /// none and the homeserver has one now.
+    "crypto.disableRecovery" => CryptoDisableRecovery(DisableRecoveryPlan) -> (), Account;
+    /// What `crypto.disableRecovery`, sent now, would delete, read from the
+    /// homeserver: its key backup, unless it has none or recovery is turned
+    /// off already.
+    "crypto.disableRecoveryPlan" => CryptoDisableRecoveryPlan(Empty) -> DisableRecoveryPlan, Account;
     /// The homeserver's latest key backup, and whether this device's key
     /// opens it and it is trusted.
     "crypto.backupInfo" => CryptoBackupInfo(Empty) -> BackupInfo, Account;

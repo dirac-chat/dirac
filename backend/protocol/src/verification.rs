@@ -28,6 +28,19 @@ pub enum VerificationPhase {
     Cancelled,
 }
 
+/// What another device of the account did with a request this device
+/// showed, which ended it here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum EndedElsewhere {
+    /// It took the request up.
+    Answered,
+    /// It turned the request down or gave it up.
+    Canceled,
+    /// It went through the verification.
+    Verified,
+}
+
 /// Why a verification with another user verified only their device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -141,6 +154,11 @@ pub struct Verification {
     /// verified.
     #[serde(default)]
     pub device_verified: bool,
+    /// In the `cancelled` phase: another device of the account took up or
+    /// ended the request, which this device had not answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ended_elsewhere: Option<EndedElsewhere>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
