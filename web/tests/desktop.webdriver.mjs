@@ -1240,13 +1240,13 @@ const run = async () => {
   }
   const callDisabled = () =>
     js(`return document.querySelector('[data-testid="room-call"]').disabled`);
-  const offered = focus ? [] : await me.callTransports();
-  offered.forEach((transport) => learn(transport.livekit_service_url ?? transport.url));
+  const transports = focus ? [] : await me.callTransports();
+  transports.forEach((transport) => learn(transport.livekit_service_url ?? transport.url));
   if (!support.webrtc) {
     // A WebKitGTK built without WebRTC, as Ubuntu's: the button says so.
     assert.ok(await callDisabled(), 'a call button without WebRTC');
     console.log('call: this WebKitGTK has no WebRTC; the call button says so');
-  } else if (!focus && offered.length) {
+  } else if (!focus && transports.length) {
     // The homeserver's own transport (Synapse on the test stacks names one
     // whose service the suite cannot use): the button is there, no call.
     await eventually(async () => !(await callDisabled()), {
