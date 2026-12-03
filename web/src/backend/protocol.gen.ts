@@ -195,6 +195,15 @@ url: string, };
  */
 export type CallUpdate = { "t": "started", callId: string, } | { "t": "toWidget", message: string, };
 
+/**
+ * The parameters of `timeline.cancelEdit`.
+ */
+export type CancelEditParams = {
+/**
+ * The `editId` the edit was started with.
+ */
+editId: string, };
+
 export type CancelResetParams = {
 /**
  * The `resetId` of the `session` stream the user saw.
@@ -313,7 +322,22 @@ content: JsonValue,
  * which is usually only who was not mentioned before. The mentions of
  * the content when absent.
  */
-mentions?: JsonValue, };
+mentions?: JsonValue,
+/**
+ * A name for this edit, by which `timeline.cancelEdit` cancels it while
+ * it has not been sent.
+ */
+editId?: string, };
+
+/**
+ * What `timeline.edit` did, answered once the homeserver has answered.
+ */
+export type Edited = {
+/**
+ * The edit's event ID. Absent when the message was still in the send
+ * queue and was changed there.
+ */
+eventId?: string, };
 
 /**
  * An event shown inside another: the target of a reply, the latest reply of
@@ -2605,7 +2629,8 @@ export interface Commands {
   'timeline.paginate': { params: PaginateParams; result: Paginated };
   'timeline.send': { params: SendParams; result: Sent };
   'timeline.sendAttachment': { params: SendAttachmentParams; result: Sent };
-  'timeline.edit': { params: EditParams; result: null };
+  'timeline.edit': { params: EditParams; result: Edited };
+  'timeline.cancelEdit': { params: CancelEditParams; result: null };
   'timeline.redact': { params: RedactParams; result: null };
   'timeline.react': { params: ReactParams; result: null };
   'emoji.importUsage': { params: ImportEmojiUsageParams; result: null };
@@ -2752,6 +2777,7 @@ export const COMMANDS = {
   'timeline.send': { scope: 'account' },
   'timeline.sendAttachment': { scope: 'account' },
   'timeline.edit': { scope: 'account' },
+  'timeline.cancelEdit': { scope: 'account' },
   'timeline.redact': { scope: 'account' },
   'timeline.react': { scope: 'account' },
   'emoji.importUsage': { scope: 'account' },

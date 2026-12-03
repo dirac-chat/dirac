@@ -570,6 +570,17 @@ pub struct Cancelled {
     pub cancelled: bool,
 }
 
+/// What `timeline.edit` did, answered once the homeserver has answered.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Edited {
+    /// The edit's event ID. Absent when the message was still in the send
+    /// queue and was changed there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub event_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EditParams {
@@ -586,6 +597,19 @@ pub struct EditParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub mentions: Option<Json>,
+    /// A name for this edit, by which `timeline.cancelEdit` cancels it while
+    /// it has not been sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub edit_id: Option<String>,
+}
+
+/// The parameters of `timeline.cancelEdit`.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelEditParams {
+    /// The `editId` the edit was started with.
+    pub edit_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

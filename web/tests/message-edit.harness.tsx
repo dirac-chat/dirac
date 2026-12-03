@@ -8,7 +8,7 @@ import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { MessageEditor } from '../src/app/features/room/message/MessageEditor';
 import { CustomEditor, useEditor } from '../src/app/components/editor/Editor';
 import { useAccount, useStreamList } from '../src/backend/hooks';
-import type { Focus, TimelineItem } from '../src/backend/protocol.gen';
+import type { Edited, Focus, TimelineItem } from '../src/backend/protocol.gen';
 import {
   Deferred,
   MockBackend,
@@ -44,15 +44,17 @@ const isEvent = (item: TimelineItem): item is EventTimelineItem => item.kind ===
 // checks that the change left the draft alone.
 const committed: { item?: EventTimelineItem; objects: number } = { objects: 0 };
 
-const saves: Deferred<null>[] = [];
+const saves: Deferred<Edited>[] = [];
 // The event ID of the committed item when each save was sent.
 const sentWith: (string | null)[] = [];
 backend.handle('timeline.edit', () => {
-  const save = deferred<null>();
+  const save = deferred<Edited>();
   saves.push(save);
   sentWith.push(committed.item?.eventId ?? null);
   return save.promise;
 });
+// Cancel while a save runs asks the backend to stop that save.
+backend.handle('timeline.cancelEdit', async () => null);
 
 // `?composer` mounts an empty room composer after the inline editor, as the
 // timeline and RoomInput sit in RoomView. Opening an edit re-renders both.
@@ -97,9 +99,14 @@ function Harness() {
           if (current) timeline.replace(current.id, { ...current });
         },
         fail: () => saves.shift()?.reject(backendError('matrix', 'Synthetic send failure')),
-        succeed: () => saves.shift()?.resolve(null),
+        succeed: () => saves.shift()?.resolve({ eventId: '$saved-edit' }),
         open: () => setOpen(true),
-        snapshot: () => ({ sends: backend.callsOf('timeline.edit'), sentWith, open }),
+        snapshot: () => ({
+          sends: backend.callsOf('timeline.edit'),
+          cancels: backend.callsOf('timeline.cancelEdit'),
+          sentWith,
+          open,
+        }),
         committed: () => ({ eventId: committed.item?.eventId ?? null, objects: committed.objects }),
       },
     });

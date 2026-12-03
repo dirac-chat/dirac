@@ -14,11 +14,11 @@ use dirac_protocol::{
     BackendError, ErrorCode, Json, ListOp, UserRef,
     notifications::Matched,
     timeline::{
-        Cancelled, Change, Direction, EditParams, Embedded, EncryptionHold, EventBody, EventItem,
-        EventParams, EventSummary, Focus, InReplyTo, ItemParams, MarkReadParams, PaginateParams,
-        Paginated, PollAnswer, PollState, PollVotes, Progress, ReactParams, ReactionGroup,
-        ReactionSender, Receipt, RedactParams, SendAttachmentParams, SendParams, SendState, Sent,
-        Shield, ThreadSummary, TimelineItem, TimelineParams, VirtualItem,
+        Cancelled, Change, Direction, EditParams, Edited, Embedded, EncryptionHold, EventBody,
+        EventItem, EventParams, EventSummary, Focus, InReplyTo, ItemParams, MarkReadParams,
+        PaginateParams, Paginated, PollAnswer, PollState, PollVotes, Progress, ReactParams,
+        ReactionGroup, ReactionSender, Receipt, RedactParams, SendAttachmentParams, SendParams,
+        SendState, Sent, Shield, ThreadSummary, TimelineItem, TimelineParams, VirtualItem,
     },
 };
 use eyeball::SharedObservable;
@@ -45,6 +45,7 @@ use matrix_sdk_ui::timeline::{
     TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
 };
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use super::Active;
 use crate::{
@@ -58,6 +59,9 @@ use crate::{
 const KEPT: usize = 16;
 /// How many sent events' JSON is remembered for their local echoes.
 const REMEMBERED: usize = 64;
+/// How long an edit waits for the homeserver, and for the message it edits
+/// to be sent.
+const EDIT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 type SdkTimeline = matrix_sdk_ui::Timeline;
 type SdkItem = matrix_sdk_ui::timeline::TimelineItem;
@@ -1511,10 +1515,23 @@ impl Active {
         })
     }
 
-    pub(super) async fn edit(&self, params: EditParams) -> Result<()> {
-        let _queueing = self.queue_gate.queueing().await?;
+    /// Edits a message, answering with what the homeserver said. The edit
+    /// goes past the room's send queue, so it never holds back what is sent
+    /// after it, and it is not shown before the homeserver has it.
+    ///
+    /// `cancel`, set by `timeline.cancelEdit`, stops it while it waits and
+    /// has not been sent; once sending has started it is not taken back.
+    pub(super) async fn edit(
+        &self,
+        params: EditParams,
+        cancel: Option<watch::Receiver<bool>>,
+    ) -> Result<Edited> {
+        let cancel = EditCancel(cancel);
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let item = self.find(&timeline, &params.item_id).await?;
+        if item.content().is_redacted() {
+            return Err(BackendError::bad_request("the message was deleted"));
+        }
         let event_type = item
             .content()
             .event_type_str()
@@ -1525,8 +1542,10 @@ impl Active {
                 .context("the content")
         };
 
-        // An event still in the send queue is changed there.
+        // A message still in the send queue is changed there.
         if let Some(handle) = item.local_echo_send_handle() {
+            let _queueing = self.queue_gate.queueing().await?;
+            cancel.check()?;
             let edited = handle
                 .edit_raw(to_raw(&params.content)?, event_type.clone())
                 .await
@@ -1535,15 +1554,30 @@ impl Active {
                 if let Some(txn_id) = item.transaction_id() {
                     self.timelines.remember(txn_id.as_str(), params.content);
                 }
-                return Ok(());
+                return Ok(Edited { event_id: None });
             }
         }
 
-        let target = item
-            .event_id()
-            .ok_or_else(|| BackendError::bad_request("the event has not been sent yet"))?;
-        // What the message shows now, for the emoji the edit adds.
-        if let Some(event) = item.latest_json().and_then(raw_value)
+        // One on its way is edited once the homeserver has it.
+        let target = match item.event_id() {
+            Some(id) => id.to_owned(),
+            None => {
+                cancel
+                    .unless(self.sent_event_id(&timeline, &params.item_id))
+                    .await?
+            }
+        };
+        // What the message shows now, for the emoji the edit adds. One that
+        // was on its way shows it from the event the homeserver gave it.
+        let sent_item = match item.latest_json() {
+            Some(_) => None,
+            None => timeline.item_by_event_id(&target).await,
+        };
+        if let Some(event) = sent_item
+            .as_ref()
+            .unwrap_or(&item)
+            .latest_json()
+            .and_then(raw_value)
             && let Some(content) = event.get("content")
         {
             let shown = content.get("m.new_content").unwrap_or(content);
@@ -1569,13 +1603,79 @@ impl Active {
             json!({ "rel_type": "m.replace", "event_id": target }),
         );
 
-        timeline
-            .room()
-            .send_queue()
-            .send_raw(to_raw(&replacement)?, event_type)
+        // Like the queue, sent only after this run's first sync: the room may
+        // have turned encryption on while this device was away.
+        // The SDK's sleep: the web has no Tokio timer.
+        cancel
+            .unless(async {
+                tokio::select! {
+                    released = self.queue_gate.released() => released,
+                    () = matrix_sdk::sleep::sleep(EDIT_WAIT) => Err(BackendError::internal(
+                        "not connected to the homeserver yet",
+                    )),
+                }
+            })
+            .await?;
+        // Deleted while the edit waited: not sent either, whether the
+        // timeline shows the deletion on the item edited or on the event the
+        // homeserver gave it.
+        let deleted = self
+            .find(&timeline, &params.item_id)
             .await
-            .map_err(|e| BackendError::internal(format!("queueing the edit: {e}")))?;
-        Ok(())
+            .is_ok_and(|item| item.content().is_redacted())
+            || timeline
+                .item_by_event_id(&target)
+                .await
+                .is_some_and(|item| item.content().is_redacted());
+        if deleted {
+            return Err(BackendError::bad_request("the message was deleted"));
+        }
+        // The last moment the edit can be cancelled: past it, it is on its
+        // way.
+        cancel.check()?;
+        let sent = timeline
+            .room()
+            .send_raw(&event_type, to_raw(&replacement)?)
+            .with_request_config(
+                matrix_sdk::config::RequestConfig::default()
+                    .retry_limit(3)
+                    .timeout(EDIT_WAIT),
+            )
+            .await
+            .context("sending the edit")?;
+        Ok(Edited {
+            event_id: Some(sent.response.event_id.to_string()),
+        })
+    }
+
+    /// The event ID of a message of the account's that is being sent, once
+    /// the homeserver has it.
+    async fn sent_event_id(&self, timeline: &SdkTimeline, item_id: &str) -> Result<OwnedEventId> {
+        // Counted in steps rather than read from a clock: the web has no
+        // Tokio timer.
+        const STEP: std::time::Duration = std::time::Duration::from_millis(200);
+        let mut waited = std::time::Duration::ZERO;
+        loop {
+            let item = self.find(timeline, item_id).await?;
+            if let Some(id) = item.event_id() {
+                return Ok(id.to_owned());
+            }
+            if matches!(
+                item.send_state(),
+                Some(EventSendState::SendingFailed { .. })
+            ) {
+                return Err(BackendError::bad_request(
+                    "the message being edited was not sent",
+                ));
+            }
+            if waited >= EDIT_WAIT {
+                return Err(BackendError::internal(
+                    "still waiting for the message being edited to be sent",
+                ));
+            }
+            matrix_sdk::sleep::sleep(STEP).await;
+            waited += STEP;
+        }
     }
 
     pub(super) async fn redact(&self, params: RedactParams) -> Result<()> {
@@ -2096,6 +2196,42 @@ fn attachment_config(
         extra_content: Some(std::mem::take(object)),
         ..Default::default()
     })
+}
+
+/// Whether `timeline.cancelEdit` cancelled an edit, for the edit to look at
+/// while it waits and right before it sends.
+struct EditCancel(Option<watch::Receiver<bool>>);
+
+impl EditCancel {
+    fn cancelled_error() -> BackendError {
+        BackendError::new(ErrorCode::Cancelled, "the edit was cancelled")
+    }
+
+    /// Fails `cancelled` once the edit was cancelled.
+    fn check(&self) -> Result<()> {
+        match &self.0 {
+            Some(cancel) if *cancel.borrow() => Err(Self::cancelled_error()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Runs `wait` unless the edit is cancelled first, or meanwhile.
+    async fn unless<T>(&self, wait: impl Future<Output = Result<T>>) -> Result<T> {
+        self.check()?;
+        let Some(mut cancel) = self.0.clone() else {
+            return wait.await;
+        };
+        let cancelled = async move {
+            if cancel.wait_for(|cancelled| *cancelled).await.is_err() {
+                // No one can cancel it any more.
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            result = wait => result,
+            () = cancelled => Err(Self::cancelled_error()),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -67,8 +67,23 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     const [toolbar, setToolbar] = useState(globalToolbar);
     const isComposing = useComposingCheck();
     const saving = useRef(false);
+    // The edit on its way, if any: Cancel, Escape and closing the editor
+    // stop it, so it is not sent later, once its message is.
+    const pendingEdit = useRef<string>(undefined);
     const initializedKey = useRef<string>(undefined);
-    const handleCancel = onCancel;
+    const cancelPendingEdit = useCallback(() => {
+      const editId = pendingEdit.current;
+      if (!editId) return;
+      pendingEdit.current = undefined;
+      command('timeline.cancelEdit', { editId }).catch((error) => {
+        console.error('[MessageEditor] Failed to cancel edit:', error);
+      });
+    }, [command]);
+    const handleCancel = useCallback(() => {
+      cancelPendingEdit();
+      onCancel();
+    }, [cancelPendingEdit, onCancel]);
+    useEffect(() => cancelPendingEdit, [cancelPendingEdit]);
 
     const [autocompleteQuery, setAutocompleteQuery] =
       useState<AutocompleteQuery<AutocompletePrefix>>();
@@ -79,6 +94,8 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         const edit = getMessageEdit(ownUserId, item, editor, isMarkdown);
         if (!edit) return true;
         saving.current = true;
+        const editId = crypto.randomUUID();
+        pendingEdit.current = editId;
         try {
           await command('timeline.edit', {
             roomId,
@@ -86,11 +103,13 @@ export const MessageEditor = as<'div', MessageEditorProps>(
             itemId: item.id,
             content: edit.content as JsonValue,
             mentions: edit.mentions as JsonValue,
+            editId,
           });
           // Emoji, formatting, or autocomplete can change Slate even while
           // Editable is read-only. Keep any changes made after submission.
           return editor.children === submittedValue;
         } finally {
+          if (pendingEdit.current === editId) pendingEdit.current = undefined;
           saving.current = false;
         }
       }, [command, ownUserId, editor, roomId, focus, item, isMarkdown])

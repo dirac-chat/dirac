@@ -37,8 +37,8 @@ use dirac_core::protocol::{
         WarmParams,
     },
     timeline::{
-        Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams, ReactParams,
-        RedactParams, SendAttachmentParams, SendParams, TimelineParams,
+        CancelEditParams, Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams,
+        ReactParams, RedactParams, SendAttachmentParams, SendParams, TimelineParams,
     },
     verification::{
         AcceptVerificationParams, CancelVerificationParams, RequestDeviceVerificationParams,
@@ -408,6 +408,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
             item_id: first_item_id.clone(),
             content: json!({ "msgtype": "m.text", "body": "first, edited", "chat.dirac.test": { "kept": true } }),
             mentions: None,
+            edit_id: None,
         },
     )
     .await;
@@ -5916,6 +5917,252 @@ async fn a_thread_keeps_its_replies_together() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An edit answers with what the homeserver said. One it refuses is
+/// answered as an error, never shows on its message and holds nothing back;
+/// one it takes is answered with its event ID and shows once it comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_answers_with_what_the_homeserver_said() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // The account of `an_edited_message_keeps_what_it_said_before`, in a
+    // room of its own.
+    assert!(accounts.len() >= 3, "this test needs a third account");
+    let refuse_edits = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // The edits that reached the proxy, by what they say, and the message
+    // the proxy holds back while it is set, once it holds it.
+    let edits_seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    const HELD: &str = "the slides are in the shared folder";
+    let proxy = {
+        let refuse_edits = refuse_edits.clone();
+        let edits_seen = edits_seen.clone();
+        let held = held.clone();
+        Proxy::start(&homeserver, move |seen| {
+            if seen.method != "PUT" || !seen.path.contains("/send/m.room.message/") {
+                return Verdict::Forward;
+            }
+            if let Some(new) = seen.body.get("m.new_content") {
+                edits_seen
+                    .lock()
+                    .unwrap()
+                    .push(new["body"].as_str().unwrap_or_default().to_owned());
+                if refuse_edits.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Verdict::Answer(
+                        403,
+                        json!({ "errcode": "M_FORBIDDEN", "error": "refused by the test" }),
+                    );
+                }
+            } else if seen.body["body"] == HELD {
+                held.store(true, std::sync::atomic::Ordering::SeqCst);
+                return Verdict::Hold(std::time::Duration::from_secs(8));
+            }
+            Verdict::Forward
+        })
+        .await
+    };
+    let dir = data_dir("edit-answer");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let kim = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": "Corrections" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&kim), Empty {}).await;
+    ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&kim), live_timeline(&room_id))
+        .await;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let sent = |body: &'static str| {
+        move |r: &support::Replica| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, text)| *text == body && item["eventId"].is_string())
+                .map(|(item, _)| item["id"].as_str().unwrap().to_owned())
+        }
+    };
+    let says =
+        |r: &support::Replica, body: &str| messages(&r.list).iter().any(|(_, text)| *text == body);
+    ui.request::<p::TimelineSend>(Some(&kim), send("the meeting is at noon"))
+        .await;
+    let item_id = ui
+        .wait(
+            timeline,
+            "the message to be sent",
+            sent("the meeting is at noon"),
+        )
+        .await;
+    let edit = |body: &str| EditParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        item_id: item_id.clone(),
+        content: json!({ "msgtype": "m.text", "body": body }),
+        mentions: None,
+        edit_id: None,
+    };
+
+    // Refused: an error, and the message never says what the edit said.
+    refuse_edits.store(true, std::sync::atomic::Ordering::SeqCst);
+    let id = ui.start::<p::TimelineEdit>(Some(&kim), edit("the meeting is at one"));
+    let mut shown = false;
+    ui.until("the refused edit's answer", |ui| {
+        shown |= says(ui.replica(timeline), "the meeting is at one");
+        ui.answered(id).then_some(())
+    })
+    .await;
+    let refused = ui.answer::<p::TimelineEdit>(id).await;
+    assert!(
+        refused.is_err(),
+        "the refused edit was answered as sent: {refused:?}"
+    );
+    assert!(!shown, "the refused edit showed on its message");
+    assert!(says(ui.replica(timeline), "the meeting is at noon"));
+
+    // Nothing waits behind it.
+    ui.request::<p::TimelineSend>(Some(&kim), send("bring the slides"))
+        .await;
+    ui.wait(
+        timeline,
+        "the next message to go out",
+        sent("bring the slides"),
+    )
+    .await;
+
+    // Taken: answered with its event ID, and shown once it comes back.
+    refuse_edits.store(false, std::sync::atomic::Ordering::SeqCst);
+    let taken = ui
+        .request::<p::TimelineEdit>(Some(&kim), edit("the meeting is at one"))
+        .await;
+    assert!(
+        taken
+            .event_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with('$')),
+        "{taken:?}"
+    );
+    ui.wait(timeline, "the edit to show", |r| {
+        says(r, "the meeting is at one").then_some(())
+    })
+    .await;
+
+    // Cancelled while it waits for the message it edits to be sent: it is
+    // answered as cancelled, and never sent, also once that message is.
+    ui.request::<p::TimelineSend>(Some(&kim), send(HELD)).await;
+    ui.until("the message to be on its way", |_| {
+        held.load(std::sync::atomic::Ordering::SeqCst).then_some(())
+    })
+    .await;
+    let on_its_way = ui
+        .wait(timeline, "the message's local echo", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, text)| *text == HELD && !item["eventId"].is_string())
+                .map(|(item, _)| item["id"].as_str().unwrap().to_owned())
+        })
+        .await;
+    let id = ui.start::<p::TimelineEdit>(
+        Some(&kim),
+        EditParams {
+            item_id: on_its_way,
+            edit_id: Some("cancelled-at-once".to_owned()),
+            ..edit("the slides are on the wiki")
+        },
+    );
+    ui.request::<p::TimelineCancelEdit>(
+        Some(&kim),
+        CancelEditParams {
+            edit_id: "cancelled-at-once".to_owned(),
+        },
+    )
+    .await;
+    let cancelled = ui.answer::<p::TimelineEdit>(id).await;
+    assert!(
+        matches!(&cancelled, Err(error) if error.code == ErrorCode::Cancelled),
+        "{cancelled:?}"
+    );
+    ui.wait(timeline, "the held message to be sent", sent(HELD))
+        .await;
+    // An edit that went anyway would follow its event ID at once.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert!(
+        !edits_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|body| body == "the slides are on the wiki"),
+        "the cancelled edit was sent"
+    );
+    assert!(!says(ui.replica(timeline), "the slides are on the wiki"));
+
+    // A deleted message is not edited: refused, and nothing is sent.
+    ui.request::<p::TimelineSend>(Some(&kim), send("wrong room, sorry"))
+        .await;
+    let deleted = ui
+        .wait(
+            timeline,
+            "the message to be sent",
+            sent("wrong room, sorry"),
+        )
+        .await;
+    ui.request::<p::TimelineRedact>(
+        Some(&kim),
+        RedactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: deleted.clone(),
+            reason: None,
+        },
+    )
+    .await;
+    ui.wait(timeline, "the message deleted", |r| {
+        r.list
+            .iter()
+            .any(|item| item["id"] == deleted.as_str() && item["body"]["t"] == "redacted")
+            .then_some(())
+    })
+    .await;
+    let refused = ui
+        .try_request::<p::TimelineEdit>(
+            Some(&kim),
+            EditParams {
+                item_id: deleted,
+                ..edit("right room")
+            },
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(error) if error.code == ErrorCode::BadRequest),
+        "{refused:?}"
+    );
+    assert!(
+        !edits_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|body| body == "right room"),
+        "the edit of a deleted message was sent"
+    );
+
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An edited message says what it said before its latest edit, oldest
 /// first, and a sender whose name another member could have is flagged.
 #[tokio::test(flavor = "multi_thread")]
@@ -6007,6 +6254,7 @@ async fn an_edited_message_keeps_what_it_said_before() {
                 item_id: item_id.clone(),
                 content: json!({ "msgtype": "m.text", "body": body }),
                 mentions: None,
+                edit_id: None,
             },
         )
         .await;
@@ -6026,6 +6274,7 @@ async fn an_edited_message_keeps_what_it_said_before() {
         item_id: item_id.clone(),
         content: json!({ "msgtype": "m.text", "body": body }),
         mentions: None,
+        edit_id: None,
     };
     let raw = |method: &str, path: String, body: Option<Value>| RawRequestParams {
         method: method.to_owned(),
@@ -8035,6 +8284,7 @@ async fn a_room_lists_its_threads() {
             item_id: answer_item,
             content: json!({ "msgtype": "m.text", "body": "second answer, edited" }),
             mentions: None,
+            edit_id: None,
         },
     )
     .await;
@@ -13601,6 +13851,7 @@ async fn the_search_index_keeps_what_the_rooms_say() {
             item_id: fox.clone(),
             content: json!({ "msgtype": "m.text", "body": "the quick brown fox" }),
             mentions: None,
+            edit_id: None,
         },
     )
     .await;

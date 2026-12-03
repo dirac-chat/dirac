@@ -68,8 +68,8 @@ use dirac_protocol::{
     RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping, RoomShareHistory,
     RoomStopMentions, RoomUnban, RoomVia, RoomWarm, RoomsListShown, SearchCount, SearchEmoji,
     SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
-    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
-    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit, TimelineEdit,
+    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
     TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
     VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
     VerificationRequestUser, VerificationScan, VerificationStartSas,
@@ -380,6 +380,9 @@ pub(crate) struct Inner {
     uploads: Mutex<Uploads>,
     /// Stops each `room.mentions` look that has a `scan` name, by name.
     scans: Mutex<std::collections::HashMap<String, futures_util::future::AbortHandle>>,
+    /// Each `timeline.edit` in flight that has an `editId`, by it: set to
+    /// true by `timeline.cancelEdit`.
+    edits: Mutex<std::collections::HashMap<String, watch::Sender<bool>>>,
     /// Stops each command in flight that works on the session, by a number
     /// of its own: an identity reset waiting on the user, say, which would
     /// otherwise outlive a logout and go on with the old client.
@@ -642,6 +645,7 @@ impl AccountBackend {
             sso_waiting: Mutex::new(None),
             uploads: Default::default(),
             scans: Default::default(),
+            edits: Default::default(),
             commands: Default::default(),
         });
         let starting = inner.clone();
@@ -752,6 +756,24 @@ impl AccountBackend {
                 conn.respond(id, result);
             });
             return;
+        }
+        // An edit is named when it arrives, before it is started, and a
+        // cancel that follows it on the connection always finds it.
+        if let Request::TimelineCancelEdit(params) = request {
+            if let Some(cancel) = inner.edits.lock().unwrap().get(&params.edit_id) {
+                cancel.send_replace(true);
+            }
+            conn.respond(id, reply::<TimelineCancelEdit>(()));
+            return;
+        }
+        if let Request::TimelineEdit(params) = &request
+            && let Some(name) = &params.edit_id
+        {
+            inner
+                .edits
+                .lock()
+                .unwrap()
+                .insert(name.clone(), watch::channel(false).0);
         }
         if let Request::MediaCancelUpload(params) = request {
             if let Some(abort) = inner.uploads.lock().unwrap().cancel(&params.progress) {
@@ -1106,9 +1128,18 @@ impl Inner {
                         .await?,
                 )
             }),
-            Request::TimelineEdit(p) => {
-                op!(reply::<TimelineEdit>(self.active().await?.edit(p).await?))
-            }
+            Request::TimelineEdit(p) => op!({
+                let name = p.edit_id.clone();
+                let cancel = name.as_ref().and_then(|name| {
+                    let edits = self.edits.lock().unwrap();
+                    edits.get(name).map(watch::Sender::subscribe)
+                });
+                let edited = Box::pin(self.active().await?.edit(p, cancel)).await;
+                if let Some(name) = name {
+                    self.edits.lock().unwrap().remove(&name);
+                }
+                reply::<TimelineEdit>(edited?)
+            }),
             Request::TimelineRedact(p) => op!(reply::<TimelineRedact>(
                 self.active().await?.redact(p).await?
             )),
@@ -1192,6 +1223,7 @@ impl Inner {
             )),
             // Answered before dispatch.
             Request::RoomStopMentions(_) => op!(reply::<RoomStopMentions>(())),
+            Request::TimelineCancelEdit(_) => op!(reply::<TimelineCancelEdit>(())),
             Request::SearchMessages(p) => op!(reply::<SearchMessages>(
                 self.active().await?.search_messages(p).await?
             )),

@@ -96,6 +96,11 @@ try {
   await page.waitForFunction(() => window.messageEditTests.snapshot().sends.length === 1);
   await page.getByText('Cancel', { exact: true }).click();
   await editor.waitFor({ state: 'detached' });
+  // The backend is told to stop that save, by the ID it was sent with.
+  await page.waitForFunction(() => window.messageEditTests.snapshot().cancels.length === 1);
+  const canceled = await page.evaluate(() => window.messageEditTests.snapshot());
+  assert.equal(typeof canceled.sends[0].editId, 'string');
+  assert.deepEqual(canceled.cancels, [{ editId: canceled.sends[0].editId }]);
   const answered = await page.evaluate(() => window.mockBackend.answered());
   await page.evaluate(() => window.messageEditTests.fail());
   await page.waitForFunction((count) => window.mockBackend.answered() > count, answered);
@@ -135,7 +140,7 @@ try {
   await editor.waitFor({ state: 'detached' });
   await clean('formatting during a save');
   console.log(
-    'Message edit: beside the room composer, saving a pending echo, failed save, draft retention, retry, cancel, and formatting during a save passed.'
+    'Message edit: beside the room composer, saving a pending echo, failed save, draft retention, retry, cancel that stops the save, and formatting during a save passed.'
   );
 } finally {
   await browser.close();

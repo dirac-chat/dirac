@@ -443,6 +443,11 @@ impl Ui {
         id
     }
 
+    /// Whether the command `start` sent has been answered.
+    pub fn answered(&self, id: u32) -> bool {
+        self.results.contains_key(&id)
+    }
+
     /// The answer to a command `start` sent.
     pub async fn answer<C: Command>(&mut self, id: u32) -> Result<C::Result, BackendError> {
         let result = self.until(C::NAME, |ui| ui.results.remove(&id)).await;
