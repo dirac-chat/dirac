@@ -5,6 +5,7 @@ import {
   MemberStateEvent,
   convertToDirectChat,
   convertToRoom,
+  directChatIo,
   directChatPartner,
   withDirectRoom,
 } from './directChat';
@@ -132,4 +133,99 @@ test('the list of direct chats is read just before it is written', async () => {
     '!parlor:x'
   );
   assert.deepEqual(undone, [{ '@ghost:x': [] }]);
+});
+
+test('what another client left under the partner is kept, and any user ID survives', () => {
+  assert.deepEqual(withDirectRoom({ '@friend:x': '!kitchen:x' }, '!parlor:x', '@friend:x'), {
+    '@friend:x': ['!kitchen:x', '!parlor:x'],
+  });
+  assert.deepEqual(withDirectRoom({ '@friend:x': { odd: true } }, '!parlor:x', '@friend:x'), {
+    '@friend:x': ['!parlor:x'],
+  });
+  // JSON may name a user `__proto__`; it stays an entry like any other.
+  const content = JSON.parse('{"__proto__": ["!far:x"], "@stranger:x": ["!parlor:x"]}');
+  const next = withDirectRoom(content, '!parlor:x', '@friend:x');
+  assert.deepEqual(Object.keys(next), ['__proto__', '@friend:x']);
+  assert.equal(JSON.stringify(next), '{"__proto__":["!far:x"],"@friend:x":["!parlor:x"]}');
+  assert.equal(Object.getPrototypeOf(next), Object.prototype);
+});
+
+/** A backend that answers as the homeserver would, and records what it was asked. */
+const fakeBackend = (answers: {
+  members: () => Promise<unknown>;
+  direct: () => Promise<unknown>;
+}) => {
+  const asked: string[] = [];
+  const written: DirectContent[] = [];
+  const backend = {
+    raw: (method: 'GET', path: string) => {
+      asked.push(`${method} ${path}`);
+      return path.endsWith('/members') ? answers.members() : answers.direct();
+    },
+    setAccountData: async (type: string, content: DirectContent) => {
+      asked.push(`set ${type}`);
+      written.push(content);
+    },
+  };
+  return { backend, asked, written };
+};
+
+const pause = (ms: number) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+test('/converttodm asks the homeserver for the members and the direct chats', async () => {
+  const { backend, asked, written } = fakeBackend({
+    members: async () => ({
+      chunk: [member('@me:x', 'join', 1), member('@friend:x', 'join', 2)],
+    }),
+    direct: async () => ({ '@stranger:x': ['!parlor:x'], '@ghost:x': [] }),
+  });
+  const io = directChatIo(backend, '!parlor:x', '@me:x');
+  assert.equal(await convertToDirectChat(io, '!parlor:x', '@me:x'), '@friend:x');
+  assert.deepEqual(asked, [
+    'GET /_matrix/client/v3/rooms/!parlor%3Ax/members',
+    'GET /_matrix/client/v3/user/%40me%3Ax/account_data/m.direct',
+    'set m.direct',
+  ]);
+  assert.deepEqual(written, [{ '@ghost:x': [], '@friend:x': ['!parlor:x'] }]);
+});
+
+test('a member list held back and then refused is waited for, and nothing is written', async () => {
+  const { backend, asked, written } = fakeBackend({
+    members: async () => {
+      await pause(50);
+      throw Object.assign(new Error('members are not ready'), { matrix: { status: 500 } });
+    },
+    direct: async () => ({}),
+  });
+  await assert.rejects(
+    convertToDirectChat(directChatIo(backend, '!parlor:x', '@me:x'), '!parlor:x', '@me:x'),
+    /the room's members could not be read, so nothing was changed/
+  );
+  assert.equal(asked.length, 1);
+  assert.deepEqual(written, []);
+});
+
+test('direct chats that are not a list of users are not overwritten', async () => {
+  for (const direct of [['!parlor:x'], 'a string', null]) {
+    const { backend, written } = fakeBackend({
+      members: async () => ({ chunk: [member('@friend:x', 'join', 2)] }),
+      direct: async () => direct,
+    });
+    // eslint-disable-next-line no-await-in-loop
+    await assert.rejects(
+      convertToDirectChat(directChatIo(backend, '!parlor:x', '@me:x'), '!parlor:x', '@me:x'),
+      /the list of direct chats could not be read/
+    );
+    assert.deepEqual(written, []);
+  }
+  // An account that never had direct chats starts a list.
+  const { backend, written } = fakeBackend({
+    members: async () => ({ chunk: [member('@friend:x', 'join', 2)] }),
+    direct: () => Promise.reject(Object.assign(new Error('none'), { matrix: { status: 404 } })),
+  });
+  await convertToDirectChat(directChatIo(backend, '!parlor:x', '@me:x'), '!parlor:x', '@me:x');
+  assert.deepEqual(written, [{ '@friend:x': ['!parlor:x'] }]);
 });
