@@ -950,6 +950,17 @@ impl Active {
         }
     }
 
+    /// The homeserver accepted a redaction this client sent: the event
+    /// goes from the index now rather than with the sync that brings it.
+    pub(crate) async fn search_redacted_here(&self, room_id: &str, event_id: &str) {
+        self.search
+            .remove(vec![Removal::Redaction {
+                room_id: room_id.to_owned(),
+                event_id: event_id.to_owned(),
+            }])
+            .await;
+    }
+
     /// The rooms picked, and those the index has as left.
     #[cfg(test)]
     pub(crate) async fn search_picks_and_closed(&self) -> (Vec<String>, Vec<String>) {
@@ -2449,6 +2460,107 @@ mod tests {
         assert_eq!(retry_at(1_000, 1, failure.wait_ms), 91_000);
         assert_eq!(retry_at(1_000, 1, Some(5_000)), 31_000);
         assert_eq!(retry_at(1_000, 1, None), 31_000);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_redaction_sent_here_removes_the_message_once_accepted() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use dirac_index::model::{Body, Message, MessageKind};
+        use matrix_sdk::ruma::{RoomId, event_id};
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        // The homeserver takes the redaction only when told to.
+        let accept = Arc::new(AtomicBool::new(false));
+        let accepting = accept.clone();
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.method == "PUT" && path.contains("/redact/") {
+                Some(if accepting.load(Ordering::SeqCst) {
+                    (200, json!({ "event_id": "$redaction" }))
+                } else {
+                    (500, json!({ "errcode": "M_UNKNOWN", "error": "not yet" }))
+                })
+            } else {
+                None
+            }
+        })
+        .await;
+        let room = active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        let message = Message {
+            event_id: "$said".to_owned(),
+            room_id: HALL.to_owned(),
+            sender: "@me:example.org".to_owned(),
+            ts: now_ms(),
+            event_type: "m.room.message".to_owned(),
+            kind: MessageKind::Message,
+            thread_root: None,
+            reply_to: None,
+            body: Body {
+                text: "a word too many".to_owned(),
+                ..Body::default()
+            },
+        };
+        let seen = active.search.seen();
+        assert!(
+            active
+                .search
+                .apply(
+                    vec![Change::Message(message)],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    seen
+                )
+                .await
+        );
+        let indexed = || async {
+            active
+                .search_message(MessageParams {
+                    room_id: HALL.to_owned(),
+                    event_id: "$said".to_owned(),
+                })
+                .await
+                .unwrap()
+                .is_some()
+        };
+        assert!(indexed().await);
+
+        active.client.send_queue().set_enabled(true).await;
+        room.send_queue()
+            .redact(event_id!("$said").to_owned(), None)
+            .await
+            .expect("queued");
+        // Not accepted yet: the message stays.
+        sleep(Duration::from_millis(500)).await;
+        assert!(indexed().await);
+        accept.store(true, Ordering::SeqCst);
+        room.send_queue().set_enabled(true);
+        let mut gone = false;
+        for _ in 0..200 {
+            if !indexed().await {
+                gone = true;
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        assert!(gone, "the message stayed in the index after the redaction");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
