@@ -45,6 +45,17 @@ export const hasFileExtension = (name: string): boolean => /\.[a-z0-9]+$/i.test(
 export const looksLikeUrl = (value: string): boolean =>
   /^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim()) || /^www\./i.test(value.trim());
 
+/**
+ * The type a downloaded file is named by: what the response says, unless it
+ * says nothing particular (`application/octet-stream`, or nothing), where
+ * the type the event declares wins.
+ */
+export const namingType = (received?: string | null, declared?: string): string | undefined => {
+  const plain = received?.toLowerCase().split(';')[0].trim();
+  if (!plain || plain === 'application/octet-stream') return declared ?? received ?? undefined;
+  return received ?? undefined;
+};
+
 export const extensionFromMime = (mime?: string): string | undefined =>
   mime ? MIME_EXTENSIONS[mime.toLowerCase().split(';')[0].trim()] : undefined;
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveDownloadName } from './downloadName';
+import { namingType, resolveDownloadName } from './downloadName';
 
 test('downloads preserve long extensions from attachment filenames and message bodies', () => {
   ['My Modpack.mrpack', 'My Modpack.MRPACK', 'archive.torrent'].forEach((name) => {
@@ -95,5 +95,19 @@ test('a HEIC or HEIF picture without an extension keeps its kind', () => {
   assert.equal(
     resolveDownloadName({ filename: 'burst', mimeType: 'image/heic-sequence' }),
     'burst.heics'
+  );
+});
+
+test('the declared type names a file the homeserver sends as plain bytes', () => {
+  assert.equal(namingType('application/octet-stream', 'image/heic'), 'image/heic');
+  assert.equal(namingType('', 'image/heif'), 'image/heif');
+  assert.equal(namingType(undefined, 'image/heif'), 'image/heif');
+  assert.equal(namingType('image/png', 'image/heic'), 'image/png');
+  assert.equal(
+    resolveDownloadName({
+      filename: 'sunset',
+      mimeType: namingType('application/octet-stream', 'image/heic'),
+    }),
+    'sunset.heic'
   );
 });
