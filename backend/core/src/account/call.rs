@@ -638,8 +638,8 @@ impl Active {
                 .flatten()
                 .cloned()
                 .collect();
-            if !foci.is_empty() {
-                return foci;
+            if let Some(found) = with_livekit(foci) {
+                return found;
             }
         }
         Vec::new()
@@ -831,16 +831,33 @@ fn not_implemented(error: &BackendError) -> bool {
 }
 
 /// Whether a transport is LiveKit's, in a shape Element Call can use: a JWT
-/// service, an SFU address (MSC4195), or both.
+/// service, an SFU address (MSC4195), or both, each it names a web address
+/// Element Call can reach.
 fn is_livekit(transport: &Value) -> bool {
     let kind = transport.get("type").and_then(Value::as_str);
-    let text = |key: &str| {
-        transport
-            .get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty())
+    // None when the transport does not name it; whether it is good otherwise.
+    let address = |key: &str, schemes: &[&str]| {
+        let value = transport.get(key)?;
+        Some(
+            value
+                .as_str()
+                .and_then(|text| url::Url::parse(text).ok())
+                .is_some_and(|url| schemes.contains(&url.scheme()) && url.host().is_some()),
+        )
     };
-    matches!(kind, Some("livekit" | "m.livekit")) && (text("livekit_service_url") || text("url"))
+    let service = address("livekit_service_url", &["https", "http"]);
+    let sfu = address("url", &["https", "http", "wss", "ws"]);
+    matches!(kind, Some("livekit" | "m.livekit"))
+        && (service.is_some() || sfu.is_some())
+        && service != Some(false)
+        && sfu != Some(false)
+}
+
+/// One `.well-known` list of foci, when it has a LiveKit one Element Call can
+/// use: a list without one gives way to the next place that may have one.
+fn with_livekit(foci: Vec<Value>) -> Option<Vec<Value>> {
+    let foci = usable(foci);
+    foci.iter().any(is_livekit).then_some(foci)
 }
 
 /// The transports as they were written, without the malformed LiveKit ones:
@@ -1211,6 +1228,45 @@ mod tests {
         );
         assert!(is_livekit(&transports[1]));
         assert!(!is_livekit(&transports[2]));
+    }
+
+    #[test]
+    fn a_livekit_transport_names_only_addresses_element_call_can_reach() {
+        let good = json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org" });
+        assert!(is_livekit(&good));
+        for broken in [
+            json!({ "type": "livekit", "livekit_service_url": "not an address" }),
+            json!({ "type": "livekit", "livekit_service_url": "javascript:alert(1)" }),
+            json!({ "type": "livekit", "livekit_service_url": 7 }),
+            json!({
+                "type": "livekit",
+                "livekit_service_url": "https://jwt.example.org",
+                "url": "nonsense"
+            }),
+            json!({ "type": "m.livekit", "url": "file:///etc/passwd" }),
+        ] {
+            assert!(!is_livekit(&broken), "{broken}");
+            assert_eq!(usable(vec![broken]), Vec::<Value>::new());
+        }
+        assert!(is_livekit(
+            &json!({ "type": "m.livekit", "url": "wss://sfu.example.org", "server_name": "example.org" })
+        ));
+    }
+
+    #[test]
+    fn a_well_known_list_without_a_usable_livekit_focus_gives_way() {
+        assert_eq!(
+            with_livekit(vec![
+                json!({ "type": "livekit", "livekit_service_url": "nope" })
+            ]),
+            None
+        );
+        assert_eq!(with_livekit(vec![json!({ "type": "other" })]), None);
+        let good = json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org" });
+        assert_eq!(
+            with_livekit(vec![json!({ "type": "livekit" }), good.clone()]),
+            Some(vec![good])
+        );
     }
 
     #[test]

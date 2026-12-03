@@ -65,7 +65,8 @@ This document describes calls in Dirac: what runs where, starting and joining a 
 ## Transports
 
 - `call.transports` returns the homeserver's RTC transports (MSC4143). When the homeserver has no LiveKit transport, or the request fails, the LiveKit foci named in `.well-known` are added (`org.matrix.msc4143.rtc_foci`, on the server name's host first, without the port a server name may carry, then the homeserver's). The SDK alone falls back only when the endpoint does not exist.
-- Malformed LiveKit entries are left out, so that a broken first entry is not the one Element Call picks.
+- Malformed LiveKit entries are left out, so that a broken first entry is not the one Element Call picks: each address an entry names must be an http(s) address (or ws(s) for an SFU), with a host. A `.well-known` list without a usable LiveKit entry gives way to the next place asked.
+- The three attempts of a start ask for the same transports: they help against a JWT service that fails now and then, not against one that is down.
 - Calls can be started when one of the transports is LiveKit's in a shape Element Call can use. The page asks once per account and asks again a while after a failure.
 
 ## Desktop apps
