@@ -35,8 +35,6 @@ import {
   useRoomEventSummaryRenderer,
 } from '../room-event-summary/RoomEventSummary';
 import { RoomSummary } from '../../../../backend/protocol.gen';
-import { useAccount } from '../../../../backend/hooks';
-import { useMember } from '../../../hooks/useMembers';
 
 type RoomMentionsMenuProps = {
   room: RoomSummary;
@@ -137,12 +135,10 @@ const RoomMentionsContent = forwardRef<
   HTMLDivElement,
   RoomMentionsMenuProps & {
     includeNames: boolean;
-    /** The user's display name in the room, which the scan with names looks for. */
-    displayName?: string;
     setIncludeNames: (value: boolean) => void;
     focusTab: boolean;
   }
->(({ room, direct, requestClose, includeNames, displayName, setIncludeNames, focusTab }, ref) => {
+>(({ room, direct, requestClose, includeNames, setIncludeNames, focusTab }, ref) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const selectedTabRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -164,7 +160,7 @@ const RoomMentionsContent = forwardRef<
     autoScanning,
     startAutoScan,
     stopAutoScan,
-  } = useRoomMentions(room.roomId, room.encrypted, includeNames, displayName);
+  } = useRoomMentions(room.roomId, room.encrypted, includeNames);
   const renderer = useRoomEventSummaryRenderer(room.roomId, room.encrypted, direct);
 
   const handleOpenSearchSettings = useCallback(() => {
@@ -388,8 +384,6 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
   const screenSize = useScreenSizeContext();
   const mobile = screenSize === ScreenSize.Mobile || mobileOrTablet();
   const [includeNames, setIncludeNames] = useSetting(settingsAtom, 'recentMentionsIncludeNames');
-  // The user's own name in the room: a new one is looked for anew.
-  const displayName = useMember(props.room.roomId, useAccount())?.displayName;
   const focusTab = useRef(false);
   const selectTab = (value: boolean) => {
     focusTab.current = true;
@@ -406,9 +400,8 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
     >
       <RoomMentionsContent
         {...props}
-        key={JSON.stringify([props.room.roomId, includeNames, includeNames ? displayName : null])}
+        key={JSON.stringify([props.room.roomId, includeNames])}
         includeNames={includeNames}
-        displayName={displayName}
         setIncludeNames={selectTab}
         focusTab={focusTab.current}
       />

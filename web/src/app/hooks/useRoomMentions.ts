@@ -57,12 +57,8 @@ export type LiveScanCacheEntry = {
 export const liveScanCache = new Map<string, LiveScanCacheEntry>();
 /** How many rooms' scans are kept; the least recently used goes first. */
 const LIVE_SCAN_ROOMS = 32;
-export const liveCacheKey = (
-  account: string,
-  roomId: string,
-  names: boolean,
-  displayName?: string
-) => JSON.stringify([account, roomId, names, names ? displayName ?? null : null]);
+export const liveCacheKey = (account: string, roomId: string, names: boolean) =>
+  JSON.stringify([account, roomId, names]);
 export const keepScan = (key: string, entry: LiveScanCacheEntry) => {
   liveScanCache.delete(key);
   liveScanCache.set(key, entry);
@@ -133,18 +129,17 @@ const initialState = (encrypted: boolean): RoomMentionsState => ({
 /**
  * The messages of others in a room that mention the user, found by looking
  * back through the room's history: by their user ID, and with `includeNames`
- * by their display name or user name as well. `displayName` is the user's
- * name in the room: what was found with names is kept for one name.
+ * by their display name in the room or user name as well, as the backend
+ * knows them when it looks.
  */
 export function useRoomMentions(
   roomId: string,
   encrypted: boolean,
-  includeNames: boolean,
-  displayName: string | undefined
+  includeNames: boolean
 ): RoomMentionsState & RoomMentionsControls {
   const account = useAccount();
   const command = useCommand();
-  const key = liveCacheKey(account, roomId, includeNames, displayName);
+  const key = liveCacheKey(account, roomId, includeNames);
 
   const activeRef = useRef(true);
   useEffect(() => {
