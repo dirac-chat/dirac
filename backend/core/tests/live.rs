@@ -5969,6 +5969,20 @@ async fn an_edited_message_keeps_what_it_said_before() {
     for (item, _) in messages(&ui.replica(timeline).list) {
         assert!(item["previousContents"] == json!([]), "{item}");
     }
+    // More messages between the message and its edits than a timeline
+    // focused on the message loads around it, so that one never holds the
+    // edits themselves.
+    for n in 0..60 {
+        ui.request::<p::TimelineSend>(Some(&kim), send(&format!("in between {n}")))
+            .await;
+    }
+    ui.wait(timeline, "the messages in between to be sent", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(item, body)| *body == "in between 59" && item["eventId"].is_string())
+            .then_some(())
+    })
+    .await;
     let bodies = |item: &Value| -> Vec<String> {
         item["previousContents"]
             .as_array()
@@ -6062,6 +6076,159 @@ async fn an_edited_message_keeps_what_it_said_before() {
             .map(|_| ())
     })
     .await;
+
+    // A timeline focused on the message, which loads none of its edits but
+    // the latest one bundled with it, finds the earlier ones in the room's
+    // event cache.
+    let focused = ui
+        .subscribe::<p::Timeline>(
+            Some(&kim),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: Focus::Event {
+                    event_id: message_id.clone(),
+                },
+                show_hidden: false,
+            },
+        )
+        .await;
+    // A homeserver that bundles a message's latest edit with it (Synapse)
+    // shows the message edited; one that does not (Tuwunel, Continuwuity)
+    // shows what it first said, with no versions to show, since the focused
+    // timeline holds none of its edits.
+    let focused_text = ui
+        .wait(focused, "the message in the focused timeline", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, _)| item["eventId"] == message_id.as_str())
+                .map(|(_, text)| text.to_string())
+        })
+        .await;
+    let bundled = focused_text == "last draft";
+    if bundled {
+        ui.wait(focused, "the versions in the focused timeline", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, text)| {
+                    *text == "last draft"
+                        && bodies(item) == ["first draft", "second draft", "final draft"]
+                })
+                .map(|_| ())
+        })
+        .await;
+    } else {
+        assert_eq!(focused_text, "first draft");
+        eprintln!("this homeserver bundles no edit with the focused message");
+    }
+
+    // A version deleted since is not shown any more, in either timeline:
+    // the focused one has no item that changes with it.
+    let versions = ui
+        .request::<p::RawRequest>(
+            Some(&kim),
+            raw(
+                "GET",
+                format!("/_matrix/client/v1/rooms/{room_id}/relations/{message_id}/m.replace"),
+                None,
+            ),
+        )
+        .await;
+    let second = versions["chunk"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|event| event["content"]["m.new_content"]["body"] == "second draft")
+        .and_then(|event| event["event_id"].as_str())
+        .expect("the second draft's edit")
+        .to_owned();
+    ui.request::<p::RawRequest>(
+        Some(&kim),
+        raw(
+            "PUT",
+            format!("/_matrix/client/v3/rooms/{room_id}/redact/{second}/second-draft-gone"),
+            Some(json!({})),
+        ),
+    )
+    .await;
+    let without_deleted = |r: &support::Replica| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, text)| {
+                *text == "last draft" && bodies(item) == ["first draft", "final draft"]
+            })
+            .map(|_| ())
+    };
+    ui.wait(
+        timeline,
+        "the versions without the deleted one",
+        without_deleted,
+    )
+    .await;
+    if bundled {
+        ui.wait(
+            focused,
+            "the focused timeline's versions without the deleted one",
+            without_deleted,
+        )
+        .await;
+    }
+
+    // A version deleted just after a focused timeline read the versions is
+    // not shown either: the timeline listened for deletions before it read.
+    if bundled {
+        let final_draft = versions["chunk"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|event| event["content"]["m.new_content"]["body"] == "final draft")
+            .and_then(|event| event["event_id"].as_str())
+            .expect("the final draft's edit")
+            .to_owned();
+        let held = dirac_core::test_hooks::hold_after_versions_read(
+            &matrix_sdk::ruma::OwnedRoomId::try_from(room_id.as_str()).unwrap(),
+        );
+        let again = ui
+            .subscribe::<p::Timeline>(
+                Some(&kim),
+                TimelineParams {
+                    room_id: room_id.clone(),
+                    focus: Focus::Event {
+                        event_id: message_id.clone(),
+                    },
+                    show_hidden: false,
+                },
+            )
+            .await;
+        tokio::time::timeout(std::time::Duration::from_secs(60), held.reached)
+            .await
+            .expect("the focused timeline to read the versions")
+            .unwrap();
+        ui.request::<p::RawRequest>(
+            Some(&kim),
+            raw(
+                "PUT",
+                format!("/_matrix/client/v3/rooms/{room_id}/redact/{final_draft}/final-draft-gone"),
+                Some(json!({})),
+            ),
+        )
+        .await;
+        let only_first = |r: &support::Replica| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, text)| *text == "last draft" && bodies(item) == ["first draft"])
+                .map(|_| ())
+        };
+        // The room's event cache has the deletion before the timeline goes on.
+        ui.wait(timeline, "the versions without the final draft", only_first)
+            .await;
+        let _ = held.go_on.send(());
+        ui.wait(
+            again,
+            "the focused timeline's versions without the final draft",
+            only_first,
+        )
+        .await;
+    }
 
     // A room name that looks like a user ID could be anyone's.
     ui.request::<p::RoomSetState>(

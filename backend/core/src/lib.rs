@@ -20,6 +20,8 @@ pub mod error;
 pub mod host;
 #[cfg(not(target_family = "wasm"))]
 pub mod runtime;
+#[cfg(feature = "test-hooks")]
+pub mod test_hooks;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod transport;
 pub mod util;

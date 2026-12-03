@@ -27,6 +27,7 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     TransmissionProgress,
     deserialized_responses::TimelineEvent,
+    event_cache::RoomEventCacheUpdate,
     room::Receipts,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId,
@@ -376,8 +377,9 @@ fn shown_content(item: &EventTimelineItem) -> Option<Value> {
 }
 
 /// What edited messages said before their latest edit, by event ID: the
-/// latest edit it was looked up for, and the contents, oldest first.
-type Earlier = HashMap<OwnedEventId, (OwnedEventId, Vec<Json>)>;
+/// latest edit it was looked up for, the contents, oldest first, and the
+/// earlier edits they came from.
+type Earlier = HashMap<OwnedEventId, (OwnedEventId, Vec<Json>, Vec<OwnedEventId>)>;
 
 /// The event ID of the latest edit of a message.
 fn latest_edit_id(item: &EventTimelineItem) -> Option<OwnedEventId> {
@@ -387,6 +389,41 @@ fn latest_edit_id(item: &EventTimelineItem) -> Option<OwnedEventId> {
         .flatten()
 }
 
+/// The event a redaction in the room's event cache removes.
+fn redacted_by(event: &Value) -> Option<&str> {
+    if event["type"] != "m.room.redaction" {
+        return None;
+    }
+    event["content"]["redacts"]
+        .as_str()
+        .or_else(|| event["redacts"].as_str())
+}
+
+/// The events a change of the event cache's list adds or replaces.
+fn cache_diff_events(diff: &VectorDiff<TimelineEvent>) -> Vec<&TimelineEvent> {
+    match diff {
+        VectorDiff::Append { values } | VectorDiff::Reset { values } => values.iter().collect(),
+        VectorDiff::PushFront { value }
+        | VectorDiff::PushBack { value }
+        | VectorDiff::Insert { value, .. }
+        | VectorDiff::Set { value, .. } => vec![value],
+        _ => Vec::new(),
+    }
+}
+
+/// The messages whose earlier versions include one of `redacted`, or every
+/// message with earlier edits when the changes were missed (`None`).
+fn earlier_naming(earlier: &Earlier, redacted: Option<&HashSet<String>>) -> HashSet<OwnedEventId> {
+    earlier
+        .iter()
+        .filter(|(_, (_, _, edits))| match redacted {
+            Some(redacted) => edits.iter().any(|edit| redacted.contains(edit.as_str())),
+            None => !edits.is_empty(),
+        })
+        .map(|(event_id, _)| event_id.clone())
+        .collect()
+}
+
 /// What a message said before its latest edit, as `look_up_earlier` found.
 fn previous_contents(item: &EventTimelineItem, earlier: &Earlier) -> Vec<Json> {
     let (Some(event_id), Some(edit_id)) = (item.event_id(), latest_edit_id(item)) else {
@@ -394,8 +431,8 @@ fn previous_contents(item: &EventTimelineItem, earlier: &Earlier) -> Vec<Json> {
     };
     earlier
         .get(event_id)
-        .filter(|(seen, _)| *seen == edit_id)
-        .map(|(_, contents)| contents.clone())
+        .filter(|(seen, _, _)| *seen == edit_id)
+        .map(|(_, contents, _)| contents.clone())
         .unwrap_or_default()
 }
 
@@ -407,6 +444,7 @@ async fn look_up_earlier(
     room: &matrix_sdk::Room,
     items: &eyeball_im::Vector<Arc<SdkItem>>,
     earlier: &mut Earlier,
+    recheck: &HashSet<OwnedEventId>,
 ) -> HashSet<OwnedEventId> {
     let mut looked_up = HashSet::new();
     let mut cache = None;
@@ -416,7 +454,8 @@ async fn look_up_earlier(
         };
         if earlier
             .get(event_id)
-            .is_some_and(|(seen, _)| *seen == edit_id)
+            .is_some_and(|(seen, _, _)| *seen == edit_id)
+            && !recheck.contains(event_id)
         {
             continue;
         }
@@ -435,11 +474,12 @@ async fn look_up_earlier(
         let sender = event.sender().as_str();
         let original = event.original_json().and_then(raw_value);
         let original_type = original.as_ref().map(|original| &original["type"]);
-        let mut edits: Vec<(u64, Value)> = relations
+        let mut edits: Vec<(u64, OwnedEventId, Value)> = relations
             .iter()
             .filter_map(|edit| raw_value(edit.raw()))
             .filter(|edit| edit["sender"] == sender && edit["event_id"] != edit_id.as_str())
-            // Only an edit of this very message, of the message's own type.
+            // Only an edit of this very message, of the message's own type;
+            // one deleted since has no new content left.
             .filter(|edit| {
                 edit.pointer("/content/m.relates_to/rel_type") == Some(&json!("m.replace"))
                     && edit
@@ -450,16 +490,18 @@ async fn look_up_earlier(
             })
             .filter_map(|edit| {
                 let ts = edit["origin_server_ts"].as_u64()?;
-                Some((ts, edit.pointer("/content/m.new_content")?.clone()))
+                let id = OwnedEventId::try_from(edit["event_id"].as_str()?).ok()?;
+                Some((ts, id, edit.pointer("/content/m.new_content")?.clone()))
             })
             .collect();
-        edits.sort_by_key(|(ts, _)| *ts);
+        edits.sort_by_key(|(ts, _, _)| *ts);
         let original = original.and_then(|original| original.get("content").cloned());
-        let contents = original
+        let (ids, edits): (Vec<_>, Vec<_>) = edits
             .into_iter()
-            .chain(edits.into_iter().map(|(_, content)| content))
-            .collect();
-        earlier.insert(event_id.to_owned(), (edit_id, contents));
+            .map(|(_, id, content)| (id, content))
+            .unzip();
+        let contents = original.into_iter().chain(edits).collect();
+        earlier.insert(event_id.to_owned(), (edit_id, contents, ids));
         looked_up.insert(event_id.to_owned());
     }
     // Messages that left the timeline are forgotten, now and then.
@@ -973,6 +1015,19 @@ impl Active {
         };
         let mut marks = marks_now().await;
         let mut earlier = Earlier::new();
+        // An earlier version deleted shows in the room's event cache, also
+        // when the timeline has no item that changes with it (a timeline
+        // focused on an event, an edit it never loaded): the messages that
+        // listed it are looked up again. The stream listens before it reads
+        // the versions, so that no deletion falls between the two.
+        let cache = crate::util::room_event_cache(&room).await;
+        let (cached, mut cache_updates) = match &cache {
+            Some((cache, _)) => match cache.subscribe().await {
+                Ok((events, updates)) => (events, Some(updates)),
+                Err(_) => (Vec::new(), None),
+            },
+            None => (Vec::new(), None),
+        };
         let (mut items, mut diffs) = timeline.subscribe().await;
         // What edited messages said before is looked up in the event cache
         // after the items are out, so that opening a room never waits for it;
@@ -983,14 +1038,84 @@ impl Active {
                 .map(|item| self.item(item, &marks, &earlier))
                 .collect::<Vec<_>>(),
         );
-        let looked_up = look_up_earlier(&room, &items, &mut earlier).await;
+        let looked_up = look_up_earlier(&room, &items, &mut earlier, &HashSet::new()).await;
         self.send_earlier(emitter, &items, &looked_up, &marks, &earlier);
+        // A version the cache knew deleted as the stream started listening is
+        // read again, whatever the lookup found.
+        let deleted: HashSet<String> = cached
+            .iter()
+            .filter_map(|event| raw_value(event.raw()))
+            .filter_map(|raw| redacted_by(&raw).map(str::to_owned))
+            .collect();
+        drop(cached);
+        let recheck = if deleted.is_empty() {
+            HashSet::new()
+        } else {
+            earlier_naming(&earlier, Some(&deleted))
+        };
+        if !recheck.is_empty() {
+            let looked_up = look_up_earlier(&room, &items, &mut earlier, &recheck).await;
+            self.send_earlier(emitter, &items, &looked_up, &marks, &earlier);
+        }
+        #[cfg(feature = "test-hooks")]
+        crate::test_hooks::versions_read(room.room_id()).await;
         loop {
             let changed = tokio::select! {
+                update = async {
+                    match cache_updates.as_mut() {
+                        Some(updates) => updates.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let recheck = match update {
+                        Ok(RoomEventCacheUpdate::UpdateTimelineEvents(update)) => {
+                            let redacted: HashSet<String> = update
+                                .diffs
+                                .iter()
+                                .flat_map(cache_diff_events)
+                                .filter_map(|event| raw_value(event.raw()))
+                                .filter_map(|raw| redacted_by(&raw).map(str::to_owned))
+                                .collect();
+                            if redacted.is_empty() {
+                                continue;
+                            }
+                            earlier_naming(&earlier, Some(&redacted))
+                        }
+                        Ok(_) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            earlier_naming(&earlier, None)
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            cache_updates = None;
+                            continue;
+                        }
+                    };
+                    if !recheck.is_empty() {
+                        let looked_up = look_up_earlier(&room, &items, &mut earlier, &recheck).await;
+                        self.send_earlier(emitter, &items, &looked_up, &marks, &earlier);
+                    }
+                    false
+                }
                 batch = diffs.next() => {
                     let Some(batch) = batch else {
                         return Ok(());
                     };
+                    // A message replaced in the timeline may have lost an
+                    // earlier edit, deleted since: it is looked up again.
+                    let recheck: HashSet<OwnedEventId> = batch
+                        .iter()
+                        .filter_map(|diff| match diff {
+                            VectorDiff::Set { value, .. } => {
+                                Some(value.as_event()?.event_id()?.to_owned())
+                            }
+                            _ => None,
+                        })
+                        .filter(|event_id| {
+                            earlier
+                                .get(event_id)
+                                .is_some_and(|(_, _, edits)| !edits.is_empty())
+                        })
+                        .collect();
                     // The items as the UI has them, to mark again when the
                     // rules or the name change.
                     for diff in &batch {
@@ -1002,7 +1127,7 @@ impl Active {
                             .map(|diff| self.list_op(diff, &marks, &earlier))
                             .collect::<Vec<_>>(),
                     );
-                    let looked_up = look_up_earlier(&room, &items, &mut earlier).await;
+                    let looked_up = look_up_earlier(&room, &items, &mut earlier, &recheck).await;
                     self.send_earlier(emitter, &items, &looked_up, &marks, &earlier);
                     false
                 }
