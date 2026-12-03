@@ -925,11 +925,9 @@ pub(crate) struct ReadMarks {
 /// What marking a room as read is to do.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum MarkRead {
-    /// Nothing is unread: no marks are sent.
-    Nothing,
     /// Send these marks.
     Marks(ReadMarks),
-    /// The room is unread, but none of its events can carry a receipt.
+    /// None of the room's events can carry a receipt.
     NoTarget,
 }
 
@@ -952,12 +950,8 @@ const READ_PAGE: u16 = 20;
 /// Finds where marking a room as read puts its marks: on what is held, the
 /// newest the sync and the event cache have; only when that is not enough,
 /// on what paging back brings in. Paged events go before the held ones, so a
-/// mark never lands on an event older than what the sync delivered. A room
-/// with nothing unread makes no request at all.
-pub(crate) async fn mark_read(unread: bool, source: &impl ReadSource) -> MarkRead {
-    if !unread {
-        return MarkRead::Nothing;
-    }
+/// mark never lands on an event older than what the sync delivered.
+pub(crate) async fn mark_read(source: &impl ReadSource) -> MarkRead {
     let mut marks = source.held().await;
     for _ in 0..READ_PAGES {
         // The receipt alone could do, but a room that holds only thread
@@ -1519,23 +1513,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_read_room_is_marked_without_a_request() {
-        let room = Scripted::default();
-        room.pages
-            .borrow_mut()
-            .push_back((vec![message("$a", None)], true));
-        assert_eq!(mark_read(false, &room).await, MarkRead::Nothing);
-        assert_eq!(room.requests.get(), 0);
-    }
-
-    #[tokio::test]
     async fn the_held_events_are_marked_without_a_request() {
         let room = Scripted::default();
         room.held
             .borrow_mut()
             .extend([message("$new", None), message("$old", None)]);
         assert_eq!(
-            mark_read(true, &room).await,
+            mark_read(&room).await,
             MarkRead::Marks(marks(Some("$new"), Some("$new")))
         );
         assert_eq!(room.requests.get(), 0);
@@ -1551,7 +1535,7 @@ mod tests {
             (vec![message("$b", None), message("$a", None)], true),
         ]);
         assert_eq!(
-            mark_read(true, &room).await,
+            mark_read(&room).await,
             MarkRead::Marks(marks(Some("$b"), Some("$b")))
         );
         assert_eq!(room.requests.get(), 2);
@@ -1569,7 +1553,7 @@ mod tests {
             .borrow_mut()
             .push_back((vec![message("$older", None), message("$root", None)], true));
         assert_eq!(
-            mark_read(true, &room).await,
+            mark_read(&room).await,
             MarkRead::Marks(marks(Some("$reply"), Some("$older")))
         );
         assert_eq!(room.requests.get(), 1);
@@ -1579,13 +1563,13 @@ mod tests {
     async fn an_unread_room_without_events_is_not_reported_marked() {
         let room = Scripted::default();
         room.pages.borrow_mut().push_back((vec![], false));
-        assert_eq!(mark_read(true, &room).await, MarkRead::NoTarget);
+        assert_eq!(mark_read(&room).await, MarkRead::NoTarget);
         // Empty pages that keep leading further stop after a few.
         let room = Scripted::default();
         room.pages
             .borrow_mut()
             .extend(std::iter::repeat_with(|| (vec![], true)).take(20));
-        assert_eq!(mark_read(true, &room).await, MarkRead::NoTarget);
+        assert_eq!(mark_read(&room).await, MarkRead::NoTarget);
         assert_eq!(room.requests.get(), READ_PAGES);
     }
 

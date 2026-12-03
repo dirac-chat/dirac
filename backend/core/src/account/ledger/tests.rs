@@ -1059,14 +1059,11 @@ async fn mark_room_read_uses_events_ahead_of_the_book() {
     let two = lab.message("$two");
     lab.sync(vec![two], (0, 0)).await;
     hold.reached.notified().await;
-    let book = lab.book.clone();
     let room = lab.room();
-    let rules = lab.rules.clone();
     // The ledger, held by the driver's count (and here).
     let ledger = lab.book.ledger(&lab.room_id);
-    let command = tokio::spawn(async move {
-        crate::account::spaces::mark_read(&book, &room, &rules, false).await
-    });
+    let command =
+        tokio::spawn(async move { crate::account::spaces::mark_read(&room, false).await });
     // The command waits for the room's ledger behind the held count, or
     // finished without waiting.
     while Arc::strong_count(&ledger) < 4 && !command.is_finished() {
@@ -1525,7 +1522,7 @@ async fn mark_room_read_sends_a_receipt_for_a_room_behind_that_counts_nothing() 
         .named("read markers")
         .mount()
         .await;
-    crate::account::spaces::mark_read(&lab.book, &lab.room(), &lab.rules, false)
+    crate::account::spaces::mark_read(&lab.room(), false)
         .await
         .unwrap();
     let requests = lab.server.server().received_requests().await.unwrap();
@@ -1540,6 +1537,46 @@ async fn mark_room_read_sends_a_receipt_for_a_room_behind_that_counts_nothing() 
             .map(|body| body["m.read"].clone())
             .collect::<Vec<_>>(),
         vec![json!("$reaction")],
+        "no receipt sent: {marked:?}"
+    );
+}
+
+/// A room read to its newest event, that counts nothing, exactly: Mark as
+/// Read still sends the receipt to its newest event, as v1.9.3 did. The
+/// count is not asked: a count can stand for an older position, or lag
+/// behind what the cache holds.
+#[tokio::test]
+async fn mark_room_read_sends_a_receipt_whatever_the_count_says() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (0, 0)).await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    let counting = lab.count().await;
+    assert!(!counting.behind);
+    assert_eq!(counting.counts, counts(0, 0));
+    lab.server
+        .mock_send_read_markers()
+        .ok()
+        .named("read markers")
+        .mount()
+        .await;
+    crate::account::spaces::mark_read(&lab.room(), false)
+        .await
+        .unwrap();
+    let requests = lab.server.server().received_requests().await.unwrap();
+    let marked: Vec<Value> = requests
+        .iter()
+        .filter(|request| request.url.path().ends_with("/read_markers"))
+        .map(|request| serde_json::from_slice(&request.body).unwrap())
+        .collect();
+    assert_eq!(
+        marked
+            .iter()
+            .map(|body| body["m.read"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!("$one")],
         "no receipt sent: {marked:?}"
     );
 }
