@@ -24,7 +24,9 @@ use std::{
 
 use dirac_protocol::{
     BackendError, ErrorCode,
-    calls::{CallParams, CallUpdate, FromWidgetParams, RtcTransports},
+    calls::{
+        CallParams, CallUpdate, FromWidgetParams, OldCallServer, OldCallServers, RtcTransports,
+    },
 };
 use futures_util::{
     StreamExt,
@@ -67,6 +69,9 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct Calls {
     current: Arc<Mutex<Option<Running>>>,
+    /// What each call server was found to answer, with when it was asked
+    /// (`old_call_servers`).
+    servers: Mutex<std::collections::HashMap<String, (u64, Option<bool>)>>,
 }
 
 /// A new call's identifier: random, so that no page can name a call it was
@@ -240,6 +245,27 @@ const WELL_KNOWN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(
 const WELL_KNOWN_MAX_BYTES: usize = 64 * 1024;
 /// How long a call's start waits for the room's member list.
 const MEMBERS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long what a call server answers is remembered, in milliseconds.
+const SERVER_REMEMBERED_MS: u64 = 600_000;
+/// The most call servers one look at a room's call asks.
+const SERVERS_ASKED: usize = 8;
+/// How long a call server may take to answer.
+const SERVER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether a call server takes only the token requests of older versions
+/// of Element Call, from the HTTP status it answered `/get_token` and
+/// `/sfu/get` with (none when it did not answer, or its answer could not be
+/// read). Any answer but "no such endpoint" means it has the endpoint.
+fn only_older_endpoint(get_token: Option<u16>, sfu_get: Option<u16>) -> Option<bool> {
+    let has = |status: Option<u16>| status.map(|status| !matches!(status, 404 | 405));
+    match (has(get_token), has(sfu_get)) {
+        (Some(true), _) => Some(false),
+        (_, Some(true)) => Some(true),
+        // Neither: not a call server this can tell anything about.
+        _ => None,
+    }
+}
 
 /// The widget actions answered here.
 pub(crate) const GET_RTC_TRANSPORTS: &str = "org.matrix.msc4515.get_rtc_transports";
@@ -579,6 +605,90 @@ impl Active {
         }
         let devices = call_scope::Room::of(&call_members::devices_in(room).await);
         call_scope::incoming_allowed(&parsed, room.room_id().as_str(), &devices.devices)
+    }
+
+    /// `call.oldServers`: the devices in a room's call whose call server
+    /// takes only the token requests of older versions of Element Call. The
+    /// one the app carries asks only `/get_token`, from the call's frame, and
+    /// gets no media from them; the call view says so.
+    pub(crate) async fn old_call_servers(&self, room_id: &str) -> Result<OldCallServers> {
+        let room = self.room(room_id)?;
+        let own = (self.user_id.to_string(), self.device_id());
+        let devices = call_members::devices_in(&room).await;
+        let mut asked: Vec<(String, Option<bool>)> = Vec::new();
+        let mut members = Vec::new();
+        for device in devices {
+            if (device.user_id.clone(), device.device_id.clone()) == own {
+                continue;
+            }
+            // The device's own call server: the first transport it names.
+            let Some((url, _)) = device.transports.first() else {
+                continue;
+            };
+            let Ok(parsed) = url::Url::parse(url) else {
+                continue;
+            };
+            if !matches!(parsed.scheme(), "https" | "http") {
+                continue;
+            }
+            let found = match asked.iter().find(|(u, _)| u == url) {
+                Some((_, found)) => *found,
+                None if asked.len() < SERVERS_ASKED => {
+                    let found = self.server_answers(url).await;
+                    asked.push((url.clone(), found));
+                    found
+                }
+                None => None,
+            };
+            if found == Some(true) {
+                members.push(OldCallServer {
+                    user_id: device.user_id,
+                    device_id: device.device_id,
+                    host: parsed.host_str().unwrap_or_default().to_owned(),
+                });
+            }
+        }
+        Ok(OldCallServers { members })
+    }
+
+    /// What a call server answers ([`only_older_endpoint`]), remembered for
+    /// a while.
+    async fn server_answers(&self, url: &str) -> Option<bool> {
+        let now: u64 = matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
+            .get()
+            .into();
+        if let Some((at, found)) = self.calls.servers.lock().unwrap().get(url)
+            && now.saturating_sub(*at) < SERVER_REMEMBERED_MS
+        {
+            return *found;
+        }
+        let base = url.trim_end_matches('/');
+        let status = async |path: &str| {
+            // An empty request: refused for its missing token by a server
+            // that has the endpoint, and nothing is asked of it.
+            let asked = self
+                .client
+                .http_client()
+                .raw()
+                .post(format!("{base}{path}"))
+                .header("content-type", "application/json")
+                .body("{}")
+                .send();
+            match matrix_sdk::timeout::timeout(asked, SERVER_PATIENCE).await {
+                Ok(Ok(response)) => Some(response.status().as_u16()),
+                _ => None,
+            }
+        };
+        let get_token = status("/get_token").await;
+        let found = if get_token.is_some_and(|s| !matches!(s, 404 | 405)) {
+            Some(false)
+        } else {
+            only_older_endpoint(get_token, status("/sfu/get").await)
+        };
+        let mut servers = self.calls.servers.lock().unwrap();
+        servers.retain(|_, (at, _)| now.saturating_sub(*at) < SERVER_REMEMBERED_MS);
+        servers.insert(url.to_owned(), (now, found));
+        found
     }
 
     /// `call.transports`: the homeserver's RTC transports (MSC4143), or the
@@ -1477,6 +1587,22 @@ mod tests {
         );
         // Delivered: nothing.
         assert!(next_attempt(&failed("k3", json!({}))).is_none());
+    }
+
+    #[test]
+    fn a_call_server_that_has_only_the_older_token_endpoint_is_told_apart() {
+        // A current server refuses the empty request; an older one has no
+        // such endpoint and refuses it at the other.
+        assert_eq!(only_older_endpoint(Some(400), None), Some(false));
+        assert_eq!(only_older_endpoint(Some(401), Some(404)), Some(false));
+        assert_eq!(only_older_endpoint(Some(404), Some(400)), Some(true));
+        assert_eq!(only_older_endpoint(Some(405), Some(401)), Some(true));
+        // In a browser an older server's 404 may not be readable at all.
+        assert_eq!(only_older_endpoint(None, Some(400)), Some(true));
+        // Neither answers: nothing is said.
+        assert_eq!(only_older_endpoint(None, None), None);
+        assert_eq!(only_older_endpoint(Some(404), Some(404)), None);
+        assert_eq!(only_older_endpoint(Some(404), None), None);
     }
 
     #[test]

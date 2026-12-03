@@ -14,7 +14,8 @@ import { ContainerColor } from '../../styles/ContainerColor.css';
 import { PrescreenControls } from './PrescreenControls';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
 import { StateEvent } from '../../../types/matrix/room';
-import { useRoomCall } from '../../hooks/useCall';
+import { useOldCallServers, useRoomCall } from '../../hooks/useCall';
+import { memberName, useMember } from '../../hooks/useMembers';
 import { RoomDetails } from '../../../backend/protocol.gen';
 import { CallMemberRenderer } from './CallMemberCard';
 import * as css from './styles.css';
@@ -254,6 +255,36 @@ function CallRetrying({ message }: { message: string }) {
   );
 }
 
+function MemberName({ roomId, userId }: { roomId: string; userId: string }) {
+  const member = useMember(roomId, userId);
+  return <b>{memberName(member, userId)}</b>;
+}
+
+// Element Call asks each participant's call server for their media at the
+// token endpoint of its current versions only: from a server that has just
+// the older one, it gets nothing, and shows nothing about why.
+function OldCallServersNotice({ roomId }: { roomId: string }) {
+  const old = useOldCallServers(roomId, true);
+  if (old.length === 0) return null;
+  const users = [...new Set(old.map((server) => server.userId))];
+  const hosts = [...new Set(old.map((server) => server.host))].join(', ');
+
+  return (
+    <Box justifyContent="Center" style={{ padding: toRem(4) }}>
+      <Text style={{ color: color.Warning.Main }} size="T200" align="Center">
+        No sound or picture from{' '}
+        {users.map((userId, index) => (
+          <React.Fragment key={userId}>
+            {index > 0 && ', '}
+            <MemberName roomId={roomId} userId={userId} />
+          </React.Fragment>
+        ))}
+        : their call server ({hosts}) only works with older versions of Element Call.
+      </Text>
+    </Box>
+  );
+}
+
 type CallJoinedProps = {
   containerRef: RefObject<HTMLDivElement | null>;
   joined: boolean;
@@ -266,6 +297,7 @@ function CallJoined({ joined, containerRef, errorMessage, canRetry }: CallJoined
   return (
     <Box grow="Yes" direction="Column">
       <Box grow="Yes" ref={containerRef} />
+      {callEmbed && joined && !errorMessage && <OldCallServersNotice roomId={callEmbed.roomId} />}
       {errorMessage && <CallErrorBar message={errorMessage} canRetry={canRetry} />}
       {callEmbed && joined && !errorMessage && <CallControls callEmbed={callEmbed} />}
     </Box>

@@ -43,9 +43,9 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
     AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, CallDecline,
-    CallFromWidget, CallTransports, Command, CryptoBackupInfo, CryptoChangeRecoveryKey,
-    CryptoDisableRecovery, CryptoDropRecoveryKey, CryptoEnableRecovery, CryptoExportKeys,
-    CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover, CryptoResetIdentity,
+    CallFromWidget, CallOldServers, CallTransports, Command, CryptoBackupInfo,
+    CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDropRecoveryKey, CryptoEnableRecovery,
+    CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover, CryptoResetIdentity,
     CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventRaw, HomeserverFeaturesOf,
     MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
     NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan,
@@ -915,6 +915,9 @@ impl Inner {
             }
             Request::CallTransports(_) => {
                 reply::<CallTransports>(self.active().await?.rtc_transports().await?)
+            }
+            Request::CallOldServers(p) => {
+                reply::<CallOldServers>(self.active().await?.old_call_servers(&p.room_id).await?)
             }
 
             other => Err(BackendError::bad_request(format!(

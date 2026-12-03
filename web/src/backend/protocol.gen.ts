@@ -844,6 +844,18 @@ export type NotificationMode = "all" | "mentionsAndKeywords" | "mute";
  */
 export type NotificationsPage = { notifications: Array<ListedNotification>, nextToken?: string, };
 
+/**
+ * A device in a call, and the host of its call server.
+ */
+export type OldCallServer = { userId: string, deviceId: string, host: string, };
+
+/**
+ * The devices in a room's call whose call server answers only the token
+ * requests of older versions of Element Call (`/sfu/get`, not
+ * `/get_token`): the version the app carries gets no media from them.
+ */
+export type OldCallServers = { members: Array<OldCallServer>, };
+
 export type PaginateParams = { roomId: string, focus: Focus, dir: Direction, count: number, };
 
 export type Paginated = {
@@ -2081,6 +2093,7 @@ export interface Commands {
   'homeserver.features': { params: Empty; result: HomeserverFeatures };
   'call.fromWidget': { params: FromWidgetParams; result: null };
   'call.transports': { params: Empty; result: RtcTransports };
+  'call.oldServers': { params: RoomParams; result: OldCallServers };
   'call.decline': { params: DeclineParams; result: null };
   'raw.request': { params: RawRequestParams; result: JsonValue };
 }
@@ -2201,6 +2214,7 @@ export const COMMANDS = {
   'homeserver.features': { scope: 'account' },
   'call.fromWidget': { scope: 'account' },
   'call.transports': { scope: 'account' },
+  'call.oldServers': { scope: 'account' },
   'call.decline': { scope: 'account' },
   'raw.request': { scope: 'account' },
 } as const;

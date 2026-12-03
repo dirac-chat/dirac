@@ -104,3 +104,21 @@ pub struct DeclineParams {
     /// The ring's event ID.
     pub event_id: String,
 }
+
+/// The devices in a room's call whose call server answers only the token
+/// requests of older versions of Element Call (`/sfu/get`, not
+/// `/get_token`): the version the app carries gets no media from them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OldCallServers {
+    pub members: Vec<OldCallServer>,
+}
+
+/// A device in a call, and the host of its call server.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OldCallServer {
+    pub user_id: String,
+    pub device_id: String,
+    pub host: String,
+}
