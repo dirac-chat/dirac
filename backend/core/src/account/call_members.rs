@@ -9,7 +9,9 @@
 //! content names, and when its sender is joined to the room. The state key
 //! checks matter: the auth rules let anyone who may send call memberships
 //! write a key starting with `_`, so a key alone proves nothing about whose
-//! membership it is.
+//! membership it is. The times a membership gives itself are its sender's
+//! word: one made later than the homeserver received it, or that lasts past
+//! `MOST_AHEAD` from then, does not count.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -28,6 +30,14 @@ use matrix_sdk::{
 use serde_json::Value;
 
 use super::membership::MEMBERSHIP;
+
+/// How much later than the homeserver received it a membership may say it
+/// was made: clocks differ.
+const CLOCKS_DIFFER_MS: u64 = 5 * 60 * 1000;
+/// How long after the homeserver received it a membership may last: Element
+/// Call's four hours, and some more for the membership it writes again
+/// before they are over.
+const MOST_AHEAD_MS: u64 = 8 * 3_600 * 1000;
 
 /// The slot of a room's call, as LiveKit token requests name it.
 pub(crate) const ROOM_CALL_SLOT: &str = "m.call#ROOM";
@@ -72,12 +82,18 @@ pub(crate) fn call_devices(events: &[Value], joined: impl Fn(&str) -> bool) -> V
         let Ok(content) = serde_json::from_value::<CallMemberEventContent>(content.clone()) else {
             continue;
         };
-        let origin = event
-            .get("origin_server_ts")
-            .and_then(Value::as_u64)
-            .and_then(UInt::new)
-            .map(MilliSecondsSinceUnixEpoch);
+        let Some(received) = event.get("origin_server_ts").and_then(Value::as_u64) else {
+            continue;
+        };
+        let origin = UInt::new(received).map(MilliSecondsSinceUnixEpoch);
         for membership in content.active_memberships(origin) {
+            let made = membership.created_ts().map(|ts| u64::from(ts.0));
+            let ends = membership.expires_ts(origin).map(|ts| u64::from(ts.0));
+            if made.is_some_and(|made| made > received.saturating_add(CLOCKS_DIFFER_MS))
+                || ends.is_none_or(|ends| ends > received.saturating_add(MOST_AHEAD_MS))
+            {
+                continue;
+            }
             let Application::Call(call) = membership.application() else {
                 continue;
             };
@@ -301,6 +317,24 @@ mod tests {
             "type": MEMBERSHIP, "sender": ALICE, "state_key": key,
             "origin_server_ts": now(), "content": {},
         });
+        // Times its sender gives it beyond what the homeserver says.
+        let made_later = {
+            let mut event = session(ALICE, &key, "PHONE");
+            // Ten minutes ahead of the homeserver, and over before the
+            // furthest end a membership may have.
+            event["content"]["created_ts"] = json!(now() + 10 * 60_000);
+            event
+        };
+        let lasts_long = {
+            let mut event = session(ALICE, &key, "PHONE");
+            event["content"]["expires"] = json!(30 * 24 * 3_600_000_u64);
+            event
+        };
+        let no_time = {
+            let mut event = session(ALICE, &key, "PHONE");
+            event.as_object_mut().unwrap().remove("origin_server_ts");
+            event
+        };
         for event in [
             expired,
             other_call,
@@ -309,6 +343,9 @@ mod tests {
             forged_key,
             forged_device,
             empty,
+            made_later,
+            lasts_long,
+            no_time,
         ] {
             assert_eq!(
                 call_devices(std::slice::from_ref(&event), everyone),
