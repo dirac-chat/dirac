@@ -7,11 +7,12 @@ import { StackedAvatar } from '../../components/stacked-avatar';
 import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { getMouseEventCords } from '../../utils/dom';
 import * as css from './styles.css';
+import type { CallEntry } from './entries';
 
 type MemberGlanceProps = {
   roomId: string;
-  /** The users in the call. */
-  members: string[];
+  /** The memberships in the call: a user on two devices is in it twice. */
+  members: CallEntry[];
   speakers: Set<string>;
   max?: number;
 };
@@ -20,19 +21,22 @@ export function MemberGlance({ roomId, members, speakers, max = 6 }: MemberGlanc
   const openUserProfile = useOpenUserRoomProfile();
 
   const visibleMembers = members.slice(0, max);
-  const lookup = useMembersOf(roomId, visibleMembers);
+  const lookup = useMembersOf(
+    roomId,
+    visibleMembers.map((entry) => entry.userId)
+  );
   const remainingCount = max && members.length > max ? members.length - max : 0;
 
   return (
     <Box alignItems="Center">
-      {visibleMembers.map((userId) => {
+      {visibleMembers.map(({ key, userId }) => {
         const member = lookup(userId);
         const name = memberName(member, userId);
         const avatarUrl = mediaUrl(member?.avatarUrl, 96);
 
         return (
           <StackedAvatar
-            key={userId}
+            key={key}
             className={speakers.has(userId) ? css.SpeakerAvatarOutline : undefined}
             title={name}
             as="button"

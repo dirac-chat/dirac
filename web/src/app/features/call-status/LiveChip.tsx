@@ -22,6 +22,7 @@ import {
 import * as css from './styles.css';
 import { stopPropagation } from '../../utils/keyboard';
 import { memberName, useMembersOf } from '../../hooks/useMembers';
+import type { CallEntry } from './entries';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { UserAvatar } from '../../components/user-avatar';
 import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
@@ -30,14 +31,17 @@ import { PopOut } from '../../components/popout';
 
 type LiveChipProps = {
   roomId: string;
-  /** The users in the call. */
-  members: string[];
+  /** The memberships in the call: a user on two devices is in it twice. */
+  members: CallEntry[];
   count: number;
 };
 export function LiveChip({ count, roomId, members }: LiveChipProps) {
   const mediaUrl = useMediaUrl();
   const openUserProfile = useOpenUserRoomProfile();
-  const lookup = useMembersOf(roomId, members);
+  const lookup = useMembersOf(
+    roomId,
+    members.map((entry) => entry.userId)
+  );
 
   const [cords, setCords] = useState<RectCords>();
   const menuRef = useRef<HTMLDivElement>(null);
@@ -77,14 +81,14 @@ export function LiveChip({ count, roomId, members }: LiveChipProps) {
             <Box grow="Yes">
               <Scroll size="0" hideTrack visibility="Hover">
                 <Box direction="Column" style={{ padding: config.space.S100 }}>
-                  {members.map((userId) => {
+                  {members.map(({ key, userId }) => {
                     const member = lookup(userId);
                     const name = memberName(member, userId);
                     const avatarUrl = mediaUrl(member?.avatarUrl, 96);
 
                     return (
                       <MenuItem
-                        key={userId}
+                        key={key}
                         size="400"
                         variant="Surface"
                         radii="300"

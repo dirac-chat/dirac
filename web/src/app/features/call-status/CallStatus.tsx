@@ -14,6 +14,7 @@ import { CallEmbed } from '../../plugins/call/CallEmbed';
 import { useCallAttempt, useCallErrorMessage, useCallJoined } from '../../hooks/useCallEmbed';
 import { useCallSpeakers } from '../../hooks/useCallSpeakers';
 import { MemberSpeaking } from './MemberSpeaking';
+import { callEntries } from './entries';
 
 type CallStatusProps = {
   callEmbed: CallEmbed;
@@ -21,7 +22,7 @@ type CallStatusProps = {
 export function CallStatus({ callEmbed }: CallStatusProps) {
   const { roomId } = callEmbed;
 
-  const callMembers = useRoomCall(roomId)?.participants ?? [];
+  const callMembers = callEntries(useRoomCall(roomId));
   const screenSize = useScreenSize();
   const callJoined = useCallJoined(callEmbed);
   const callErrorMessage = useCallErrorMessage(callEmbed);
