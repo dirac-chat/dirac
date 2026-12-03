@@ -38,8 +38,9 @@ use dirac_core::protocol::{
         RedactParams, SendAttachmentParams, SendParams, TimelineParams,
     },
     verification::{
-        AcceptVerificationParams, CancelVerificationParams, RequestUserVerificationParams,
-        RequestVerificationParams, ScanVerificationParams, VerificationParams,
+        AcceptVerificationParams, CancelVerificationParams, RequestDeviceVerificationParams,
+        RequestUserVerificationParams, RequestVerificationParams, ScanVerificationParams,
+        VerificationParams,
     },
 };
 use dirac_core::{Backend, host::native::DirHost};
@@ -2579,6 +2580,112 @@ async fn a_new_device_is_verified_by_another() {
                 .then_some(())
         })
         .await;
+
+    // From its list of devices, the first asks one new, unverified device
+    // alone to verify. A command for a verification that device does not
+    // show is refused; the one it shows goes through by emoji, and the new
+    // device is given the account's secrets.
+    let fourth_dir = data_dir("verify-fourth");
+    let fourth_backend = start(&fourth_dir).await;
+    let mut fourth = Ui::connect(&fourth_backend);
+    assert_eq!(login(&mut fourth, &homeserver, account).await, ivan);
+    let fourth_session = fourth
+        .subscribe::<p::SessionStream>(Some(&ivan), Empty {})
+        .await;
+    fourth
+        .wait(fourth_session, "the fourth device to be unverified", |r| {
+            ready(r, "incomplete", false)
+        })
+        .await;
+    let fourth_devices = fourth.subscribe::<p::Devices>(Some(&ivan), Empty {}).await;
+    let fourth_id = fourth
+        .wait(fourth_devices, "the fourth device's own ID", |r| {
+            r.keyed
+                .values()
+                .find(|d| d["current"] == true)
+                .and_then(|d| d["deviceId"].as_str().map(str::to_owned))
+        })
+        .await;
+    let fourth_flow = fourth
+        .subscribe::<p::VerificationStream>(Some(&ivan), Empty {})
+        .await;
+    first
+        .wait(devices, "the first to list the fourth device's keys", |r| {
+            r.keyed
+                .values()
+                .any(|d| d["deviceId"] == fourth_id.as_str() && d["hasKeys"] == true)
+                .then_some(())
+        })
+        .await;
+    first
+        .request::<p::CryptoRequestDeviceVerification>(
+            Some(&ivan),
+            RequestDeviceVerificationParams {
+                device_id: fourth_id.clone(),
+                can_scan: false,
+                replaces: None,
+            },
+        )
+        .await;
+    let asked = fourth
+        .wait(fourth_flow, "the fourth to be asked", |r| {
+            (r.value["phase"] == "requested" && r.value["incoming"] == true)
+                .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+    first
+        .wait(first_flow, "the request to the fourth to be out", |r| {
+            (r.value["flowId"] == asked.as_str() && r.value["incoming"] == false).then_some(())
+        })
+        .await;
+    let refused = fourth
+        .try_request::<p::VerificationAccept>(
+            Some(&ivan),
+            AcceptVerificationParams {
+                flow_id: again.clone(),
+                can_scan: false,
+            },
+        )
+        .await
+        .expect_err("no accepting a verification that is not shown");
+    assert_eq!(refused.code, ErrorCode::NotFound, "{refused:?}");
+    fourth
+        .request::<p::VerificationAccept>(
+            Some(&ivan),
+            AcceptVerificationParams {
+                flow_id: asked.clone(),
+                can_scan: false,
+            },
+        )
+        .await;
+    let on_first = first.wait(first_flow, "emoji on the first", emojis).await;
+    let on_fourth = fourth
+        .wait(fourth_flow, "emoji on the fourth", emojis)
+        .await;
+    assert_eq!(on_first, on_fourth);
+    let asked_flow = || VerificationParams {
+        flow_id: asked.clone(),
+    };
+    fourth
+        .request::<p::VerificationConfirm>(Some(&ivan), asked_flow())
+        .await;
+    first
+        .request::<p::VerificationConfirm>(Some(&ivan), asked_flow())
+        .await;
+    first.wait(first_flow, "the first to be done", done).await;
+    fourth
+        .wait(fourth_flow, "the fourth to be done", done)
+        .await;
+    fourth
+        .wait(fourth_session, "the fourth device to be verified", |r| {
+            ready(r, "enabled", true)
+        })
+        .await;
+    fourth.request::<p::AuthLogout>(Some(&ivan), Empty {}).await;
+    drop(fourth);
+    fourth_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&fourth_dir);
 
     // A request still waiting for its answer when its device logs out goes
     // with the account: what follows it holds the client.
