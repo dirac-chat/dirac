@@ -561,10 +561,20 @@ export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
 type DisableRecoveryProps = {
   onClose: () => void;
 };
-/** Turns recovery and the key backup off, after saying what that costs. */
+/**
+ * Turns recovery and the key backup off, after saying what that costs: what
+ * the backend says the turn off will do, read from the homeserver when the
+ * dialog opens, not what the account's settings suggest.
+ */
 export function DisableRecovery({ onClose }: DisableRecoveryProps) {
   const command = useCommand();
-  const backupOff = useBackupTurnedOff();
+  const [plan, readPlan] = useAsyncCallback(
+    useCallback(() => command('crypto.disableRecoveryDeletesBackup', {}), [command])
+  );
+  useEffect(() => {
+    readPlan().catch(() => undefined);
+  }, [readPlan]);
+  const deletesBackup = plan.status === AsyncStatus.Success ? plan.data : undefined;
   const [state, disable] = useAsyncCallback(
     useCallback(() => command('crypto.disableRecovery', {}), [command])
   );
@@ -582,18 +592,18 @@ export function DisableRecovery({ onClose }: DisableRecoveryProps) {
     >
       <Box direction="Column" gap="400">
         <Text size="T300">
-          {backupOff === undefined && (
+          {deletesBackup === undefined && (
             <>
               Your <b>Recovery Key</b> and <b>Recovery Passphrase</b> stop working.
             </>
           )}
-          {backupOff === true && (
+          {deletesBackup === false && (
             <>
               Your <b>Recovery Key</b> and <b>Recovery Passphrase</b> stop working. A new device can
               then be verified only with a device you are logged in on.
             </>
           )}
-          {backupOff === false && (
+          {deletesBackup === true && (
             <>
               Your encryption backup is deleted from the server, and your <b>Recovery Key</b> and{' '}
               <b>Recovery Passphrase</b> stop working. A new device can then read your encrypted
@@ -609,12 +619,20 @@ export function DisableRecovery({ onClose }: DisableRecoveryProps) {
         <Button
           variant="Critical"
           // What it costs is said first.
-          disabled={loading || backupOff === undefined}
+          disabled={loading || deletesBackup === undefined}
           onClick={() => disable().catch(() => undefined)}
           before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
         >
           <Text size="B400">Turn Off</Text>
         </Button>
+        {plan.status === AsyncStatus.Error && (
+          <Text size="T200" style={{ color: color.Critical.Main }}>
+            <b>
+              Could not read your key backup from the server:{' '}
+              {plan.error instanceof Error ? plan.error.message : 'Unexpected Error!'}
+            </b>
+          </Text>
+        )}
         {state.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
             <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>

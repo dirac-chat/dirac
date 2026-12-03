@@ -307,6 +307,30 @@ impl Active {
         }
     }
 
+    /// Whether `disable_recovery` would delete a key backup now, read from
+    /// the homeserver: the backup it has, unless recovery is turned off
+    /// already, in which case nothing is done. A turn off that stopped half
+    /// way deletes the backup too, whether the one it recorded or one another
+    /// client made since, which is turned off as any other. Where the turn
+    /// off would fail, saying it deletes the backup says too much, never too
+    /// little.
+    pub(super) async fn disable_recovery_deletes_backup(&self) -> Result<bool> {
+        let encryption = self.client.encryption();
+        let exists = encryption
+            .backups()
+            .fetch_exists_on_server()
+            .await
+            .map_err(IntoBackendError::into_backend_error)?;
+        if !exists {
+            return Ok(false);
+        }
+        let recovery = encryption.recovery();
+        if recovery.disabling().await.map_err(recovery_error)? {
+            return Ok(true);
+        }
+        Ok(!matches!(recovery.state(), RecoveryState::Disabled))
+    }
+
     /// Turns recovery and the key backup off for the account.
     pub(super) async fn disable_recovery(&self) -> Result<()> {
         let _resetting = self.resetting.lock().await;

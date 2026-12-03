@@ -37,18 +37,18 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
     AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, Command,
-    CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDropRecoveryKey,
-    CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
-    CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventRaw,
-    HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
-    NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite,
-    RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia,
-    RoomWarm, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate,
-    TimelineReact, TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore,
-    UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel,
-    VerificationConfirm, VerificationRequest, VerificationRequestUser, VerificationScan,
-    VerificationStartSas,
+    CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery,
+    CryptoDisableRecoveryDeletesBackup, CryptoDropRecoveryKey, CryptoEnableRecovery,
+    CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover, CryptoResetIdentity,
+    CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventRaw, HomeserverFeaturesOf,
+    MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
+    NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan,
+    RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave,
+    RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe,
+    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
+    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
+    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -767,6 +767,14 @@ impl Inner {
             }
             Request::CryptoDisableRecovery(_) => {
                 reply::<CryptoDisableRecovery>(self.active().await?.disable_recovery().await?)
+            }
+            Request::CryptoDisableRecoveryDeletesBackup(_) => {
+                reply::<CryptoDisableRecoveryDeletesBackup>(
+                    self.active()
+                        .await?
+                        .disable_recovery_deletes_backup()
+                        .await?,
+                )
             }
             Request::CryptoBackupInfo(_) => {
                 reply::<CryptoBackupInfo>(self.active().await?.backup_info().await?)

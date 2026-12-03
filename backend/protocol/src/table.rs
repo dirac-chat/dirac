@@ -390,6 +390,10 @@ commands! {
     /// so that no client of the account makes a new one by itself. The
     /// account's identity and this device's keys stay.
     "crypto.disableRecovery" => CryptoDisableRecovery(Empty) -> (), Account;
+    /// Whether `crypto.disableRecovery`, sent now, would delete a key backup,
+    /// read from the homeserver: true when the homeserver has one and
+    /// recovery is not turned off already.
+    "crypto.disableRecoveryDeletesBackup" => CryptoDisableRecoveryDeletesBackup(Empty) -> bool, Account;
     /// The homeserver's latest key backup, and whether this device's key
     /// opens it and it is trusted.
     "crypto.backupInfo" => CryptoBackupInfo(Empty) -> BackupInfo, Account;

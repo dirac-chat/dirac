@@ -192,10 +192,16 @@ const run = async () => {
   await change.getByRole('button', { name: 'I Have Saved It' }).click();
   await change.waitFor({ state: 'detached', ...PATIENCE });
 
-  // Turning recovery off deletes the backup on the homeserver.
+  // Turning recovery off deletes the backup on the homeserver. Another
+  // client marked the backup as turned off, though it is still there: the
+  // dialog says what the turn off will do, not what that setting suggests.
+  await outside.setAccountData('m.key_backup', { enabled: false });
   await security.getByLabel('Verification Options').click();
   await second.getByText('Turn Off Recovery', { exact: true }).click();
   const off = second.getByTestId('disable-recovery');
+  await off
+    .getByText('Your encryption backup is deleted from the server', { exact: false })
+    .waitFor(PATIENCE);
   await off.getByRole('button', { name: 'Turn Off', exact: true }).click();
   await off.waitFor({ state: 'detached', ...PATIENCE });
   await second
