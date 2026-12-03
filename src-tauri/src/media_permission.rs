@@ -13,6 +13,8 @@
 //! too; the call's frame is of the page's own origin.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(mobile)]
+use std::sync::Mutex;
 
 use tauri::webview::{PermissionKind, PermissionResponse};
 
@@ -20,6 +22,32 @@ use tauri::webview::{PermissionKind, PermissionResponse};
 static CALL_OPEN: AtomicBool = AtomicBool::new(false);
 /// Whether the web client has the QR scanner open.
 static SCAN_OPEN: AtomicBool = AtomicBool::new(false);
+/// The page the webview last started to load, on Android. A request comes on
+/// Android's main thread, where asking the webview for its address waits for
+/// that same thread and times out.
+#[cfg(mobile)]
+static PAGE: Mutex<Option<tauri::Url>> = Mutex::new(None);
+
+/// Notes the page the webview loads, for the requests it makes (Android).
+#[cfg(mobile)]
+pub fn page_loaded(url: &tauri::Url) {
+    if let Ok(mut page) = PAGE.lock() {
+        *page = Some(url.clone());
+    }
+}
+
+/// The address of the page the webview shows.
+fn page_url<R: tauri::Runtime>(webview: &tauri::Webview<R>) -> Option<tauri::Url> {
+    #[cfg(mobile)]
+    {
+        let _ = webview;
+        PAGE.lock().ok()?.clone()
+    }
+    #[cfg(not(mobile))]
+    {
+        webview.url().ok()
+    }
+}
 
 /// Tells the shell what the web client has open that captures: `call` or
 /// `scan`.
@@ -61,7 +89,7 @@ fn decide(
 /// Whether the webview shows the app's own page: Tauri's protocol, or the
 /// dev server in a debug build.
 fn is_app_page<R: tauri::Runtime>(webview: &tauri::Webview<R>) -> bool {
-    let Ok(url) = webview.url() else {
+    let Some(url) = page_url(webview) else {
         return false;
     };
     let own = match url.scheme() {

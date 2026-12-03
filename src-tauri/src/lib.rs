@@ -44,6 +44,7 @@ pub fn run() {
     // and the camera while the QR scanner is (see media_permission).
     let builder = builder
         .invoke_handler(tauri::generate_handler![media_permission::set_capture_open])
+        .on_page_load(|_, payload| media_permission::page_loaded(payload.url()))
         .on_permission_request(media_permission::on_mobile);
 
     let builder = builder
