@@ -229,8 +229,8 @@ export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
 
   const shownMembers = result ? result.items : sortedMembers;
   const listItems = useMemo(
-    () => memberListItems(shownMembers, creators, getPowerTag, isOffline),
-    [shownMembers, creators, getPowerTag, isOffline]
+    () => memberListItems(shownMembers, creators, getPowerTag, isOffline, order.compare),
+    [shownMembers, creators, getPowerTag, isOffline, order]
   );
 
   const virtualizer = useVirtualizer({

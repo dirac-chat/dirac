@@ -111,28 +111,49 @@ test('a search matches the user ID only when the query looks like one', () => {
 
 test('offline members follow everyone else under their own heading', () => {
   const members = [
-    member('@ada:example.org'),
-    member('@bea:example.org', { powerLevel: 100 }),
-    member('@cy:example.org'),
-    member('@dee:example.org', { powerLevel: 100 }),
+    member('@kzt:example.org'),
+    member('@wob:example.org', { powerLevel: 100 }),
+    member('@yrr:example.org'),
+    member('@plo:example.org', { powerLevel: 100 }),
   ];
   const tag = (userId: string) =>
-    userId === '@bea:example.org' || userId === '@dee:example.org' ? ADMIN : MEMBER;
-  const offline = new Set(['@bea:example.org', '@cy:example.org']);
+    userId === '@wob:example.org' || userId === '@plo:example.org' ? ADMIN : MEMBER;
+  const offline = new Set(['@wob:example.org', '@yrr:example.org']);
   assert.deepEqual(
     describe(memberListItems(members, new Set(), tag, (userId) => offline.has(userId))),
     [
       'Admin — 1',
-      '@dee:example.org',
+      '@plo:example.org',
       'Member — 1',
-      '@ada:example.org',
+      '@kzt:example.org',
       'Offline — 2',
-      '@bea:example.org',
-      '@cy:example.org',
+      '@wob:example.org',
+      '@yrr:example.org',
     ]
   );
   assert.deepEqual(
     describe(memberListItems(members, new Set(), tag, () => false)),
     describe(memberListItems(members, new Set(), tag))
   );
+});
+
+test('offline members found by a search keep the chosen order', () => {
+  // A search hands the members over by how well they match.
+  const found = [
+    member('@vex:example.org'),
+    member('@gru:example.org'),
+    member('@hal:example.org'),
+    member('@qin:example.org'),
+  ];
+  const online = new Set(['@hal:example.org']);
+  const isOffline = (userId: string) => !online.has(userId);
+  const zToA = MEMBER_ORDERS[1].compare;
+  assert.deepEqual(describe(memberListItems(found, new Set(), () => MEMBER, isOffline, zToA)), [
+    'Member — 1',
+    '@hal:example.org',
+    'Offline — 3',
+    '@vex:example.org',
+    '@qin:example.org',
+    '@gru:example.org',
+  ]);
 });

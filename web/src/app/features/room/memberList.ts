@@ -49,19 +49,21 @@ const OFFLINE_TAG: MemberPowerTag = { name: 'Offline' };
  * Lays the members out under their power tags, the most powerful first. The
  * members keep the order they come in within a tag. Given `isOffline`, the
  * members it picks follow everyone else under an "Offline" heading, in the
- * order they come in.
+ * chosen `order` (as before, also when a search ordered them by match).
  */
 export const memberListItems = (
   members: readonly Member[],
   creators: ReadonlySet<string>,
   getTag: (userId: string) => MemberPowerTag,
-  isOffline?: (userId: string) => boolean
+  isOffline?: (userId: string) => boolean,
+  order?: (a: Member, b: Member) => number
 ): MemberListItem[] => {
   if (isOffline) {
     const offline = members.filter((member) => isOffline(member.userId));
     if (offline.length > 0) {
       const online = members.filter((member) => !isOffline(member.userId));
       const items = memberListItems(online, creators, getTag);
+      if (order) offline.sort(order);
       items.push({ ...OFFLINE_TAG, count: offline.length }, ...offline);
       return items;
     }
