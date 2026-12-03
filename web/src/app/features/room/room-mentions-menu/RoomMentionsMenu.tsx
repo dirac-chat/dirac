@@ -1,5 +1,4 @@
-import React, { UIEventHandler, forwardRef, useCallback, useEffect, useRef } from 'react';
-import { Room } from 'matrix-js-sdk';
+import React, { UIEventHandler, forwardRef, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Button,
   Box,
@@ -22,12 +21,11 @@ import { ContainerColor } from '../../../styles/ContainerColor.css';
 import { VirtualTile } from '../../../components/virtualizer';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useRoomMentions } from '../../../hooks/useRoomMentions';
-import { useRoomDisplayName } from '../../../hooks/useRoomDisplayName';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { useOpenRoomSettings } from '../../../state/hooks/roomSettings';
 import { RoomSettingsPage } from '../../../state/roomSettings';
-import { useSpaceOptionally } from '../../../hooks/useSpace';
+import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { formatDurationShort } from '../../../utils/time';
@@ -36,9 +34,12 @@ import {
   RoomEventSummaryCard,
   useRoomEventSummaryRenderer,
 } from '../room-event-summary/RoomEventSummary';
+import { EventItem, RoomSummary } from '../../../../backend/protocol.gen';
 
 type RoomMentionsMenuProps = {
-  room: Room;
+  room: RoomSummary;
+  /** Whether the room is a direct chat, where every name has a color of its own. */
+  direct: boolean;
   requestClose: () => void;
 };
 
@@ -130,6 +131,34 @@ function NoticeState({ description, action, stack }: NoticeStateProps) {
   );
 }
 
+type MentionCardProps = {
+  eventId: string;
+  readMention: (eventId: string) => Promise<EventItem | null>;
+  renderer: ReturnType<typeof useRoomEventSummaryRenderer>;
+  onOpen: (threadRootId?: string) => void;
+};
+/**
+ * A mention as it reads now: loading until read, failed when it cannot be.
+ * Read again when `readMention` changes, which it does when its message may
+ * read differently; what it showed stays until then.
+ */
+function MentionCard({ eventId, readMention, renderer, onOpen }: MentionCardProps) {
+  const [read, setRead] = useState<{ eventId: string; item: EventItem | null }>();
+  useEffect(() => {
+    let current = true;
+    readMention(eventId).then(
+      (item) => current && item && setRead({ eventId, item }),
+      () => current && setRead({ eventId, item: null })
+    );
+    return () => {
+      current = false;
+    };
+  }, [eventId, readMention]);
+  // What was read for another event is never shown for this one.
+  const item = read?.eventId === eventId ? read.item : undefined;
+  return <RoomEventSummaryCard item={item} renderer={renderer} onOpen={onOpen} />;
+}
+
 const RoomMentionsContent = forwardRef<
   HTMLDivElement,
   RoomMentionsMenuProps & {
@@ -137,7 +166,7 @@ const RoomMentionsContent = forwardRef<
     setIncludeNames: (value: boolean) => void;
     focusTab: boolean;
   }
->(({ room, requestClose, includeNames, setIncludeNames, focusTab }, ref) => {
+>(({ room, direct, requestClose, includeNames, setIncludeNames, focusTab }, ref) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const selectedTabRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -145,16 +174,15 @@ const RoomMentionsContent = forwardRef<
   }, [focusTab]);
   const { navigateRoom } = useRoomNavigate();
   const openRoomSettings = useOpenRoomSettings();
-  const space = useSpaceOptionally();
+  const spaceId = useSpaceIdOptionally();
   const {
     mentions,
     indexedResults: indexMode,
+    incomplete,
     loading,
     loadingMore,
     hasMore,
     error,
-    unavailableReason,
-    incomplete,
     scannedMessageCount,
     oldestScannedTs,
     fallbackActive,
@@ -162,20 +190,14 @@ const RoomMentionsContent = forwardRef<
     autoScanning,
     startAutoScan,
     stopAutoScan,
-  } = useRoomMentions(room, includeNames);
-  const {
-    renderMatrixEvent,
-    getMemberPowerTag,
-    accessibleTagColors,
-    legacyUsernameColor,
-    hour24Clock,
-    dateFormatString,
-  } = useRoomEventSummaryRenderer(room);
+    readMention,
+  } = useRoomMentions(room.roomId, room.encrypted, includeNames);
+  const renderer = useRoomEventSummaryRenderer(room.roomId, room.encrypted, direct);
 
   const handleOpenSearchSettings = useCallback(() => {
-    openRoomSettings(room.roomId, space?.roomId, RoomSettingsPage.SearchIndexPage);
+    openRoomSettings(room.roomId, spaceId ?? undefined, RoomSettingsPage.SearchIndexPage);
     requestClose();
-  }, [openRoomSettings, requestClose, room.roomId, space?.roomId]);
+  }, [openRoomSettings, requestClose, room.roomId, spaceId]);
 
   const historyEndLabel = incomplete
     ? ' · reached the oldest indexed message'
@@ -188,11 +210,12 @@ const RoomMentionsContent = forwardRef<
     overscan: 4,
   });
 
-  const handleOpen = (roomId: string, eventId: string, threadRootId?: string) => {
-    navigateRoom(roomId, eventId, undefined, threadRootId);
+  const handleOpen = (eventId: string, threadRootId?: string) => {
+    navigateRoom(room.roomId, eventId, undefined, threadRootId);
     requestClose();
   };
 
+  // What the index found is read a page at a time as the list scrolls.
   const handleScroll: UIEventHandler<HTMLDivElement> = useCallback(
     (evt) => {
       if (!indexMode || loading || loadingMore || !hasMore) return;
@@ -212,7 +235,7 @@ const RoomMentionsContent = forwardRef<
           <Text size="H5">Recent Mentions</Text>
         </Box>
         <Box shrink="No">
-          <IconButton size="300" onClick={requestClose} radii="300">
+          <IconButton size="300" onClick={requestClose} radii="300" aria-label="Close">
             <Icon src={Icons.Cross} size="400" />
           </IconButton>
         </Box>
@@ -284,21 +307,14 @@ const RoomMentionsContent = forwardRef<
                 <Spinner size="400" />
               </Box>
             )}
-            {!loading && unavailableReason && (
-              <EmptyState
-                icon={Icons.MessageUnread}
-                title="Mentions Unavailable"
-                description={unavailableReason}
-              />
-            )}
-            {!loading && !unavailableReason && error && (
+            {!loading && error && (
               <EmptyState
                 icon={Icons.MessageUnread}
                 title="Failed to Load Mentions"
                 description={error}
               />
             )}
-            {!loading && !unavailableReason && !error && mentions.length === 0 && (
+            {!loading && !error && mentions.length === 0 && (
               <EmptyState
                 icon={Icons.MessageUnread}
                 title="No Mentions Yet"
@@ -331,17 +347,13 @@ const RoomMentionsContent = forwardRef<
                         style={{ padding: config.space.S400, borderRadius: config.radii.R300 }}
                         variant="SurfaceVariant"
                         direction="Column"
+                        data-event-id={mention.eventId}
                       >
-                        <RoomEventSummaryCard
-                          room={room}
+                        <MentionCard
                           eventId={mention.eventId}
-                          renderContent={renderMatrixEvent}
-                          onOpen={handleOpen}
-                          getMemberPowerTag={getMemberPowerTag}
-                          accessibleTagColors={accessibleTagColors}
-                          legacyUsernameColor={legacyUsernameColor}
-                          hour24Clock={hour24Clock}
-                          dateFormatString={dateFormatString}
+                          readMention={readMention}
+                          renderer={renderer}
+                          onOpen={(threadRootId) => handleOpen(mention.eventId, threadRootId)}
                         />
                       </SequenceCard>
                     </VirtualTile>
@@ -372,7 +384,7 @@ const RoomMentionsContent = forwardRef<
           </Box>
         </Scroll>
       </Box>
-      {!indexMode && !loading && !unavailableReason && !error && (
+      {!indexMode && !loading && !error && (
         <Box
           shrink="No"
           direction="Column"
@@ -435,7 +447,6 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
   const screenSize = useScreenSizeContext();
   const mobile = screenSize === ScreenSize.Mobile || mobileOrTablet();
   const [includeNames, setIncludeNames] = useSetting(settingsAtom, 'recentMentionsIncludeNames');
-  const displayName = useRoomDisplayName(props.room);
   const focusTab = useRef(false);
   const selectTab = (value: boolean) => {
     focusTab.current = true;
@@ -447,11 +458,12 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
     <Menu
       ref={ref}
       className={css.PinMenu}
+      data-testid="mentions-menu"
       style={mobile ? { height: '100%', maxHeight: '100%' } : undefined}
     >
       <RoomMentionsContent
         {...props}
-        key={JSON.stringify([props.room.roomId, includeNames, includeNames ? displayName : null])}
+        key={JSON.stringify([props.room.roomId, includeNames])}
         includeNames={includeNames}
         setIncludeNames={selectTab}
         focusTab={focusTab.current}
