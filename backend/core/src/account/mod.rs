@@ -18,6 +18,8 @@ mod loopback;
 mod matching;
 mod media;
 mod notifications;
+mod presence;
+pub use presence::set_in_background;
 mod profile;
 mod raw;
 mod readers;
@@ -194,6 +196,8 @@ pub(crate) struct Active {
     pub restore: SharedObservable<Option<dirac_protocol::crypto::RestoreProgress>>,
     /// Held while the keys of the backup are being restored.
     pub restoring: tokio::sync::Mutex<()>,
+    /// The checks of other users' presence, and the account's own.
+    pub presence: presence::Presence,
     /// The message search index of this device.
     pub search: Arc<search::SearchIndex>,
     tasks: Tasks,
@@ -537,6 +541,13 @@ impl AccountBackend {
 
     /// Stops syncing. The stores stay. A restore or a login under way ends
     /// first, without starting the account.
+    /// Wakes the account's presence to look at the app's background again.
+    pub(crate) fn wake_presence(&self) {
+        if let Phase::Active(active) = &*self.inner.phase.borrow() {
+            active.presence.woken();
+        }
+    }
+
     pub async fn shutdown(&self) {
         self.inner.close(Closing::ShutDown);
         // A logout or a removal can take a while on a slow homeserver. The
@@ -980,6 +991,8 @@ impl Inner {
                 }
                 Subscribe::ReadersStream(p) => active.readers_stream(p, emitter).await,
                 Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
+                Subscribe::PresenceStream(p) => active.presence_stream(p, emitter).await,
+                Subscribe::OwnPresenceStream(_) => active.own_presence_stream(emitter).await,
                 other => Err(BackendError::bad_request(format!(
                     "{} is not an account stream",
                     other.name()

@@ -22,6 +22,7 @@ import { useAccountDataContent, useRooms } from '../../hooks/useRooms';
 import { AccountDataEvent, MDirectContent } from '../../../types/matrix/accountData';
 import { StateEvent } from '../../../types/matrix/room';
 import { useProfileRoom } from './context';
+import { profileBadge, useUserPresence } from '../../hooks/useUserPresence';
 
 type MemberEvent = {
   sender?: string;
@@ -98,6 +99,7 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
   const server = getMxIdServer(userId);
   const displayName = member?.displayName ?? profile?.displayname;
   const avatarUrl = member?.avatarUrl ?? profile?.avatar_url;
+  const shownPresence = profileBadge(useUserPresence(userId));
 
   const handleMessage = () => {
     // Resolve the existing DM before closing so we can jump straight into it
@@ -128,7 +130,7 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
 
   return (
     <Box direction="Column" data-testid="user-profile">
-      <UserHero userId={userId} avatarUrl={avatarUrl} />
+      <UserHero userId={userId} avatarUrl={avatarUrl} presence={shownPresence} />
       <Box direction="Column" gap="500" style={{ padding: config.space.S400 }}>
         <Box direction="Column" gap="400">
           <Box gap="400" alignItems="Start">
