@@ -700,7 +700,7 @@ export function DisableRecovery({ onClose }: DisableRecoveryProps) {
         {plan.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
             <b>
-              Could not read your key backup from the server:{' '}
+              Could not tell what turning recovery off deletes:{' '}
               {plan.error instanceof Error ? plan.error.message : 'Unexpected Error!'}
             </b>
           </Text>
