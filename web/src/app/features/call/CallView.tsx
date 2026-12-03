@@ -14,8 +14,7 @@ import { ContainerColor } from '../../styles/ContainerColor.css';
 import { PrescreenControls } from './PrescreenControls';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
 import { StateEvent } from '../../../types/matrix/room';
-import { useOldCallServers, useRoomCall } from '../../hooks/useCall';
-import { memberName, useMember } from '../../hooks/useMembers';
+import { useRoomCall } from '../../hooks/useCall';
 import { RoomDetails } from '../../../backend/protocol.gen';
 import { CallMemberRenderer } from './CallMemberCard';
 import * as css from './styles.css';
@@ -256,38 +255,6 @@ function CallRetrying({ message }: { message: string }) {
   );
 }
 
-function MemberName({ roomId, userId }: { roomId: string; userId: string }) {
-  const member = useMember(roomId, userId);
-  return <b>{memberName(member, userId)}</b>;
-}
-
-// Element Call asks each participant's call server for their media at the
-// token endpoint of its current versions only: from a server that has just
-// the older one, it gets nothing, and shows nothing about why. The notice
-// names each device the backend found so, not the person: another of their
-// devices may have media.
-function OldCallServersNotice({ callEmbed }: { callEmbed: CallEmbed }) {
-  const old = useOldCallServers(callEmbed.roomId, callEmbed.call);
-  if (old.length === 0) return null;
-  const hosts = [...new Set(old.map((server) => server.host))].join(', ');
-
-  return (
-    <Box justifyContent="Center" style={{ padding: toRem(4) }}>
-      <Text style={{ color: color.Warning.Main }} size="T200" align="Center">
-        No sound or picture from{' '}
-        {old.map((server, index) => (
-          <React.Fragment key={`${server.userId}|${server.deviceId}`}>
-            {index > 0 && ', '}
-            <MemberName roomId={callEmbed.roomId} userId={server.userId} /> (device{' '}
-            {server.deviceId})
-          </React.Fragment>
-        ))}
-        : that call server ({hosts}) only works with older versions of Element Call.
-      </Text>
-    </Box>
-  );
-}
-
 type CallJoinedProps = {
   containerRef: RefObject<HTMLDivElement | null>;
   joined: boolean;
@@ -300,7 +267,6 @@ function CallJoined({ joined, containerRef, errorMessage, canRetry }: CallJoined
   return (
     <Box grow="Yes" direction="Column">
       <Box grow="Yes" ref={containerRef} />
-      {callEmbed && joined && !errorMessage && <OldCallServersNotice callEmbed={callEmbed} />}
       {errorMessage && <CallErrorBar message={errorMessage} canRetry={canRetry} />}
       {callEmbed && joined && !errorMessage && <CallControls callEmbed={callEmbed} />}
     </Box>

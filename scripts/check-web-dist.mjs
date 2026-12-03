@@ -10,9 +10,10 @@
 //
 // The directory defaults to web/dist.
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { frameScriptProblem } from '../web/element-call/frame-html.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -187,6 +188,37 @@ export function headersProblem(text) {
   return problems.length === 0 ? undefined : `_headers is wrong:\n${problems.join('\n')}`;
 }
 
+/**
+ * Why Element Call's frame in the build is wrong, or nothing: its index.html
+ * must load Dirac's script for older call services (legacy-jwt.js, beside
+ * it) right before Element Call's module entry, once, and the script must be
+ * there (web/element-call/inject.mjs).
+ */
+/**
+ * What is wrong with Element Call's frame in a build, or undefined: Dirac's
+ * script must be a regular file with the repository's content, and the
+ * frame's index.html, read as HTML, must load it once as a plain script right
+ * before Element Call's module entry, with nothing before it that loads code
+ * or names `fetch` (web/element-call/frame-html.mjs).
+ */
+export function frameProblem(
+  directory,
+  source = join(repoRoot, "web/element-call/legacy-jwt.js")
+) {
+  const frame = join(directory, "public/element-call");
+  const index = join(frame, "index.html");
+  if (!existsSync(index))
+    return "Element Call's index.html is missing from the build.";
+  const script = join(frame, "legacy-jwt.js");
+  if (!existsSync(script) || !lstatSync(script).isFile())
+    return "Element Call's legacy-jwt.js is missing from the build, or not a file.";
+  const built = readFileSync(script);
+  if (built.length === 0 || !built.equals(readFileSync(source)))
+    return "Element Call's legacy-jwt.js in the build is not the repository's web/element-call/legacy-jwt.js.";
+  const problem = frameScriptProblem(readFileSync(index, "utf8"), true);
+  return problem ? `${problem}.` : undefined;
+}
+
 export function checkWebDist(directory = join(repoRoot, 'web/dist')) {
   const files = existsSync(directory) ? filesBySize(directory) : [];
   if (files.length === 0)
@@ -198,6 +230,8 @@ export function checkWebDist(directory = join(repoRoot, 'web/dist')) {
     existsSync(headers) ? readFileSync(headers, 'utf8') : undefined
   );
   if (headersError) throw new Error(headersError);
+  const frameError = frameProblem(directory);
+  if (frameError) throw new Error(frameError);
   return largest(files);
 }
 

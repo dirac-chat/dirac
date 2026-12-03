@@ -35,6 +35,7 @@ import { execFileSync } from 'node:child_process';
 import { HIDE_SECRETS, captureFailure, sameSecret } from './support/secrets.mjs';
 import { device, png } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
+import { checkFrame, probeFrame, startOldService } from './support/legacyFrame.mjs';
 import { scrubber } from './support/scrub.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 
@@ -1300,6 +1301,37 @@ const run = async () => {
   `);
   const support = await probe();
   console.log(`call support: ${JSON.stringify(support)}`);
+  // Dirac's script in the packaged Element Call frame, checked without a
+  // call, which this WebKit may not have: loaded before Element Call's
+  // module, and a token request at an older service's missing `/get_token`
+  // is offered at its `/sfu/get`.
+  const old = await startOldService();
+  try {
+    const found = await session.executeAsync(
+      `const done = arguments[arguments.length - 1];
+       const service = arguments[0];
+       const query = new URLSearchParams({
+         roomId: '!frame-check:example.invalid',
+         userId: '@frame-check:example.invalid',
+         deviceId: 'FRAMECHECK',
+       });
+       const frame = document.createElement('iframe');
+       frame.style.display = 'none';
+       frame.addEventListener('load', () => {
+         (${probeFrame.toString()})(frame.contentWindow, service).then(
+           (found) => { frame.remove(); done(found); },
+           (problem) => { frame.remove(); done({ failed: String(problem) }); }
+         );
+       }, { once: true });
+       frame.src = '/public/element-call/index.html?' + query;
+       document.body.appendChild(frame);`,
+      old.url
+    );
+    checkFrame(assert, found, old.requests);
+    console.log('call frame: legacy-jwt.js runs first, /sfu/get is asked after /get_token');
+  } finally {
+    old.close();
+  }
   // The shell gives the page the microphone, the camera and the screen only
   // while it has a call open, and the camera alone while the QR scanner is
   // open, as the app tells it. WebKitGTK gives its fake devices without

@@ -24,9 +24,7 @@ use std::{
 
 use dirac_protocol::{
     BackendError, ErrorCode,
-    calls::{
-        CallParams, CallUpdate, FromWidgetParams, OldCallServer, OldCallServers, RtcTransports,
-    },
+    calls::{CallParams, CallUpdate, FromWidgetParams, RtcTransports},
 };
 use futures_util::{
     StreamExt,
@@ -69,9 +67,6 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct Calls {
     current: Arc<Mutex<Option<Running>>>,
-    /// What each call server was found to answer, with when it was asked
-    /// (`old_call_servers`).
-    servers: Mutex<std::collections::HashMap<String, (u64, Option<bool>)>>,
 }
 
 /// A new call's identifier: random, so that no page can name a call it was
@@ -245,65 +240,6 @@ const WELL_KNOWN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(
 const WELL_KNOWN_MAX_BYTES: usize = 64 * 1024;
 /// How long a call's start waits for the room's member list.
 const MEMBERS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// How long what a call server answers is remembered, in milliseconds.
-const SERVER_REMEMBERED_MS: u64 = 600_000;
-/// The most call servers one look at a room's call asks.
-const SERVERS_ASKED: usize = 8;
-/// How long a call server may take to answer.
-const SERVER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Whether a call server takes only the token requests of older versions
-/// of Element Call, from the HTTP status it answered `/get_token` and
-/// `/sfu/get` with (none when it did not answer, or its answer could not be
-/// read). Any answer but "no such endpoint" means it has the endpoint.
-fn only_older_endpoint(get_token: Option<u16>, sfu_get: Option<u16>) -> Option<bool> {
-    // An endpoint is there when the server answers it as one: a success, or
-    // a refusal of the request (which has no token); missing when it says it
-    // has no such thing. A server error, or no answer, says neither.
-    let there = |status: Option<u16>| match status {
-        Some(404 | 405) => Some(false),
-        Some(status) if (200..500).contains(&status) => Some(true),
-        _ => None,
-    };
-    match (there(get_token), there(sfu_get)) {
-        (Some(true), _) => Some(false),
-        (Some(false), Some(true)) => Some(true),
-        _ => None,
-    }
-}
-
-/// Whether a call server's address is one on the internet, which the native
-/// app may ask without reaching into the network it runs in: HTTPS, at a
-/// name or a public address.
-fn reachable_publicly(url: &url::Url) -> bool {
-    if url.scheme() != "https" {
-        return false;
-    }
-    match url.host() {
-        Some(url::Host::Domain(name)) => {
-            let name = name.trim_end_matches('.').to_ascii_lowercase();
-            name.contains('.') && name != "localhost" && !name.ends_with(".localhost")
-        }
-        Some(url::Host::Ipv4(ip)) => {
-            !(ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_unspecified()
-                || ip.is_broadcast()
-                || ip.is_documentation()
-                || ip.octets()[0] == 100 && (ip.octets()[1] & 0xc0) == 64)
-        }
-        Some(url::Host::Ipv6(ip)) => {
-            !(ip.is_loopback()
-                || ip.is_unspecified()
-                || (ip.segments()[0] & 0xfe00) == 0xfc00
-                || (ip.segments()[0] & 0xffc0) == 0xfe80
-                || ip.to_ipv4_mapped().is_some())
-        }
-        None => false,
-    }
-}
 
 /// Of the devices listed, those in the room's call now (`call_members`).
 fn in_call_now(room: matrix_sdk::Room) -> matrix_sdk::widget::RecipientCheck {
@@ -685,107 +621,6 @@ impl Active {
         call_scope::incoming_allowed(&parsed, room.room_id().as_str(), &devices.devices)
     }
 
-    /// `call.oldServers`: the devices in a room's call whose call server
-    /// takes only the token requests of older versions of Element Call. The
-    /// one the app carries asks only `/get_token`, from the call's frame, and
-    /// gets no media from them; the call view says so.
-    pub(crate) async fn old_call_servers(
-        &self,
-        call_id: &str,
-        asking: &Arc<Connection>,
-    ) -> Result<OldCallServers> {
-        // Only the running call's, for the window that runs it: the servers
-        // asked are those of the devices in that call.
-        let room_id = {
-            let current = self.calls.current.lock().unwrap();
-            match current.as_ref() {
-                Some(running) if running.id == call_id && hosted_by(&running.conn, asking) => {
-                    running.room_id.clone()
-                }
-                _ => return Err(BackendError::not_found("the call is over")),
-            }
-        };
-        let room = self.room(room_id.as_str())?;
-        let own = (self.user_id.to_string(), self.device_id());
-        let devices = call_members::devices_in(&room).await;
-        let mut asked: Vec<(String, Option<bool>)> = Vec::new();
-        let mut members = Vec::new();
-        for device in devices {
-            if (device.user_id.clone(), device.device_id.clone()) == own {
-                continue;
-            }
-            // The device's own call server: the first transport it names.
-            let Some((url, _)) = device.transports.first() else {
-                continue;
-            };
-            let Ok(parsed) = url::Url::parse(url) else {
-                continue;
-            };
-            if !reachable_publicly(&parsed) {
-                continue;
-            }
-            let found = match asked.iter().find(|(u, _)| u == url) {
-                Some((_, found)) => *found,
-                None if asked.len() < SERVERS_ASKED => {
-                    let found = self.server_answers(url).await;
-                    asked.push((url.clone(), found));
-                    found
-                }
-                None => None,
-            };
-            if found == Some(true) {
-                members.push(OldCallServer {
-                    user_id: device.user_id,
-                    device_id: device.device_id,
-                    host: parsed.host_str().unwrap_or_default().to_owned(),
-                });
-            }
-        }
-        Ok(OldCallServers { members })
-    }
-
-    /// What a call server answers ([`only_older_endpoint`]), remembered for
-    /// a while.
-    async fn server_answers(&self, url: &str) -> Option<bool> {
-        let now: u64 = matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
-            .get()
-            .into();
-        if let Some((at, found)) = self.calls.servers.lock().unwrap().get(url)
-            && now.saturating_sub(*at) < SERVER_REMEMBERED_MS
-        {
-            return *found;
-        }
-        let base = url.trim_end_matches('/');
-        let status = async |path: &str| {
-            // An empty request: refused for its missing token by a server
-            // that has the endpoint, and nothing is asked of it.
-            let asked = self
-                .client
-                .http_client()
-                .raw()
-                .post(format!("{base}{path}"))
-                .header("content-type", "application/json")
-                .body("{}")
-                .send();
-            match matrix_sdk::timeout::timeout(asked, SERVER_PATIENCE).await {
-                Ok(Ok(response)) => Some(response.status().as_u16()),
-                _ => None,
-            }
-        };
-        let get_token = status("/get_token").await;
-        // The older endpoint is asked only of a server that says it lacks
-        // the current one.
-        let sfu_get = match get_token {
-            Some(404 | 405) => status("/sfu/get").await,
-            _ => None,
-        };
-        let found = only_older_endpoint(get_token, sfu_get);
-        let mut servers = self.calls.servers.lock().unwrap();
-        servers.retain(|_, (at, _)| now.saturating_sub(*at) < SERVER_REMEMBERED_MS);
-        servers.insert(url.to_owned(), (now, found));
-        found
-    }
-
     /// `call.transports`: the homeserver's RTC transports (MSC4143), or the
     /// `.well-known` ones when the homeserver has no LiveKit transport, or
     /// fails to say.
@@ -1055,7 +890,10 @@ fn not_implemented(error: &BackendError) -> bool {
 
 /// Whether a transport is LiveKit's, in a shape Element Call can use: a JWT
 /// service, an SFU address (MSC4195), or both, each it names a web address
-/// Element Call can reach.
+/// Element Call can reach. An address with a query, a fragment or user info
+/// is refused: Element Call appends its endpoints to the address as text, so
+/// they would land in the query or the fragment, outside the path that
+/// Element Call's frame recognizes a token request by.
 fn is_livekit(transport: &Value) -> bool {
     let kind = transport.get("type").and_then(Value::as_str);
     // None when the transport does not name it; whether it is good otherwise.
@@ -1065,7 +903,14 @@ fn is_livekit(transport: &Value) -> bool {
             value
                 .as_str()
                 .and_then(|text| url::Url::parse(text).ok())
-                .is_some_and(|url| schemes.contains(&url.scheme()) && url.host().is_some()),
+                .is_some_and(|url| {
+                    schemes.contains(&url.scheme())
+                        && url.host().is_some()
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                }),
         )
     };
     let service = address("livekit_service_url", &["https", "http"]);
@@ -1599,12 +1444,22 @@ mod tests {
                 "url": "nonsense"
             }),
             json!({ "type": "m.livekit", "url": "file:///etc/passwd" }),
+            json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org/svc?v=1" }),
+            json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org/svc?" }),
+            json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org/svc#part" }),
+            json!({ "type": "livekit", "livekit_service_url": "https://who@jwt.example.org" }),
+            json!({ "type": "livekit", "livekit_service_url": "https://who:secret@jwt.example.org" }),
+            json!({ "type": "m.livekit", "url": "wss://sfu.example.org/?room=1" }),
         ] {
             assert!(!is_livekit(&broken), "{broken}");
             assert_eq!(usable(vec![broken]), Vec::<Value>::new());
         }
         assert!(is_livekit(
             &json!({ "type": "m.livekit", "url": "wss://sfu.example.org", "server_name": "example.org" })
+        ));
+        // A service under a path is fine.
+        assert!(is_livekit(
+            &json!({ "type": "livekit", "livekit_service_url": "https://example.org/livekit/jwt" })
         ));
     }
 
@@ -1685,24 +1540,6 @@ mod tests {
     }
 
     #[test]
-    fn a_call_server_that_has_only_the_older_token_endpoint_is_told_apart() {
-        // A current server refuses the empty request; an older one has no
-        // such endpoint and refuses it at the other.
-        assert_eq!(only_older_endpoint(Some(400), None), Some(false));
-        assert_eq!(only_older_endpoint(Some(401), Some(404)), Some(false));
-        assert_eq!(only_older_endpoint(Some(404), Some(400)), Some(true));
-        assert_eq!(only_older_endpoint(Some(405), Some(401)), Some(true));
-        // What does not say the current endpoint is missing says nothing:
-        // no answer, or a server error, at either.
-        assert_eq!(only_older_endpoint(None, Some(400)), None);
-        assert_eq!(only_older_endpoint(Some(404), Some(500)), None);
-        assert_eq!(only_older_endpoint(Some(502), Some(400)), None);
-        assert_eq!(only_older_endpoint(None, None), None);
-        assert_eq!(only_older_endpoint(Some(404), Some(404)), None);
-        assert_eq!(only_older_endpoint(Some(404), None), None);
-    }
-
-    #[test]
     fn a_discovery_that_offers_nothing_leaves_nothing_offered() {
         let mut scope = Scope::default();
         let own = "@me:example.org";
@@ -1715,31 +1552,6 @@ mod tests {
         let answer = transports_answer(&mut scope, &[], own);
         assert!(answer.get("rtc_transports").is_none());
         assert_eq!(scope.offered_count(), 0);
-    }
-
-    #[test]
-    fn only_a_call_server_on_the_internet_is_asked() {
-        let asked = |url: &str| reachable_publicly(&url::Url::parse(url).unwrap());
-        assert!(asked("https://jwt.example.org/"));
-        assert!(asked("https://203.0.114.7/livekit"));
-        for not in [
-            "http://jwt.example.org",
-            "https://localhost:8080",
-            "https://router",
-            "https://jwt.localhost",
-            "https://127.0.0.1",
-            "https://10.1.2.3",
-            "https://172.16.0.1",
-            "https://169.254.1.1",
-            "https://100.64.0.1",
-            "https://0.0.0.0",
-            "https://[::1]",
-            "https://[fd00::1]",
-            "https://[fe80::1]",
-            "https://[::ffff:10.0.0.1]",
-        ] {
-            assert!(!asked(not), "{not}");
-        }
     }
 
     #[test]

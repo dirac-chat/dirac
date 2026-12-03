@@ -7,6 +7,7 @@ import { VitePWA } from 'vite-plugin-pwa';
 import fs from 'fs';
 import path from 'path';
 import buildConfig from './build.config.ts';
+import { withLegacyJwt } from './element-call/inject.mjs';
 
 // Each target keeps its path below the matched base: `stripBase` drops the
 // leading directories so the files land where the app asks for them.
@@ -19,12 +20,21 @@ const copyFiles = {
       src: [
         'node_modules/@element-hq/element-call-embedded/dist/**/*',
         '!node_modules/@element-hq/element-call-embedded/dist/**/*.map',
+        '!node_modules/@element-hq/element-call-embedded/dist/index.html',
       ],
       dest: 'public/element-call',
       rename: { stripBase: 4 },
     },
+    // Its index.html with Dirac's script for older call services before its
+    // module entry (element-call/inject.mjs), and the script beside it.
     {
-      src: 'element-call/config.json',
+      src: 'node_modules/@element-hq/element-call-embedded/dist/index.html',
+      dest: 'public/element-call',
+      rename: { stripBase: true },
+      transform: withLegacyJwt,
+    },
+    {
+      src: ['element-call/config.json', 'element-call/legacy-jwt.js'],
       dest: 'public/element-call',
       rename: { stripBase: true },
     },
