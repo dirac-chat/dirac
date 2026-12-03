@@ -13,7 +13,12 @@ import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { useAccount, useCommand } from '../../../../backend/hooks';
-import { canChangeJoinRule, restrictedAllow } from './restrictedAllow';
+import { AccessIO, canChangeJoinRule, joinRulesToSave } from './restrictedAllow';
+import {
+  homeserverRoomState,
+  homeserverStateReader,
+  isForbidden,
+} from '../../../utils/homeserverState';
 import { useRoomStateContent, useSendRoomState, useSettingsRoom } from '../settingsRoom';
 import { StateEvent } from '../../../../types/matrix/room';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -90,31 +95,24 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
   const [submitState, submit] = useAsyncCallback(
     useCallback(
       async (joinRule: ExtendedJoinRules) => {
-        const allow: RestrictedRoomAllowContent[] = [];
-        if (joinRule === JoinRule.Restricted || joinRule === 'knock_restricted') {
-          // Who the room names as its parents is read now, not taken from
-          // what had arrived when the page opened.
-          const parents = await restrictedAllow(
-            () => command('room.getState', { roomId, type: StateEvent.SpaceParent }),
-            roomIdToParents.get(roomId),
-            spaceId,
-            subspaces
-          );
-          parents.forEach((parentRoomId) => {
-            allow.push({
-              type: 'm.room_membership',
-              room_id: parentRoomId,
-            });
-          });
-        }
-
-        const c: RoomJoinRulesContent = {
-          join_rule: joinRule,
+        // Everything the new rule is built on is read from the homeserver
+        // now, not taken from what had synced when the page opened.
+        const readState = homeserverStateReader(command);
+        const readRoomState = homeserverRoomState(command);
+        const io: AccessIO = {
+          readParents: async () =>
+            (await readRoomState(roomId)).filter((event) => event.type === StateEvent.SpaceParent),
+          readChild: (parentId) =>
+            readState(parentId, StateEvent.SpaceChild, roomId).catch((error) => {
+              if (isForbidden(error)) return null;
+              throw error;
+            }),
+          readJoinRules: () => readState(roomId, StateEvent.RoomJoinRules, ''),
         };
-        if (allow.length > 0) c.allow = allow;
-        await sendState(StateEvent.RoomJoinRules, c);
+        const next = await joinRulesToSave(io, joinRule, spaceId, subspaces);
+        await sendState(StateEvent.RoomJoinRules, next as RoomJoinRulesContent);
       },
-      [sendState, roomId, roomIdToParents, command, spaceId, subspaces]
+      [sendState, roomId, command, spaceId, subspaces]
     )
   );
 
@@ -140,7 +138,10 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
             labels={labels}
             rules={joinRules}
             value={rule}
-            onChange={submit}
+            // A failure shows below, from the state.
+            onChange={(joinRule) => {
+              submit(joinRule).catch(() => undefined);
+            }}
             disabled={!canEdit || submitting}
             changing={submitting}
           />

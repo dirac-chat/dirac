@@ -293,6 +293,31 @@ const run = async (page) => {
   await page.keyboard.press('Escape');
   await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
 
+  // A room that names as its parent a space the account is not in: the
+  // account cannot check that the space lists it, and the space the
+  // settings were opened in is not put in its place.
+  const wreck = await friend.createRoom({
+    name: 'Wreck',
+    preset: 'private_chat',
+    creation_content: SPACE,
+  });
+  const keel = await me.createRoom({ name: 'Keel', preset: 'private_chat' });
+  await me.setState(fleet, 'm.space.child', keel, { via: [me.server] });
+  await friend.setState(wreck, 'm.space.child', keel, { via: [me.server] });
+  await me.setState(keel, 'm.space.parent', wreck, { via: [me.server] });
+  await navRow(keel).first().waitFor(PATIENCE);
+  await navRow(keel).first().hover();
+  await button('Room options', navRow(keel).first()).click();
+  await menuItem('Room Settings').click();
+  await page.getByText('Room Access', { exact: true }).waitFor(PATIENCE);
+  await button('Invite Only').click();
+  await menuItem('Space Members').click();
+  await page.getByText(/could be checked to list it/).waitFor(PATIENCE);
+  const keelRules = await stateOf(keel, 'm.room.join_rules');
+  assert.equal(keelRules?.join_rule, 'invite', `access stays: ${JSON.stringify(keelRules)}`);
+  await page.keyboard.press('Escape');
+  await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
+
   // With the developer tools turned on, the space's menu opens its timeline.
   await page.evaluate(() => {
     const stored = JSON.parse(localStorage.getItem('settings') ?? '{}');

@@ -1,75 +1,118 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getRoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
-import { canChangeJoinRule, restrictedAllow } from './restrictedAllow';
+import {
+  AccessIO,
+  allowedSpaces,
+  canChangeJoinRule,
+  JoinRulesContent,
+  joinRulesToSave,
+} from './restrictedAllow';
 
 const VIA = { via: ['example.org'] };
-const listedIn = new Set(['!guild', '!wing']);
+const member = (roomId: string) => ({ type: 'm.room_membership', room_id: roomId });
 
-test('the parents the room names now are the ones allowed', async () => {
-  const allow = await restrictedAllow(
-    async () => [{ state_key: '!wing', content: VIA }],
-    listedIn,
-    '!guild',
-    ['!wing']
-  );
-  assert.deepEqual(allow, ['!wing']);
+/** The homeserver as it is at the save. */
+const homeserver = (state: {
+  parents?: Record<string, unknown>;
+  /** What each space says about the room; `null` for a space the account is not in. */
+  children?: Record<string, unknown>;
+  rules?: JoinRulesContent;
+  failing?: boolean;
+}): AccessIO => ({
+  readParents: async () => {
+    if (state.failing) throw new Error('timed out');
+    return Object.entries(state.parents ?? {}).map(([key, content]) => ({
+      state_key: key,
+      content,
+    }));
+  },
+  readChild: async (spaceId) =>
+    (state.children ?? {})[spaceId] as Awaited<ReturnType<AccessIO['readChild']>>,
+  readJoinRules: async () => state.rules,
 });
 
-test('a room that names no parent takes the open space and the spaces below it', async () => {
-  const allow = await restrictedAllow(async () => [], listedIn, '!guild', ['!wing']);
-  assert.deepEqual(allow, ['!wing', '!guild']);
+test('the parents the room names, and that list it, are the ones allowed', async () => {
+  const io = homeserver({
+    parents: { '!wing': VIA, '!annex': VIA },
+    children: { '!wing': VIA, '!guild': VIA, '!annex': {} },
+  });
+  // The settings were opened in the guild, which lists the room, but the room
+  // names the wing: the guild gets no entry. The annex removed its link.
+  assert.deepEqual(await allowedSpaces(io, '!guild', ['!wing']), ['!wing']);
 });
 
-test('the parents are read when the rule is saved, and a failed read saves nothing', async () => {
-  let reads = 0;
-  const read = async () => {
-    reads += 1;
-    return [{ state_key: '!wing', content: VIA }];
-  };
-  await restrictedAllow(read, listedIn, '!guild', []);
-  assert.equal(reads, 1);
+test('a room that names no parent takes the open space and the spaces below it that list it', async () => {
+  const io = homeserver({ children: { '!wing': VIA, '!guild': VIA, '!far': {} } });
+  assert.deepEqual(await allowedSpaces(io, '!guild', ['!wing', '!far']), ['!wing', '!guild']);
+});
+
+test('a cleared, redacted or serverless parent event names no space', async () => {
+  const io = homeserver({
+    parents: { '!guild': {}, '!wing': { via: ['not a server'] } },
+    children: { '!guild': VIA, '!wing': VIA },
+  });
+  assert.deepEqual(await allowedSpaces(io, '!guild', []), ['!guild']);
+});
+
+test('a parent in a space the account cannot see is not allowed, nor is another space put in its place', async () => {
+  const io = homeserver({
+    parents: { '!hidden': VIA },
+    children: { '!hidden': null, '!guild': VIA },
+  });
+  await assert.rejects(allowedSpaces(io, '!guild', []), /could be checked to list it/);
+});
+
+test('a rule that would let no space in is refused', async () => {
   await assert.rejects(
-    restrictedAllow(
-      async () => {
-        throw new Error('timed out');
-      },
-      listedIn,
-      '!guild',
-      []
-    ),
+    allowedSpaces(homeserver({ children: { '!guild': {} } }), '!guild', []),
+    /in no space whose members it could let in/
+  );
+});
+
+test('a read that fails saves nothing', async () => {
+  await assert.rejects(
+    joinRulesToSave(homeserver({ failing: true }), 'restricted', '!guild', []),
     /timed out/
   );
 });
 
-test('a cleared or redacted parent event names no space', async () => {
-  const allow = await restrictedAllow(
-    async () => [
-      { state_key: '!guild', content: {} },
-      { state_key: '!wing', content: { via: [''] } },
-    ],
-    listedIn,
-    '!guild',
-    ['!wing']
-  );
-  // Neither parent is valid, so it is as if the room named none.
-  assert.deepEqual(allow, ['!wing', '!guild']);
+test('the saved rule keeps what the homeserver has, and adds only the spaces it is about', async () => {
+  const other = { type: 'org.example.grant', room_id: '!x' };
+  const io = homeserver({
+    parents: { '!wing': VIA },
+    children: { '!wing': VIA },
+    rules: {
+      join_rule: 'restricted',
+      allow: [member('!elsewhere'), other],
+      'org.example.note': 'kept',
+    },
+  });
+  assert.deepEqual(await joinRulesToSave(io, 'knock_restricted', '!guild', []), {
+    join_rule: 'knock_restricted',
+    allow: [member('!elsewhere'), other, member('!wing')],
+    'org.example.note': 'kept',
+  });
 });
 
-test('a restricted rule that would let no space in is refused', async () => {
-  await assert.rejects(
-    restrictedAllow(
-      async () => [{ state_key: '!elsewhere', content: VIA }],
-      listedIn,
-      undefined,
-      []
-    ),
-    /in no space whose members it could let in/
-  );
-  await assert.rejects(
-    restrictedAllow(async () => [{ state_key: '!guild', content: {} }], new Set(), '!guild', []),
-    /left as it was/
-  );
+test('entries left from a rule that was not in force are not brought into force', async () => {
+  const io = homeserver({
+    parents: { '!wing': VIA },
+    children: { '!wing': VIA },
+    rules: { join_rule: 'invite', allow: [member('!old')] },
+  });
+  assert.deepEqual(await joinRulesToSave(io, 'restricted', '!guild', []), {
+    join_rule: 'restricted',
+    allow: [member('!wing')],
+  });
+});
+
+test('a rule that does not follow spaces changes only the rule', async () => {
+  const io = homeserver({ rules: { join_rule: 'restricted', allow: [member('!wing')] } });
+  assert.deepEqual(await joinRulesToSave(io, 'invite', '!guild', []), {
+    join_rule: 'invite',
+    allow: [member('!wing')],
+  });
 });
 
 test('who may change the join rule is decided by the join rule event, not history visibility', () => {

@@ -2,40 +2,93 @@ import { StateEvent } from '../../../../types/matrix/room';
 import { RoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
 import { ChildContent, isListed } from '../../lobby/spaceChildren';
 
-type StateEvents = Array<{ state_key?: unknown; content?: unknown }>;
+type AllowEntry = { type?: unknown; room_id?: unknown; [key: string]: unknown };
+
+export type JoinRulesContent = {
+  join_rule?: string;
+  allow?: AllowEntry[];
+  [key: string]: unknown;
+};
 
 /**
- * The spaces whose members may join a room under a restricted rule, worked
- * out when the rule is saved: the spaces the room names as its parents, as
- * they are now, that list the room too. A room that names none takes the
- * space the settings were opened in, and the spaces below it, that list it.
- * A parent event without servers to join through, cleared or redacted, names
- * nothing. A rule that would let no space in is refused, not saved.
+ * What saving a room's access reads, all from the homeserver at the time of
+ * the save. A read that fails rejects, and nothing is saved.
  */
-export const restrictedAllow = async (
-  readParents: () => Promise<unknown>,
-  roomParents: ReadonlySet<string> | undefined,
+export type AccessIO = {
+  /** The room's `m.space.parent` events, whole. */
+  readParents(): Promise<Array<{ state_key?: unknown; content?: unknown }>>;
+  /**
+   * A space's child event for the room: `undefined` when there is none, and
+   * `null` when the account may not see the space's state (it is not in it).
+   */
+  readChild(spaceId: string): Promise<ChildContent | undefined | null>;
+  /** The room's join rule as it is now; `undefined` when it has none. */
+  readJoinRules(): Promise<JoinRulesContent | undefined>;
+};
+
+const MEMBERSHIP = 'm.room_membership';
+export const followsSpaces = (joinRule: unknown): boolean =>
+  joinRule === 'restricted' || joinRule === 'knock_restricted';
+
+/**
+ * The spaces whose members may join the room under a restricted rule. They
+ * are the spaces the room names as its parents, with a valid server to join
+ * through, that list the room in turn. A parent whose space the account
+ * cannot see is left out: that it lists the room cannot be checked. Only a
+ * room that names no parent at all takes the space the settings were opened
+ * in, and the spaces below it, that list it.
+ */
+export const allowedSpaces = async (
+  io: AccessIO,
   spaceId: string | undefined,
   subspaces: readonly string[]
 ): Promise<string[]> => {
-  const events = (await readParents()) as StateEvents;
-  const parents = events
+  const named = (await io.readParents())
     .filter((event) => isListed(event?.content as ChildContent | undefined))
     .map((event) => event?.state_key)
-    .filter((parentId): parentId is string => typeof parentId === 'string')
-    .filter((parentId) => roomParents?.has(parentId));
-  if (parents.length === 0 && spaceId && roomParents) {
-    subspaces
-      .filter((subspaceId) => roomParents.has(subspaceId))
-      .forEach((subspaceId) => parents.push(subspaceId));
-    if (roomParents.has(spaceId)) parents.push(spaceId);
-  }
-  if (parents.length === 0) {
+    .filter((parentId): parentId is string => typeof parentId === 'string' && parentId !== '');
+  const candidates = named.length > 0 ? named : [...subspaces, ...(spaceId ? [spaceId] : [])];
+  const listing = await Promise.all(
+    candidates.map(async (candidate) => isListed((await io.readChild(candidate)) ?? undefined))
+  );
+  const allowed = candidates.filter((_, index) => listing[index]);
+  if (allowed.length === 0) {
     throw new Error(
-      'This room is in no space whose members it could let in, so its access was left as it was.'
+      named.length > 0
+        ? 'None of the spaces this room names as its parents could be checked to list it, so its access was left as it was.'
+        : 'This room is in no space whose members it could let in, so its access was left as it was.'
     );
   }
-  return parents;
+  return allowed;
+};
+
+/**
+ * The join rule to save, built on the one the homeserver has now: only the
+ * rule and, for a rule that follows the room's spaces, the entries for those
+ * spaces change. Every other field, and every other allow entry of a rule
+ * that already followed its spaces, is kept.
+ */
+export const joinRulesToSave = async (
+  io: AccessIO,
+  joinRule: string,
+  spaceId: string | undefined,
+  subspaces: readonly string[]
+): Promise<JoinRulesContent> => {
+  const spaces = followsSpaces(joinRule) ? await allowedSpaces(io, spaceId, subspaces) : [];
+  const now = (await io.readJoinRules()) ?? {};
+  const content: JoinRulesContent = { ...now, join_rule: joinRule };
+  if (followsSpaces(joinRule)) {
+    // Entries of a rule that did not follow its spaces were not in force:
+    // they are not brought into force by this change.
+    const kept = followsSpaces(now.join_rule) && Array.isArray(now.allow) ? [...now.allow] : [];
+    spaces.forEach((space) => {
+      if (!kept.some((entry) => entry?.type === MEMBERSHIP && entry.room_id === space)) {
+        kept.push({ type: MEMBERSHIP, room_id: space });
+      }
+    });
+    content.allow = kept;
+  }
+  return content;
 };
 
 /** Whether someone may change who can join a room. */

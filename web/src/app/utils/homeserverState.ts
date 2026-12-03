@@ -41,3 +41,22 @@ export const homeserverStateReader =
       throw error;
     }
   };
+
+/** Every state event of a room, whole, as the homeserver has it now. */
+export const homeserverRoomState =
+  (command: RawRequest) =>
+  async (
+    roomId: string
+  ): Promise<Array<{ type?: unknown; state_key?: unknown; content?: unknown }>> => {
+    const events = await command('raw.request', {
+      method: 'GET',
+      path: `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state`,
+      query: [],
+    });
+    if (!Array.isArray(events)) throw new Error('the homeserver sent no state');
+    return events;
+  };
+
+/** Whether a read was refused because the account may not see the room. */
+export const isForbidden = (error: unknown): boolean =>
+  error instanceof BackendError && error.errcode === ErrorCode.M_FORBIDDEN;
