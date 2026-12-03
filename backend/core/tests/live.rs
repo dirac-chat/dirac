@@ -2084,6 +2084,105 @@ async fn emoji_follow_the_account(first: &mut Ui, second: &mut Ui, account: &str
             withdrawn,
         )
         .await;
+
+    // A message deleted no longer counts.
+    first
+        .request::<p::TimelineSend>(
+            Some(account),
+            SendParams {
+                room_id: room_id.to_owned(),
+                focus: Focus::Live,
+                content: json!({ "msgtype": "m.text", "body": "🦄 a unicorn" }),
+                event_type: None,
+                reply_to: None,
+                txn_id: None,
+            },
+        )
+        .await;
+    let timeline = first
+        .subscribe::<p::Timeline>(Some(account), live_timeline(room_id))
+        .await;
+    let unicorn = first
+        .wait(timeline, "the unicorn to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| *body == "🦄 a unicorn" && item["eventId"].is_string())
+                .and_then(|(item, _)| item["id"].as_str().map(ToOwned::to_owned))
+        })
+        .await;
+    let has_unicorn =
+        |r: &support::Replica| recent_keys(r, "message").iter().any(|key| key == "🦄");
+    first
+        .wait(mine, "the unicorn to be learned", |r| {
+            has_unicorn(r).then_some(())
+        })
+        .await;
+    first
+        .request::<p::TimelineRedact>(
+            Some(account),
+            RedactParams {
+                room_id: room_id.to_owned(),
+                focus: Focus::Live,
+                item_id: unicorn,
+                reason: None,
+            },
+        )
+        .await;
+    first
+        .wait(mine, "the deleted unicorn to stop counting", |r| {
+            (!has_unicorn(r)).then_some(())
+        })
+        .await;
+    second
+        .wait(theirs, "the deleted unicorn to stop counting there", |r| {
+            (!has_unicorn(r) && !recent_keys(r, "message").is_empty()).then_some(())
+        })
+        .await;
+
+    // The homeserver holds the journals of both devices, and cannot read
+    // them.
+    async fn account_data(ui: &mut Ui, account: &str, event_type: &str) -> Value {
+        ui.request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!("/_matrix/client/v3/user/{account}/account_data/{event_type}"),
+                query: None,
+                body: None,
+            },
+        )
+        .await
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let writers = loop {
+        let index = account_data(first, account, "chat.dirac.emoji_usage").await;
+        let writers: Vec<String> = index["writers"]
+            .as_array()
+            .map(|w| {
+                w.iter()
+                    .filter_map(|w| w.as_str().map(ToOwned::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if writers.len() == 2 {
+            break writers;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the index never named both devices: {index}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    };
+    for writer in writers {
+        let journal =
+            account_data(first, account, &format!("chat.dirac.emoji_usage.{writer}")).await;
+        assert!(journal["data"]["ciphertext"].is_string(), "{journal}");
+        let text = journal.to_string();
+        // Event IDs start with `$`, which base64 never has.
+        for plain in ["🎉", "👍", "🦄", "$"] {
+            assert!(!text.contains(plain), "{plain} in the journal: {text}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
