@@ -23,6 +23,7 @@ use matrix_sdk::{
     Client, SessionChange, SessionMeta, SessionTokens, ThreadingSupport,
     authentication::matrix::MatrixSession,
     config::RequestConfig,
+    cross_process_lock::CrossProcessLockConfig,
     encryption::{BackupDownloadStrategy, EncryptionSettings},
     executor::spawn,
     ruma::api::client::{
@@ -517,7 +518,16 @@ impl Inner {
                 auto_enable_cross_signing: true,
                 backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
                 auto_enable_backups: true,
-            });
+            })
+            // Each client holds the stores' cross-process locks under a name
+            // of its own. Under a shared name, a client would take another's
+            // lease as its own: one still letting go of the stores while the
+            // next one opens them, or any second process on them, would write
+            // at the same time.
+            .cross_process_store_config(CrossProcessLockConfig::multi_process(format!(
+                "dirac-{}",
+                random_id()
+            )));
         #[cfg(not(target_family = "wasm"))]
         let builder = {
             crate::transport::check(homeserver)?;
@@ -2099,6 +2109,28 @@ pub(super) mod tests {
             logouts_answered,
             events,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_client_on_the_stores_holds_their_locks_under_its_own_name() {
+        let homeserver = fake::homeserver(|received| {
+            fake::basics(received)
+                .unwrap_or_else(|| (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })))
+        })
+        .await;
+        let (account, _claims, dir) = test_account(&homeserver).await;
+
+        let holder = |client: &Client| match client.cross_process_lock_config() {
+            CrossProcessLockConfig::MultiProcess { holder_name } => holder_name.clone(),
+            CrossProcessLockConfig::SingleProcess => panic!("the stores are shared"),
+        };
+        let first = account.inner.build_client(&homeserver).await.unwrap();
+        let second = account.inner.build_client(&homeserver).await.unwrap();
+
+        assert_ne!(holder(&first), holder(&second));
+        assert!(holder(&first).starts_with("dirac-"), "{}", holder(&first));
+        drop((first, second));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     async fn test_account(homeserver: &str) -> (AccountBackend, Arc<Recorded>, std::path::PathBuf) {
