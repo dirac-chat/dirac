@@ -175,13 +175,13 @@ class FakeBackend implements Transport {
     return undefined;
   }
 
-  /** Sends the index's state again to whoever watches it. */
-  changed() {
+  /** Sends the stream's state again to whoever watches it: the index's by default. */
+  changed(stream = 'searchIndex') {
     this.subs.forEach((sub, id) => {
-      if (sub.stream !== 'searchIndex') return;
+      if (sub.stream !== stream) return;
       const seq = sub.seq + 1;
       this.subs.set(id, { ...sub, seq });
-      this.onMessage({ t: 'snap', sub: id, seq, data: this.state() });
+      this.onMessage({ t: 'snap', sub: id, seq, data: this.snapshot(stream) });
     });
   }
 
@@ -262,8 +262,17 @@ const grow = (roomId: string, count: number) => {
 };
 
 document.body.classList.add(configClass, varsClass, ...LightTheme.classNames);
+/** Renames a room, as a sync would while the page is open. */
+const rename = (roomId: string, name: string) => {
+  const fixture = fixtures.find((f) => f.id === roomId);
+  if (!fixture) return;
+  fixture.name = name;
+  backend.changed('rooms');
+};
+
 const searchHarness = {
   grow,
+  rename,
   roomStatus: (roomId: string) => backend.index.get(roomId) ?? null,
   longName: LONG_NAME,
 };

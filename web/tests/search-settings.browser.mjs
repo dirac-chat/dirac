@@ -102,6 +102,11 @@ try {
       await page.getByText('35 indexed messages').waitFor({ timeout: 5000 });
       assert.deepEqual(await rowNames(page), ['!e-indexed:test', '!o-stale:test']);
 
+      // A room renamed while the list is open shows its new name.
+      await page.getByText('Echo indexed', { exact: true }).waitFor();
+      await page.evaluate(() => window.searchHarness.rename('!e-indexed:test', 'Echo renamed'));
+      await page.getByText('Echo renamed', { exact: true }).waitFor({ timeout: 5000 });
+
       // Open the picker; Escape (desktop) or Back (mobile) closes only the picker.
       const indexButton = page.getByRole('button', { name: 'Index a Room', exact: true });
       const search = page.getByPlaceholder('Search encrypted rooms and DMs…');

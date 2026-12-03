@@ -18,7 +18,7 @@ import { SequenceCard } from '../../../components/sequence-card';
 import { SettingTile } from '../../../components/setting-tile';
 import { useCommand } from '../../../../backend/hooks';
 import type { IndexedRoom } from '../../../../backend/protocol.gen';
-import { useRooms } from '../../../hooks/useRooms';
+import { useRooms, useRoomSummary } from '../../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
@@ -51,7 +51,7 @@ type IndexedRoomsSectionProps = {
 };
 
 type IndexedRoomRowProps = {
-  status: IndexedRoomsSectionProps['rooms'][number] & { name: string };
+  status: IndexedRoomsSectionProps['rooms'][number];
   toggling: boolean;
   deleting: boolean;
   toggleError?: string;
@@ -106,6 +106,8 @@ function IndexedRoomRow({
   const shownError = toggleError ?? status.error;
 
   const layout = useRowLayout();
+  // Follows a rename while the list is open.
+  const name = useRoomSummary(status.roomId)?.name ?? status.roomId;
 
   return (
     <Box
@@ -117,8 +119,8 @@ function IndexedRoomRow({
     >
       <Box style={layout.grid}>
         <Box direction="Column" gap="100" style={{ minWidth: 0, ...layout.info }}>
-          <Text size="T300" truncate title={status.name}>
-            {status.name}
+          <Text size="T300" truncate title={name}>
+            {name}
           </Text>
           {/* An error replaces the count so the row keeps its height. */}
           {shownError ? (
@@ -254,24 +256,11 @@ function IndexedRoomsSection({
   onToggleBackfetch,
   onDeleteRoom,
 }: IndexedRoomsSectionProps) {
-  const roomStore = useRooms();
-
-  const roomItems = useMemo(
-    () =>
-      rooms.map((status) => {
-        const room = roomStore.get(status.roomId);
-        return {
-          ...status,
-          name: room?.name ?? status.roomId,
-        };
-      }),
-    [roomStore, rooms]
-  );
   const pageStart = totalRooms === 0 ? 0 : page * pageSize + 1;
   const pageEnd = Math.min((page + 1) * pageSize, totalRooms);
   const hasPrevPage = page > 0;
   const hasNextPage = pageEnd < totalRooms;
-  const placeholderCount = Math.max(0, pageSize - roomItems.length);
+  const placeholderCount = Math.max(0, pageSize - rooms.length);
   const placeholderSlots = Array.from(
     { length: placeholderCount },
     (_value, offset) => `slot-${offset + 1}`
@@ -301,7 +290,7 @@ function IndexedRoomsSection({
         <Spinner size="200" variant="Secondary" />
       </Box>
     );
-  } else if (roomItems.length === 0) {
+  } else if (rooms.length === 0) {
     content = (
       <Box
         direction="Column"
@@ -319,7 +308,7 @@ function IndexedRoomsSection({
   } else {
     content = (
       <Box direction="Column" gap="200">
-        {roomItems.map((status) => (
+        {rooms.map((status) => (
           <IndexedRoomRow
             key={status.roomId}
             status={status}

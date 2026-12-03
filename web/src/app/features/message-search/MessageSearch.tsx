@@ -1,4 +1,12 @@
-import React, { RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   Text,
   Box,
@@ -20,7 +28,7 @@ import { useSearchParams } from 'react-router-dom';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page';
 import { SettingsModal } from '../../components/SettingsModal';
 import { useRooms } from '../../hooks/useRooms';
-import { useAccount, useStreamValue } from '../../../backend/hooks';
+import { useAccount, useReplica, useStreamValue } from '../../../backend/hooks';
 import { searchCountKey, searchKey } from './searchKeys';
 import { _SearchPathSearchParams } from '../../pages/paths';
 import { useSetting } from '../../state/hooks/settings';
@@ -58,6 +66,41 @@ const SEARCH_MODE_STORAGE_KEY = 'message_search_mode';
 const ENCRYPTED_COUNT_STORAGE_KEY = 'message_search_encrypted_show_count';
 
 type SearchMode = 'unencrypted' | 'encrypted';
+
+type RoomKind = { encrypted: boolean; isSpace: boolean };
+
+/**
+ * Whether each room is encrypted and whether it is a space: what decides
+ * which search a room goes to. A new copy comes only when one of them
+ * changes, or a room comes or goes, not with every new message.
+ */
+const useRoomKinds = (): ReadonlyMap<string, RoomKind> => {
+  const replica = useReplica();
+  const account = useAccount();
+  const store = useMemo(() => replica.store('rooms', {}, account), [replica, account]);
+  const get = useCallback(
+    () =>
+      store
+        .all()
+        .map((room) => `${room.roomId} ${room.encrypted} ${room.isSpace}`)
+        .join('\n'),
+    [store]
+  );
+  const key = useSyncExternalStore(store.subscribe, get);
+  return useMemo(
+    () =>
+      new Map(
+        key
+          .split('\n')
+          .filter(Boolean)
+          .map((line): [string, RoomKind] => {
+            const [roomId, encrypted, isSpace] = line.split(' ');
+            return [roomId, { encrypted: encrypted === 'true', isSpace: isSpace === 'true' }];
+          })
+      ),
+    [key]
+  );
+};
 
 const useSearchPathSearchParams = (searchParams: URLSearchParams): _SearchPathSearchParams =>
   useMemo(
@@ -277,16 +320,17 @@ export function MessageSearch({
 }: MessageSearchProps) {
   const account = useAccount();
   const roomStore = useRooms();
+  const roomKinds = useRoomKinds();
   const mDirects = useAtomValue(mDirectAtom);
   const joinedRooms = useAtomValue(allRoomsAtom);
   // Everything that is a room and not a direct chat.
   const allRooms = useMemo(
     () =>
       joinedRooms.filter((roomId) => {
-        const room = roomStore.get(roomId);
+        const room = roomKinds.get(roomId);
         return !!room && !room.isSpace && !mDirects.has(roomId);
       }),
-    [joinedRooms, roomStore, mDirects]
+    [joinedRooms, roomKinds, mDirects]
   );
   const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
   const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
@@ -310,20 +354,20 @@ export function MessageSearch({
   }, [showResultCount]);
 
   const encryptedRoomsInScope = useMemo(
-    () => rooms.filter((roomId) => roomStore.get(roomId)?.encrypted === true),
-    [roomStore, rooms]
+    () => rooms.filter((roomId) => roomKinds.get(roomId)?.encrypted === true),
+    [roomKinds, rooms]
   );
   const unencryptedRoomsInScope = useMemo(
-    () => rooms.filter((roomId) => roomStore.get(roomId)?.encrypted !== true),
-    [roomStore, rooms]
+    () => rooms.filter((roomId) => roomKinds.get(roomId)?.encrypted !== true),
+    [roomKinds, rooms]
   );
   const allEncryptedRooms = useMemo(
-    () => allRooms.filter((roomId) => roomStore.get(roomId)?.encrypted === true),
-    [roomStore, allRooms]
+    () => allRooms.filter((roomId) => roomKinds.get(roomId)?.encrypted === true),
+    [roomKinds, allRooms]
   );
   const allUnencryptedRooms = useMemo(
-    () => allRooms.filter((roomId) => roomStore.get(roomId)?.encrypted !== true),
-    [roomStore, allRooms]
+    () => allRooms.filter((roomId) => roomKinds.get(roomId)?.encrypted !== true),
+    [roomKinds, allRooms]
   );
 
   const searchInputRef = useRef<HTMLInputElement>(null);
