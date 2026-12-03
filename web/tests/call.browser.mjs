@@ -13,7 +13,7 @@
 // started and says why.
 
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { chromium, firefox, webkit } from 'playwright-core';
 import { allowCalls, device, eventually } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 
@@ -38,10 +38,27 @@ const proxy = focus
 const appHomeserver = proxy ? `http://127.0.0.1:${proxyPort}` : homeserver;
 const loginUrl = `${base}/#/login/${encodeURIComponent(appHomeserver)}/`;
 
-const browser = await chromium.launch({
-  headless: true,
+// The engine (BACKEND_TEST_BROWSER: chromium, the default, firefox, webkit
+// or a Chromium channel), with its own stand-ins for a camera and a
+// microphone where it has them.
+const engines = { chromium, firefox, webkit };
+const engine = process.env.BACKEND_TEST_BROWSER ?? 'chromium';
+const chromiumMedia = {
   args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
-});
+};
+const media = {
+  chromium: chromiumMedia,
+  firefox: {
+    firefoxUserPrefs: {
+      'media.navigator.streams.fake': true,
+      'media.navigator.permission.disabled': true,
+    },
+  },
+  webkit: {},
+};
+const browser = engines[engine]
+  ? await engines[engine].launch({ headless: true, ...media[engine] })
+  : await chromium.launch({ headless: true, channel: engine, ...chromiumMedia });
 
 const errors = [];
 
@@ -49,7 +66,8 @@ const errors = [];
 const signIn = async (account, userId) => {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
-    permissions: ['microphone', 'camera'],
+    // Only Chromium's contexts take these; the others allow through prefs.
+    permissions: engines[engine] && engine !== 'chromium' ? [] : ['microphone', 'camera'],
   });
   // The app's own config (not Element Call's, beside its index.html): the
   // test homeserver is its only one.
@@ -101,6 +119,7 @@ const callMedia = (page) =>
 
 const results = {
   server: homeserver.replace(/^https?:\/\//, ''),
+  browser: engine,
   focus: focus ? 'test' : 'homeserver',
 };
 
@@ -240,6 +259,34 @@ const run = async (sessions) => {
     { timeout: 60_000, every: 1_000 }
   );
   results.media = both;
+
+  // What the app's own call controls (CallControl.ts) find in Element
+  // Call's page: its leave, settings, screen share and layout buttons, and
+  // the reactions toggle, which has no test ID and is found by walking back
+  // from the leave button.
+  const controls = await one.page
+    .frameLocator('iframe[title="Call Embed"]')
+    .locator('body')
+    .evaluate(() => {
+      const leave = document.querySelector('[data-testid="incall_leave"]');
+      let reactions = leave?.previousElementSibling;
+      while (reactions && !reactions.hasAttribute('data-testid')) {
+        if (reactions.hasAttribute('aria-haspopup')) break;
+        reactions = reactions.previousElementSibling;
+      }
+      return {
+        leave: !!leave,
+        reactions: !!reactions?.hasAttribute('aria-haspopup'),
+        settings: !!(
+          document.querySelector('[data-testid="settings-bottom-left"]') ??
+          document.querySelector('[data-testid="settings-bottom-center"]')
+        ),
+        screenshare: !!document.querySelector('[data-testid="incall_screenshare"]'),
+        spotlight: !!document.querySelector('input[value="spotlight"]'),
+        grid: !!document.querySelector('input[value="grid"]'),
+      };
+    });
+  results.controls = controls;
 
   // The first account hangs up from the call bar; the second stays.
   await one.page.getByRole('button', { name: 'End', exact: true }).first().click();
