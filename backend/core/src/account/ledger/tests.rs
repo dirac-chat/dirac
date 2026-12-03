@@ -10,6 +10,7 @@ use dirac_protocol::notifications::UnreadRules;
 use matrix_sdk::{
     Client, ThreadingSupport,
     config::SyncSettings,
+    event_cache::PaginationStatus,
     ruma::{OwnedRoomId, owned_room_id},
     test_utils::mocks::MatrixMockServer,
 };
@@ -992,73 +993,6 @@ async fn a_thread_reply_far_back_stays_counted() {
     lab.assert_never_back();
 }
 
-/// Paging a room back is never refused for good: never twice at once, but
-/// again after any number of failures.
-#[test]
-fn a_fetch_is_never_refused_for_good() {
-    use super::{Chases, How, Position};
-    use matrix_sdk::ruma::owned_event_id;
-    let chases = Chases::default();
-    let room_id = owned_room_id!("!busy:example.org");
-    let read = Position {
-        receipt: Some(owned_event_id!("$read")),
-        unthreaded: vec![],
-    };
-    let later = Position {
-        receipt: Some(owned_event_id!("$later")),
-        unthreaded: vec![],
-    };
-    let mut run = 0;
-    for failures in 0..100 {
-        let (failed, this) = chases.begin(&room_id, &read).unwrap();
-        assert_eq!(failed, failures);
-        run = this;
-        assert_eq!(chases.begin(&room_id, &read), None, "twice at once");
-        Chases::finish(&chases.chased, &room_id, run, How::Failed, false);
-    }
-    // A run that fetched history without reaching the target is no failure;
-    // reaching it starts afresh.
-    assert_eq!(chases.begin(&room_id, &read), Some((100, run)));
-    Chases::finish(
-        &chases.chased,
-        &room_id,
-        run,
-        How::Short { fetched: 2000 },
-        false,
-    );
-    assert_eq!(chases.begin(&room_id, &read), Some((100, run)));
-    Chases::finish(&chases.chased, &room_id, run, How::Reached, false);
-    assert_eq!(chases.begin(&room_id, &read), Some((0, run)));
-    // A new receipt starts a new run, and the old run records nothing.
-    let (failed, other) = chases.begin(&room_id, &later).unwrap();
-    assert_eq!(failed, 0);
-    assert_ne!(other, run);
-    assert!(!Chases::current(&chases.chased, &room_id, run));
-    Chases::finish(&chases.chased, &room_id, run, How::Failed, false);
-    assert_eq!(chases.begin(&room_id, &later), None);
-    // A failure is not tried again while it waits.
-    Chases::finish(&chases.chased, &room_id, other, How::Failed, true);
-    assert_eq!(
-        chases.begin(&room_id, &later),
-        None,
-        "tried again while waiting"
-    );
-    Chases::finish(&chases.chased, &room_id, other, How::Waited, false);
-    assert_eq!(chases.begin(&room_id, &later), Some((1, other)));
-    // So does a new receipt for the room as a whole, with the same receipt
-    // of the SDK.
-    let whole = Position {
-        receipt: later.receipt.clone(),
-        unthreaded: vec![owned_event_id!("$reply")],
-    };
-    let (failed, third) = chases.begin(&room_id, &whole).unwrap();
-    assert_eq!(failed, 0);
-    assert!(!Chases::current(&chases.chased, &room_id, other));
-    // Leaving the room ends its run.
-    chases.stop(&room_id);
-    assert!(!Chases::current(&chases.chased, &room_id, third));
-}
-
 #[test]
 fn the_wait_after_failures_doubles_up_to_a_limit() {
     use super::backoff;
@@ -1550,7 +1484,14 @@ async fn a_room_waits_for_history_once_however_often_its_position_moves() {
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
     let waiting = lab.book.pacer().waiting.lock().unwrap().len();
-    assert_eq!(waiting, 1, "runs for old positions still queued");
+    assert_eq!(waiting, 1, "pages for old positions still queued");
+    // One worker, the first, for every position.
+    assert_eq!(lab.book.chases.workers(), [(lab.room_id.clone(), 0)]);
+    // It is not left behind by the moves: it pages the room back once
+    // history may be fetched.
+    lab.book.pacer().set_open(true);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(lab.history_requests().await > 0, "no history was fetched");
 }
 
 /// With every place for a page taken by slow pages and a third room
@@ -1648,9 +1589,11 @@ async fn a_page_that_takes_too_long_uses_up_the_position() {
     assert!(counting.behind);
     tokio::time::sleep(Duration::from_millis(3500)).await;
     assert_eq!(lab.history_requests().await, 1, "paged on past the bound");
-    let chased = lab.book.chases.chased.lock().unwrap();
-    let (_, chase) = chased.get(&lab.room_id).unwrap();
-    assert!(super::chase_spent(chase), "{chase:?}");
+    // The position's pages are used up: nothing more, also when counted
+    // again.
+    assert!(lab.count().await.behind);
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(lab.history_requests().await, 1, "paged on past the bound");
 }
 
 /// A room behind after a gap: one message held names one of the account's
@@ -2521,8 +2464,63 @@ async fn a_thousand_rooms_waiting_get_their_turns_quickly() {
     );
 }
 
-/// A run paging a room back for its count holds the room's event cache: it
-/// stops with the account, also while it waits for its turn.
+/// A page of history under way when its room is left, or the account
+/// stops: its worker stops, and the SDK's request for the page with it
+/// (the room's pagination is idle again long before the homeserver would
+/// answer, and no other request follows).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_under_way_stops_with_its_room_and_with_the_account() {
+    for account in [false, true] {
+        let mut lab = Lab::new().await;
+        let one = lab.message("$one");
+        lab.sync(vec![one], (1, 0)).await;
+        let receipt = lab.receipt("$one", None);
+        lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+        lab.why = Why::Read;
+        assert_eq!(lab.count().await.counts, counts(0, 0));
+        lab.client
+            .event_cache()
+            .unwrap()
+            .clear_all_rooms()
+            .await
+            .unwrap();
+        lab.slow_endless_history(Duration::from_secs(3)).await;
+        let two = lab.message("$two");
+        lab.sync_with(vec![two], (1, 0), Some("gap"), None).await;
+        assert!(lab.count().await.behind);
+        let (cache, _handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
+        let pagination = cache.pagination();
+        let mut status = pagination.status();
+        let paginating = tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(status.get(), PaginationStatus::Paginating) {
+                status.next().await;
+            }
+        })
+        .await;
+        assert!(paginating.is_ok(), "no page under way");
+        if account {
+            lab.book.stop();
+        } else {
+            let room_id = lab.room_id.clone();
+            lab.book.forget(&room_id);
+        }
+        assert!(lab.book.chases.workers().is_empty());
+        let idle = tokio::time::timeout(Duration::from_millis(500), async {
+            while matches!(status.get(), PaginationStatus::Paginating) {
+                status.next().await;
+            }
+        })
+        .await;
+        assert!(idle.is_ok(), "the request went on (account: {account})");
+        // The homeserver records a request once it answered it, if it did:
+        // never more than the one under way.
+        tokio::time::sleep(Duration::from_millis(3500)).await;
+        assert!(lab.history_requests().await <= 1, "account: {account}");
+    }
+}
+
+/// A room's worker holds the room's event cache: it stops with the
+/// account, also while it waits for its turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn paging_back_stops_with_the_account() {
     let mut lab = Lab::with_join(false).await;
@@ -2534,7 +2532,7 @@ async fn paging_back_stops_with_the_account() {
     let counting = lab.count().await;
     assert!(counting.behind);
     let chases = lab.book.chases_watched();
-    assert!(!chases.is_empty(), "no run waits its turn");
+    assert!(!chases.is_empty(), "no worker waits its turn");
     lab.book.stop();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(chases.iter().all(|chase| chase.is_finished()));
