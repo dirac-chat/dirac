@@ -108,7 +108,7 @@ import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { getMentionContent, trimReplyFromBody } from '../../utils/room';
 import { scaleSystemEmojiWithSpoilers } from '../../plugins/react-custom-html-parser';
-import { getMessageEdit, getMessageEditInitialValue } from './message/messageEdit';
+import { getMessageEdit, replySenderOf, getMessageEditInitialValue } from './message/messageEdit';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { isInstallingUpdate } from '../../utils/desktop';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
@@ -655,27 +655,29 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       if (editing && editItem) {
         if (editSavingRef.current) return;
         const submittedValue = editor.children;
-        const edit = getMessageEdit(ownUserId, editItem, editor, isMarkdown);
-        if (!edit) {
-          cancelEdit();
-          sendTypingStatus(false);
-          return;
-        }
         editSavingRef.current = true;
         setEditSaving(true);
-        command('timeline.edit', {
-          roomId,
-          focus: editFocus,
-          itemId: editItem.id,
-          content: edit.content as JsonValue,
-          mentions: edit.mentions as JsonValue,
-        })
-          .then(() => {
-            // A late completion must not consume a new draft.
-            if (editor.children === submittedValue) {
+        replySenderOf(editItem, (eventId) => command('event.raw', { roomId, eventId }))
+          .then((replySender) => {
+            const edit = getMessageEdit(ownUserId, editItem, editor, isMarkdown, replySender);
+            if (!edit) {
               cancelEdit();
               sendTypingStatus(false);
+              return undefined;
             }
+            return command('timeline.edit', {
+              roomId,
+              focus: editFocus,
+              itemId: editItem.id,
+              content: edit.content as JsonValue,
+              mentions: edit.mentions as JsonValue,
+            }).then(() => {
+              // A late completion must not consume a new draft.
+              if (editor.children === submittedValue) {
+                cancelEdit();
+                sendTypingStatus(false);
+              }
+            });
           })
           .catch((error) => {
             logSendError(error);

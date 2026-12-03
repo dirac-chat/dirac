@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createEditor } from 'slate';
-import { getMessageEdit, getMessageEditInitialValue } from './messageEdit';
+import { getMessageEdit, getMessageEditInitialValue, replySenderOf } from './messageEdit';
 import { createMentionElement } from '../../../components/editor/utils';
 import { BlockType } from '../../../components/editor/types';
 import { EventItem, InReplyTo, JsonValue } from '../../../../backend/protocol.gen';
@@ -167,4 +167,42 @@ test('an unchanged message sends no edit', () => {
   const editor = createEditor();
   editor.children = getMessageEditInitialValue(item, false);
   assert.equal(getMessageEdit(sender, item, editor, false), undefined);
+});
+
+test('editing a reply whose target is not loaded asks who sent it, and keeps the mention', async () => {
+  const replyTo: InReplyTo = { eventId: '$far-back', event: { t: 'unavailable' } };
+  const item = message(
+    { msgtype: 'm.notice', body: 'Hello', 'm.mentions': { user_ids: [alice] } },
+    replyTo
+  );
+  const asked: string[] = [];
+  const replySender = await replySenderOf(item, async (eventId) => {
+    asked.push(eventId);
+    return { event_id: eventId, sender: alice };
+  });
+  assert.deepEqual(asked, ['$far-back']);
+  assert.equal(replySender, alice);
+
+  const editor = createEditor();
+  editor.children = getMessageEditInitialValue(item, false);
+  editor.children.push({ type: BlockType.Paragraph, children: [{ text: 'Typo fixed' }] });
+  const result = getMessageEdit(sender, item, editor, false, replySender);
+  assert.ok(result);
+  assert.deepEqual(result.content['m.mentions'], { user_ids: [alice] });
+  assert.deepEqual(result.mentions, {});
+});
+
+test('a reply target that cannot be fetched leaves the sender unknown', async () => {
+  const replyTo: InReplyTo = { eventId: '$gone', event: { t: 'loading' } };
+  const item = message({ msgtype: 'm.text', body: 'Hello' }, replyTo);
+  assert.equal(
+    await replySenderOf(item, async () => {
+      throw new Error('not found');
+    }),
+    undefined
+  );
+  assert.equal(
+    await replySenderOf(message({ msgtype: 'm.text', body: 'Hi' }), async () => ({})),
+    undefined
+  );
 });

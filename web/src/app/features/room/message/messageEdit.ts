@@ -60,11 +60,33 @@ export type MessageEdit = {
  * Returns `undefined` when the message is empty or unchanged, in which case
  * no edit should be sent.
  */
+/**
+ * Who the message being edited answers. A replied-to message that is not
+ * loaded is asked for (`fetchEvent`, the raw event), so that the reply's
+ * mention survives the edit.
+ */
+export const replySenderOf = async (
+  item: EventItem,
+  fetchEvent: (eventId: string) => Promise<unknown>
+): Promise<string | undefined> => {
+  const target = item.inReplyTo;
+  if (!target) return undefined;
+  if (target.event.t === 'ready') return target.event.event.sender;
+  try {
+    const sender = ((await fetchEvent(target.eventId)) as { sender?: unknown } | null)?.sender;
+    return typeof sender === 'string' ? sender : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 export const getMessageEdit = (
   ownUserId: string,
   item: EventItem,
   editor: Editor,
-  isMarkdown: boolean
+  isMarkdown: boolean,
+  /** Who the message answers, when the reply's target is not loaded. */
+  knownReplySender?: string
 ): MessageEdit | undefined => {
   const plainText = toPlainText(editor.children, isMarkdown).trim();
   const customHtml = trimCustomHtml(
@@ -104,7 +126,7 @@ export const getMessageEdit = (
   // mention node in the editor. Preserve an existing reply mention without
   // turning a previously silent reply into a ping.
   const replyTarget = item.inReplyTo?.event;
-  const replySender = replyTarget?.t === 'ready' ? replyTarget.event.sender : undefined;
+  const replySender = replyTarget?.t === 'ready' ? replyTarget.event.sender : knownReplySender;
   if (replySender && prevMentions?.user_ids?.includes(replySender)) {
     mentionData.users.add(replySender);
   }

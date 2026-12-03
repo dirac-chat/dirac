@@ -43,7 +43,7 @@ import { settingsAtom } from '../../../state/settings';
 import { UseStateProvider } from '../../../components/UseStateProvider';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { getMessageEdit, getMessageEditInitialValue } from './messageEdit';
+import { getMessageEdit, getMessageEditInitialValue, replySenderOf } from './messageEdit';
 import { EventItem, Focus, JsonValue } from '../../../../backend/protocol.gen';
 import { useAccount, useCommand } from '../../../../backend/hooks';
 import { mobileOrTablet } from '../../../utils/user-agent';
@@ -76,10 +76,13 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     const [saveState, save] = useAsyncCallback(
       useCallback(async () => {
         const submittedValue = editor.children;
-        const edit = getMessageEdit(ownUserId, item, editor, isMarkdown);
-        if (!edit) return true;
         saving.current = true;
         try {
+          const replySender = await replySenderOf(item, (eventId) =>
+            command('event.raw', { roomId, eventId })
+          );
+          const edit = getMessageEdit(ownUserId, item, editor, isMarkdown, replySender);
+          if (!edit) return true;
           await command('timeline.edit', {
             roomId,
             focus,
