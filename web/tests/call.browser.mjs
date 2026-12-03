@@ -563,6 +563,18 @@ const run = async (sessions) => {
   await eventually(async () => (await dmMembership(caller)).length === 0, { timeout: 8_000 });
   results.logout = `left in ${((Date.now() - loggingOut) / 1000).toFixed(1)} s`;
 
+  // Signed in again in the same tab, the account is in no call: the one it
+  // left went with the session, embed and all.
+  await one.page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await one.page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await one.page.getByRole('button', { name: 'Login', exact: true }).click();
+  await one.page.waitForURL((url) => !url.hash.startsWith('#/login'), PATIENCE);
+  await one.page.getByText('Call corner').first().waitFor(PATIENCE);
+  assert.equal(await one.page.locator('iframe[title="Call Embed"]').count(), 0);
+  assert.equal(await one.page.getByRole('button', { name: 'End', exact: true }).count(), 0);
+  assert.equal((await dmMembership(caller)).length, 0);
+  results.signedInAgain = 'no call left over';
+
   // The token requests turned down on purpose are the only errors.
   assert.deepEqual(
     errors.filter((error) => !error.includes('refused by the test')),

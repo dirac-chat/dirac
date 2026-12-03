@@ -85,6 +85,16 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
     () => new CallRetry<CallStartParams>((params) => launchRef.current?.(params), setCallAttempt)
   );
 
+  // A call is the account's: leaving the client (signing out, signing
+  // another account in, switching) leaves it, as the page reload that ended
+  // a session did in v1.9.3. The embed outlives this provider otherwise.
+  useEffect(
+    () => () => {
+      setCallEmbed(undefined);
+    },
+    [setCallEmbed]
+  );
+
   // Element Call's logs of an earlier run (one that ended with the app, which
   // removes them after a call) go at the start.
   useEffect(() => {
