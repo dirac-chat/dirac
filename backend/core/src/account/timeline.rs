@@ -95,6 +95,9 @@ pub(crate) struct Timelines {
     /// whether the room's queue has its message and queues it: one call at a
     /// time for each.
     admitting: Admitting,
+    /// Whether each poll end by someone other than the poll's creator
+    /// counts, by its event ID: see [`Timelines::end_counts`].
+    poll_ends: Mutex<HashMap<OwnedEventId, bool>>,
 }
 
 type Admitting =
@@ -148,6 +151,34 @@ fn attachment_msgtype(mime_type: &mime::Mime) -> &'static str {
 }
 
 impl Timelines {
+    /// Whether a poll's end counts. Its creator's always do; anyone else's
+    /// if they may remove others' messages (MSC3381), decided once, by the
+    /// power levels when this account first shows the end, and kept while
+    /// it runs, as v1.9.3 kept the end it accepted: a later promotion or
+    /// demotion doesn't close or reopen a poll. Ends shown before the room's
+    /// power levels are known count once they are. An end this device sent
+    /// that the homeserver hasn't acknowledged is judged anew each time.
+    fn end_counts(&self, ending: &PollEnding, creator: &UserId, marks: &Marks) -> bool {
+        if ending.sender == creator {
+            return true;
+        }
+        let Some(event_id) = &ending.event_id else {
+            return marks.may_end_polls_of_others(&ending.sender);
+        };
+        if let Some(counts) = self.poll_ends.lock().unwrap().get(event_id) {
+            return *counts;
+        }
+        if marks.power.is_none() {
+            return false;
+        }
+        let counts = marks.may_end_polls_of_others(&ending.sender);
+        self.poll_ends
+            .lock()
+            .unwrap()
+            .insert(event_id.clone(), counts);
+        counts
+    }
+
     /// The built live timelines of a room: one for each way of showing
     /// hidden events that was asked for.
     pub(super) async fn live_of(&self, room_id: &matrix_sdk::ruma::RoomId) -> Vec<bool> {
@@ -593,13 +624,10 @@ fn embedded(details: &TimelineDetails<Box<matrix_sdk_ui::timeline::EmbeddedEvent
 
 /// The end that counts of a poll, by these marks; `None` for an item that is
 /// no poll.
-fn poll_ending(item: &SdkItem, marks: &Marks) -> Option<Option<PollEnding>> {
+fn poll_ending(timelines: &Timelines, item: &SdkItem, marks: &Marks) -> Option<Option<PollEnding>> {
     let event = item.as_event()?;
     let state = event.content().as_poll()?;
-    let creator = event.sender();
-    Some(state.ending_by(|ending| {
-        ending.sender == creator || marks.may_end_polls_of_others(&ending.sender)
-    }))
+    Some(state.ending_by(|ending| timelines.end_counts(ending, event.sender(), marks)))
 }
 
 fn shield(item: &EventTimelineItem) -> Option<Shield> {
@@ -668,7 +696,7 @@ impl Active {
             },
             send_state,
             body: body(content, raw, unsigned(item), &|ending| {
-                ending.sender == item.sender() || marks.may_end_polls_of_others(&ending.sender)
+                self.timelines.end_counts(ending, item.sender(), marks)
             }),
             reactions: shown_order(
                 item.reactions()
@@ -964,7 +992,8 @@ impl Active {
                     .enumerate()
                     .filter(|(_, item)| {
                         self.mark(item, &marks) != self.mark(item, &now)
-                            || poll_ending(item, &marks) != poll_ending(item, &now)
+                            || poll_ending(&self.timelines, item, &marks)
+                                != poll_ending(&self.timelines, item, &now)
                     })
                     .map(|(index, item)| ListOp::Set {
                         index: index as u32,
@@ -1860,6 +1889,67 @@ mod tests {
             group("A", &[1, 4]),
         ]);
         assert_eq!(keys(&one), keys(&other));
+    }
+
+    #[test]
+    fn a_poll_end_counts_by_the_power_levels_it_was_first_shown_under() {
+        use matrix_sdk::ruma::{
+            MilliSecondsSinceUnixEpoch, events::room::power_levels::RoomPowerLevelsEventContent,
+            owned_event_id, owned_room_id, owned_user_id, room_version_rules::AuthorizationRules,
+            uint, user_id,
+        };
+        // Marks with `moderator` at 50, where removing others' messages takes
+        // 50; `None` while the room's power levels are not known.
+        let marks = |moderator: Option<&str>| Marks {
+            rules: Arc::default(),
+            room_id: owned_room_id!("!polls:example.org"),
+            user_id: owned_user_id!("@me:example.org"),
+            name: None,
+            power: moderator.map(|moderator| {
+                let content: RoomPowerLevelsEventContent =
+                    serde_json::from_value(json!({ "users": { moderator: 50 } })).unwrap();
+                Arc::new(
+                    matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels::new(
+                        content.into(),
+                        &AuthorizationRules::V1,
+                        std::iter::empty(),
+                    ),
+                )
+            }),
+        };
+        let unknown = marks(None);
+        let grace_moderates = marks(Some("@grace:example.org"));
+        let nobody_moderates = marks(Some("@nobody:example.org"));
+        let ending = |sender: &str, event_id: Option<OwnedEventId>| PollEnding {
+            sender: sender.try_into().unwrap(),
+            timestamp: MilliSecondsSinceUnixEpoch(uint!(1)),
+            event_id,
+            local: false,
+        };
+        let creator = user_id!("@alice:example.org");
+        let timelines = Timelines::default();
+
+        // An end shown while Grace may not end the poll keeps not counting
+        // once she may: a promotion doesn't close the poll. It is decided only
+        // once the power levels are known.
+        let before = ending("@grace:example.org", Some(owned_event_id!("$before")));
+        assert!(!timelines.end_counts(&before, creator, &unknown));
+        assert!(!timelines.end_counts(&before, creator, &nobody_moderates));
+        assert!(!timelines.end_counts(&before, creator, &grace_moderates));
+
+        // One shown while she may keeps counting: a demotion doesn't open the
+        // poll again.
+        let after = ending("@grace:example.org", Some(owned_event_id!("$after")));
+        assert!(timelines.end_counts(&after, creator, &grace_moderates));
+        assert!(timelines.end_counts(&after, creator, &nobody_moderates));
+
+        // The creator's ends always count; an end of ours the homeserver
+        // hasn't acknowledged is judged by the power levels of the moment.
+        let own = ending("@alice:example.org", Some(owned_event_id!("$own")));
+        assert!(timelines.end_counts(&own, creator, &unknown));
+        let unsent = ending("@grace:example.org", None);
+        assert!(timelines.end_counts(&unsent, creator, &grace_moderates));
+        assert!(!timelines.end_counts(&unsent, creator, &nobody_moderates));
     }
 
     #[test]
