@@ -8,7 +8,7 @@
 // builds. The older build yields: its workers stop, let go of their stores
 // and their locks, and tell their tabs, which offer to reload.
 
-import init, { Worker as Backend, attachIndex } from 'dirac-host-web';
+import init, { Worker as Backend, attachIndex, detachIndex } from 'dirac-host-web';
 import { BUILD, isNewer, versionMessage, type WorkerControl } from './workerControl';
 
 type TabPort = {
@@ -139,6 +139,10 @@ const attach = (port: TabPort) => {
       // A tab of a newer build than this worker: only in development, where
       // a worker outlives a restart of the server with the same script.
       if (typeof message.build === 'number' && isNewer(message.build)) supersede();
+      return;
+    }
+    if (message?.t === 'index-lost') {
+      loading?.then(() => detachIndex()).catch(() => undefined);
       return;
     }
     if (message?.t === 'index') {

@@ -22,4 +22,7 @@ export class Worker {
 /** Takes the port to the account's search index worker. */
 export function attachIndex(port: MessagePort): void;
 
+/** The tab ended the account's index worker and starts another. */
+export function detachIndex(): void;
+
 export default function init(input?: unknown): Promise<unknown>;

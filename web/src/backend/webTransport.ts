@@ -14,13 +14,15 @@ const PENDING_PREFIX = 'pending:';
 /** The subscription the transport itself keeps on the `accounts` stream. */
 const ACCOUNTS_SUB = 0;
 /** How often the tab asks its index worker whether it still answers. */
-const INDEX_BEAT_MS = 5_000;
+const INDEX_BEAT_MS = 2_000;
 /**
  * How long an index worker may go without a word before it counts as
  * stuck. Longer than any one request takes: the worker answers between
  * them.
  */
-const INDEX_STUCK_MS = 60_000;
+const INDEX_STUCK_MS = 10_000;
+// How many index workers in a row may be ended without one opening the index.
+const INDEX_RESTARTS = 3;
 
 type Port = {
   postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -54,6 +56,14 @@ export class WebTransport implements Transport {
 
   /** MXID to slot, as far as known. */
   private readonly slots = new Map<string, string>();
+
+  /**
+   * Index workers ended in a row, by slot, without any of them having had
+   * the index open: past `INDEX_RESTARTS`, the index is taken to fail here
+   * (a damaged file, say), and the last worker says so instead of being
+   * replaced again and again.
+   */
+  private readonly indexRestarts = new Map<string, number>();
 
   private accountsKnown = false;
 
@@ -283,21 +293,35 @@ export class WebTransport implements Transport {
       return new Promise<void>((resolve) => {
         let heard = Date.now();
         const beat = setInterval(() => {
-          if (Date.now() - heard > INDEX_STUCK_MS) release?.(true);
-          else index.postMessage({ t: 'ping' });
+          const restarts = this.indexRestarts.get(slot) ?? 0;
+          if (Date.now() - heard > INDEX_STUCK_MS && restarts < INDEX_RESTARTS) {
+            this.indexRestarts.set(slot, restarts + 1);
+            release?.(true);
+          } else index.postMessage({ t: 'ping' });
         }, INDEX_BEAT_MS);
         release = (again = false) => {
           release = undefined;
           clearInterval(beat);
           index.terminate();
+          // The account's worker answers searches at once meanwhile.
+          if (again && !this.closed) port.postMessage({ t: 'index-lost' });
           resolve();
           if (again && !this.closed) this.startIndex(slot, port);
         };
-        index.onmessage = (event: MessageEvent<{ t?: string }>) => {
-          heard = Date.now();
+        // Only a pong says the index answers: the worker sends one once a
+        // query of the index went through, or while it holds no index.
+        index.onmessage = (event: MessageEvent<{ t?: string; open?: boolean }>) => {
+          if (event.data?.t === 'pong') {
+            heard = Date.now();
+            if (event.data.open) this.indexRestarts.delete(slot);
+          }
           if (event.data?.t === 'ended') release?.();
         };
-        index.onerror = () => release?.(true);
+        index.onerror = () => {
+          const restarts = this.indexRestarts.get(slot) ?? 0;
+          this.indexRestarts.set(slot, restarts + 1);
+          release?.(restarts < INDEX_RESTARTS);
+        };
       });
     });
   }

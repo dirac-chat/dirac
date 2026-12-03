@@ -13,6 +13,8 @@ type Ask = { t: 'op'; id: number; op: string } | { t: 'destroy'; id: number };
 /** How often, and how far apart, opening is tried while another worker lets go. */
 const OPEN_TRIES = 40;
 const OPEN_PAUSE_MS = 500;
+/** How long opening may take before the worker stops saying it answers. */
+const OPEN_PATIENCE_MS = 25_000;
 
 const pause = (ms: number) =>
   new Promise<void>((resolve) => {
@@ -23,6 +25,10 @@ const noStorage = (error: unknown) => String(error).startsWith('noStorage');
 
 let slot = '';
 let db: IndexDb | undefined;
+/** Opening the index failed for good here: a new worker may do better. */
+let failed = false;
+/** Since when the index is being opened. */
+let openingSince: number | undefined;
 /** Set by a browser suite: requests are carried out and their answers lost. */
 let holding = false;
 
@@ -30,7 +36,7 @@ let holding = false;
  * Opens the index. The worker of a tab that just closed may still hold its
  * files for a moment: opening is tried again until it lets go.
  */
-async function open(): Promise<IndexDb> {
+async function openTrying(): Promise<IndexDb> {
   let last: unknown;
   for (let attempt = 0; attempt < OPEN_TRIES; attempt += 1) {
     try {
@@ -44,6 +50,15 @@ async function open(): Promise<IndexDb> {
     }
   }
   throw last;
+}
+
+async function open(): Promise<IndexDb> {
+  openingSince ??= Date.now();
+  try {
+    return await openTrying();
+  } finally {
+    openingSince = undefined;
+  }
 }
 
 /** Removes the index's directory, once nothing holds its files. */
@@ -111,6 +126,7 @@ const start = async (port: MessagePort) => {
     try {
       db = await open();
     } catch (error) {
+      if (!noStorage(error)) failed = true;
       port.postMessage({
         t: 'unavailable',
         why: noStorage(error) ? 'noStorage' : 'failed',
@@ -145,9 +161,23 @@ const scope = globalThis as unknown as {
 
 scope.onmessage = (event) => {
   // The tab asks now and then whether this worker still answers.
+  // It answers only once a query of the index went through, or while it
+  // holds none and is not opening one: a worker whose index stopped
+  // answering, or could not be opened, says nothing, and is replaced.
   if (event.data?.t === 'ping') {
+    if (failed || holding) return;
+    if (db) {
+      try {
+        db.handle('"cuts"');
+      } catch {
+        return;
+      }
+    } else if (openingSince !== undefined && Date.now() - openingSince > OPEN_PATIENCE_MS) {
+      return;
+    }
     (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
       t: 'pong',
+      open: !!db,
     });
     return;
   }

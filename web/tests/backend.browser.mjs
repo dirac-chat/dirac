@@ -484,9 +484,10 @@ try {
   );
 
   // The index worker of Alice runs in the first tab. It goes on writing but
-  // its answers are lost: a search gets an answer all the same, in bounded
-  // time. A message that comes meanwhile is written, its answer lost, and
-  // asked again of the next index worker when the first tab closes: it is
+  // its answers are lost, and it no longer says it answers: within seconds
+  // the tab ends it and starts another, and a search asked meanwhile is told
+  // at once that the index is starting again. A message that comes
+  // meanwhile is written, and asked again of the next index worker: it is
   // in the index once.
   const holdSlot = slotOf(await until(first, accountsSub, 'the slots', () => true), alice);
   await first.evaluate(
@@ -504,8 +505,8 @@ try {
     (error) => error.message
   );
   const heldMs = Date.now() - heldAsked;
-  assert.match(heldSearch, /did not answer in time/);
-  assert.ok(heldMs < 75_000, `a search of a stuck index took ${heldMs} ms`);
+  assert.match(heldSearch, /starting again/);
+  assert.ok(heldMs < 20_000, `a search of a stuck index took ${heldMs} ms`);
   await send(second, sealedId, 'gulls along the pier', bob);
   await until(first, aliceSealed, 'the message while answers are lost', (s) =>
     s.items.some((i) => i.kind === 'event' && i.body.content?.body === 'gulls along the pier')

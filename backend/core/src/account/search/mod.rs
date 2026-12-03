@@ -83,6 +83,9 @@ const STATE_PAUSE: Duration = Duration::from_millis(500);
 /// account's choice to index is not known, or the index is slow. What comes
 /// beyond them is fetched again for the picked rooms.
 const QUEUED_UPDATES: usize = 1000;
+/// How long a request to the index's own thread may take at most.
+#[cfg(not(target_family = "wasm"))]
+const INDEX_ANSWER: Duration = Duration::from_secs(60);
 /// Redactions of batches that could not be written, kept for the next.
 const HELD_REDACTIONS: usize = 100_000;
 /// How many sealed events of the sessions whose keys arrived are read again
@@ -114,6 +117,10 @@ impl From<IndexError> for BackendError {
             IndexError::Unavailable(IndexUnavailable::NoStorage) => BackendError::new(
                 ErrorCode::Unsupported,
                 "this device cannot keep a search index",
+            ),
+            IndexError::Unavailable(IndexUnavailable::Opening) => BackendError::new(
+                ErrorCode::Storage,
+                "the search index is starting again; try again in a moment",
             ),
             IndexError::Unavailable(_) => {
                 BackendError::new(ErrorCode::Storage, "the search index could not be opened")
@@ -382,9 +389,14 @@ impl SearchIndex {
                 if !sent {
                     return Err(IndexError::Failed("the index is closed".to_owned()));
                 }
-                match rx.await {
-                    Ok(reply) => reply.map_err(IndexError::Failed),
-                    Err(_) => Err(IndexError::Failed("the index is closed".to_owned())),
+                // The thread answers in order; one stuck on a request is not
+                // waited for without end.
+                match matrix_sdk::timeout::timeout(rx, INDEX_ANSWER).await {
+                    Ok(Ok(reply)) => reply.map_err(IndexError::Failed),
+                    Ok(Err(_)) => Err(IndexError::Failed("the index is closed".to_owned())),
+                    Err(_) => Err(IndexError::Failed(
+                        "the search index did not answer in time".to_owned(),
+                    )),
                 }
             }
             Transport::Host {

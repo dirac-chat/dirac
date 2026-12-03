@@ -251,6 +251,13 @@ const INDEX_ANSWER_MS = 60_000;
 let indexPort = null;
 // Why there is no index ('noStorage', 'failed'), once the worker said so.
 let indexUnavailable = null;
+// The tab ended the index worker and is starting another: searches are
+// answered at once that the index is opening, instead of waiting for it;
+// changes wait, and go to the next worker.
+let indexRestarting = false;
+
+// Whether a request only reads the index (JSON of an `Op`).
+const isRead = (op) => /^("state"|"picked"|"cuts"|\{"(search|count|suggest|emoji|message)")/.test(op);
 let indexNext = 1;
 // Requests sent and not answered yet, by ID: { message, resolve, reject,
 // timers }.
@@ -273,6 +280,7 @@ export function indexAttach(port) {
   if (indexPort) indexPort.close();
   indexPort = port;
   indexUnavailable = null;
+  indexRestarting = false;
   port.onmessage = (event) => {
     const message = event.data ?? {};
     if (message.t === 'unavailable') {
@@ -312,8 +320,22 @@ function indexAsk(message, deadline = INDEX_ANSWER_MS) {
   });
 }
 
+// The tab ended this account's index worker, which broke or stopped
+// answering, and starts another (`webTransport.ts`).
+export function indexDetach() {
+  if (indexPort) indexPort.close();
+  indexPort = null;
+  indexRestarting = true;
+  [...indexPending.entries()].forEach(([id, entry]) => {
+    if (entry.message.t === 'op' && isRead(entry.message.op)) {
+      indexSettle(id, (pending) => pending.reject(new Error('unavailable:opening')));
+    }
+  });
+}
+
 // Answers a request to the index (JSON), with the index's reply (JSON).
 export function indexRequest(op) {
+  if (indexRestarting && isRead(op)) return Promise.reject(new Error('unavailable:opening'));
   return indexAsk({ t: 'op', op });
 }
 

@@ -76,6 +76,8 @@ extern "C" {
     async fn deletes_settled() -> JsValue;
     #[wasm_bindgen(js_name = indexAttach)]
     fn index_attach(port: JsValue);
+    #[wasm_bindgen(js_name = indexDetach)]
+    fn index_detach();
     #[wasm_bindgen(js_name = indexRequest, catch)]
     async fn index_request(op: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = indexDestroy, catch)]
@@ -87,6 +89,12 @@ extern "C" {
 #[wasm_bindgen(js_name = attachIndex)]
 pub fn attach_index(port: JsValue) {
     index_attach(port);
+}
+
+/// The tab ended this account's index worker and starts another.
+#[wasm_bindgen(js_name = detachIndex)]
+pub fn detach_index() {
+    index_detach();
 }
 
 /// Why the index worker could not answer, from its error message.
