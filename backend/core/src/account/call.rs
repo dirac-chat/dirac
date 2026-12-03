@@ -360,18 +360,21 @@ impl Active {
         });
 
         loop {
-            let message = {
+            let (message, from_driver) = {
                 let from_driver = std::pin::pin!(handle.recv());
                 let from_here = std::pin::pin!(answered.recv());
                 match select(from_driver, from_here).await {
-                    Either::Left((message, _)) => message,
-                    Either::Right((message, _)) => message,
+                    Either::Left((message, _)) => (message, true),
+                    Either::Right((message, _)) => (message, false),
                 }
             };
             let Some(message) = message else {
                 return Err(BackendError::internal("the call's widget driver stopped"));
             };
-            if self.passes(&room, &handle, &scope, &message).await {
+            if self
+                .passes(&room, &handle, &scope, &message, from_driver)
+                .await
+            {
                 emitter.snap(&CallUpdate::ToWidget { message });
             }
         }
@@ -523,16 +526,17 @@ impl Active {
         scope.lock().unwrap().check(&call, &room, request)
     }
 
-    /// Whether a message of the driver reaches the widget. Takes in what the
-    /// call did from the driver's answers, sends a key again to the devices
-    /// it did not reach, and keeps to-device messages of other rooms and
-    /// strangers from the widget.
+    /// Whether a message for the widget reaches it: one of the driver's, or
+    /// an answer made here. Takes in what the call did from the driver's
+    /// answers, sends a key again to the devices it did not reach, and keeps
+    /// to-device messages of other rooms and strangers from the widget.
     async fn passes(
         &self,
         room: &matrix_sdk::Room,
         driver: &Arc<WidgetDriverHandle>,
         scope: &Mutex<Scope>,
         message: &str,
+        from_driver: bool,
     ) -> bool {
         // Nothing the widget cannot be checked for reaches it.
         let Ok(parsed) = serde_json::from_str::<Value>(message) else {
@@ -552,25 +556,11 @@ impl Active {
             {
                 tracing::warn!(%error, "could not record a call membership");
             }
-            let request_id = parsed
-                .get("requestId")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let tried = request_id
-                .strip_prefix(RETRY)
-                .and_then(|rest| rest.split('-').next())
-                .and_then(|n| n.parse::<usize>().ok());
-            let attempt = tried.map_or(0, |n| n + 1);
-            if attempt < RETRY_AFTER.len()
-                && let Some(mut again) = call_scope::retry_for_failures(&parsed)
-            {
-                let original = tried.map_or(request_id, |_| {
-                    request_id.splitn(4, '-').nth(3).unwrap_or_default()
-                });
-                again["requestId"] = Value::from(format!("{RETRY}{attempt}-{original}"));
+            // A refusal made here is never tried again: only what the
+            // driver could not deliver.
+            if from_driver && let Some((mut again, wait)) = next_attempt(&parsed) {
                 let driver = driver.clone();
                 let room = room.clone();
-                let wait = RETRY_AFTER[attempt];
                 spawn(async move {
                     matrix_sdk::sleep::sleep(wait).await;
                     // Only to the devices still in the call: one that left
@@ -582,7 +572,7 @@ impl Active {
                 });
             }
             // The answers to the sends tried again here are not the widget's.
-            return tried.is_none();
+            return attempt_of(&parsed).is_none();
         }
         if !call_scope::is_incoming_to_device(&parsed) {
             return true;
@@ -931,6 +921,39 @@ fn answer(mut request: Value, response: Value) -> String {
 
 fn error_response(message: &str) -> Value {
     json!({ "error": { "message": message } })
+}
+
+/// Which attempt the answer of a send tried again here is to.
+fn attempt_of(answer: &Value) -> Option<usize> {
+    answer
+        .get("requestId")
+        .and_then(Value::as_str)?
+        .strip_prefix(RETRY)?
+        .split('-')
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// After the driver's answer to a key send, the send tried again and when:
+/// for the devices it did not reach, or for all of them when it failed as a
+/// whole, as long as attempts are left. The devices are narrowed to those
+/// still in the call just before it goes (`call_scope::only_to`).
+fn next_attempt(answer: &Value) -> Option<(Value, std::time::Duration)> {
+    let tried = attempt_of(answer);
+    let attempt = tried.map_or(0, |n| n + 1);
+    let wait = *RETRY_AFTER.get(attempt)?;
+    let mut again = call_scope::retry_for(answer)?;
+    let request_id = answer
+        .get("requestId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let original = match tried {
+        Some(_) => request_id.splitn(4, '-').nth(3).unwrap_or_default(),
+        None => request_id,
+    };
+    again["requestId"] = Value::from(format!("{RETRY}{attempt}-{original}"));
+    Some((again, wait))
 }
 
 /// A membership a widget request writes, or the driver's answer says was
@@ -1406,6 +1429,54 @@ mod tests {
         let mut large = b"\x89PNG\r\n\x1a\n".to_vec();
         large.resize(AVATAR_MAX_BYTES + 1, 0);
         assert!(checked_avatar(&large).is_err());
+    }
+
+    #[test]
+    fn a_key_send_that_failed_is_tried_again_three_times() {
+        let failed = |request_id: &str, response: Value| {
+            json!({ "api": "fromWidget", "action": "send_to_device", "requestId": request_id,
+                "data": { "type": "io.element.call.encryption_keys", "messages": {
+                    "@bob:example.org": { "B1": { "k": 1 }, "B2": { "k": 2 } } } },
+                "response": response })
+        };
+        // As a whole: to every device again.
+        let whole = failed("k1", json!({ "error": { "message": "offline" } }));
+        let (again, wait) = next_attempt(&whole).unwrap();
+        assert_eq!(again["requestId"], "dirac-retry-0-k1");
+        assert_eq!(wait, RETRY_AFTER[0]);
+        assert_eq!(
+            again["data"]["messages"], whole["data"]["messages"],
+            "every device"
+        );
+        assert!(again.get("response").is_none());
+        // Its own failure is tried again, until the attempts are used up.
+        let mut answer = whole.clone();
+        answer["requestId"] = again["requestId"].clone();
+        let mut attempts = vec![again["requestId"].clone()];
+        while let Some((again, _)) = next_attempt(&answer) {
+            answer["requestId"] = again["requestId"].clone();
+            attempts.push(again["requestId"].clone());
+            if attempts.len() > 5 {
+                break;
+            }
+        }
+        assert_eq!(
+            attempts,
+            [
+                json!("dirac-retry-0-k1"),
+                json!("dirac-retry-1-k1"),
+                json!("dirac-retry-2-k1"),
+            ]
+        );
+        // In part: only to the devices not reached.
+        let part = failed("k2", json!({ "failures": { "@bob:example.org": ["B2"] } }));
+        let (again, _) = next_attempt(&part).unwrap();
+        assert_eq!(
+            again["data"]["messages"],
+            json!({ "@bob:example.org": { "B2": { "k": 2 } } })
+        );
+        // Delivered: nothing.
+        assert!(next_attempt(&failed("k3", json!({}))).is_none());
     }
 
     #[test]

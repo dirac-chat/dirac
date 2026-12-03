@@ -380,10 +380,16 @@ pub(crate) fn only_to(request: &mut Value, devices: &HashSet<(String, String)>) 
 
 /// When the driver answered a to-device send with devices it could not
 /// reach (their keys were not known yet), the request again for those
-/// devices only.
-pub(crate) fn retry_for_failures(answer: &Value) -> Option<Value> {
+/// devices only; when the send failed as a whole (the homeserver could not
+/// be reached), the request again.
+pub(crate) fn retry_for(answer: &Value) -> Option<Value> {
     if answer.get("action").and_then(Value::as_str) != Some("send_to_device") {
         return None;
+    }
+    if answer.pointer("/response/error").is_some() {
+        let mut request = answer.clone();
+        request.as_object_mut()?.remove("response");
+        return Some(request);
     }
     let failures = answer.pointer("/response/failures")?.as_object()?;
     let messages = answer.pointer("/data/messages")?.as_object()?;
@@ -769,7 +775,7 @@ mod tests {
             "data": { "type": "io.element.call.encryption_keys", "encrypted": true, "messages": {
                 "@bob:example.org": { "B1": { "k": 1 }, "B2": { "k": 2 } } } },
             "response": { "failures": { "@bob:example.org": ["B2"] } } });
-        let retry = retry_for_failures(&answer).unwrap();
+        let retry = retry_for(&answer).unwrap();
         assert_eq!(
             retry["data"]["messages"],
             json!({ "@bob:example.org": { "B2": { "k": 2 } } })
@@ -777,7 +783,7 @@ mod tests {
         assert!(retry.get("response").is_none());
         let fine =
             json!({ "action": "send_to_device", "data": { "messages": {} }, "response": {} });
-        assert!(retry_for_failures(&fine).is_none());
+        assert!(retry_for(&fine).is_none());
     }
 
     #[test]
