@@ -176,7 +176,8 @@ CREATE INDEX gaps_room ON gaps (room_id);
 /// says the account is in them again.
 const CLOSED_SQL: &str = "CREATE TABLE closed (room_id TEXT PRIMARY KEY) WITHOUT ROWID;";
 /// The latest cut (`Op::Cuts`) of each room left, forgotten or deleted.
-const CUTS_SQL: &str = "CREATE TABLE IF NOT EXISTS cuts (room_id TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;";
+const CUTS_SQL: &str =
+    "CREATE TABLE cuts (room_id TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;";
 
 /// How the database keeps its journal: write-ahead where the file system
 /// allows it (not in a browser's private file system).
@@ -286,66 +287,51 @@ impl Index {
             text::TOKENIZER
         );
         let tx = self.conn.transaction()?;
-        if version == 0 {
-            tx.execute_batch(SCHEMA_SQL)?;
-            tx.execute_batch(&fts)?;
-            tx.execute_batch(CLOSED_SQL)?;
-            tx.execute_batch(CUTS_SQL)?;
-        } else if version == 1 {
-            // Version 1 deleted by tombstones, which left the words behind.
-            tx.execute_batch("DROP TABLE fts")?;
-            tx.execute_batch(&fts)?;
-            let rows: Vec<(i64, String)> = tx
-                .prepare("SELECT id, text FROM messages")?
+        // An earlier schema was only ever written by development builds: no
+        // release carried one. It is deleted and made again, keeping whose
+        // it is, the account's choice and the rooms picked, whose history
+        // is fetched again.
+        let mut kept: Vec<(String, String)> = Vec::new();
+        let mut picks: Vec<String> = Vec::new();
+        if version > 0 {
+            kept = tx
+                .prepare("SELECT key, value FROM meta WHERE key IN ('owner', 'enabled')")?
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<Result<_>>()?;
-            let mut insert = tx.prepare("INSERT INTO fts (rowid, text) VALUES (?1, ?2)")?;
-            for (id, text) in rows {
-                insert.execute(params![id, text::normalize(&text)])?;
+            picks = tx
+                .prepare("SELECT room_id FROM rooms WHERE picked = 1")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_>>()?;
+            let tables: Vec<String> = tx
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' \
+                     AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'fts_%'",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_>>()?;
+            for table in tables {
+                tx.execute_batch(&format!("DROP TABLE IF EXISTS \"{table}\""))?;
             }
         }
-        if version == 1 || version == 2 {
-            tx.execute_batch(CLOSED_SQL)?;
-        }
-        if (1..=3).contains(&version) {
-            // Sealed events wait a limited time from here on, counted from
-            // now for those already waiting.
-            tx.execute_batch(&format!(
-                "ALTER TABLE sealed ADD COLUMN stored INTEGER NOT NULL DEFAULT 0;
-                 UPDATE sealed SET stored = {};",
-                now_ms()
-            ))?;
-        }
-        if (1..=4).contains(&version) {
-            tx.execute_batch(CUTS_SQL)?;
-        }
-        if (1..=5).contains(&version) {
-            // A redaction is kept for its room: the same event ID redacted
-            // in another room is a redaction of its own.
-            tx.execute_batch(
-                "CREATE TABLE redacted_in_room (
-                     room_id TEXT NOT NULL,
-                     event_id TEXT NOT NULL,
-                     PRIMARY KEY (room_id, event_id)
-                 ) WITHOUT ROWID;
-                 INSERT INTO redacted_in_room (room_id, event_id)
-                     SELECT room_id, event_id FROM redacted;
-                 DROP TABLE redacted;
-                 ALTER TABLE redacted_in_room RENAME TO redacted;",
+        tx.execute_batch(SCHEMA_SQL)?;
+        tx.execute_batch(&fts)?;
+        tx.execute_batch(CLOSED_SQL)?;
+        tx.execute_batch(CUTS_SQL)?;
+        for (key, value) in &kept {
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+                params![key, value],
             )?;
         }
-        if (1..=3).contains(&version) {
-            drop_edits_from_other_rooms(&tx)?;
+        for room in &picks {
+            ensure_room(&tx, room)?;
+            tx.execute("UPDATE rooms SET picked = 1 WHERE room_id = ?1", [room])?;
         }
         tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()?;
-        // Version 1 freed pages before deletions overwrote them: the whole
-        // file is written anew, once. What the steps above deleted is
-        // written out of the log.
-        if version == 1 {
+        if version > 0 {
+            // The old file's pages are written anew, without what they held.
             self.conn.execute_batch("VACUUM")?;
-        }
-        if (1..=3).contains(&version) {
             self.scrub()?;
         }
         Ok(())
@@ -1970,33 +1956,6 @@ fn add_sealed(tx: &Transaction<'_>, sealed: &Sealed) -> Result<()> {
         sealed.ts as i64,
         sealed.raw
     ])?;
-    Ok(())
-}
-
-/// Versions up to 3 let an edit change a message of another room with the
-/// same event ID. Such a message is deleted, and a picked room it was in
-/// walks its history again, which brings it back as its own room edited it.
-fn drop_edits_from_other_rooms(tx: &Transaction<'_>) -> Result<()> {
-    let changed: Vec<(i64, String)> = tx
-        .prepare(
-            "SELECT m.id, m.room_id FROM messages m WHERE m.edited_by IS NOT NULL \
-             AND NOT EXISTS (SELECT 1 FROM edits e \
-                 WHERE e.event_id = m.edited_by AND e.room_id = m.room_id)",
-        )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_>>()?;
-    for (id, room) in &changed {
-        unindex(tx, *id)?;
-        tx.execute("DELETE FROM mentions WHERE message = ?1", [id])?;
-        tx.execute("DELETE FROM domains WHERE message = ?1", [id])?;
-        tx.execute("DELETE FROM messages WHERE id = ?1", [id])?;
-        count_out(tx, room)?;
-        tx.execute(
-            "UPDATE rooms SET back_state = 0, back_token = NULL \
-             WHERE room_id = ?1 AND picked = 1",
-            [room],
-        )?;
-    }
     Ok(())
 }
 
