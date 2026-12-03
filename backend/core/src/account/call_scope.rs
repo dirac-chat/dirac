@@ -329,6 +329,11 @@ fn check_to_device(call: &Call, room: &Room, data: &Value) -> Result<(), &'stati
     if !TO_DEVICE_TYPES.contains(&kind) {
         return Err("a call sends only its keys to devices");
     }
+    // In every room, encrypted or not: a key in the clear is the
+    // homeserver's to read.
+    if data.get("encrypted") != Some(&Value::Bool(true)) {
+        return Err("a call's keys are sent encrypted");
+    }
     let Some(messages) = data.get("messages").and_then(Value::as_object) else {
         return Err("no messages");
     };
@@ -516,10 +521,33 @@ mod tests {
                 &scope,
                 &room(),
                 "send_to_device",
-                json!({ "type": "io.element.call.encryption_keys", "messages": to }),
+                json!({ "type": "io.element.call.encryption_keys", "encrypted": true, "messages": to }),
             )
         };
         assert!(send(json!({ "@bob:example.org": { "BOBDEVICE": { "room_id": ROOM } } })).is_ok());
+        // Never in the clear, whatever the room.
+        for clear in [json!(false), json!(null), json!("true")] {
+            assert!(
+                check(
+                    &scope,
+                    &room(),
+                    "send_to_device",
+                    json!({ "type": "io.element.call.encryption_keys", "encrypted": clear,
+                        "messages": { "@bob:example.org": { "BOBDEVICE": { "room_id": ROOM } } } })
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            check(
+                &scope,
+                &room(),
+                "send_to_device",
+                json!({ "type": "io.element.call.encryption_keys",
+                    "messages": { "@bob:example.org": { "BOBDEVICE": { "room_id": ROOM } } } })
+            )
+            .is_err()
+        );
         assert!(send(json!({ "@bob:example.org": { "*": { "room_id": ROOM } } })).is_err());
         assert!(send(json!({ "@bob:example.org": { "OTHER": { "room_id": ROOM } } })).is_err());
         assert!(send(json!({ "@carol:example.org": { "GONE": { "room_id": ROOM } } })).is_err());

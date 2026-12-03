@@ -36,7 +36,7 @@ use matrix_sdk::{
     executor::{JoinHandle, spawn},
     reqwest::{self, Method},
     ruma::{
-        MxcUri, OwnedMxcUri, OwnedRoomId, UInt,
+        MxcUri, OwnedDeviceId, OwnedMxcUri, OwnedRoomId, OwnedUserId, UInt,
         api::{
             Metadata, OutgoingRequestExt,
             auth_scheme::SendAccessToken,
@@ -267,6 +267,22 @@ fn only_older_endpoint(get_token: Option<u16>, sfu_get: Option<u16>) -> Option<b
     }
 }
 
+/// Of the devices listed, those in the room's call now (`call_members`).
+fn in_call_now(room: matrix_sdk::Room) -> matrix_sdk::widget::RecipientCheck {
+    Arc::new(move |listed| {
+        let room = room.clone();
+        Box::pin(async move {
+            let devices = call_scope::Room::of(&call_members::devices_in(&room).await).devices;
+            listed
+                .into_iter()
+                .filter(|(user, device): &(OwnedUserId, OwnedDeviceId)| {
+                    devices.contains(&(user.to_string(), device.to_string()))
+                })
+                .collect()
+        })
+    })
+}
+
 /// The widget's answer to `get_rtc_transports` from what the homeserver
 /// offers now. That offer, nothing included, is all a token may be asked
 /// from.
@@ -319,6 +335,10 @@ impl Active {
         let id = new_call_id();
         let (answers, mut answered) = mpsc::unbounded_channel();
         let (driver, handle) = WidgetDriver::new(settings);
+        // The call's keys go only to the devices in the call as the room
+        // has it when they are sent, the SDK's own attempts included, and
+        // never in the clear.
+        let driver = driver.with_recipient_check(in_call_now(room.clone()));
         let handle = Arc::new(handle);
         let ready = Arc::new(tokio::sync::Notify::new());
         let scope: Arc<Mutex<Scope>> = Arc::default();
