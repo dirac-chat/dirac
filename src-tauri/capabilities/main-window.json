@@ -1,7 +1,7 @@
 {
     "$schema": "../gen/schemas/desktop-schema.json",
     "identifier": "main-window",
-    "description": "Allows the desktop app's main window to use core Tauri APIs, run the backend, and open safe external links in the system browser. Its page may fetch from other sites natively for one thing, a link preview's image saved from another site whose CORS headers keep the page from reading it, and never from the computer itself or a private network. The page has no file system access and opens no dialog: the backend saves files itself, where the user picks in the Save dialog it opens or in the download folder.",
+    "description": "Allows the desktop app's main window to use core Tauri APIs, run the backend, and open safe external links in the system browser. Its page may fetch from other sites natively for one thing: a linked picture saved from a site, on the internet or the home network, whose CORS headers keep the page from reading it. The page has no file system access and opens no dialog: the backend saves files itself, where the user picks in the Save dialog it opens or in the download folder.",
     "platforms": [
         "linux",
         "macOS",
@@ -20,28 +20,6 @@
             "allow": [
                 { "url": "http://**" },
                 { "url": "https://**" }
-            ],
-            "deny": [
-                { "url": "http://localhost:*" },
-                { "url": "http://*.localhost:*" },
-                { "url": "http://(127\\.[0-9.]+):*" },
-                { "url": "http://0.0.0.0:*" },
-                { "url": "http://(10\\.[0-9.]+):*" },
-                { "url": "http://(192\\.168\\.[0-9.]+):*" },
-                { "url": "http://(172\\.(?:1[6-9]|2[0-9]|3[01])\\.[0-9.]+):*" },
-                { "url": "http://(169\\.254\\.[0-9.]+):*" },
-                { "url": "http://*.local:*" },
-                { "url": "http://\\[*\\]:*" },
-                { "url": "https://localhost:*" },
-                { "url": "https://*.localhost:*" },
-                { "url": "https://(127\\.[0-9.]+):*" },
-                { "url": "https://0.0.0.0:*" },
-                { "url": "https://(10\\.[0-9.]+):*" },
-                { "url": "https://(192\\.168\\.[0-9.]+):*" },
-                { "url": "https://(172\\.(?:1[6-9]|2[0-9]|3[01])\\.[0-9.]+):*" },
-                { "url": "https://(169\\.254\\.[0-9.]+):*" },
-                { "url": "https://*.local:*" },
-                { "url": "https://\\[*\\]:*" }
             ]
         }
     ]

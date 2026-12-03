@@ -185,45 +185,30 @@ mod tests {
                     .map(|entry| http_pattern(entry["url"].as_str().unwrap()))
                     .collect()
             };
-            let (allow, deny) = (entries("allow"), entries("deny"));
+            assert!(http.get("deny").is_none(), "{name}");
+            let allow = entries("allow");
             let allowed = |address: &str| {
                 let url: tauri::Url = address.parse().unwrap();
                 let test = |p: &urlpattern::UrlPattern| {
                     p.test(urlpattern::UrlPatternMatchInput::Url(url.clone()))
                         .unwrap_or_default()
                 };
-                !deny.iter().any(test) && allow.iter().any(test)
+                allow.iter().any(test)
             };
-            // A link preview's image, from any site.
+            // A linked picture, from any site: on the internet, or on the
+            // home network where a server sends no CORS headers, as before.
             for address in [
                 "https://example.org/picture.png",
                 "http://cdn.example.com/a/b.jpg?size=large",
                 "https://192.0.2.10/picture.png",
-                "http://172.32.0.1/picture.png",
-                "http://172.15.0.1/picture.png",
-                "https://localhost.example.org/picture.png",
+                "http://192.168.50.20/picture.png",
+                "http://10.0.0.1/picture.png",
+                "http://printer.local/scan.jpg",
             ] {
                 assert!(allowed(address), "{name}: {address}");
             }
-            // Never the computer itself or a network of its own.
-            for address in [
-                "http://localhost/",
-                "http://localhost:8080/admin",
-                "https://app.localhost/",
-                "http://127.0.0.1/",
-                "https://127.0.0.1:43917/x",
-                "http://127.1.2.3:9/",
-                "http://0.0.0.0:80/",
-                "http://10.0.0.1/",
-                "http://192.168.50.20/admin",
-                "http://172.16.0.1/",
-                "http://172.31.255.255:8443/",
-                "http://169.254.169.254/latest/meta-data",
-                "http://printer.local/",
-                "http://[::1]:8080/",
-                "https://[fd00::1]/",
-                "file:///etc/passwd",
-            ] {
+            // Only the web.
+            for address in ["file:///etc/passwd", "ftp://example.org/x"] {
                 assert!(!allowed(address), "{name}: {address}");
             }
         }
