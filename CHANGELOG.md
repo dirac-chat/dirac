@@ -20,6 +20,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Your homeserver must support simplified sliding sync. Current versions of Synapse, Tuwunel and Continuwuity do.
 - The macOS app requires macOS 13.3 or later.
 - With Dirac open in several tabs, a message is announced once, by the tab in front, instead of once per tab.
+- Opening a room no longer announces again messages that were already announced or that arrived while Dirac was closed.
 - The desktop and Android apps run the new engine natively instead of inside their window, and no longer serve themselves on a local port.
 - When the desktop or Android app does not trust a homeserver's certificate, the login screen says so, instead of only that the homeserver could not be reached, and so does the banner of an account that can no longer connect for that reason. On Android, a homeserver whose certificate comes from a certificate authority you or your device administrator installed on the device works, once Dirac has been restarted after the installation.
 - In the desktop and Android apps, a redirect that would send a request's contents again to another address, such as your password at sign-in, is not followed, and the sign-in screen says that the server redirected it. Redirects within the same server, and redirects of requests that send nothing, are followed as before.
