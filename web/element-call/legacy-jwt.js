@@ -5,13 +5,14 @@
 // services, as Element Call 0.26 (Dirac 1.9.3) did: 0.29 asks such a service
 // at `/get_token` only.
 //
-// It looks at one kind of request: a JSON POST to a web address whose body is
-// the direct OpenID subscriber request of this frame's room, account and
-// device for the room's call. Every other request passes through untouched;
+// It looks at one kind of request: a POST to a web address whose body is the
+// direct OpenID subscriber request of this frame's room, account and device
+// for the room's call. Every other request passes through untouched;
 // the homeserver's route of the same name has another body. Such a request is
 // sent as Element Call made it, but with no credentials of the page and no
-// redirect followed, whatever its address. When its address is a service's
-// `/get_token` (the last path component, with no query or fragment) and it
+// redirect followed, whatever its address and headers. When it says JSON in
+// its headers, its address is a service's `/get_token` (the last path
+// component, with no query or fragment) and it
 // does not give a token (the service answers 404 or 405, or the request
 // fails, as it does at an older service that refuses the cross-origin check
 // of an unknown route), the same OpenID token is offered to `/sfu/get` beside
@@ -114,10 +115,11 @@
     ) {
       return null;
     }
-    // Headers last, once method, address and body are this request's.
-    if (!jsonHeaders(init.headers)) return null;
+    // Headers last, once method, address and body are this request's, and
+    // only for the retry: the protection does not depend on them.
     var parts = url.pathname.split('/');
     var retry =
+      jsonHeaders(init.headers) &&
       parts[parts.length - 1] === 'get_token' &&
       url.search === '' &&
       url.hash === '' &&
@@ -168,14 +170,16 @@
 
   window.fetch = function fetch(input, init) {
     var found = null;
+    var options = null;
     try {
       found = subscriberRequest(input, init);
+      if (found) options = strict(init);
     } catch (e) {
       found = null;
     }
     if (!found) return nativeFetch.apply(window, arguments);
-    var signal = init.signal;
-    var first = nativeFetch.call(window, input, strict(init));
+    var signal = options.signal;
+    var first = nativeFetch.call(window, input, options);
     if (!found.retry) return first;
     return first.then(
       function (response) {

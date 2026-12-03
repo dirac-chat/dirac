@@ -206,7 +206,6 @@ test('every other request passes through untouched', async () => {
     subscriber({ extra: 1 }),
     subscriber({ openid_token: 'not an object' }),
     [`${SERVICE}/get_token`, { ...subscriber()[1], method: 'GET' }],
-    [`${SERVICE}/get_token`, { ...subscriber()[1], headers: { 'Content-Type': 'text/plain' } }],
     [`${SERVICE}/get_token`, { ...subscriber()[1], body: 'not json' }],
     [`${SERVICE}/get_token`, undefined],
     ['https://example.org/anything', { method: 'POST' }],
@@ -247,6 +246,17 @@ test('a subscriber request at any other address is protected but not offered els
     assert.equal(calls[0].init.redirect, 'error', url);
     assert.equal(calls[0].init.body, subscriber()[1].body);
   }
+  // Nor with headers that do not say JSON, at the service's own address.
+  for (const headers of [{ 'Content-Type': 'text/plain' }, undefined]) {
+    const answer = json(404, {});
+    const { fetch, calls } = frame([answer]);
+    const init = { ...subscriber()[1], headers };
+    assert.equal(await fetch(subscriber()[0], init), answer);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].init.credentials, 'omit');
+    assert.equal(calls[0].init.redirect, 'error');
+    assert.equal(calls[0].init.headers, headers);
+  }
   // A failed request there is not tried elsewhere either.
   const failure = new TypeError('Failed to fetch');
   const failing = frame([failure]);
@@ -279,18 +289,26 @@ test('headers are read only for a subscriber request, and never changed or refus
   await passed.fetch('https://example.org/get_token', other);
   assert.equal(started, false, 'the iterable was read');
   assert.equal(passed.calls[0].init, other);
-  // Nor is a subscriber request with such headers: it is not recognized.
+  // Nor is that of a subscriber request: it is protected, passed on as it
+  // came, and not offered elsewhere.
   const iterable = frame([json(404, {})]);
-  await iterable.fetch(subscriber()[0], { ...subscriber()[1], headers: once() });
+  const kept = once();
+  started = false;
+  await iterable.fetch(subscriber()[0], { ...subscriber()[1], headers: kept });
+  assert.equal(started, false, 'the iterable was read');
   assert.equal(iterable.calls.length, 1);
-  assert.equal(iterable.calls[0].init.credentials, undefined);
+  assert.equal(iterable.calls[0].init.headers, kept);
+  assert.equal(iterable.calls[0].init.credentials, 'omit');
+  assert.equal(iterable.calls[0].init.redirect, 'error');
   // Headers that native fetch would refuse are refused by it, not by the script.
   const bad = { method: 'POST', headers: { 'bad header': 'x' }, body: subscriber()[1].body };
   const refused = frame([new TypeError('Invalid header name')]);
   const result = refused.fetch(subscriber()[0], bad);
   assert.ok(result instanceof Promise);
   await assert.rejects(result, TypeError);
-  assert.equal(refused.calls[0].init, bad);
+  assert.equal(refused.calls.length, 1);
+  assert.equal(refused.calls[0].init.headers, bad.headers);
+  assert.equal(refused.calls[0].init.redirect, 'error');
   // Headers whose reading throws: the request passes through untouched.
   const throwing = {
     method: 'POST',
