@@ -800,9 +800,10 @@ impl Active {
             // Forgotten already: asked again, what the search index may
             // still have of it goes, as the first time could not.
             Err(error) => {
-                return match self.search_room_forgotten(&params.room_id).await {
-                    Ok(()) => Ok(()),
-                    Err(_) => Err(error),
+                return if self.search_room_forgotten(&params.room_id).await {
+                    Ok(())
+                } else {
+                    Err(error)
                 };
             }
         };
@@ -811,8 +812,10 @@ impl Active {
         let forgotten = room.forget().await;
         self.note_membership_action(room.room_id());
         forgotten.context("forgetting the room")?;
-        // Nothing of a forgotten room stays searchable on this device.
-        self.search_room_forgotten(room.room_id().as_str()).await
+        // Nothing of a forgotten room stays searchable on this device: what
+        // the index cannot take now waits, recorded, and is tried again.
+        self.search_room_forgotten(room.room_id().as_str()).await;
+        Ok(())
     }
 
     pub(super) async fn invite(&self, params: MemberActionParams) -> Result<()> {

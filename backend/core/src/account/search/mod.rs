@@ -894,18 +894,13 @@ impl Active {
 
     /// The account forgot `room_id`: what the index has of it goes. If it
     /// cannot now, it is tried again until it does, after a restart too.
-    pub(crate) async fn search_room_forgotten(&self, room_id: &str) -> Result<()> {
+    /// Whether the index has taken it.
+    pub(crate) async fn search_room_forgotten(&self, room_id: &str) -> bool {
         let forget = Removal::Forget {
             room_id: room_id.to_owned(),
         };
         self.search.remove(vec![forget.clone()]).await;
-        if self.search.is_waiting(&forget) {
-            return Err(BackendError::new(
-                ErrorCode::Storage,
-                "the search index could not delete the room yet; it tries again",
-            ));
-        }
-        Ok(())
+        !self.search.is_waiting(&forget)
     }
 
     pub(crate) async fn search_forget_room(&self, params: ForgetRoomParams) -> Result<()> {
