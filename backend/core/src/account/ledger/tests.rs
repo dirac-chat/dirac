@@ -1768,3 +1768,43 @@ async fn a_reply_found_filling_a_gap_goes_by_its_place() {
     let counting = lab.settle().await;
     assert_eq!(counting.counts, counts(3, 0), "{:?}", counting.entries);
 }
+
+/// Something in a timeline that never ends (a build that hangs) holds
+/// history only for a while.
+#[tokio::test]
+async fn a_hold_that_never_ends_holds_history_for_a_while() {
+    let mut pacer = super::Pacer::new(Duration::ZERO, tokio::sync::broadcast::channel(4).0);
+    pacer.hold_at_most = Duration::from_millis(200);
+    let pacer = Arc::new(pacer);
+    let _acting = pacer.acting();
+    let turn = tokio::time::timeout(Duration::from_secs(3), pacer.turn(0)).await;
+    assert!(turn.is_ok(), "held for good");
+}
+
+/// Rooms with newer activity keep coming: a room that waited long enough
+/// gets its turn all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_waited_long_goes_ahead_of_newer_activity() {
+    let mut pacer = super::Pacer::new(
+        Duration::from_millis(20),
+        tokio::sync::broadcast::channel(4).0,
+    );
+    pacer.waits_at_most = Duration::from_millis(200);
+    let pacer = Arc::new(pacer);
+    let busy: Vec<_> = (0..3)
+        .map(|_| {
+            let pacer = pacer.clone();
+            tokio::spawn(async move {
+                loop {
+                    drop(pacer.turn(10).await);
+                }
+            })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let quiet = tokio::time::timeout(Duration::from_secs(3), pacer.turn(0)).await;
+    for task in busy {
+        task.abort();
+    }
+    assert!(quiet.is_ok(), "the quiet room never got its turn");
+}

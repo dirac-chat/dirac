@@ -581,6 +581,11 @@ const CHASES_AT_ONCE: usize = 2;
 const PAGE_EVERY: Duration = Duration::from_secs(1);
 /// How long history waits after something the user did in a timeline.
 const QUIET_AFTER_USER: Duration = Duration::from_secs(3);
+/// How long one thing the user does holds history at most.
+const HOLD_AT_MOST: Duration = Duration::from_secs(30);
+/// How long a page waits at most before it goes ahead of rooms with newer
+/// activity.
+const WAITS_AT_MOST: Duration = Duration::from_secs(60);
 /// How long a room waits after paging back failed (or fetched nothing)
 /// before it is tried again; it doubles with each failure in a row, up to
 /// sixty times as long (ten minutes).
@@ -597,11 +602,19 @@ pub(crate) struct Pacer {
     at_once: usize,
     running: Mutex<usize>,
     open: watch::Sender<bool>,
-    /// Timeline actions under way, and when the last one ended (ms).
-    acting: Mutex<(u32, u64)>,
-    /// Pages waiting: (priority, order of arrival, reversed).
-    waiting: Mutex<std::collections::BTreeSet<(u64, u64)>>,
+    /// Timeline actions under way, by number, with when each started, and
+    /// when the last one ended (ms).
+    acting: Mutex<(HashMap<u64, u64>, u64)>,
+    actions: std::sync::atomic::AtomicU64,
+    /// How long one action holds history at most: a timeline that never
+    /// finishes building holds it no longer.
+    hold_at_most: Duration,
+    /// Pages waiting, by (priority, order of arrival reversed), with when
+    /// each began to wait (ms).
+    waiting: Mutex<BTreeMap<(u64, u64), u64>>,
     arrivals: std::sync::atomic::AtomicU64,
+    /// How long a page waits before it goes ahead of newer activity.
+    waits_at_most: Duration,
     /// When the next page may go (ms).
     next: Mutex<u64>,
     changed: tokio::sync::Notify,
@@ -626,8 +639,11 @@ impl Pacer {
             closed,
             open: watch::channel(true).0,
             acting: Mutex::default(),
+            actions: std::sync::atomic::AtomicU64::new(0),
+            hold_at_most: HOLD_AT_MOST,
             waiting: Mutex::default(),
             arrivals: std::sync::atomic::AtomicU64::new(0),
+            waits_at_most: WAITS_AT_MOST,
             next: Mutex::default(),
             changed: tokio::sync::Notify::new(),
         }
@@ -663,8 +679,21 @@ impl Pacer {
 
     /// Holds history while the returned guard lives, and for a while after.
     pub fn acting(self: &Arc<Self>) -> Acting {
-        self.acting.lock().unwrap().0 += 1;
-        Acting(self.clone())
+        let action = self
+            .actions
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.acting.lock().unwrap().0.insert(action, now_ms());
+        Acting(self.clone(), action)
+    }
+
+    /// Waits for a change, or this long at most.
+    async fn changed_within(
+        notified: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
+        ms: u64,
+    ) {
+        let quiet = sleep(Duration::from_millis(ms));
+        futures_util::pin_mut!(quiet);
+        futures_util::future::select(notified, quiet).await;
     }
 
     /// Waits until a page of history may be fetched, and holds one of the
@@ -676,7 +705,7 @@ impl Pacer {
             .arrivals
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let key = (priority, u64::MAX - arrival);
-        self.waiting.lock().unwrap().insert(key);
+        self.waiting.lock().unwrap().insert(key, now_ms());
         struct Leave<'a>(&'a Pacer, (u64, u64));
         impl Drop for Leave<'_> {
             fn drop(&mut self) {
@@ -694,9 +723,19 @@ impl Pacer {
                 continue;
             }
             let now = now_ms();
-            let (acting, ended) = *self.acting.lock().unwrap();
-            if acting > 0 {
-                notified.await;
+            let hold = self.hold_at_most.as_millis() as u64;
+            let (held_until, ended) = {
+                let acting = self.acting.lock().unwrap();
+                let until = acting
+                    .0
+                    .values()
+                    .map(|started| started + hold)
+                    .filter(|until| *until > now)
+                    .max();
+                (until, acting.1)
+            };
+            if let Some(until) = held_until {
+                Self::changed_within(notified, until - now).await;
                 continue;
             }
             let quiet_until = ended + QUIET_AFTER_USER.as_millis() as u64;
@@ -704,8 +743,21 @@ impl Pacer {
                 sleep(Duration::from_millis(quiet_until - now)).await;
                 continue;
             }
-            if self.waiting.lock().unwrap().last() != Some(&key) {
-                notified.await;
+            // The page that waited longest goes first once it waited too
+            // long; else the one with the latest activity.
+            let first = {
+                let waiting = self.waiting.lock().unwrap();
+                let long = self.waits_at_most.as_millis() as u64;
+                waiting
+                    .iter()
+                    .filter(|(_, since)| *since + long <= now)
+                    .min_by_key(|(key, since)| (**since, std::cmp::Reverse(key.1)))
+                    .map(|(key, _)| *key)
+                    .or_else(|| waiting.keys().next_back().copied())
+            };
+            if first != Some(key) {
+                // Waiting long enough puts a page first without a change.
+                Self::changed_within(notified, 1_000).await;
                 continue;
             }
             let next = *self.next.lock().unwrap();
@@ -767,13 +819,13 @@ impl Drop for Viewing {
 }
 
 /// Something the user does in a timeline; see `Pacer::acting`.
-pub(crate) struct Acting(Arc<Pacer>);
+pub(crate) struct Acting(Arc<Pacer>, u64);
 
 impl Drop for Acting {
     fn drop(&mut self) {
         {
             let mut acting = self.0.acting.lock().unwrap();
-            acting.0 = acting.0.saturating_sub(1);
+            acting.0.remove(&self.1);
             acting.1 = now_ms();
         }
         self.0.changed.notify_waiters();
