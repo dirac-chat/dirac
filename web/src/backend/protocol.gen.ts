@@ -212,6 +212,18 @@ export type DeviceOnly = "noUserSigningKey" | "notSigned";
 
 export type Direction = "back" | "forward";
 
+/**
+ * What `crypto.disableRecovery` deletes, as `crypto.disableRecoveryPlan`
+ * reads it and the user is told, and as `crypto.disableRecovery` takes it
+ * back.
+ */
+export type DisableRecoveryPlan = {
+/**
+ * The version of the key backup deleted from the homeserver, none when
+ * none is.
+ */
+backup?: string, };
+
 export type DiscoverParams = {
 /**
  * What the user typed: a server name, a URL or an MXID.
@@ -276,6 +288,12 @@ export type EnableRecoveryParams = {
  * A passphrase that recovers the account as well as the key does.
  */
 passphrase?: string, };
+
+/**
+ * What another device of the account did with a request this device
+ * showed, which ended it here.
+ */
+export type EndedElsewhere = "answered" | "canceled" | "verified";
 
 export type ErrorCode = "matrix" | "network" | "certificate" | "insecure" | "redirected" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "storage" | "internal";
 
@@ -1999,7 +2017,12 @@ deviceOnly?: DeviceOnly,
  * In the `deviceOnly` phase: whether the other user's device was
  * verified.
  */
-deviceVerified: boolean, };
+deviceVerified: boolean,
+/**
+ * In the `cancelled` phase: another device of the account took up or
+ * ended the request, which this device had not answered.
+ */
+endedElsewhere?: EndedElsewhere, };
 
 /**
  * One of the seven emoji both devices show.
@@ -2095,7 +2118,8 @@ export interface Commands {
   'crypto.changeRecoveryKey': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.keepRecoveryKey': { params: KeyChangeParams; result: null };
   'crypto.dropRecoveryKey': { params: KeyChangeParams; result: null };
-  'crypto.disableRecovery': { params: Empty; result: null };
+  'crypto.disableRecovery': { params: DisableRecoveryPlan; result: null };
+  'crypto.disableRecoveryPlan': { params: Empty; result: DisableRecoveryPlan };
   'crypto.backupInfo': { params: Empty; result: BackupInfo };
   'crypto.restoreBackup': { params: Empty; result: RestoredBackup };
   'crypto.exportKeys': { params: ExportKeysParams; result: ExportedKeys };
@@ -2219,6 +2243,7 @@ export const COMMANDS = {
   'crypto.keepRecoveryKey': { scope: 'account' },
   'crypto.dropRecoveryKey': { scope: 'account' },
   'crypto.disableRecovery': { scope: 'account' },
+  'crypto.disableRecoveryPlan': { scope: 'account' },
   'crypto.backupInfo': { scope: 'account' },
   'crypto.restoreBackup': { scope: 'account' },
   'crypto.exportKeys': { scope: 'account' },
