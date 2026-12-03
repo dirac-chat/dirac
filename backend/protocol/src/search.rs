@@ -269,11 +269,22 @@ pub struct IndexState {
     pub unavailable: Option<IndexUnavailable>,
     /// The rooms with indexed messages or picked, by room ID.
     pub rooms: Vec<IndexedRoom>,
-    /// Counts up whenever text left the index or a room left the search:
-    /// a redaction that removed something, a room left, forgotten or
-    /// deleted, a reset. Results shown before are then to be read again.
+    /// Counts up whenever something is to leave the index or the search:
+    /// a redaction, a room left, forgotten or deleted, a reset, an index
+    /// made again. It never repeats for the account on this device, and is
+    /// absent when it cannot be relied on (the index is unavailable, or its
+    /// removals could not be written down). Results read under another
+    /// generation, or none, are not to be shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub generation: Option<u64>,
+    /// Removals the index has not taken yet; reads leave out what they
+    /// name meanwhile.
     #[serde(default)]
-    pub removals: u64,
+    pub waiting: u64,
+    /// The removals waiting could not be written down; tried again.
+    #[serde(default)]
+    pub unsaved: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

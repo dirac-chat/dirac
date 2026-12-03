@@ -514,13 +514,15 @@ export function MessageSearch({
 
   const searchMessages = useMessageSearch(msgSearchParams);
   const searchCount = useMessageSearchCount(msgSearchParams);
-  // Results are kept per login, and, from this device's index, per count of
-  // what the index removed: text that left the index is never shown from
-  // what was found before, here or after coming back.
+  // Results are kept per login, and, from this device's index, per
+  // generation of its removals, which never repeats: text that left the
+  // index is never shown from what was found before, here or after coming
+  // back. Without a generation the backend vouches for (the index is
+  // unavailable, or its removals could not be written down) nothing found
+  // before is shown and nothing is searched.
   const slot = useStreamItem('accounts', {}, undefined, account)?.slot;
   const indexState = useSearchIndexState();
-  const removals = indexState?.removals;
-  const generation = searchMode === 'encrypted' ? removals : 0;
+  const generation = searchMode === 'encrypted' ? indexState?.generation : 0;
   const searchEnabled =
     slot !== undefined &&
     generation !== undefined &&
@@ -591,8 +593,9 @@ export function MessageSearch({
     queryFn: ({ signal }) => searchCount(signal),
   });
 
-  // What a refresh that failed would have replaced is not shown either.
-  const data = isRefetchError ? undefined : found;
+  // What a refresh that failed would have replaced is not shown either, nor
+  // anything while the search cannot run.
+  const data = isRefetchError || !searchEnabled ? undefined : found;
   const groups = useMemo(() => data?.pages.flatMap((result) => result.groups) ?? [], [data]);
   const unencryptedTotalCount = data?.pages[0]?.totalCount;
   const displayedTotalCount =

@@ -87,7 +87,9 @@ const backend = new MockBackend({ account: '@me:test', latency: 20 });
 const indexState = (): IndexState => ({
   enabled: true,
   settled: true,
-  removals: 0,
+  generation: 0,
+  waiting: 0,
+  unsaved: false,
   rooms: indexed
     ? [
         {

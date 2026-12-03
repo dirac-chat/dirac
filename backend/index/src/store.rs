@@ -391,7 +391,6 @@ impl Index {
                     // A departure takes its place in the sync's order: a
                     // later sync that has the account in the room again
                     // opens it again, however long it waited.
-                    self.removed()?;
                     Reply::Count(self.meta_number("cut_seq")?)
                 }
             }
@@ -462,10 +461,8 @@ impl Index {
                 // The cuts outlive the rest: what was read before this
                 // stays out of whatever is made here next.
                 let cut = self.meta_number("cut_seq")?;
-                let removals = self.meta_number("removals")?;
                 self.conn.execute("DELETE FROM meta", [])?;
                 self.set_meta("cut_seq", &cut.to_string())?;
-                self.set_meta("removals", &removals.to_string())?;
                 cut_in(&self.conn, None)?;
                 self.finish_removal(true)?;
                 Reply::Done
@@ -485,12 +482,6 @@ impl Index {
 
     fn meta_number(&self, key: &str) -> Result<u64> {
         number_in(&self.conn, key)
-    }
-
-    /// Counts a removal (`IndexState::removals`).
-    fn removed(&self) -> Result<()> {
-        let removals = next_in(&self.conn, "removals")?;
-        self.set_meta("removals", &removals.to_string())
     }
 
     /// Writes deleted text out of the files (`scrub`), after a removal or
@@ -718,8 +709,8 @@ impl Index {
         self.finish_removal(removed)
     }
 
-    /// Applies redactions on their own (`Op::Remove`), counted for the
-    /// results shown in the same transaction, then written out of the files.
+    /// Applies redactions on their own (`Op::Remove`), marked as to be
+    /// written out of the files in the same transaction, then written out.
     fn remove_in(&mut self, changes: &[Change]) -> Result<()> {
         let tx = self.conn.transaction()?;
         let mut removed = false;
@@ -1059,7 +1050,9 @@ impl Index {
             settled: self.settled()?,
             unavailable: None,
             rooms,
-            removals: self.meta_number("removals")?,
+            generation: None,
+            waiting: 0,
+            unsaved: false,
         })
     }
 
@@ -2128,12 +2121,11 @@ fn next_in(conn: &Connection, key: &str) -> Result<u64> {
         .ok_or(Error::IntegralValueOutOfRange(0, i64::MAX))
 }
 
-/// Records, with the deletion it belongs to, that text was removed: the
-/// count results are checked against, and the mark that the files still
-/// hold it (`Index::finish_removal`).
+/// Records, with the deletion it belongs to, that the files still hold
+/// deleted text (`Index::finish_removal`). Which results stay true is the
+/// backend's to count (`IndexState::generation`), not the file's: a file
+/// made again would count from zero.
 fn mark_removed(conn: &Connection) -> Result<()> {
-    let removals = next_in(conn, "removals")?;
-    set_meta_in(conn, "removals", &removals.to_string())?;
     set_meta_in(conn, SCRUB_PENDING, "1")
 }
 

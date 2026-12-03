@@ -1428,10 +1428,6 @@ fn a_removal_goes_through_whatever_else_holds() {
         })
         .unwrap();
     index.handle(Op::SetEnabled(false)).unwrap();
-    let before = match index.handle(Op::State).unwrap() {
-        Reply::State(state) => state.removals,
-        other => panic!("{other:?}"),
-    };
     index
         .handle(Op::Remove {
             changes: vec![
@@ -1450,11 +1446,6 @@ fn a_removal_goes_through_whatever_else_holds() {
         .unwrap();
     assert_eq!(find(&index, filter("gone")), Vec::<String>::new());
     assert_eq!(find(&index, filter("never")), Vec::<String>::new());
-    let after = match index.handle(Op::State).unwrap() {
-        Reply::State(state) => state.removals,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(after, before + 1);
 }
 
 #[test]
@@ -1596,9 +1587,9 @@ fn a_deletion_counts_and_is_written_out_of_the_files_even_when_replayed() {
     );
     let number = |index: &Index, key: &str| index.meta_number(key).unwrap();
     let pending = |index: &Index| index.meta(SCRUB_PENDING).unwrap().is_some();
-    // A forget moves the cut and the count together, and leaves no mark
-    // once its text is out of the files.
-    let (cut, removals) = (number(&index, "cut_seq"), number(&index, "removals"));
+    // A forget moves the cut, and leaves no mark once its text is out of
+    // the files.
+    let cut = number(&index, "cut_seq");
     index
         .handle(Op::Leave {
             room_id: ROOM.to_owned(),
@@ -1606,7 +1597,6 @@ fn a_deletion_counts_and_is_written_out_of_the_files_even_when_replayed() {
         })
         .unwrap();
     assert_eq!(number(&index, "cut_seq"), cut + 1);
-    assert_eq!(number(&index, "removals"), removals + 1);
     assert!(!pending(&index));
 
     // The app stopped after a deletion was written and before its text
@@ -2028,37 +2018,4 @@ fn only_a_redaction_that_removes_text_scrubs_the_files() {
     assert!(log() > 0, "a repeated redaction scrubbed the files");
     drop(index);
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn removals_are_counted_for_the_results_shown() {
-    let mut index = Index::in_memory().unwrap();
-    let removals = |index: &mut Index| match index.handle(Op::State).unwrap() {
-        Reply::State(state) => state.removals,
-        other => panic!("{other:?}"),
-    };
-    apply(
-        &mut index,
-        vec![Change::Message(message("$1", ROOM, ALICE, 1, "shown"))],
-    );
-    assert_eq!(removals(&mut index), 0);
-    let redaction = |id: &str| Change::Redaction {
-        room_id: ROOM.to_owned(),
-        event_id: id.to_owned(),
-    };
-    // A redaction of nothing shown changes nothing.
-    apply(&mut index, vec![redaction("$unknown")]);
-    assert_eq!(removals(&mut index), 0);
-    apply(&mut index, vec![redaction("$1")]);
-    assert_eq!(removals(&mut index), 1);
-    index
-        .handle(Op::Forget {
-            room_id: OTHER.to_owned(),
-        })
-        .unwrap();
-    assert_eq!(removals(&mut index), 2);
-    index.handle(Op::Reset { keep_picks: false }).unwrap();
-    assert_eq!(removals(&mut index), 3);
-    index.handle(Op::Destroy).unwrap();
-    assert!(removals(&mut index) > 3);
 }
