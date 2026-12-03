@@ -362,17 +362,19 @@ const run = async (page) => {
     .waitFor({ state: 'detached', ...PATIENCE });
 
   // What is written in a thread stays with the thread, and what is written in
-  // the room with the room: leaving one for the other never sends a draft to
-  // the wrong place.
+  // the room with the room: leaving one for the other never sends a draft (its
+  // text, its quote or its files) to the wrong place.
   await composer.click();
   await page.keyboard.type('for the thread only');
   await message('one more thing').hover();
   await message('one more thing').getByRole('button', { name: 'Reply', exact: true }).click();
   await page.getByRole('button', { name: 'Cancel reply' }).waitFor();
+  await attach('plan.png', [90, 60, 200]);
   await page.getByRole('button', { name: 'Back to the room' }).click();
   await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
   await eventually(async () => !(await composer.innerText()).includes('for the thread only'));
   assert.equal(await page.getByRole('button', { name: 'Cancel reply' }).count(), 0);
+  assert.equal(await page.getByText('plan.png').count(), 0);
   await composer.click();
   await page.keyboard.type('for the room only');
   await threadRow.click();
@@ -380,6 +382,7 @@ const run = async (page) => {
   await eventually(async () => (await composer.innerText()).includes('for the thread only'));
   assert.ok(!(await composer.innerText()).includes('for the room only'));
   await page.getByRole('button', { name: 'Cancel reply' }).waitFor();
+  await page.getByText('plan.png').first().waitFor(PATIENCE);
   await composer.click();
   await page.keyboard.press('End');
   await page.keyboard.press('Enter');
@@ -390,6 +393,7 @@ const run = async (page) => {
     threadOnly = (await friend.latest(talk, 20)).find(
       (event) =>
         event.content?.body === 'for the thread only' &&
+        event.content.filename === 'plan.png' &&
         event.content['m.relates_to']?.rel_type === 'm.thread' &&
         event.content['m.relates_to'].event_id === question
     );
