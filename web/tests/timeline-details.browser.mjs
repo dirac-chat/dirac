@@ -100,17 +100,27 @@ const run = async (page) => {
   // A status may follow a name.
   const inList = (account) =>
     page.locator('#portalContainer').getByRole('button', { name: shown.get(account) });
+  const seenBy = page.getByText('Seen by', { exact: true });
   // A row that moves under the pointer (while the timeline loads) closes the
-  // menu again; then it is opened anew.
-  const openMenu = (row, item) =>
+  // menu again, and a click can land as the menu goes; then it is opened
+  // anew, until what the item opens (`shows`) is there.
+  const openMenu = (row, item, shows) =>
     eventually(
       async () => {
         try {
           await row.hover();
           await row.getByRole('button', { name: 'Message options' }).click({ timeout: 10_000 });
           await page.getByRole('button', { name: item, exact: true }).click({ timeout: 10_000 });
+        } catch {
+          await page.keyboard.press('Escape');
+          return false;
+        }
+        if (!shows) return true;
+        try {
+          await shows.waitFor({ timeout: 10_000 });
           return true;
         } catch {
+          console.log(`${item} showed nothing; opening it again`);
           await page.keyboard.press('Escape');
           return false;
         }
@@ -215,9 +225,7 @@ const run = async (page) => {
   // account included.
   await page.goto(linkTo(first));
   await message('first of three').waitFor(PATIENCE);
-  await openMenu(message('first of three'), 'Read Receipts');
-  const seenBy = page.getByText('Seen by', { exact: true });
-  await seenBy.waitFor(PATIENCE);
+  await openMenu(message('first of three'), 'Read Receipts', seenBy);
   await Promise.all(
     [me, friend, other, reader].map((account) => inList(account).waitFor(PATIENCE))
   );
@@ -229,7 +237,7 @@ const run = async (page) => {
   // above, is before it.
   await page.goto(linkTo(third));
   await message('third of three').waitFor(PATIENCE);
-  await openMenu(message('third of three'), 'Read Receipts');
+  await openMenu(message('third of three'), 'Read Receipts', seenBy);
   await Promise.all([me, friend, reader].map((account) => inList(account).waitFor(PATIENCE)));
   assert.equal(await inList(other).count(), 0);
   await dismiss(seenBy);
@@ -283,10 +291,10 @@ const run = async (page) => {
   await threadChip.click();
   await page.getByTestId('thread-header').waitFor(PATIENCE);
   await message('first reply').waitFor(PATIENCE);
-  await openMenu(message('first reply'), 'Read Receipts');
+  await openMenu(message('first reply'), 'Read Receipts', seenBy);
   await Promise.all([friend, other, reader].map((account) => inList(account).waitFor(PATIENCE)));
   await dismiss(seenBy);
-  await openMenu(message('second reply'), 'Read Receipts');
+  await openMenu(message('second reply'), 'Read Receipts', seenBy);
   await Promise.all([friend, reader].map((account) => inList(account).waitFor(PATIENCE)));
   assert.equal(await inList(other).count(), 0);
   await dismiss(seenBy);
@@ -305,7 +313,7 @@ const run = async (page) => {
   // looking for more.
   await message('a thread starts here').waitFor(PATIENCE);
   await timeline.locator('[data-older-placeholders]').waitFor({ ...PATIENCE, state: 'detached' });
-  await openMenu(message('first reply'), 'Read Receipts');
+  await openMenu(message('first reply'), 'Read Receipts', seenBy);
   try {
     await Promise.all([friend, other, reader].map((account) => inList(account).waitFor(PATIENCE)));
   } catch (error) {
@@ -325,7 +333,7 @@ const run = async (page) => {
   const keepsThreads = !me.server.startsWith('continuwuity');
   await page.goto(linkTo());
   await message('a thread starts here').waitFor(PATIENCE);
-  await openMenu(message('a thread starts here'), 'Read Receipts');
+  await openMenu(message('a thread starts here'), 'Read Receipts', seenBy);
   await inList(friend).waitFor(PATIENCE);
   if (keepsThreads) {
     assert.equal(await inList(other).count(), 0);
@@ -353,7 +361,7 @@ const run = async (page) => {
     },
     { timeout: 120_000, every: 1000 }
   );
-  await openMenu(secondRow, 'Read Receipts');
+  await openMenu(secondRow, 'Read Receipts', seenBy);
   await inList(keepsThreads ? other : friend).waitFor(PATIENCE);
   await dismiss(seenBy);
 
@@ -394,7 +402,7 @@ const run = async (page) => {
   await reader.readUpTo(far, farLatest);
   await page.goto(linkTo(old, far));
   await message('long ago').waitFor(PATIENCE);
-  await openMenu(message('long ago'), 'Read Receipts');
+  await openMenu(message('long ago'), 'Read Receipts', seenBy);
   await Promise.all([friend, reader].map((account) => inList(account).waitFor(PATIENCE)));
   assert.equal(await inList(me).count(), 0);
   await me.readUpTo(far, farLatest);
