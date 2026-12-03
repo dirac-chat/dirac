@@ -1808,3 +1808,59 @@ async fn a_page_that_waited_long_goes_ahead_of_newer_activity() {
     }
     assert!(quiet.is_ok(), "the quiet room never got its turn");
 }
+
+/// The SDK stores a sync's counts before the event cache takes in the
+/// sync's events: a count in between finds the room read to the end, and
+/// waits for the events instead of stepping down from the homeserver's
+/// number the list shows. A room just read shows that at once.
+#[tokio::test]
+async fn a_count_waits_for_the_events_a_risen_homeserver_count_announces() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(1, 0));
+    let receipt = lab.receipt("$one", None);
+    // Read: the homeserver's count is still the old one, and the room shows
+    // nothing unread at once.
+    lab.sync_with(vec![], (1, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    // The counts of new messages, before their events.
+    lab.sync_with(vec![], (3, 0), None, None).await;
+    let room = lab.room();
+    let before = lab.book.publications.lock().unwrap().len();
+    lab.book.count(&room, &lab.rules).await;
+    assert_eq!(
+        lab.book.publications.lock().unwrap().len(),
+        before,
+        "a count without the events was published"
+    );
+    let events = vec![
+        lab.message("$two"),
+        lab.message("$three"),
+        lab.message("$four"),
+    ];
+    lab.sync_with(events, (3, 0), None, None).await;
+    assert_eq!(lab.count().await.counts, counts(3, 0));
+    // Read to the end again; then a count the events never bring is taken
+    // after a few looks.
+    let receipt = lab.receipt("$four", None);
+    lab.sync_with(vec![], (3, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.sync_with(vec![], (4, 0), None, None).await;
+    let before = lab.book.publications.lock().unwrap().len();
+    let mut looks = 0;
+    while lab.book.publications.lock().unwrap().len() == before {
+        looks += 1;
+        assert!(looks <= 10, "the room was never published again");
+        lab.book.count(&room, &lab.rules).await;
+    }
+    assert!(looks > 1, "published without waiting");
+    assert_eq!(
+        lab.book
+            .published(&lab.room_id)
+            .map(|counting| counting.counts),
+        Some(counts(0, 0))
+    );
+}

@@ -160,6 +160,11 @@ pub(crate) struct Ledger {
     /// The receipts for the room as a whole (sorted) when a look last met
     /// one's event: the thread replies kept since are after it.
     ordered_for: Option<Vec<OwnedEventId>>,
+    /// The homeserver's counts when the room was last published.
+    server_published: Option<ServerUnread>,
+    /// How many counts in a row found nothing unread while the homeserver's
+    /// counts had risen; see `Book::count`.
+    awaited: u32,
 }
 
 /// How far back the room's own timeline was looked at.
@@ -1350,9 +1355,34 @@ impl Book {
         {
             panic!("a count failed");
         }
-        let Some(counting) = self.count_into(room, rules, &mut ledger).await else {
-            // The receipts kept moving under every look: what was published
-            // stands, and the room is looked at again in a moment.
+        let counting = self.count_into(room, rules, &mut ledger).await;
+        // The SDK stores a sync's counts before it hands the sync's events
+        // to the event cache: a count in between finds the room read to the
+        // end while the homeserver's count has just risen. Its events are on
+        // their way, so what was shown stands and the room is looked at
+        // again in a moment, a few times at most (the homeserver can count a
+        // message the events do not give, such as a redacted one). Not when
+        // the homeserver's count did not rise: a room just read, here or
+        // elsewhere, shows that at once.
+        let awaiting = counting.as_ref().is_some_and(|counting| {
+            !counting.behind
+                && counting.counts.messages == 0
+                && counting.server.notifications > 0
+                && ledger
+                    .server_published
+                    .is_none_or(|before| counting.server.notifications > before.notifications)
+                && !rules
+                    .room(room.room_id().as_str())
+                    .is_some_and(|rule| rule.muted)
+                && ledger.awaited < AWAIT_EVENTS
+        });
+        if awaiting {
+            ledger.awaited += 1;
+        }
+        let Some(counting) = counting.filter(|_| !awaiting) else {
+            // The receipts kept moving under every look, or the events are
+            // on their way: what was published stands, and the room is
+            // looked at again in a moment.
             let ended = self.chases.ended.clone();
             let room_id = room.room_id().to_owned();
             drop(spawn(async move {
@@ -1381,6 +1411,8 @@ impl Book {
             self.published.lock().unwrap().remove(room.room_id());
             return counting;
         }
+        ledger.server_published = Some(counting.server);
+        ledger.awaited = 0;
         #[cfg(test)]
         self.publications.lock().unwrap().push(counting.counts);
         let changed = {
@@ -1851,6 +1883,9 @@ enum Wake {
 /// under it, and how long after the room is looked at again.
 const LOOKS_PER_COUNT: u32 = 5;
 const UNSETTLED_AGAIN: Duration = Duration::from_millis(500);
+/// How many times in a row a count waits for the events of a risen
+/// homeserver count (`UNSETTLED_AGAIN` apart).
+const AWAIT_EVENTS: u32 = 6;
 
 /// How many rooms are counted at once.
 const COUNTS_AT_ONCE: usize = 8;
