@@ -191,8 +191,17 @@ impl SearchIndex {
                     (Op::Remove { changes }, end)
                 }
             };
+            let left = match &op {
+                Op::Leave { room_id, .. } => Some(room_id.clone()),
+                _ => None,
+            };
             match self.change(op).await {
-                Ok(_) => done = next,
+                Ok(_) => {
+                    if let Some(room_id) = left {
+                        self.closed.lock().unwrap().insert(room_id);
+                    }
+                    done = next;
+                }
                 Err(error) => {
                     failure = Some(error);
                     break;

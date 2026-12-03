@@ -371,9 +371,24 @@ impl Index {
             }
             Op::Leave { room_id, forget } => {
                 self.leave(&room_id, forget)?;
-                Reply::Count(self.cut(Some(&room_id))?)
+                if forget {
+                    Reply::Count(self.cut(Some(&room_id))?)
+                } else {
+                    // A departure takes its place in the sync's order: a
+                    // later sync that has the account in the room again
+                    // opens it again, however long it waited.
+                    self.removed()?;
+                    Reply::Count(self.meta_number("cut_seq")?)
+                }
             }
             Op::Cuts => Reply::Count(self.meta_number("cut_seq")?),
+            Op::Closed => {
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT room_id FROM closed ORDER BY room_id")?;
+                let rooms = stmt.query_map([], |r| r.get(0))?.collect::<Result<_>>()?;
+                Reply::Rooms(rooms)
+            }
             Op::Picked => Reply::Rooms(self.picked()?),
             Op::Pick { room_id, picked } => {
                 self.pick(&room_id, picked)?;
@@ -473,16 +488,25 @@ impl Index {
             .unwrap_or(0))
     }
 
+    /// The number after the counter `key`, which stays within what SQLite
+    /// stores as an integer.
+    fn next_number(&self, key: &str) -> Result<u64> {
+        self.meta_number(key)?
+            .checked_add(1)
+            .filter(|next| *next <= i64::MAX as u64)
+            .ok_or(Error::IntegralValueOutOfRange(0, i64::MAX))
+    }
+
     /// Counts a removal (`IndexState::removals`).
     fn removed(&self) -> Result<()> {
-        let removals = self.meta_number("removals")? + 1;
+        let removals = self.next_number("removals")?;
         self.set_meta("removals", &removals.to_string())
     }
 
     /// Makes a cut (`Op::Cuts`) for `room`, or for every room, and
     /// answers its number.
     fn cut(&mut self, room: Option<&str>) -> Result<u64> {
-        let seq = self.meta_number("cut_seq")? + 1;
+        let seq = self.next_number("cut_seq")?;
         self.set_meta("cut_seq", &seq.to_string())?;
         self.removed()?;
         match room {
@@ -552,7 +576,8 @@ impl Index {
         heads: &[Head],
         progress: Option<&Progress>,
     ) -> Result<()> {
-        self.apply_in(changes, heads, progress, &[], None)
+        let seen = self.meta_number("cut_seq")?;
+        self.apply_in(changes, heads, progress, &[], seen)
     }
 
     fn apply_in(
@@ -561,53 +586,61 @@ impl Index {
         heads: &[Head],
         progress: Option<&Progress>,
         joined: &[String],
-        seen: Option<u64>,
+        seen: u64,
     ) -> Result<()> {
         // What was read before the index was reset is dropped whole.
-        if seen.is_some_and(|seen| seen < self.meta_number("reset_seq").unwrap_or(0)) {
+        if seen < self.meta_number("reset_seq")? {
             return Ok(());
         }
         let epoch = self.epoch()?;
         let enabled = self.enabled()?;
         let tx = self.conn.transaction()?;
-        // A page of a job called off since it was handed out is dropped
-        // whole: its room was un-picked, forgotten or left, the index reset
-        // or turned off.
-        let current = match progress {
-            None => true,
-            Some(Progress::Back { room_id, epoch: e, .. }) => {
-                *e == epoch
-                    && tx
-                        .query_row(
-                            "SELECT EXISTS (SELECT 1 FROM rooms WHERE room_id = ?1                              AND picked = 1 AND back_state < 2)",
-                            [room_id],
-                            |r| r.get::<_, bool>(0),
-                        )?
-            }
-            Some(Progress::Gap { id, epoch: e, .. }) => {
-                *e == epoch
-                    && tx.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM gaps g JOIN rooms r                          ON r.room_id = g.room_id WHERE g.id = ?1 AND r.picked = 1)",
-                        [id],
-                        |r| r.get::<_, bool>(0),
-                    )?
-            }
-        };
-        if !current {
-            return Ok(());
-        }
-        // A room cut (left, forgotten or deleted) after the changes were
-        // read takes none of them: they say what it said before.
+        // A room forgotten or deleted after the changes were read takes
+        // none of them: they say what it said before.
         let cut_since = |tx: &Transaction<'_>, room: &str| -> Result<bool> {
-            let Some(seen) = seen else {
-                return Ok(false);
-            };
             let cut: Option<i64> = tx
                 .prepare_cached("SELECT seq FROM cuts WHERE room_id = ?1")?
                 .query_row([room], |r| r.get(0))
                 .optional()?;
             Ok(cut.is_some_and(|cut| cut as u64 > seen))
         };
+        // A page of a job called off since it was handed out is dropped
+        // whole: its room was un-picked, forgotten or left, the index reset
+        // or turned off.
+        let current = match progress {
+            None => true,
+            Some(Progress::Back {
+                room_id, epoch: e, ..
+            }) => {
+                *e == epoch
+                    && tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM rooms WHERE room_id = ?1 \
+                         AND picked = 1 AND back_state < 2)",
+                        [room_id],
+                        |r| r.get::<_, bool>(0),
+                    )?
+                    && !cut_since(&tx, room_id)?
+                    && !is_closed(&tx, room_id)?
+            }
+            Some(Progress::Gap { id, epoch: e, .. }) => {
+                let room: Option<String> = tx
+                    .query_row(
+                        "SELECT g.room_id FROM gaps g JOIN rooms r \
+                         ON r.room_id = g.room_id WHERE g.id = ?1 AND r.picked = 1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                *e == epoch
+                    && match room {
+                        Some(room) => !cut_since(&tx, &room)? && !is_closed(&tx, &room)?,
+                        None => false,
+                    }
+            }
+        };
+        if !current {
+            return Ok(());
+        }
         for room in joined {
             if cut_since(&tx, room)? {
                 continue;
@@ -641,7 +674,11 @@ impl Index {
                 }
             }
         }
+        // A head moves only where the changes it comes with could go in.
         for head in heads {
+            if cut_since(&tx, &head.room_id)? || is_closed(&tx, &head.room_id)? {
+                continue;
+            }
             tx.execute(
                 "UPDATE rooms SET head_event = ?2, head_ts = ?3 \
                  WHERE room_id = ?1 AND picked = 1 AND (head_ts IS NULL OR head_ts <= ?3)",

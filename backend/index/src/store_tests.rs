@@ -445,7 +445,7 @@ fn called_off_pages_and_left_rooms_write_nothing() {
             epoch,
         }),
         joined: Vec::new(),
-        seen: None,
+        seen: u64::MAX,
     };
     let epoch_of = |job: Option<Job>| match job {
         Some(Job::Back { epoch, .. } | Job::Gap { epoch, .. }) => epoch,
@@ -528,7 +528,7 @@ fn called_off_pages_and_left_rooms_write_nothing() {
             heads: Vec::new(),
             progress: None,
             joined: vec![OTHER.to_owned()],
-            seen: None,
+            seen: u64::MAX,
         })
         .unwrap();
     assert_eq!(find(&index, filter("leaving")), ids(&["$8", "$6"]));
@@ -976,7 +976,7 @@ fn a_request_asked_twice_counts_once() {
                 heads: heads.clone(),
                 progress: None,
                 joined: Vec::new(),
-                seen: None,
+                seen: u64::MAX,
             })
             .unwrap();
     }
@@ -1234,7 +1234,7 @@ fn a_full_disk_fails_writes_and_keeps_what_the_index_has() {
         heads: Vec::new(),
         progress: None,
         joined: Vec::new(),
-        seen: None,
+        seen: u64::MAX,
     });
     assert!(written.is_err(), "a write past the limit went through");
     // Nothing of the batch, all of what was there, and searches answer.
@@ -1299,6 +1299,132 @@ fn a_removal_goes_through_whatever_else_holds() {
         other => panic!("{other:?}"),
     };
     assert_eq!(after, before + 1);
+}
+
+#[test]
+fn a_room_left_and_joined_again_takes_text_in_the_syncs_order() {
+    let mut index = Index::in_memory().unwrap();
+    let cuts = |index: &mut Index| match index.handle(Op::Cuts).unwrap() {
+        Reply::Count(cut) => cut,
+        other => panic!("{other:?}"),
+    };
+    let sync = |id: &str, text: &str, joined: &[&str], seen: u64| Op::Apply {
+        changes: vec![Change::Message(message(id, ROOM, BOB, 1, text))],
+        heads: Vec::new(),
+        progress: None,
+        joined: joined.iter().map(|room| (*room).to_owned()).collect(),
+        seen,
+    };
+    // Two syncs wait: one that leaves the room, one that joins it again.
+    // The second was received before the first was written.
+    let received = cuts(&mut index);
+    index
+        .handle(Op::Leave {
+            room_id: ROOM.to_owned(),
+            forget: false,
+        })
+        .unwrap();
+    assert!(matches!(index.handle(Op::Closed).unwrap(), Reply::Rooms(rooms) if rooms == [ROOM]));
+    index
+        .handle(sync("$back", "back again", &[ROOM], received))
+        .unwrap();
+    assert_eq!(find(&index, filter("again")), ids(&["$back"]));
+    assert!(matches!(index.handle(Op::Closed).unwrap(), Reply::Rooms(rooms) if rooms.is_empty()));
+
+    // A join that brings no event opens the room as well.
+    index
+        .handle(Op::Leave {
+            room_id: ROOM.to_owned(),
+            forget: false,
+        })
+        .unwrap();
+    let received = cuts(&mut index);
+    index
+        .handle(Op::Apply {
+            changes: Vec::new(),
+            heads: Vec::new(),
+            progress: None,
+            joined: vec![ROOM.to_owned()],
+            seen: received,
+        })
+        .unwrap();
+    index
+        .handle(sync("$later", "later again", &[], received))
+        .unwrap();
+    assert_eq!(find(&index, filter("again")), ids(&["$later", "$back"]));
+
+    // A room deleted from the index after a sync was received takes
+    // nothing of it: no text, no word that the account is in it.
+    let received = cuts(&mut index);
+    index
+        .handle(Op::Forget {
+            room_id: ROOM.to_owned(),
+        })
+        .unwrap();
+    index
+        .handle(sync("$stale", "stale again", &[ROOM], received))
+        .unwrap();
+    assert_eq!(find(&index, filter("again")), Vec::<String>::new());
+}
+
+#[test]
+fn a_head_moves_only_where_its_changes_could_go() {
+    let mut index = Index::in_memory().unwrap();
+    let head_of = |index: &Index| -> Option<String> {
+        index
+            .conn
+            .query_row(
+                "SELECT head_event FROM rooms WHERE room_id = ?1",
+                [ROOM],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let heads = |id: &str, seen: u64| Op::Apply {
+        changes: Vec::new(),
+        heads: vec![Head {
+            room_id: ROOM.to_owned(),
+            event_id: id.to_owned(),
+            ts: 10,
+        }],
+        progress: None,
+        joined: Vec::new(),
+        seen,
+    };
+    index.pick(ROOM, true).unwrap();
+    let received = match index.handle(Op::Cuts).unwrap() {
+        Reply::Count(cut) => cut,
+        other => panic!("{other:?}"),
+    };
+    // Deleted and picked again after the sync was received: its head is
+    // from before.
+    index
+        .handle(Op::Forget {
+            room_id: ROOM.to_owned(),
+        })
+        .unwrap();
+    index.pick(ROOM, true).unwrap();
+    index.handle(heads("$old", received)).unwrap();
+    assert_eq!(head_of(&index), None);
+    let now = received + 1;
+    index.handle(heads("$new", now)).unwrap();
+    assert_eq!(head_of(&index).as_deref(), Some("$new"));
+}
+
+#[test]
+fn the_cut_counter_does_not_wrap() {
+    let mut index = Index::in_memory().unwrap();
+    index
+        .set_meta("cut_seq", &(i64::MAX as u64).to_string())
+        .unwrap();
+    assert!(
+        index
+            .handle(Op::Forget {
+                room_id: ROOM.to_owned(),
+            })
+            .is_err()
+    );
+    assert!(matches!(index.handle(Op::Cuts).unwrap(), Reply::Count(cut) if cut == i64::MAX as u64));
 }
 
 /// Whether `marker` is anywhere in the bytes of the index's files: the
@@ -1496,7 +1622,7 @@ fn what_was_read_before_a_room_was_cut_stays_out() {
                 heads: vec![],
                 progress: None,
                 joined,
-                seen: Some(seen),
+                seen,
             })
             .unwrap();
     };
@@ -1540,21 +1666,14 @@ fn what_was_read_before_a_room_was_cut_stays_out() {
     );
     assert_eq!(find(&index, filter("kept")), ids(&["$3"]));
 
-    // A sync that said the account was in a room, read before it left,
-    // does not open it again.
-    let before = cuts(&mut index);
+    // A room left takes no text until a sync has the account in it again
+    // (`a_room_left_and_joined_again_takes_text_in_the_syncs_order`).
     index
         .handle(Op::Leave {
             room_id: ROOM.to_owned(),
             forget: false,
         })
         .unwrap();
-    write(
-        &mut index,
-        before,
-        vec![Change::Message(message("$4", ROOM, ALICE, 4, "kept late"))],
-        vec![ROOM.to_owned()],
-    );
     let after = cuts(&mut index);
     write(
         &mut index,
@@ -1568,7 +1687,6 @@ fn what_was_read_before_a_room_was_cut_stays_out() {
         ))],
         vec![],
     );
-    assert_eq!(text_of(&index, "$4"), None);
     assert_eq!(text_of(&index, "$5"), None, "the room stayed open");
 
     // Nothing read before a reset is written after it, but a redaction is

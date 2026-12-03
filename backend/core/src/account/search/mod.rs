@@ -287,6 +287,9 @@ pub(crate) struct SearchIndex {
     cutoff: Mutex<Option<u64>>,
     /// The rooms picked for their history.
     picked: Mutex<HashSet<String>>,
+    /// The rooms the index has as left (`Op::Closed`): a sync that has the
+    /// account in one opens it again (`Op::Apply::joined`).
+    closed: Mutex<HashSet<String>>,
     /// The latest cut (`Op::Cuts`) this backend knows of: what is read
     /// from now on is written under it.
     cuts: std::sync::atomic::AtomicU64,
@@ -350,6 +353,7 @@ impl SearchIndex {
             settled: watch::channel(false).0,
             cutoff: Mutex::new(None),
             picked: Mutex::new(HashSet::new()),
+            closed: Mutex::new(HashSet::new()),
             cuts: std::sync::atomic::AtomicU64::new(0),
             unpurged: Mutex::new(HashSet::new()),
             pending: Mutex::default(),
@@ -503,6 +507,7 @@ impl SearchIndex {
         })
         .await?;
         self.unpurged.lock().unwrap().remove(room_id);
+        self.closed.lock().unwrap().insert(room_id.to_owned());
         Ok(())
     }
 
@@ -546,8 +551,8 @@ impl SearchIndex {
     }
 
     /// The cut what is read now is written under (`Op::Apply::seen`).
-    fn seen(&self) -> Option<u64> {
-        Some(self.cuts.load(std::sync::atomic::Ordering::SeqCst))
+    fn seen(&self) -> u64 {
+        self.cuts.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Reads what the rest of the backend keeps of the index: whether it is
@@ -560,10 +565,27 @@ impl SearchIndex {
         if let Ok(Reply::Rooms(rooms)) = self.run(Op::Picked).await {
             *self.picked.lock().unwrap() = rooms.into_iter().collect();
         }
+        self.load_closed().await;
         if let Ok(Reply::Count(cut)) = self.run(Op::Cuts).await {
             self.cuts
                 .fetch_max(cut, std::sync::atomic::Ordering::SeqCst);
         }
+    }
+
+    /// Reads which rooms the index has as left.
+    async fn load_closed(&self) {
+        if let Ok(Reply::Rooms(rooms)) = self.run(Op::Closed).await {
+            *self.closed.lock().unwrap() = rooms.into_iter().collect();
+        }
+    }
+
+    /// Of `rooms` the account is in, those the index has as left.
+    fn closed_of(&self, rooms: impl IntoIterator<Item = String>) -> Vec<String> {
+        let closed = self.closed.lock().unwrap();
+        rooms
+            .into_iter()
+            .filter(|room| closed.contains(room))
+            .collect()
     }
 
     fn is_enabled(&self) -> bool {
@@ -598,16 +620,17 @@ impl SearchIndex {
         heads: Vec<Head>,
         progress: Option<Progress>,
         joined: Vec<String>,
-        seen: Option<u64>,
+        seen: u64,
     ) -> bool {
         let (removals, changes): (Vec<Change>, Vec<Change>) = changes
             .into_iter()
             .partition(|change| matches!(change, Change::Redaction { .. }));
         let removals: Vec<Removal> = removals.iter().filter_map(Removal::of).collect();
         let removed = self.remove(removals).await;
-        if changes.is_empty() && heads.is_empty() && progress.is_none() {
+        if changes.is_empty() && heads.is_empty() && progress.is_none() && joined.is_empty() {
             return removed;
         }
+        let reopens = !joined.is_empty();
         let live = progress.is_none();
         match self
             .change(Op::Apply {
@@ -619,7 +642,12 @@ impl SearchIndex {
             })
             .await
         {
-            Ok(_) => true,
+            Ok(_) => {
+                if reopens {
+                    self.load_closed().await;
+                }
+                true
+            }
             // There is no index to write to.
             Err(IndexError::Unavailable(_)) => false,
             Err(IndexError::Failed(error)) => {
@@ -779,6 +807,26 @@ impl Active {
 
     pub(crate) async fn search_pick_room(&self, params: PickRoomParams) -> Result<()> {
         let room_id = Active::room_id(&params.room_id)?.to_string();
+        // A room the account is in again takes its history, whatever the
+        // index last heard of it.
+        let joined = self
+            .client
+            .get_room(&update_room_id(&room_id))
+            .is_some_and(|room| room.state() == RoomState::Joined);
+        if params.picked && joined {
+            let reopen = self.search.closed_of([room_id.clone()]);
+            if !reopen.is_empty()
+                && !self
+                    .search
+                    .apply(Vec::new(), Vec::new(), None, reopen, self.search.seen())
+                    .await
+            {
+                return Err(BackendError::new(
+                    ErrorCode::Storage,
+                    "the search index could not take the room",
+                ));
+            }
+        }
         self.search
             .change(Op::Pick {
                 room_id: room_id.clone(),
@@ -957,7 +1005,7 @@ struct Received {
     /// What removes text, for a sync past the limit whose `updates` were
     /// let go.
     removals: Vec<Removal>,
-    seen: Option<u64>,
+    seen: u64,
     enabled: Option<bool>,
 }
 
@@ -974,7 +1022,7 @@ async fn drain(
     feed: &Feed,
     mut updates: broadcast::Receiver<RoomUpdates>,
     me: &OwnedUserId,
-    seen: impl Fn() -> (Option<u64>, Option<bool>),
+    seen: impl Fn() -> (u64, Option<bool>),
 ) {
     use std::sync::atomic::Ordering;
     loop {
@@ -1144,6 +1192,8 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
                 }
             }
         }
+        // Rooms joined again, each in its sync's order, whatever it brought.
+        let joined = search.closed_of(joined);
         search.apply(changes, heads, None, joined, seen).await;
         if gaps {
             search.wake.notify_one();
@@ -1408,7 +1458,7 @@ async fn history(active: Arc<Active>) {
 /// Reads again the events that waited for their keys.
 /// Reads sealed events that were read from the index under the cut
 /// `seen`.
-async fn unseal(active: &Active, sealed: Vec<Sealed>, seen: Option<u64>) {
+async fn unseal(active: &Active, sealed: Vec<Sealed>, seen: u64) {
     if sealed.is_empty() {
         return;
     }
@@ -1677,7 +1727,7 @@ mod tests {
         };
         // Nothing takes from the feed meanwhile, as when the index is busy.
         let me = matrix_sdk::ruma::owned_user_id!("@me:example.org");
-        futures_util::join!(drain(&feed, updates, &me, || (None, None)), syncs);
+        futures_util::join!(drain(&feed, updates, &me, || (0, None)), syncs);
         assert_eq!(feed.queue.lock().unwrap().len(), 50);
         assert!(!feed.lost.load(Ordering::Relaxed));
         assert!(feed.closed.load(Ordering::Relaxed));
@@ -1783,7 +1833,7 @@ mod tests {
             sender.send(sync()).unwrap();
         }
         drop(sender);
-        drain(&feed, updates, &me, || (None, None)).await;
+        drain(&feed, updates, &me, || (0, None)).await;
         let queue = feed.queue.lock().unwrap();
         // Every sync is there; the one past the limit without its text.
         assert_eq!(queue.len(), QUEUED_UPDATES + 1);
