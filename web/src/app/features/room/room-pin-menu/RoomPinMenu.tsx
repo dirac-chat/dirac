@@ -33,6 +33,7 @@ import {
   RoomEventSummaryCard,
   useRoomEventSummaryRenderer,
 } from '../room-event-summary/RoomEventSummary';
+import { PinnedReader, pinnedReader } from './pinnedReads';
 
 const PINNED: Focus = { t: 'pinned' };
 
@@ -80,40 +81,43 @@ type RoomPinMenuProps = {
 /**
  * A pinned message as the pinned timeline has it: loading (`undefined`), or
  * missing (`null`). The timeline loads only the newest pins, as many as the
- * SDK does at once; an older one is loaded on its own when its card is shown,
- * as it reads now.
+ * SDK does at once; an older one is read on its own when its card is shown,
+ * as it reads now, through the menu's `reader`.
  */
 function usePinnedItem(
-  roomId: string,
+  reader: PinnedReader<EventItem | null>,
   eventId: string,
   streamed: EventItem | null | undefined
 ): EventItem | null | undefined {
-  const command = useCommand();
-  const [alone, setAlone] = useState<EventItem | null>();
+  // What was read is shown only for the event it was read for.
+  const [alone, setAlone] = useState<{ eventId: string; item: EventItem | null }>();
   useEffect(() => {
     if (streamed !== null) return undefined;
     let current = true;
-    command('event.item', { roomId, eventId }).then(
-      (item) => current && setAlone(item),
-      () => current && setAlone(null)
+    const { result, cancel } = reader.read(eventId);
+    result.then(
+      (item) => current && setAlone({ eventId, item }),
+      () => current && setAlone({ eventId, item: null })
     );
     return () => {
       current = false;
+      cancel();
     };
-  }, [command, roomId, eventId, streamed]);
-  return streamed === null ? alone : streamed;
+  }, [reader, eventId, streamed]);
+  if (streamed !== null) return streamed;
+  return alone?.eventId === eventId ? alone.item : undefined;
 }
 
 type PinnedCardProps = {
-  roomId: string;
+  reader: PinnedReader<EventItem | null>;
   eventId: string;
   streamed: EventItem | null | undefined;
   renderer: ReturnType<typeof useRoomEventSummaryRenderer>;
   onOpen: (threadRootId?: string) => void;
   action?: React.ReactNode;
 };
-function PinnedCard({ roomId, eventId, streamed, renderer, onOpen, action }: PinnedCardProps) {
-  const item = usePinnedItem(roomId, eventId, streamed);
+function PinnedCard({ reader, eventId, streamed, renderer, onOpen, action }: PinnedCardProps) {
+  const item = usePinnedItem(reader, eventId, streamed);
   return <RoomEventSummaryCard item={item} renderer={renderer} onOpen={onOpen} action={action} />;
 }
 
@@ -139,9 +143,16 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
     }, [items]);
     // The latest pin comes first.
     const newestFirst = useMemo(() => Array.from(pinnedEventIds).reverse(), [pinnedEventIds]);
+    // Pins the timeline did not load, read on their own while the menu is open.
+    const reader = useMemo(
+      () => pinnedReader((eventId: string) => command('event.item', { roomId, eventId })),
+      [command, roomId]
+    );
+    useEffect(() => () => reader.close(), [reader]);
 
     const virtualizer = useVirtualizer({
       count: newestFirst.length,
+      getItemKey: (index) => newestFirst[index] ?? index,
       getScrollElement: () => scrollRef.current,
       estimateSize: () => 75,
       overscan: 4,
@@ -211,17 +222,18 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
                     {virtualizer.getVirtualItems().map((vItem) => {
                       const eventId = newestFirst[vItem.index];
                       if (!eventId) return null;
-                      // Loading until the stream has what it found; then an
-                      // event it could not load stays missing.
+                      // Loading until the stream has what it found; then, or
+                      // when it ended without, an event it did not load is
+                      // read on its own.
                       const item =
-                        byEventId.get(eventId) ?? (status === 'ready' ? null : undefined);
+                        byEventId.get(eventId) ?? (status === 'loading' ? undefined : null);
 
                       return (
                         <VirtualTile
                           virtualItem={vItem}
                           style={{ paddingBottom: config.space.S200 }}
                           ref={virtualizer.measureElement}
-                          key={vItem.index}
+                          key={eventId}
                         >
                           <SequenceCard
                             style={{ padding: config.space.S400, borderRadius: config.radii.R300 }}
@@ -230,7 +242,7 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
                             data-event-id={eventId}
                           >
                             <PinnedCard
-                              roomId={roomId}
+                              reader={reader}
                               eventId={eventId}
                               streamed={item}
                               renderer={renderer}
