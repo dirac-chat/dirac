@@ -3362,6 +3362,111 @@ fn thread_unread(threads: &Replica) -> BTreeMap<String, u64> {
         .collect()
 }
 
+/// A homeserver whose list of threads fails is asked again for minutes by
+/// the SDK on desktop and Android; the list shows the threads the device
+/// holds well before that.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_thread_list_does_not_wait_long_for_the_homeserver() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let proxy = Proxy::start(&homeserver, |seen| {
+        if seen.path.ends_with("/threads") {
+            Verdict::Answer(
+                502,
+                json!({ "errcode": "M_UNKNOWN", "error": "the gateway is down" }),
+            )
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir("thread-list-slow");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&me),
+            CreateRoomParams {
+                request: json!({ "name": "Slow", "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let say = async |ui: &mut Ui, focus: Focus, body: &str| {
+        let timeline = ui
+            .subscribe::<p::Timeline>(
+                Some(&me),
+                TimelineParams {
+                    room_id: room_id.clone(),
+                    focus: focus.clone(),
+                    show_hidden: false,
+                },
+            )
+            .await;
+        ui.request::<p::TimelineSend>(
+            Some(&me),
+            SendParams {
+                room_id: room_id.clone(),
+                focus,
+                content: json!({ "msgtype": "m.text", "body": body }),
+                event_type: None,
+                reply_to: None,
+                txn_id: None,
+            },
+        )
+        .await;
+        let sent = ui
+            .wait(timeline, "the message to be sent", |r| {
+                messages(&r.list)
+                    .iter()
+                    .find(|(_, text)| *text == body)
+                    .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
+            })
+            .await;
+        ui.unsubscribe(timeline);
+        sent
+    };
+    let root = say(&mut ui, Focus::Live, "a slow question").await;
+    say(
+        &mut ui,
+        Focus::Thread {
+            root_id: root.clone(),
+        },
+        "a quick answer",
+    )
+    .await;
+
+    let started = std::time::Instant::now();
+    let threads = ui
+        .subscribe::<p::Threads>(
+            Some(&me),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    ui.wait(threads, "the threads the device holds", |r| {
+        (summary_text(&r.keyed.get(&root)?["latest"]) == Some("a quick answer")).then_some(())
+    })
+    .await;
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(30),
+        "the list took {took:?}"
+    );
+    assert!(proxy.count("/threads") >= 1, "the list was not asked for");
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn thread_counts_add_up_to_the_room() {
     let Some((homeserver, accounts)) = live() else {
@@ -3863,6 +3968,29 @@ async fn a_room_lists_its_threads() {
     .await;
     new.wait(new_threads, "the reply before the removed one", |r| {
         (summary_text(&r.keyed.get(&first)?["latest"]) == Some("first answer")).then_some(())
+    })
+    .await;
+
+    // In the encrypted room the new device lists the thread although it has
+    // no keys for what was said before it came, and reads what is said
+    // after.
+    let new_vault = new
+        .subscribe::<p::Threads>(
+            Some(&heidi_again),
+            RoomParams {
+                room_id: vault.clone(),
+            },
+        )
+        .await;
+    new.wait(new_vault, "the encrypted thread, unread", |r| {
+        let listed = r.keyed.get(&secret)?;
+        (listed["root"]["body"]["t"] == "utd" && listed["latest"]["body"]["t"] == "utd")
+            .then_some(())
+    })
+    .await;
+    say(&mut ui, &ivan, &vault, thread(&secret), "secret, later").await;
+    new.wait(new_vault, "the reply sent after the device came", |r| {
+        (summary_text(&r.keyed.get(&secret)?["latest"]) == Some("secret, later")).then_some(())
     })
     .await;
 
