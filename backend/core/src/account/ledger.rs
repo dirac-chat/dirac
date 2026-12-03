@@ -565,8 +565,8 @@ impl Target {
 }
 
 /// How many events of history are fetched at most for one receipt of a
-/// room: past it, the room shows what was found (and, unencrypted, the
-/// homeserver's count) until it is read.
+/// room: past it, the room shows what was found, and at least the
+/// homeserver's counts, until it is read or the user scrolls back.
 const CHASE_EVENTS: usize = 1000;
 /// How many events one page asks for. Homeservers may send fewer.
 const CHASE_PAGE: u16 = 100;
