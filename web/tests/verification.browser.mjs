@@ -263,7 +263,7 @@ const run = async () => {
   await verifyThird.waitFor(PATIENCE);
   assert.equal(await verifyThird.count(), 1);
   await verifyThird.click();
-  await inPhase(third, 'requested').getByText('asks to be verified').waitFor(PATIENCE);
+  await inPhase(third, 'requested').getByText('asks to verify this device').waitFor(PATIENCE);
   await inPhase(second, 'requested')
     .getByText('Accept the request on your other device')
     .waitFor(PATIENCE);

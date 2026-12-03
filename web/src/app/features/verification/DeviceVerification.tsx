@@ -97,9 +97,17 @@ export function DeviceVerification() {
   const otherUser =
     verification && verification.otherUserId !== account ? verification.otherUserId : undefined;
   const live = !!verification && isLive(verification);
+  // Whether this device was verified when it first showed the flow: then it
+  // verifies the other device, else the other device verifies it.
+  const [verifier, setVerifier] = useState<{ flowId: string; verified: boolean }>();
   useEffect(() => {
     if (flowId && live) setSeen(flowId);
   }, [flowId, live]);
+  useEffect(() => {
+    if (flowId && live && verifier?.flowId !== flowId) {
+      setVerifier({ flowId, verified: verifiedHere });
+    }
+  }, [flowId, live, verifier, verifiedHere]);
 
   const [state, act] = useAsyncCallback<void, unknown, [Action]>(
     useCallback(
@@ -270,10 +278,16 @@ export function DeviceVerification() {
                 what you both see with them in person or over a call you trust.
               </>
             ) : (
-              <>
-                <b>{other}</b> asks to be verified. Accept only if it is you who is logging in there
-                right now.
-              </>
+              (verifiedHere && (
+                <>
+                  <b>{other}</b> asks to be verified. Accept only if it is you who is logging in
+                  there right now.
+                </>
+              )) || (
+                <>
+                  <b>{other}</b> asks to verify this device. Accept only if you asked for it there.
+                </>
+              )
             )}
           </Text>
           <Box direction="Column" gap="200">
@@ -433,7 +447,7 @@ export function DeviceVerification() {
               <>
                 <b>{other}</b> is verified.
               </>
-            ) : incoming ? (
+            ) : (verifier?.flowId === flowId ? verifier.verified : incoming) ? (
               <>
                 <b>{other}</b> is verified. It can read your encrypted messages now.
               </>

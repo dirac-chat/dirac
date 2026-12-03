@@ -2181,17 +2181,18 @@ async fn recovery_and_backup_are_managed(
             public_key: Some(OTHER_BACKUP_KEY.to_owned()),
         })
     );
-    ui.wait(backup, "the device to let go of the replaced backup", |r| {
-        (r.value["state"] != "enabled").then_some(())
-    })
-    .await;
-    // Its recovery is no longer complete: the new backup's key comes with the
-    // recovery key.
+    // A new recovery key is refused: the backup key the device holds is not
+    // the new backup's, which comes with the recovery key. Comparing the
+    // two, the device lets go of the replaced backup.
     let refused = ui
         .try_request::<p::CryptoChangeRecoveryKey>(Some(account), EnableRecoveryParams::default())
         .await
         .expect_err("no new key with a stale backup key");
     assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    ui.wait(backup, "the device to let go of the replaced backup", |r| {
+        (r.value["state"] != "enabled").then_some(())
+    })
+    .await;
     assert_eq!(
         backup_and_recovery(ui, account).await.0,
         json!(other_backup),
@@ -7730,17 +7731,24 @@ async fn reset_across_a_key_query(homeserver: &str, account: &TestAccount, recov
     held.await
         .expect("the key query's task")
         .expect("the held key query");
+    // The held answer names the identity this device's own reset replaced:
+    // the device takes the new identity's keys out of use for a moment, and
+    // keeps them, and the next answer, which serves the new identity, puts
+    // them back.
+    encryption
+        .request_user_identity(&user_id)
+        .await
+        .expect("the key query");
     let new_master = whole_identity(&client, "after the reset").await;
     assert_ne!(new_master, old_master, "the identity is a new one");
 
     // A homeserver can still answer with the old identity for a moment after
     // it took the new one, as Continuwuity does under load. The proxy gives
-    // such an answer, recorded before the reset. The device decides on each
-    // answer with no memory of earlier ones: two answers served the new
-    // identity already, so the old one's keys left the kept set, and the
-    // outdated answer leaves the device without keys in use for a moment, as
-    // upstream does. The new identity's keys stay kept, and the next answer,
-    // which serves it, puts them back.
+    // such an answer, recorded before the reset. It names the identity this
+    // device's own reset replaced, so the device takes the new identity's
+    // keys out of use for a moment, as upstream does, and puts the old one's
+    // in use neither: the new identity's keys stay in the archive, and the
+    // next answer, which serves it, puts them back.
     proxy.replay_next();
     encryption
         .request_user_identity(&user_id)

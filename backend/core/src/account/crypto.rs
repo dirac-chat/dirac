@@ -13,10 +13,7 @@ use dirac_protocol::{
     },
     session::ResetProgress,
 };
-use futures_util::{
-    StreamExt, future,
-    stream::{self, BoxStream},
-};
+use futures_util::{StreamExt, future, stream};
 use matrix_sdk::{
     BoxFuture,
     encryption::{
@@ -27,6 +24,7 @@ use matrix_sdk::{
         secret_storage::{ImportError, SecretStorageError},
     },
     ruma::{events::GlobalAccountDataEventType, serde::Raw},
+    sleep::sleep,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,6 +34,7 @@ use crate::{
     conn::Asker,
     error::{Context, IntoBackendError, Result},
     host::Host,
+    util::{BoxStream, boxed},
 };
 
 pub(super) fn recovery_error(error: RecoveryError) -> BackendError {
@@ -209,26 +208,28 @@ pub(super) async fn reset_progress_task(active: Arc<Active>) {
     let encryption = active.client.encryption();
     encryption.wait_for_e2ee_initialization_tasks().await;
     let own = active.user_id.clone();
-    let mut identities: BoxStream<'static, ()> = match encryption.user_identities_stream().await {
-        Ok(updates) => updates
-            .filter(move |update| {
-                future::ready(update.new.contains_key(&own) || update.changed.contains_key(&own))
-            })
-            .map(|_| ())
-            .boxed(),
+    let mut identities: BoxStream<()> = match encryption.user_identities_stream().await {
+        Ok(updates) => boxed(
+            updates
+                .filter(move |update| {
+                    future::ready(
+                        update.new.contains_key(&own) || update.changed.contains_key(&own),
+                    )
+                })
+                .map(|_| ()),
+        ),
         Err(error) => {
             tracing::warn!(%error, "could not follow the account's identity");
-            stream::pending().boxed()
+            boxed(stream::pending())
         }
     };
-    let mut verification: BoxStream<'static, ()> =
-        encryption.verification_state().map(|_| ()).boxed();
+    let mut verification: BoxStream<()> = boxed(encryption.verification_state().map(|_| ()));
     loop {
         active.refresh_reset_progress().await;
         let checking = active.reset_progress.get() == Some(ResetProgress::Checking);
         let tick = async {
             if checking {
-                tokio::time::sleep(CHECK_EVERY).await;
+                sleep(CHECK_EVERY).await;
             } else {
                 future::pending::<()>().await;
             }
@@ -236,12 +237,12 @@ pub(super) async fn reset_progress_task(active: Arc<Active>) {
         tokio::select! {
             update = identities.next() => {
                 if update.is_none() {
-                    identities = stream::pending().boxed();
+                    identities = boxed(stream::pending());
                 }
             }
             update = verification.next() => {
                 if update.is_none() {
-                    verification = stream::pending().boxed();
+                    verification = boxed(stream::pending());
                 }
             }
             () = active.reset_changed.notified() => {}

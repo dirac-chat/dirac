@@ -265,7 +265,7 @@ const run = async () => {
   );
   assert.deepEqual(await outside.getAccountData('m.secret_storage.default_key'), defaultKey);
   assert.deepEqual(await outside.getAccountData('m.key_backup'), { enabled: false });
-  await deleted.getByRole('button', { name: 'Close' }).click();
+  await deleted.getByText('Close', { exact: true }).click();
   await deleted.waitFor({ state: 'detached', ...PATIENCE });
   await second
     .locator('[data-testid="device-security"][data-recovery="enabled"]')
@@ -291,7 +291,7 @@ const run = async () => {
   await again.getByRole('button', { name: 'Delete Backup' }).click();
   const none = second.locator('[data-testid="delete-message-backup"][data-phase="none"]');
   await none.getByText('No message backup to delete.', { exact: false }).waitFor(PATIENCE);
-  await none.getByRole('button', { name: 'Close' }).click();
+  await none.getByText('Close', { exact: true }).click();
   await none.waitFor({ state: 'detached', ...PATIENCE });
   await second.locator('[data-testid="key-backup"]:not([data-state="enabled"])').waitFor(PATIENCE);
 
