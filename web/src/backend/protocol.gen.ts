@@ -279,6 +279,17 @@ passphrase?: string, };
 
 export type ErrorCode = "matrix" | "network" | "certificate" | "insecure" | "redirected" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "storage" | "internal";
 
+export type EventAtParams = { roomId: string,
+/**
+ * Milliseconds since the Unix epoch.
+ */
+ts: number,
+/**
+ * Which events the timeline shows a row for, by the user's settings:
+ * the event found is one of them. Without it, the settings' defaults.
+ */
+rows?: RowRule, };
+
 /**
  * What an event shows. Message-like events carry the raw JSON `content` of
  * their latest edit, because the SDK's typed content drops fields it does
@@ -301,6 +312,31 @@ prevContent?: JsonValue, } | { "t": "profile", userId: string, displayName?: Cha
  * The state before this event, when the server sent it.
  */
 prevContent?: JsonValue, } | { "t": "callInvite" } | { "t": "rtcNotification", declinedBy: Array<string>, } | { "t": "other", eventType: string, content: JsonValue, } | { "t": "failedToParse", eventType: string, error: string, };
+
+/**
+ * One event that reads differently, with the count it was seen at.
+ */
+export type EventChange = { seq: number, eventId: string, };
+
+/**
+ * A look through history to stop, by its `scan` name.
+ * The events of a room that read differently since the stream started:
+ * deleted, or edited.
+ */
+export type EventChanges = {
+/**
+ * Counts the changes since the stream started.
+ */
+seq: number,
+/**
+ * The latest changes, oldest first.
+ */
+recent: Array<EventChange>,
+/**
+ * The count at which changes were last missed: whoever follows reads
+ * everything again when it goes up.
+ */
+missed: number, };
 
 export type EventIdResult = { eventId: string, };
 
@@ -382,6 +418,11 @@ id: string, };
 export type Focus = { "t": "live" } | { "t": "event", eventId: string, } | { "t": "thread", rootId: string, } | { "t": "pinned" };
 
 export type ForgetRoomParams = { roomId: string, };
+
+/**
+ * A message that mentions the user, where it is in the room.
+ */
+export type FoundMention = { eventId: string, ts: number, };
 
 export type GetStateParams = { roomId: string, type: string,
 /**
@@ -729,6 +770,99 @@ nameAmbiguous: boolean, ignored: boolean, };
 export type MemberActionParams = { roomId: string, userId: string, reason?: string, };
 
 export type Membership = "joined" | "invited" | "knocked" | "left" | "banned";
+
+/**
+ * The message as a timeline shows it, while it mentions the user; absent
+ * once it was deleted, edited not to, or its sender is ignored.
+ */
+export type Mention = { item?: EventItem, };
+
+/**
+ * One message that `room.mentions` found, to read as it is now.
+ */
+export type MentionParams = { roomId: string, eventId: string,
+/**
+ * As for `room.mentions`.
+ */
+names: boolean, };
+
+/**
+ * What a page of history held for `room.mentions`.
+ */
+export type Mentions = {
+/**
+ * The messages of others that mention the user as they read now (with
+ * their latest edit), newest first: those of the page, and those older
+ * than it that one of its edits makes mention the user. Edits are not
+ * listed apart from what they edit. `room.mention` reads one.
+ */
+found: Array<FoundMention>,
+/**
+ * How many events the page held, short of `until`.
+ */
+scanned: number,
+/**
+ * How many of them this device could not decrypt.
+ */
+undecryptable: number,
+/**
+ * The newest event of the page.
+ */
+newest?: string,
+/**
+ * When the oldest event of the page was sent.
+ */
+oldestTs?: number,
+/**
+ * Where the next page goes on from. Absent when the page got to
+ * `until`, and at the start of the room's history: a page may hold
+ * nothing and still have more behind it.
+ */
+end?: string,
+/**
+ * The page got to `until`.
+ */
+reached: boolean,
+/**
+ * Events the page deletes or edits that it does not hold, or that are
+ * edits themselves: what was found before may read differently now.
+ */
+changed: Array<string>,
+/**
+ * The names that counted besides the user ID: the user's display name in
+ * the room and their user name, with `names`; none without.
+ */
+names: Array<string>, };
+
+/**
+ * A page of a room's history to look through for messages that mention the
+ * user.
+ */
+export type MentionsParams = { roomId: string,
+/**
+ * Also count the user's display name in the room and their user name
+ * where the text has them as whole words.
+ */
+names: boolean,
+/**
+ * Where to go on from: the `end` of the page before. Without it the
+ * page starts at the room's newest event.
+ */
+from?: string,
+/**
+ * An event an earlier page looked at: the page ends short of it, and
+ * says that it got there.
+ */
+until?: string,
+/**
+ * How many events to ask the homeserver for, 1000 at most. It may
+ * answer with fewer.
+ */
+limit: number,
+/**
+ * A name for this look, by which `room.stopMentions` stops it.
+ */
+scan?: string, };
 
 /**
  * What an ordinary message (one that does not mention the user) does.
@@ -1187,6 +1321,23 @@ suppressAtRoom: boolean,
 muted: boolean, };
 
 /**
+ * Which events a timeline shows a row for, by the user's settings.
+ */
+export type RowRule = {
+/**
+ * Events normally left out are shown too.
+ */
+showHidden: boolean,
+/**
+ * Joins, leaves, invites, kicks and bans are left out.
+ */
+hideMembership: boolean,
+/**
+ * Display name and avatar changes are left out.
+ */
+hideProfile: boolean, };
+
+/**
  * The QR code the other side shows, as the camera read it. It holds the
  * verification's shared secret: its `Debug` is in `redact.rs`.
  */
@@ -1579,6 +1730,8 @@ redirectUrl: string, idpId?: string,
  */
 action?: SsoAction, };
 
+export type StopMentionsParams = { scan: string, };
+
 /**
  * What a suggestion lists.
  */
@@ -1919,6 +2072,7 @@ export interface Commands {
   'timeline.cancel': { params: ItemParams; result: Cancelled };
   'timeline.markRead': { params: MarkReadParams; result: null };
   'event.raw': { params: EventParams; result: JsonValue };
+  'event.item': { params: EventParams; result: EventItem };
   'room.create': { params: CreateRoomParams; result: RoomIdResult };
   'room.join': { params: JoinParams; result: RoomIdResult };
   'room.leave': { params: RoomParams; result: null };
@@ -1931,11 +2085,17 @@ export interface Commands {
   'room.getState': { params: GetStateParams; result: Array<JsonValue> };
   'room.setTyping': { params: TypingParams; result: null };
   'room.via': { params: RoomParams; result: Array<string> };
+  'room.eventAt': { params: EventAtParams; result: EventIdResult };
   'room.markRead': { params: MarkRoomReadParams; result: null };
   'notifications.list': { params: ListNotificationsParams; result: NotificationsPage };
   'notifications.local': { params: Empty; result: Array<ListedNotification> };
   'notifications.setRules': { params: UnreadRules; result: null };
   'notifications.muteRoom': { params: MuteRoomParams; result: null };
+  'room.mentions': { params: MentionsParams; result: Mentions };
+  'room.mention': { params: MentionParams; result: Mention };
+  'room.mentionNames': { params: RoomParams; result: Array<string> };
+  'room.mentionsLoaded': { params: MentionsParams; result: Mentions };
+  'room.stopMentions': { params: StopMentionsParams; result: null };
   'room.warm': { params: WarmParams; result: null };
   'search.messages': { params: SearchParams; result: SearchPage };
   'search.count': { params: SearchFilter; result: number };
@@ -1997,6 +2157,7 @@ export interface Streams {
   'members': { params: RoomParams; shape: 'keyed'; item: Member; snapshot: Array<Member>; op: KeyedOp<Member> };
   'roomState': { params: RoomStateParams; shape: 'keyed'; item: RoomStateEvent; snapshot: Array<RoomStateEvent>; op: KeyedOp<RoomStateEvent> };
   'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
+  'eventChanges': { params: RoomParams; shape: 'value'; item: EventChanges; snapshot: EventChanges; op: never };
   'devices': { params: Empty; shape: 'keyed'; item: Device; snapshot: Array<Device>; op: KeyedOp<Device> };
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'userVerification': { params: UserParams; shape: 'value'; item: UserVerification; snapshot: UserVerification; op: never };
@@ -2034,6 +2195,7 @@ export const COMMANDS = {
   'timeline.cancel': { scope: 'account' },
   'timeline.markRead': { scope: 'account' },
   'event.raw': { scope: 'account' },
+  'event.item': { scope: 'account' },
   'room.create': { scope: 'account' },
   'room.join': { scope: 'account' },
   'room.leave': { scope: 'account' },
@@ -2046,11 +2208,17 @@ export const COMMANDS = {
   'room.getState': { scope: 'account' },
   'room.setTyping': { scope: 'account' },
   'room.via': { scope: 'account' },
+  'room.eventAt': { scope: 'account' },
   'room.markRead': { scope: 'account' },
   'notifications.list': { scope: 'account' },
   'notifications.local': { scope: 'account' },
   'notifications.setRules': { scope: 'account' },
   'notifications.muteRoom': { scope: 'account' },
+  'room.mentions': { scope: 'account' },
+  'room.mention': { scope: 'account' },
+  'room.mentionNames': { scope: 'account' },
+  'room.mentionsLoaded': { scope: 'account' },
+  'room.stopMentions': { scope: 'account' },
   'room.warm': { scope: 'account' },
   'search.messages': { scope: 'account' },
   'search.count': { scope: 'account' },
@@ -2106,6 +2274,7 @@ export const STREAMS = {
   'members': { scope: 'account', shape: 'keyed', key: 'userId' },
   'roomState': { scope: 'account', shape: 'keyed', key: 'stateKey' },
   'typing': { scope: 'account', shape: 'value' },
+  'eventChanges': { scope: 'account', shape: 'value' },
   'devices': { scope: 'account', shape: 'keyed', key: 'deviceId' },
   'verification': { scope: 'account', shape: 'value' },
   'userVerification': { scope: 'account', shape: 'value' },

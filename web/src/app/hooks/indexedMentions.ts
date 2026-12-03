@@ -62,3 +62,79 @@ export const nextIndexedMentions = async (
   });
   return { found, hasMore: cursors.some((cursor) => cursor !== null) };
 };
+
+/**
+ * Whether the index can look a name up: it holds words only, so a name of
+ * punctuation or symbols alone has nothing to find it by (`has_word` in the
+ * backend's index).
+ */
+export const searchableName = (name: string): boolean =>
+  Array.from(name.normalize('NFKC')).some((c) =>
+    c.charCodeAt(0) < 128 ? /[A-Za-z0-9]/.test(c) : /[\p{L}\p{N}\p{M}]/u.test(c)
+  );
+
+/** Where the searches of a room's mentions are, and what waits to be shown. */
+export type IndexedMentionsState = {
+  cursors: Array<string | null | undefined>;
+  /** When the oldest result of each search so far was sent: how far down it got. */
+  reached: Array<number | undefined>;
+  /** Found, but older than where a search that goes on has reached. */
+  held: MentionPointer[];
+};
+
+export const emptyIndexedMentions = (): IndexedMentionsState => ({
+  cursors: [],
+  reached: [],
+  held: [],
+});
+
+/**
+ * The next mentions to show from several searches, newest first, with one
+ * cutoff for them all: a mention is shown only once every search that goes
+ * on has reached past it, so a later page never puts a newer one above what
+ * is already shown. The rest waits in `held`.
+ */
+export const nextIndexedMentionsInOrder = async (
+  searches: Array<Partial<SearchParams>>,
+  state: IndexedMentionsState,
+  run: (params: SearchParams) => Promise<SearchPage>,
+  userId: string,
+  matches: (content: Record<string, unknown>) => boolean,
+  limit: number
+): Promise<{ found: MentionPointer[]; hasMore: boolean }> => {
+  // How far down each search got; an empty page leaves it where it was,
+  // as what comes after it is older still.
+  const lowest = (cursorIndex: number) => (page: SearchPage) => {
+    const last = page.results[page.results.length - 1]?.event as
+      | { origin_server_ts?: number }
+      | undefined;
+    // eslint-disable-next-line no-param-reassign
+    if (last?.origin_server_ts !== undefined) state.reached[cursorIndex] = last.origin_server_ts;
+    return page;
+  };
+  const { found } = await nextIndexedMentions(
+    searches,
+    state.cursors,
+    (params) => {
+      const i = searches.findIndex(
+        (search) => search.terms === params.terms && search.mentionsMe === params.mentionsMe
+      );
+      return run(params).then(lowest(i));
+    },
+    userId,
+    matches,
+    limit
+  );
+  const byId = new Map<string, MentionPointer>();
+  [...state.held, ...found].forEach((mention) => byId.set(mention.eventId, mention));
+  const all = Array.from(byId.values()).sort((a, b) => b.originServerTs - a.originServerTs);
+  const going = searches.map((_, i) => i).filter((i) => state.cursors[i] !== null);
+  const cutoff =
+    going.length === 0 ? -Infinity : Math.max(...going.map((i) => state.reached[i] ?? Infinity));
+  // eslint-disable-next-line no-param-reassign
+  state.held = all.filter((mention) => mention.originServerTs < cutoff);
+  return {
+    found: all.filter((mention) => mention.originServerTs >= cutoff),
+    hasMore: going.length > 0 || state.held.length > 0,
+  };
+};
