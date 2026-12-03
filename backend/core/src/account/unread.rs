@@ -549,14 +549,31 @@ impl<'a> Tally<'a> {
             if !replacing {
                 continue;
             }
-            if let Some(edit) = edits.iter().max_by(|a, b| a.order().cmp(&b.order())) {
+            // What is kept goes by the newest edit that may replace the
+            // message, never by one the chain rejects (another sender's),
+            // also when both come in one batch; and its sender is the
+            // message's author's where the message is held.
+            let newest = edits
+                .iter()
+                .filter(|edit| {
+                    !matches!(
+                        chain.as_ref().map(|chain| chain.check(edit, true)),
+                        Some(Checked::Invalid)
+                    )
+                })
+                .max_by(|a, b| a.order().cmp(&b.order()));
+            if let Some(edit) = newest {
+                let author = chain.as_ref().map_or_else(
+                    || edit.sender.clone(),
+                    |chain| chain.original.sender.clone(),
+                );
                 let done = Counted {
                     id: target.clone(),
                     root: None,
                     ts: edit.ts,
                     counts: these,
                     revision: Some(edit.id.clone()),
-                    edit: Some((edit.sender.clone(), edit.content.clone())),
+                    edit: Some((author, edit.content.clone())),
                     encrypted: edit.event_type == "m.room.encrypted",
                     // The homeserver counts no edit: its default rules
                     // suppress them (`.m.rule.suppress_edits`).

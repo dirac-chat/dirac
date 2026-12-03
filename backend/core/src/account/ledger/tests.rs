@@ -2217,3 +2217,43 @@ async fn a_read_elsewhere_clears_the_homeservers_count() {
     assert_eq!(counting.counts.mentions, 0, "{:?}", counting.counts);
     assert!(counting.counts.messages < 3, "{:?}", counting.counts);
 }
+
+/// A read message gets two edits in one batch: a valid one by its sender
+/// that names the user, and a newer one by someone else, which may not
+/// replace it. What is kept for the message is its author's: after a gap,
+/// the author's next edit, which no longer names the user, replaces it.
+#[tokio::test]
+async fn a_rejected_edit_in_a_batch_never_gives_the_kept_sender() {
+    let mut lab = Lab::new().await;
+    let original = lab.message("$original");
+    lab.sync(vec![original], (1, 0)).await;
+    let receipt = lab.receipt("$original", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    let valid = lab.edit_from(FRIEND, "$valid", "$original", true);
+    let rejected = lab.edit_from(OTHER, "$rejected", "$original", false);
+    // The homeserver's default rules suppress edits: it counts nothing.
+    lab.sync(vec![valid, rejected], (0, 0)).await;
+    let counting = lab.count().await;
+    assert_eq!(counting.counts.mentions, 1, "{:?}", counting.entries);
+    let kept = counting
+        .entries
+        .iter()
+        .find(|entry| entry.id == "$original")
+        .and_then(|entry| entry.edit.as_ref())
+        .map(|(sender, _)| sender.clone());
+    assert_eq!(kept.as_deref(), Some(FRIEND), "{:?}", counting.entries);
+    lab.book.pacer().set_open(false);
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.history("gap", vec![], Some("older")).await;
+    let unsaid = lab.edit_from(FRIEND, "$unsaid", "$original", false);
+    lab.sync_with(vec![unsaid], (0, 0), Some("gap"), None).await;
+    let counting = lab.count().await;
+    assert_eq!(counting.counts.mentions, 0, "{:?}", counting.entries);
+}
