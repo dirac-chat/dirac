@@ -26,6 +26,8 @@ use super::{call_members::CallDevice, membership::MEMBERSHIP};
 
 /// The most event and delay IDs a call remembers.
 const REMEMBERED: usize = 512;
+/// The most transports of the homeserver a call remembers.
+const REMEMBERED_TRANSPORTS: usize = 16;
 
 /// The capabilities of the requests answered by the backend.
 const RTC_TRANSPORTS: &str = "org.matrix.msc4515.rtc_transports";
@@ -42,8 +44,9 @@ pub(crate) struct Scope {
     delays: Remembered,
     /// The capabilities the widget was given, once they are agreed.
     capabilities: Option<HashSet<String>>,
-    /// The transports offered for the call.
-    transports: Vec<String>,
+    /// The LiveKit transports the homeserver offered for the call, as
+    /// (address, server name): the latest offer only.
+    transports: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -84,8 +87,9 @@ pub(crate) struct Call<'a> {
 pub(crate) struct Room {
     /// (user, device) of every device in the call.
     pub devices: HashSet<(String, String)>,
-    /// The transport addresses the devices in the call advertise.
-    pub transports: HashSet<String>,
+    /// The LiveKit transports the devices in the call advertise, as
+    /// (address, server name).
+    pub transports: HashSet<(String, String)>,
 }
 
 impl Room {
@@ -95,36 +99,9 @@ impl Room {
         for device in devices {
             room.devices
                 .insert((device.user_id.clone(), device.device_id.clone()));
-            for (url, _) in &device.transports {
-                room.transports.insert(url.clone());
-            }
+            room.transports.extend(device.transports.iter().cloned());
         }
         room
-    }
-}
-
-fn collect_transports(value: &Value, into: &mut HashSet<String>, depth: usize) {
-    if depth > 4 {
-        return;
-    }
-    match value {
-        Value::Object(object) => {
-            for (key, value) in object {
-                if matches!(key.as_str(), "url" | "livekit_service_url")
-                    && let Some(url) = value.as_str()
-                {
-                    into.insert(url.to_owned());
-                } else {
-                    collect_transports(value, into, depth + 1);
-                }
-            }
-        }
-        Value::Array(values) => {
-            for value in values {
-                collect_transports(value, into, depth + 1);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -144,13 +121,15 @@ fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
 }
 
 impl Scope {
-    /// Remembers the transports offered for the call.
-    pub(crate) fn offered(&mut self, transports: &[Value]) {
-        let mut urls = HashSet::new();
-        for transport in transports {
-            collect_transports(transport, &mut urls, 0);
-        }
-        self.transports.extend(urls);
+    /// Remembers the LiveKit transports the homeserver offered for the call,
+    /// in place of an earlier offer. `own` is the account's user ID, whose
+    /// server name a transport that names none is asked from.
+    pub(crate) fn offered(&mut self, transports: &[Value], own: &str) {
+        self.transports = transports
+            .iter()
+            .filter_map(|transport| super::call_members::livekit_transport(transport, own))
+            .take(REMEMBERED_TRANSPORTS)
+            .collect();
     }
 
     /// Whether checking the request needs the room's call memberships.
@@ -236,6 +215,10 @@ impl Scope {
         Ok(())
     }
 
+    /// A LiveKit token request, or the hand-over of a delayed leave: for
+    /// this device in the room's call, at a transport the homeserver offered
+    /// or a device in the call advertises, from the server that transport
+    /// belongs to.
     fn check_livekit(&self, call: &Call, room: &Room, data: &Value) -> Result<(), &'static str> {
         if text(data, "/room_id") != Some(call.room_id) {
             return Err("the call is in another room");
@@ -244,13 +227,24 @@ impl Scope {
         if text(data, "/member_id") != Some(own.as_str()) {
             return Err("a token is only asked for this device");
         }
-        match text(data, "/url") {
-            Some(url)
-                if self.transports.iter().any(|t| t == url) || room.transports.contains(url) =>
-            {
-                Ok(())
-            }
-            _ => Err("the transport is not one of the call's"),
+        if text(data, "/slot_id") != Some(super::call_members::ROOM_CALL_SLOT) {
+            return Err("a token is only asked for the room's call");
+        }
+        let Some(url) = text(data, "/url") else {
+            return Err("the transport is not one of the call's");
+        };
+        let server = match data.get("server_name") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(server)) => Some(server.as_str()),
+            Some(_) => return Err("the server name is not one"),
+        };
+        let matches = |(address, name): &(String, String)| {
+            address == url && server.is_none_or(|server| server == name)
+        };
+        if self.transports.iter().any(matches) || room.transports.iter().any(matches) {
+            Ok(())
+        } else {
+            Err("the transport is not one of the call's")
         }
     }
 
@@ -598,9 +592,10 @@ mod tests {
     fn only_the_calls_own_delayed_events_are_changed_or_handed_over() {
         let mut scope = Scope::default();
         scope.answered(&json!({ "action": "send_event", "response": { "delay_id": "mine" } }));
-        scope.offered(&[
-            json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org" }),
-        ]);
+        scope.offered(
+            &[json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org" })],
+            ME,
+        );
         let update = |id: &str| {
             check(
                 &scope,
@@ -616,7 +611,7 @@ mod tests {
                 &scope,
                 &Room::default(),
                 super::super::call::LIVEKIT_DELEGATE_LEAVE,
-                json!({ "room_id": ROOM, "member_id": format!("{ME}:{DEVICE}"), "url": "https://jwt.example.org", "delay_id": id }),
+                json!({ "room_id": ROOM, "member_id": format!("{ME}:{DEVICE}"), "url": "https://jwt.example.org", "slot_id": "m.call#ROOM", "delay_id": id }),
             )
         };
         assert!(hand("mine").is_ok());
@@ -626,29 +621,56 @@ mod tests {
     #[test]
     fn a_livekit_token_is_for_this_device_from_a_transport_of_the_call() {
         let mut scope = Scope::default();
-        scope.offered(&[json!({ "type": "livekit", "url": "https://sfu.example.org" })]);
-        let token = |member: &str, url: &str, room_id: &str| {
-            check(
-                &scope,
-                &room(),
-                super::super::call::LIVEKIT_GET_TOKEN,
-                json!({ "room_id": room_id, "member_id": member, "url": url, "slot_id": "m.call#ROOM" }),
-            )
+        scope.offered(
+            &[json!({ "type": "livekit", "url": "https://sfu.example.org" })],
+            ME,
+        );
+        let ask = |scope: &Scope, data: Value| {
+            check(scope, &room(), super::super::call::LIVEKIT_GET_TOKEN, data)
         };
         let me = format!("{ME}:{DEVICE}");
-        assert!(token(&me, "https://sfu.example.org", ROOM).is_ok());
+        let token = |member: &str, url: &str, room_id: &str| json!({ "room_id": room_id, "member_id": member, "url": url, "slot_id": "m.call#ROOM" });
+        assert!(ask(&scope, token(&me, "https://sfu.example.org", ROOM)).is_ok());
         // A participant's own transport, for a call across homeservers.
-        assert!(token(&me, "https://jwt.bob.example", ROOM).is_ok());
-        assert!(token(&me, "https://elsewhere.example", ROOM).is_err());
+        assert!(ask(&scope, token(&me, "https://jwt.bob.example", ROOM)).is_ok());
+        assert!(ask(&scope, token(&me, "https://elsewhere.example", ROOM)).is_err());
+        // The transport of a membership that ran out.
+        assert!(ask(&scope, token(&me, "https://jwt.dave.example", ROOM)).is_err());
         assert!(
-            token(
-                "@bob:example.org:BOBDEVICE",
-                "https://sfu.example.org",
-                ROOM
+            ask(
+                &scope,
+                token(
+                    "@bob:example.org:BOBDEVICE",
+                    "https://sfu.example.org",
+                    ROOM
+                )
             )
             .is_err()
         );
-        assert!(token(&me, "https://sfu.example.org", "!other:example.org").is_err());
+        assert!(
+            ask(
+                &scope,
+                token(&me, "https://sfu.example.org", "!other:example.org")
+            )
+            .is_err()
+        );
+        // Another slot than the room's call.
+        let mut slot = token(&me, "https://sfu.example.org", ROOM);
+        slot["slot_id"] = json!("m.call#elsewhere");
+        assert!(ask(&scope, slot).is_err());
+        // The server a token is asked from is the transport's.
+        let mut server = token(&me, "https://jwt.bob.example", ROOM);
+        server["server_name"] = json!("example.org");
+        assert!(ask(&scope, server.clone()).is_ok());
+        server["server_name"] = json!("evil.example");
+        assert!(ask(&scope, server).is_err());
+        // A later offer replaces the earlier one.
+        scope.offered(
+            &[json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org" })],
+            ME,
+        );
+        assert!(ask(&scope, token(&me, "https://sfu.example.org", ROOM)).is_err());
+        assert!(ask(&scope, token(&me, "https://jwt.example.org", ROOM)).is_ok());
     }
 
     #[test]

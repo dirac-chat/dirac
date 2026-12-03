@@ -29,6 +29,9 @@ use serde_json::Value;
 
 use super::membership::MEMBERSHIP;
 
+/// The slot of a room's call, as LiveKit token requests name it.
+pub(crate) const ROOM_CALL_SLOT: &str = "m.call#ROOM";
+
 /// One device in a room's call.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CallDevice {
@@ -146,7 +149,7 @@ fn key_agrees(
 
 /// A LiveKit focus as (address, server name): the server name the focus
 /// names, or else its advertiser's.
-fn livekit_transport(focus: &Value, advertiser: &str) -> Option<(String, String)> {
+pub(crate) fn livekit_transport(focus: &Value, advertiser: &str) -> Option<(String, String)> {
     if !matches!(
         focus.get("type").and_then(Value::as_str),
         Some("livekit" | "m.livekit")
@@ -301,7 +304,11 @@ mod tests {
             forged_device,
             empty,
         ] {
-            assert_eq!(call_devices(std::slice::from_ref(&event), everyone), [], "{event}");
+            assert_eq!(
+                call_devices(std::slice::from_ref(&event), everyone),
+                [],
+                "{event}"
+            );
         }
         // A user who left the room is not in its call.
         assert_eq!(

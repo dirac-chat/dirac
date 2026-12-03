@@ -428,7 +428,10 @@ impl Active {
                 let job = async move {
                     let response = match active.rtc_transports().await {
                         Ok(found) if !found.transports.is_empty() => {
-                            scope.lock().unwrap().offered(&found.transports);
+                            scope
+                                .lock()
+                                .unwrap()
+                                .offered(&found.transports, active.user_id.as_str());
                             json!({ "rtc_transports": found.transports })
                         }
                         Ok(_) => error_response("the homeserver offers no RTC transport"),
