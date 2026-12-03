@@ -108,6 +108,17 @@ export const useUserPresence = (userId: string): UserPresence | undefined => {
   }, [item]);
 };
 
+/**
+ * Whether a profile shows a badge for this presence: as before, for
+ * everyone the homeserver has presence for, but not for an offline user it
+ * knows nothing more about (no last activity, no status message), which is
+ * how a homeserver answers for a user who never had any.
+ */
+export const profileBadge = (presence: UserPresence | undefined): UserPresence | undefined =>
+  presence && (presence.presence !== Presence.Offline || presence.lastActiveTs || presence.status)
+    ? presence
+    : undefined;
+
 /** How long the rows in view have to stay put before they are asked about first. */
 const SHOWN_SETTLE = 300;
 

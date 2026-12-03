@@ -22,7 +22,7 @@ import { useAccountDataContent, useRooms } from '../../hooks/useRooms';
 import { AccountDataEvent, MDirectContent } from '../../../types/matrix/accountData';
 import { StateEvent } from '../../../types/matrix/room';
 import { useProfileRoom } from './context';
-import { Presence, useUserPresence } from '../../hooks/useUserPresence';
+import { profileBadge, useUserPresence } from '../../hooks/useUserPresence';
 
 type MemberEvent = {
   sender?: string;
@@ -99,13 +99,7 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
   const server = getMxIdServer(userId);
   const displayName = member?.displayName ?? profile?.displayname;
   const avatarUrl = member?.avatarUrl ?? profile?.avatar_url;
-  // An offline user the homeserver knows nothing more about gets no badge,
-  // as before: it may keep no presence at all.
-  const presence = useUserPresence(userId);
-  const shownPresence =
-    presence && (presence.presence !== Presence.Offline || presence.lastActiveTs)
-      ? presence
-      : undefined;
+  const shownPresence = profileBadge(useUserPresence(userId));
 
   const handleMessage = () => {
     // Resolve the existing DM before closing so we can jump straight into it
