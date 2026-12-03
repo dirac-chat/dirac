@@ -1482,3 +1482,38 @@ async fn mark_room_read_sends_a_receipt_for_a_room_behind_that_counts_nothing() 
         "no receipt sent: {marked:?}"
     );
 }
+
+/// The receipts move under every one of a count's looks: what it found is
+/// not published (what was stands), and the room is looked at again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_count_whose_receipts_keep_moving_is_not_published() {
+    let mut lab = Lab::new().await;
+    let messages: Vec<Value> = (0..6).map(|i| lab.message(&format!("$m{i}"))).collect();
+    lab.sync(messages, (6, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(6, 0));
+    lab.book.publications.lock().unwrap().clear();
+    let hold = Arc::new(Hold::default());
+    hold.more.store(4, std::sync::atomic::Ordering::SeqCst);
+    *lab.book.hold.lock().unwrap() = Some(hold.clone());
+    let mut caught_up = lab.book.caught_up();
+    let book = lab.book.clone();
+    let room = lab.room();
+    let rules = lab.rules.clone();
+    let held = tokio::spawn(async move { book.count(&room, &rules).await });
+    for index in 0..5 {
+        hold.reached.notified().await;
+        let receipt = lab.receipt(&format!("$m{index}"), None);
+        lab.sync_with(vec![], (5 - index, 0), None, Some(receipt))
+            .await;
+        hold.go.notify_one();
+    }
+    let counting = held.await.unwrap();
+    assert_eq!(counting.counts, counts(6, 0), "not what was published");
+    let publications = lab.book.publications.lock().unwrap().clone();
+    assert!(publications.is_empty(), "published: {publications:?}");
+    let again = tokio::time::timeout(Duration::from_secs(5), caught_up.recv()).await;
+    assert!(
+        matches!(again, Ok(Ok(ref id)) if *id == lab.room_id),
+        "not looked at again"
+    );
+}

@@ -1123,6 +1123,8 @@ pub(crate) struct Book {
 pub struct Hold {
     pub reached: tokio::sync::Notify,
     pub go: tokio::sync::Notify,
+    /// How many more looks it holds after the next one.
+    pub more: std::sync::atomic::AtomicU32,
 }
 
 impl Default for Book {
@@ -1207,7 +1209,19 @@ impl Book {
 
     #[cfg(test)]
     async fn hold_here(&self) {
-        let hold = self.hold.lock().unwrap().take();
+        let hold = {
+            let mut slot = self.hold.lock().unwrap();
+            let more = slot.as_ref().is_some_and(|hold| {
+                hold.more
+                    .try_update(
+                        std::sync::atomic::Ordering::SeqCst,
+                        std::sync::atomic::Ordering::SeqCst,
+                        |more| more.checked_sub(1),
+                    )
+                    .is_ok()
+            });
+            if more { slot.clone() } else { slot.take() }
+        };
         if let Some(hold) = hold {
             hold.reached.notify_one();
             hold.go.notified().await;
@@ -1262,7 +1276,21 @@ impl Book {
         {
             panic!("a count failed");
         }
-        let counting = self.count_into(room, rules, &mut ledger).await;
+        let Some(counting) = self.count_into(room, rules, &mut ledger).await else {
+            // The receipts kept moving under every look: what was published
+            // stands, and the room is looked at again in a moment.
+            let ended = self.chases.ended.clone();
+            let room_id = room.room_id().to_owned();
+            drop(spawn(async move {
+                sleep(UNSETTLED_AGAIN).await;
+                let _ = ended.send(room_id);
+            }));
+            drop(ledger);
+            return match self.published(room.room_id()) {
+                Some(counting) => counting,
+                None => self.shown(room, rules).await,
+            };
+        };
         if self.forgotten.lock().unwrap().remove(room.room_id()) {
             // Gone while it was counted.
             *ledger = Ledger::default();
@@ -1291,7 +1319,14 @@ impl Book {
         counting
     }
 
-    async fn count_into(&self, room: &Room, rules: &Arc<Rules>, ledger: &mut Ledger) -> Counting {
+    /// Counts the room into its ledger; `None` when the receipts moved under
+    /// every look, and the ledger is as it was.
+    async fn count_into(
+        &self,
+        room: &Room,
+        rules: &Arc<Rules>,
+        ledger: &mut Ledger,
+    ) -> Option<Counting> {
         let kind = RoomKind {
             direct: room.is_direct().await.unwrap_or(false),
             encrypted: room.encryption_state().is_encrypted(),
@@ -1306,7 +1341,7 @@ impl Book {
             // homeserver's counts.
             let held = sdk_counts(room);
             let counts = held.at_least(server_counts(room));
-            return Counting {
+            return Some(Counting {
                 counts,
                 kind,
                 entries: Arc::default(),
@@ -1314,7 +1349,7 @@ impl Book {
                 floored: counts != held,
                 server,
                 rules: rules.clone(),
-            };
+            });
         };
         let room_id = room.room_id();
         let name = self.matcher.name(room).await;
@@ -1339,16 +1374,24 @@ impl Book {
         let muted = rules.room(room_id.as_str()).is_some_and(|rule| rule.muted);
         let tally = Tally::new(rules, kind, me, room_id, &self.matcher, muted, power);
         let known: HashSet<OwnedEventId> = ledger.entries.keys().cloned().collect();
+        let user = room.own_user_id();
+        // The threads the ledger keeps replies of.
+        let kept_roots: HashSet<OwnedEventId> = ledger
+            .entries
+            .values()
+            .filter_map(|entry| entry.root.clone())
+            .collect();
         // The receipts the look goes by, read again after it: a sync can
         // store new ones while the look waits for the event cache, and the
         // look must not count from two of them at once (thread replies from
         // the old one, the room's own timeline from the new). The SDK stores
         // a sync's receipts before it hands the sync's events to the event
         // cache, so receipts unchanged after the look are those of the
-        // events it saw.
+        // events it saw. The threads' receipts are read between the two
+        // reads, and twice: they too are the same for the whole count.
         let mut reads = whole_reads(room, &cache).await;
         let mut tries = 0;
-        let look = loop {
+        let (look, thread_reads) = loop {
             #[cfg(test)]
             self.hold_here().await;
             let unthreaded = event_ids(&reads);
@@ -1361,12 +1404,25 @@ impl Book {
                 ledger.exact_at.as_deref(),
             )
             .await;
+            let roots: Vec<OwnedEventId> = look
+                .replies
+                .keys()
+                .chain(&kept_roots)
+                .cloned()
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            let threads = thread_reads(room, &cache, &roots).await;
             let after = whole_reads(room, &cache).await;
+            let threads_after = thread_reads(room, &cache, &roots).await;
             tries += 1;
-            let same = event_ids(&after) == unthreaded;
+            let same = event_ids(&after) == unthreaded && threads == threads_after;
             reads = after;
-            if same || tries == LOOKS_PER_COUNT {
-                break look;
+            if same {
+                break (look, threads);
+            }
+            if tries == LOOKS_PER_COUNT {
+                return None;
             }
         };
         let mut unthreaded = event_ids(&reads);
@@ -1523,7 +1579,6 @@ impl Book {
             .cloned()
             .chain(kept.iter().filter_map(|entry| entry.root.clone()))
             .collect();
-        let user = room.own_user_id();
         // Each thread read up to its receipt and the account's own replies.
         let mut reads: HashMap<OwnedEventId, Option<u64>> = HashMap::new();
         for root in roots {
@@ -1535,8 +1590,7 @@ impl Book {
                 .filter(|reply| reply.own)
                 .map(|reply| reply.ts)
                 .max();
-            let thread_read =
-                read_up_to(room, &cache, &ReceiptThread::Thread(root.clone()), user).await;
+            let thread_read = thread_reads.get(&root).copied().flatten();
             reads.insert(root, own_latest.max(thread_read));
         }
         // And by the reads of the room as a whole: by time only where the
@@ -1631,7 +1685,7 @@ impl Book {
         }
         let mut entries: Vec<Counted> = ledger.entries.values().cloned().collect();
         entries.sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
-        Counting {
+        Some(Counting {
             counts,
             kind,
             entries: Arc::new(entries),
@@ -1639,8 +1693,23 @@ impl Book {
             floored,
             server,
             rules: rules.clone(),
-        }
+        })
     }
+}
+
+/// Where each of these threads was read up to, by the account's receipts.
+async fn thread_reads(
+    room: &Room,
+    cache: &RoomEventCache,
+    roots: &[OwnedEventId],
+) -> HashMap<OwnedEventId, Option<u64>> {
+    let user = room.own_user_id();
+    let mut reads = HashMap::new();
+    for root in roots {
+        let read = read_up_to(room, cache, &ReceiptThread::Thread(root.clone()), user).await;
+        reads.insert(root.clone(), read);
+    }
+    reads
 }
 
 /// What a message no longer held adds to the counts as it reads now, with
@@ -1672,8 +1741,9 @@ enum Wake {
 }
 
 /// How many times one count looks at a room whose receipts keep moving
-/// under it; the next count looks again.
+/// under it, and how long after the room is looked at again.
 const LOOKS_PER_COUNT: u32 = 5;
+const UNSETTLED_AGAIN: Duration = Duration::from_millis(500);
 
 /// How many rooms are counted at once.
 const COUNTS_AT_ONCE: usize = 8;
