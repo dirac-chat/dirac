@@ -6,39 +6,36 @@
 //
 //   node scripts/check-android-apk.mjs <apk>
 
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { inflateRawSync } from "node:zlib";
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
 
 /**
  * Classes the app must contain, as dex type descriptors: rustls-platform-
  * verifier's Kotlin component, which checks every https certificate (kept by
  * name through shrinking by `proguard-rustls.pro`, see prepare-android.mjs).
  */
-export const requiredClasses = [
-  "Lorg/rustls/platformverifier/CertificateVerifier;",
-];
+export const requiredClasses = ['Lorg/rustls/platformverifier/CertificateVerifier;'];
 
 /** The entries of a zip archive (an APK), by name, as their stored bytes. */
 export function zipEntries(zip) {
   const endSignature = 0x06054b50;
   let end = zip.length - 22;
   while (end >= 0 && zip.readUInt32LE(end) !== endSignature) end -= 1;
-  if (end < 0) throw new Error("not a zip archive");
+  if (end < 0) throw new Error('not a zip archive');
   const count = zip.readUInt16LE(end + 10);
   let at = zip.readUInt32LE(end + 16);
   const entries = new Map();
   for (let i = 0; i < count; i += 1) {
-    if (zip.readUInt32LE(at) !== 0x02014b50)
-      throw new Error("a damaged zip directory");
+    if (zip.readUInt32LE(at) !== 0x02014b50) throw new Error('a damaged zip directory');
     const method = zip.readUInt16LE(at + 10);
     const size = zip.readUInt32LE(at + 20);
     const nameLength = zip.readUInt16LE(at + 28);
     const extraLength = zip.readUInt16LE(at + 30);
     const commentLength = zip.readUInt16LE(at + 32);
     const local = zip.readUInt32LE(at + 42);
-    const name = zip.toString("utf8", at + 46, at + 46 + nameLength);
+    const name = zip.toString('utf8', at + 46, at + 46 + nameLength);
     entries.set(name, { method, size, local });
     at += 46 + nameLength + extraLength + commentLength;
   }
@@ -46,8 +43,7 @@ export function zipEntries(zip) {
     const entry = entries.get(name);
     if (!entry) return undefined;
     const { method, size, local } = entry;
-    const start =
-      local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
+    const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
     const stored = zip.subarray(start, start + size);
     if (method === 0) return stored;
     if (method === 8) return inflateRawSync(stored);
@@ -72,58 +68,86 @@ function uleb128(bytes, at) {
 /**
  * The classes a dex file defines, as type descriptors: those of its
  * `class_defs` section. A class the file only refers to (its name in the
- * string or type table, as code that calls it has) is not among them.
+ * string or type table, as code that calls it has) is not among them. The
+ * file is checked as Android's loader checks it before it loads a class:
+ * its magic and version, its byte order, its declared size and header size,
+ * and that each section it reads lies whole inside the file.
  */
 export function definedClasses(dex) {
-  if (dex.length < 0x70 || dex.toString("latin1", 0, 4) !== "dex\n") {
-    throw new Error("not a dex file");
+  const fail = (what) => {
+    throw new Error(`a damaged dex file: ${what}`);
+  };
+  if (dex.length < 0x70) fail('shorter than its header');
+  if (
+    dex.toString('latin1', 0, 4) !== 'dex\n' ||
+    !/^0[34]\d\0$/.test(dex.toString('latin1', 4, 8))
+  ) {
+    throw new Error('not a dex file');
   }
-  const stringIdsSize = dex.readUInt32LE(0x38);
-  const stringIdsOff = dex.readUInt32LE(0x3c);
-  const typeIdsSize = dex.readUInt32LE(0x40);
-  const typeIdsOff = dex.readUInt32LE(0x44);
-  const classDefsSize = dex.readUInt32LE(0x60);
-  const classDefsOff = dex.readUInt32LE(0x64);
+  if (dex.readUInt32LE(0x28) !== 0x12345678) fail('not little-endian');
+  const fileSize = dex.readUInt32LE(0x20);
+  if (fileSize !== dex.length) fail(`declares ${fileSize} bytes but has ${dex.length}`);
+  if (dex.readUInt32LE(0x24) !== 0x70) fail('an unknown header size');
+  const section = (sizeAt, name, stride) => {
+    const size = dex.readUInt32LE(sizeAt);
+    const off = dex.readUInt32LE(sizeAt + 4);
+    if (size > 0 && (off < 0x70 || off + size * stride > fileSize))
+      fail(`its ${name} lie outside it`);
+    return { size, off };
+  };
+  const strings = section(0x38, 'string ids', 4);
+  const types = section(0x40, 'type ids', 4);
+  const classes = section(0x60, 'class definitions', 32);
   const string = (index) => {
-    if (index >= stringIdsSize) throw new Error("a damaged dex string table");
-    const data = dex.readUInt32LE(stringIdsOff + 4 * index);
+    if (index >= strings.size) fail('a string index out of range');
+    const data = dex.readUInt32LE(strings.off + 4 * index);
+    if (data < 0x70 || data >= fileSize) fail('string data outside it');
     const start = data + uleb128(dex, data).length;
     const end = dex.indexOf(0, start);
-    if (end < 0) throw new Error("a damaged dex string");
+    if (start >= fileSize || end < 0) fail('an unterminated string');
     // Modified UTF-8; type descriptors of the classes looked for are ASCII.
-    return dex.toString("utf8", start, end);
+    return dex.toString('utf8', start, end);
   };
   const defined = new Set();
-  for (let i = 0; i < classDefsSize; i += 1) {
-    const type = dex.readUInt32LE(classDefsOff + 32 * i);
-    if (type >= typeIdsSize) throw new Error("a damaged dex class definition");
-    defined.add(string(dex.readUInt32LE(typeIdsOff + 4 * type)));
+  for (let i = 0; i < classes.size; i += 1) {
+    const type = dex.readUInt32LE(classes.off + 32 * i);
+    if (type >= types.size) fail('a class definition of an unknown type');
+    defined.add(string(dex.readUInt32LE(types.off + 4 * type)));
   }
   return defined;
 }
 
-/** The required classes `apk` (its bytes) does not define in any dex file. */
+/**
+ * The dex files of an APK in the order Android loads them: `classes.dex`,
+ * then `classes2.dex`, `classes3.dex` and on until a number is missing. One
+ * after a gap is never loaded.
+ */
+export function loadedDexNames(names) {
+  const present = new Set(names);
+  const loaded = [];
+  for (let n = 1; present.has(n === 1 ? 'classes.dex' : `classes${n}.dex`); n += 1) {
+    loaded.push(n === 1 ? 'classes.dex' : `classes${n}.dex`);
+  }
+  return loaded;
+}
+
+/** The required classes `apk` (its bytes) does not define in a dex file Android loads. */
 export function missingClasses(apk, required = requiredClasses) {
   const { names, read } = zipEntries(apk);
-  const defined = new Set(
-    names
-      .filter((name) => /^classes\d*\.dex$/.test(name))
-      .flatMap((name) => [...definedClasses(read(name))]),
-  );
+  const defined = new Set(loadedDexNames(names).flatMap((name) => [...definedClasses(read(name))]));
   return required.filter((descriptor) => !defined.has(descriptor));
 }
 
-if (
-  process.argv[1] &&
-  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [apkPath] = process.argv.slice(2);
   try {
-    if (!apkPath) throw new Error("usage: check-android-apk.mjs <apk>");
+    if (!apkPath) throw new Error('usage: check-android-apk.mjs <apk>');
     const missing = missingClasses(readFileSync(apkPath));
     if (missing.length > 0) {
       throw new Error(
-        `${apkPath} lacks ${missing.join(", ")}: https would fail in this app. Prepare the Android project (scripts/prepare-android.mjs) and build again.`,
+        `${apkPath} lacks ${missing.join(
+          ', '
+        )}: https would fail in this app. Prepare the Android project (scripts/prepare-android.mjs) and build again.`
       );
     }
     console.log(`${apkPath}: the certificate verifier's classes are there.`);
