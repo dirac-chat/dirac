@@ -8,15 +8,18 @@ import {
   listenShareAvailable,
   popShareQueue,
   readSharedFiles,
+  RefusedItem,
   SharePayload,
 } from '../../utils/shareTarget';
 import { PendingShare, stageShareToRoom } from './stageShare';
 import { SharePicker } from './SharePicker';
+import { ShareRefused } from './ShareRefused';
 
 /**
  * Android share-target handler. Drains the native share queue (cold-start +
- * warm intents), reads the shared bytes, and shows the room picker so the user
- * can drop the content into a chat's composer. No-op outside the Android shell.
+ * warm intents), has the shared files copied, names every file that was not
+ * taken, with the reason, and shows the room picker so the user can drop the
+ * content into a chat's composer. No-op outside the Android shell.
  */
 // Module-level pending queue, deliberately outside React state: the cold-start
 // share is drained once (the native queue + launch intent are cleared on read),
@@ -64,6 +67,16 @@ const sweepStalePending = () => {
   notifyShareListeners();
 };
 
+// The files of the newest share that were not taken (refused at once, too
+// large, too slow to come, no space for them, not given), each with the
+// reason. The user is told before the room picker opens, or instead of it
+// when nothing else is left, rather than finding them missing later.
+let refusedNotice: RefusedItem[] = [];
+const dismissRefused = () => {
+  refusedNotice = [];
+  notifyShareListeners();
+};
+
 let draining = false;
 let drainAgain = false;
 // Bumped per non-empty drain. A batch may only land while it is still the
@@ -72,7 +85,7 @@ let drainAgain = false;
 let drainGeneration = 0;
 
 /**
- * Turn a drained batch into the pending share (reading the shared bytes) and
+ * Turn a drained batch into the pending share (having its files copied) and
  * surface it. Runs outside the drain latch: a slow or hung ContentProvider
  * read must not block later drains — a wedged latch used to silently kill
  * every subsequent warm share until the app was restarted.
@@ -90,12 +103,22 @@ const stagePayloads = async (payloads: SharePayload[], generation: number) => {
     console.log('[sharetarget] dropping share older than the staleness cutoff');
     return;
   }
-  const files = await readSharedFiles(payload);
+  const { files, refused } = await readSharedFiles(payload);
   const text = payload.text ?? undefined;
-  if (files.length === 0 && !text) return;
   if (generation !== drainGeneration) {
     // eslint-disable-next-line no-console
     console.log('[sharetarget] discarding late-landing batch: a newer share arrived');
+    return;
+  }
+  refusedNotice = refused;
+  if (refused.length > 0) {
+    // eslint-disable-next-line no-console
+    console.log('[sharetarget] refused share:', refused.length, 'file(s)');
+  }
+  if (files.length === 0 && !text) {
+    // Nothing to pick a room for: the notice alone, if anything was refused.
+    pendingShares.splice(0, pendingShares.length);
+    notifyShareListeners();
     return;
   }
   replacePending([{ files, text, receivedAt: payload.receivedAt ?? undefined }]);
@@ -213,6 +236,9 @@ export function ShareTargetManager() {
     [rooms, store, current, navigateRoom, dropCurrent]
   );
 
+  if (refusedNotice.length > 0) {
+    return <ShareRefused items={refusedNotice} onClose={dismissRefused} />;
+  }
   if (!current) return null;
 
   return <SharePicker share={current} requestClose={dropCurrent} onSelectRoom={handleSelectRoom} />;

@@ -1,0 +1,25 @@
+# Headers Cloudflare sends with the deployed web client. Rules apply in file
+# order: a request takes the headers of every rule its path matches, and
+# `! Name` removes what an earlier rule set. The deployment
+# (.github/workflows/web.yml) adds its own rules below these, and
+# scripts/check-web-dist.mjs refuses a build whose pages are sent without
+# the frame rules here.
+
+# No other page may show the client in a frame, not even one of its own.
+/*
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+
+# Element Call, which the client shows in a frame of its own origin: a page
+# of that origin may frame it, and no other.
+/public/element-call
+  ! Content-Security-Policy
+  ! X-Frame-Options
+  Content-Security-Policy: frame-ancestors 'self'
+  X-Frame-Options: SAMEORIGIN
+/public/element-call/*
+  ! Content-Security-Policy
+  ! X-Frame-Options
+  Content-Security-Policy: frame-ancestors 'self'
+  X-Frame-Options: SAMEORIGIN

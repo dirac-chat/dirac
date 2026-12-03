@@ -26,6 +26,16 @@ pub struct ShareItem {
   pub mime: Option<String>,
 }
 
+/// A shared stream the app did not take, with what the user is told of it.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefusedItem {
+  /// What the stream is called, as far as the app knows.
+  pub name: String,
+  /// Why it was not taken, in words for the user.
+  pub reason: String,
+}
+
 /// One received share intent (`ACTION_SEND` or `ACTION_SEND_MULTIPLE`).
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +49,10 @@ pub struct SharePayload {
   pub received_at: Option<i64>,
   /// Shared file/media streams. Empty for a pure-text share.
   pub items: Vec<ShareItem>,
+  /// The shared streams the app refused to read (its own files, for one).
+  /// The page names each to the user, with the reason.
+  #[serde(default)]
+  pub refused: Vec<RefusedItem>,
 }
 
 /// Response for the `pop_share_queue` command: every share intent that has
@@ -57,9 +71,31 @@ pub struct CopyShareRequest {
   pub id: String,
 }
 
-/// Response for the `copy_share` command: the size of the copy, in bytes.
+/// Response for the `copy_share` command: the size of the copy, in bytes. A
+/// refused copy fails with what the user is told of it.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CopyShareResponse {
   pub size: u64,
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn the_page_learns_which_files_were_refused_and_why() {
+    let native = r#"{"shares":[{"contentType":"image/png","receivedAt":1,"items":[],
+      "refused":[{"name":"notes.png","reason":"it is not a file of the app that shared it"}]}]}"#;
+    let queue: ShareQueueResponse = serde_json::from_str(native).unwrap();
+    let page = serde_json::to_value(&queue).unwrap();
+    assert_eq!(page["shares"][0]["refused"][0]["name"], "notes.png");
+    assert_eq!(
+      page["shares"][0]["refused"][0]["reason"],
+      "it is not a file of the app that shared it"
+    );
+    let none: ShareQueueResponse =
+      serde_json::from_str(r#"{"shares":[{"items":[]}]}"#).unwrap();
+    assert!(none.shares[0].refused.is_empty());
+  }
 }

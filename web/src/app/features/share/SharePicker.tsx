@@ -5,6 +5,7 @@ import { FullScreenView } from '../../components/FullScreenView';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { PendingShare } from './stageShare';
+import { getImageFileUrl } from '../../utils/dom';
 
 function SharePreview({ share }: { share: PendingShare }) {
   const imageUrls = useMemo(
@@ -12,7 +13,7 @@ function SharePreview({ share }: { share: PendingShare }) {
       share.files
         .filter((f) => f.type.startsWith('image/'))
         .slice(0, 4)
-        .map((f) => URL.createObjectURL(f)),
+        .map((f) => getImageFileUrl(f)),
     [share]
   );
   useEffect(() => () => imageUrls.forEach((url) => URL.revokeObjectURL(url)), [imageUrls]);
