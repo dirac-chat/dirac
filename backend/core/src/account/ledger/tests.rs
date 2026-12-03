@@ -2619,3 +2619,34 @@ async fn state_sent_again_keeps_the_name_and_the_power_levels() {
     unread::forget_changed(&book.matcher, &me, &updates.recv().await.unwrap());
     assert_eq!(book.matcher.knows(&room_id), (false, true));
 }
+
+/// The SDK takes a sync's new message into its own counts before it hands
+/// the message to the event cache, and a count in between finds the room
+/// read to the end. Where the homeserver gives no counts (Synapse), the
+/// room keeps what it showed until the message is there, as it does where
+/// the homeserver's count rose; it never shows 1, 0, 1.
+#[tokio::test]
+async fn a_count_before_the_syncs_message_arrives_keeps_what_the_sdk_counted() {
+    use matrix_sdk_base::RoomInfoNotableUpdateReasons;
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![one], (0, 0), None, Some(receipt)).await;
+    let room = lab.room();
+    // Within the sync that brings $two: the SDK has counted it, the event
+    // cache does not hold it yet.
+    room.update_room_info(|mut info| {
+        let mut receipts = info.read_receipts().clone();
+        receipts.num_unread = 1;
+        receipts.num_notifications = 1;
+        info.set_read_receipts(receipts);
+        (info, RoomInfoNotableUpdateReasons::READ_RECEIPT)
+    })
+    .await;
+    assert_eq!(lab.book.shown(&room, &lab.rules).await.counts, counts(1, 0));
+    assert_eq!(lab.count().await.counts, counts(1, 0), "1, then 0");
+    // The event cache gets the message.
+    let two = lab.message("$two");
+    lab.sync_with(vec![two], (0, 0), None, None).await;
+    assert_eq!(lab.count().await.counts, counts(1, 0));
+}

@@ -170,6 +170,9 @@ pub(crate) struct Ledger {
     ordered_for: Option<Vec<OwnedEventId>>,
     /// The homeserver's counts when the room was last published.
     server_published: Option<ServerUnread>,
+    /// The SDK's own count of unread messages when the room was last
+    /// published.
+    sdk_published: Option<u32>,
     /// How many counts in a row found nothing unread while the homeserver's
     /// counts had risen; see `Book::count`.
     awaited: u32,
@@ -1579,22 +1582,26 @@ impl Book {
             panic!("a count failed");
         }
         let counting = self.count_into(room, rules, &mut ledger).await;
-        // The SDK stores a sync's counts before it hands the sync's events
-        // to the event cache: a count in between finds the room read to the
-        // end while the homeserver's count has just risen. Its events are on
-        // their way, so what was shown stands and the room is looked at
-        // again in a moment, a few times at most (the homeserver can count a
-        // message the events do not give, such as a redacted one). Not when
-        // the homeserver's count did not rise: a room just read, here or
-        // elsewhere, shows that at once.
+        // The SDK takes a sync in, its counts and its own count of the
+        // unread messages among them, before it hands the sync's events to
+        // the event cache: a count in between finds the room read to the
+        // end while those counts have just risen. Its events are on their
+        // way, so what was shown stands and the room is looked at again in a
+        // moment, a few times at most (the homeserver can count a message
+        // the events do not give, such as a redacted one). The SDK's count
+        // covers a homeserver that gives none (Synapse). Not when neither
+        // rose: a room just read, here or elsewhere, shows that at once.
         let awaiting = counting.as_ref().is_some_and(|counting| {
             let server = server_counts(room).notifications.unwrap_or(0);
-            !counting.behind
-                && counting.counts.messages == 0
-                && server > 0
+            let server_rose = server > 0
                 && ledger
                     .server_published
-                    .is_none_or(|before| server > before.notifications.unwrap_or(0))
+                    .is_none_or(|before| server > before.notifications.unwrap_or(0));
+            let sdk = sdk_counts(room).messages;
+            let sdk_rose = sdk > 0 && ledger.sdk_published.is_none_or(|before| sdk > before);
+            !counting.behind
+                && counting.counts.messages == 0
+                && (server_rose || sdk_rose)
                 && !rules
                     .room(room.room_id().as_str())
                     .is_some_and(|rule| rule.muted)
@@ -1636,6 +1643,7 @@ impl Book {
             return counting;
         }
         ledger.server_published = Some(server_counts(room));
+        ledger.sdk_published = Some(sdk_counts(room).messages);
         ledger.awaited = 0;
         #[cfg(test)]
         self.publications.lock().unwrap().push(counting.counts);
