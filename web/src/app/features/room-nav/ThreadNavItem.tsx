@@ -9,7 +9,7 @@ type ThreadNavItemProps = {
   title: string;
   preview: string;
   selected: boolean;
-  unread: number;
+  unread?: { total: number; highlight: number };
   latestSenderId?: string;
   latestSenderAvatarSrc?: string;
   onClick: () => void;
@@ -32,7 +32,7 @@ export function ThreadNavItem({
     <NavItem
       variant="Background"
       radii="400"
-      highlight={unread > 0}
+      highlight={unread !== undefined}
       aria-selected={selected}
       data-thread-id={threadRootId}
       title={title}
@@ -59,7 +59,7 @@ export function ThreadNavItem({
                 <Text
                   as="span"
                   size="T300"
-                  priority={unread > 0 ? '400' : '300'}
+                  priority={unread ? '400' : '300'}
                   truncate
                   style={{ lineHeight: 1.2 }}
                 >
@@ -90,9 +90,9 @@ export function ThreadNavItem({
                 </Text>
               </Box>
             </Box>
-            {unread > 0 && (
+            {unread && (
               <UnreadBadgeCenter>
-                <UnreadBadge highlight={false} count={unread} />
+                <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
               </UnreadBadgeCenter>
             )}
           </Box>

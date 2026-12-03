@@ -12,8 +12,10 @@ import {
   roomIdForAlias,
   roomToParentsOf,
   roomToUnreadOf,
+  roomUnread,
   sameRoomToParents,
   sameRoomToUnread,
+  threadUnread,
 } from './rooms';
 
 const room = (roomId: string, fields: Partial<RoomSummary> = {}): RoomSummary => ({
@@ -189,4 +191,27 @@ test('a change that leaves encryption alone keeps the same set of encrypted room
     ])
   );
   assert.equal(renamed, first);
+});
+
+test("a thread's row reads its counts as its room's row reads the room's", () => {
+  const cases = [
+    { messages: 0, notifications: 0, mentions: 0 },
+    // Unread, but nothing that notifies: a dot on both rows.
+    { messages: 1, notifications: 0, mentions: 0 },
+    { messages: 2, notifications: 2, mentions: 0 },
+    { messages: 3, notifications: 3, mentions: 1 },
+  ];
+  cases.forEach((counts) => {
+    const shown = roomUnread(room('!r:example.org', { unread: { ...unreadOf(0), ...counts } }));
+    const thread = threadUnread(counts);
+    assert.deepEqual(
+      thread,
+      shown && { total: shown.total, highlight: shown.highlight },
+      JSON.stringify(counts)
+    );
+  });
+  assert.deepEqual(threadUnread({ messages: 1, notifications: 0, mentions: 0 }), {
+    total: 0,
+    highlight: 0,
+  });
 });

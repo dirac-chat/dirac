@@ -339,7 +339,20 @@ const run = async (page) => {
     },
   });
   await threadRow.getByText('one more thing').waitFor(PATIENCE);
-  await threadRow.locator('[data-testid="unread-badge"][data-count="1"]').waitFor(PATIENCE);
+  const threadBadge = threadRow.locator('[data-testid="unread-badge"]');
+  await threadBadge.waitFor(PATIENCE);
+  // The row shows the reply as the room's row shows the room, where it is
+  // the one unread message: the same number, or the same dot.
+  const roomBadge = page
+    .locator(`[data-room-id="${talk}"]`)
+    .first()
+    .locator('[data-testid="unread-badge"]');
+  await eventually(
+    async () =>
+      (await roomBadge.count()) === 1 &&
+      (await roomBadge.getAttribute('data-count')) ===
+        (await threadBadge.getAttribute('data-count'))
+  );
   await threadRow.click();
   await message('one more thing').waitFor(PATIENCE);
   await threadRow

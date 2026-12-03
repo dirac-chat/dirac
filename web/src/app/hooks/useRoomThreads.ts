@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useAccount, useStreamItems, useStreamStatus } from '../../backend/hooks';
 import { getThreadPreview, getThreadTitle } from '../utils/threadPreview';
+import { threadUnread } from '../state/rooms';
 
 export type RoomThreadListItem = {
   roomId: string;
@@ -9,7 +10,8 @@ export type RoomThreadListItem = {
   preview: string;
   latestTs: number;
   latestSenderId: string;
-  unread: number;
+  /** As the room's row shows the room: see `threadUnread`. */
+  unread?: { total: number; highlight: number };
 };
 
 /**
@@ -31,7 +33,7 @@ export const useRoomThreads = (roomId: string): [RoomThreadListItem[], boolean] 
           preview: getThreadPreview(thread),
           latestTs: thread.ts,
           latestSenderId: thread.latest.sender,
-          unread: thread.unread.messages,
+          unread: threadUnread(thread.unread),
         }))
         .sort((a, b) => b.latestTs - a.latestTs),
     [threads, roomId]
