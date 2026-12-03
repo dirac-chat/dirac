@@ -264,6 +264,60 @@ fn ended_how(event: &AnySyncMessageLikeEvent) -> Option<(EndedElsewhere, Option<
     }
 }
 
+/// Who sent a room event that settles a request, as far as it can be told.
+enum SentBy {
+    /// The user who asked.
+    Requester,
+    /// Another device of the account, see [`from_own_device_in`].
+    OtherOwnDevice(OwnedDeviceId),
+    /// This device, see [`from_this_device`].
+    ThisDevice,
+    /// The account, as far as the homeserver says: a plaintext event in an
+    /// encrypted room, or one this device cannot tie to a device of the
+    /// account.
+    NotTold,
+}
+
+/// What the events later in a room's history than a request, and settling it
+/// by `settles`, oldest first, do with it.
+#[derive(Debug, Default, PartialEq)]
+struct Settled {
+    /// Nothing is left to ask.
+    settled: bool,
+    /// This device answered before any other device of the account.
+    answered_here: bool,
+    /// The latest of what another device of the account did.
+    elsewhere: Option<(EndedElsewhere, OwnedDeviceId)>,
+}
+
+/// See [`Settled`]. An event in the account's name counts as it does when the
+/// sync brings it: the homeserver could make up a plaintext one to keep a
+/// request from being shown.
+fn settled_by<'a>(
+    later: impl IntoIterator<Item = (&'a AnySyncMessageLikeEvent, SentBy)>,
+) -> Settled {
+    let mut settled = Settled::default();
+    for (event, sent_by) in later {
+        let Some((how, _)) = ended_how(event) else {
+            continue;
+        };
+        match sent_by {
+            SentBy::Requester => settled.settled = true,
+            SentBy::OtherOwnDevice(device) => {
+                settled.settled = true;
+                settled.elsewhere = Some((how, device));
+            }
+            SentBy::ThisDevice => {
+                settled.settled = true;
+                settled.answered_here |=
+                    how == EndedElsewhere::Answered && settled.elsewhere.is_none();
+            }
+            SentBy::NotTold => {}
+        }
+    }
+    settled
+}
+
 /// Whether a room event of a verification comes from another device of the
 /// account: sent by the account, and, where the event says which device sent
 /// it, not by this one.
@@ -319,20 +373,24 @@ async fn from_own_device_in(
     .then(|| sent_by.to_owned())
 }
 
-/// Whether an answer to a request, in a room, is this device's own, as the
-/// sync brings it back: in an encrypted room, only one this device encrypted.
+/// Whether a room event of a verification is this device's own, as the sync
+/// brings it back, naming this device if it names one: in an encrypted room,
+/// only one this device encrypted.
 async fn from_this_device(
     client: &Client,
     room: &Room,
     sender: &UserId,
-    device: &DeviceId,
+    device: Option<&DeviceId>,
     info: Option<&EncryptionInfo>,
 ) -> bool {
-    if client.user_id() != Some(sender) || client.device_id() != Some(device) {
+    let Some(this) = client.device_id() else {
+        return false;
+    };
+    if client.user_id() != Some(sender) || device.is_some_and(|device| device != this) {
         return false;
     }
     match info {
-        Some(info) => *info.sender == *sender && info.sender_device.as_deref() == Some(device),
+        Some(info) => *info.sender == *sender && info.sender_device.as_deref() == Some(this),
         None => matches!(
             room.latest_encryption_state().await,
             Ok(state) if !state.is_encrypted() && !state.is_unknown()
@@ -784,7 +842,7 @@ impl Verifications {
                         &client,
                         &room,
                         &event.sender,
-                        &event.content.from_device,
+                        Some(&event.content.from_device),
                         info.as_ref(),
                     )
                     .await
@@ -1008,34 +1066,47 @@ impl Verifications {
                 continue;
             }
             // Ended, or answered on another device of the account, later in
-            // the same history: there is nothing left to ask.
-            let own = client.user_id();
-            let settling: Vec<_> = events[index + 1..]
-                .iter()
-                .filter(|(later, _)| {
-                    own.is_some_and(|own| settles(later, &message.event_id, &message.sender, own))
-                })
-                .collect();
-            if !settling.is_empty() {
-                // What another device of the account did, as far as it can be
-                // told, closes the request here should it be shown already,
-                // and is remembered for one the SDK hands over only later.
-                for (later, info) in settling.into_iter().rev() {
-                    let Some((how, named)) = ended_how(later) else {
-                        continue;
-                    };
-                    if let Some(device) =
-                        from_own_device_in(client, room, later.sender(), named, info.as_deref())
-                            .await
-                    {
-                        self.ended_on_another_device(
-                            room.room_id(),
-                            &message.event_id,
-                            how,
-                            &device,
-                        );
-                        break;
+            // the same history: there is nothing left to ask. An event in the
+            // account's name counts as it does when the sync brings it, see
+            // `from_own_device_in`: the homeserver could make up a plaintext
+            // one to keep a request from being shown.
+            let Some(own) = client.user_id() else {
+                continue;
+            };
+            let mut later_events = Vec::new();
+            for (later, info) in &events[index + 1..] {
+                if !settles(later, &message.event_id, &message.sender, own) {
+                    continue;
+                }
+                let sent_by = if later.sender() != own {
+                    SentBy::Requester
+                } else {
+                    let named = ended_how(later).and_then(|(_, named)| named);
+                    let info = info.as_deref();
+                    if let Some(device) = from_own_device_in(client, room, own, named, info).await {
+                        SentBy::OtherOwnDevice(device)
+                    } else if from_this_device(client, room, own, named, info).await {
+                        SentBy::ThisDevice
+                    } else {
+                        SentBy::NotTold
                     }
+                };
+                later_events.push((later, sent_by));
+            }
+            let Settled {
+                settled,
+                answered_here,
+                elsewhere,
+            } = settled_by(later_events);
+            if settled {
+                if answered_here {
+                    self.answered_here_first(room.room_id(), &message.event_id);
+                }
+                // What another device of the account did closes the request
+                // here should it be shown already, and is remembered for one
+                // the SDK hands over only later.
+                if let Some((how, device)) = elsewhere {
+                    self.ended_on_another_device(room.room_id(), &message.event_id, how, &device);
                 }
                 self.requests_handed
                     .lock()
@@ -2277,6 +2348,68 @@ mod tests {
     /// from either side, and by an answer from the account itself, which the
     /// SDK does not take: one of its other devices took it up. A cancel or
     /// done from a third member settles nothing.
+    #[test]
+    fn a_plaintext_end_in_the_account_s_name_settles_nothing_in_history() {
+        let relates = json!({ "rel_type": "m.reference", "event_id": "$request" });
+        let ready = related(
+            "m.key.verification.ready",
+            json!({ "from_device": "OTHERDEVICE", "methods": ["m.sas.v1"], "m.relates_to": relates }),
+        );
+        let cancel = related(
+            "m.key.verification.cancel",
+            json!({ "code": "m.user", "reason": "made up", "m.relates_to": relates }),
+        );
+        let done = related(
+            "m.key.verification.done",
+            json!({ "m.relates_to": relates }),
+        );
+        // What the homeserver says the account sent, and this device cannot
+        // tie to a device of the account, leaves the request to be asked.
+        let made_up = settled_by([
+            (&ready, SentBy::NotTold),
+            (&cancel, SentBy::NotTold),
+            (&done, SentBy::NotTold),
+        ]);
+        assert_eq!(made_up, Settled::default());
+        // The user who asked ends it, as the SDK takes it.
+        assert!(settled_by([(&cancel, SentBy::Requester)]).settled);
+        // Another device of the account answered, then ended it: the latest
+        // is what is said.
+        let other = || OwnedDeviceId::from("OTHERDEVICE");
+        assert_eq!(
+            settled_by([
+                (&ready, SentBy::OtherOwnDevice(other())),
+                (&cancel, SentBy::NotTold),
+                (&done, SentBy::OtherOwnDevice(other())),
+            ]),
+            Settled {
+                settled: true,
+                answered_here: false,
+                elsewhere: Some((EndedElsewhere::Verified, other())),
+            }
+        );
+        // This device answered first: another device's answer after it is
+        // the spare.
+        assert_eq!(
+            settled_by([
+                (&ready, SentBy::ThisDevice),
+                (&ready, SentBy::OtherOwnDevice(other())),
+            ]),
+            Settled {
+                settled: true,
+                answered_here: true,
+                elsewhere: Some((EndedElsewhere::Answered, other())),
+            }
+        );
+        assert!(
+            !settled_by([
+                (&ready, SentBy::OtherOwnDevice(other())),
+                (&ready, SentBy::ThisDevice),
+            ])
+            .answered_here
+        );
+    }
+
     #[test]
     fn a_request_answered_by_the_account_is_settled() {
         let request = event_id!("$request");

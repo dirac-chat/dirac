@@ -663,8 +663,10 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
         .subscribe::<p::VerificationStream>(Some(bob), Empty {})
         .await;
     // A first request is where plaintext answers in Bob's name are tried:
-    // Bob's device takes none of them, while the SDK on Alice's side takes
-    // those of the user it asked by sender alone, so Bob ends it, and the
+    // Bob's device takes none of them. The SDK on Alice's side, as upstream,
+    // takes a room event of a request from the user it asked by sender alone,
+    // plaintext or not, so the made-up cancel may end the request there, and
+    // nothing here counts on whether it does. Bob ends it, and the
     // verification itself goes on with a second request.
     let mut joined = false;
     let (flow_id, _room_id) = loop {
@@ -719,12 +721,6 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
         let ended = |r: &support::Replica| {
             (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "cancelled").then_some(())
         };
-        ui.wait(
-            alice_flow,
-            "the forged cancel to end the request for Alice",
-            ended,
-        )
-        .await;
         ui.request::<p::VerificationCancel>(
             Some(bob),
             CancelVerificationParams {
@@ -734,6 +730,8 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
         )
         .await;
         ui.wait(bob_flow, "Bob to end the first request", ended)
+            .await;
+        ui.wait(alice_flow, "the first request to end for Alice", ended)
             .await;
     };
     let flow = || VerificationParams {
