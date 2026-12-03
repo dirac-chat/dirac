@@ -25,4 +25,7 @@ export function attachIndex(port: MessagePort): void;
 /** The tab ended the account's index worker and starts another. */
 export function detachIndex(): void;
 
+/** The tab ended the third index worker in a row: the index fails here. */
+export function failIndex(): void;
+
 export default function init(input?: unknown): Promise<unknown>;

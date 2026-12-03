@@ -38,7 +38,7 @@ pub use rusqlite::Error;
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// The version of the schema this code writes.
-const SCHEMA: i64 = 6;
+const SCHEMA: i64 = 7;
 /// How often a checkpoint that is kept busy is tried (`Index::scrub`).
 const CHECKPOINT_TRIES: u64 = 50;
 /// From how many messages, at least, a deleted room's words leave the word
@@ -73,7 +73,9 @@ CREATE TABLE rooms (
     retry_at INTEGER NOT NULL DEFAULT 0,
     error TEXT,
     -- When the room last had a page fetched, to take turns.
-    turn INTEGER NOT NULL DEFAULT 0
+    turn INTEGER NOT NULL DEFAULT 0,
+    -- Messages let go unread: they waited too long for their keys.
+    missing INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 CREATE TABLE messages (
     -- In the order of the timestamps (see `message_id`), which is the order
@@ -190,7 +192,13 @@ pub enum Journal {
 /// The index of one account.
 pub struct Index {
     conn: Connection,
+    /// Requests since the sealed events were last pruned (`PRUNE_EVERY`).
+    since_pruned: u32,
 }
+
+/// How many requests go by between two prunings of the sealed events, which
+/// happen whatever the requests are: keys may never come.
+const PRUNE_EVERY: u32 = 1000;
 
 fn now_ms() -> String {
     "CAST(unixepoch('subsec') * 1000 AS INTEGER)".to_owned()
@@ -239,6 +247,8 @@ impl Index {
     /// Opens the index on a connection already made (the web host opens
     /// its own, in its own file system).
     pub fn setup(conn: Connection, journal: Journal) -> Result<Self> {
+        // Before anything is set that the file keeps, as its journal mode.
+        refuse_newer(&conn)?;
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         let mode = match journal {
             Journal::Wal => "WAL",
@@ -252,7 +262,10 @@ impl Index {
         conn.pragma_update(None, "foreign_keys", "OFF")?;
         // What is deleted is overwritten, not just let go (see `scrub`).
         conn.pragma_update(None, "secure_delete", "ON")?;
-        let mut index = Self { conn };
+        let mut index = Self {
+            conn,
+            since_pruned: 0,
+        };
         index.migrate()?;
         // Words of a deleted message leave the word index at once, instead
         // of at its next merge. The setting is kept in the table.
@@ -260,6 +273,10 @@ impl Index {
             "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 1)",
             [],
         )?;
+        // Deleted text an earlier run could not write out of the files is,
+        // now; if it still cannot be, the next removal tries again.
+        let _ = index.finish_removal(false);
+        let _ = index.prune_sealed();
         Ok(index)
     }
 
@@ -270,16 +287,7 @@ impl Index {
         if version == SCHEMA {
             return Ok(());
         }
-        // A newer version of the app wrote it: this one cannot read it,
-        // and leaves it as it is.
-        if version > SCHEMA {
-            return Err(Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
-                Some(format!(
-                    "the search index was written by a newer version of the app (schema {version})"
-                )),
-            ));
-        }
+        refuse_newer(&self.conn)?;
         // The word index keeps no text, and is told a message's words when
         // it is deleted, so that they leave it at once (`unindex`).
         let fts = format!(
@@ -339,6 +347,12 @@ impl Index {
 
     /// Answers one request.
     pub fn handle(&mut self, op: Op) -> Result<Reply> {
+        self.since_pruned += 1;
+        if self.since_pruned >= PRUNE_EVERY {
+            self.since_pruned = 0;
+            // Tried again at the next round if it fails.
+            let _ = self.prune_sealed();
+        }
         Ok(match op {
             Op::Claim { owner } => Reply::Owned(self.claim(&owner)?),
             Op::State => Reply::State(self.state()?),
@@ -365,24 +379,36 @@ impl Index {
                 self.apply_in(&changes, &heads, progress.as_ref(), &joined, seen)?;
                 Reply::Done
             }
+            Op::Remove { changes } => {
+                self.remove_in(&changes)?;
+                Reply::Done
+            }
             Op::Leave { room_id, forget } => {
-                self.leave(&room_id, forget)?;
-                Reply::Count(self.cut(Some(&room_id))?)
+                let cut = self.leave(&room_id, forget)?;
+                if let Some(cut) = cut {
+                    Reply::Count(cut)
+                } else {
+                    // A departure takes its place in the sync's order: a
+                    // later sync that has the account in the room again
+                    // opens it again, however long it waited.
+                    Reply::Count(self.meta_number("cut_seq")?)
+                }
             }
             Op::Cuts => Reply::Count(self.meta_number("cut_seq")?),
+            Op::Closed => {
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT room_id FROM closed ORDER BY room_id")?;
+                let rooms = stmt.query_map([], |r| r.get(0))?.collect::<Result<_>>()?;
+                Reply::Rooms(rooms)
+            }
             Op::Picked => Reply::Rooms(self.picked()?),
             Op::Pick { room_id, picked } => {
                 self.pick(&room_id, picked)?;
                 Reply::Done
             }
-            Op::Forget { room_id } => {
-                self.forget(&room_id)?;
-                Reply::Count(self.cut(Some(&room_id))?)
-            }
-            Op::Reset { keep_picks } => {
-                self.reset(keep_picks)?;
-                Reply::Count(self.cut(None)?)
-            }
+            Op::Forget { room_id } => Reply::Count(self.forget(&room_id, false)?),
+            Op::Reset { keep_picks } => Reply::Count(self.reset(keep_picks)?),
             Op::AddGap { room_id, token } => {
                 self.add_gap(&room_id, token.as_deref())?;
                 Reply::Done
@@ -409,17 +435,17 @@ impl Index {
                 self.prune_sealed()?;
                 Reply::Sealed(self.sealed_to_retry(limit)?)
             }
-            Op::SealedTried { event_ids, at } => {
+            Op::SealedTried { events, at } => {
                 let at = (at != 0).then_some(at as i64);
                 let tx = self.conn.transaction()?;
                 {
                     let now = now_ms();
                     let mut stmt = tx.prepare_cached(&format!(
                         "UPDATE sealed SET tried = COALESCE(?2, {now}), tries = tries + 1 \
-                         WHERE event_id = ?1 AND tried < COALESCE(?2, {now})"
+                         WHERE event_id = ?1 AND room_id = ?3 AND tried < COALESCE(?2, {now})"
                     ))?;
-                    for id in &event_ids {
-                        stmt.execute(params![id, at])?;
+                    for event in &events {
+                        stmt.execute(params![event.event_id, at, event.room_id])?;
                     }
                 }
                 tx.commit()?;
@@ -428,18 +454,17 @@ impl Index {
             Op::Search(params) => Reply::Page(self.search(&params)?),
             Op::Count(filter) => Reply::Count(self.count(&filter)?),
             Op::Suggest(params) => Reply::Strings(self.suggest(&params)?),
-            Op::Emoji(params) => Reply::Emoji(self.emoji(&params)?),
+            Op::Emoji { params, rooms } => Reply::Emoji(self.emoji(&params, &rooms)?),
             Op::Message(params) => Reply::Hit(self.message(&params)?),
             Op::Destroy => {
                 self.reset(false)?;
                 // The cuts outlive the rest: what was read before this
                 // stays out of whatever is made here next.
                 let cut = self.meta_number("cut_seq")?;
-                let removals = self.meta_number("removals")?;
                 self.conn.execute("DELETE FROM meta", [])?;
                 self.set_meta("cut_seq", &cut.to_string())?;
-                self.set_meta("removals", &removals.to_string())?;
-                self.cut(None)?;
+                cut_in(&self.conn, None)?;
+                self.finish_removal(true)?;
                 Reply::Done
             }
             // The owner closes the index by dropping it.
@@ -448,50 +473,29 @@ impl Index {
     }
 
     fn meta(&self, key: &str) -> Result<Option<String>> {
-        self.conn
-            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
-            .optional()
+        meta_in(&self.conn, key)
     }
 
     fn set_meta(&self, key: &str, value: &str) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2) \
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            [key, value],
-        )?;
-        Ok(())
+        set_meta_in(&self.conn, key, value)
     }
 
     fn meta_number(&self, key: &str) -> Result<u64> {
-        Ok(self
-            .meta(key)?
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(0))
+        number_in(&self.conn, key)
     }
 
-    /// Counts a removal (`IndexState::removals`).
-    fn removed(&self) -> Result<()> {
-        let removals = self.meta_number("removals")? + 1;
-        self.set_meta("removals", &removals.to_string())
-    }
-
-    /// Makes a cut (`Op::Cuts`) for `room`, or for every room, and
-    /// answers its number.
-    fn cut(&mut self, room: Option<&str>) -> Result<u64> {
-        let seq = self.meta_number("cut_seq")? + 1;
-        self.set_meta("cut_seq", &seq.to_string())?;
-        self.removed()?;
-        match room {
-            Some(room) => {
-                self.conn.execute(
-                    "INSERT INTO cuts (room_id, seq) VALUES (?1, ?2) \
-                     ON CONFLICT (room_id) DO UPDATE SET seq = excluded.seq",
-                    params![room, seq as i64],
-                )?;
-            }
-            None => self.set_meta("reset_seq", &seq.to_string())?,
+    /// Writes deleted text out of the files (`scrub`), after a removal or
+    /// while one written before was not: a removal replayed after a crash
+    /// deletes nothing more, and is acknowledged only once this is done.
+    fn finish_removal(&self, removed: bool) -> Result<()> {
+        if removed || self.meta(SCRUB_PENDING)?.is_some() {
+            self.scrub()?;
+            self.conn
+                .execute("DELETE FROM meta WHERE key = ?1", [SCRUB_PENDING])?;
+            // The mark's own change leaves the log too.
+            self.scrub()?;
         }
-        Ok(seq)
+        Ok(())
     }
 
     /// See [`Op::Claim`].
@@ -500,7 +504,7 @@ impl Index {
             return Ok(current == owner);
         }
         let used: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM meta WHERE key NOT IN ('cut_seq', 'reset_seq', 'removals')) \
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key NOT IN ('cut_seq', 'reset_seq', 'removals', 'scrub_pending')) \
              OR EXISTS (SELECT 1 FROM rooms) \
              OR EXISTS (SELECT 1 FROM messages) OR EXISTS (SELECT 1 FROM sealed) \
              OR EXISTS (SELECT 1 FROM redacted) OR EXISTS (SELECT 1 FROM gaps)",
@@ -548,7 +552,8 @@ impl Index {
         heads: &[Head],
         progress: Option<&Progress>,
     ) -> Result<()> {
-        self.apply_in(changes, heads, progress, &[], None)
+        let seen = self.meta_number("cut_seq")?;
+        self.apply_in(changes, heads, progress, &[], seen)
     }
 
     fn apply_in(
@@ -557,53 +562,61 @@ impl Index {
         heads: &[Head],
         progress: Option<&Progress>,
         joined: &[String],
-        seen: Option<u64>,
+        seen: u64,
     ) -> Result<()> {
         // What was read before the index was reset is dropped whole.
-        if seen.is_some_and(|seen| seen < self.meta_number("reset_seq").unwrap_or(0)) {
+        if seen < self.meta_number("reset_seq")? {
             return Ok(());
         }
         let epoch = self.epoch()?;
         let enabled = self.enabled()?;
         let tx = self.conn.transaction()?;
-        // A page of a job called off since it was handed out is dropped
-        // whole: its room was un-picked, forgotten or left, the index reset
-        // or turned off.
-        let current = match progress {
-            None => true,
-            Some(Progress::Back { room_id, epoch: e, .. }) => {
-                *e == epoch
-                    && tx
-                        .query_row(
-                            "SELECT EXISTS (SELECT 1 FROM rooms WHERE room_id = ?1                              AND picked = 1 AND back_state < 2)",
-                            [room_id],
-                            |r| r.get::<_, bool>(0),
-                        )?
-            }
-            Some(Progress::Gap { id, epoch: e, .. }) => {
-                *e == epoch
-                    && tx.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM gaps g JOIN rooms r                          ON r.room_id = g.room_id WHERE g.id = ?1 AND r.picked = 1)",
-                        [id],
-                        |r| r.get::<_, bool>(0),
-                    )?
-            }
-        };
-        if !current {
-            return Ok(());
-        }
-        // A room cut (left, forgotten or deleted) after the changes were
-        // read takes none of them: they say what it said before.
+        // A room forgotten or deleted after the changes were read takes
+        // none of them: they say what it said before.
         let cut_since = |tx: &Transaction<'_>, room: &str| -> Result<bool> {
-            let Some(seen) = seen else {
-                return Ok(false);
-            };
             let cut: Option<i64> = tx
                 .prepare_cached("SELECT seq FROM cuts WHERE room_id = ?1")?
                 .query_row([room], |r| r.get(0))
                 .optional()?;
             Ok(cut.is_some_and(|cut| cut as u64 > seen))
         };
+        // A page of a job called off since it was handed out is dropped
+        // whole: its room was un-picked, forgotten or left, the index reset
+        // or turned off.
+        let current = match progress {
+            None => true,
+            Some(Progress::Back {
+                room_id, epoch: e, ..
+            }) => {
+                *e == epoch
+                    && tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM rooms WHERE room_id = ?1 \
+                         AND picked = 1 AND back_state < 2)",
+                        [room_id],
+                        |r| r.get::<_, bool>(0),
+                    )?
+                    && !cut_since(&tx, room_id)?
+                    && !is_closed(&tx, room_id)?
+            }
+            Some(Progress::Gap { id, epoch: e, .. }) => {
+                let room: Option<String> = tx
+                    .query_row(
+                        "SELECT g.room_id FROM gaps g JOIN rooms r \
+                         ON r.room_id = g.room_id WHERE g.id = ?1 AND r.picked = 1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                *e == epoch
+                    && match room {
+                        Some(room) => !cut_since(&tx, &room)? && !is_closed(&tx, &room)?,
+                        None => false,
+                    }
+            }
+        };
+        if !current {
+            return Ok(());
+        }
         for room in joined {
             if cut_since(&tx, room)? {
                 continue;
@@ -613,15 +626,14 @@ impl Index {
         }
         let mut removed = false;
         for change in changes {
-            // What removes text is always taken.
-            if !matches!(change, Change::Redaction { .. }) && cut_since(&tx, change_room(change))? {
+            // What removes text, or a sealed event, is always taken.
+            let removes = matches!(change, Change::Redaction { .. } | Change::Unsealed { .. });
+            if !removes && cut_since(&tx, change_room(change))? {
                 continue;
             }
             // While indexing is off, and in a room the account left, only
             // what removes text is taken.
-            if !matches!(change, Change::Redaction { .. })
-                && (!enabled || is_closed(&tx, change_room(change))?)
-            {
+            if !removes && (!enabled || is_closed(&tx, change_room(change))?) {
                 continue;
             }
             match change {
@@ -632,12 +644,21 @@ impl Index {
                     removed |= redact(&tx, room_id, event_id)?;
                 }
                 Change::Sealed(sealed) => add_sealed(&tx, sealed)?,
-                Change::Unsealed { event_id } => {
-                    tx.execute("DELETE FROM sealed WHERE event_id = ?1", [event_id])?;
+                Change::Unsealed { room_id, event_id } => {
+                    tx.execute(
+                        "DELETE FROM sealed WHERE event_id = ?1 AND room_id = ?2",
+                        [event_id, room_id],
+                    )?;
                 }
             }
         }
+        // A head moves only where the changes it comes with could go in:
+        // not while indexing is off, so that what came meanwhile is fetched
+        // once it is on again.
         for head in heads {
+            if !enabled || cut_since(&tx, &head.room_id)? || is_closed(&tx, &head.room_id)? {
+                continue;
+            }
             tx.execute(
                 "UPDATE rooms SET head_event = ?2, head_ts = ?3 \
                  WHERE room_id = ?1 AND picked = 1 AND (head_ts IS NULL OR head_ts <= ?3)",
@@ -683,12 +704,28 @@ impl Index {
             }
             None => {}
         }
-        tx.commit()?;
         if removed {
-            self.removed()?;
-            self.scrub()?;
+            mark_removed(&tx)?;
         }
-        Ok(())
+        tx.commit()?;
+        self.finish_removal(removed)
+    }
+
+    /// Applies redactions on their own (`Op::Remove`), marked as to be
+    /// written out of the files in the same transaction, then written out.
+    fn remove_in(&mut self, changes: &[Change]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let mut removed = false;
+        for change in changes {
+            if let Change::Redaction { room_id, event_id } = change {
+                removed |= redact(&tx, room_id, event_id)?;
+            }
+        }
+        if removed {
+            mark_removed(&tx)?;
+        }
+        tx.commit()?;
+        self.finish_removal(removed)
     }
 
     // Rooms and history.
@@ -723,10 +760,11 @@ impl Index {
         tx.commit()
     }
 
-    /// The account left `room_id`, or forgot it with `forget`.
-    fn leave(&mut self, room_id: &str, forget: bool) -> Result<()> {
+    /// The account left `room_id`, or forgot it with `forget`: then its
+    /// cut.
+    fn leave(&mut self, room_id: &str, forget: bool) -> Result<Option<u64>> {
         if forget {
-            self.forget(room_id)?;
+            return self.forget(room_id, true).map(Some);
         }
         let tx = self.conn.transaction()?;
         tx.execute(
@@ -735,12 +773,23 @@ impl Index {
         )?;
         tx.execute("UPDATE rooms SET picked = 0 WHERE room_id = ?1", [room_id])?;
         tx.execute("DELETE FROM gaps WHERE room_id = ?1", [room_id])?;
+        // The sealed events let go count as missing: the room's history is
+        // not shown as complete without them, if it is joined again.
+        tx.execute(
+            "UPDATE rooms SET missing = missing + \
+             (SELECT COUNT(*) FROM sealed WHERE room_id = ?1) WHERE room_id = ?1",
+            [room_id],
+        )?;
         tx.execute("DELETE FROM sealed WHERE room_id = ?1", [room_id])?;
         tx.commit()?;
-        self.next_epoch()
+        self.next_epoch()?;
+        Ok(None)
     }
 
-    fn forget(&mut self, room_id: &str) -> Result<()> {
+    /// Deletes what the index has of `room_id`, and with `leave` takes it
+    /// as left, in one transaction with its cut and the mark that the
+    /// files still hold its text; answers the cut.
+    fn forget(&mut self, room_id: &str, leave: bool) -> Result<u64> {
         let tx = self.conn.transaction()?;
         {
             let mut ids = tx.prepare("SELECT id FROM messages WHERE room_id = ?1")?;
@@ -748,31 +797,60 @@ impl Index {
                 .query_map([room_id], |r| r.get(0))?
                 .collect::<Result<_>>()?;
             // The rewrite costs about two microseconds for every message
-            // in the index, a delete one by one about a millisecond.
+            // in the index, a delete one by one about a millisecond. For a
+            // room that is most of the index, making the word index again
+            // from what stays costs less than either.
             let total: i64 = tx.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))?;
-            let bulk = ids.len() >= BULK_FORGET.max(total as usize / 500);
-            if bulk {
-                // Deletes are recorded as markers, and the rewrite below
-                // merges the whole word index into one segment without
-                // the deleted entries; `secure_delete` zeroes the old one.
+            let rebuild = ids.len() >= BULK_FORGET && ids.len() * 2 >= total as usize;
+            let bulk = !rebuild && ids.len() >= BULK_FORGET.max(total as usize / 500);
+            if rebuild {
+                // All of the word index goes (`secure_delete` zeroes its
+                // pages), and what stays is written to it again.
+                tx.execute("INSERT INTO fts (fts) VALUES ('delete-all')", [])?;
                 tx.execute(
-                    "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 0)",
-                    [],
+                    "DELETE FROM mentions WHERE message IN \
+                     (SELECT id FROM messages WHERE room_id = ?1)",
+                    [room_id],
                 )?;
-            }
-            let mut mentions = tx.prepare_cached("DELETE FROM mentions WHERE message = ?1")?;
-            let mut domains = tx.prepare_cached("DELETE FROM domains WHERE message = ?1")?;
-            for id in ids {
-                unindex(&tx, id)?;
-                mentions.execute([id])?;
-                domains.execute([id])?;
-            }
-            if bulk {
-                tx.execute("INSERT INTO fts (fts) VALUES ('optimize')", [])?;
                 tx.execute(
-                    "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 1)",
-                    [],
+                    "DELETE FROM domains WHERE message IN \
+                     (SELECT id FROM messages WHERE room_id = ?1)",
+                    [room_id],
                 )?;
+                let mut kept = tx.prepare("SELECT id, text FROM messages WHERE room_id <> ?1")?;
+                let mut put = tx.prepare("INSERT INTO fts (rowid, text) VALUES (?1, ?2)")?;
+                let rows = kept.query_map([room_id], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+                })?;
+                for row in rows {
+                    if let (id, Some(text)) = row? {
+                        put.execute(params![id, text::normalize(&text)])?;
+                    }
+                }
+            } else {
+                if bulk {
+                    // Deletes are recorded as markers, and the rewrite below
+                    // merges the whole word index into one segment without
+                    // the deleted entries; `secure_delete` zeroes the old one.
+                    tx.execute(
+                        "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 0)",
+                        [],
+                    )?;
+                }
+                let mut mentions = tx.prepare_cached("DELETE FROM mentions WHERE message = ?1")?;
+                let mut domains = tx.prepare_cached("DELETE FROM domains WHERE message = ?1")?;
+                for id in ids {
+                    unindex(&tx, id)?;
+                    mentions.execute([id])?;
+                    domains.execute([id])?;
+                }
+                if bulk {
+                    tx.execute("INSERT INTO fts (fts) VALUES ('optimize')", [])?;
+                    tx.execute(
+                        "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 1)",
+                        [],
+                    )?;
+                }
             }
         }
         for table in [
@@ -790,9 +868,17 @@ impl Index {
             )?;
         }
         rebuild_emoji(&tx)?;
+        if leave {
+            tx.execute(
+                "INSERT INTO closed (room_id) VALUES (?1) ON CONFLICT DO NOTHING",
+                [room_id],
+            )?;
+        }
+        let cut = cut_in(&tx, Some(room_id))?;
         tx.commit()?;
         self.next_epoch()?;
-        self.scrub()
+        self.finish_removal(true)?;
+        Ok(cut)
     }
 
     /// Makes what was deleted unreadable in the files: `secure_delete`
@@ -824,7 +910,9 @@ impl Index {
         ))
     }
 
-    fn reset(&mut self, keep_picks: bool) -> Result<()> {
+    /// Deletes everything but the picks with `keep_picks`, in one
+    /// transaction with its cut; answers the cut.
+    fn reset(&mut self, keep_picks: bool) -> Result<u64> {
         let picks = if keep_picks {
             self.picked()?
         } else {
@@ -850,9 +938,11 @@ impl Index {
             ensure_room(&tx, room)?;
             tx.execute("UPDATE rooms SET picked = 1 WHERE room_id = ?1", [room])?;
         }
+        let cut = cut_in(&tx, None)?;
         tx.commit()?;
         self.next_epoch()?;
-        self.scrub()
+        self.finish_removal(true)?;
+        Ok(cut)
     }
 
     fn next_job(&self, now: u64) -> Result<Option<Job>> {
@@ -925,9 +1015,9 @@ impl Index {
             stmt.query_map([], |r| r.get(0))?.collect::<Result<_>>()?
         };
         let mut stmt = self.conn.prepare(
-            "SELECT room_id, picked, back_state, messages, oldest, newest, failures, error \
-             FROM rooms WHERE messages > 0 OR picked = 1 OR back_state > 0 \
-             OR room_id IN (SELECT room_id FROM sealed) ORDER BY room_id",
+            "SELECT room_id, picked, back_state, messages, oldest, newest, failures, error, \
+             missing FROM rooms WHERE messages > 0 OR picked = 1 OR back_state > 0 \
+             OR missing > 0 OR room_id IN (SELECT room_id FROM sealed) ORDER BY room_id",
         )?;
         let rooms = stmt
             .query_map([], |r| {
@@ -936,12 +1026,18 @@ impl Index {
                 let back_state: i64 = r.get(2)?;
                 let failures: i64 = r.get(6)?;
                 let error: Option<String> = r.get(7)?;
+                let missing = r.get::<_, i64>(8)? as u64;
                 let history = if !picked {
                     HistoryState::NotPicked
                 } else if failures > 0 {
                     HistoryState::Retrying
                 } else if back_state == 2 && !gaps.contains(&room_id) {
-                    HistoryState::Complete
+                    // Fetched, but what was let go is not in.
+                    if missing > 0 {
+                        HistoryState::Incomplete
+                    } else {
+                        HistoryState::Complete
+                    }
                 } else {
                     HistoryState::Fetching
                 };
@@ -954,6 +1050,7 @@ impl Index {
                     oldest: r.get::<_, Option<i64>>(4)?.map(|t| t as u64),
                     newest: r.get::<_, Option<i64>>(5)?.map(|t| t as u64),
                     error: if failures > 0 { error } else { None },
+                    missing,
                 })
             })?
             .collect::<Result<Vec<_>>>()?;
@@ -962,7 +1059,9 @@ impl Index {
             settled: self.settled()?,
             unavailable: None,
             rooms,
-            removals: self.meta_number("removals")?,
+            generation: None,
+            waiting: 0,
+            unsaved: false,
         })
     }
 
@@ -1000,17 +1099,30 @@ impl Index {
         self.prune_sealed_past(SEALED_MAX_AGE_MS, SEALED_MAX)
     }
 
+    /// Each room's count of what was let go (`rooms.missing`) grows by what
+    /// goes from it, so that its history is not shown as complete.
     fn prune_sealed_past(&self, max_age_ms: i64, max: i64) -> Result<()> {
-        self.conn.execute(
-            &format!("DELETE FROM sealed WHERE stored < {} - ?1", now_ms()),
-            [max_age_ms],
-        )?;
-        self.conn.execute(
-            "DELETE FROM sealed WHERE event_id IN (SELECT event_id FROM sealed \
-             ORDER BY ts DESC LIMIT -1 OFFSET ?1)",
-            [max],
-        )?;
-        Ok(())
+        let tx = self.conn.unchecked_transaction()?;
+        let old = format!("stored < {} - ?1", now_ms());
+        let beyond =
+            "event_id IN (SELECT event_id FROM sealed ORDER BY ts DESC LIMIT -1 OFFSET ?1)";
+        for (which, bound) in [(old.as_str(), max_age_ms), (beyond, max)] {
+            let gone: Vec<(String, i64)> = tx
+                .prepare(&format!(
+                    "SELECT room_id, COUNT(*) FROM sealed WHERE {which} GROUP BY room_id"
+                ))?
+                .query_map([bound], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_>>()?;
+            for (room_id, count) in &gone {
+                ensure_room(&tx, room_id)?;
+                tx.execute(
+                    "UPDATE rooms SET missing = missing + ?2 WHERE room_id = ?1",
+                    params![room_id, count],
+                )?;
+            }
+            tx.execute(&format!("DELETE FROM sealed WHERE {which}"), [bound])?;
+        }
+        tx.commit()
     }
 
     fn sealed_to_retry(&self, limit: u32) -> Result<Vec<Sealed>> {
@@ -1373,26 +1485,34 @@ impl Index {
             .collect()
     }
 
-    fn emoji(&self, params: &EmojiParams) -> Result<Vec<EmojiAlias>> {
+    /// The shortcodes matching `params` of what was reacted with in
+    /// `rooms`: the table of all of them finds the candidates, the
+    /// reactions in those rooms count them.
+    fn emoji(&self, params: &EmojiParams, rooms: &[String]) -> Result<Vec<EmojiAlias>> {
         let query = params.query.trim().to_lowercase();
-        if query.is_empty() {
+        if query.is_empty() || rooms.is_empty() {
             return Ok(Vec::new());
         }
-        let mut stmt = self.conn.prepare(
-            "SELECT key, shortcode, uses, latest FROM emoji WHERE shortcode_lc LIKE ?1 \
-             ESCAPE '\\' ORDER BY uses DESC, latest DESC, shortcode_lc LIMIT ?2",
-        )?;
-        stmt.query_map(
-            params![contains_pattern(&query), params.limit.clamp(1, 100)],
-            |r| {
-                Ok(EmojiAlias {
-                    key: r.get(0)?,
-                    shortcode: r.get(1)?,
-                    uses: r.get::<_, i64>(2)? as u32,
-                    latest: r.get::<_, i64>(3)? as u64,
-                })
-            },
-        )?
+        let sql = format!(
+            "SELECT e.key, e.shortcode, COUNT(*), MAX(r.ts) FROM emoji e \
+             JOIN reactions r ON r.key = e.key AND lower(r.shortcode) = e.shortcode_lc \
+             WHERE e.shortcode_lc LIKE ? ESCAPE '\\' AND r.room_id IN ({}) \
+             GROUP BY e.key, e.shortcode_lc \
+             ORDER BY COUNT(*) DESC, MAX(r.ts) DESC, e.shortcode_lc LIMIT ?",
+            placeholders(rooms.len())
+        );
+        let mut bind = vec![Value::Text(contains_pattern(&query))];
+        bind.extend(rooms.iter().cloned().map(Value::Text));
+        bind.push(Value::Integer(params.limit.clamp(1, 100) as i64));
+        let mut stmt = self.conn.prepare(&sql)?;
+        stmt.query_map(params_from_iter(bind), |r| {
+            Ok(EmojiAlias {
+                key: r.get(0)?,
+                shortcode: r.get(1)?,
+                uses: r.get::<_, i64>(2)? as u32,
+                latest: r.get::<_, i64>(3)? as u64,
+            })
+        })?
         .collect()
     }
 
@@ -1548,9 +1668,11 @@ fn is_redacted(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<bo
     .query_row([event_id, room_id], |r| r.get(0))
 }
 
-fn unseal(tx: &Transaction<'_>, event_id: &str) -> Result<()> {
-    tx.prepare_cached("DELETE FROM sealed WHERE event_id = ?1")?
-        .execute([event_id])?;
+fn unseal(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<()> {
+    // The room too: an event ID is the event's in one room only, and one
+    // room's events never take another's sealed copy away.
+    tx.prepare_cached("DELETE FROM sealed WHERE event_id = ?1 AND room_id = ?2")?
+        .execute([event_id, room_id])?;
     Ok(())
 }
 
@@ -1579,7 +1701,7 @@ fn write_body(tx: &Transaction<'_>, id: i64, body: &Body, replace: bool) -> Resu
     Ok(())
 }
 
-/// The room a change is about; for a stand-alone `Unsealed`, none.
+/// The room a change is about.
 fn change_room(change: &Change) -> &str {
     match change {
         Change::Message(m) => &m.room_id,
@@ -1587,7 +1709,7 @@ fn change_room(change: &Change) -> &str {
         Change::Edit(e) => &e.room_id,
         Change::Redaction { room_id, .. } => room_id,
         Change::Sealed(s) => &s.room_id,
-        Change::Unsealed { .. } => "",
+        Change::Unsealed { room_id, .. } => room_id,
     }
 }
 
@@ -1660,7 +1782,7 @@ fn latest_edit(
 }
 
 fn add_message(tx: &Transaction<'_>, message: &Message) -> Result<()> {
-    unseal(tx, &message.event_id)?;
+    unseal(tx, &message.room_id, &message.event_id)?;
     if is_redacted(tx, &message.room_id, &message.event_id)? {
         return Ok(());
     }
@@ -1803,7 +1925,7 @@ fn current_body(tx: &Transaction<'_>, id: i64) -> Result<Body> {
 }
 
 fn add_edit(tx: &Transaction<'_>, edit: &Edit) -> Result<()> {
-    unseal(tx, &edit.event_id)?;
+    unseal(tx, &edit.room_id, &edit.event_id)?;
     // An edit of a message taken back is never shown, nor kept.
     if is_redacted(tx, &edit.room_id, &edit.event_id)?
         || is_redacted(tx, &edit.room_id, &edit.target)?
@@ -1857,7 +1979,7 @@ fn add_edit(tx: &Transaction<'_>, edit: &Edit) -> Result<()> {
 }
 
 fn add_reaction(tx: &Transaction<'_>, reaction: &Reaction) -> Result<()> {
-    unseal(tx, &reaction.event_id)?;
+    unseal(tx, &reaction.room_id, &reaction.event_id)?;
     if is_redacted(tx, &reaction.room_id, &reaction.event_id)?
         || is_redacted(tx, &reaction.room_id, &reaction.target)?
     {
@@ -1962,6 +2084,81 @@ fn add_sealed(tx: &Transaction<'_>, sealed: &Sealed) -> Result<()> {
 /// Applies a redaction, and answers whether it removed anything: a
 /// redaction of what the index never had, or had removed already, leaves
 /// nothing to scrub (`Index::scrub`).
+/// Refuses an index a newer version of the app wrote: this one cannot read
+/// it, and leaves it as it is.
+fn refuse_newer(conn: &Connection) -> Result<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > SCHEMA {
+        return Err(Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some(format!(
+                "the search index was {} (schema {version})",
+                crate::NEWER
+            )),
+        ));
+    }
+    Ok(())
+}
+
+/// Marks that deleted text waits to be written out of the files.
+const SCRUB_PENDING: &str = "scrub_pending";
+
+fn meta_in(conn: &Connection, key: &str) -> Result<Option<String>> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+        .optional()
+}
+
+fn set_meta_in(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) \
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    )?;
+    Ok(())
+}
+
+fn number_in(conn: &Connection, key: &str) -> Result<u64> {
+    Ok(meta_in(conn, key)?
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0))
+}
+
+/// The number after the counter `key`, which stays within what SQLite
+/// stores as an integer.
+fn next_in(conn: &Connection, key: &str) -> Result<u64> {
+    number_in(conn, key)?
+        .checked_add(1)
+        .filter(|next| *next <= i64::MAX as u64)
+        .ok_or(Error::IntegralValueOutOfRange(0, i64::MAX))
+}
+
+/// Records, with the deletion it belongs to, that the files still hold
+/// deleted text (`Index::finish_removal`). Which results stay true is the
+/// backend's to count (`IndexState::generation`), not the file's: a file
+/// made again would count from zero.
+fn mark_removed(conn: &Connection) -> Result<()> {
+    set_meta_in(conn, SCRUB_PENDING, "1")
+}
+
+/// Makes a cut (`Op::Cuts`) for `room`, or for every room, with the
+/// deletion it belongs to, and answers its number.
+fn cut_in(conn: &Connection, room: Option<&str>) -> Result<u64> {
+    let seq = next_in(conn, "cut_seq")?;
+    set_meta_in(conn, "cut_seq", &seq.to_string())?;
+    mark_removed(conn)?;
+    match room {
+        Some(room) => {
+            conn.execute(
+                "INSERT INTO cuts (room_id, seq) VALUES (?1, ?2) \
+                 ON CONFLICT (room_id) DO UPDATE SET seq = excluded.seq",
+                params![room, seq as i64],
+            )?;
+        }
+        None => set_meta_in(conn, "reset_seq", &seq.to_string())?,
+    }
+    Ok(seq)
+}
+
 fn redact(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<bool> {
     tx.prepare_cached(
         "INSERT INTO redacted (event_id, room_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
@@ -1974,7 +2171,7 @@ fn redact(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<bool> {
 
 /// What a redaction removes, its tombstone aside.
 fn remove_redacted(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<()> {
-    unseal(tx, event_id)?;
+    unseal(tx, room_id, event_id)?;
     // A message: it goes with its reactions and edits.
     if let Some(message) = target(tx, room_id, event_id)? {
         unindex(tx, message.id)?;

@@ -19,6 +19,7 @@
 //! can hold the browser's file handle, and is sent the same requests.
 
 mod extract;
+mod removals;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -27,7 +28,7 @@ use std::{
     time::Duration,
 };
 
-use dirac_index::model::{Change, Head, Job, Op, Progress, Reply, Sealed};
+use dirac_index::model::{Change, Head, Job, Op, Progress, Reply, Sealed, SealedRef};
 use dirac_protocol::{
     BackendError, ErrorCode,
     search::{
@@ -40,7 +41,7 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     Room, RoomState,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedUserId,
+        MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId,
         api::{Direction, client::message::get_message_events},
         events::{AnySyncTimelineEvent, AnyTimelineEvent},
         serde::Raw,
@@ -54,6 +55,7 @@ use tokio::sync::oneshot;
 use tokio::sync::{Notify, broadcast, watch};
 
 use self::extract::{ENCRYPTED, change_of, sealed_of};
+use self::removals::{Removal, removals_of};
 use super::Active;
 use crate::{conn::Emitter, error::Result, host::Host, util::raw_value};
 
@@ -79,6 +81,9 @@ const RETRY_SEALED: u32 = 100;
 /// How long the state stream lets changes gather before it reads the state
 /// again.
 const STATE_PAUSE: Duration = Duration::from_millis(500);
+/// How often the state is read again while the index is opening, which
+/// nothing else announces: the stream says when it is ready.
+const OPENING_RECHECK: Duration = Duration::from_secs(2);
 /// How many syncs' worth of updates wait for the index at most: while the
 /// account's choice to index is not known, or the index is slow. What comes
 /// beyond them is fetched again for the picked rooms.
@@ -86,8 +91,14 @@ const QUEUED_UPDATES: usize = 1000;
 /// How long a request to the index's own thread may take at most.
 #[cfg(not(target_family = "wasm"))]
 const INDEX_ANSWER: Duration = Duration::from_secs(60);
-/// Redactions of batches that could not be written, kept for the next.
-const HELD_REDACTIONS: usize = 100_000;
+
+/// Requests that may wait for the native index's thread: past them, a
+/// request fails at once (the index is busy) rather than queue without end.
+#[cfg(not(target_family = "wasm"))]
+const INDEX_QUEUE: usize = 256;
+/// How often removals the index did not take are tried again, while
+/// nothing else comes.
+const RETRY_REMOVALS: Duration = Duration::from_secs(30);
 /// How many sealed events of the sessions whose keys arrived are read again
 /// at a time.
 const SEALED_PAGE: u32 = 200;
@@ -109,6 +120,9 @@ fn backoff(failures: u32) -> u64 {
 struct FetchFailure {
     message: String,
     wait_ms: Option<u64>,
+    /// The homeserver limited the rate (429, `M_LIMIT_EXCEEDED`): it is
+    /// asked for no history at all until the wait is over.
+    limited: bool,
 }
 
 impl From<String> for FetchFailure {
@@ -116,7 +130,63 @@ impl From<String> for FetchFailure {
         Self {
             message,
             wait_ms: None,
+            limited: false,
         }
+    }
+}
+
+/// Holds every history request back while the homeserver limits the rate:
+/// a limit is the homeserver's, not one room's, and the next room asked
+/// would only be limited too.
+#[derive(Debug, Default)]
+struct Hold {
+    /// Until when no page is asked for.
+    until: u64,
+    /// Limits in a row, for the back-off when the homeserver gives no wait.
+    limits: u32,
+}
+
+impl Hold {
+    /// Takes the outcome of a page: a limit holds everything until the
+    /// homeserver's wait, or the back-off when it gives none or a shorter
+    /// one, is over; any answer that is no limit ends the run of them.
+    fn after(&mut self, now: u64, failure: Option<&FetchFailure>) {
+        match failure {
+            Some(failure) if failure.limited => {
+                self.limits += 1;
+                self.until = self.until.max(retry_at(now, self.limits, failure.wait_ms));
+            }
+            _ => self.limits = 0,
+        }
+    }
+
+    /// How long the next request waits at `now`.
+    fn left(&self, now: u64) -> Option<Duration> {
+        (self.until > now).then(|| Duration::from_millis(self.until - now))
+    }
+}
+
+/// The holds of this process, by homeserver: every account signed in to one
+/// homeserver here waits out its limit together, as one client to it.
+static HOLDS: std::sync::LazyLock<Mutex<HashMap<String, Hold>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// How long a history request to `server` waits at `now` (see [`Hold`]).
+fn held(server: &str, now: u64) -> Option<Duration> {
+    HOLDS
+        .lock()
+        .unwrap()
+        .get(server)
+        .and_then(|hold| hold.left(now))
+}
+
+/// Takes the outcome of a page asked of `server` (see [`Hold::after`]).
+fn hold_after(server: &str, now: u64, failure: Option<&FetchFailure>) {
+    let mut holds = HOLDS.lock().unwrap();
+    let hold = holds.entry(server.to_owned()).or_default();
+    hold.after(now, failure);
+    if hold.limits == 0 && hold.left(now).is_none() {
+        holds.remove(server);
     }
 }
 
@@ -128,6 +198,7 @@ fn retry_at(now: u64, failures: u32, wait_ms: Option<u64>) -> u64 {
 }
 
 /// Why a request to the index failed.
+#[derive(Debug)]
 enum IndexError {
     /// There is no index here.
     Unavailable(IndexUnavailable),
@@ -144,6 +215,11 @@ impl From<IndexError> for BackendError {
             IndexError::Unavailable(IndexUnavailable::Opening) => BackendError::new(
                 ErrorCode::Storage,
                 "the search index is starting again; try again in a moment",
+            ),
+            IndexError::Unavailable(IndexUnavailable::Newer) => BackendError::new(
+                ErrorCode::Storage,
+                "the search index was made by a newer version of the app, which this one \
+                 cannot read",
             ),
             IndexError::Unavailable(_) => {
                 BackendError::new(ErrorCode::Storage, "the search index could not be opened")
@@ -163,11 +239,14 @@ enum Transport {
     /// A thread of the backend's own that holds the database.
     #[cfg(not(target_family = "wasm"))]
     Thread {
-        requests: Mutex<Option<std::sync::mpsc::Sender<Pending>>>,
+        requests: Mutex<Option<std::sync::mpsc::SyncSender<Pending>>>,
         /// Told when the thread has closed the database.
         closed: Mutex<Option<oneshot::Receiver<()>>>,
         /// Set when the database could not be opened.
         failed: Arc<Mutex<Option<String>>>,
+        /// The index file, and whose it is: for a thread made again.
+        path: std::path::PathBuf,
+        owner: String,
     },
     /// The host keeps the index.
     Host {
@@ -223,6 +302,65 @@ fn private_index(path: &std::path::Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     folder.create(dir)
+}
+
+/// Starts the thread that holds the index at `path` for `owner`, deleting
+/// what is there first with `fresh`; `failed` says why it could not be
+/// opened. Its requests, and a word once it closed the database.
+#[cfg(not(target_family = "wasm"))]
+fn index_thread(
+    path: std::path::PathBuf,
+    owner: String,
+    fresh: bool,
+    failed: Arc<Mutex<Option<String>>>,
+) -> std::io::Result<(std::sync::mpsc::SyncSender<Pending>, oneshot::Receiver<()>)> {
+    let (requests, received) = std::sync::mpsc::sync_channel::<Pending>(INDEX_QUEUE);
+    let (closed_tx, closed) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("search-index".to_owned())
+        .spawn(move || {
+            let opened = if fresh {
+                remove_index_files(&path).map_err(|e| e.to_string())
+            } else {
+                Ok(())
+            }
+            .and_then(|()| open_owned(&path, &owner));
+            match opened {
+                Ok(mut index) => {
+                    for (op, reply) in received {
+                        // Its caller stopped waiting, and took it as failed:
+                        // it is not run later behind its back. (Closing is
+                        // run whatever happens.)
+                        if reply.is_closed() && !matches!(op, Op::Close) {
+                            continue;
+                        }
+                        let _ = reply.send(index.handle(op).map_err(|e| e.to_string()));
+                    }
+                    if let Err(error) = index.tidy() {
+                        tracing::warn!(%error, "could not tidy the search index");
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(%error, "could not open the search index");
+                    *failed.lock().unwrap() = Some(error.clone());
+                    for (_, reply) in received {
+                        let _ = reply.send(Err(error.clone()));
+                    }
+                }
+            }
+            let _ = closed_tx.send(());
+        })?;
+    Ok((requests, closed))
+}
+
+/// Why an index could not be opened, from the error its opening gave.
+#[cfg(not(target_family = "wasm"))]
+fn unopenable(error: &str) -> IndexUnavailable {
+    if error.contains(dirac_index::NEWER) {
+        IndexUnavailable::Newer
+    } else {
+        IndexUnavailable::Failed
+    }
 }
 
 /// Opens the index at `path` for `owner`, made private to the user. One
@@ -283,16 +421,28 @@ pub(crate) struct SearchIndex {
     cutoff: Mutex<Option<u64>>,
     /// The rooms picked for their history.
     picked: Mutex<HashSet<String>>,
+    /// The rooms the index has as left (`Op::Closed`): a sync that has the
+    /// account in one opens it again (`Op::Apply::joined`).
+    closed: Mutex<HashSet<String>>,
     /// The latest cut (`Op::Cuts`) this backend knows of: what is read
     /// from now on is written under it.
     cuts: std::sync::atomic::AtomicU64,
-    /// Rooms forgotten whose rows the index could not delete yet: tried
-    /// again with every sync.
-    unpurged: Mutex<HashSet<String>>,
-    /// Redactions of batches the index could not write: written with the
-    /// next one. What else those batches had is fetched again for the
-    /// picked rooms (`missed`).
-    unapplied: Mutex<Vec<Change>>,
+    /// The choice to index the app handed this run (`onlyIfUnset`), for an
+    /// index made again.
+    handed: Mutex<Option<bool>>,
+    /// Whether `closed` was read from the index.
+    closed_known: std::sync::atomic::AtomicBool,
+    /// What removes text, until the index has it, and the generation
+    /// (`removals.rs`).
+    book: Mutex<removals::Kept>,
+    /// Set once `book` was read from the store.
+    book_read: watch::Sender<bool>,
+    /// One change of `book` at a time.
+    book_writing: tokio::sync::Mutex<()>,
+    /// One writer of `book`'s removals to the index at a time.
+    flushing: tokio::sync::Mutex<()>,
+    /// The account's client, whose state store keeps `book`.
+    store: Option<matrix_sdk::Client>,
     /// A batch of the live feed could not be written.
     missed: std::sync::atomic::AtomicBool,
 }
@@ -314,7 +464,13 @@ impl SearchIndex {
     /// An index that is not `owner`'s, as a former account of the slot may
     /// have left, is deleted before anything is read from it; for a `fresh`
     /// login, whatever the slot holds is.
-    pub(crate) fn open(host: &Arc<dyn Host>, slot: &str, owner: String, fresh: bool) -> Arc<Self> {
+    pub(crate) fn open(
+        host: &Arc<dyn Host>,
+        slot: &str,
+        owner: String,
+        fresh: bool,
+        store: Option<matrix_sdk::Client>,
+    ) -> Arc<Self> {
         let transport = if host.keeps_search_index() {
             Transport::Host {
                 host: host.clone(),
@@ -334,9 +490,15 @@ impl SearchIndex {
             settled: watch::channel(false).0,
             cutoff: Mutex::new(None),
             picked: Mutex::new(HashSet::new()),
+            closed: Mutex::new(HashSet::new()),
             cuts: std::sync::atomic::AtomicU64::new(0),
-            unpurged: Mutex::new(HashSet::new()),
-            unapplied: Mutex::new(Vec::new()),
+            closed_known: std::sync::atomic::AtomicBool::new(false),
+            handed: Mutex::new(None),
+            book: Mutex::default(),
+            book_read: watch::channel(false).0,
+            book_writing: tokio::sync::Mutex::new(()),
+            flushing: tokio::sync::Mutex::new(()),
+            store,
             missed: std::sync::atomic::AtomicBool::new(false),
         })
     }
@@ -344,47 +506,69 @@ impl SearchIndex {
     #[cfg(not(target_family = "wasm"))]
     fn own_transport(host: &dyn Host, slot: &str, owner: String, fresh: bool) -> Transport {
         let path = std::path::PathBuf::from(host.store_location(slot)).join(FILE);
-        let (requests, received) = std::sync::mpsc::channel::<Pending>();
-        let (closed_tx, closed) = oneshot::channel();
         let failed = Arc::new(Mutex::new(None));
-        let failure = failed.clone();
-        let started = std::thread::Builder::new()
-            .name("search-index".to_owned())
-            .spawn(move || {
-                let opened = if fresh {
-                    remove_index_files(&path).map_err(|e| e.to_string())
-                } else {
-                    Ok(())
-                }
-                .and_then(|()| open_owned(&path, &owner));
-                match opened {
-                    Ok(mut index) => {
-                        for (op, reply) in received {
-                            let _ = reply.send(index.handle(op).map_err(|e| e.to_string()));
-                        }
-                        if let Err(error) = index.tidy() {
-                            tracing::warn!(%error, "could not tidy the search index");
-                        }
-                    }
-                    Err(error) => {
-                        tracing::error!(%error, "could not open the search index");
-                        *failure.lock().unwrap() = Some(error.clone());
-                        for (_, reply) in received {
-                            let _ = reply.send(Err(error.clone()));
-                        }
-                    }
-                }
-                let _ = closed_tx.send(());
-            });
-        if let Err(error) = started {
-            tracing::error!(%error, "could not start the search index");
-            return Transport::None;
+        match index_thread(path.clone(), owner.clone(), fresh, failed.clone()) {
+            Ok((requests, closed)) => Transport::Thread {
+                requests: Mutex::new(Some(requests)),
+                closed: Mutex::new(Some(closed)),
+                failed,
+                path,
+                owner,
+            },
+            Err(error) => {
+                tracing::error!(%error, "could not start the search index");
+                Transport::None
+            }
         }
-        Transport::Thread {
-            requests: Mutex::new(Some(requests)),
-            closed: Mutex::new(Some(closed)),
-            failed,
+    }
+
+    /// Deletes an index that cannot be opened, and starts a new one in its
+    /// place: for a reset, which needs no index to read.
+    async fn recreate(&self) -> std::result::Result<(), IndexError> {
+        match &self.transport {
+            #[cfg(not(target_family = "wasm"))]
+            Transport::Thread {
+                requests,
+                closed,
+                failed,
+                path,
+                owner,
+            } => {
+                requests.lock().unwrap().take();
+                let closed_rx = closed.lock().unwrap().take();
+                if let Some(closed_rx) = closed_rx
+                    && matrix_sdk::timeout::timeout(closed_rx, Duration::from_secs(5))
+                        .await
+                        .is_err()
+                {
+                    return Err(IndexError::Failed(
+                        "the search index did not close in time".to_owned(),
+                    ));
+                }
+                *failed.lock().unwrap() = None;
+                let (new_requests, new_closed) =
+                    index_thread(path.clone(), owner.clone(), true, failed.clone())
+                        .map_err(|e| IndexError::Failed(e.to_string()))?;
+                *requests.lock().unwrap() = Some(new_requests);
+                *closed.lock().unwrap() = Some(new_closed);
+            }
+            Transport::Host {
+                host,
+                slot,
+                claimed,
+                ..
+            } => {
+                let mut claimed = claimed.lock().await;
+                host.clear_search_index(slot).await.map_err(|e| match e {
+                    crate::host::IndexFailure::Unavailable(why) => IndexError::Unavailable(why),
+                    crate::host::IndexFailure::Failed(message) => IndexError::Failed(message),
+                })?;
+                *claimed = false;
+            }
+            Transport::None => return Err(IndexError::Unavailable(IndexUnavailable::NoStorage)),
         }
+        self.changed.send_modify(|n| *n += 1);
+        Ok(())
     }
 
     #[cfg(target_family = "wasm")]
@@ -399,17 +583,24 @@ impl SearchIndex {
             Transport::Thread {
                 requests, failed, ..
             } => {
-                if failed.lock().unwrap().is_some() {
-                    return Err(IndexError::Unavailable(IndexUnavailable::Failed));
+                if let Some(error) = failed.lock().unwrap().as_deref() {
+                    return Err(IndexError::Unavailable(unopenable(error)));
                 }
                 let (tx, rx) = oneshot::channel();
-                let sent = requests
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_some_and(|requests| requests.send((op, tx)).is_ok());
-                if !sent {
-                    return Err(IndexError::Failed("the index is closed".to_owned()));
+                // Whether it was sent; `Some(false)` when the queue is full.
+                let sent = requests.lock().unwrap().as_ref().map(|requests| {
+                    match requests.try_send((op, tx)) {
+                        Ok(()) => Some(true),
+                        Err(std::sync::mpsc::TrySendError::Full(_)) => Some(false),
+                        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => None,
+                    }
+                });
+                match sent.flatten() {
+                    Some(true) => {}
+                    Some(false) => {
+                        return Err(IndexError::Failed("the search index is busy".to_owned()));
+                    }
+                    None => return Err(IndexError::Failed("the index is closed".to_owned())),
                 }
                 // The thread answers in order; one stuck on a request is not
                 // waited for without end.
@@ -476,59 +667,9 @@ impl SearchIndex {
         reply
     }
 
-    /// Deletes what the index has of a forgotten room.
-    async fn purge(&self, room_id: &str) -> std::result::Result<(), IndexError> {
-        self.change(Op::Leave {
-            room_id: room_id.to_owned(),
-            forget: true,
-        })
-        .await?;
-        self.unpurged.lock().unwrap().remove(room_id);
-        Ok(())
-    }
-
-    /// Tries again to delete forgotten rooms the index kept.
-    async fn purge_again(&self) {
-        let rooms: Vec<String> = self.unpurged.lock().unwrap().iter().cloned().collect();
-        for room_id in rooms {
-            if let Err(error) = self.purge(&room_id).await {
-                let error = BackendError::from(error);
-                tracing::warn!(
-                    ?error,
-                    "could not delete a forgotten room from the search index"
-                );
-            }
-        }
-    }
-
-    /// Deletes what the index keeps of rooms the account forgot while a
-    /// deletion of them could not finish, as when the app closed before it
-    /// was tried again: the account no longer knows them.
-    async fn purge_forgotten(&self, client: &matrix_sdk::Client) {
-        let Ok(Reply::State(state)) = self.run(Op::State).await else {
-            return;
-        };
-        let indexed: Vec<String> = state.rooms.into_iter().map(|room| room.room_id).collect();
-        let known: HashSet<String> = client
-            .rooms()
-            .iter()
-            .map(|room| room.room_id().to_string())
-            .collect();
-        let gone = forgotten(&indexed, &known);
-        if gone.is_empty() {
-            return;
-        }
-        tracing::info!(
-            rooms = gone.len(),
-            "deleting forgotten rooms from the search index"
-        );
-        self.unpurged.lock().unwrap().extend(gone);
-        self.purge_again().await;
-    }
-
     /// The cut what is read now is written under (`Op::Apply::seen`).
-    fn seen(&self) -> Option<u64> {
-        Some(self.cuts.load(std::sync::atomic::Ordering::SeqCst))
+    fn seen(&self) -> u64 {
+        self.cuts.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Reads what the rest of the backend keeps of the index: whether it is
@@ -541,9 +682,19 @@ impl SearchIndex {
         if let Ok(Reply::Rooms(rooms)) = self.run(Op::Picked).await {
             *self.picked.lock().unwrap() = rooms.into_iter().collect();
         }
+        self.load_closed().await;
         if let Ok(Reply::Count(cut)) = self.run(Op::Cuts).await {
             self.cuts
                 .fetch_max(cut, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Reads which rooms the index has as left.
+    async fn load_closed(&self) {
+        if let Ok(Reply::Rooms(rooms)) = self.run(Op::Closed).await {
+            *self.closed.lock().unwrap() = rooms.into_iter().collect();
+            self.closed_known
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
@@ -570,28 +721,35 @@ impl SearchIndex {
         self.picked.lock().unwrap().iter().cloned().collect()
     }
 
+    /// Writes what was read. Its redactions go in first and on their own
+    /// (`remove`): they are kept until the index has them, whatever happens
+    /// to the rest. Nothing is written while a removal waits, so that no
+    /// removal takes what was written after it: the write counts as missed.
     async fn apply(
         &self,
         changes: Vec<Change>,
         heads: Vec<Head>,
         progress: Option<Progress>,
         joined: Vec<String>,
-        seen: Option<u64>,
+        seen: u64,
     ) -> bool {
-        let mut changes = changes;
-        let held = std::mem::take(&mut *self.unapplied.lock().unwrap());
-        if !held.is_empty() {
-            changes.splice(0..0, held);
+        let (removals, changes): (Vec<Change>, Vec<Change>) = changes
+            .into_iter()
+            .partition(|change| matches!(change, Change::Redaction { .. }));
+        let removals: Vec<Removal> = removals.iter().filter_map(Removal::of).collect();
+        let removed = self.remove(removals).await;
+        if changes.is_empty() && heads.is_empty() && progress.is_none() && joined.is_empty() {
+            return removed;
         }
-        if changes.is_empty() && heads.is_empty() && progress.is_none() {
-            return true;
-        }
-        let redactions: Vec<Change> = changes
-            .iter()
-            .filter(|change| matches!(change, Change::Redaction { .. }))
-            .cloned()
-            .collect();
+        let reopens = !joined.is_empty();
         let live = progress.is_none();
+        if !removed || self.removals_wait() {
+            if live {
+                self.missed
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            return false;
+        }
         match self
             .change(Op::Apply {
                 changes,
@@ -602,17 +760,24 @@ impl SearchIndex {
             })
             .await
         {
-            Ok(_) => true,
-            // There is no index to write to.
-            Err(IndexError::Unavailable(_)) => false,
+            Ok(_) => {
+                if reopens {
+                    self.load_closed().await;
+                }
+                true
+            }
+            // There is no index to write to: what the sync brought is
+            // fetched again once there is.
+            Err(IndexError::Unavailable(_)) => {
+                if live {
+                    self.missed
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                false
+            }
             Err(IndexError::Failed(error)) => {
                 tracing::warn!(%error, "could not add to the search index");
-                // What removes text is never let go; the rest is fetched
-                // again where it can be.
-                let mut unapplied = self.unapplied.lock().unwrap();
-                if unapplied.len() + redactions.len() <= HELD_REDACTIONS {
-                    unapplied.extend(redactions);
-                }
+                // What was added is fetched again where it can be.
                 if live {
                     self.missed
                         .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -626,34 +791,45 @@ impl SearchIndex {
     /// brought may have been missed.
     async fn fill_picked(&self) {
         for room_id in self.picked_rooms() {
-            let _ = self
+            let added = self
                 .change(Op::AddGap {
                     room_id,
                     token: None,
                 })
                 .await;
+            // Not recorded: tried again at the next turn, or the room would
+            // show as complete without what was missed.
+            if added.is_err() {
+                self.missed
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         self.wake.notify_one();
     }
 
     /// The state of the index, as the stream shows it.
     async fn state(&self) -> IndexState {
+        let (waiting, unsaved) = self.book_state();
+        let unavailable = |why| IndexState {
+            enabled: self.is_enabled(),
+            settled: *self.settled.borrow(),
+            unavailable: Some(why),
+            rooms: Vec::new(),
+            generation: None,
+            waiting,
+            unsaved,
+        };
         match self.run(Op::State).await {
-            Ok(Reply::State(state)) => state,
-            Err(IndexError::Unavailable(why)) => IndexState {
-                enabled: self.is_enabled(),
-                settled: *self.settled.borrow(),
-                unavailable: Some(why),
-                rooms: Vec::new(),
-                removals: 0,
+            // What was read before is shown only under a generation that
+            // can be relied on (`removals.rs`).
+            Ok(Reply::State(state)) => IndexState {
+                generation: self.generation(),
+                waiting,
+                unsaved,
+                ..state
             },
-            _ => IndexState {
-                enabled: self.is_enabled(),
-                settled: *self.settled.borrow(),
-                unavailable: Some(IndexUnavailable::Failed),
-                rooms: Vec::new(),
-                removals: 0,
-            },
+            Err(IndexError::Unavailable(why)) => unavailable(why),
+            _ => unavailable(IndexUnavailable::Failed),
         }
     }
 
@@ -699,33 +875,114 @@ fn unexpected() -> BackendError {
 
 // Commands and the stream.
 impl Active {
-    /// Of `rooms`, those the account is in: nothing of another room is
-    /// searched, whatever the caller asks for.
+    /// Of `rooms`, those the account is in and that no removal waiting
+    /// takes whole: nothing of another room is searched, whatever the
+    /// caller asks for.
     fn joined_only(&self, rooms: Vec<String>) -> Vec<String> {
+        let hidden = self.search.hidden();
         rooms
             .into_iter()
             .filter(|room_id| {
-                matrix_sdk::ruma::RoomId::parse(room_id.as_str())
-                    .ok()
-                    .and_then(|id| self.client.get_room(&id))
-                    .is_some_and(|room| room.state() == RoomState::Joined)
+                !hidden.hides_room(room_id)
+                    && matrix_sdk::ruma::RoomId::parse(room_id.as_str())
+                        .ok()
+                        .and_then(|id| self.client.get_room(&id))
+                        .is_some_and(|room| room.state() == RoomState::Joined)
             })
             .collect()
     }
 
+    /// Of `hits`, those that are true now: of a room the account is in,
+    /// named by no removal waiting, and not redacted as far as the SDK's
+    /// own stores know. A redaction found that way is a removal from then
+    /// on. An event the SDK does not hold is kept: the index is all there
+    /// is to go by.
+    async fn still_true(&self, hits: Vec<SearchHit>) -> Vec<SearchHit> {
+        let hidden = self.search.hidden();
+        let mut checked = Vec::with_capacity(hits.len());
+        for hit in hits {
+            let ids = |key| {
+                hit.event
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            };
+            let (Some(room_id), Some(event_id)) = (ids("room_id"), ids("event_id")) else {
+                continue;
+            };
+            if hidden.hides(&room_id, &event_id)
+                || self.joined_only(vec![room_id.clone()]).is_empty()
+            {
+                continue;
+            }
+            checked.push((hit, room_id, event_id));
+        }
+        let redacted = self.redacted_in_sdk(&checked).await;
+        let mut kept = Vec::with_capacity(checked.len());
+        let mut noticed = Vec::new();
+        for ((hit, room_id, event_id), redacted) in checked.into_iter().zip(redacted) {
+            if redacted {
+                noticed.push(Removal::Redaction { room_id, event_id });
+            } else {
+                kept.push(hit);
+            }
+        }
+        if !noticed.is_empty() {
+            tracing::info!(
+                count = noticed.len(),
+                "the search index had redacted messages it missed; they are removed"
+            );
+            self.search.remove(noticed).await;
+        }
+        kept
+    }
+
+    /// Whether the SDK's event store holds each of these events redacted.
+    /// It is read directly, without loading the rooms' event caches, which
+    /// write what they apply to it: a page of hits from many rooms costs a
+    /// look-up per hit. An event it does not hold is taken as it is.
+    async fn redacted_in_sdk<T>(&self, events: &[(T, String, String)]) -> Vec<bool> {
+        use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
+        let none = || vec![false; events.len()];
+        if events.is_empty() {
+            return none();
+        }
+        let store = match self.client.event_cache_store().lock().await {
+            Ok(EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store)) => {
+                store
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not read the event store to check search results");
+                return none();
+            }
+        };
+        let store = &store;
+        futures_util::future::join_all(events.iter().map(|(_, room_id, event_id)| async move {
+            let (Ok(room_id), Ok(event_id)) = (
+                matrix_sdk::ruma::RoomId::parse(room_id.as_str()),
+                OwnedEventId::try_from(event_id.as_str()),
+            ) else {
+                return false;
+            };
+            match store.find_event(&room_id, &event_id).await {
+                Ok(Some(event)) => raw_value(event.raw()).is_some_and(|e| {
+                    e.get("unsigned")
+                        .and_then(|u| u.get("redacted_because"))
+                        .is_some_and(|r| !r.is_null())
+                }),
+                _ => false,
+            }
+        }))
+        .await
+    }
+
     pub(crate) async fn search_messages(&self, mut params: SearchParams) -> Result<SearchPage> {
+        self.search.book_loaded().await;
         params.filter.rooms = self.joined_only(params.filter.rooms);
         match self.search.run(Op::Search(params)).await? {
             // A room left while the index searched is not shown either.
             Reply::Page(mut page) => {
-                page.results.retain(|hit| {
-                    hit.event
-                        .get("room_id")
-                        .and_then(Value::as_str)
-                        .is_some_and(|room_id| {
-                            !self.joined_only(vec![room_id.to_owned()]).is_empty()
-                        })
-                });
+                page.results = self.still_true(page.results).await;
                 Ok(page)
             }
             _ => Err(unexpected()),
@@ -733,6 +990,7 @@ impl Active {
     }
 
     pub(crate) async fn search_count(&self, mut filter: SearchFilter) -> Result<u64> {
+        self.search.book_loaded().await;
         filter.rooms = self.joined_only(filter.rooms);
         match self.search.run(Op::Count(filter)).await? {
             Reply::Count(n) => Ok(n),
@@ -741,7 +999,12 @@ impl Active {
     }
 
     pub(crate) async fn search_suggest(&self, mut params: SuggestParams) -> Result<Vec<String>> {
+        self.search.book_loaded().await;
+        // Words come from whole rooms: a room with a redaction waiting
+        // suggests nothing until the index has taken it.
+        let hidden = self.search.hidden();
         params.rooms = self.joined_only(params.rooms);
+        params.rooms.retain(|room_id| !hidden.redacts_in(room_id));
         match self.search.run(Op::Suggest(params)).await? {
             Reply::Strings(list) => Ok(list),
             _ => Err(unexpected()),
@@ -749,24 +1012,56 @@ impl Active {
     }
 
     pub(crate) async fn search_emoji(&self, params: EmojiParams) -> Result<Vec<EmojiAlias>> {
-        match self.search.run(Op::Emoji(params)).await? {
+        self.search.book_loaded().await;
+        // Only what the rooms the account is in were reacted with.
+        let hidden = self.search.hidden();
+        let rooms = self
+            .client
+            .joined_rooms()
+            .iter()
+            .map(|room| room.room_id().to_string())
+            .filter(|room_id| !hidden.hides_room(room_id) && !hidden.redacts_in(room_id))
+            .collect();
+        match self.search.run(Op::Emoji { params, rooms }).await? {
             Reply::Emoji(list) => Ok(list),
             _ => Err(unexpected()),
         }
     }
 
     pub(crate) async fn search_message(&self, params: MessageParams) -> Result<Option<SearchHit>> {
+        self.search.book_loaded().await;
         if self.joined_only(vec![params.room_id.clone()]).is_empty() {
             return Ok(None);
         }
         match self.search.run(Op::Message(params)).await? {
-            Reply::Hit(hit) => Ok(hit),
+            // A room left while the index looked is not shown either.
+            Reply::Hit(hit) => Ok(self.still_true(hit.into_iter().collect()).await.pop()),
             _ => Err(unexpected()),
         }
     }
 
     pub(crate) async fn search_pick_room(&self, params: PickRoomParams) -> Result<()> {
         let room_id = Active::room_id(&params.room_id)?.to_string();
+        // A room the account is in again takes its history, whatever the
+        // index last heard of it.
+        let joined = self
+            .client
+            .get_room(&update_room_id(&room_id))
+            .is_some_and(|room| room.state() == RoomState::Joined);
+        if params.picked
+            && joined
+            && !self
+                .search
+                .remove(vec![Removal::Join {
+                    room_id: room_id.clone(),
+                }])
+                .await
+        {
+            return Err(BackendError::new(
+                ErrorCode::Storage,
+                "the search index could not take the room",
+            ));
+        }
         self.search
             .change(Op::Pick {
                 room_id: room_id.clone(),
@@ -785,39 +1080,146 @@ impl Active {
         Ok(())
     }
 
-    /// The account forgot `room_id`: what the index has of it goes. If it
-    /// cannot now, it is tried again with every sync until it does.
-    pub(crate) async fn search_room_forgotten(&self, room_id: &str) -> Result<()> {
-        self.search.picked.lock().unwrap().remove(room_id);
-        match self.search.purge(room_id).await {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                self.search
-                    .unpurged
-                    .lock()
-                    .unwrap()
-                    .insert(room_id.to_owned());
-                Err(error.into())
+    /// The comparison with the homeserver recorded the account's membership
+    /// of `room_id`, which no sync brings (`reconcile.rs`): a room left takes
+    /// no more text, as one the sync says was left, and one joined again
+    /// takes it again.
+    pub(crate) async fn search_membership_recorded(&self, room_id: &str, joined: bool) {
+        let room_id = room_id.to_owned();
+        // In order after whatever waits for the room: the book takes care
+        // of a leave still on its way to the index.
+        let removal = if joined {
+            Removal::Join { room_id }
+        } else {
+            Removal::Leave {
+                room_id,
+                ended_by: None,
             }
-        }
+        };
+        self.search.remove(vec![removal]).await;
+    }
+
+    /// The homeserver accepted a redaction this client sent: the event
+    /// goes from the index now rather than with the sync that brings it.
+    pub(crate) async fn search_redacted_here(&self, room_id: &str, event_id: &str) {
+        self.search
+            .remove(vec![Removal::Redaction {
+                room_id: room_id.to_owned(),
+                event_id: event_id.to_owned(),
+            }])
+            .await;
+    }
+
+    /// The rooms picked, and those the index has as left.
+    #[cfg(test)]
+    pub(crate) async fn search_picks_and_closed(&self) -> (Vec<String>, Vec<String>) {
+        let closed = match self.search.run(Op::Closed).await {
+            Ok(Reply::Rooms(rooms)) => rooms,
+            other => panic!("{other:?}"),
+        };
+        (self.search.picked_rooms(), closed)
+    }
+
+    /// The account is about to forget `room`: that what the index has of
+    /// it goes is recorded first, with the account's member event that
+    /// ended its membership, and counts once the forget succeeded
+    /// (`search_room_forgotten`), after a restart too.
+    pub(crate) async fn search_room_forgetting(&self, room: &matrix_sdk::Room) {
+        let ended_by = room
+            .get_member_no_sync(&self.user_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|member| member.event().event_id().map(ToString::to_string));
+        self.search
+            .record_forget(room.room_id().as_str(), ended_by)
+            .await;
+    }
+
+    /// The forget of `room_id` failed: nothing of it goes.
+    pub(crate) async fn search_room_forget_failed(&self, room_id: &str) {
+        self.search.forget_failed(room_id).await;
+    }
+
+    /// The account forgot `room_id`: what the index has of it goes. If it
+    /// cannot now, it is tried again until it does, after a restart too.
+    /// Whether the index has taken it.
+    pub(crate) async fn search_room_forgotten(&self, room_id: &str) -> bool {
+        self.search.forgot(room_id).await
     }
 
     pub(crate) async fn search_forget_room(&self, params: ForgetRoomParams) -> Result<()> {
-        self.search
-            .change(Op::Forget {
-                room_id: params.room_id.clone(),
-            })
-            .await?;
-        self.search.picked.lock().unwrap().remove(&params.room_id);
-        Ok(())
+        let room_id = params.room_id.clone();
+        self.search.picked.lock().unwrap().remove(&room_id);
+        if self.search.remove(vec![Removal::Delete { room_id }]).await {
+            Ok(())
+        } else {
+            Err(BackendError::new(
+                ErrorCode::Storage,
+                "the search index could not delete the room now; it is tried again",
+            ))
+        }
     }
 
     pub(crate) async fn search_reset(&self, params: ResetIndexParams) -> Result<()> {
-        self.search
-            .change(Op::Reset {
-                keep_picks: params.keep_picks,
-            })
-            .await?;
+        // An index that cannot be opened is made again below; any other is
+        // reset through the book, which hides everything until it is done.
+        let reset = match self.search.run(Op::State).await {
+            Err(
+                error @ IndexError::Unavailable(IndexUnavailable::Failed | IndexUnavailable::Newer),
+            ) => Err(error),
+            _ => {
+                if self
+                    .search
+                    .remove(vec![Removal::Reset {
+                        keep_picks: params.keep_picks,
+                    }])
+                    .await
+                {
+                    Ok(())
+                } else {
+                    Err(IndexError::Failed(
+                        "the search index could not be deleted now; it is tried again".to_owned(),
+                    ))
+                }
+            }
+        };
+        match reset {
+            Ok(()) => {}
+            // An index that cannot be opened is deleted and made again: the
+            // account's choice, and the rooms picked with `keep_picks`, as
+            // this run knows them, go into the new one.
+            Err(IndexError::Unavailable(IndexUnavailable::Failed | IndexUnavailable::Newer)) => {
+                let picks = self.search.picked_rooms();
+                self.search.recreate().await?;
+                // Whatever a page read before is not to be shown again.
+                self.search.bump_generation().await;
+                // The new index must open before this says it is made.
+                self.search.run(Op::State).await?;
+                let handed = *self.search.handed.lock().unwrap();
+                if *self.search.settled.borrow() {
+                    self.search
+                        .change(Op::SetEnabled(self.search.is_enabled()))
+                        .await?;
+                } else if let Some(handed) = handed {
+                    // The choice the app handed this run, which the old
+                    // index never took.
+                    self.search.change(Op::SetDefault(handed)).await?;
+                }
+                if params.keep_picks {
+                    for room_id in picks {
+                        self.search
+                            .change(Op::Pick {
+                                room_id,
+                                picked: true,
+                            })
+                            .await?;
+                    }
+                }
+                self.search.load().await;
+            }
+            Err(error) => return Err(error.into()),
+        }
         if !params.keep_picks {
             self.search.picked.lock().unwrap().clear();
         }
@@ -828,6 +1230,7 @@ impl Active {
     pub(crate) async fn search_set_indexing(&self, params: SetIndexingParams) -> Result<()> {
         let was = self.search.indexing();
         if params.only_if_unset {
+            *self.search.handed.lock().unwrap() = Some(params.enabled);
             self.search.change(Op::SetDefault(params.enabled)).await?;
             self.search.load().await;
         } else {
@@ -846,9 +1249,14 @@ impl Active {
         let mut changed = self.search.changed.subscribe();
         let mut enabled = self.search.enabled.subscribe();
         let mut settled = self.search.settled.subscribe();
+        let mut moved = match &self.search.transport {
+            Transport::Host { host, slot, .. } => host.search_index_events(slot),
+            _ => None,
+        };
         let mut last: Option<IndexState> = None;
         loop {
             let state = self.search.state().await;
+            let opening = state.unavailable == Some(IndexUnavailable::Opening);
             if last.as_ref() != Some(&state) {
                 emitter.snap(&state);
                 last = Some(state);
@@ -857,13 +1265,29 @@ impl Active {
                 result = changed.changed() => if result.is_err() { return Ok(()) },
                 result = enabled.changed() => if result.is_err() { return Ok(()) },
                 result = settled.changed() => if result.is_err() { return Ok(()) },
+                () = sleep(OPENING_RECHECK), if opening => {}
+                () = index_moved(&mut moved) => {}
             }
             sleep(STATE_PAUSE).await;
             changed.borrow_and_update();
             enabled.borrow_and_update();
             settled.borrow_and_update();
+            if let Some(moved) = &mut moved {
+                moved.borrow_and_update();
+            }
         }
     }
+}
+
+/// Waits until the host's index came or went (`Host::search_index_events`);
+/// never, where the host does not tell.
+async fn index_moved(moved: &mut Option<watch::Receiver<u64>>) {
+    if let Some(events) = moved
+        && events.changed().await.is_ok()
+    {
+        return;
+    }
+    std::future::pending().await
 }
 
 /// The newest event of a room the index has seen, from the event as given.
@@ -891,17 +1315,41 @@ fn read_event(room_id: &str, event: &Value, me: &OwnedUserId) -> Option<Change> 
     }
 }
 
-/// The rooms of `indexed` the account does not know, `known`, which it
-/// forgot. None while it knows no room at all, as before its rooms load.
-fn forgotten(indexed: &[String], known: &HashSet<String>) -> Vec<String> {
-    if known.is_empty() {
-        return Vec::new();
+/// Recorded in a new login's state store before its session is stored, and
+/// removed once the slot's index was cleared for it: a login that stopped
+/// in between clears it when the account starts again, whoever the index
+/// says it is for.
+const FRESH: &[u8] = b"dirac.search.fresh";
+
+/// Records that `client`'s login is new (`FRESH`).
+pub(crate) async fn mark_fresh(client: &matrix_sdk::Client) -> Result<()> {
+    use crate::error::Context;
+    client
+        .state_store()
+        .set_custom_value(FRESH, vec![1])
+        .await
+        .context("recording a new login")?;
+    Ok(())
+}
+
+/// Whether `client`'s login is new and the slot's index not cleared for it
+/// yet. A store that cannot say is taken as yes: clearing costs only what
+/// the index fetched.
+pub(crate) async fn is_fresh(client: &matrix_sdk::Client) -> bool {
+    !matches!(client.state_store().get_custom_value(FRESH).await, Ok(None))
+}
+
+impl SearchIndex {
+    /// Forgets that the login is new once the index, opened as new for it,
+    /// has been cleared and opens.
+    async fn settle_fresh(&self, client: &matrix_sdk::Client) {
+        if is_fresh(client).await
+            && self.run(Op::State).await.is_ok()
+            && let Err(error) = client.state_store().remove_custom_value(FRESH).await
+        {
+            tracing::warn!(%error, "could not record that the search index was cleared");
+        }
     }
-    indexed
-        .iter()
-        .filter(|room| !known.contains(*room))
-        .cloned()
-        .collect()
 }
 
 /// Starts what keeps the index: the live feed, the history fetcher and the
@@ -911,18 +1359,47 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
     use matrix_sdk::executor::spawn;
     let setup = active.clone();
     active.keep(spawn(async move {
-        setup.search.load().await;
-        setup.search.purge_forgotten(&setup.client).await;
-        // The app was closed, or the index off: what came meanwhile is
-        // fetched for the picked rooms.
-        if setup.search.indexing() {
-            setup.search.fill_picked().await;
-        }
-        let live = live(setup.clone(), updates);
-        let history = history(setup.clone());
-        let keys = keys(setup);
-        futures_util::join!(live, history, keys);
+        let feed = Feed::default();
+        let search = &setup.search;
+        let seen = || {
+            let enabled = (*search.settled.borrow()).then(|| search.is_enabled());
+            (search.seen(), enabled)
+        };
+        feeding(&feed, updates, &setup.user_id, seen, async {
+            // The removals waiting come first: the index answers no read
+            // and takes no write before they are known.
+            search.load_book(Some(&setup.client)).await;
+            search.load().await;
+            search.settle_fresh(&setup.client).await;
+            search.flush_removals().await;
+            // The app was closed, or the index off: what came meanwhile is
+            // fetched for the picked rooms.
+            if search.indexing() {
+                search.fill_picked().await;
+            }
+            futures_util::join!(
+                take_in(&setup, &feed),
+                history(setup.clone()),
+                keys(setup.clone())
+            );
+        })
+        .await;
     }));
+}
+
+/// Moves what the sync brings into `feed` from the start, while `then`
+/// runs: the broadcast lets go of what a slow reader has not read, and
+/// opening the index can take a while. A sync read before the index's
+/// cuts are known is taken as from before every cut (`Op::Apply::seen`),
+/// which leaves out more, never less.
+async fn feeding<T>(
+    feed: &Feed,
+    updates: broadcast::Receiver<RoomUpdates>,
+    me: &OwnedUserId,
+    seen: impl Fn() -> (u64, Option<bool>),
+    then: impl std::future::Future<Output = T>,
+) -> T {
+    futures_util::join!(drain(feed, updates, me, seen), then).1
 }
 
 /// Takes in what each sync brings.
@@ -937,34 +1414,95 @@ struct Feed {
     ready: Notify,
 }
 
-/// Of a sync's updates, only the redactions and the rooms left.
-fn removals_only(mut updates: RoomUpdates) -> RoomUpdates {
-    let is_redaction = |event: &matrix_sdk::deserialized_responses::TimelineEvent| {
-        raw_value(event.raw()).is_some_and(|event| {
-            event.get("type").and_then(Value::as_str) == Some("m.room.redaction")
-        })
-    };
-    for update in updates.joined.values_mut() {
-        update.timeline.events.retain(|event| is_redaction(event));
-        update.timeline.limited = false;
-        update.account_data.clear();
-        update.ephemeral.clear();
-    }
-    for update in updates.left.values_mut() {
-        update.timeline.events.retain(|event| is_redaction(event));
-        update.account_data.clear();
-    }
-    updates.invited.clear();
-    updates.knocked.clear();
-    updates
-}
-
 /// One sync's updates, with the cut they were received under, and the
 /// account's choice to index then, where it was known.
 struct Received {
     updates: RoomUpdates,
-    seen: Option<u64>,
+    /// What removes text, for a sync past the limit whose `updates` were
+    /// let go.
+    removals: Vec<Removal>,
+    seen: u64,
     enabled: Option<bool>,
+    /// Holds the removals of every sync past the limit since the last one
+    /// taken whole.
+    overflow: bool,
+}
+
+/// The most syncs written to the index in one go, and the most events
+/// they bring between them: each write costs a transaction, which on the
+/// web costs about as much as a hundred messages.
+const BATCH_SYNCS: usize = 50;
+const BATCH_EVENTS: usize = 1000;
+
+/// Takes the next sync from `queue`, with the syncs after it that can be
+/// written with it, while the index was slow: those read under the same
+/// cut and choice to index. A sync with rooms left, or past the limit,
+/// goes alone, since what comes after it in a room it left must be written
+/// after its departure.
+fn take_batch(queue: &mut VecDeque<Received>) -> Vec<Received> {
+    let alone = |r: &Received| r.overflow || !r.removals.is_empty() || !r.updates.left.is_empty();
+    let events = |r: &Received| -> usize {
+        r.updates
+            .joined
+            .values()
+            .map(|update| update.timeline.events.len())
+            .sum()
+    };
+    let Some(first) = queue.pop_front() else {
+        return Vec::new();
+    };
+    let (seen, enabled, lone) = (first.seen, first.enabled, alone(&first));
+    let mut total = events(&first);
+    let mut batch = vec![first];
+    while !lone && batch.len() < BATCH_SYNCS {
+        let Some(next) = queue.front() else { break };
+        if alone(next) || next.seen != seen || next.enabled != enabled {
+            break;
+        }
+        total += events(next);
+        if total > BATCH_EVENTS {
+            break;
+        }
+        batch.extend(queue.pop_front());
+    }
+    batch
+}
+
+/// Keeps the removals of the syncs past the limit within what may wait
+/// (`removals::HELD`) without letting one go: a repeated redaction goes, as
+/// does a departure or a join right after the same one of its room, and
+/// past the limit a room's redactions become one repair of the room. The
+/// departures and joins stay in their order.
+fn compact(removals: &mut Vec<Removal>) {
+    let mut seen = HashSet::new();
+    let mut last: HashMap<String, Removal> = HashMap::new();
+    removals.retain(|removal| match removal {
+        Removal::Redaction { .. } => seen.insert(removal.clone()),
+        Removal::Reset { .. } => {
+            last.clear();
+            true
+        }
+        _ => {
+            let room = removal.room().unwrap_or_default();
+            if last.get(room) == Some(removal) {
+                false
+            } else {
+                last.insert(room.to_owned(), removal.clone());
+                true
+            }
+        }
+    });
+    if removals.len() > removals::HELD {
+        let mut waiting: Vec<removals::Waiting> = removals
+            .drain(..)
+            .map(|removal| removals::Waiting {
+                removal,
+                ready: true,
+            })
+            .collect();
+        removals::hold_within(&mut waiting, removals::HELD);
+        *removals = waiting.into_iter().map(|w| w.removal).collect();
+    }
 }
 
 /// Whether a sync's text is taken: only if indexing was on when it came,
@@ -979,7 +1517,8 @@ fn takes_text(at_receipt: Option<bool>, now: bool) -> bool {
 async fn drain(
     feed: &Feed,
     mut updates: broadcast::Receiver<RoomUpdates>,
-    seen: impl Fn() -> (Option<u64>, Option<bool>),
+    me: &OwnedUserId,
+    seen: impl Fn() -> (u64, Option<bool>),
 ) {
     use std::sync::atomic::Ordering;
     loop {
@@ -988,18 +1527,35 @@ async fn drain(
                 let (seen, enabled) = seen();
                 let mut queue = feed.queue.lock().unwrap();
                 // Past the limit a sync keeps only what removes text and
-                // the rooms left, which are small: they are never let go.
-                let updates = if queue.len() < QUEUED_UPDATES {
-                    updates
+                // the rooms left, read as the index takes them: they are
+                // never let go.
+                if queue.len() < QUEUED_UPDATES {
+                    queue.push_back(Received {
+                        updates,
+                        removals: Vec::new(),
+                        seen,
+                        enabled,
+                        overflow: false,
+                    });
                 } else {
                     feed.lost.store(true, Ordering::Relaxed);
-                    removals_only(updates)
-                };
-                queue.push_back(Received {
-                    updates,
-                    seen,
-                    enabled,
-                });
+                    let removals = removals_of(&updates, me);
+                    // One entry gathers them, in order: the queue stays the
+                    // same length however long the index is slow.
+                    match queue.back_mut() {
+                        Some(last) if last.overflow => {
+                            last.removals.extend(removals);
+                            compact(&mut last.removals);
+                        }
+                        _ => queue.push_back(Received {
+                            removals,
+                            updates: RoomUpdates::default(),
+                            seen,
+                            enabled,
+                            overflow: true,
+                        }),
+                    }
+                }
             }
             Err(broadcast::error::RecvError::Lagged(_)) => {
                 feed.lost.store(true, Ordering::Relaxed);
@@ -1012,18 +1568,6 @@ async fn drain(
         }
         feed.ready.notify_one();
     }
-}
-
-async fn live(active: Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
-    let feed = Feed::default();
-    futures_util::join!(
-        drain(&feed, updates, || {
-            let search = &active.search;
-            let enabled = (*search.settled.borrow()).then(|| search.is_enabled());
-            (search.seen(), enabled)
-        }),
-        take_in(&active, &feed)
-    );
 }
 
 /// Takes in what each sync brings, from `feed`.
@@ -1054,40 +1598,25 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
                 search.fill_picked().await;
             }
         }
-        let next = feed.queue.lock().unwrap().pop_front();
-        search.purge_again().await;
-        let Some(Received {
-            updates,
-            seen,
-            enabled: at_receipt,
-        }) = next
+        let batch = take_batch(&mut feed.queue.lock().unwrap());
+        let Some((seen, at_receipt)) = batch.first().map(|first| (first.seen, first.enabled))
         else {
             if feed.closed.load(Ordering::Relaxed) {
                 return;
             }
-            feed.ready.notified().await;
+            // Removals the index did not take are tried again meanwhile.
+            let waiting = search.removals_wait();
+            if waiting {
+                tokio::select! {
+                    () = feed.ready.notified() => {}
+                    () = sleep(RETRY_REMOVALS) => { search.flush_removals().await; }
+                }
+            } else {
+                feed.ready.notified().await;
+            }
             continue;
         };
-        // What a room left says last can still remove text: its redactions
-        // go in first.
         let mut changes = Vec::new();
-        for (room_id, update) in &updates.left {
-            changes.extend(update.timeline.events.iter().filter_map(|event| {
-                let event = raw_value(event.raw())?;
-                read_event(room_id.as_str(), &event, &active.user_id)
-                    .filter(|change| matches!(change, Change::Redaction { .. }))
-            }));
-        }
-        // A room left takes nothing more; its picks and pending work go.
-        for room_id in updates.left.keys() {
-            let _ = search
-                .change(Op::Leave {
-                    room_id: room_id.to_string(),
-                    forget: false,
-                })
-                .await;
-            search.picked.lock().unwrap().remove(room_id.as_str());
-        }
         // While indexing is off, and in rooms it does not take, redactions
         // still go in: a room's rows may be from before.
         let enabled = takes_text(at_receipt, search.is_enabled());
@@ -1097,53 +1626,71 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
         }
         let cutoff = created.unwrap_or(started);
         let mut heads = Vec::new();
-        let mut joined = Vec::new();
         let mut gaps = false;
-        for (room_id, update) in updates.joined {
-            let room_id = room_id.as_str();
-            joined.push(room_id.to_owned());
-            let picked = search.is_picked(room_id);
-            let taken = enabled
-                && (picked
-                    || active
-                        .client
-                        .get_room(&update_room_id(room_id))
-                        .is_some_and(|room| room.encryption_state().is_encrypted()));
-            if !taken {
-                changes.extend(update.timeline.events.iter().filter_map(|event| {
-                    let event = raw_value(event.raw())?;
-                    read_event(room_id, &event, &active.user_id)
-                        .filter(|change| matches!(change, Change::Redaction { .. }))
-                }));
-                continue;
-            }
-            if picked && update.timeline.limited {
-                // Recorded against the head before the events below move it.
-                let _ = search
-                    .change(Op::AddGap {
-                        room_id: room_id.to_owned(),
-                        token: update.timeline.prev_batch.clone(),
-                    })
-                    .await;
-                gaps = true;
-            }
-            for event in &update.timeline.events {
-                let Some(event) = raw_value(event.raw()) else {
+        for Received {
+            updates, removals, ..
+        } in batch
+        {
+            // What removes text goes in first, the same way whatever else holds:
+            // the redactions in every room, the rooms left after theirs, which
+            // take nothing more, and the rooms joined again since a departure,
+            // in the syncs' order (`removals.rs`). A redaction of a message of
+            // an earlier sync of the batch holds too: the index keeps what was
+            // redacted out.
+            let mut wanted = removals;
+            wanted.extend(removals_of(&updates, &active.user_id));
+            search.remove(wanted).await;
+            for (room_id, update) in updates.joined {
+                let room_id = room_id.as_str();
+                let picked = search.is_picked(room_id);
+                let taken = enabled
+                    && (picked
+                        || active
+                            .client
+                            .get_room(&update_room_id(room_id))
+                            .is_some_and(|room| room.encryption_state().is_encrypted()));
+                if !taken {
                     continue;
-                };
-                if picked && let Some(head) = head_of(room_id, &event) {
-                    heads.push(head);
                 }
-                let Some(change) = read_event(room_id, &event, &active.user_id) else {
-                    continue;
-                };
-                let ts = event.get("origin_server_ts").and_then(Value::as_u64);
-                if taken_live(&change, ts, picked, cutoff) {
-                    changes.push(change);
+                // A gap is recorded against the head before the events below
+                // move it. If it cannot be, the head stays where it was, and
+                // what is missing is fetched from there.
+                let mut moves_head = picked;
+                if picked && update.timeline.limited {
+                    let recorded = search
+                        .change(Op::AddGap {
+                            room_id: room_id.to_owned(),
+                            token: update.timeline.prev_batch.clone(),
+                        })
+                        .await;
+                    if recorded.is_err() {
+                        moves_head = false;
+                        search.missed.store(true, Ordering::Relaxed);
+                    }
+                    gaps = true;
+                }
+                for event in &update.timeline.events {
+                    let Some(event) = raw_value(event.raw()) else {
+                        continue;
+                    };
+                    if moves_head && let Some(head) = head_of(room_id, &event) {
+                        heads.push(head);
+                    }
+                    let Some(change) = read_event(room_id, &event, &active.user_id) else {
+                        continue;
+                    };
+                    // Taken above.
+                    if matches!(change, Change::Redaction { .. }) {
+                        continue;
+                    }
+                    let ts = event.get("origin_server_ts").and_then(Value::as_u64);
+                    if taken_live(&change, ts, picked, cutoff) {
+                        changes.push(change);
+                    }
                 }
             }
         }
-        search.apply(changes, heads, None, joined, seen).await;
+        search.apply(changes, heads, None, Vec::new(), seen).await;
         if gaps {
             search.wake.notify_one();
         }
@@ -1208,8 +1755,10 @@ fn not_there(room: Option<&Room>) -> Option<String> {
 }
 
 /// Asks the homeserver for one page of a room's history from `token`,
-/// backwards, once: a homeserver that limits the rate, or does not answer,
-/// gets the job's back-off rather than holding every room up.
+/// backwards, once: a homeserver that does not answer gets the job's
+/// back-off, and one that limits the rate holds every room of every
+/// account of that homeserver here (`HOLDS`),
+/// rather than the SDK waiting it out behind the scenes.
 async fn page_of(
     client: &matrix_sdk::Client,
     room_id: &matrix_sdk::ruma::RoomId,
@@ -1228,6 +1777,10 @@ async fn page_of(
         .map_err(|e| {
             let error = crate::error::IntoBackendError::into_backend_error(e);
             FetchFailure {
+                limited: error
+                    .matrix
+                    .as_ref()
+                    .is_some_and(|m| m.status == 429 || m.errcode == "M_LIMIT_EXCEEDED"),
                 wait_ms: error
                     .matrix
                     .as_ref()
@@ -1351,12 +1904,17 @@ async fn history(active: Arc<Active>) {
     let mut enabled = search.enabled.subscribe();
     let mut settled = search.settled.subscribe();
     let mut failures: HashMap<String, u32> = HashMap::new();
+    let server = active.client.homeserver().to_string();
     loop {
         if !(*enabled.borrow_and_update() && *settled.borrow_and_update()) {
             tokio::select! {
                 changed = enabled.changed() => if changed.is_err() { return },
                 changed = settled.changed() => if changed.is_err() { return },
             }
+            continue;
+        }
+        if let Some(left) = held(&server, now_ms()) {
+            sleep(left).await;
             continue;
         }
         let now = now_ms();
@@ -1375,11 +1933,15 @@ async fn history(active: Arc<Active>) {
         let room_id = match &job {
             Job::Back { room_id, .. } | Job::Gap { room_id, .. } => room_id.clone(),
         };
-        match fetch(&active, &job).await {
+        let fetched = fetch(&active, &job).await;
+        hold_after(&server, now_ms(), fetched.as_ref().err());
+        match fetched {
             Ok(()) => {
                 failures.remove(&room_id);
             }
-            Err(FetchFailure { message, wait_ms }) => {
+            Err(FetchFailure {
+                message, wait_ms, ..
+            }) => {
                 let count = failures.entry(room_id.clone()).or_default();
                 *count += 1;
                 let count = *count;
@@ -1407,7 +1969,7 @@ async fn history(active: Arc<Active>) {
 /// Reads again the events that waited for their keys.
 /// Reads sealed events that were read from the index under the cut
 /// `seen`.
-async fn unseal(active: &Active, sealed: Vec<Sealed>, seen: Option<u64>) {
+async fn unseal(active: &Active, sealed: Vec<Sealed>, seen: u64) {
     if sealed.is_empty() {
         return;
     }
@@ -1419,18 +1981,21 @@ async fn unseal(active: &Active, sealed: Vec<Sealed>, seen: Option<u64>) {
         // picked room, however late it can be read.
         if !active.search.is_picked(&event.room_id) && is_history(Some(event.ts), cutoff) {
             changes.push(Change::Unsealed {
+                room_id: event.room_id,
                 event_id: event.event_id,
             });
             continue;
         }
         let Some(room) = active.client.get_room(&update_room_id(&event.room_id)) else {
             changes.push(Change::Unsealed {
+                room_id: event.room_id,
                 event_id: event.event_id,
             });
             continue;
         };
         let Ok(raw) = Raw::<AnySyncTimelineEvent>::from_json_string(event.raw.clone()) else {
             changes.push(Change::Unsealed {
+                room_id: event.room_id,
                 event_id: event.event_id,
             });
             continue;
@@ -1443,10 +2008,14 @@ async fn unseal(active: &Active, sealed: Vec<Sealed>, seen: Option<u64>) {
             Some(read) => match change_of(&event.room_id, &read, &active.user_id) {
                 Some(change) => changes.push(change),
                 None => changes.push(Change::Unsealed {
+                    room_id: event.room_id,
                     event_id: event.event_id,
                 }),
             },
-            None => still.push(event.event_id),
+            None => still.push(SealedRef {
+                room_id: event.room_id,
+                event_id: event.event_id,
+            }),
         }
     }
     active
@@ -1459,7 +2028,7 @@ async fn unseal(active: &Active, sealed: Vec<Sealed>, seen: Option<u64>) {
         let _ = active
             .search
             .change(Op::SealedTried {
-                event_ids: still,
+                events: still,
                 at: now_ms(),
             })
             .await;
@@ -1598,6 +2167,7 @@ mod tests {
             .map(|(id, ts)| {
                 let event = serde_json::json!({ "event_id": id, "origin_server_ts": ts });
                 let change = Change::Unsealed {
+                    room_id: "!r:example.org".to_owned(),
                     event_id: (*id).to_owned(),
                 };
                 (event, Some(change))
@@ -1610,7 +2180,7 @@ mod tests {
             .changes
             .iter()
             .map(|change| match change {
-                Change::Unsealed { event_id } => event_id.as_str(),
+                Change::Unsealed { event_id, .. } => event_id.as_str(),
                 _ => unreachable!(),
             })
             .collect()
@@ -1675,7 +2245,8 @@ mod tests {
             drop(sync);
         };
         // Nothing takes from the feed meanwhile, as when the index is busy.
-        futures_util::join!(drain(&feed, updates, || (None, None)), syncs);
+        let me = matrix_sdk::ruma::owned_user_id!("@me:example.org");
+        futures_util::join!(drain(&feed, updates, &me, || (0, None)), syncs);
         assert_eq!(feed.queue.lock().unwrap().len(), 50);
         assert!(!feed.lost.load(Ordering::Relaxed));
         assert!(feed.closed.load(Ordering::Relaxed));
@@ -1704,8 +2275,8 @@ mod tests {
     fn an_index_another_account_left_is_deleted_unread() {
         let dir = std::env::temp_dir().join(format!("dirac-owned-index-{}", std::process::id()));
         let path = dir.join("slot").join(FILE);
-        let alice = "@alice:test DEVICEA";
-        let mut index = open_owned(&path, alice).unwrap();
+        let owner = "@owner:test DEVICEA";
+        let mut index = open_owned(&path, owner).unwrap();
         index.handle(Op::SetEnabled(false)).unwrap();
         index
             .handle(Op::Pick {
@@ -1719,12 +2290,12 @@ mod tests {
             other => panic!("{other:?}"),
         };
         // The same account opening it again, as after a restart, keeps it.
-        let again = open_owned(&path, alice).unwrap();
+        let again = open_owned(&path, owner).unwrap();
         assert!(again.settled().unwrap());
         drop(again);
         // A login of another account, or a new login of the same user, on
         // the slot finds nothing of it: not its rooms, nor its choice.
-        let mut other = open_owned(&path, "@alice:test DEVICEB").unwrap();
+        let mut other = open_owned(&path, "@owner:test DEVICEB").unwrap();
         let found = state(&mut other);
         assert!(found.rooms.is_empty(), "{found:?}");
         assert!(!other.settled().unwrap());
@@ -1732,52 +2303,130 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[tokio::test]
-    async fn a_full_feed_keeps_what_removes_text() {
+    #[test]
+    fn queued_syncs_are_written_together_until_one_leaves_a_room() {
         use matrix_sdk::{
             deserialized_responses::TimelineEvent,
             ruma::owned_room_id,
             sync::{JoinedRoomUpdate, LeftRoomUpdate},
         };
-        use std::sync::atomic::Ordering;
-        let event = |kind: &str, id: &str| {
-            TimelineEvent::from_plaintext(
-                Raw::from_json_string(
-                    serde_json::json!({
-                        "type": kind, "event_id": id, "sender": "@a:example.org",
-                        "origin_server_ts": 1, "redacts": "$said",
-                        "content": { "msgtype": "m.text", "body": "said" },
-                    })
-                    .to_string(),
-                )
-                .unwrap(),
-            )
-        };
-        let sync = || {
+        let sync = |events: usize, left: bool, seen: u64| {
             let mut joined = JoinedRoomUpdate::default();
-            joined.timeline.events = vec![
-                event("m.room.message", "$said"),
-                event("m.room.redaction", "$gone"),
-            ];
+            joined.timeline.events = (0..events)
+                .map(|i| {
+                    let event = serde_json::json!({
+                        "type": "m.room.message", "event_id": format!("${i}"),
+                        "sender": "@a:example.org", "origin_server_ts": 1,
+                        "content": { "msgtype": "m.text", "body": "said" },
+                    });
+                    TimelineEvent::from_plaintext(Raw::from_json_string(event.to_string()).unwrap())
+                })
+                .collect();
             let mut updates = RoomUpdates::default();
             updates
                 .joined
                 .insert(owned_room_id!("!in:example.org"), joined);
-            updates.left.insert(
-                owned_room_id!("!out:example.org"),
-                LeftRoomUpdate::default(),
-            );
+            if left {
+                updates.left.insert(
+                    owned_room_id!("!out:example.org"),
+                    LeftRoomUpdate::default(),
+                );
+            }
+            Received {
+                updates,
+                removals: Vec::new(),
+                seen,
+                enabled: Some(true),
+                overflow: false,
+            }
+        };
+        let sizes = |queue: &mut VecDeque<Received>| -> Vec<usize> {
+            let mut sizes = Vec::new();
+            loop {
+                let batch = take_batch(queue);
+                if batch.is_empty() {
+                    return sizes;
+                }
+                sizes.push(batch.len());
+            }
+        };
+        let mut queue = VecDeque::from([
+            sync(1, false, 0),
+            sync(1, false, 0),
+            sync(1, false, 0),
+            // A departure goes alone: what came before it is written
+            // before it, and what comes after, after it.
+            sync(1, true, 0),
+            sync(1, false, 0),
+            // Another cut.
+            sync(1, false, 1),
+        ]);
+        assert_eq!(sizes(&mut queue), [3, 1, 1, 1]);
+        // At most so many syncs, and so many events, in one write.
+        let mut queue: VecDeque<_> = (0..BATCH_SYNCS + 1).map(|_| sync(0, false, 0)).collect();
+        assert_eq!(sizes(&mut queue), [BATCH_SYNCS, 1]);
+        let mut queue = VecDeque::from([
+            sync(600, false, 0),
+            sync(400, false, 0),
+            sync(1, false, 0),
+            sync(2000, false, 0),
+        ]);
+        assert_eq!(sizes(&mut queue), [2, 1, 1]);
+    }
+
+    #[tokio::test]
+    async fn a_full_feed_keeps_what_removes_text() {
+        use matrix_sdk::{
+            deserialized_responses::TimelineEvent,
+            ruma::{owned_room_id, owned_user_id},
+            sync::{JoinedRoomUpdate, LeftRoomUpdate},
+        };
+        use std::sync::atomic::Ordering;
+        let event = |kind: &str, id: &str, redacted: bool| {
+            let mut event = serde_json::json!({
+                "type": kind, "event_id": id, "sender": "@a:example.org",
+                "origin_server_ts": 1, "redacts": "$said",
+                "content": { "msgtype": "m.text", "body": "said" },
+            });
+            if redacted {
+                event["content"] = serde_json::json!({});
+                event["unsigned"] = serde_json::json!({
+                    "redacted_because": { "type": "m.room.redaction" },
+                });
+            }
+            TimelineEvent::from_plaintext(Raw::from_json_string(event.to_string()).unwrap())
+        };
+        let sync = || {
+            let mut joined = JoinedRoomUpdate::default();
+            joined.timeline.events = vec![
+                event("m.room.message", "$said", false),
+                event("m.room.redaction", "$gone", false),
+                // A copy the homeserver handed over redacted, sealed or not.
+                event("m.room.message", "$copy", true),
+                event(ENCRYPTED, "$sealed", true),
+            ];
+            let mut left = LeftRoomUpdate::default();
+            left.timeline.events = vec![event("m.room.redaction", "$out-gone", false)];
+            let mut updates = RoomUpdates::default();
+            updates
+                .joined
+                .insert(owned_room_id!("!in:example.org"), joined);
+            updates
+                .left
+                .insert(owned_room_id!("!out:example.org"), left);
             updates
         };
+        let me = owned_user_id!("@me:example.org");
         let (sender, updates) = broadcast::channel(QUEUED_UPDATES + 8);
         let feed = Feed::default();
-        for _ in 0..QUEUED_UPDATES + 1 {
+        for _ in 0..QUEUED_UPDATES + 3 {
             sender.send(sync()).unwrap();
         }
         drop(sender);
-        drain(&feed, updates, || (None, None)).await;
+        drain(&feed, updates, &me, || (0, None)).await;
         let queue = feed.queue.lock().unwrap();
-        // Every sync is there; the one past the limit without its text.
+        // Every sync is there; the three past the limit in one entry,
+        // without their text.
         assert_eq!(queue.len(), QUEUED_UPDATES + 1);
         assert!(feed.lost.load(Ordering::Relaxed));
         assert_eq!(
@@ -1790,16 +2439,584 @@ mod tests {
                 .timeline
                 .events
                 .len(),
-            2
+            4
         );
-        let last = &queue[QUEUED_UPDATES].updates;
-        let kept = &last.joined.values().next().unwrap().timeline.events;
-        assert_eq!(kept.len(), 1);
+        assert!(queue[0].removals.is_empty());
+        // What it kept is what the sync would have removed had it been
+        // taken whole.
+        let last = &queue[QUEUED_UPDATES];
+        assert!(last.updates.joined.is_empty() && last.updates.left.is_empty());
+        let redaction = |room: &str, id: &str| Removal::Redaction {
+            room_id: room.to_owned(),
+            event_id: id.to_owned(),
+        };
+        // The room the account is in is joined again after any departure
+        // before it: the join is kept in its place too.
+        let once = [
+            redaction("!in:example.org", "$said"),
+            redaction("!in:example.org", "$copy"),
+            redaction("!in:example.org", "$sealed"),
+            Removal::Join {
+                room_id: "!in:example.org".to_owned(),
+            },
+            redaction("!out:example.org", "$said"),
+            Removal::Leave {
+                room_id: "!out:example.org".to_owned(),
+                ended_by: None,
+            },
+        ];
+        assert_eq!(removals_of(&sync(), &me), once);
+        // The same removals repeated go: the entry stays as long however
+        // many syncs it gathers.
+        assert_eq!(last.removals, once);
+    }
+
+    /// The sync is read from the start, while the index opens: the
+    /// broadcast, which keeps only a few syncs for a slow reader, lets go
+    /// of nothing.
+    #[tokio::test]
+    async fn what_the_sync_brings_while_the_index_opens_is_kept() {
+        use matrix_sdk::ruma::owned_user_id;
+        use std::sync::atomic::Ordering;
+        let me = owned_user_id!("@me:example.org");
+        let (sender, updates) = broadcast::channel(2);
+        let feed = Feed::default();
+        let (opened, opening) = oneshot::channel::<()>();
+        let syncs = async {
+            for _ in 0..10 {
+                sender.send(RoomUpdates::default()).unwrap();
+                tokio::task::yield_now().await;
+            }
+            opened.send(()).unwrap();
+            drop(sender);
+        };
+        let taken = feeding(&feed, updates, &me, || (0, None), async {
+            opening.await.unwrap();
+            feed.queue.lock().unwrap().len()
+        });
+        let ((), taken) = futures_util::join!(syncs, taken);
+        assert_eq!(taken, 10);
+        assert!(!feed.lost.load(Ordering::Relaxed));
+    }
+
+    /// A client of `@me` whose state store is in `dir`, as after a restart.
+    #[cfg(not(target_family = "wasm"))]
+    async fn stored_client(dir: &std::path::Path) -> matrix_sdk::Client {
+        use matrix_sdk::{
+            SessionMeta, SessionTokens,
+            authentication::matrix::MatrixSession,
+            ruma::{owned_device_id, owned_user_id},
+        };
+        let client = matrix_sdk::Client::builder()
+            .homeserver_url("http://127.0.0.1:9")
+            .sqlite_store(dir, None)
+            .build()
+            .await
+            .unwrap();
+        client
+            .restore_session(MatrixSession {
+                meta: SessionMeta {
+                    user_id: owned_user_id!("@me:example.org"),
+                    device_id: owned_device_id!("DEVICE"),
+                },
+                tokens: SessionTokens {
+                    access_token: "token".to_owned(),
+                    refresh_token: None,
+                },
+            })
+            .await
+            .unwrap();
+        client
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_login_that_stopped_before_its_index_was_cleared_clears_it_on_restart() {
+        use dirac_index::model::{Body, Message, MessageKind};
+        let dir = std::env::temp_dir().join(format!("dirac-fresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+        // A former login of the same user and device ID left an index.
+        let owner = "@me:example.org DEVICE".to_owned();
+        let room = "!r:example.org";
+        let path = std::path::PathBuf::from(host.store_location("slot")).join(FILE);
+        {
+            let mut index = open_owned(&path, &owner).unwrap();
+            index.handle(Op::SetEnabled(true)).unwrap();
+            let message = Message {
+                event_id: "$old".to_owned(),
+                room_id: room.to_owned(),
+                sender: "@other:example.org".to_owned(),
+                ts: 1,
+                event_type: "m.room.message".to_owned(),
+                kind: MessageKind::Message,
+                thread_root: None,
+                reply_to: None,
+                body: Body {
+                    content: serde_json::json!({ "msgtype": "m.text", "body": "former" }),
+                    text: "former".to_owned(),
+                    msgtype: Some("m.text".to_owned()),
+                    ..Body::default()
+                },
+            };
+            index.apply(&[Change::Message(message)], &[], None).unwrap();
+        }
+        let found = |search: Arc<SearchIndex>| async move {
+            let filter = SearchFilter {
+                rooms: vec![room.to_owned()],
+                terms: "former".to_owned(),
+                ..SearchFilter::default()
+            };
+            match search.run(Op::Count(filter)).await {
+                Ok(Reply::Count(count)) => count,
+                other => panic!("{other:?}"),
+            }
+        };
+        // Without the record, the same owner reads what it finds.
+        let search = SearchIndex::open(&host, "slot", owner.clone(), false, None);
+        assert_eq!(found(search.clone()).await, 1);
+        search.close().await;
+        // The new login recorded itself, then stopped before the index was
+        // cleared for it.
+        let store = dir.join("state");
+        mark_fresh(&stored_client(&store).await).await.unwrap();
+        // The next start finds the record: the index is cleared, unread.
+        let client = stored_client(&store).await;
+        assert!(is_fresh(&client).await);
+        let search = SearchIndex::open(&host, "slot", owner.clone(), is_fresh(&client).await, None);
+        assert_eq!(found(search.clone()).await, 0);
+        search.settle_fresh(&client).await;
+        assert!(!is_fresh(&client).await);
+        search.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A message of `room`, for the tests below.
+    #[cfg(not(target_family = "wasm"))]
+    fn said(id: &str, room: &str, text: &str) -> Change {
+        use dirac_index::model::{Body, Message, MessageKind};
+        Change::Message(Message {
+            event_id: id.to_owned(),
+            room_id: room.to_owned(),
+            sender: "@other:example.org".to_owned(),
+            ts: 1,
+            event_type: "m.room.message".to_owned(),
+            kind: MessageKind::Message,
+            thread_root: None,
+            reply_to: None,
+            body: Body {
+                content: serde_json::json!({ "msgtype": "m.text", "body": text }),
+                text: text.to_owned(),
+                msgtype: Some("m.text".to_owned()),
+                ..Body::default()
+            },
+        })
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    async fn count_of(search: &SearchIndex, rooms: &[&str], terms: &str) -> u64 {
+        let filter = SearchFilter {
+            rooms: rooms.iter().map(|r| (*r).to_owned()).collect(),
+            terms: terms.to_owned(),
+            ..SearchFilter::default()
+        };
+        match search.run(Op::Count(filter)).await {
+            Ok(Reply::Count(count)) => count,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_removal_the_index_could_not_take_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("dirac-removals-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+        let owner = "@me:example.org DEVICE".to_owned();
+        let store = dir.join("state");
+        let room = "!r:example.org";
+        let forgotten = "!forgotten:example.org";
+        let kept = "!kept:example.org";
+        let rooms = [room, forgotten, kept];
+        let path = std::path::PathBuf::from(host.store_location("slot")).join(FILE);
+
+        // The index has messages; its file is then broken, as by a full
+        // disk, while a redaction of one comes and rooms are left.
+        let first;
+        {
+            let client = stored_client(&store).await;
+            let search =
+                SearchIndex::open(&host, "slot", owner.clone(), false, Some(client.clone()));
+            // Nothing is read or written before the book is.
+            assert!(search.removals_wait());
+            assert_eq!(search.generation(), None);
+            search.load_book(Some(&client)).await;
+            search.load().await;
+            assert!(matches!(
+                search.run(Op::SetEnabled(true)).await,
+                Ok(Reply::Done)
+            ));
+            assert!(
+                search
+                    .apply(
+                        vec![
+                            said("$m", room, "secret"),
+                            said("$f", forgotten, "secret"),
+                            said("$k", kept, "secret"),
+                        ],
+                        vec![],
+                        None,
+                        rooms.iter().map(|r| (*r).to_owned()).collect(),
+                        search.seen()
+                    )
+                    .await
+            );
+            assert_eq!(count_of(&search, &rooms, "secret").await, 3);
+            first = search.generation().unwrap();
+            search.close().await;
+        }
+        let good = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"not an index at all ".repeat(400)).unwrap();
+        let before_restart;
+        {
+            let client = stored_client(&store).await;
+            let search =
+                SearchIndex::open(&host, "slot", owner.clone(), false, Some(client.clone()));
+            search.load_book(Some(&client)).await;
+            let redaction = Change::Redaction {
+                room_id: room.to_owned(),
+                event_id: "$m".to_owned(),
+            };
+            assert!(
+                !search
+                    .apply(vec![redaction], vec![], None, vec![], search.seen())
+                    .await
+            );
+            assert!(
+                !search
+                    .remove(vec![Removal::Leave {
+                        room_id: "!left:example.org".to_owned(),
+                        ended_by: None,
+                    }])
+                    .await
+            );
+            // A room forgotten: recorded before the account forgets it,
+            // counted once the forget succeeded, and its deletion fails.
+            search.record_forget(forgotten, None).await;
+            assert_eq!(
+                search.book_state().0,
+                2,
+                "a forget not done yet waits apart"
+            );
+            assert!(!search.forgot(forgotten).await);
+            // Another forget that failed: nothing of that room goes.
+            search.record_forget(kept, None).await;
+            search.forget_failed(kept).await;
+            assert_eq!(search.book_state(), (3, false));
+            // Each removal moved the generation on; nothing writes while
+            // they wait.
+            before_restart = search.generation().unwrap();
+            assert!(before_restart >= first + 3);
+            assert!(search.removals_wait());
+            assert!(
+                !search
+                    .apply(
+                        vec![said("$n", kept, "later")],
+                        vec![],
+                        None,
+                        vec![],
+                        search.seen()
+                    )
+                    .await
+            );
+            search.close().await;
+        }
+        // After a restart the index opens again, and takes them at start.
+        std::fs::write(&path, &good).unwrap();
+        let client = stored_client(&store).await;
+        let search = SearchIndex::open(&host, "slot", owner.clone(), false, Some(client.clone()));
+        search.load_book(Some(&client)).await;
+        assert_eq!(search.book_state(), (3, false));
+        assert_eq!(search.generation(), Some(before_restart));
+        search.load().await;
+        assert!(search.flush_removals().await);
+        assert_eq!(search.book_state(), (0, false));
+        assert_eq!(count_of(&search, &[room, forgotten], "secret").await, 0);
+        assert_eq!(count_of(&search, &[kept], "secret").await, 1);
+        // Nothing waits in the store either, and the generation is kept.
+        let book: removals::Book = serde_json::from_slice(
+            &client
+                .state_store()
+                .get_custom_value(b"dirac.search.book")
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(book.waiting.is_empty());
+        assert_eq!(book.generation, before_restart);
+        search.close().await;
+
+        // The index file is deleted and made again: the generation does not
+        // start over, so nothing read before is shown under it.
+        std::fs::remove_file(&path).unwrap();
+        let search = SearchIndex::open(&host, "slot", owner, false, Some(client.clone()));
+        search.load_book(Some(&client)).await;
+        search.load().await;
+        assert!(search.generation().unwrap() >= before_restart);
+        search.bump_generation().await;
+        assert!(search.generation().unwrap() > before_restart);
+        search.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A forget the app recorded, then stopped before it learned whether it
+    /// succeeded: it counts if the room is gone from the account's stores.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_forget_cut_short_counts_once_the_room_is_gone() {
+        let dir = std::env::temp_dir().join(format!("dirac-forget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+        let owner = "@me:example.org DEVICE".to_owned();
+        let store = dir.join("state");
+        let gone = "!gone:example.org";
+        {
+            let client = stored_client(&store).await;
+            let search =
+                SearchIndex::open(&host, "slot", owner.clone(), false, Some(client.clone()));
+            search.load_book(Some(&client)).await;
+            search.load().await;
+            search.run(Op::SetEnabled(true)).await.unwrap();
+            assert!(
+                search
+                    .apply(
+                        vec![said("$g", gone, "secret")],
+                        vec![],
+                        None,
+                        vec![gone.to_owned()],
+                        search.seen()
+                    )
+                    .await
+            );
+            search.record_forget(gone, Some("$member".to_owned())).await;
+            // Not done yet: it neither hides nor holds anything.
+            assert!(!search.removals_wait());
+            assert_eq!(count_of(&search, &[gone], "secret").await, 1);
+            search.close().await;
+        }
+        let client = stored_client(&store).await;
+        let search = SearchIndex::open(&host, "slot", owner, false, Some(client.clone()));
+        search.load_book(Some(&client)).await;
+        assert_eq!(search.book_state(), (1, false));
+        search.load().await;
+        assert!(search.flush_removals().await);
+        assert_eq!(count_of(&search, &[gone], "secret").await, 0);
+        search.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Removals written at once each land: every change of the book is one
+    /// read-modify-write.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn removals_written_at_once_all_land() {
+        let dir = std::env::temp_dir().join(format!("dirac-book-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+        let store = dir.join("state");
+        let client = stored_client(&store).await;
+        // An index that cannot open: everything waits.
+        let path = std::path::PathBuf::from(host.store_location("slot")).join(FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"not an index at all ".repeat(400)).unwrap();
+        let search = SearchIndex::open(
+            &host,
+            "slot",
+            "@me:example.org DEVICE".to_owned(),
+            false,
+            Some(client.clone()),
+        );
+        search.load_book(Some(&client)).await;
+        let writers = (0..20).map(|i| {
+            let search = search.clone();
+            tokio::spawn(async move {
+                search
+                    .remove(vec![Removal::Redaction {
+                        room_id: "!r:example.org".to_owned(),
+                        event_id: format!("${i}"),
+                    }])
+                    .await
+            })
+        });
+        for writer in writers {
+            assert!(!writer.await.unwrap());
+        }
+        assert_eq!(search.book_state(), (20, false));
+        let book: removals::Book = serde_json::from_slice(
+            &client
+                .state_store()
+                .get_custom_value(b"dirac.search.book")
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(book.waiting.len(), 20);
+        assert_eq!(book.generation, 20);
+        search.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn past_the_limit_a_room_is_repaired_and_nothing_is_dropped() {
+        let waiting = |removal| removals::Waiting {
+            removal,
+            ready: true,
+        };
+        let redaction = |room: &str, i: usize| {
+            waiting(Removal::Redaction {
+                room_id: room.to_owned(),
+                event_id: format!("${i}"),
+            })
+        };
+        let mut book: Vec<_> = (0..6).map(|i| redaction("!busy:example.org", i)).collect();
+        book.insert(
+            2,
+            waiting(Removal::Leave {
+                room_id: "!left:example.org".to_owned(),
+                ended_by: None,
+            }),
+        );
+        book.push(redaction("!quiet:example.org", 0));
+        book.push(redaction("!quiet:example.org", 1));
+        removals::hold_within(&mut book, 5);
         assert_eq!(
-            raw_value(kept[0].raw()).unwrap()["type"],
-            "m.room.redaction"
+            book,
+            [
+                waiting(Removal::Repair {
+                    room_id: "!busy:example.org".to_owned()
+                }),
+                waiting(Removal::Leave {
+                    room_id: "!left:example.org".to_owned(),
+                    ended_by: None,
+                }),
+                redaction("!quiet:example.org", 0),
+                redaction("!quiet:example.org", 1),
+            ]
         );
-        assert!(last.left.contains_key("!out:example.org"));
+    }
+
+    /// A join that comes while a departure waits is kept after it: the room
+    /// takes text again once the departure was taken, not before.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_join_after_a_waiting_departure_comes_after_it() {
+        let dir = std::env::temp_dir().join(format!("dirac-join-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+        let owner = "@me:example.org DEVICE".to_owned();
+        let store = dir.join("state");
+        let room = "!back:example.org";
+        let path = std::path::PathBuf::from(host.store_location("slot")).join(FILE);
+        {
+            let client = stored_client(&store).await;
+            let search =
+                SearchIndex::open(&host, "slot", owner.clone(), false, Some(client.clone()));
+            search.load_book(Some(&client)).await;
+            search.load().await;
+            search.run(Op::SetEnabled(true)).await.unwrap();
+            search.close().await;
+        }
+        let good = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"not an index at all ".repeat(400)).unwrap();
+        let client = stored_client(&store).await;
+        {
+            let search =
+                SearchIndex::open(&host, "slot", owner.clone(), false, Some(client.clone()));
+            search.load_book(Some(&client)).await;
+            let leave = Removal::Leave {
+                room_id: room.to_owned(),
+                ended_by: Some("$left".to_owned()),
+            };
+            let join = Removal::Join {
+                room_id: room.to_owned(),
+            };
+            assert!(!search.remove(vec![leave]).await);
+            assert!(!search.remove(vec![join]).await);
+            // Which rooms the index has as left is not known while it
+            // cannot open: any join waits, and changes nothing once taken.
+            assert!(
+                !search
+                    .remove(vec![Removal::Join {
+                        room_id: "!never-left:example.org".to_owned()
+                    }])
+                    .await
+            );
+            let book = search.book.lock().unwrap().book.clone();
+            assert!(matches!(
+                book.waiting.iter().map(|w| &w.removal).collect::<Vec<_>>()[..],
+                [
+                    Removal::Leave { .. },
+                    Removal::Join { .. },
+                    Removal::Join { .. }
+                ]
+            ));
+            search.close().await;
+        }
+        std::fs::write(&path, &good).unwrap();
+        let search = SearchIndex::open(&host, "slot", owner, false, Some(client.clone()));
+        search.load_book(Some(&client)).await;
+        search.load().await;
+        assert!(search.flush_removals().await);
+        // Left, then joined again: it takes text.
+        assert!(!search.closed.lock().unwrap().contains(room));
+        assert!(
+            search
+                .apply(
+                    vec![said("$b", room, "again")],
+                    vec![],
+                    None,
+                    vec![],
+                    search.seen()
+                )
+                .await
+        );
+        assert_eq!(count_of(&search, &[room], "again").await, 1);
+        search.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A book that could not be written leaves the generation unknown until
+    /// it is: nothing read before is shown meanwhile.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn an_unwritten_book_leaves_the_generation_unknown_until_written() {
+        let dir = std::env::temp_dir().join(format!("dirac-unsaved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+        let client = stored_client(&dir.join("state")).await;
+        let search = SearchIndex::open(
+            &host,
+            "slot",
+            "@me:example.org DEVICE".to_owned(),
+            false,
+            Some(client.clone()),
+        );
+        search.load_book(Some(&client)).await;
+        search.load().await;
+        assert!(search.generation().is_some());
+        search.book.lock().unwrap().unsaved = true;
+        assert_eq!(search.generation(), None);
+        let state = search.state().await;
+        assert!(state.unsaved && state.generation.is_none());
+        // The next turn writes it again.
+        assert!(search.flush_removals().await);
+        assert!(search.generation().is_some());
+        assert!(!search.state().await.unsaved);
+        // An index that cannot be used has no generation either.
+        search.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1873,6 +3090,7 @@ mod tests {
         // One request, no storm of them.
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         assert_eq!(failure.wait_ms, Some(90_000));
+        assert!(failure.limited);
         // The room is tried again once the homeserver's wait is over, when
         // that is longer than its back-off; the job starts from the same
         // token then (`a_picked_room_walks_back_then_fills_what_syncs_skip`
@@ -1880,6 +3098,294 @@ mod tests {
         assert_eq!(retry_at(1_000, 1, failure.wait_ms), 91_000);
         assert_eq!(retry_at(1_000, 1, Some(5_000)), 31_000);
         assert_eq!(retry_at(1_000, 1, None), 31_000);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_redaction_sent_here_removes_the_message_once_accepted() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use dirac_index::model::{Body, Message, MessageKind};
+        use matrix_sdk::ruma::{RoomId, event_id};
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        // The homeserver takes the redaction only when told to.
+        let accept = Arc::new(AtomicBool::new(false));
+        let accepting = accept.clone();
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.method == "PUT" && path.contains("/redact/") {
+                Some(if accepting.load(Ordering::SeqCst) {
+                    (200, json!({ "event_id": "$redaction" }))
+                } else {
+                    (500, json!({ "errcode": "M_UNKNOWN", "error": "not yet" }))
+                })
+            } else {
+                None
+            }
+        })
+        .await;
+        let room = active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        let message = Message {
+            event_id: "$said".to_owned(),
+            room_id: HALL.to_owned(),
+            sender: "@me:example.org".to_owned(),
+            ts: now_ms(),
+            event_type: "m.room.message".to_owned(),
+            kind: MessageKind::Message,
+            thread_root: None,
+            reply_to: None,
+            body: Body {
+                text: "a word too many".to_owned(),
+                ..Body::default()
+            },
+        };
+        let seen = active.search.seen();
+        assert!(
+            active
+                .search
+                .apply(
+                    vec![Change::Message(message)],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    seen
+                )
+                .await
+        );
+        let indexed = || async {
+            active
+                .search_message(MessageParams {
+                    room_id: HALL.to_owned(),
+                    event_id: "$said".to_owned(),
+                })
+                .await
+                .unwrap()
+                .is_some()
+        };
+        assert!(indexed().await);
+
+        active.client.send_queue().set_enabled(true).await;
+        room.send_queue()
+            .redact(event_id!("$said").to_owned(), None)
+            .await
+            .expect("queued");
+        // Not accepted yet: the message stays.
+        sleep(Duration::from_millis(500)).await;
+        assert!(indexed().await);
+        accept.store(true, Ordering::SeqCst);
+        room.send_queue().set_enabled(true);
+        let mut gone = false;
+        for _ in 0..200 {
+            if !indexed().await {
+                gone = true;
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        assert!(gone, "the message stayed in the index after the redaction");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A redaction the index missed but the SDK's own stores hold: the hit
+    /// is not shown, and the message leaves the index.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_redaction_the_index_missed_is_noticed_when_read() {
+        use dirac_index::model::{Body, Message, MessageKind};
+        use matrix_sdk::{
+            deserialized_responses::TimelineEvent,
+            ruma::{RoomId, room_id},
+        };
+        use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            (received.method == "POST" && received.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": HALL })))
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        let message = |id: &str| Message {
+            event_id: id.to_owned(),
+            room_id: HALL.to_owned(),
+            sender: "@other:example.org".to_owned(),
+            ts: now_ms(),
+            event_type: "m.room.message".to_owned(),
+            kind: MessageKind::Message,
+            thread_root: None,
+            reply_to: None,
+            body: Body {
+                text: "a word too many".to_owned(),
+                ..Body::default()
+            },
+        };
+        let seen = active.search.seen();
+        assert!(
+            active
+                .search
+                .apply(
+                    vec![
+                        Change::Message(message("$said")),
+                        Change::Message(message("$kept"))
+                    ],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    seen
+                )
+                .await
+        );
+        // The SDK holds the message redacted; the index never heard.
+        let redacted = json!({
+            "type": "m.room.message", "event_id": "$said",
+            "sender": "@other:example.org", "origin_server_ts": 1,
+            "room_id": HALL, "content": {},
+            "unsigned": { "redacted_because": {
+                "type": "m.room.redaction", "event_id": "$redaction",
+                "sender": "@other:example.org", "origin_server_ts": 2,
+                "redacts": "$said", "content": {},
+            } },
+        });
+        {
+            let store = match active.client.event_cache_store().lock().await.unwrap() {
+                EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => {
+                    store
+                }
+            };
+            store
+                .save_event(
+                    room_id!("!hall:example.org"),
+                    TimelineEvent::from_plaintext(
+                        Raw::from_json_string(redacted.to_string()).unwrap(),
+                    ),
+                )
+                .await
+                .unwrap();
+        }
+        let page = active
+            .search_messages(SearchParams {
+                filter: SearchFilter {
+                    rooms: vec![HALL.to_owned()],
+                    terms: "word".to_owned(),
+                    ..SearchFilter::default()
+                },
+                limit: 10,
+                ..SearchParams::default()
+            })
+            .await
+            .unwrap();
+        let shown: Vec<_> = page
+            .results
+            .iter()
+            .filter_map(|hit| hit.event.get("event_id")?.as_str())
+            .collect();
+        assert_eq!(shown, ["$kept"]);
+        // It left the index too, not only the page.
+        let left = active
+            .search
+            .run(Op::Message(MessageParams {
+                room_id: HALL.to_owned(),
+                event_id: "$said".to_owned(),
+            }))
+            .await;
+        assert!(matches!(left, Ok(Reply::Hit(None))), "{left:?}");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A request its caller stopped waiting for, and took as failed, is not
+    /// run later; and the queue is bounded.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn an_abandoned_request_is_not_run_later() {
+        let dir = std::env::temp_dir().join(format!("dirac-abandoned-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let failed = Arc::new(Mutex::new(None));
+        let (requests, closed) = index_thread(
+            dir.join(FILE),
+            "@me:example.org DEVICE".to_owned(),
+            false,
+            failed,
+        )
+        .unwrap();
+        let state = || async {
+            let (tx, rx) = oneshot::channel();
+            requests.send((Op::State, tx)).unwrap();
+            match rx.await.unwrap() {
+                Ok(Reply::State(state)) => state,
+                other => panic!("{other:?}"),
+            }
+        };
+        let before = state().await;
+        let (gave_up, abandoned) = oneshot::channel();
+        drop(abandoned);
+        requests
+            .send((Op::SetEnabled(!before.enabled), gave_up))
+            .unwrap();
+        assert_eq!(state().await, before);
+        drop(requests);
+        closed.await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_limit_holds_every_room_s_history() {
+        let limit = |wait_ms| FetchFailure {
+            message: "Too many requests".to_owned(),
+            wait_ms,
+            limited: true,
+        };
+        let mut hold = Hold::default();
+        assert_eq!(hold.left(1_000), None);
+        // A room's page is limited: the next room's waits as long.
+        hold.after(1_000, Some(&limit(Some(90_000))));
+        assert_eq!(hold.left(1_000), Some(Duration::from_millis(90_000)));
+        assert_eq!(hold.left(61_000), Some(Duration::from_millis(30_000)));
+        assert_eq!(hold.left(91_000), None);
+        // Limited again with no wait given: the back-off, longer each time.
+        hold.after(91_000, Some(&limit(None)));
+        assert_eq!(hold.left(91_000), Some(Duration::from_millis(60_000)));
+        // Another failure is that room's alone and holds nothing more.
+        let mut other = Hold::default();
+        other.after(1_000, Some(&FetchFailure::from("no answer".to_owned())));
+        assert_eq!(other.left(1_000), None);
+        // An answer ends the run of limits.
+        hold.after(151_000, None);
+        hold.after(151_000, Some(&limit(None)));
+        assert_eq!(hold.left(151_000), Some(Duration::from_millis(30_000)));
+        // Every account of one homeserver here waits; another's does not.
+        let server = "https://limits.example.org/";
+        hold_after(server, 1_000, Some(&limit(Some(90_000))));
+        assert_eq!(held(server, 1_000), Some(Duration::from_millis(90_000)));
+        assert_eq!(held("https://other.example.org/", 1_000), None);
+        hold_after(server, 91_000, None);
+        assert_eq!(held(server, 91_000), None);
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -1902,41 +3408,40 @@ mod tests {
 
         for (slot, path) in [("corrupt", &corrupt), ("newer", &newer)] {
             let before = std::fs::read(path).unwrap();
-            let search = SearchIndex::open(&host, slot, owner.clone(), false);
+            let search = SearchIndex::open(&host, slot, owner.clone(), false, None);
             for _ in 0..3 {
                 let state = search.run(Op::State).await;
                 assert!(state.is_err(), "{slot}: an index that cannot open answered");
             }
+            let why = if slot == "newer" {
+                IndexUnavailable::Newer
+            } else {
+                IndexUnavailable::Failed
+            };
             // The next request is told at once, without opening it again.
-            assert!(matches!(
-                search.run(Op::NextJob { now: 0 }).await,
-                Err(IndexError::Unavailable(IndexUnavailable::Failed))
-            ));
-            assert!(matches!(
-                search.state().await.unavailable,
-                Some(IndexUnavailable::Failed)
-            ));
+            match search.run(Op::NextJob { now: 0 }).await {
+                Err(IndexError::Unavailable(told)) => assert_eq!(told, why, "{slot}"),
+                other => panic!("{slot}: {other:?}"),
+            }
+            assert_eq!(search.state().await.unavailable, Some(why), "{slot}");
             // Nothing is deleted unless the user asks. (Opening it may count
             // a change in the file's header, at bytes 24 and 92.)
             let after = std::fs::read(path).unwrap();
             assert_eq!(after.len(), before.len(), "{slot} kept");
             assert_eq!(after[60..64], before[60..64], "{slot} schema kept");
             assert!(after[100..] == before[100..], "{slot} contents kept");
+            // The user deletes it and makes it again (`search.reset`): it
+            // opens, empty, and takes what comes.
+            search.recreate().await.unwrap();
+            assert!(matches!(search.run(Op::State).await, Ok(Reply::State(_))));
+            assert_eq!(search.state().await.unavailable, None);
+            assert!(matches!(
+                search.run(Op::SetEnabled(true)).await,
+                Ok(Reply::Done)
+            ));
             search.close().await;
         }
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn rooms_forgotten_while_their_deletion_waited_are_deleted_at_start() {
-        let indexed = vec!["!kept:test".to_owned(), "!forgotten:test".to_owned()];
-        let known: HashSet<String> = ["!kept:test".to_owned(), "!other:test".to_owned()].into();
-        assert_eq!(
-            forgotten(&indexed, &known),
-            vec!["!forgotten:test".to_owned()]
-        );
-        // Nothing is taken for forgotten before the account's rooms load.
-        assert!(forgotten(&indexed, &HashSet::new()).is_empty());
     }
 
     #[test]

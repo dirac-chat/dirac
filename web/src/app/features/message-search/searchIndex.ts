@@ -17,8 +17,11 @@ export const ENCRYPTED_SEARCH_DISABLED_REASON =
 export const ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON =
   'Persistent local storage is unavailable in this runtime, so encrypted search cannot work here. In a browser, close other Dirac tabs and reload, or leave private browsing.';
 
-const ENCRYPTED_SEARCH_FAILED_REASON =
-  'The search index could not be opened on this device. Reset it under Settings, Search, or reload.';
+export const ENCRYPTED_SEARCH_FAILED_REASON =
+  'The search index on this device cannot be read: it may be damaged. Delete it and make it again under Settings, Search.';
+
+export const ENCRYPTED_SEARCH_NEWER_REASON =
+  'The search index on this device was made by a newer version of Dirac, which this one cannot read. Update Dirac, or delete the index and make it again under Settings, Search.';
 
 /** An event as a search returns it: the raw event with the room it is in. */
 export type SearchEvent = {
@@ -144,6 +147,8 @@ export function useEncryptedSearchAvailability(): EncryptedSearchAvailability {
     unavailableReason = ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON;
   } else if (encryptedSearchEnabled && state?.unavailable === 'failed') {
     unavailableReason = ENCRYPTED_SEARCH_FAILED_REASON;
+  } else if (encryptedSearchEnabled && state?.unavailable === 'newer') {
+    unavailableReason = ENCRYPTED_SEARCH_NEWER_REASON;
   }
   return {
     loading,

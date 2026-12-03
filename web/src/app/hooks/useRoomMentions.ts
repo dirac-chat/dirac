@@ -371,15 +371,16 @@ export function useRoomMentions(
     readAgain('all');
   }, [ignoredKey, readAgain]);
 
-  // Text removed from the index (a deletion, a room left): every card is
-  // read again.
-  const removals = indexState?.removals;
-  const removalsSeenRef = useRef(removals);
+  // Something removed from the index (a deletion, a room left), or the
+  // generation no longer known (`IndexState.generation`): every card is read
+  // again.
+  const generation = indexState?.generation;
+  const generationSeenRef = useRef(generation);
   useEffect(() => {
-    if (removalsSeenRef.current === removals) return;
-    removalsSeenRef.current = removals;
+    if (generationSeenRef.current === generation) return;
+    generationSeenRef.current = generation;
     if (useIndexRef.current) readAgain('all');
-  }, [removals, readAgain]);
+  }, [generation, readAgain]);
 
   const stopAutoScan = useCallback(() => {
     autoScanRef.current = false;
