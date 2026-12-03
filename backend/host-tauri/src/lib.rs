@@ -553,9 +553,6 @@ async fn stage_share(state: State<'_, HostState>, share: String) -> Result<FileR
     state.stage_share(&share)
 }
 
-/// Makes the directory the backend keeps its data in, which holds every
-/// account's session and keys, readable by the user alone; also one an
-/// earlier version made readable by everyone.
 /// Makes the backend's folder, readable by the user alone on a desktop's
 /// Unix: it holds the accounts' sessions and keys. Only a folder that cannot
 /// be made stops the app; one that cannot be made private is logged and used.
@@ -567,8 +564,21 @@ fn prepare_root(root: &std::path::Path) -> std::io::Result<()> {
             .recursive(true)
             .mode(0o700)
             .create(root)?;
-        if let Err(err) = keep_private(root) {
-            tracing::warn!(root = %root.display(), %err, "could not make the backend's folder private");
+        match keep_private(root) {
+            Ok(Privacy::Private) => {}
+            Ok(Privacy::Linked) => tracing::warn!(
+                root = %root.display(),
+                "the backend's folder is a link: what it leads to is not changed, so other users of this computer may be able to read sessions and keys there"
+            ),
+            Ok(Privacy::Unenforced) => tracing::warn!(
+                root = %root.display(),
+                "the file system of the backend's folder does not keep it private: other users of this computer may be able to read sessions and keys there"
+            ),
+            Err(err) => tracing::warn!(
+                root = %root.display(),
+                %err,
+                "could not make the backend's folder private"
+            ),
         }
         Ok(())
     }
@@ -577,31 +587,49 @@ fn prepare_root(root: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(root)
 }
 
+/// What became of the backend's folder at start.
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+#[derive(Debug, PartialEq, Eq)]
+enum Privacy {
+    /// Only the user can open it.
+    Private,
+    /// It is a link, and what it leads to is left as it is: it may be a
+    /// folder the user shares on purpose.
+    Linked,
+    /// Its file system keeps no owner-only access (some network and
+    /// removable file systems): the change did not hold.
+    Unenforced,
+}
+
 /// Closes a folder an earlier version left open to other users. The folder
 /// is opened without following a link and changed through what was opened,
 /// so nothing put in its place meanwhile is changed instead. A folder that is
-/// a link the user made is followed, and what it leads to is made private
-/// only when it is the user's own.
+/// a link is never followed: what it leads to is not changed.
 #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
-fn keep_private(root: &std::path::Path) -> std::io::Result<()> {
+fn keep_private(root: &std::path::Path) -> std::io::Result<Privacy> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-    let open = |flags| {
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC | flags)
-            .open(root)
-    };
-    let linked = std::fs::symlink_metadata(root)?.file_type().is_symlink();
-    let folder = open(if linked { 0 } else { libc::O_NOFOLLOW })?;
+    // Opening a link with O_NOFOLLOW fails differently from one system to
+    // another, so a link is told apart before.
+    if std::fs::symlink_metadata(root)?.file_type().is_symlink() {
+        return Ok(Privacy::Linked);
+    }
+    let folder = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(root)?;
     let meta = folder.metadata()?;
     // SAFETY: geteuid has no preconditions and cannot fail.
     if meta.uid() != unsafe { libc::geteuid() } {
         return Err(std::io::Error::other("the folder belongs to another user"));
     }
-    if meta.permissions().mode() & 0o077 != 0 {
-        folder.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    if meta.permissions().mode() & 0o077 == 0 {
+        return Ok(Privacy::Private);
     }
-    Ok(())
+    folder.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    if folder.metadata()?.permissions().mode() & 0o077 != 0 {
+        return Ok(Privacy::Unenforced);
+    }
+    Ok(Privacy::Private)
 }
 
 fn default_device_name() -> String {
@@ -825,15 +853,17 @@ mod tests {
         open(&old);
         prepare_root(&old).unwrap();
         assert_eq!(mode(&old), 0o700);
-        // A folder that is a link the user made: what it leads to is the
-        // user's, so it is closed through the link.
+        assert_eq!(keep_private(&old).unwrap(), Privacy::Private);
+        // A folder that is a link: what it leads to may be shared on
+        // purpose, so it is left as it is, and the app says why.
         let target = dir.join("target");
         std::fs::create_dir_all(&target).unwrap();
         open(&target);
         let linked = dir.join("linked");
         std::os::unix::fs::symlink(&target, &linked).unwrap();
         prepare_root(&linked).unwrap();
-        assert_eq!(mode(&target), 0o700);
+        assert_eq!(mode(&target), 0o755);
+        assert_eq!(keep_private(&linked).unwrap(), Privacy::Linked);
         let _ = std::fs::remove_dir_all(dir);
     }
 
