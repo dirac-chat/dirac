@@ -99,13 +99,13 @@ const HELD_LIMIT: Option<u64> = if cfg!(target_os = "android") {
 } else {
     None
 };
-/// The most of a thumbnail read where memory is short: what the homeserver
-/// makes is small, and anything larger is refused as too large.
-const THUMBNAIL_LIMIT: Option<u64> = if cfg!(target_os = "android") {
-    Some(16 * 1024 * 1024)
-} else {
-    None
-};
+/// The most of a thumbnail read where answers must stay small: what the
+/// page puts together of a file asked for whole ([`ASSEMBLED_LIMIT`]). A
+/// homeserver that cannot make a thumbnail may send the picture itself, and
+/// the thumbnail of an encrypted file is the file.
+fn thumbnail_limit(whole_limit: Option<usize>) -> Option<u64> {
+    whole_limit.map(|_| ASSEMBLED_LIMIT)
+}
 /// What every file read whole into memory may take together where memory
 /// is short: one held file's worth. A video opened while another still
 /// comes (a gallery of large videos) waits for it, instead of both being
@@ -749,7 +749,7 @@ pub(crate) async fn respond(
         queued,
         &media.request.format,
         held_limit(head, range, WHOLE_LIMIT, HELD_LIMIT),
-        THUMBNAIL_LIMIT,
+        thumbnail_limit(WHOLE_LIMIT),
     );
     let fetch = || async {
         let failed = |error: BackendError| Failed::Status(failure_status(&error), error.message);
@@ -885,7 +885,6 @@ mod tests {
         assert_eq!(held_limit(false, None, None, None), None);
         assert_eq!(held_limit(false, Some("bytes=0-"), None, None), None);
         assert_eq!(HELD_LIMIT.is_some(), cfg!(target_os = "android"));
-        assert_eq!(THUMBNAIL_LIMIT.is_some(), HELD_LIMIT.is_some());
         assert_eq!(HELD_BUDGET.is_some(), HELD_LIMIT.is_some());
         assert!(HELD_LIMIT.is_none_or(|held| held > ASSEMBLED_LIMIT));
     }
@@ -906,6 +905,12 @@ mod tests {
         assert_eq!(cap_for(true, &MediaFormat::File, Some(256), Some(16)), None);
         // Elsewhere nothing limits either.
         assert_eq!(cap_for(false, &thumbnail, None, None), None);
+    }
+
+    #[test]
+    fn a_thumbnail_may_be_as_large_as_a_file_the_page_puts_together() {
+        assert_eq!(thumbnail_limit(Some(32)), Some(64 * 1024 * 1024));
+        assert_eq!(thumbnail_limit(None), None);
     }
 
     #[test]
