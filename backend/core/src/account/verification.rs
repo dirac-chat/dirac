@@ -27,7 +27,7 @@ use dirac_protocol::{
 };
 use futures_util::{StreamExt, future, stream};
 use matrix_sdk::{
-    Client, Room,
+    Client, Room, SendOutsideWasm, SyncOutsideWasm,
     deserialized_responses::{EncryptionInfo, VerificationLevel, VerificationState},
     encryption::verification::{
         CancelInfo, QrVerification, QrVerificationData, QrVerificationState, SasState,
@@ -155,6 +155,60 @@ impl<K: std::hash::Hash + Eq + Clone> Remembered<K> {
         let now = now();
         self.0.retain(|_, deadline| *deadline > now);
         self.0.keys().cloned().collect()
+    }
+}
+
+/// A request another user sent in a room, as far as another device of the
+/// account answering it is concerned: the SDK's request, which does not learn
+/// of that by itself, see `VerificationRequest::answered_elsewhere()`.
+trait EndsElsewhere: SendOutsideWasm + SyncOutsideWasm {
+    /// Ends the request, sending nothing, as one another device of the
+    /// account took up. Says whether it ended.
+    fn answered_elsewhere(&self, device: &DeviceId) -> bool;
+}
+
+impl EndsElsewhere for VerificationRequest {
+    fn answered_elsewhere(&self, device: &DeviceId) -> bool {
+        VerificationRequest::answered_elsewhere(self, device)
+    }
+}
+
+/// The requests other users sent in a room that the SDK took in, by room and
+/// event ID, until they could no longer be answered, shown here or not: one
+/// set aside while the user was busy with another verification, or not
+/// shown for another reason, is still the SDK's, and would be canceled with
+/// the next request from the same user, sending that cancel into the room.
+/// At most `REMEMBERED` of them: the oldest go first.
+struct TakenIn(HashMap<(OwnedRoomId, OwnedEventId), (Arc<dyn EndsElsewhere>, u64)>);
+
+impl TakenIn {
+    /// Remembers a request until `until`.
+    fn insert(
+        &mut self,
+        key: (OwnedRoomId, OwnedEventId),
+        request: Arc<dyn EndsElsewhere>,
+        until: u64,
+    ) {
+        let now = now();
+        self.0.retain(|_, (_, deadline)| *deadline > now);
+        if !self.0.contains_key(&key)
+            && self.0.len() >= REMEMBERED
+            && let Some(oldest) = self
+                .0
+                .iter()
+                .min_by_key(|(_, (_, deadline))| *deadline)
+                .map(|(key, _)| key.clone())
+        {
+            self.0.remove(&oldest);
+        }
+        self.0.insert(key, (request, until));
+    }
+
+    /// The request with the given key, if it is remembered still.
+    fn get(&mut self, key: &(OwnedRoomId, OwnedEventId)) -> Option<Arc<dyn EndsElsewhere>> {
+        let now = now();
+        self.0.retain(|_, (_, deadline)| *deadline > now);
+        self.0.get(key).map(|(request, _)| request.clone())
     }
 }
 
@@ -657,6 +711,8 @@ pub(crate) struct Verifications {
     /// another device's answer after it is the spare one, see
     /// `ended_on_another_device`.
     answered_here: Mutex<Remembered<(OwnedRoomId, OwnedEventId)>>,
+    /// The in-room requests from other users the SDK took in, see `TakenIn`.
+    taken_in: Mutex<TakenIn>,
 }
 
 impl Verifications {
@@ -672,6 +728,7 @@ impl Verifications {
             shown: Mutex::new(Shown(Remembered::new())),
             ended_elsewhere: Mutex::new(Remembered::new()),
             answered_here: Mutex::new(Remembered::new()),
+            taken_in: Mutex::new(TakenIn(HashMap::new())),
         })
     }
 
@@ -1178,6 +1235,25 @@ impl Verifications {
         can_scan: bool,
         announced: bool,
     ) {
+        // Another device of the account may answer it later, which ends it
+        // whether it is shown here or not. One another device answered or
+        // ended before asks nothing, and ends now, also while the user is
+        // busy with another verification.
+        if incoming
+            && let Some(room_id) = request.room_id()
+            && let Ok(event_id) = EventId::parse(request.flow_id())
+        {
+            let until = sent_at(&request).unwrap_or_else(now) + REQUEST_LIFETIME;
+            self.taken_in.lock().unwrap().insert(
+                (room_id.to_owned(), event_id),
+                Arc::new(request.clone()),
+                until,
+            );
+            if self.ended_on_another_device_before(room_id, request.flow_id()) {
+                request.answered_elsewhere("".into());
+                return;
+            }
+        }
         {
             let mut flow = self.flow.lock().unwrap();
             // A verification the user is in the middle of is not pushed
@@ -1199,12 +1275,6 @@ impl Verifications {
                 // nothing, nor one another device of the account took up or
                 // ended before, which the SDK does not know of.
                 if request.is_cancelled() || request.is_done() {
-                    return;
-                }
-                if let Some(room_id) = request.room_id()
-                    && self.ended_on_another_device_before(room_id, request.flow_id())
-                {
-                    request.answered_elsewhere("".into());
                     return;
                 }
                 let key = (
@@ -1675,13 +1745,18 @@ impl Verifications {
         self.ended_elsewhere
             .lock()
             .unwrap()
-            .insert(key, now() + REQUEST_LIFETIME);
+            .insert(key.clone(), now() + REQUEST_LIFETIME);
         self.taken_elsewhere(room_id, event_id.as_str(), how);
         if let Some(flow) = self.flow.lock().unwrap().as_ref()
             && flow.request.flow_id() == event_id.as_str()
             && flow.request.room_id() == Some(room_id)
         {
             flow.request.answered_elsewhere(device);
+        }
+        // Also one the SDK took in that is not shown here.
+        let taken = self.taken_in.lock().unwrap().get(&key);
+        if let Some(request) = taken {
+            request.answered_elsewhere(device);
         }
     }
 
@@ -2112,7 +2187,7 @@ impl Active {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::{event_id, room_id, serde::Raw};
+    use matrix_sdk::ruma::{device_id, event_id, room_id, serde::Raw};
     use serde_json::json;
 
     use super::*;
@@ -2626,6 +2701,53 @@ mod tests {
         let ended = verifications.state.borrow().clone().unwrap();
         assert_eq!(ended.phase, VerificationPhase::Cancelled);
         assert_eq!(ended.ended_elsewhere, Some(EndedElsewhere::Canceled));
+    }
+
+    /// An SDK request that records whether it ended as answered elsewhere.
+    #[derive(Default)]
+    struct Recorded(std::sync::atomic::AtomicBool);
+
+    impl EndsElsewhere for Recorded {
+        fn answered_elsewhere(&self, _: &DeviceId) -> bool {
+            !self.0.swap(true, std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// A request the SDK took in that is not shown here, as the user was busy
+    /// with another verification, ends when another device of the account
+    /// answers it, and only that one: the next request from the same user
+    /// does not cancel it into the room.
+    #[test]
+    fn a_request_not_shown_ends_when_another_device_answers_it() {
+        let verifications = Verifications::new(tokio::sync::broadcast::channel(1).0);
+        let dm = room_id!("!dm:example.org");
+        let set_aside = Arc::new(Recorded::default());
+        let other = Arc::new(Recorded::default());
+        let until = now() + REQUEST_LIFETIME;
+        {
+            let mut taken_in = verifications.taken_in.lock().unwrap();
+            taken_in.insert(
+                (dm.to_owned(), event_id!("$busy").to_owned()),
+                set_aside.clone(),
+                until,
+            );
+            taken_in.insert(
+                (dm.to_owned(), event_id!("$other").to_owned()),
+                other.clone(),
+                until,
+            );
+        }
+
+        // The user is busy with another verification: nothing is shown.
+        verifications.ended_on_another_device(
+            dm,
+            event_id!("$busy"),
+            EndedElsewhere::Answered,
+            device_id!("OTHERDEVICE"),
+        );
+        assert!(set_aside.0.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!other.0.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(verifications.state.borrow().is_none());
     }
 
     /// Another device of the account took the request up, which the UIs were
