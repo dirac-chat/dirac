@@ -4,14 +4,7 @@ import { readFileSync } from 'node:fs';
 import { BackendError } from '../../../backend/client';
 import type { RunCommand } from '../../../backend/hooks';
 import { CreateRoomAccess } from './types';
-import {
-  afterRepair,
-  createRoom,
-  keepUnlisted,
-  listAgain,
-  listInSpace,
-  NotListedError,
-} from './utils';
+import { createRoom, keepUnlisted, listInSpace, NotListedError, Repairs } from './utils';
 
 type Call = { method: string; params: Record<string, unknown> };
 
@@ -91,28 +84,6 @@ test('listing it again leaves a link someone already made as it is', async () =>
   );
 });
 
-test('a retry that ends after its dialog was closed closes nothing', async () => {
-  const { command } = homeserver({});
-  const failure = new NotListedError('!new', '!guild', new Error('M_FORBIDDEN'));
-  const closed: string[] = [];
-  await listAgain(
-    command,
-    failure,
-    '@me:example.org',
-    () => false,
-    (roomId) => closed.push(roomId)
-  );
-  assert.equal(closed.length, 0);
-  await listAgain(
-    command,
-    failure,
-    '@me:example.org',
-    () => true,
-    (roomId) => closed.push(roomId)
-  );
-  assert.deepEqual(closed, ['!new']);
-});
-
 test('a room left out of its space after its form was closed is kept for the lobby', () => {
   const failure = new NotListedError('!new', '!guild', new Error('M_FORBIDDEN'));
   const kept: NotListedError[] = [];
@@ -123,30 +94,39 @@ test('a room left out of its space after its form was closed is kept for the lob
   assert.deepEqual(kept, [failure]);
 });
 
-test('repairing a created room s listing never discards its calls repair, nor the other way', () => {
-  const both = { listing: true, calls: true };
-  assert.deepEqual(afterRepair(both, 'listing'), {
-    left: { listing: false, calls: true },
-    open: false,
-  });
-  assert.deepEqual(afterRepair(both, 'calls'), {
-    left: { listing: true, calls: false },
-    open: false,
-  });
-  assert.equal(afterRepair({ listing: true, calls: false }, 'listing').open, true);
-  assert.equal(afterRepair({ listing: false, calls: true }, 'calls').open, true);
-  // The form opens the room, which closes it, only through these rules; the
-  // lobby's notice shows the calls failure of a room created after its form
-  // closed, and drops only once both are repaired.
+test('a created room s repairs run one at a time, and a failed one stays to do', () => {
+  const repairs = new Repairs({ listing: true, calls: true });
+  assert.equal(repairs.begin('listing'), true);
+  // Both buttons pressed: the second repair does not start while the first runs.
+  assert.equal(repairs.begin('calls'), false);
+  assert.equal(repairs.busy, true);
+  // Listing it never discards the calls repair: the room does not open yet.
+  assert.equal(repairs.end('listing', true), false);
+  assert.equal(repairs.busy, false);
+  assert.equal(repairs.begin('listing'), false, 'listed already');
+  assert.equal(repairs.begin('calls'), true);
+  assert.equal(repairs.end('calls', false), false, 'a failure opens nothing');
+  assert.equal(repairs.needs('calls'), true, 'and stays to do');
+  assert.equal(repairs.begin('calls'), true);
+  assert.equal(repairs.end('calls', true), true, 'the last one left opens the room');
+  // The other way round, and a room with one repair only.
+  const other = new Repairs({ listing: true, calls: true });
+  assert.equal(other.begin('calls'), true);
+  assert.equal(other.begin('listing'), false);
+  assert.equal(other.end('calls', true), false);
+  assert.equal(new Repairs({ listing: false, calls: true }).begin('listing'), false);
+  // The form and its notice share one `Repairs`, and each repair's button is
+  // off while the other runs; the lobby's notice runs both through its own.
   const form = readFileSync(
     new URL('../../features/create-room/CreateRoom.tsx', import.meta.url),
     'utf8'
   );
-  assert.doesNotMatch(form, /onListed=\{\(roomId\) => onCreate/);
-  assert.equal(form.match(/afterRepair\(/g)?.length, 2);
+  assert.match(form, /repairs=\{repairs\}\s*busy=\{callsRetrying\}\s*onBusy=\{setListing\}/);
+  assert.match(form, /repairs\?\.begin\('calls'\)/);
+  assert.equal(form.match(/disabled=\{callsRetrying \|\| listing\}/g)?.length, 2);
   const notice = readFileSync(new URL('./NotListedNotice.tsx', import.meta.url), 'utf8');
-  assert.match(notice, /afterRepair\(left\.current/);
-  assert.match(notice, /allowCallsForMembers\(command, error\.roomId\)/);
+  assert.match(notice, /if \(!repairs\.begin\(repair\)\) return;/);
+  assert.equal(notice.match(/disabled=\{running \|\| busy\}/g)?.length, 2);
   const lobby = readFileSync(new URL('../../features/lobby/Lobby.tsx', import.meta.url), 'utf8');
   assert.match(lobby, /onListed=\{dropUnlisted\}\s*withCalls/);
 });

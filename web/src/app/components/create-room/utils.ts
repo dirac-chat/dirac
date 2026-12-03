@@ -51,39 +51,54 @@ export const listInSpace = async (
 };
 
 /**
- * Lists a room in its space again after it was left out, and says so through
- * `onListed` only while the dialog that asked is still open: a dialog opened
- * since then is not its to close.
- */
-export const listAgain = async (
-  command: RunCommand,
-  error: NotListedError,
-  ownUserId: string,
-  open: () => boolean,
-  onListed: (roomId: string) => void
-): Promise<void> => {
-  await listInSpace(command, error.parentId, error.roomId, ownUserId);
-  if (open()) onListed(error.roomId);
-};
-
-/**
  * What of a created room is left to repair: its listing in its space, and
  * letting its members into its calls.
  */
 export type LeftToRepair = { listing: boolean; calls: boolean };
 
+/** One of a created room's repairs. */
+export type Repair = keyof LeftToRepair;
+
 /**
- * After one repair succeeded: what is left, and whether the room can be
- * opened now, which closes what offers the repairs. It opens only once
- * nothing is left, so that repairing one never discards the other.
+ * A created room's repairs, run one at a time: while one runs, the other
+ * cannot start, so neither ends reading the other as still to do when it is
+ * done. A repair that fails stays to do, and its failure stays where it
+ * shows. The room opens, which closes what offers the repairs, only when the
+ * last one left succeeds.
  */
-export const afterRepair = (
-  left: LeftToRepair,
-  done: keyof LeftToRepair
-): { left: LeftToRepair; open: boolean } => {
-  const next = { ...left, [done]: false };
-  return { left: next, open: !next.listing && !next.calls };
-};
+export class Repairs {
+  private left: LeftToRepair;
+
+  private running: Repair | undefined;
+
+  constructor(left: LeftToRepair) {
+    this.left = { ...left };
+  }
+
+  /** Whether a repair runs now. */
+  get busy(): boolean {
+    return this.running !== undefined;
+  }
+
+  /** Whether `repair` is still to do. */
+  needs(repair: Repair): boolean {
+    return this.left[repair];
+  }
+
+  /** Starts `repair`: false while another runs, or when it is not to do. */
+  begin(repair: Repair): boolean {
+    if (this.running !== undefined || !this.left[repair]) return false;
+    this.running = repair;
+    return true;
+  }
+
+  /** Ends `repair`; true when it succeeded and nothing is left: the room opens. */
+  end(repair: Repair, succeeded: boolean): boolean {
+    if (this.running === repair) this.running = undefined;
+    if (succeeded) this.left = { ...this.left, [repair]: false };
+    return succeeded && !this.left.listing && !this.left.calls;
+  }
+}
 
 /**
  * A room created after its form was closed, but left out of its space, is

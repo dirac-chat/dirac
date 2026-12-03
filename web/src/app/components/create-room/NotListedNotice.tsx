@@ -1,10 +1,10 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { atom } from 'jotai';
 import { Box, Button, color, Icon, Icons, Spinner, Text } from 'folds';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useAlive } from '../../hooks/useAlive';
-import { afterRepair, allowCallsForMembers, listAgain, NotListedError } from './utils';
+import { allowCallsForMembers, listInSpace, NotListedError, Repairs } from './utils';
 
 /** Rooms created after their form was closed that their space did not take. */
 export const unlistedRoomsAtom = atom<NotListedError[]>([]);
@@ -18,45 +18,69 @@ export const unlistedRoomsAtom = atom<NotListedError[]>([]);
  * could not be let into its calls, and repairs that on request. `onListed`
  * is said only once nothing is left to repair, so that listing it never
  * discards the calls repair.
+ *
+ * The repairs run one at a time (`Repairs`): a form that offers another
+ * repair of the same room beside this notice passes its own `repairs`, with
+ * `busy` while that one runs and `onBusy` to hear when this one does.
  */
 export function NotListedNotice({
   error,
   onListed,
   withCalls = false,
+  repairs: shared,
+  busy = false,
+  onBusy,
 }: {
   error: NotListedError;
   onListed: (roomId: string) => void;
   withCalls?: boolean;
+  repairs?: Repairs;
+  busy?: boolean;
+  onBusy?: (busy: boolean) => void;
 }) {
   const command = useCommand();
   const userId = useAccount();
   const alive = useAlive();
-  const left = useRef({ listing: true, calls: withCalls && error.callsError !== undefined });
+  const own = useMemo(
+    () => new Repairs({ listing: true, calls: withCalls && error.callsError !== undefined }),
+    [error, withCalls]
+  );
+  const repairs = shared ?? own;
   const [listed, setListed] = useState(false);
-  const [callsDone, setCallsDone] = useState(!left.current.calls);
-  const done = useCallback(
-    (repair: 'listing' | 'calls') => {
-      const next = afterRepair(left.current, repair);
-      left.current = next.left;
-      if (repair === 'listing') setListed(true);
-      else setCallsDone(true);
-      if (next.open) onListed(error.roomId);
+  const [callsDone, setCallsDone] = useState(!repairs.needs('calls') || !withCalls);
+  const [running, setRunning] = useState(false);
+  const run = useCallback(
+    async (repair: 'listing' | 'calls', work: () => Promise<void>) => {
+      if (!repairs.begin(repair)) return;
+      setRunning(true);
+      onBusy?.(true);
+      let succeeded = false;
+      try {
+        await work();
+        succeeded = true;
+      } finally {
+        const open = repairs.end(repair, succeeded);
+        onBusy?.(false);
+        if (alive()) {
+          setRunning(false);
+          if (succeeded && repair === 'listing') setListed(true);
+          if (succeeded && repair === 'calls') setCallsDone(true);
+          if (open) onListed(error.roomId);
+        }
+      }
     },
-    [error.roomId, onListed]
+    [repairs, onBusy, alive, onListed, error.roomId]
   );
   const [state, list] = useAsyncCallback(
     useCallback(
-      () => listAgain(command, error, userId, alive, () => done('listing')),
-      [command, error, userId, alive, done]
+      () => run('listing', () => listInSpace(command, error.parentId, error.roomId, userId)),
+      [run, command, error, userId]
     )
   );
   const [callsState, allowCalls] = useAsyncCallback(
     useCallback(
-      () =>
-        allowCallsForMembers(command, error.roomId).then(() => {
-          if (alive()) done('calls');
-        }),
-      [command, error.roomId, alive, done]
+      () => run('calls', () => allowCallsForMembers(command, error.roomId)),
+      [run, command, error.roomId]
     )
   );
   const listing = state.status === AsyncStatus.Loading;
@@ -86,7 +110,7 @@ export function NotListedNotice({
             variant="Critical"
             fill="Soft"
             radii="400"
-            disabled={listing}
+            disabled={running || busy}
             before={listing && <Spinner variant="Critical" fill="Soft" size="200" />}
             onClick={() => list().catch(() => undefined)}
           >
@@ -108,7 +132,7 @@ export function NotListedNotice({
             variant="Critical"
             fill="Soft"
             radii="400"
-            disabled={allowing}
+            disabled={running || busy}
             before={allowing && <Spinner variant="Critical" fill="Soft" size="200" />}
             onClick={() => allowCalls().catch(() => undefined)}
           >
