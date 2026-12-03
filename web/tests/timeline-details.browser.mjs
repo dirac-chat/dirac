@@ -223,6 +223,43 @@ const run = async (page) => {
     .locator(`[data-message-id="${second}"][class*="highlight_true"]`)
     .waitFor(PATIENCE);
 
+  // In a thread, a reply was seen by whoever read the thread that far: their
+  // receipts in the thread count.
+  await page.goto(linkTo());
+  const root = await friend.send(room, 'a thread starts here');
+  const replyInThread = (body) =>
+    friend.sendEvent(room, 'm.room.message', {
+      msgtype: 'm.text',
+      body,
+      'm.relates_to': {
+        rel_type: 'm.thread',
+        event_id: root,
+        is_falling_back: true,
+        'm.in_reply_to': { event_id: root },
+      },
+    });
+  const firstReply = await replyInThread('first reply');
+  const secondReply = await replyInThread('second reply');
+  const readInThread = (account, eventId) =>
+    account.post(
+      `/rooms/${encodeURIComponent(room)}/receipt/m.read/${encodeURIComponent(eventId)}`,
+      { thread_id: root }
+    );
+  await readInThread(other, firstReply);
+  await readInThread(reader, secondReply);
+  const threadChip = timeline.locator(`[data-thread-root="${root}"]`);
+  await threadChip.getByText('2 replies').waitFor(PATIENCE);
+  await threadChip.click();
+  await page.getByTestId('thread-header').waitFor(PATIENCE);
+  await message('first reply').waitFor(PATIENCE);
+  await openMenu(message('first reply'), 'Read Receipts');
+  await Promise.all([friend, other, reader].map((account) => inList(account).waitFor(PATIENCE)));
+  await dismiss(seenBy);
+  await openMenu(message('second reply'), 'Read Receipts');
+  await Promise.all([friend, reader].map((account) => inList(account).waitFor(PATIENCE)));
+  assert.equal(await inList(other).count(), 0);
+  await dismiss(seenBy);
+
   assert.deepEqual(errors, []);
 };
 
@@ -262,6 +299,7 @@ try {
       intro: true,
       reactionOrder: true,
       readers: true,
+      threadReaders: true,
       profiles: true,
       pinPreviews: true,
     })
