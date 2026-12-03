@@ -130,6 +130,35 @@ const run = async (size: number) => {
   const first = handle(page(filter('common'), 'newest'));
   measure('page/next/common', () => page(filter('common'), 'newest', first.page?.next));
 
+  // Deletion: a redaction batch that removes text is written out of the
+  // files at once; one that removes nothing is not.
+  let next = 1;
+  const redactions = (count: number) => {
+    const from = next;
+    next += count * 2;
+    const changes = [];
+    // The messages up to `size` are in "!room".
+    for (let n = 0; n < count; n += 1) {
+      changes.push({ redaction: { room_id: '!room', event_id: `$${from + n * 2}` } });
+    }
+    return { apply: { changes, heads: [], progress: null } };
+  };
+  measure('redact/one', () => redactions(1));
+  measure('redact/hundred', () => redactions(100));
+  measure('redact/unknown', () => ({
+    apply: {
+      changes: [{ redaction: { room_id: '!room', event_id: '$unknown' } }],
+      heads: [],
+      progress: null,
+    },
+  }));
+  // Deleting a whole room, once: the smaller one, then the larger.
+  ['!other', '!room'].forEach((room) => {
+    const begin = performance.now();
+    handle({ forget: { room_id: room } });
+    log({ label: `forget/${room}`, ms: Math.round((performance.now() - begin) * 100) / 100 });
+  });
+
   // The pool's files go with the index; the browser context is thrown away.
   db.destroy();
   db.free();
