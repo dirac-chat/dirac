@@ -1084,9 +1084,12 @@ impl Active {
         // when the session is ending; not held during the upload, which the
         // purge must not wait for.
         self.queue_gate.released().await?;
-        // Nor while sync has not heard from the homeserver since it lost it:
-        // the room may have turned encryption on meanwhile.
-        self.queue_gate.caught_up().await?;
+        // Nor while sync has not heard from the homeserver since it lost it,
+        // for one long poll at most: the room may have turned encryption on
+        // meanwhile.
+        self.queue_gate
+            .caught_up_within(super::send_queue::SYNC_WAIT)
+            .await?;
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let mime_type: mime::Mime = params
             .mime_type

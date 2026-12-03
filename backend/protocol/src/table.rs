@@ -493,6 +493,9 @@ streams! {
     "roomState" => RoomState(RoomStateParams) -> Shape::Keyed { key: "stateKey" }, RoomStateEvent, Account;
     /// The users typing in a room, without the account itself.
     "typing" => Typing(RoomParams) -> Shape::Value, Vec<String>, Account;
+    /// What the room's queue waits for before it tries again; `null` while
+    /// it is not stopped. `timeline.retry` starts it at once.
+    "sendQueueWait" => SendQueueWaitStream(RoomParams) -> Shape::Value, Option<SendQueueWait>, Account;
     /// The devices the account is logged in on.
     "devices" => Devices(Empty) -> Shape::Keyed { key: "deviceId" }, Device, Account;
     /// The verification with another device of the account, or with another

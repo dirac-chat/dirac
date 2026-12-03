@@ -10,8 +10,10 @@
 //! homeserver that is down) stops a room's queue, and nothing in the SDK
 //! starts it again: [`keep_going`] does, after a pause that grows while the
 //! room keeps failing, and once sync has had a response if it had lost the
-//! homeserver. When a session ends and the account stays, what was
-//! queued is deleted, so that it never goes out in a later session.
+//! homeserver, or after [`SYNC_WAIT`] without one. What the room waits for
+//! is shown ([`Waits`]); a retry the user asks for starts it at once. When a
+//! session ends and the account stays, what was queued is deleted, so that
+//! it never goes out in a later session.
 
 use std::{
     collections::HashMap,
@@ -25,19 +27,18 @@ use std::{
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use matrix_sdk::{
     Client, Room,
-    executor::spawn,
-    ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId},
+    ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId},
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
     sleep::sleep,
 };
 use matrix_sdk_ui::sync_service::State;
 use serde_json::Value;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast::error::RecvError, watch};
 
-use dirac_protocol::{BackendError, ErrorCode};
+use dirac_protocol::{BackendError, ErrorCode, rooms::RoomParams, timeline::SendQueueWait};
 
 use super::Active;
-use crate::{error::Result, util::raw_value};
+use crate::{conn::Emitter, error::Result, util::raw_value};
 
 /// What may start the queue, and what may add to it.
 #[derive(Default)]
@@ -54,6 +55,86 @@ pub(crate) struct Gate {
     queueing: tokio::sync::RwLock<()>,
     /// Wakes whoever waits for the queue to be released.
     changed: tokio::sync::Notify,
+    /// What each stopped room waits for.
+    pub(crate) waits: Waits,
+}
+
+/// How long a stopped queue, or a file uploaded straight away, waits for
+/// sync to answer after it lost the homeserver: one long poll of sliding
+/// sync (its `poll_timeout`), within which a homeserver that can be reached
+/// answers even when nothing happened. After that, the send itself is the
+/// test of whether the homeserver can be reached, and the SDK asks it
+/// whether the room is encrypted before anything goes in plaintext.
+pub(super) const SYNC_WAIT: Duration = Duration::from_secs(30);
+
+/// What each room whose queue stopped waits for, for showing it, and which
+/// wait is the room's current one: a retry the user asks for, or a later
+/// stop, replaces an earlier wait, which then neither shows nor starts
+/// anything.
+pub(crate) struct Waits {
+    shown: watch::Sender<HashMap<OwnedRoomId, SendQueueWait>>,
+    current: std::sync::Mutex<(u64, HashMap<OwnedRoomId, u64>)>,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        Self {
+            shown: watch::channel(HashMap::new()).0,
+            current: Default::default(),
+        }
+    }
+}
+
+impl Waits {
+    /// Starts a wait for the room, replacing any earlier one.
+    fn start(&self, room_id: &RoomId) -> u64 {
+        let mut current = self.current.lock().unwrap();
+        current.0 += 1;
+        let ticket = current.0;
+        current.1.insert(room_id.to_owned(), ticket);
+        ticket
+    }
+
+    /// Shows what the room waits for, while the wait is still its current
+    /// one. Says whether it was.
+    fn show(&self, room_id: &RoomId, ticket: u64, for_homeserver: bool, wait: Duration) -> bool {
+        let current = self.current.lock().unwrap();
+        if current.1.get(room_id) != Some(&ticket) {
+            return false;
+        }
+        let until =
+            u64::from(MilliSecondsSinceUnixEpoch::now().0).saturating_add(wait.as_millis() as u64);
+        let shown = SendQueueWait {
+            until,
+            for_homeserver,
+        };
+        self.shown.send_modify(|waits| {
+            waits.insert(room_id.to_owned(), shown);
+        });
+        true
+    }
+
+    /// Ends the room's wait, or any wait it has without `ticket`. Says
+    /// whether the wait ended was the current one.
+    fn end(&self, room_id: &RoomId, ticket: Option<u64>) -> bool {
+        let mut current = self.current.lock().unwrap();
+        let ended = match (current.1.get(room_id), ticket) {
+            (Some(present), Some(ticket)) => *present == ticket,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if ended {
+            current.1.remove(room_id);
+            self.shown
+                .send_if_modified(|waits| waits.remove(room_id).is_some());
+        }
+        ended
+    }
+
+    /// What the room waits for now, then again at each change.
+    pub(crate) fn follow(&self) -> watch::Receiver<HashMap<OwnedRoomId, SendQueueWait>> {
+        self.shown.subscribe()
+    }
 }
 
 impl Gate {
@@ -98,11 +179,23 @@ impl Gate {
     }
 
     /// Waits until sync has had a response since it last lost the
-    /// homeserver, for a file uploaded straight away: whether the room
-    /// turned encryption on while this device was offline comes with that
-    /// response. (The SDK also asks the homeserver before an upload that
-    /// would go unencrypted.) Fails once the session is ending.
-    pub(crate) async fn caught_up(&self) -> Result<()> {
+    /// homeserver, or for `limit` at most: whether the room turned
+    /// encryption on while this device was offline comes with that response.
+    /// (The SDK also asks the homeserver before an upload that would go
+    /// unencrypted.) Fails once the session is ending.
+    pub(crate) async fn caught_up_within(&self, limit: Duration) -> Result<()> {
+        match matrix_sdk::timeout::timeout(self.caught_up(), limit).await {
+            Ok(caught_up) => caught_up,
+            Err(_) => {
+                tracing::info!(?limit, "sync has not answered; going on without it");
+                Ok(())
+            }
+        }
+    }
+
+    /// Waits until sync has had a response since it last lost the
+    /// homeserver. Fails once the session is ending.
+    async fn caught_up(&self) -> Result<()> {
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
@@ -247,12 +340,19 @@ pub(super) async fn follow_sync(active: Arc<Active>) {
 }
 
 /// Waits out a stopped queue's pause, then until sync has had a response if
-/// it lost the homeserver meanwhile: whether a room turned encryption on
-/// while this device was offline comes with that response, as for a file
-/// uploaded straight away. Says whether the queue may start again.
-async fn may_restart(gate: &Gate, pause: Duration) -> bool {
+/// it lost the homeserver meanwhile, for `limit` at most: whether a room
+/// turned encryption on while this device was offline comes with that
+/// response, as for a file uploaded straight away. Shows what the room
+/// waits for meanwhile. Says whether the queue may start again: not when
+/// the session ended, nor when a retry or a later stop replaced this wait.
+async fn may_restart(gate: &Gate, room_id: &RoomId, pause: Duration, limit: Duration) -> bool {
+    let ticket = gate.waits.start(room_id);
+    gate.waits.show(room_id, ticket, false, pause);
     sleep(pause).await;
-    gate.caught_up().await.is_ok() && gate.open()
+    if gate.behind.load(Ordering::SeqCst) && gate.waits.show(room_id, ticket, true, limit) {
+        let _ = gate.caught_up_within(limit).await;
+    }
+    gate.waits.end(room_id, Some(ticket)) && gate.open()
 }
 
 /// Starts each room's queue again after a recoverable failure stopped it,
@@ -276,7 +376,7 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                     let active = active.clone();
                     let room_id = error.room_id;
                     waiting.push(async move {
-                        let restart = may_restart(&active.queue_gate, delay).await;
+                        let restart = may_restart(&active.queue_gate, &room_id, delay, SYNC_WAIT).await;
                         (room_id, restart)
                     });
                 }
@@ -314,17 +414,41 @@ pub(super) async fn keep_going(active: Arc<Active>) {
     }
 }
 
-/// Starts a room's queue again, for a retry the user asked for, at once or
-/// once sync has had a response if it lost the homeserver. Before the queue
-/// is released, the release starts it.
-pub(super) fn resume(gate: &Arc<Gate>, room: &Room) {
-    let gate = gate.clone();
-    let room = room.clone();
-    spawn(async move {
-        if may_restart(&gate, Duration::ZERO).await {
-            room.send_queue().set_enabled(true);
+/// Starts a room's queue again at once, for a retry the user asked for: the
+/// send itself is the test of whether the homeserver can be reached, and
+/// the SDK asks it whether the room is encrypted before anything goes in
+/// plaintext. Ends the room's wait. Before the queue is released, the
+/// release starts it.
+pub(super) fn resume(gate: &Gate, room: &Room) {
+    gate.waits.end(room.room_id(), None);
+    if gate.open() {
+        room.send_queue().set_enabled(true);
+    }
+}
+
+impl Active {
+    /// What the room's queue waits for, again at each change.
+    pub(super) async fn send_queue_wait_stream(
+        &self,
+        params: RoomParams,
+        emitter: &Emitter,
+    ) -> Result<()> {
+        let room_id = Active::room_id(&params.room_id)?;
+        let mut waits = self.queue_gate.waits.follow();
+        let mut shown = None;
+        let mut first = true;
+        loop {
+            let wait = waits.borrow_and_update().get(&room_id).cloned();
+            if first || wait != shown {
+                emitter.snap(&wait);
+                shown = wait;
+                first = false;
+            }
+            if waits.changed().await.is_err() {
+                return Ok(());
+            }
         }
-    });
+    }
 }
 
 /// Deletes everything the account queued, the bytes of queued files
@@ -406,28 +530,142 @@ mod tests {
         assert_eq!(ended.unwrap_err().code, ErrorCode::Cancelled);
     }
 
+    fn room() -> OwnedRoomId {
+        OwnedRoomId::try_from("!room:example.org").unwrap()
+    }
+
     #[tokio::test]
     async fn a_stopped_queue_waits_for_a_response_after_being_offline() {
         let gate = Arc::new(Gate::default());
         let restart = |gate: &Arc<Gate>| {
             let gate = gate.clone();
-            tokio::spawn(async move { may_restart(&gate, Duration::from_millis(10)).await })
+            tokio::spawn(async move {
+                may_restart(
+                    &gate,
+                    &room(),
+                    Duration::from_millis(10),
+                    Duration::from_secs(10),
+                )
+                .await
+            })
         };
         // Not released yet: the release starts the queue.
         assert!(!restart(&gate).await.unwrap());
         gate.released.store(true, Ordering::SeqCst);
         assert!(restart(&gate).await.unwrap(), "never offline");
+        assert!(
+            gate.waits.follow().borrow().is_empty(),
+            "nothing left shown"
+        );
 
         gate.fall_behind();
         let waiter = restart(&gate);
         sleep(Duration::from_millis(60)).await;
         assert!(!waiter.is_finished(), "offline since the last response");
+        let shown = gate.waits.follow().borrow().get(&room()).cloned();
+        assert!(shown.expect("the wait is shown").for_homeserver);
         gate.catch_up();
         let restarted = tokio::time::timeout(Duration::from_secs(1), waiter)
             .await
             .expect("a response lets the queue start")
             .unwrap();
         assert!(restarted);
+        assert!(gate.waits.follow().borrow().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stopped_queue_tries_again_when_sync_does_not_answer_in_time() {
+        let gate = Arc::new(Gate::default());
+        gate.released.store(true, Ordering::SeqCst);
+        gate.fall_behind();
+        let mut follow = gate.waits.follow();
+        let started = std::time::Instant::now();
+        let waiter = {
+            let gate = gate.clone();
+            tokio::spawn(async move {
+                may_restart(
+                    &gate,
+                    &room(),
+                    Duration::from_millis(50),
+                    Duration::from_millis(300),
+                )
+                .await
+            })
+        };
+        // First the pause, then the wait for sync, each shown with its end.
+        let pause = follow
+            .wait_for(|waits| waits.contains_key(&room()))
+            .await
+            .unwrap()
+            .clone();
+        assert!(!pause[&room()].for_homeserver);
+        let for_sync = follow
+            .wait_for(|waits| waits.get(&room()).is_some_and(|wait| wait.for_homeserver))
+            .await
+            .unwrap()
+            .clone();
+        assert!(for_sync[&room()].until >= pause[&room()].until);
+        let restarted = tokio::time::timeout(Duration::from_secs(5), waiter)
+            .await
+            .expect("the wait for sync has an end")
+            .unwrap();
+        assert!(restarted, "without a response, the send itself is the test");
+        assert!(started.elapsed() >= Duration::from_millis(350));
+        assert!(gate.waits.follow().borrow().is_empty());
+        assert!(
+            gate.behind.load(Ordering::SeqCst),
+            "sync has still not answered"
+        );
+
+        // So does a file uploaded straight away.
+        let started = std::time::Instant::now();
+        gate.caught_up_within(Duration::from_millis(100))
+            .await
+            .expect("not ended");
+        assert!(started.elapsed() >= Duration::from_millis(100));
+    }
+
+    #[tokio::test]
+    async fn a_retry_ends_the_wait_it_replaces() {
+        let gate = Arc::new(Gate::default());
+        gate.released.store(true, Ordering::SeqCst);
+        gate.fall_behind();
+        let waiter = {
+            let gate = gate.clone();
+            tokio::spawn(async move {
+                may_restart(
+                    &gate,
+                    &room(),
+                    Duration::from_millis(50),
+                    Duration::from_secs(10),
+                )
+                .await
+            })
+        };
+        let mut follow = gate.waits.follow();
+        follow
+            .wait_for(|waits| waits.contains_key(&room()))
+            .await
+            .unwrap();
+        // What `resume` does before it starts the queue.
+        assert!(gate.waits.end(&room(), None));
+        assert!(
+            gate.waits.follow().borrow().is_empty(),
+            "nothing shown after a retry"
+        );
+        gate.catch_up();
+        let restarted = tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !restarted,
+            "the replaced wait starts nothing: the retry did"
+        );
+        assert!(
+            gate.waits.follow().borrow().is_empty(),
+            "nor shows anything"
+        );
     }
 
     #[test]

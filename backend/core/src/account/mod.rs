@@ -953,6 +953,9 @@ impl Inner {
                 Subscribe::Members(p) => active.members_stream(p, emitter).await,
                 Subscribe::RoomState(p) => active.room_state_stream(p, emitter).await,
                 Subscribe::Typing(p) => active.typing_stream(p, emitter).await,
+                Subscribe::SendQueueWaitStream(p) => {
+                    active.send_queue_wait_stream(p, emitter).await
+                }
                 Subscribe::Notifications(_) => active.notifications_stream(emitter).await,
                 Subscribe::Devices(_) => active.devices_stream(emitter).await,
                 Subscribe::SearchIndexStream(_) => active.search_index_stream(emitter).await,
