@@ -11,6 +11,10 @@ test('server names with a DNS name, an IP address and a port are valid', () => {
     '1.2.3.4:80',
     '[::1]',
     '[1234:5678::abcd]:8448',
+    'matrix.example.org.',
+    'matrix.example.org.:8448',
+    '[::ffff:192.0.2.1]',
+    '[2001:db8:0:0:0:0:0:1]',
   ].forEach((name) => assert.equal(isServerName(name), true, name));
 });
 
@@ -27,6 +31,14 @@ test('anything else is not a server name', () => {
     'a-.org',
     '[]',
     '[zz]',
+    '[:::]',
+    '[1::2::3]',
+    '[1:2:3:4:5:6:7]',
+    '[1:2:3:4:5:6:7:8:9]',
+    '[::12345]',
+    '[::1.2.3.999]',
+    '.',
+    'example..org.',
     'exa_mple.org',
     42,
     null,
