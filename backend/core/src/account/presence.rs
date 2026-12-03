@@ -1350,6 +1350,9 @@ async fn tell(active: &Active, state: PresenceState) {
             presence.disabled();
             return;
         }
+        // Continuwuity's answer for an account that never had presence, and
+        // for one that shares no room, its own included: a status set
+        // elsewhere then, which nobody can read, is cleared by the change.
         Err(error) if error.matrix.as_ref().is_some_and(|m| m.status == 404) => None,
         Err(error) => {
             own_failed(presence, error);

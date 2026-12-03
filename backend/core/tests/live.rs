@@ -8690,6 +8690,15 @@ async fn a_status_set_elsewhere_stays() {
     })
     .await;
     let viewer = login(&mut ui, &proxy.url, account).await;
+    // In a room, as people are: Continuwuity answers 404 for the presence of
+    // an account that shares no room, its own included.
+    ui.request::<p::RoomCreate>(
+        Some(&viewer),
+        CreateRoomParams {
+            request: json!({ "name": "Out and about" }),
+        },
+    )
+    .await;
     let window = ui
         .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
         .await;
