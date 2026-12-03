@@ -313,6 +313,31 @@ const run = async (page) => {
   });
   done.stickerReplyInThread = true;
 
+  // A poll made in a thread goes to the room's main timeline, as in v1.9.3.
+  await starter.hover();
+  await starter.getByRole('button', { name: 'Reply in thread' }).click();
+  await page.getByTestId('thread-header').waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Poll', exact: true }).click();
+  await page.getByPlaceholder('Ask a question…').fill('Which glue?');
+  await page.getByPlaceholder('Option 1').fill('Hide');
+  await page.getByPlaceholder('Option 2').fill('Epoxy');
+  await page.getByRole('button', { name: 'Create poll', exact: true }).click();
+  const threadPoll = await eventually(async () =>
+    (
+      await friend.latest(workshop, 20)
+    ).find(
+      (event) =>
+        event.sender === me.userId &&
+        JSON.stringify(event.content ?? {}).includes('Which glue?') &&
+        event.type.endsWith('poll.start')
+    )
+  );
+  assert.equal(threadPoll.content['m.relates_to'], undefined, JSON.stringify(threadPoll.content));
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await page.getByTestId('thread-header').waitFor({ state: 'detached', ...PATIENCE });
+  await timeline.getByTestId('poll').getByText('Which glue?').waitFor(PATIENCE);
+  done.pollFromThreadInRoom = true;
+
   // The user's own notices are edited like their other messages, mention
   // and formatting included.
   const friendName = friend.userId.slice(1).split(':')[0];

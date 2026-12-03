@@ -273,7 +273,9 @@ export function PollCreateDialog({ roomId, focus, onClose }: PollCreateDialogPro
     try {
       await command('timeline.send', {
         roomId,
-        focus,
+        // A poll goes to the room's main timeline, also when it is made from
+        // a thread, as in v1.9.3.
+        focus: focus.t === 'thread' ? { t: 'live' } : focus,
         eventType: M_POLL_START.name,
         content: pollStart as JsonValue,
       });
