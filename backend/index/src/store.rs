@@ -652,9 +652,11 @@ impl Index {
                 }
             }
         }
-        // A head moves only where the changes it comes with could go in.
+        // A head moves only where the changes it comes with could go in:
+        // not while indexing is off, so that what came meanwhile is fetched
+        // once it is on again.
         for head in heads {
-            if cut_since(&tx, &head.room_id)? || is_closed(&tx, &head.room_id)? {
+            if !enabled || cut_since(&tx, &head.room_id)? || is_closed(&tx, &head.room_id)? {
                 continue;
             }
             tx.execute(
@@ -771,6 +773,13 @@ impl Index {
         )?;
         tx.execute("UPDATE rooms SET picked = 0 WHERE room_id = ?1", [room_id])?;
         tx.execute("DELETE FROM gaps WHERE room_id = ?1", [room_id])?;
+        // The sealed events let go count as missing: the room's history is
+        // not shown as complete without them, if it is joined again.
+        tx.execute(
+            "UPDATE rooms SET missing = missing + \
+             (SELECT COUNT(*) FROM sealed WHERE room_id = ?1) WHERE room_id = ?1",
+            [room_id],
+        )?;
         tx.execute("DELETE FROM sealed WHERE room_id = ?1", [room_id])?;
         tx.commit()?;
         self.next_epoch()?;
@@ -1659,9 +1668,11 @@ fn is_redacted(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<bo
     .query_row([event_id, room_id], |r| r.get(0))
 }
 
-fn unseal(tx: &Transaction<'_>, event_id: &str) -> Result<()> {
-    tx.prepare_cached("DELETE FROM sealed WHERE event_id = ?1")?
-        .execute([event_id])?;
+fn unseal(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<()> {
+    // The room too: an event ID is the event's in one room only, and one
+    // room's events never take another's sealed copy away.
+    tx.prepare_cached("DELETE FROM sealed WHERE event_id = ?1 AND room_id = ?2")?
+        .execute([event_id, room_id])?;
     Ok(())
 }
 
@@ -1771,7 +1782,7 @@ fn latest_edit(
 }
 
 fn add_message(tx: &Transaction<'_>, message: &Message) -> Result<()> {
-    unseal(tx, &message.event_id)?;
+    unseal(tx, &message.room_id, &message.event_id)?;
     if is_redacted(tx, &message.room_id, &message.event_id)? {
         return Ok(());
     }
@@ -1914,7 +1925,7 @@ fn current_body(tx: &Transaction<'_>, id: i64) -> Result<Body> {
 }
 
 fn add_edit(tx: &Transaction<'_>, edit: &Edit) -> Result<()> {
-    unseal(tx, &edit.event_id)?;
+    unseal(tx, &edit.room_id, &edit.event_id)?;
     // An edit of a message taken back is never shown, nor kept.
     if is_redacted(tx, &edit.room_id, &edit.event_id)?
         || is_redacted(tx, &edit.room_id, &edit.target)?
@@ -1968,7 +1979,7 @@ fn add_edit(tx: &Transaction<'_>, edit: &Edit) -> Result<()> {
 }
 
 fn add_reaction(tx: &Transaction<'_>, reaction: &Reaction) -> Result<()> {
-    unseal(tx, &reaction.event_id)?;
+    unseal(tx, &reaction.room_id, &reaction.event_id)?;
     if is_redacted(tx, &reaction.room_id, &reaction.event_id)?
         || is_redacted(tx, &reaction.room_id, &reaction.target)?
     {
@@ -2160,7 +2171,7 @@ fn redact(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<bool> {
 
 /// What a redaction removes, its tombstone aside.
 fn remove_redacted(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<()> {
-    unseal(tx, event_id)?;
+    unseal(tx, room_id, event_id)?;
     // A message: it goes with its reactions and edits.
     if let Some(message) = target(tx, room_id, event_id)? {
         unindex(tx, message.id)?;

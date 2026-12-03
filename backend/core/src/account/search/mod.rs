@@ -1585,21 +1585,28 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
                 if !taken {
                     continue;
                 }
+                // A gap is recorded against the head before the events below
+                // move it. If it cannot be, the head stays where it was, and
+                // what is missing is fetched from there.
+                let mut moves_head = picked;
                 if picked && update.timeline.limited {
-                    // Recorded against the head before the events below move it.
-                    let _ = search
+                    let recorded = search
                         .change(Op::AddGap {
                             room_id: room_id.to_owned(),
                             token: update.timeline.prev_batch.clone(),
                         })
                         .await;
+                    if recorded.is_err() {
+                        moves_head = false;
+                        search.missed.store(true, Ordering::Relaxed);
+                    }
                     gaps = true;
                 }
                 for event in &update.timeline.events {
                     let Some(event) = raw_value(event.raw()) else {
                         continue;
                     };
-                    if picked && let Some(head) = head_of(room_id, &event) {
+                    if moves_head && let Some(head) = head_of(room_id, &event) {
                         heads.push(head);
                     }
                     let Some(change) = read_event(room_id, &event, &active.user_id) else {

@@ -957,6 +957,18 @@ fn letting_a_sealed_event_go_names_its_room() {
         }],
     );
     assert_eq!(index.sealed_to_retry(10).unwrap().len(), 1);
+    // Nor does another room's message of that ID, or its redaction.
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$1", OTHER, BOB, 2, "elsewhere")),
+            Change::Redaction {
+                room_id: OTHER.to_owned(),
+                event_id: "$1".to_owned(),
+            },
+        ],
+    );
+    assert_eq!(index.sealed_to_retry(10).unwrap().len(), 1);
     // Its own room's lets it go, even with indexing off.
     index.handle(Op::SetEnabled(false)).unwrap();
     apply(
@@ -1556,6 +1568,42 @@ fn a_head_moves_only_where_its_changes_could_go() {
     let now = received + 1;
     index.handle(heads("$new", now)).unwrap();
     assert_eq!(head_of(&index).as_deref(), Some("$new"));
+    // Not while indexing is off: what came meanwhile is fetched from the
+    // head once it is on again.
+    index.handle(Op::SetEnabled(false)).unwrap();
+    index.handle(heads("$off", now)).unwrap();
+    assert_eq!(head_of(&index).as_deref(), Some("$new"));
+}
+
+#[test]
+fn sealed_events_a_departure_lets_go_count_as_missing() {
+    let mut index = Index::in_memory().unwrap();
+    index.pick(ROOM, true).unwrap();
+    apply(
+        &mut index,
+        vec![Change::Sealed(Sealed {
+            event_id: "$sealed".to_owned(),
+            room_id: ROOM.to_owned(),
+            session_id: "s".to_owned(),
+            ts: 1,
+            raw: "{}".to_owned(),
+        })],
+    );
+    index
+        .handle(Op::Leave {
+            room_id: ROOM.to_owned(),
+            forget: false,
+        })
+        .unwrap();
+    let missing: i64 = index
+        .conn
+        .query_row(
+            "SELECT missing FROM rooms WHERE room_id = ?1",
+            [ROOM],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(missing, 1);
 }
 
 #[test]
