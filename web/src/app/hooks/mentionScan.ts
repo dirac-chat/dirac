@@ -144,6 +144,12 @@ export const runScan = async (
     moved = true;
     progress?.(scan);
   };
+  /** Starts over when a page matched other names: true when it did. */
+  const renamed = async (page: Mentions) => {
+    if (sameNames(scan.names, page.names)) return false;
+    await first();
+    return true;
+  };
 
   // Not begun, or begun on an empty page and with nothing behind it: from
   // the newest end. Begun on an empty page with more behind it: the tail
@@ -179,20 +185,24 @@ export const runScan = async (
   while (room() && scan.healToken) {
     // eslint-disable-next-line no-await-in-loop
     const page = await fetch(scan.healToken, scan.topEventId);
-    takePage(scan, page);
-    if (page.reached || page.end === undefined) {
-      // eslint-disable-next-line no-param-reassign
-      scan.topEventId = scan.pendingTopEventId ?? scan.topEventId;
-      // eslint-disable-next-line no-param-reassign
-      scan.healToken = undefined;
-      // eslint-disable-next-line no-param-reassign
-      scan.pendingTopEventId = undefined;
-    } else {
-      // eslint-disable-next-line no-param-reassign
-      scan.healToken = page.end;
+    // A rename starts the scan over, and it has no gap to heal.
+    // eslint-disable-next-line no-await-in-loop
+    if (!(await renamed(page))) {
+      takePage(scan, page);
+      if (page.reached || page.end === undefined) {
+        // eslint-disable-next-line no-param-reassign
+        scan.topEventId = scan.pendingTopEventId ?? scan.topEventId;
+        // eslint-disable-next-line no-param-reassign
+        scan.healToken = undefined;
+        // eslint-disable-next-line no-param-reassign
+        scan.pendingTopEventId = undefined;
+      } else {
+        // eslint-disable-next-line no-param-reassign
+        scan.healToken = page.end;
+      }
+      moved = true;
+      progress?.(scan);
     }
-    moved = true;
-    progress?.(scan);
   }
 
   // Deeper, from the tail, once the range is continuous. An empty page with
@@ -200,13 +210,17 @@ export const runScan = async (
   while (room() && extend && !scan.healToken && scan.tailToken) {
     // eslint-disable-next-line no-await-in-loop
     const page = await fetch(scan.tailToken, undefined);
-    takePage(scan, page);
-    // eslint-disable-next-line no-param-reassign
-    scan.tailToken = page.end;
-    // eslint-disable-next-line no-param-reassign
-    if (scan.topEventId === undefined && page.newest) scan.topEventId = page.newest;
-    moved = true;
-    progress?.(scan);
+    // A rename starts the scan over, and it goes on from its first page.
+    // eslint-disable-next-line no-await-in-loop
+    if (!(await renamed(page))) {
+      takePage(scan, page);
+      // eslint-disable-next-line no-param-reassign
+      scan.tailToken = page.end;
+      // eslint-disable-next-line no-param-reassign
+      if (scan.topEventId === undefined && page.newest) scan.topEventId = page.newest;
+      moved = true;
+      progress?.(scan);
+    }
   }
 
   return { hasMore: scan.healToken !== undefined || scan.tailToken !== undefined, moved };

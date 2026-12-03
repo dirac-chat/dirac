@@ -11,7 +11,13 @@ import {
   takePage,
 } from './mentionScan';
 import { useSearchIndexState } from '../features/message-search/searchIndex';
-import { mentionSearches, nextIndexedMentions } from './indexedMentions';
+import {
+  IndexedMentionsState,
+  emptyIndexedMentions,
+  mentionSearches,
+  nextIndexedMentionsInOrder,
+  searchableName,
+} from './indexedMentions';
 import { matchesRecentMention } from '../notifications/mentions';
 
 const HISTORY_BATCH_SIZE = 100;
@@ -91,6 +97,9 @@ const initialState = (live: boolean): RoomMentionsState => ({
   decryptionFailures: 0,
 });
 
+const sameNames = (a: string[] | undefined, b: string[]): boolean =>
+  a !== undefined && a.length === b.length && a.every((name, index) => name === b[index]);
+
 const noStep: ScanStep = { moved: false, found: false, hasMore: true };
 
 /**
@@ -119,7 +128,7 @@ export function useRoomMentions(
   indexedRoomRef.current = indexedRoom;
   // Decided at the first page of a menu session, and kept for it.
   const useIndexRef = useRef<boolean | undefined>(undefined);
-  const indexCursorsRef = useRef<Array<string | null | undefined>>([]);
+  const indexSearchRef = useRef<IndexedMentionsState>(emptyIndexedMentions());
   const indexNamesRef = useRef<string[] | undefined>(undefined);
 
   // The backend stops this menu's look at the history when it closes.
@@ -176,16 +185,22 @@ export function useRoomMentions(
     [encrypted, readAgain]
   );
 
-  /** The next page of the index's mentions. */
+  /** The next page of the index's mentions; restarts when the names change. */
   const indexPage = useCallback(
     async (count: number): Promise<ScanStep> => {
-      indexNamesRef.current ??= includeNames ? await command('room.mentionNames', { roomId }) : [];
-      const names = indexNamesRef.current;
+      const names = includeNames ? await command('room.mentionNames', { roomId }) : [];
+      if (!sameNames(indexNamesRef.current, names)) {
+        // Renamed: what was found matched names that no longer count.
+        indexNamesRef.current = names;
+        indexSearchRef.current = emptyIndexedMentions();
+        scanRef.current = emptyScan();
+        readAgain('all');
+      }
       const scan = scanRef.current ?? emptyScan();
       const before = new Set(scan.found.map((found) => found.eventId));
-      const { found, hasMore } = await nextIndexedMentions(
+      const { found, hasMore } = await nextIndexedMentionsInOrder(
         mentionSearches(roomId, names),
-        indexCursorsRef.current,
+        indexSearchRef.current,
         (params) => command('search.messages', params),
         account,
         (content) => matchesRecentMention(content, account, names),
@@ -214,7 +229,7 @@ export function useRoomMentions(
         hasMore,
       };
     },
-    [account, command, includeNames, roomId, show]
+    [account, command, includeNames, readAgain, roomId, show]
   );
 
   /** A scan of the room's history from the homeserver. */
@@ -347,8 +362,9 @@ export function useRoomMentions(
     // since and heal any gap, but skip the deep extend — so a normal reopen
     // stays quick and the scanned count does not creep up.
     if (!indexKnown) return undefined;
+    // A name the index cannot look up is scanned for, as v1.9.3 did.
     useIndexRef.current = undefined;
-    indexCursorsRef.current = [];
+    indexSearchRef.current = emptyIndexedMentions();
     indexNamesRef.current = undefined;
     const cached = indexedRoomRef.current ? undefined : liveScanCache.get(key);
     if (cached) keepScan(key, cached);
@@ -359,6 +375,10 @@ export function useRoomMentions(
     setAutoScanning(false);
     let cancelled = false;
     const start = async () => {
+      if (indexedRoomRef.current && includeNames) {
+        const names = await command('room.mentionNames', { roomId }).catch(() => []);
+        if (!names.every(searchableName)) useIndexRef.current = false;
+      }
       if (cancelled) return;
       useIndexRef.current ??= indexedRoomRef.current !== undefined;
       const live = !useIndexRef.current;

@@ -262,6 +262,28 @@ test('an empty first page with more behind it moves where the next batch starts'
   assert.equal(second.hasMore, false);
 });
 
+test('a name that changes while the history is paged starts the scan over', async () => {
+  const room = history(20, (n) => n === 5);
+  let renamedOnce = false;
+  const fetch: FetchMentions = async (page) => {
+    const result = await room.fetch(page);
+    if (page.from === '5' && !renamedOnce) {
+      renamedOnce = true;
+      return { ...result, names: ['Sam'] };
+    }
+    return result;
+  };
+  const scan = emptyScan();
+  await run(scan, fetch, 5, false);
+  const before = room.calls.length;
+  await run(scan, fetch, 100);
+  // The head probe, the renamed tail page, then the history read anew.
+  const again = room.calls[before + 2];
+  assert.deepEqual([again.from, again.until], [undefined, undefined]);
+  assert.equal(scan.scanned, 20, 'counted again from the start, each event once');
+  assert.deepEqual(ids(scan), ['$e5']);
+});
+
 const autoScan = { smallest: 100, largest: 1500, slowMs: 4000 };
 
 test('scanning until a mention is found, turned on while a scan runs, waits for it', async () => {
