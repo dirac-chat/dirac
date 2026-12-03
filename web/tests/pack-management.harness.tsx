@@ -335,4 +335,9 @@ const api = {
     current().setState(StateEvent.PoniesRoomEmotes, key, content('Changed'), sync),
   deny: () => current().setState(StateEvent.RoomPowerLevels, '', { users: { [userId]: 0 } }),
 };
-Object.assign(window, { packManagement: api });
+declare global {
+  interface Window {
+    packManagement: typeof api;
+  }
+}
+window.packManagement = api;

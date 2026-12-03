@@ -13,8 +13,16 @@ import { PanelErrorBoundary } from '../../components/error-boundary';
 import { Page, PageHeader } from '../../components/page';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { useRoomSummary } from '../../hooks/useRooms';
-import { useRoomDetails } from '../../hooks/useRoomDetails';
+import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
+import { useCallEmbed } from '../../hooks/useCallEmbed';
+import { callChatAtom } from '../../state/callEmbed';
+import { isCallRoom } from '../../state/rooms';
+import { StateEvent } from '../../../types/matrix/room';
+import { CallView } from '../call/CallView';
+import { CallChatView } from './CallChatView';
+import { RoomViewHeader } from './RoomViewHeader';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
+import { useCheckMembership } from '../../hooks/useCheckMembership';
 import { mDirectAtom } from '../../state/mDirectList';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { BackRouteHandler } from '../../components/BackRouteHandler';
@@ -60,8 +68,16 @@ function RoomNotice({ title, children }: { title: string; children: React.ReactN
 function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) {
   const { roomId } = room;
   const details = useRoomDetails(roomId);
+  const permissions = useOwnPermissions(details);
   const direct = useAtomValue(mDirectAtom).has(roomId);
   const markAsRead = useMarkAsRead();
+  useCheckMembership(roomId);
+
+  // A call room is its call; another room shows its call while the account
+  // is in it here, with the chat beside it or, on a phone, instead of it.
+  const callEmbed = useCallEmbed();
+  const callView = isCallRoom(room) || callEmbed?.roomId === roomId;
+  const chat = useAtomValue(callChatAtom);
 
   // A wide window has room for the member list beside the room, and keeps
   // it there from room to room. Elsewhere it opens over the room.
@@ -89,6 +105,62 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
       <RoomNotice title={room.name}>
         <Spinner variant="Secondary" size="400" />
       </RoomNotice>
+    );
+  }
+
+  if (callView) {
+    return (
+      <Box grow="Yes">
+        {(desktop || !chat) && (
+          <Box grow="Yes" direction="Column">
+            <PanelErrorBoundary label="Room header" variant="inline">
+              <RoomViewHeader
+                room={room}
+                direct={direct}
+                canInvite={permissions.action('invite')}
+                canCall={permissions.stateEvent(StateEvent.GroupCallMemberPrefix)}
+                callView
+                pinnedEventIds={details.pinnedEventIds}
+                canPinEvent={permissions.stateEvent('m.room.pinned_events')}
+                membersOpen={membersOpen}
+                onMembersToggle={toggleMembers}
+              />
+            </PanelErrorBoundary>
+            <Box grow="Yes">
+              <PanelErrorBoundary label="Call">
+                <CallView details={details} direct={direct} />
+              </PanelErrorBoundary>
+            </Box>
+          </Box>
+        )}
+        {chat && (
+          <>
+            {desktop && <Line variant="Background" direction="Vertical" size="300" />}
+            <PanelErrorBoundary label="Call chat">
+              <CallChatView room={room} details={details} direct={direct} eventId={eventId} />
+            </PanelErrorBoundary>
+          </>
+        )}
+        {desktop && membersBeside && !chat && (
+          <>
+            <Line variant="Background" direction="Vertical" size="300" />
+            <PanelErrorBoundary label="Member list" resetKeys={[roomId]}>
+              <MembersDrawer roomId={roomId} onClose={() => setMembersBeside(false)} />
+            </PanelErrorBoundary>
+          </>
+        )}
+        {!desktop && (
+          <DrawerOrModal
+            open={membersOver}
+            scope="room-members"
+            label="Members"
+            mobilePresentation="fullscreen"
+            requestClose={() => setMembersOver(false)}
+          >
+            <MembersDrawer roomId={roomId} onClose={() => setMembersOver(false)} fill />
+          </DrawerOrModal>
+        )}
+      </Box>
     );
   }
 

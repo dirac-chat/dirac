@@ -1270,6 +1270,15 @@ impl Inner {
             .user_id()
             .ok_or_else(|| BackendError::internal("client has no session"))?
             .to_owned();
+        // The sync carries presence, which Tuwunel applies: an account no
+        // window shows is not online (`presence::own_task`).
+        let _ = client
+            .set_presence(
+                matrix_sdk::ruma::presence::PresenceState::Offline,
+                None,
+                false,
+            )
+            .await;
         let sync = SyncService::builder(client.clone())
             .with_offline_mode()
             .build()
@@ -1309,11 +1318,22 @@ impl Inner {
             reset_unfinished: eyeball::SharedObservable::new(false),
             resets_done: Default::default(),
             membership_actions: Default::default(),
+            membership_checks: Default::default(),
             ended: eyeball::SharedObservable::new(false),
             unreachable: eyeball::SharedObservable::new(None),
             queue_gate: Default::default(),
             restore: eyeball::SharedObservable::new(None),
             restoring: Default::default(),
+            presence: Default::default(),
+            calls: Default::default(),
+            memberships: Arc::new(super::membership::Memberships::new(
+                super::membership::Record::new(
+                    self.host.clone(),
+                    user_id.as_str(),
+                    client.device_id().map(|d| d.as_str()).unwrap_or_default(),
+                ),
+            )),
+            rings: Default::default(),
             search: super::search::SearchIndex::open(
                 &self.host,
                 &self.slot,
@@ -1357,8 +1377,15 @@ impl Inner {
             live,
             handle,
         )));
+        active.keep(spawn(super::rings::rings_task(
+            Arc::downgrade(&active),
+            active.rings.clone(),
+        )));
         super::search::start(&active, client.subscribe_to_all_room_updates());
         active.sync.start().await;
+        // Calls an earlier run left behind (the app was quit, the last tab
+        // closed, the network was down) are left now.
+        active.keep(spawn(active.clone().leave_recorded()));
 
         // Refreshed tokens must outlive this run; a token the server no
         // longer knows means the user has to log in again.
@@ -1415,7 +1442,10 @@ impl Inner {
         active.keep(spawn(super::reconcile::own_membership_task(active.clone())));
         active.keep(spawn(super::warm::warm_task(active.clone())));
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
+        active.keep(spawn(super::send_queue::follow_sync(active.clone())));
         active.keep(spawn(super::send_queue::release(active.clone())));
+        active.keep(spawn(super::presence::check_task(active.clone())));
+        active.keep(spawn(super::presence::own_task(active.clone())));
         // A change of recovery key that the last run left half done.
         let settling = active.clone();
         active.keep(spawn(
@@ -1537,6 +1567,10 @@ impl Inner {
                 .save(&teardown_key(&self.slot), "1")
                 .await
                 .context("starting to sign out")?;
+            // The call is left while the session still works: after the
+            // logout, the others would see this device in it for hours on a
+            // homeserver without delayed leaves.
+            active.end_calls(super::LEAVE_PATIENCE).await;
             super::stop_sync(&active.sync).await;
             // Before the stores go: nothing queued goes out after this.
             super::send_queue::purge(&active.client, &active.queue_gate).await;

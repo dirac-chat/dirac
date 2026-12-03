@@ -206,7 +206,8 @@ export const uploadGate = async (upstream, { uploadLimit } = {}) => {
         'content-type': 'application/json',
         'access-control-allow-origin': '*',
       });
-      outgoing.end(JSON.stringify({ errcode: 'M_TOO_LARGE', error: 'refused by the test gate' }));
+      const errcode = gate.mode === 413 ? 'M_TOO_LARGE' : 'M_UNKNOWN';
+      outgoing.end(JSON.stringify({ errcode, error: 'refused by the test gate' }));
       return;
     }
     gate.passed += 1;

@@ -154,6 +154,17 @@ impl Timelines {
             .collect()
     }
 
+    /// The timeline of a room and focus if one is built, without building
+    /// one: some foci ask the homeserver when they are built.
+    pub(super) async fn built(&self, room_id: &str, focus: &Focus) -> Option<Arc<SdkTimeline>> {
+        self.built
+            .lock()
+            .await
+            .iter()
+            .find(|(key, _, _)| key.room_id.as_str() == room_id && &key.focus == focus)
+            .map(|(_, timeline, _)| timeline.clone())
+    }
+
     /// The rooms that have a built live timeline.
     pub(super) async fn live_rooms(&self) -> Vec<OwnedRoomId> {
         let mut rooms: Vec<_> = self
@@ -250,6 +261,35 @@ impl Timelines {
             .find(|(id, _)| id == txn_id)
             .map(|(_, c)| c.clone())
     }
+}
+
+/// Reaction groups in the order they are shown: the most given first, and
+/// equal counts in the order they reached that count. That is the order of
+/// sorting by count again, keeping ties in place, after each reaction in the
+/// order they were sent, so it is the same wherever and whenever the
+/// reactions are shown.
+fn shown_order(groups: Vec<ReactionGroup>) -> Vec<ReactionGroup> {
+    let mut given: Vec<(u64, usize)> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(group, g)| g.senders.iter().map(move |sender| (sender.ts, group)))
+        .collect();
+    // A stable sort: reactions sent at the same moment keep their order.
+    given.sort_by_key(|(ts, _)| *ts);
+    let mut counts = vec![0usize; groups.len()];
+    let mut order: Vec<usize> = Vec::with_capacity(groups.len());
+    for (_, group) in given {
+        counts[group] += 1;
+        if !order.contains(&group) {
+            order.push(group);
+        }
+        order.sort_by_key(|group| std::cmp::Reverse(counts[*group]));
+    }
+    let mut groups: Vec<Option<ReactionGroup>> = groups.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .filter_map(|group| groups[group].take())
+        .collect()
 }
 
 pub(super) fn event_id(event_id: &str) -> Result<OwnedEventId> {
@@ -543,21 +583,23 @@ impl Active {
             },
             send_state,
             body: body(content, raw, unsigned(item)),
-            reactions: item
-                .reactions()
-                .iter()
-                .map(|(key, senders)| ReactionGroup {
-                    key: key.clone(),
-                    senders: senders
-                        .iter()
-                        .map(|(user_id, info)| ReactionSender {
-                            user_id: user_id.to_string(),
-                            ts: info.timestamp.0.into(),
-                            pending: info.send_state.is_some(),
-                        })
-                        .collect(),
-                })
-                .collect(),
+            reactions: shown_order(
+                item.reactions()
+                    .iter()
+                    .map(|(key, senders)| ReactionGroup {
+                        key: key.clone(),
+                        senders: senders
+                            .iter()
+                            .map(|(user_id, info)| ReactionSender {
+                                user_id: user_id.to_string(),
+                                ts: info.timestamp.0.into(),
+                                pending: info.send_state.is_some(),
+                            })
+                            .collect(),
+                        shortcode: senders.values().find_map(|info| info.shortcode.clone()),
+                    })
+                    .collect(),
+            ),
             receipts: item
                 .read_receipts()
                 .iter()
@@ -1066,7 +1108,8 @@ impl Active {
     }
 
     /// `timeline.sendAttachment` with `direct`: the file is uploaded now (once
-    /// the run's first sync is in), encrypted in an encrypted room, and only
+    /// the run's first sync is in, and a response since sync last lost the
+    /// homeserver), encrypted in an encrypted room, and only
     /// the event goes through the send queue, under the transaction ID the
     /// caller chose. Once the file is uploaded, `claim` takes the upload away
     /// from `media.cancelUpload`: when a cancel came first it answers false
@@ -1085,6 +1128,12 @@ impl Active {
         // when the session is ending; not held during the upload, which the
         // purge must not wait for.
         self.queue_gate.released().await?;
+        // Nor while sync has not heard from the homeserver since it lost it,
+        // for one long poll at most: the room may have turned encryption on
+        // meanwhile.
+        self.queue_gate
+            .caught_up_within(super::send_queue::SYNC_WAIT)
+            .await?;
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let mime_type: mime::Mime = params
             .mime_type
@@ -1624,6 +1673,54 @@ fn attachment_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn group(key: &str, times: &[u64]) -> ReactionGroup {
+        ReactionGroup {
+            key: key.to_owned(),
+            senders: times
+                .iter()
+                .enumerate()
+                .map(|(index, ts)| ReactionSender {
+                    user_id: format!("@user{index}:example.org"),
+                    ts: *ts,
+                    pending: false,
+                })
+                .collect(),
+            shortcode: None,
+        }
+    }
+
+    fn keys(groups: &[ReactionGroup]) -> Vec<&str> {
+        groups.iter().map(|g| g.key.as_str()).collect()
+    }
+
+    #[test]
+    fn reactions_are_shown_by_count_then_by_who_reached_it_first() {
+        // A, B, B, A: B reached two first.
+        let groups = shown_order(vec![group("A", &[1, 4]), group("B", &[2, 3])]);
+        assert_eq!(keys(&groups), ["B", "A"]);
+        // One each: who came first.
+        let groups = shown_order(vec![group("A", &[2]), group("B", &[1])]);
+        assert_eq!(keys(&groups), ["B", "A"]);
+        // The most given first, whenever it was given.
+        let groups = shown_order(vec![group("A", &[1]), group("B", &[2, 3])]);
+        assert_eq!(keys(&groups), ["B", "A"]);
+    }
+
+    #[test]
+    fn the_order_does_not_depend_on_how_the_groups_arrive() {
+        let one = shown_order(vec![
+            group("A", &[1, 4]),
+            group("B", &[2, 3]),
+            group("C", &[5]),
+        ]);
+        let other = shown_order(vec![
+            group("C", &[5]),
+            group("B", &[2, 3]),
+            group("A", &[1, 4]),
+        ]);
+        assert_eq!(keys(&one), keys(&other));
+    }
 
     #[test]
     fn a_caption_is_a_body_other_than_the_file_name() {

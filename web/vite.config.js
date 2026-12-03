@@ -12,10 +12,21 @@ import buildConfig from './build.config.ts';
 // leading directories so the files land where the app asks for them.
 const copyFiles = {
   targets: [
+    // Element Call, without its source maps (they would only add to the
+    // deployment), and with our config.json beside its index.html: it pins
+    // the call signaling to compatibility mode, which every homeserver takes.
     {
-      src: 'node_modules/@element-hq/element-call-embedded/dist/**/*',
+      src: [
+        'node_modules/@element-hq/element-call-embedded/dist/**/*',
+        '!node_modules/@element-hq/element-call-embedded/dist/**/*.map',
+      ],
       dest: 'public/element-call',
       rename: { stripBase: 4 },
+    },
+    {
+      src: 'element-call/config.json',
+      dest: 'public/element-call',
+      rename: { stripBase: true },
     },
     {
       src: 'node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs',

@@ -6,8 +6,9 @@ use serde_json::Value;
 use ts_rs::{TS, TypeVisitor};
 
 use crate::{
-    accounts::*, auth::*, common::*, crypto::*, devices::*, media::*, notifications::*, profile::*,
-    rooms::*, search::*, session::Session, timeline::*, typescript::Collector, verification::*,
+    accounts::*, auth::*, calls::*, common::*, crypto::*, devices::*, media::*, notifications::*,
+    presence::*, profile::*, rooms::*, search::*, session::Session, timeline::*,
+    typescript::Collector, verification::*,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -361,6 +362,17 @@ commands! {
     "search.reset" => SearchReset(ResetIndexParams) -> (), Account;
     /// Turns indexing on this device on or off.
     "search.setIndexing" => SearchSetIndexing(SetIndexingParams) -> (), Account;
+    /// Asks the homeserver whether the account is still in a room the
+    /// backend has as joined, and if it is not, records the room as left or
+    /// banned, as the sync would have. For the room on screen, which the UI
+    /// asks about from time to time: some homeservers never tell the sync
+    /// that the account was kicked or banned. A room command the homeserver
+    /// refuses in a way that may mean the same is followed by this check
+    /// without being asked. Asks nothing while the room is being checked or
+    /// within half a minute of its last check, while the account is offline,
+    /// or while the homeserver limits these reads; a refusal alone hides a
+    /// room only when two checks in a row, half a minute apart, find it.
+    "room.checkMembership" => RoomCheckMembership(RoomParams) -> (), Account;
 
     "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
     /// Opens the account's recovery with its key or passphrase: this device
@@ -506,6 +518,20 @@ commands! {
 
     /// What the homeserver offers, as its `/versions` answer says.
     "homeserver.features" => HomeserverFeaturesOf(Empty) -> HomeserverFeatures, Account;
+    /// Hands the driver of a call one message of its widget. A few the
+    /// backend answers itself: the RTC transports (from `call.transports`),
+    /// avatars (as checked thumbnails), and LiveKit token requests for
+    /// another room (refused). Fails `not_found` when the call is over.
+    "call.fromWidget" => CallFromWidget(FromWidgetParams) -> (), Account;
+    /// The RTC transports a call of the account can use.
+    "call.transports" => CallTransports(Empty) -> RtcTransports, Account;
+    /// The devices in the running call whose call server only older
+    /// versions of Element Call can get media through. Only for the window
+    /// whose stream runs the call; fails `not_found` for any other.
+    "call.oldServers" => CallOldServers(CallRefParams) -> OldCallServers, Account;
+    /// Declines a call that rings: it stops ringing on every device of the
+    /// account's, and the caller learns of it.
+    "call.decline" => CallDecline(DeclineParams) -> (), Account;
     "raw.request" => RawRequest(RawRequestParams) -> Json, Account;
 }
 
@@ -531,6 +557,9 @@ streams! {
     "roomState" => RoomState(RoomStateParams) -> Shape::Keyed { key: "stateKey" }, RoomStateEvent, Account;
     /// The users typing in a room, without the account itself.
     "typing" => Typing(RoomParams) -> Shape::Value, Vec<String>, Account;
+    /// What the room's queue waits for before it tries again; `null` while
+    /// it is not stopped. `timeline.retry` starts it at once.
+    "sendQueueWait" => SendQueueWaitStream(RoomParams) -> Shape::Value, Option<SendQueueWait>, Account;
     /// The events of a room that read differently from the moment it is
     /// subscribed: deleted or edited, as sync brings it.
     "eventChanges" => EventChangesStream(RoomParams) -> Shape::Value, EventChanges, Account;
@@ -544,6 +573,10 @@ streams! {
     /// it, again whenever the user's identity or the account's own changes,
     /// and when a verification is done.
     "userVerification" => UserVerificationStream(UserParams) -> Shape::Value, UserVerification, Account;
+    /// Everyone who has read an event or anything after it, the account
+    /// included, in the timeline the event belongs to: a thread's own, or
+    /// the room's live one. Again whenever that changes.
+    "readers" => ReadersStream(ReadersParams) -> Shape::Value, Vec<String>, Account;
     /// The state of the search index: whether it runs, and its rooms.
     "searchIndex" => SearchIndexStream(Empty) -> Shape::Value, IndexState, Account;
     /// The latest event to notify about, once one arrived after the first
@@ -551,4 +584,18 @@ streams! {
     "notifications" => Notifications(Empty) -> Shape::Value, Option<Notification>, Account;
     /// The content of one account data event; `null` while it does not exist.
     "accountData" => AccountData(AccountDataParams) -> Shape::Value, Option<Json>, Account;
+    /// The presence of users shown on screen; see `PresenceParams`. While no
+    /// subscription is open, the backend asks the homeserver nothing.
+    "presence" => PresenceStream(PresenceParams) -> Shape::Keyed { key: "userId" }, UserPresence, Account;
+    /// What the account tells its homeserver about itself. A subscription
+    /// is a window that shows the account, hidden or not: the account is
+    /// online while one is open and the account syncs.
+    "ownPresence" => OwnPresenceStream(Empty) -> Shape::Value, OwnPresence, Account;
+    /// Runs the widget driver of Element Call in a room for as long as the
+    /// stream is open; closing it, or the connection, ends the call's Matrix
+    /// side. One call per account: fails `conflict` while another connection
+    /// has one open.
+    "call" => Call(CallParams) -> Shape::Value, CallUpdate, Account;
+    /// The calls that ring the account now, the oldest first.
+    "incomingCalls" => IncomingCalls(Empty) -> Shape::Value, Vec<IncomingCall>, Account;
 }

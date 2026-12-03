@@ -1,8 +1,10 @@
 //! End-to-end tests of the backend against a real homeserver.
 //!
 //! They run only when `DIRAC_TEST_HOMESERVER` and `DIRAC_TEST_ACCOUNTS` are
-//! set (see `backend/README.md`), with accounts made for the purpose: the
-//! tests create rooms and devices and never clean them up.
+//! set (see `backend/README.md`), with accounts made for the purpose: most
+//! tests create rooms and devices and never clean them up. The presence
+//! tests, and the test of a removed account, have accounts of their own
+//! (`PRESENCE_ACCOUNTS`) and leave them as they found them.
 
 // The SDK's futures nest deeply; matrix-sdk itself raises the limit too.
 #![recursion_limit = "256"]
@@ -3360,12 +3362,322 @@ async fn a_logout_does_not_wait_for_a_sync_that_hangs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A room's queue stopped by a failure it tries again by itself starts at
+/// once on a retry, though sync has not answered since it lost the
+/// homeserver; without a retry, it tries again after its pause and one long
+/// poll without an answer, and says meanwhile what it waits for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_queue_goes_on_without_sync() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let sends_fail = Arc::new(AtomicBool::new(false));
+    let syncs_fail = Arc::new(AtomicBool::new(false));
+    let proxy = {
+        let (sends_fail, syncs_fail) = (sends_fail.clone(), syncs_fail.clone());
+        Proxy::start(&homeserver, move |seen| {
+            let down = json!({ "errcode": "M_UNKNOWN", "error": "down for the test" });
+            let sync = seen.path.ends_with("/sync");
+            let send = seen.method == "PUT" && seen.path.contains("/send/");
+            if (sync && syncs_fail.load(Ordering::SeqCst))
+                || (send && sends_fail.load(Ordering::SeqCst))
+            {
+                Verdict::Answer(503, down)
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let dir = data_dir("queue-without-sync");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    ui.wait(session, "the first sync", |r| {
+        (r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&me),
+            CreateRoomParams {
+                request: json!({ "name": "Outage" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    let waits = ui
+        .subscribe::<p::SendQueueWaitStream>(
+            Some(&me),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    assert!(ui.replica(waits).value.is_null(), "nothing waits yet");
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let failed = |body: &'static str| {
+        move |r: &support::Replica| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, text)| {
+                    *text == body
+                        && item["sendState"]["t"] == "failed"
+                        && item["sendState"]["recoverable"] == true
+                })
+                .and_then(|(item, _)| item["id"].as_str().map(str::to_owned))
+        }
+    };
+    let sent = |body: &'static str| {
+        move |r: &support::Replica| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, text)| *text == body && item["eventId"].is_string())
+                .map(|_| ())
+        }
+    };
+
+    // The homeserver stops answering sync and taking messages.
+    syncs_fail.store(true, Ordering::SeqCst);
+    sends_fail.store(true, Ordering::SeqCst);
+    ui.wait(session, "sync to lose the homeserver", |r| {
+        matches!(r.value["sync"].as_str(), Some("error" | "offline")).then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineSend>(Some(&me), send("first"))
+        .await;
+    let item_id = ui
+        .wait(timeline, "the first to fail for now", failed("first"))
+        .await;
+    ui.wait(waits, "the wait to be shown", |r| {
+        r.value["until"].is_u64().then_some(())
+    })
+    .await;
+
+    // It takes messages again; sync still gets no answer. A retry sends at
+    // once, long before the pause and the wait for sync would end.
+    sends_fail.store(false, Ordering::SeqCst);
+    let retried = std::time::Instant::now();
+    ui.request::<p::TimelineRetry>(
+        Some(&me),
+        ItemParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id,
+        },
+    )
+    .await;
+    ui.wait(timeline, "the first to be sent", sent("first"))
+        .await;
+    assert!(
+        retried.elapsed() < std::time::Duration::from_secs(20),
+        "the retry waited {:?}",
+        retried.elapsed()
+    );
+    ui.wait(waits, "the wait to end", |r| {
+        r.value.is_null().then_some(())
+    })
+    .await;
+
+    // Without a retry, the queue waits out its pause, then waits for sync,
+    // and says so, and then tries anyway.
+    sends_fail.store(true, Ordering::SeqCst);
+    ui.request::<p::TimelineSend>(Some(&me), send("second"))
+        .await;
+    ui.wait(timeline, "the second to fail for now", failed("second"))
+        .await;
+    ui.wait(waits, "the wait for the homeserver", |r| {
+        (r.value["forHomeserver"] == true).then_some(())
+    })
+    .await;
+    sends_fail.store(false, Ordering::SeqCst);
+    ui.wait(
+        timeline,
+        "the second to be sent without a retry",
+        sent("second"),
+    )
+    .await;
+    // Every sync since the outage began got the proxy's 503.
+    ui.wait(waits, "the wait to end", |r| {
+        r.value.is_null().then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Waits until the member list has a user under a membership.
 async fn membership(ui: &mut Ui, members: u32, user_id: &str, wanted: &'static str) {
     ui.wait(members, wanted, |r| {
         (r.keyed.get(user_id)?["membership"] == wanted).then_some(())
     })
     .await
+}
+
+/// A kick or a ban takes the room away from an account that has it open,
+/// also on a homeserver whose sync never says so (Continuwuity): when the UI
+/// checks the room on screen, and when something the account does there is
+/// refused. Where the account may not read its own leave or ban
+/// (Continuwuity), two checks half a minute apart are needed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_account_loses_the_room_it_has_open() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // The first two presence accounts, which no test but the first presence
+    // test uses: one at a time, each leaving nothing behind.
+    assert!(
+        accounts.len() >= 15,
+        "this test needs the presence tests' accounts"
+    );
+    let _turn = FIRST_PRESENCE_ACCOUNTS.lock().await;
+    let (boss_account, me_account) = (
+        &accounts[PRESENCE_ACCOUNTS.start],
+        &accounts[PRESENCE_ACCOUNTS.start + 1],
+    );
+    let mut clean = CleanUp::new(&homeserver, &[boss_account, me_account]);
+    let dir = clean.dir("removed");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let boss = login(&mut ui, &homeserver, boss_account).await;
+    let me = login(&mut ui, &homeserver, me_account).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+
+    // Kicked or banned, found by the check of the room on screen (the room
+    // idle) or by a message that the homeserver refuses.
+    let cases = [
+        ("Porch", "kick", "check"),
+        ("Gate", "ban", "check"),
+        ("Bench", "ban", "send"),
+        ("Yard", "kick", "send"),
+    ];
+    let mut room_ids = Vec::new();
+    for (name, _, _) in cases {
+        let room_id = ui
+            .request::<p::RoomCreate>(
+                Some(&boss),
+                CreateRoomParams {
+                    request: json!({ "name": name, "preset": "private_chat", "invite": [me] }),
+                },
+            )
+            .await
+            .room_id;
+        // Joined from the invitation, as a user would: a join that overtakes
+        // the invitation on its way through the sync is turned back into an
+        // invitation by it on Continuwuity, which never sends the join after.
+        ui.wait(rooms, "the invitation", |r| {
+            r.keyed.get(&room_id).map(|_| ())
+        })
+        .await;
+        ui.request::<p::RoomJoin>(
+            Some(&me),
+            JoinParams {
+                id_or_alias: room_id.clone(),
+                via: vec![],
+            },
+        )
+        .await;
+        ui.wait(rooms, "the room joined", |r| {
+            (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+        })
+        .await;
+        room_ids.push(room_id);
+    }
+    // Past the first comparison of every room with the homeserver's list,
+    // which would find these too, and the next is minutes away.
+    tokio::time::sleep(std::time::Duration::from_secs(25)).await;
+
+    for ((name, how, found_by), room_id) in cases.iter().zip(&room_ids) {
+        let open = ui
+            .subscribe::<p::Timeline>(Some(&me), live_timeline(room_id))
+            .await;
+        let action = MemberActionParams {
+            room_id: room_id.clone(),
+            user_id: me.clone(),
+            reason: Some("closing time".to_owned()),
+        };
+        if *how == "kick" {
+            ui.request::<p::RoomKick>(Some(&boss), action).await;
+        } else {
+            ui.request::<p::RoomBan>(Some(&boss), action).await;
+        }
+        if *found_by == "check" {
+            ui.request::<p::RoomCheckMembership>(
+                Some(&me),
+                RoomParams {
+                    room_id: room_id.clone(),
+                },
+            )
+            .await;
+        } else {
+            // Queued at once; the homeserver refuses it in the background.
+            ui.request::<p::TimelineSend>(
+                Some(&me),
+                SendParams {
+                    room_id: room_id.clone(),
+                    focus: Focus::Live,
+                    content: json!({ "msgtype": "m.text", "body": "still here?" }),
+                    event_type: None,
+                    reply_to: None,
+                    txn_id: None,
+                },
+            )
+            .await;
+        }
+        // Then checked as the UI checks the room on screen, half a minute
+        // after each answer, until the room is no longer joined.
+        let what = format!("{name} to be no longer joined after the {how}");
+        let not_joined = |r: &support::Replica| match r.keyed.get(room_id) {
+            Some(room) if room["membership"] == "joined" => None,
+            Some(room) => Some(room["membership"].as_str().unwrap_or("").to_owned()),
+            None => Some("gone".to_owned()),
+        };
+        let mut found = None;
+        for _ in 0..4 {
+            let next = std::time::Duration::from_secs(31);
+            if let Ok(membership) =
+                tokio::time::timeout(next, ui.wait(rooms, &what, &not_joined)).await
+            {
+                found = Some(membership);
+                break;
+            }
+            ui.request::<p::RoomCheckMembership>(
+                Some(&me),
+                RoomParams {
+                    room_id: room_id.clone(),
+                },
+            )
+            .await;
+        }
+        let membership = found.unwrap_or_else(|| panic!("timed out waiting for {what}"));
+        assert!(
+            ["left", "banned", "gone"].contains(&membership.as_str()),
+            "{name}: {membership}"
+        );
+        ui.unsubscribe(open);
+    }
+
+    backend.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4664,7 +4976,7 @@ async fn the_thread_list_does_not_wait_long_for_the_homeserver() {
     let refusing = refuse_relations.clone();
     let proxy = Proxy::start(&homeserver, move |seen| {
         if seen.path.ends_with("/threads") {
-            Verdict::Hold
+            Verdict::Hang
         } else if seen.path.contains("/relations/")
             && refusing.load(std::sync::atomic::Ordering::SeqCst)
         {
@@ -11058,4 +11370,1436 @@ async fn measure_a_large_backup_restore() {
     second_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&first_dir);
     let _ = std::fs::remove_dir_all(&second_dir);
+}
+
+fn presence_of(r: &support::Replica, user: &str) -> Option<String> {
+    r.keyed
+        .get(user)
+        .and_then(|p| p["presence"].as_str())
+        .map(str::to_owned)
+}
+
+/// Whether the homeserver is Tuwunel, whose sliding sync tells the
+/// account's presence by itself, so that Dirac tells it nothing.
+async fn is_tuwunel(homeserver: &str) -> bool {
+    match matrix_sdk::reqwest::get(format!("{homeserver}/_tuwunel/server_version")).await {
+        Ok(answer) if answer.status().is_success() => {
+            answer.text().await.is_ok_and(|t| t.contains("Tuwunel"))
+        }
+        _ => false,
+    }
+}
+
+/// A proxy's answer for a homeserver that is not Tuwunel.
+fn not_tuwunel() -> Verdict {
+    Verdict::Answer(
+        404,
+        json!({ "errcode": "M_UNRECOGNIZED", "error": "Not found" }),
+    )
+}
+
+/// The accounts only the presence tests use, one test each (the others
+/// share accounts 0 to 9), and the test of a removed account, which takes
+/// turns with the first: another test's sessions and rooms would change
+/// what they count, and theirs what the others see.
+const PRESENCE_ACCOUNTS: std::ops::Range<usize> = 10..15;
+
+/// Held by each test that uses the first two presence accounts: the first
+/// presence test, and the test of a removed account (live accounts stop at
+/// fifteen). Each leaves nothing behind for the other.
+static FIRST_PRESENCE_ACCOUNTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Leaves nothing of a test on its accounts and disk, however the test
+/// ends: every room left and forgotten, every session signed out, every
+/// data directory removed. Declared first, it runs last, once the backend
+/// is gone. Only for accounts no other test uses at the same time.
+struct CleanUp {
+    homeserver: String,
+    accounts: Vec<support::TestAccount>,
+    dirs: Vec<std::path::PathBuf>,
+}
+
+impl CleanUp {
+    fn new(homeserver: &str, accounts: &[&support::TestAccount]) -> Self {
+        Self {
+            homeserver: homeserver.to_owned(),
+            accounts: accounts.iter().map(|a| (*a).clone()).collect(),
+            dirs: Vec::new(),
+        }
+    }
+
+    fn dir(&mut self, name: &str) -> std::path::PathBuf {
+        let dir = data_dir(name);
+        self.dirs.push(dir.clone());
+        dir
+    }
+}
+
+impl Drop for CleanUp {
+    fn drop(&mut self) {
+        let (homeserver, accounts) = (self.homeserver.clone(), self.accounts.clone());
+        let failed: Vec<String> = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async move {
+                let mut failed = Vec::new();
+                for account in &accounts {
+                    if let Err(error) = clean_account(&homeserver, account).await {
+                        failed.push(format!("could not clean up {}: {error}", account.user));
+                    }
+                }
+                failed
+            })
+        });
+        for dir in &self.dirs {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        // A test that passed fails when it left something behind; one that
+        // failed already says why.
+        if !failed.is_empty() {
+            if std::thread::panicking() {
+                eprintln!("{failed:?}");
+            } else {
+                panic!("{failed:?}");
+            }
+        }
+    }
+}
+
+/// Leaves and forgets every room of the account, and signs out every one of
+/// its sessions; any request the homeserver refuses is an error. Never
+/// panics: it runs while a failed test unwinds.
+async fn clean_account(homeserver: &str, account: &support::TestAccount) -> Result<(), String> {
+    let http = matrix_sdk::reqwest::Client::new();
+    let call =
+        |method: matrix_sdk::reqwest::Method, path: String, token: Option<String>, body: Value| {
+            let what = format!("{method} {path}");
+            let mut request = http
+                .request(method, format!("{homeserver}/_matrix/client/v3{path}"))
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
+            }
+            async move {
+                // A limit (Synapse's on logins) is waited out.
+                let mut tries = 0;
+                let (status, body) = loop {
+                    let answer = request
+                        .try_clone()
+                        .expect("a body in memory")
+                        .send()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let status = answer.status().as_u16();
+                    let bytes = answer.bytes().await.map_err(|e| e.to_string())?;
+                    let body = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+                    tries += 1;
+                    if status != 429 || tries == 5 {
+                        break (status, body);
+                    }
+                    let wait = body["retry_after_ms"].as_u64().unwrap_or(1_000);
+                    tokio::time::sleep(std::time::Duration::from_millis(wait + 100)).await;
+                };
+                // The homeserver asks for the password again to sign out
+                // other sessions: the caller answers that.
+                if (200..300).contains(&status) || (status == 401 && body["session"].is_string()) {
+                    Ok::<_, String>((status, body))
+                } else {
+                    Err(format!("{what}: {status} {body}"))
+                }
+            }
+        };
+    use matrix_sdk::reqwest::Method;
+    let identifier = json!({ "type": "m.id.user", "user": account.user });
+    let (_, login) = call(
+        Method::POST,
+        "/login".to_owned(),
+        None,
+        json!({ "type": "m.login.password", "identifier": identifier, "password": account.password }),
+    )
+    .await?;
+    let token = login["access_token"]
+        .as_str()
+        .ok_or_else(|| format!("no login: {login}"))?
+        .to_owned();
+    let (_, rooms) = call(
+        Method::GET,
+        "/joined_rooms".to_owned(),
+        Some(token.clone()),
+        json!({}),
+    )
+    .await?;
+    for room in rooms["joined_rooms"].as_array().into_iter().flatten() {
+        let room = room
+            .as_str()
+            .unwrap_or_default()
+            .replace('!', "%21")
+            .replace(':', "%3A");
+        call(
+            Method::POST,
+            format!("/rooms/{room}/leave"),
+            Some(token.clone()),
+            json!({}),
+        )
+        .await?;
+        call(
+            Method::POST,
+            format!("/rooms/{room}/forget"),
+            Some(token.clone()),
+            json!({}),
+        )
+        .await?;
+    }
+    // Every other session goes, with the password if the homeserver asks.
+    let (_, devices) = call(
+        Method::GET,
+        "/devices".to_owned(),
+        Some(token.clone()),
+        json!({}),
+    )
+    .await?;
+    let others: Vec<Value> = devices["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["device_id"] != login["device_id"])
+        .map(|d| d["device_id"].clone())
+        .collect();
+    if !others.is_empty() {
+        let (status, asked) = call(
+            Method::POST,
+            "/delete_devices".to_owned(),
+            Some(token.clone()),
+            json!({ "devices": others }),
+        )
+        .await?;
+        if status == 401 {
+            let auth = json!({
+                "type": "m.login.password",
+                "identifier": identifier,
+                "password": account.password,
+                "session": asked["session"],
+            });
+            let (status, _) = call(
+                Method::POST,
+                "/delete_devices".to_owned(),
+                Some(token.clone()),
+                json!({ "devices": others, "auth": auth }),
+            )
+            .await?;
+            if status == 401 {
+                return Err("the password was refused for signing out".to_owned());
+            }
+        }
+    }
+    call(Method::POST, "/logout".to_owned(), Some(token), json!({})).await?;
+    Ok(())
+}
+
+/// Presence requests that passed a proxy.
+fn presence_requests(proxy: &Proxy) -> usize {
+    proxy.count("/presence/")
+}
+
+/// The most requests in any span of `span` among `times`.
+fn most_within(times: &[std::time::Instant], span: std::time::Duration) -> usize {
+    times
+        .iter()
+        .map(|start| {
+            times
+                .iter()
+                .filter(|t| **t >= *start && t.duration_since(*start) < span)
+                .count()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn presence_follows_another_account_and_stops_when_hidden() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= 15,
+        "the presence tests need fifteen accounts"
+    );
+    let _turn = FIRST_PRESENCE_ACCOUNTS.lock().await;
+    let viewer_account = &accounts[PRESENCE_ACCOUNTS.start];
+    let other_account = &accounts[PRESENCE_ACCOUNTS.start + 1];
+    let mut clean = CleanUp::new(&homeserver, &[viewer_account, other_account]);
+    let dir = clean.dir("presence");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    // Everything the viewer sends passes the proxy, which counts it.
+    let proxy = Proxy::start(&homeserver, |_| Verdict::Forward).await;
+    let viewer = login(&mut ui, &proxy.url, viewer_account).await;
+    // The other account's requests pass a proxy of their own.
+    let other_proxy = Proxy::start(&homeserver, |_| Verdict::Forward).await;
+    let other = login(&mut ui, &other_proxy.url, other_account).await;
+    let tuwunel = is_tuwunel(&homeserver).await;
+    let continuwuity =
+        matrix_sdk::reqwest::get(format!("{homeserver}/_continuwuity/server_version"))
+            .await
+            .is_ok_and(|a| a.status().is_success());
+
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&viewer),
+            CreateRoomParams {
+                request: json!({ "name": "Who is around", "invite": [other.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    let other_rooms = ui.subscribe::<p::Rooms>(Some(&other), Empty {}).await;
+    ui.wait(other_rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&other),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let viewer_rooms = ui.subscribe::<p::Rooms>(Some(&viewer), Empty {}).await;
+    ui.wait(viewer_rooms, "the room on the viewer's side", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+
+    // A window shows the other account: it is online.
+    let other_window = ui
+        .subscribe::<p::OwnPresenceStream>(Some(&other), Empty {})
+        .await;
+    ui.wait(other_window, "the other account told it is online", |r| {
+        (r.value["presence"] == "online").then_some(())
+    })
+    .await;
+
+    // The viewer opens the member list, with the other account's row in
+    // view.
+    let viewer_window = ui
+        .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
+        .await;
+    let list = ui
+        .subscribe::<p::PresenceStream>(
+            Some(&viewer),
+            p::presence::PresenceParams {
+                room_id: Some(room_id.clone()),
+                users: vec![],
+            },
+        )
+        .await;
+    let row = ui
+        .subscribe::<p::PresenceStream>(
+            Some(&viewer),
+            p::presence::PresenceParams {
+                room_id: None,
+                users: vec![other.clone()],
+            },
+        )
+        .await;
+    let opened = std::time::Instant::now();
+    ui.wait(row, "the other account online", |r| {
+        (presence_of(r, &other).as_deref() == Some("online")).then_some(())
+    })
+    .await;
+    // The viewer's own row shows it online, as the homeserver answers for
+    // it: on Tuwunel too, whose sync went out saying offline before the
+    // window showed the account.
+    ui.wait(list, "the list shows both members online", |r| {
+        (presence_of(r, &other).as_deref() == Some("online")
+            && presence_of(r, &viewer).as_deref() == Some("online"))
+        .then_some(())
+    })
+    .await;
+    eprintln!("online seen {:?} after opening", opened.elapsed());
+
+    // The other account's window is hidden, or nobody uses it, for longer
+    // than Synapse keeps a device it does not hear from: still online, as
+    // Dirac 1.9 was while it synced. Nothing tells the backend a window is
+    // hidden; its subscription stays.
+    let puts = || other_proxy.count("PUT /_matrix/client/v3/presence/");
+    let told_before = puts();
+    tokio::time::sleep(std::time::Duration::from_secs(70)).await;
+    let checked = std::time::Instant::now();
+    ui.wait(row, "the other account still online, checked again", |r| {
+        let item = r.keyed.get(&other)?;
+        (item["presence"] == "online" && !item["stale"].as_bool().unwrap_or(false)).then_some(())
+    })
+    .await;
+    assert!(checked.elapsed() < std::time::Duration::from_secs(35));
+    if tuwunel {
+        // Told once, when the window first showed the account; its sync
+        // says it is online since, and Dirac tells nothing more.
+        assert_eq!(told_before, 1, "{:?}", other_proxy.lines("/presence/"));
+        assert_eq!(puts(), 1, "{:?}", other_proxy.lines("/presence/"));
+    } else {
+        assert!(
+            puts() >= told_before + 2,
+            "the heartbeat: {:?}",
+            other_proxy.lines("/presence/")
+        );
+    }
+
+    // No window: nothing more is told, offline included; the homeserver's
+    // own timeout takes the account offline (Synapse's in about half a
+    // minute; Tuwunel and Continuwuity take minutes, as for Dirac 1.9).
+    ui.unsubscribe(other_window);
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let told_last = puts();
+    let left = std::time::Instant::now();
+    if !tuwunel && !continuwuity {
+        ui.until_within(
+            std::time::Duration::from_secs(120),
+            "the other account offline",
+            |ui| (presence_of(ui.replica(row), &other).as_deref() == Some("offline")).then_some(()),
+        )
+        .await;
+        eprintln!("offline seen {:?} after the window closed", left.elapsed());
+    } else {
+        tokio::time::sleep(std::time::Duration::from_secs(40)).await;
+    }
+    assert_eq!(puts(), told_last, "{:?}", other_proxy.lines("/presence/"));
+
+    // Every check kept to the pace.
+    let checks = proxy.times("GET /_matrix/client/v3/presence/");
+    assert!(most_within(&checks, std::time::Duration::from_secs(1)) <= 5);
+    assert!(
+        most_within(&checks, std::time::Duration::from_secs(60)) <= 5 + 6,
+        "{} checks in a minute",
+        most_within(&checks, std::time::Duration::from_secs(60))
+    );
+
+    // The viewer's last window closes: its streams close, and nothing more
+    // about presence is sent, the account's own state included.
+    ui.unsubscribe(row);
+    ui.unsubscribe(list);
+    ui.unsubscribe(viewer_window);
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    let before = presence_requests(&proxy);
+    let syncs = proxy.count("sync");
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    assert_eq!(
+        presence_requests(&proxy),
+        before,
+        "a hidden page asks nothing: {:?}",
+        proxy.lines("/presence/")
+    );
+    assert!(proxy.count("sync") > syncs, "the sync goes on");
+    eprintln!(
+        "presence requests while open: {before}, while hidden for a minute: 0; {:?}",
+        proxy.lines("/presence/")
+    );
+}
+
+/// One pause covers every presence request of the account: a limit on a
+/// member check holds the checks, and the heartbeat's change when its read
+/// was out at the time; the homeserver's discovery is asked again after a
+/// limit; a delay given only in the `Retry-After` header counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn presence_checks_pause_while_the_homeserver_limits_them() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= 15,
+        "the presence tests need fifteen accounts"
+    );
+    let account = &accounts[PRESENCE_ACCOUNTS.start + 2];
+    let mut clean = CleanUp::new(&homeserver, &[account]);
+    let limited = |seconds: u64| {
+        Verdict::AnswerWith(
+            429,
+            vec![("Retry-After", seconds.to_string())],
+            json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "Slow down" }),
+        )
+    };
+
+    // The homeserver's discovery is limited once: it is asked again when the
+    // pause is over, and nothing about presence goes out before.
+    {
+        let dir = clean.dir("presence-limited-discovery");
+        let backend = start(&dir).await;
+        let mut ui = Ui::connect(&backend);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let proxy = Proxy::start(&homeserver, move |seen| {
+            if seen.path.starts_with("/_tuwunel/") && count.fetch_add(1, SeqCst) == 0 {
+                limited(5)
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await;
+        let viewer = login(&mut ui, &proxy.url, account).await;
+        // In a room: Continuwuity tells nothing of an account in none.
+        ui.request::<p::RoomCreate>(
+            Some(&viewer),
+            CreateRoomParams {
+                request: json!({ "name": "Slow down" }),
+            },
+        )
+        .await;
+        let window = ui
+            .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
+            .await;
+        ui.wait(window, "online", |r| {
+            (r.value["presence"] == "online" || r.value["disabled"] == true).then_some(())
+        })
+        .await;
+        let discovery = proxy.times("/_tuwunel/");
+        assert_eq!(discovery.len(), 2, "{:?}", proxy.lines("/_tuwunel/"));
+        assert!(
+            discovery[1].duration_since(discovery[0]) >= std::time::Duration::from_millis(4900)
+        );
+        let presence = proxy.times("/presence/");
+        assert!(
+            presence.iter().all(|t| *t > discovery[1]),
+            "{:?}",
+            proxy.lines("")
+        );
+        if is_tuwunel(&homeserver).await {
+            // Found to be Tuwunel after all: told once, then the sync.
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            assert_eq!(
+                proxy.count("PUT /_matrix/client/v3/presence/"),
+                1,
+                "{:?}",
+                proxy.lines("/presence/")
+            );
+        }
+    }
+
+    // The heartbeat's read is held while a member check is limited: the
+    // read is followed by no change until the pause is over, and the
+    // checks wait for it.
+    let dir = clean.dir("presence-limited");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let limiting = Arc::new(AtomicBool::new(true));
+    let hold = Arc::new(AtomicBool::new(false));
+    let (limits, holds) = (limiting.clone(), hold.clone());
+    let proxy = Proxy::start(&homeserver, move |seen| {
+        if seen.path.starts_with("/_tuwunel/") {
+            // The heartbeat, on Tuwunel too.
+            not_tuwunel()
+        } else if !seen.path.contains("/presence/") || seen.method == "PUT" {
+            Verdict::Forward
+        } else if !seen.path.contains("nobody-") {
+            if holds.swap(false, SeqCst) {
+                Verdict::Hold(std::time::Duration::from_secs(4))
+            } else {
+                Verdict::Forward
+            }
+        } else if limits.load(SeqCst) {
+            limited(12)
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let viewer = login(&mut ui, &proxy.url, account).await;
+    let server = viewer.split_once(':').unwrap().1.to_owned();
+    let users: Vec<String> = (0..8).map(|n| format!("@nobody-{n}:{server}")).collect();
+    // Online, and read back once: the checks of others wait for that.
+    let window = ui
+        .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
+        .await;
+    ui.wait(window, "online", |r| {
+        (r.value["presence"] == "online").then_some(())
+    })
+    .await;
+    let own_reads = || proxy.count("GET /_matrix/client/v3/presence/");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while own_reads() < 2 {
+        assert!(std::time::Instant::now() < deadline, "no read back");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // The next heartbeat's read is held.
+    hold.store(true, SeqCst);
+    let held_at = presence_requests(&proxy);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    while presence_requests(&proxy) == held_at {
+        assert!(std::time::Instant::now() < deadline, "no heartbeat");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let shown = ui
+        .subscribe::<p::PresenceStream>(
+            Some(&viewer),
+            p::presence::PresenceParams {
+                room_id: None,
+                users: users.clone(),
+            },
+        )
+        .await;
+    tokio::time::sleep(std::time::Duration::from_secs(9)).await;
+    assert_eq!(
+        presence_requests(&proxy),
+        held_at + 2,
+        "the read, one limited check, then a pause: {:?}",
+        proxy.lines("/presence/")
+    );
+    limiting.store(false, SeqCst);
+    // After the pause the checks go on, and every user gets an answer
+    // (nobody shares a room with these: their presence is unknown).
+    ui.wait(shown, "every user answered after the pause", |r| {
+        users
+            .iter()
+            .all(|u| presence_of(r, u).as_deref() == Some("unknown"))
+            .then_some(())
+    })
+    .await;
+    let lines = proxy.lines("/presence/");
+    let lines = &lines[held_at..];
+    let paused = lines[1].0 + std::time::Duration::from_millis(11_900);
+    assert!(
+        lines[2..].iter().all(|(at, _)| *at >= paused),
+        "the delay in the header: {lines:?}"
+    );
+    // The header's 12 s, not the 30 s of a limit that gives no delay.
+    assert!(
+        lines[2].0 < lines[1].0 + std::time::Duration::from_secs(25),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_homeserver_without_presence_costs_one_look() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= 15,
+        "the presence tests need fifteen accounts"
+    );
+    let account = &accounts[PRESENCE_ACCOUNTS.start + 3];
+    let mut clean = CleanUp::new(&homeserver, &[account]);
+    // Synapse with presence off answers every read with a bare `offline`
+    // and takes every change without keeping it; Tuwunel and Continuwuity
+    // refuse both. The third time, the account's first two changes fail
+    // (a homeserver in trouble): the checks wait for them all the same.
+    for (synapse_like, failing) in [(true, 0), (false, 0), (true, 2)] {
+        let dir = clean.dir(match (synapse_like, failing) {
+            (true, 0) => "presence-off-synapse",
+            (false, _) => "presence-off-refused",
+            (true, _) => "presence-off-synapse-failing",
+        });
+        let backend = start(&dir).await;
+        let mut ui = Ui::connect(&backend);
+        let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let proxy = Proxy::start(&homeserver, move |seen| {
+            if seen.path.starts_with("/_tuwunel/") && synapse_like {
+                not_tuwunel()
+            } else if !seen.path.contains("/presence/") {
+                Verdict::Forward
+            } else if seen.method == "PUT"
+                && changes.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < failing
+            {
+                Verdict::Answer(500, json!({ "errcode": "M_UNKNOWN", "error": "Try again" }))
+            } else if !synapse_like {
+                Verdict::Answer(
+                    403,
+                    json!({ "errcode": "M_FORBIDDEN", "error": "Presence is disabled on this server" }),
+                )
+            } else if seen.method == "PUT" {
+                Verdict::Answer(200, json!({}))
+            } else {
+                Verdict::Answer(200, json!({ "presence": "offline" }))
+            }
+        })
+        .await;
+        let viewer = login(&mut ui, &proxy.url, account).await;
+        let server = viewer.split_once(':').unwrap().1.to_owned();
+        let window = ui
+            .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
+            .await;
+        let mut users: Vec<String> = (0..8).map(|n| format!("@nobody-{n}:{server}")).collect();
+        users.push(viewer.clone());
+        let shown = ui
+            .subscribe::<p::PresenceStream>(
+                Some(&viewer),
+                p::presence::PresenceParams {
+                    room_id: None,
+                    users,
+                },
+            )
+            .await;
+        ui.wait(window, "presence found off", |r| {
+            (r.value["disabled"] == true).then_some(())
+        })
+        .await;
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        // The account itself shows no presence: nothing made up from what
+        // it told stays once the homeserver is found to keep none.
+        let own = presence_of(ui.replica(shown), &viewer);
+        assert!(own.as_deref().is_none_or(|p| p == "unknown"), "{own:?}");
+        // Read the account's own, tell it, read it back; or one refusal.
+        // Every failed change costs a read and the change again.
+        let expected = if synapse_like { 3 + 2 * failing } else { 1 };
+        assert_eq!(
+            presence_requests(&proxy),
+            expected,
+            "{:?}",
+            proxy.lines("/presence/")
+        );
+    }
+}
+
+/// A session of a test account outside Dirac, as another client of the
+/// account's would be. It logs out when it ends, however the test ends.
+struct OtherClient {
+    homeserver: String,
+    token: String,
+    user_id: String,
+    http: matrix_sdk::reqwest::Client,
+}
+
+impl OtherClient {
+    async fn login(homeserver: &str, account: &support::TestAccount) -> Self {
+        let http = matrix_sdk::reqwest::Client::new();
+        let answer = json_of(
+            http.post(format!("{homeserver}/_matrix/client/v3/login"))
+                .header("Content-Type", "application/json")
+                .body(
+                    json!({
+                        "type": "m.login.password",
+                        "identifier": { "type": "m.id.user", "user": account.user },
+                        "password": account.password,
+                        "initial_device_display_name": "Another client",
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .expect("the other client logs in"),
+        )
+        .await;
+        Self {
+            homeserver: homeserver.to_owned(),
+            token: answer["access_token"].as_str().expect("a token").to_owned(),
+            user_id: answer["user_id"].as_str().expect("a user").to_owned(),
+            http,
+        }
+    }
+
+    fn presence_url(&self, user: &str) -> String {
+        format!(
+            "{}/_matrix/client/v3/presence/{}/status",
+            self.homeserver,
+            user.replace('@', "%40").replace(':', "%3A")
+        )
+    }
+
+    async fn presence(&self, user: &str) -> Value {
+        json_of(
+            self.http
+                .get(self.presence_url(user))
+                .bearer_auth(&self.token)
+                .send()
+                .await
+                .expect("a presence read"),
+        )
+        .await
+    }
+
+    /// Changes the account's presence as another client would, waiting out
+    /// a limit: Synapse allows one change of a user's presence in about ten
+    /// seconds, and the backend's heartbeat may just have made one.
+    async fn set_presence(&self, body: Value) {
+        for _ in 0..5 {
+            let answer = self
+                .http
+                .put(self.presence_url(&self.user_id))
+                .bearer_auth(&self.token)
+                .header("Content-Type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .expect("a presence change");
+            if answer.status().as_u16() != 429 {
+                assert!(answer.status().is_success(), "{answer:?}");
+                return;
+            }
+            let wait = json_of(answer).await["retry_after_ms"]
+                .as_u64()
+                .unwrap_or(10_000);
+            tokio::time::sleep(std::time::Duration::from_millis(wait + 100)).await;
+        }
+        panic!("the presence change was limited five times");
+    }
+}
+
+async fn json_of(answer: matrix_sdk::reqwest::Response) -> Value {
+    let bytes = answer.bytes().await.expect("an answer");
+    serde_json::from_slice(&bytes).expect("a JSON answer")
+}
+
+impl Drop for OtherClient {
+    fn drop(&mut self) {
+        let (http, url, token) = (
+            self.http.clone(),
+            format!("{}/_matrix/client/v3/logout", self.homeserver),
+            self.token.clone(),
+        );
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async move {
+                let _ = http
+                    .post(url)
+                    .bearer_auth(token)
+                    .header("Content-Type", "application/json")
+                    .body("{}")
+                    .send()
+                    .await;
+            })
+        });
+    }
+}
+
+/// The account's status message, set in another client while Dirac is in
+/// use, stays on the homeserver: every heartbeat reads it first and is
+/// taken, a heartbeat whose read failed is not sent, a read the homeserver
+/// cannot answer for an account in no room is followed by no change, a
+/// read that comes back once the account is no longer shown is followed by
+/// none either, and signing out tells nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_status_set_elsewhere_stays() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= 15,
+        "the presence tests need fifteen accounts"
+    );
+    let account = &accounts[PRESENCE_ACCOUNTS.start + 4];
+    let mut clean = CleanUp::new(&homeserver, &[account]);
+    let dir = clean.dir("presence-status");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let told: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    let fail_read = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Continuwuity's answer for the presence of an account in no room.
+    let not_found = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let hold_read = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (record, fail, missing, hold) = (
+        told.clone(),
+        fail_read.clone(),
+        not_found.clone(),
+        hold_read.clone(),
+    );
+    let proxy = Proxy::start(&homeserver, move |seen| {
+        use std::sync::atomic::Ordering::SeqCst;
+        if seen.path.starts_with("/_tuwunel/") {
+            // The heartbeat, on Tuwunel too.
+            not_tuwunel()
+        } else if !seen.path.contains("/presence/") {
+            Verdict::Forward
+        } else if seen.method == "PUT" {
+            record.lock().unwrap().push(seen.body.clone());
+            Verdict::Forward
+        } else if missing.load(SeqCst) {
+            Verdict::Answer(
+                404,
+                json!({ "errcode": "M_NOT_FOUND", "error": "Presence not found" }),
+            )
+        } else if fail.swap(false, SeqCst) {
+            Verdict::Answer(500, json!({ "errcode": "M_UNKNOWN", "error": "Try again" }))
+        } else if hold.swap(false, SeqCst) {
+            Verdict::Hold(std::time::Duration::from_secs(3))
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let viewer = login(&mut ui, &proxy.url, account).await;
+    let reads = || proxy.count("GET /_matrix/client/v3/presence/");
+    let puts = || told.lock().unwrap().len();
+
+    // In no room, the homeserver cannot say what the account's presence is
+    // (as Continuwuity cannot): nothing is told, since a change would clear
+    // a status set elsewhere, and it is looked at again a heartbeat later.
+    let window = ui
+        .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
+        .await;
+    tokio::time::sleep(std::time::Duration::from_secs(35)).await;
+    assert!(reads() >= 2, "{:?}", proxy.lines("/presence/"));
+    assert_eq!(puts(), 0, "a change after a read that failed: {:?}", told);
+
+    // In a room, as people are, the same answer can only mean the account
+    // never had presence (Continuwuity's sliding sync gives it none): the
+    // change gives it one, with no status to keep.
+    ui.request::<p::RoomCreate>(
+        Some(&viewer),
+        CreateRoomParams {
+            request: json!({ "name": "Out and about" }),
+        },
+    )
+    .await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    while puts() == 0 {
+        assert!(std::time::Instant::now() < deadline, "no change in a room");
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    assert!(
+        told.lock().unwrap()[0].get("status_msg").is_none(),
+        "{told:?}"
+    );
+    not_found.store(false, std::sync::atomic::Ordering::SeqCst);
+    ui.wait(window, "online", |r| {
+        (r.value["presence"] == "online" || r.value["disabled"] == true).then_some(())
+    })
+    .await;
+    if ui.replica(window).value["disabled"] == true {
+        eprintln!("skipped: the homeserver keeps no presence");
+        return;
+    }
+
+    // Another client of the account sets a status, on the homeserver.
+    let elsewhere = OtherClient::login(&homeserver, account).await;
+    elsewhere
+        .set_presence(json!({ "presence": "online", "status_msg": "Out to lunch" }))
+        .await;
+    let from = told.lock().unwrap().len();
+    let wait_for = |count: usize, within: u64| {
+        let told = told.clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(within);
+        async move {
+            while told.lock().unwrap().len() < count {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no heartbeat in time: {:?}",
+                    told.lock().unwrap()
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+        }
+    };
+    // Three heartbeats, for longer than Synapse keeps the other client's
+    // device without hearing from it: the account is online through Dirac's
+    // heartbeats alone, which the homeserver took, and the status is still
+    // the one set elsewhere.
+    let lines_from = proxy.count("/presence/");
+    wait_for(from + 3, 100).await;
+    {
+        let told = told.lock().unwrap();
+        for body in &told[from..] {
+            assert_eq!(body["presence"], "online", "{told:?}");
+            assert_eq!(body["status_msg"], "Out to lunch", "{told:?}");
+        }
+    }
+    // How long a status set elsewhere could be put back to the one read:
+    // from each read reaching the homeserver to its change reaching it.
+    let lines = proxy.lines("/presence/");
+    let windows: Vec<u128> = lines[lines_from..]
+        .windows(2)
+        .filter(|pair| pair[0].1.starts_with("GET ") && pair[1].1.starts_with("PUT "))
+        .map(|pair| pair[1].0.duration_since(pair[0].0).as_millis())
+        .collect();
+    eprintln!("read to change, per heartbeat (ms): {windows:?}");
+    let seen = elsewhere.presence(&elsewhere.user_id).await;
+    assert_eq!(seen["presence"], "online", "{seen}");
+    assert_eq!(seen["status_msg"], "Out to lunch", "{seen}");
+
+    // A heartbeat whose read fails is not sent: the next read comes first.
+    let failed_at = proxy.count("/presence/");
+    fail_read.store(true, std::sync::atomic::Ordering::SeqCst);
+    let before = told.lock().unwrap().len();
+    wait_for(before + 1, 100).await;
+    let lines = proxy.lines("/presence/");
+    let after_failure: Vec<&str> = lines[failed_at..]
+        .iter()
+        .map(|(_, line)| line.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(after_failure[0], "GET", "{lines:?}");
+    assert_eq!(
+        after_failure[1], "GET",
+        "a write after a failed read: {lines:?}"
+    );
+    let seen = elsewhere.presence(&elsewhere.user_id).await;
+    assert_eq!(seen["status_msg"], "Out to lunch", "{seen}");
+
+    // A read still out when the last window closes is followed by no
+    // change: the account's presence ends with the window.
+    let reads_before = reads();
+    hold_read.store(true, std::sync::atomic::Ordering::SeqCst);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    while reads() == reads_before {
+        assert!(std::time::Instant::now() < deadline, "no read");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let before = puts();
+    ui.unsubscribe(window);
+    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    assert_eq!(puts(), before, "{:?}", proxy.lines("/presence/"));
+    let window = ui
+        .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
+        .await;
+    wait_for(before + 1, 40).await;
+    let _ = window;
+
+    // Signing out tells nothing: the homeserver's own timeout takes the
+    // account offline, as it did for Dirac 1.9.
+    let before = told.lock().unwrap().len();
+    ui.request::<p::AuthLogout>(Some(&viewer), Empty {}).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let told = told.lock().unwrap().clone();
+    assert_eq!(told.len(), before, "{told:?}");
+    let seen = elsewhere.presence(&elsewhere.user_id).await;
+    assert_eq!(seen["status_msg"], "Out to lunch", "{seen}");
+}
+
+/// A member list of a few hundred members on a real homeserver: how fast it
+/// fills and what it costs. Not run by default: it needs a room made for it
+/// (`DIRAC_PRESENCE_ROOM`, a JSON object with the room's `room` ID and the
+/// `viewer` account that is in it, as `DIRAC_TEST_ACCOUNTS` names one). The
+/// list stays open for `DIRAC_PRESENCE_MINUTES` (default 2), then the page is
+/// hidden for as long.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn presence_fills_a_big_room_at_the_pace() {
+    let Some((homeserver, _)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let Ok(fixture) = std::env::var("DIRAC_PRESENCE_ROOM") else {
+        eprintln!("skipped: no DIRAC_PRESENCE_ROOM");
+        return;
+    };
+    let fixture: Value = serde_json::from_str(&fixture).expect("DIRAC_PRESENCE_ROOM is JSON");
+    let room_id = fixture["room"].as_str().unwrap().to_owned();
+    let account: support::TestAccount =
+        serde_json::from_value(fixture["viewer"].clone()).expect("a viewer account");
+    let minutes: u64 = std::env::var("DIRAC_PRESENCE_MINUTES")
+        .ok()
+        .and_then(|m| m.parse().ok())
+        .unwrap_or(2);
+    let dir = data_dir("presence-big");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let proxy = Proxy::start(&homeserver, |_| Verdict::Forward).await;
+    let viewer = login(&mut ui, &proxy.url, &account).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&viewer), Empty {}).await;
+    ui.wait(rooms, "the big room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let members = ui
+        .subscribe::<p::Members>(
+            Some(&viewer),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    let joined = ui
+        .wait(members, "the member list", |r| {
+            let joined: Vec<String> = r
+                .keyed
+                .values()
+                .filter(|m| m["membership"] == "joined")
+                .map(|m| m["userId"].as_str().unwrap().to_owned())
+                .collect();
+            (joined.len() >= 100).then_some(joined)
+        })
+        .await;
+    let window = ui
+        .subscribe::<p::OwnPresenceStream>(Some(&viewer), Empty {})
+        .await;
+    let list = ui
+        .subscribe::<p::PresenceStream>(
+            Some(&viewer),
+            p::presence::PresenceParams {
+                room_id: Some(room_id.clone()),
+                users: vec![],
+            },
+        )
+        .await;
+    // The rows in view.
+    let mut in_view = joined.clone();
+    in_view.sort();
+    in_view.truncate(25);
+    let rows = ui
+        .subscribe::<p::PresenceStream>(
+            Some(&viewer),
+            p::presence::PresenceParams {
+                room_id: None,
+                users: in_view,
+            },
+        )
+        .await;
+    let opened = std::time::Instant::now();
+    let total = joined.len();
+    ui.until_within(
+        std::time::Duration::from_secs(180),
+        "the list filled",
+        |ui| (ui.replica(list).keyed.len() >= total).then_some(()),
+    )
+    .await;
+    let filled = opened.elapsed();
+    let deadline = opened + std::time::Duration::from_secs(60 * minutes);
+    while std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    }
+    let checks = proxy.times("GET /_matrix/client/v3/presence/");
+    let puts = proxy.count("PUT /_matrix/client/v3/presence/");
+    let online = ui
+        .replica(list)
+        .keyed
+        .values()
+        .filter(|p| p["presence"] != "offline" && p["presence"] != "unknown")
+        .count();
+    eprintln!(
+        "{total} members filled in {filled:?}; in {minutes} min: {} checks, {puts} own \
+         presence updates; most checks in a second {}, in a minute after the fill {}; \
+         {online} not offline",
+        checks.len(),
+        most_within(&checks, std::time::Duration::from_secs(1)),
+        most_within(
+            &checks
+                .iter()
+                .copied()
+                .filter(|t| t.duration_since(opened) > filled + std::time::Duration::from_secs(1))
+                .collect::<Vec<_>>(),
+            std::time::Duration::from_secs(60)
+        ),
+    );
+    // The busiest second, request by request.
+    let busiest = checks
+        .iter()
+        .max_by_key(|start| {
+            checks
+                .iter()
+                .filter(|t| {
+                    **t >= **start && t.duration_since(**start) < std::time::Duration::from_secs(1)
+                })
+                .count()
+        })
+        .copied();
+    if let Some(start) = busiest {
+        let lines: Vec<String> = proxy
+            .lines("/presence/")
+            .into_iter()
+            .filter(|(t, _)| {
+                *t >= start && t.duration_since(start) < std::time::Duration::from_secs(1)
+            })
+            .map(|(t, line)| format!("+{}ms {line}", t.duration_since(start).as_millis()))
+            .collect();
+        eprintln!("busiest second: {lines:#?}");
+    }
+    let most_in_a_second = most_within(&checks, std::time::Duration::from_secs(1));
+
+    // Hidden for as long: once the account's state is told, nothing.
+    ui.unsubscribe(rows);
+    ui.unsubscribe(list);
+    ui.unsubscribe(window);
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    let before = presence_requests(&proxy);
+    let syncs = proxy.count("sync");
+    tokio::time::sleep(std::time::Duration::from_secs(60 * minutes)).await;
+    let hidden = presence_requests(&proxy) - before;
+    eprintln!(
+        "hidden for {minutes} min: {hidden} presence requests, {} sync requests",
+        proxy.count("sync") - syncs
+    );
+    assert_eq!(hidden, 0, "{:?}", proxy.lines("/presence/"));
+    assert!(
+        most_in_a_second <= 5,
+        "{most_in_a_second} checks in a second"
+    );
+}
+
+/// The widget's messages of a call, as the `call` stream delivered them.
+fn to_widget(r: &support::Replica) -> Vec<Value> {
+    r.values
+        .iter()
+        .filter(|v| v["t"] == "toWidget")
+        .filter_map(|v| serde_json::from_str(v["message"].as_str()?).ok())
+        .collect()
+}
+
+/// The driver's answer to the widget's request `id`, once it came.
+async fn answer_to(ui: &mut Ui, call: u32, id: &str) -> Value {
+    let id = id.to_owned();
+    ui.wait(call, &format!("the answer to {id}"), |r| {
+        to_widget(r).into_iter().find(|m| {
+            m["api"] == "fromWidget" && m["requestId"] == id.as_str() && m.get("response").is_some()
+        })
+    })
+    .await["response"]
+        .clone()
+}
+
+/// A call that runs through the backend as Element Call drives it: what the
+/// widget sends goes through the same checks and on to the SDK's driver.
+/// The call writes only this device's membership, over nothing of another
+/// device's, keeps its record of it on the native host under the exact user
+/// and device, refuses a request whose data is no object before the driver
+/// reads it (also when a field comes twice, or a redaction names two
+/// events), says which old call servers there are only to the window that
+/// runs the call, and leaves when it ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_writes_only_its_own_membership_through_the_driver() {
+    const MEMBER: &str = "org.matrix.msc3401.call.member";
+    const WIDGET: &str = "live-call";
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("call-boundary");
+    let (backend, _host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &homeserver, &accounts[0]).await;
+    let whoami = raw_get(
+        &mut ui,
+        &alice,
+        "/_matrix/client/v3/account/whoami".to_owned(),
+    )
+    .await;
+    let user_id = whoami["user_id"].as_str().unwrap().to_owned();
+    let device_id = whoami["device_id"].as_str().unwrap().to_owned();
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({ "name": "Call boundary", "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room to be joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+    let create = raw_get(
+        &mut ui,
+        &alice,
+        format!("/_matrix/client/v3/rooms/{room_id}/state/m.room.create"),
+    )
+    .await;
+    let version = create["room_version"].as_str().unwrap_or("1");
+    let tied = ["org.matrix.msc3757", "org.matrix.msc3779"]
+        .iter()
+        .any(|v| version.starts_with(v));
+    let key = format!(
+        "{}{user_id}_{device_id}_m.call",
+        if tied { "" } else { "_" }
+    );
+    let state_path = format!(
+        "/_matrix/client/v3/rooms/{room_id}/state/{MEMBER}/{}",
+        urlencode(&key)
+    );
+    let put = |body: Value| RawRequestParams {
+        method: "PUT".to_owned(),
+        path: state_path.clone(),
+        query: None,
+        body: Some(body),
+    };
+    // Another device's membership under this device's key: a device named
+    // as this device's key also reads (`D_m.call`'s short key).
+    ui.request::<p::RawRequest>(
+        Some(&alice),
+        put(json!({
+            "application": "m.call", "call_id": "", "scope": "m.room",
+            "device_id": format!("{device_id}_m.call"),
+            "membershipID": format!("{user_id}:{device_id}_m.call"),
+            "expires": 14_400_000,
+            "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+            "foci_preferred": [],
+        })),
+    )
+    .await;
+
+    let call = ui
+        .subscribe::<p::Call>(
+            Some(&alice),
+            p::calls::CallParams {
+                room_id: room_id.clone(),
+                widget_id: WIDGET.to_owned(),
+                url: "https://call.example.org/".to_owned(),
+            },
+        )
+        .await;
+    let call_id = ui.replica(call).values[0]["callId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let say = |message: String| p::calls::FromWidgetParams {
+        call_id: call_id.clone(),
+        message,
+    };
+    let request = |id: &str, action: &str, data: Value| {
+        json!({ "api": "fromWidget", "widgetId": WIDGET, "requestId": id, "action": action, "data": data })
+            .to_string()
+    };
+    ui.request::<p::CallFromWidget>(
+        Some(&alice),
+        say(request("loaded", "content_loaded", json!({}))),
+    )
+    .await;
+    // The driver asks what the widget wants, and says what it got.
+    let asked = ui
+        .wait(call, "the driver to ask for capabilities", |r| {
+            to_widget(r)
+                .into_iter()
+                .find(|m| m["api"] == "toWidget" && m["action"] == "capabilities")
+        })
+        .await;
+    let mut reply = asked.clone();
+    reply["response"] = json!({ "capabilities": [
+        format!("org.matrix.msc2762.send.state_event:{MEMBER}#{key}"),
+        "org.matrix.msc2762.send.event:m.room.redaction",
+    ] });
+    ui.request::<p::CallFromWidget>(Some(&alice), say(reply.to_string()))
+        .await;
+    let told = ui
+        .wait(call, "the capabilities to be told", |r| {
+            to_widget(r)
+                .into_iter()
+                .find(|m| m["api"] == "toWidget" && m["action"] == "notify_capabilities")
+        })
+        .await;
+    let mut reply = told.clone();
+    reply["response"] = json!({});
+    ui.request::<p::CallFromWidget>(Some(&alice), say(reply.to_string()))
+        .await;
+
+    let own = json!({
+        "application": "m.call", "call_id": "", "scope": "m.room",
+        "device_id": device_id, "membershipID": format!("{user_id}:{device_id}"),
+        "expires": 14_400_000, "m.call.intent": "audio",
+        "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+        "foci_preferred": [],
+    });
+    let write = json!({ "type": MEMBER, "state_key": key, "content": own });
+
+    // Data that is no object is refused before the driver reads it, by the
+    // backend's own check, whatever the action: the driver would read an
+    // array field by field, and takes an empty one for a request without
+    // fields.
+    for (id, action, data) in [
+        ("array", "send_event", json!([MEMBER, key, own])),
+        ("text", "send_event", json!("text")),
+        ("null", "send_to_device", Value::Null),
+        ("empty", "supported_api_versions", json!([])),
+    ] {
+        ui.request::<p::CallFromWidget>(Some(&alice), say(request(id, action, data)))
+            .await;
+        let answered = answer_to(&mut ui, call, id).await;
+        assert_eq!(
+            answered["error"]["message"], "the request's data is not an object",
+            "{id}: {answered}"
+        );
+    }
+    // A field twice: the checks read the message as the driver would.
+    let twice = format!(
+        r#"{{"api":"fromWidget","widgetId":"{WIDGET}","requestId":"twice","action":"send_event","data":{{"type":"m.room.message","state_key":"{key}","type":"{MEMBER}","content":{{}},"state_key":"elsewhere"}}}}"#
+    );
+    ui.request::<p::CallFromWidget>(Some(&alice), say(twice))
+        .await;
+    assert!(answer_to(&mut ui, call, "twice").await["error"].is_object());
+    // A redaction that names two events.
+    ui.request::<p::CallFromWidget>(
+        Some(&alice),
+        say(request(
+            "redact",
+            "send_event",
+            json!({ "type": "m.room.redaction", "content": { "redacts": "$a" }, "redacts": "$b" }),
+        )),
+    )
+    .await;
+    assert!(answer_to(&mut ui, call, "redact").await["error"].is_object());
+
+    // Over another device's membership: refused, and it stays.
+    ui.request::<p::CallFromWidget>(
+        Some(&alice),
+        say(request("over", "send_event", write.clone())),
+    )
+    .await;
+    let refused = answer_to(&mut ui, call, "over").await;
+    assert!(refused["error"].is_object(), "{refused}");
+    let held = raw_get(&mut ui, &alice, state_path.clone()).await;
+    assert_eq!(held["device_id"], format!("{device_id}_m.call"));
+
+    // Over nothing: written, and recorded on the host by the exact IDs.
+    ui.request::<p::RawRequest>(Some(&alice), put(json!({})))
+        .await;
+    ui.request::<p::CallFromWidget>(
+        Some(&alice),
+        say(request("join", "send_event", write.clone())),
+    )
+    .await;
+    let joined = answer_to(&mut ui, call, "join").await;
+    let event_id = joined["event_id"].as_str().expect("written").to_owned();
+    let hex = |id: &str| id.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let record = dir.join("values").join(format!(
+        "call_memberships_{}_{}.json",
+        hex(&user_id),
+        hex(&device_id)
+    ));
+    let recorded = tokio::fs::read_to_string(&record)
+        .await
+        .expect("the record");
+    assert!(recorded.contains(&event_id), "{recorded}");
+
+    // The old call servers: only the running call's, for its window.
+    let other = ui
+        .try_request::<p::CallOldServers>(
+            Some(&alice),
+            p::calls::CallRefParams {
+                call_id: "another".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(other.unwrap_err().code, ErrorCode::NotFound);
+    let mut elsewhere = Ui::connect(&backend);
+    let from_elsewhere = elsewhere
+        .try_request::<p::CallOldServers>(
+            Some(&alice),
+            p::calls::CallRefParams {
+                call_id: call_id.clone(),
+            },
+        )
+        .await;
+    assert_eq!(from_elsewhere.unwrap_err().code, ErrorCode::NotFound);
+    ui.request::<p::CallOldServers>(
+        Some(&alice),
+        p::calls::CallRefParams {
+            call_id: call_id.clone(),
+        },
+    )
+    .await;
+
+    // The call ends without its widget leaving: the backend leaves what it
+    // wrote, and forgets it.
+    ui.unsubscribe(call);
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let held = raw_get(&mut ui, &alice, state_path.clone()).await;
+        if held == json!({}) && !record.exists() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the call was not left: {held}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+fn urlencode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }

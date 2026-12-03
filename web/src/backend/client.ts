@@ -29,6 +29,12 @@ export interface Transport {
    * new transport.
    */
   close?(): void;
+  /**
+   * Keeps the backend running while this window is in a call, or lets it go
+   * again: a newer version of the app, opened meanwhile, waits for the call
+   * to end instead of stopping it.
+   */
+  hold?(holding: boolean): void;
 }
 
 /** A command the backend refused, or a stream it ended. */
@@ -115,6 +121,11 @@ export class BackendClient {
   private readonly eventListeners = new Set<(event: BackendEvent) => void>();
 
   private readonly transport: Transport;
+
+  /** See `Transport.hold`. */
+  hold(holding: boolean): void {
+    this.transport.hold?.(holding);
+  }
 
   constructor(transport: Transport) {
     this.transport = transport;
@@ -211,9 +222,17 @@ export class BackendClient {
         const open = this.streams.get(down.sub);
         if (!open) break;
         if (down.seq !== open.nextSeq) {
-          // A message went missing. Start over with a fresh snapshot.
+          // A message went missing. Start over with a fresh snapshot, except
+          // for a stream that cannot start over: a call's opened again would
+          // be a new driver under a widget that agreed with the old one.
           this.streams.delete(down.sub);
           this.transport.send({ t: 'unsub', id: down.sub });
+          if (open.stream === 'call') {
+            open.sink.end(
+              new BackendError({ code: 'internal', message: 'the call lost a message' })
+            );
+            break;
+          }
           open.nextSeq = 0;
           this.open(open);
           break;

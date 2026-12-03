@@ -87,6 +87,15 @@ function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntry
 
   const statusText = (): string => {
     if (waiting) return 'Waiting for the message above';
+    if (entry.heldElsewhere) return 'Waiting for a message sent in another tab';
+    if (entry.retryAt !== undefined) {
+      const at = new Date(entry.retryAt).toLocaleTimeString([], {
+        hour: 'numeric',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      return `Upload interrupted, trying again at ${at}`;
+    }
     if (direct) return percent === undefined ? 'Uploading…' : `Uploading ${percent}%`;
     if (entry.kind === 'text') return 'Sending…';
     if (left <= 1) return 'Preparing…';

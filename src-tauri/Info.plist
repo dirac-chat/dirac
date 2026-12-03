@@ -14,11 +14,14 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>13.3</string>
 	<!--
-	  What macOS shows when Dirac first asks for the camera, which it does
-	  only to scan another device's QR code during verification. Without
-	  this key, macOS ends the app the moment it asks.
+	  What macOS shows when Dirac first asks for the camera or the
+	  microphone: for calls, and the camera also to scan another device's QR
+	  code during verification. Without these keys, macOS ends the app the
+	  moment it asks.
 	-->
 	<key>NSCameraUsageDescription</key>
-	<string>Dirac uses the camera to scan the QR code another device shows when you verify it.</string>
+	<string>Dirac uses the camera for video calls, and to scan the QR code another device shows when you verify it.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Dirac uses the microphone for calls.</string>
 </dict>
 </plist>

@@ -127,6 +127,21 @@ pub enum SendState {
     Sent,
 }
 
+/// What a room's queue waits for after a failure it tries again by itself
+/// stopped it: the messages it holds show as `recoverable` failures until it
+/// starts again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SendQueueWait {
+    /// When it tries again at the latest, in milliseconds since the epoch.
+    #[ts(type = "number")]
+    pub until: u64,
+    /// Whether it waits for the homeserver to answer sync, which tells
+    /// whether the room turned encryption on while this device was offline,
+    /// rather than for a pause between tries. It tries at `until` anyway.
+    pub for_homeserver: bool,
+}
+
 /// How far an upload got, in units of the backend's choosing: an encrypted
 /// file is larger than the file itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -261,11 +276,17 @@ pub struct PollVotes {
     pub voters: Vec<String>,
 }
 
+/// The reactions with one key, and the shortcode a custom emoji (an `mxc://`
+/// key) was sent with. Groups come in the order they are shown: the most
+/// given first, and equal counts in the order they reached that count.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ReactionGroup {
     pub key: String,
     pub senders: Vec<ReactionSender>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shortcode: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -706,4 +727,15 @@ pub struct Mention {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub item: Option<EventItem>,
+}
+
+/// One event of a room, with the focus of the timeline it is shown in, which
+/// tells a thread's events from the room's.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadersParams {
+    pub room_id: String,
+    pub event_id: String,
+    #[serde(default)]
+    pub focus: Focus,
 }

@@ -9,6 +9,12 @@ import { rateLimited } from '../utils/rateLimited';
 import { useAccount, useCommand } from '../../backend/hooks';
 import { JsonValue } from '../../backend/protocol.gen';
 import { useAccountDataContent, useRooms } from './useRooms';
+import {
+  MemberStateEvent,
+  convertToDirectChat,
+  convertToRoom,
+  directChatIo,
+} from '../utils/directChat';
 
 export const SHRUG = '¯\\_(ツ)_/¯';
 export const TABLEFLIP = '(╯°□°)╯︵ ┻━┻';
@@ -144,10 +150,7 @@ export type CommandContent = {
 
 export type CommandRecord = Record<Command, CommandContent>;
 
-type MemberEvent = {
-  state_key?: string;
-  content?: Record<string, unknown> & { membership?: string };
-};
+type MemberEvent = MemberStateEvent;
 
 type DirectContent = Record<string, string[]>;
 
@@ -217,6 +220,22 @@ export const useCommands = (roomId: string): CommandRecord => {
       const content = directRef.current;
       return content && typeof content === 'object' ? { ...content } : {};
     };
+
+    /**
+     * What turning a room into a direct chat and back reads and writes: the
+     * room's complete member list and the account's list of direct chats,
+     * both as the homeserver has them at that moment.
+     */
+    const directIo = () =>
+      directChatIo(
+        {
+          raw: (method, path) => raw(method, path),
+          setAccountData: (type, content) =>
+            command('account.setData', { type, content: content as JsonValue }),
+        },
+        roomId,
+        account
+      );
 
     const fail = (what: string, error: unknown) =>
       pushNotice(`${what}: ${error instanceof Error ? error.message : 'unknown error'}`, 'error');
@@ -437,28 +456,14 @@ export const useCommands = (roomId: string): CommandRecord => {
         name: Command.ConvertToDm,
         description: 'Convert room to direct message',
         exe: async () => {
-          // The chat is with whoever else the room is named after.
-          const room = rooms.get(roomId);
-          const other =
-            room?.directTargets[0] ??
-            room?.heroes.find((hero) => hero.userId !== account)?.userId ??
-            account;
-          const content = directContent();
-          if (content[other]?.includes(roomId)) return;
-          content[other] = [...(content[other] ?? []), roomId];
-          await command('account.setData', { type: DIRECT, content });
+          await convertToDirectChat(directIo(), roomId, account);
         },
       },
       [Command.ConvertToRoom]: {
         name: Command.ConvertToRoom,
         description: 'Convert direct message to room',
         exe: async () => {
-          const content = directContent();
-          Object.keys(content).forEach((userId) => {
-            content[userId] = content[userId].filter((id) => id !== roomId);
-            if (content[userId].length === 0) delete content[userId];
-          });
-          await command('account.setData', { type: DIRECT, content });
+          await convertToRoom(directIo(), roomId);
         },
       },
       [Command.Delete]: {

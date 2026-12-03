@@ -45,6 +45,8 @@ import {
   ImageContent,
   EventContent,
   EventDeveloperInfo,
+  EventPreviewList,
+  ShownEventsContext,
   UtdContent,
 } from '../../components/message';
 import { getEventDisplayBody } from '../../utils/room';
@@ -596,7 +598,11 @@ export function RoomTimeline({
   );
   const items = useStreamList('timeline', params, account);
   const status = useStreamStatus('timeline', params, account);
-  const atStart = reachedStart(items);
+  // A timeline around an event says it reached the start only by what
+  // loading older events answers: it has no item for the start.
+  const [startReachedFor, setStartReachedFor] = useState<typeof params>();
+  const atRoomStart = reachedStart(items);
+  const atStart = atRoomStart || startReachedFor === params;
 
   const allRows = useMemo(
     () =>
@@ -619,21 +625,19 @@ export function RoomTimeline({
   );
   const itemsRef = useRef<ReadonlyArray<TimelineItem>>(items);
   itemsRef.current = items;
+  // The events loaded here, for the previews of the messages a pin names.
+  const shownEvents = useMemo(() => {
+    const events = new Map<string, EventItem>();
+    items.forEach((item) => {
+      if (item.kind === 'event' && item.eventId) events.set(item.eventId, item);
+    });
+    return events;
+  }, [items]);
 
   // ---- names and links inside messages
 
   const nameOf = useCallback((userId: string) => memberName(memberOf(userId), userId), [memberOf]);
   const { linkifyOpts, htmlReactParserOptions } = useMessageParsing(roomId, memberOf);
-
-  const parseState = useMemo(
-    () =>
-      makeStateEventParser({
-        memberName: nameOf,
-        roomName: (id) => rooms.get(id)?.name,
-        powerName: (power) => getPowerLevelTag(DEFAULT_POWER_TAGS, power).name,
-      }),
-    [nameOf, rooms]
-  );
 
   // ---- scrolling
 
@@ -717,9 +721,10 @@ export function RoomTimeline({
     loadingBackRef.current = true;
     setLoadingBack(true);
     command('timeline.paginate', { roomId, focus, dir: 'back', count: PAGE_ROWS })
-      .then(() => {
+      .then(({ reachedEnd }) => {
         // What arrived is rendered too.
         setLimit((current) => current + PAGE_ROWS);
+        if (reachedEnd) setStartReachedFor(params);
       })
       .catch((error) => {
         console.error('[RoomTimeline] Failed to load older events:', error);
@@ -728,7 +733,7 @@ export function RoomTimeline({
         loadingBackRef.current = false;
         setLoadingBack(false);
       });
-  }, [command, roomId, focus]);
+  }, [command, roomId, focus, params]);
 
   // Newer events, which only a timeline around an event lacks.
   const [atEnd, setAtEnd] = useState(live);
@@ -1095,6 +1100,20 @@ export function RoomTimeline({
     [showEvent]
   );
 
+  // Pins and unpins name the messages they were about; a click shows one.
+  const parseState = useMemo(
+    () =>
+      makeStateEventParser({
+        memberName: nameOf,
+        roomName: (id) => rooms.get(id)?.name,
+        powerName: (power) => getPowerLevelTag(DEFAULT_POWER_TAGS, power).name,
+        renderEvents: (eventIds) => (
+          <EventPreviewList roomId={roomId} eventIds={eventIds} onClick={handleOpenReply} />
+        ),
+      }),
+    [nameOf, rooms, roomId, handleOpenReply]
+  );
+
   const handleJumpToUnread = () => {
     const target = unreadTarget;
     dismissUnreadTarget();
@@ -1367,116 +1386,121 @@ export function RoomTimeline({
   const showPlaceholders = status !== 'ready' || hiddenRows > 0 || !atStart;
 
   return (
-    <Box grow="Yes" style={{ position: 'relative', minHeight: 0 }}>
-      <Scroll
-        ref={scrollRef}
-        className={css.TimelineScroll}
-        visibility="Hover"
-        onScroll={handleScroll}
-        style={{ overflowAnchor: 'none' }}
-        data-testid="timeline"
-      >
-        <Box
-          ref={contentRef}
-          direction="Column"
-          justifyContent="End"
-          style={{ minHeight: '100%', padding: `${config.space.S600} 0` }}
+    <ShownEventsContext.Provider value={shownEvents}>
+      <Box grow="Yes" style={{ position: 'relative', minHeight: 0 }}>
+        <Scroll
+          ref={scrollRef}
+          className={css.TimelineScroll}
+          visibility="Hover"
+          onScroll={handleScroll}
+          style={{ overflowAnchor: 'none' }}
+          data-testid="timeline"
         >
-          {!showPlaceholders && rows.length > 0 && !inThread && (
-            <div
-              style={{
-                padding: `${config.space.S700} ${config.space.S400} ${config.space.S600} ${
-                  messageLayout === MessageLayout.Compact ? config.space.S400 : toRem(64)
-                }`,
-              }}
-            >
-              <RoomIntro room={room} details={details} direct={direct} />
-            </div>
-          )}
-          {showPlaceholders &&
-            (messageLayout === MessageLayout.Compact ? (
-              <>
-                <MessageBase>
-                  <CompactPlaceholder />
-                </MessageBase>
-                <MessageBase>
-                  <CompactPlaceholder />
-                </MessageBase>
-                <MessageBase>
-                  <CompactPlaceholder />
-                </MessageBase>
-                <MessageBase>
-                  <CompactPlaceholder />
-                </MessageBase>
-                <MessageBase>
-                  <CompactPlaceholder />
-                </MessageBase>
-              </>
-            ) : (
-              <>
-                <MessageBase>
-                  <DefaultPlaceholder />
-                </MessageBase>
-                <MessageBase>
-                  <DefaultPlaceholder />
-                </MessageBase>
-                <MessageBase>
-                  <DefaultPlaceholder />
-                </MessageBase>
-              </>
-            ))}
+          <Box
+            ref={contentRef}
+            direction="Column"
+            justifyContent="End"
+            style={{ minHeight: '100%', padding: `${config.space.S600} 0` }}
+          >
+            {!showPlaceholders && atRoomStart && rows.length > 0 && !inThread && (
+              <div
+                style={{
+                  padding: `${config.space.S700} ${config.space.S400} ${config.space.S600} ${
+                    messageLayout === MessageLayout.Compact ? config.space.S400 : toRem(64)
+                  }`,
+                }}
+              >
+                <RoomIntro room={room} details={details} direct={direct} />
+              </div>
+            )}
+            {showPlaceholders && (
+              <div data-older-placeholders>
+                {messageLayout === MessageLayout.Compact ? (
+                  <>
+                    <MessageBase>
+                      <CompactPlaceholder />
+                    </MessageBase>
+                    <MessageBase>
+                      <CompactPlaceholder />
+                    </MessageBase>
+                    <MessageBase>
+                      <CompactPlaceholder />
+                    </MessageBase>
+                    <MessageBase>
+                      <CompactPlaceholder />
+                    </MessageBase>
+                    <MessageBase>
+                      <CompactPlaceholder />
+                    </MessageBase>
+                  </>
+                ) : (
+                  <>
+                    <MessageBase>
+                      <DefaultPlaceholder />
+                    </MessageBase>
+                    <MessageBase>
+                      <DefaultPlaceholder />
+                    </MessageBase>
+                    <MessageBase>
+                      <DefaultPlaceholder />
+                    </MessageBase>
+                  </>
+                )}
+              </div>
+            )}
 
-          {rows.map(renderRow)}
-          {!atEnd && status === 'ready' && (
-            <MessageBase>
-              {messageLayout === MessageLayout.Compact ? (
-                <CompactPlaceholder />
-              ) : (
-                <DefaultPlaceholder />
-              )}
-            </MessageBase>
-          )}
-        </Box>
-      </Scroll>
-      {unreadTarget && focus.t === 'live' && (
-        <TimelineFloat position="Top">
-          <Chip
-            variant="Primary"
-            radii="Pill"
-            outlined
-            before={<Icon size="50" src={Icons.MessageUnread} />}
-            onClick={handleJumpToUnread}
-          >
-            <Text size="L400">Jump to Unread</Text>
-          </Chip>
-          <Chip
-            variant="SurfaceVariant"
-            radii="Pill"
-            outlined
-            before={<Icon size="50" src={Icons.CheckTwice} />}
-            onClick={handleMarkAsRead}
-          >
-            <Text size="L400">Mark as Read</Text>
-          </Chip>
-        </TimelineFloat>
-      )}
-      {(!following || !live) && (
-        <TimelineFloat position="Bottom">
-          <Chip
-            variant="SurfaceVariant"
-            radii="Pill"
-            outlined
-            before={<Icon size="50" src={Icons.ArrowBottom} />}
-            // Keep the soft keyboard up when jumping to the latest message:
-            // cancel the default focus shift so the composer never blurs.
-            onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
-            onClick={handleJumpToLatest}
-          >
-            <Text size="L400">Jump to Latest</Text>
-          </Chip>
-        </TimelineFloat>
-      )}
-      <MessageViewerRenderer />
-    </Box>
+            {rows.map(renderRow)}
+            {!atEnd && status === 'ready' && (
+              <MessageBase>
+                {messageLayout === MessageLayout.Compact ? (
+                  <CompactPlaceholder />
+                ) : (
+                  <DefaultPlaceholder />
+                )}
+              </MessageBase>
+            )}
+          </Box>
+        </Scroll>
+        {unreadTarget && focus.t === 'live' && (
+          <TimelineFloat position="Top">
+            <Chip
+              variant="Primary"
+              radii="Pill"
+              outlined
+              before={<Icon size="50" src={Icons.MessageUnread} />}
+              onClick={handleJumpToUnread}
+            >
+              <Text size="L400">Jump to Unread</Text>
+            </Chip>
+            <Chip
+              variant="SurfaceVariant"
+              radii="Pill"
+              outlined
+              before={<Icon size="50" src={Icons.CheckTwice} />}
+              onClick={handleMarkAsRead}
+            >
+              <Text size="L400">Mark as Read</Text>
+            </Chip>
+          </TimelineFloat>
+        )}
+        {(!following || !live) && (
+          <TimelineFloat position="Bottom">
+            <Chip
+              variant="SurfaceVariant"
+              radii="Pill"
+              outlined
+              before={<Icon size="50" src={Icons.ArrowBottom} />}
+              // Keep the soft keyboard up when jumping to the latest message:
+              // cancel the default focus shift so the composer never blurs.
+              onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}
+              onClick={handleJumpToLatest}
+            >
+              <Text size="L400">Jump to Latest</Text>
+            </Chip>
+          </TimelineFloat>
+        )}
+        <MessageViewerRenderer />
+      </Box>
+    </ShownEventsContext.Provider>
   );
 }

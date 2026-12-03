@@ -55,16 +55,31 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     const activity = readFileSync(f.activity, 'utf8');
     assert.match(manifest, /android:networkSecurityConfig="@xml\/network_security_config"/);
     assert.equal(manifest.match(/android.permission.ACCESS_NETWORK_STATE/g).length, 1);
-    assert.equal(manifest.match(/android.permission.CAMERA/g).length, 1);
-    assert.equal(
-      manifest.match(/<uses-feature android:name="android.hardware.camera" android:required="false" \/>/g).length,
-      1
-    );
+    for (const permission of ['CAMERA', 'RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS']) {
+      assert.equal(manifest.split(`android.permission.${permission}"`).length, 2, permission);
+    }
+    for (const feature of ['camera', 'microphone']) {
+      assert.equal(
+        manifest.split(`<uses-feature android:name="android.hardware.${feature}" android:required="false" />`).length,
+        2,
+        feature
+      );
+    }
     const main = manifest.match(/<activity[^>]*android:name="\.MainActivity"[\s\S]*?<\/activity>/)[0];
     assert.match(main, /windowSoftInputMode="adjustResize"/);
     for (const action of ['SEND', 'SEND_MULTIPLE']) assert.equal(main.split(`android.intent.action.${action}"`).length, 2);
     assert.ok(activity.startsWith(`package ${identity}\n`));
     assert.match(activity, /view.setPadding\(0, 0, 0, ime\)/);
+    // A capture request is asked of the app again after Android's prompt.
+    assert.match(activity, /class RecheckingChromeClient/);
+    assert.match(activity, /webView.webChromeClient = RecheckingChromeClient\(inner\)/);
+    // Put again marked first and last, which the app's handler
+    // (src-tauri/src/media_permission.rs) knows it by, and the marker never granted.
+    assert.match(activity, /const val RECHECK = "chat\.dirac\.recheck"/);
+    assert.match(activity, /arrayOf\(RECHECK\) \+ resources \+ arrayOf\(RECHECK\)/);
+    assert.match(activity, /request\.grant\(again\.filter \{ it != RECHECK \}\.toTypedArray\(\)\)/);
+    const handler = readFileSync(new URL('../src-tauri/src/media_permission.rs', import.meta.url), 'utf8');
+    assert.match(handler, /PermissionKind::Other => None/);
     const security = readFileSync(join(f.main, 'res/xml/network_security_config.xml'), 'utf8');
     assert.match(security, />localhost<\/domain>/);
     assert.match(security, />127\.0\.0\.1<\/domain>/);

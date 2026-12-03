@@ -3,7 +3,6 @@ import { Box, Button, Icon, Icons, Spinner, Text } from 'folds';
 import { SequenceCard } from '../../components/sequence-card';
 import * as css from './styles.css';
 import { ChatButton, ControlDivider, MicrophoneButton, SoundButton, VideoButton } from './Controls';
-import { useIsDirectRoom, useRoom } from '../../hooks/useRoom';
 import {
   useCallEmbed,
   useCallJoined,
@@ -13,19 +12,21 @@ import {
 import { useCallPreferences } from '../../state/hooks/callPreferences';
 
 type PrescreenControlsProps = {
+  roomId: string;
+  direct: boolean;
+  /** Whether the room has a call going on: joining joins it rather than starting one. */
+  ongoing: boolean;
   canJoin?: boolean;
 };
-export function PrescreenControls({ canJoin }: PrescreenControlsProps) {
-  const room = useRoom();
+export function PrescreenControls({ roomId, direct, ongoing, canJoin }: PrescreenControlsProps) {
   const callEmbed = useCallEmbed();
   const callJoined = useCallJoined(callEmbed);
   const callLeaving = useCallLeaving(callEmbed);
-  const direct = useIsDirectRoom();
 
-  const inOtherCall = callEmbed && callEmbed.roomId !== room.roomId;
+  const inOtherCall = callEmbed && callEmbed.roomId !== roomId;
 
   const startCall = useCallStart(direct);
-  const thisCall = callEmbed?.roomId === room.roomId;
+  const thisCall = callEmbed?.roomId === roomId;
   const joining = thisCall && !callJoined && !callLeaving;
   // Can't rejoin until the previous embed has finished leaving and is torn down.
   const leaving = thisCall && callLeaving;
@@ -58,7 +59,7 @@ export function PrescreenControls({ canJoin }: PrescreenControlsProps) {
         <Button
           variant={disabled ? 'Secondary' : 'Success'}
           fill={disabled ? 'Soft' : 'Solid'}
-          onClick={() => startCall(room, { microphone, video, sound })}
+          onClick={() => startCall(roomId, ongoing, { microphone, video, sound })}
           disabled={disabled || joining || leaving}
           before={
             joining ? (

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BackendStartError, startBackend } from './backend';
+import { BackendStartError, StartWait, onStartWait, startBackend } from './backend';
 import { PROTOCOL_VERSION } from '../../backend/protocol.gen';
 import type { Up } from '../../backend/protocol.gen';
 
@@ -17,6 +17,9 @@ const made: Array<{ name: string; closed: boolean; port: FakePort }> = [];
  * greeting, the app state and the account list.
  */
 class FakeSharedWorker {
+  /** Greetings held back, as a worker that waits for an older one does. */
+  static held: Array<() => void> | undefined;
+
   readonly name: string;
 
   closed = false;
@@ -33,12 +36,15 @@ class FakeSharedWorker {
       postMessage: (message) => {
         const up = message as Up;
         if (up.t === 'req' && up.method === 'app.hello') {
-          answer({
-            t: 'res',
-            id: up.id,
-            ok: true,
-            result: { protocolVersion: PROTOCOL_VERSION, host: 'web', capabilities: [] },
-          });
+          const greet = () =>
+            answer({
+              t: 'res',
+              id: up.id,
+              ok: true,
+              result: { protocolVersion: PROTOCOL_VERSION, host: 'web', capabilities: [] },
+            });
+          if (FakeSharedWorker.held) FakeSharedWorker.held.push(greet);
+          else greet();
         } else if (up.t === 'req' && up.method === 'app.state') {
           answer({ t: 'res', id: up.id, ok: true, result: {} });
         } else if (up.t === 'sub') {
@@ -83,4 +89,37 @@ test('after a backend that started breaks, a retry starts a new one', async () =
   assert.notEqual(second, first);
   assert.equal(hubs().length, 2);
   assert.deepEqual(second.capabilities, []);
+});
+
+test('a start that waits for an older version in another tab goes on once it lets go', async () => {
+  // The backend of the test before is let go of.
+  const before = hubs();
+  before[before.length - 1].port.onmessage?.({ data: { t: 'fatal', error: 'done' } });
+  const waits: Array<StartWait | undefined> = [];
+  const stop = onStartWait((wait) => waits.push(wait));
+  FakeSharedWorker.held = [];
+  const starting = startBackend();
+  await new Promise((resolve) => {
+    setTimeout(resolve);
+  });
+  const after = hubs();
+  const hub = after[after.length - 1];
+  // The older version waits for a call in its tab to end.
+  hub.port.onmessage?.({ data: { t: 'blocked', call: true } });
+  assert.deepEqual(waits, [undefined, 'callElsewhere']);
+  const outcome = await Promise.race([
+    starting.then(() => 'started'),
+    new Promise((resolve) => {
+      setTimeout(() => resolve('waiting'), 20);
+    }),
+  ]);
+  assert.equal(outcome, 'waiting', 'the start is not given up');
+  // It lets go: what this tab asked is answered, and the start ends.
+  const { held } = FakeSharedWorker;
+  FakeSharedWorker.held = undefined;
+  held.forEach((greet) => greet());
+  const backend = await starting;
+  assert.deepEqual(backend.capabilities, []);
+  assert.deepEqual(waits, [undefined, 'callElsewhere', undefined]);
+  stop();
 });

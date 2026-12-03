@@ -9,7 +9,13 @@
 // and their locks, and tell their tabs, which offer to reload.
 
 import init, { Worker as Backend, attachIndex, detachIndex, failIndex } from 'dirac-host-web';
-import { BUILD, isNewer, versionMessage, type WorkerControl } from './workerControl';
+import {
+  BUILD,
+  WAITS_FOR_CALL,
+  isNewer,
+  versionMessage,
+  type WorkerControl,
+} from './workerControl';
 
 type TabPort = {
   postMessage(message: unknown): void;
@@ -67,11 +73,44 @@ let releaseLock: (() => void) | undefined;
 const giveUpLock = new AbortController();
 
 /**
- * A newer build of the app runs, or is about to: this worker stops for it,
- * and its tabs are told to reload.
+ * Tabs that are in a call. A worker does not stop for a newer build while
+ * one is: the call would end. The newer build waits for the lock meanwhile.
  */
-function supersede() {
+const holds = new Set<TabPort>();
+/** A newer build waits for the tabs in a call to let go. */
+let supersedeWaits = false;
+
+/** An older worker keeps running until a call in one of its tabs ends. */
+let olderInCall = false;
+/** The tabs were told that this worker waits for an older one. */
+let toldBlocked = false;
+const tellBlocked = () => {
+  if (failure !== undefined || backend) return;
+  toldBlocked = true;
+  tellTabs({ t: 'blocked', call: olderInCall });
+};
+
+// The builds of every worker that runs this name meet here. A worker
+// announces itself only once its WebAssembly has loaded: one that cannot
+// load it must not make a working older one stop.
+const versions =
+  typeof BroadcastChannel === 'undefined'
+    ? undefined
+    : new BroadcastChannel(`dirac-worker-version:${scope.name}`);
+
+/**
+ * A newer build of the app runs, or is about to: this worker stops for it,
+ * and its tabs are told to reload. Unless `now`, it waits while a tab is in
+ * a call.
+ */
+function supersede(now = false) {
   if (failure?.t === 'updated') return;
+  if (!now && holds.size > 0) {
+    supersedeWaits = true;
+    // The newer build's tabs say why they wait.
+    versions?.postMessage({ [WAITS_FOR_CALL]: true });
+    return;
+  }
   failure = { t: 'updated' };
   tellTabs(failure);
   giveUpLock.abort();
@@ -89,10 +128,21 @@ function supersede() {
   early.splice(0).forEach((start) => start());
 }
 
+/** A tab left its call, or is gone. */
+const release = (port: TabPort) => {
+  holds.delete(port);
+  if (supersedeWaits && holds.size === 0) {
+    supersedeWaits = false;
+    supersede();
+  }
+};
+
 const attach = (port: TabPort) => {
   const id = nextId;
   nextId += 1;
   ports.add(port);
+  // A tab that comes while this worker waits hears why.
+  if (toldBlocked) port.postMessage({ t: 'blocked', call: olderInCall });
   let connected = false;
   const connect = () => {
     if (failure !== undefined) {
@@ -135,10 +185,19 @@ const attach = (port: TabPort) => {
       scope.navigator.locks?.request(message.lock, () => {
         ports.delete(port);
         backend?.disconnect(id);
+        release(port);
       });
       // A tab of a newer build than this worker: only in development, where
       // a worker outlives a restart of the server with the same script.
       if (typeof message.build === 'number' && isNewer(message.build)) supersede();
+      return;
+    }
+    if (message?.t === 'hold') {
+      holds.add(port);
+      return;
+    }
+    if (message?.t === 'release') {
+      release(port);
       return;
     }
     if (message?.t === 'index-lost') {
@@ -176,16 +235,14 @@ if ('onconnect' in scope) {
   attach(scope);
 }
 
-// The builds of every worker that runs this name meet here. A worker
-// announces itself only once its WebAssembly has loaded: one that cannot
-// load it must not make a working older one stop.
-const versions =
-  typeof BroadcastChannel === 'undefined'
-    ? undefined
-    : new BroadcastChannel(`dirac-worker-version:${scope.name}`);
 let announced = false;
 if (versions) {
   versions.onmessage = (event) => {
+    if (event.data?.[WAITS_FOR_CALL] === true) {
+      olderInCall = true;
+      tellBlocked();
+      return;
+    }
     const { build } = event.data ?? {};
     if (typeof build !== 'number') return;
     if (isNewer(build)) supersede();
@@ -198,7 +255,8 @@ const announce = () => {
   versions?.postMessage(versionMessage());
 };
 // The stores this worker had open were upgraded by a newer build.
-scope.addEventListener('dirac-store-upgraded', () => supersede());
+// They are closed already: the worker cannot wait for a call to end.
+scope.addEventListener('dirac-store-upgraded', () => supersede(true));
 // The search index was made again: the tabs start a new index worker.
 scope.addEventListener('dirac-index-wanted', () => tellTabs({ t: 'index-wanted' }));
 
@@ -236,7 +294,7 @@ const takeOver = () => {
   const blocked = setTimeout(() => {
     // Another worker of this name still runs, of a build that does not
     // yield: an older version of the app, open in another tab.
-    if (failure === undefined && !backend) tellTabs({ t: 'blocked' });
+    if (!toldBlocked) tellBlocked();
   }, LOCK_PATIENCE_MS);
   locks
     .request(`dirac-worker:${scope.name}`, { signal: giveUpLock.signal }, async () => {

@@ -50,11 +50,15 @@ import { Explore, FeaturedRooms, PublicRooms } from './client/explore';
 import { Lobby } from '../features/lobby';
 import { ClientCapabilities } from './client/ClientCapabilities';
 import { ClientNonUIFeatures } from './client/ClientNonUIFeatures';
+import { CallEmbedProvider } from '../components/CallEmbedProvider';
+import { CallStatusRenderer } from './CallStatusRenderer';
+import { IncomingCalls } from '../features/call/IncomingCalls';
 import { CreateRoomModalRenderer } from '../features/create-room';
 import { UserRoomProfileRenderer } from '../components/UserRoomProfileRenderer';
 import { RoomSettingsRenderer } from '../features/room-settings';
 import { SpaceSettingsRenderer } from '../features/space-settings';
 import { OutboxManager } from '../features/outbox';
+import { OwnPresence } from '../features/presence/OwnPresence';
 import { ShareTargetManager } from '../features/share/ShareTargetManager';
 import { DeviceVerification } from '../features/verification/DeviceVerification';
 import { OldSearchIndex } from '../features/message-search/OldSearchIndex';
@@ -165,19 +169,27 @@ export const createRouter = (
                   <ClientRoomsNotificationPreferences>
                     <ClientCapabilities>
                       <ConnectionStateBinder />
-                      <ClientLayout
-                        nav={
-                          <MobileFriendlyClientNav>
-                            <PanelErrorBoundary label="Sidebar" variant="icon">
-                              <SidebarNav />
-                            </PanelErrorBoundary>
-                          </MobileFriendlyClientNav>
-                        }
-                      >
-                        <PanelErrorBoundary label="This page">
-                          <Outlet />
-                        </PanelErrorBoundary>
-                      </ClientLayout>
+                      <CallEmbedProvider>
+                        <ClientLayout
+                          nav={
+                            <MobileFriendlyClientNav>
+                              <PanelErrorBoundary label="Sidebar" variant="icon">
+                                <SidebarNav />
+                              </PanelErrorBoundary>
+                            </MobileFriendlyClientNav>
+                          }
+                        >
+                          <PanelErrorBoundary label="This page">
+                            <Outlet />
+                          </PanelErrorBoundary>
+                        </ClientLayout>
+                        <FeatureErrorBoundary label="Call status">
+                          <CallStatusRenderer />
+                        </FeatureErrorBoundary>
+                        <FeatureErrorBoundary label="Incoming calls">
+                          <IncomingCalls />
+                        </FeatureErrorBoundary>
+                      </CallEmbedProvider>
                       {/* Each client feature gets its own boundary, so one that
                           crashes can't take the rest of the client down with it. */}
                       <FeatureErrorBoundary label="Notifications">
@@ -191,6 +203,9 @@ export const createRouter = (
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Message sending">
                         <OutboxManager />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="Presence">
+                        <OwnPresence />
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Sharing">
                         <ShareTargetManager />

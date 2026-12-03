@@ -28,6 +28,7 @@ use std::{
 };
 
 pub use account::AccountBackend;
+pub use account::set_in_background;
 #[cfg(not(target_family = "wasm"))]
 pub use account::{Budget, MediaDownload, Session, Within};
 pub use app::AppBackend;
@@ -254,6 +255,17 @@ impl Backend {
     #[cfg(not(target_family = "wasm"))]
     pub fn session(&self, account: &str) -> Option<Session> {
         self.inner.account(Some(account)).ok()?.session()
+    }
+
+    /// Tells the backend the app went to the background (Android paused it)
+    /// or came back: in the background no account asks about presence or
+    /// tells its own, and every account's sync says offline. Also before
+    /// the backend starts: [`set_in_background`].
+    pub fn set_in_background(&self, background: bool) {
+        set_in_background(background);
+        for account in self.inner.accounts.lock().unwrap().values() {
+            account.wake_presence();
+        }
     }
 
     /// Stops every account's sync, before the process exits.

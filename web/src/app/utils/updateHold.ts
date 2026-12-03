@@ -1,0 +1,89 @@
+/**
+ * The desktop app's hold on submissions while it installs an update: the
+ * installer closes the app, so nothing new is submitted meanwhile (see
+ * `followUpdateInstall`). Kept apart from the shell's API so that it can be
+ * tested.
+ */
+
+/**
+ * How long submissions stay stopped without the app closing. The installer
+ * closes it within moments of this window's answer (the Windows installer
+ * once unpacked, a restart elsewhere), and the app says so when it does not
+ * install after all; still open after this, that word was missed.
+ */
+export const INSTALL_HOLD_LIMIT_MS = 60_000;
+
+let installing = false;
+let endTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** What says whether closing the app now would lose a message, by account. */
+const inHandChecks = new Set<() => boolean>();
+
+/**
+ * Registers what says whether closing the app now would lose a message the
+ * page is preparing. The answer to an update's hold carries it, as it is at
+ * that instant.
+ */
+export const followSendsInHand = (inHand: () => boolean): (() => void) => {
+  inHandChecks.add(inHand);
+  return () => {
+    inHandChecks.delete(inHand);
+  };
+};
+
+const anySendsInHand = (): boolean =>
+  [...inHandChecks].some((inHand) => {
+    try {
+      return inHand();
+    } catch {
+      return true;
+    }
+  });
+
+/**
+ * Whether the desktop app is installing an update, and submissions are
+ * stopped.
+ */
+export const isInstallingUpdate = (): boolean => installing;
+
+export type HoldEvents = {
+  /** Follows the app's word that the hold starts (`true`) or ends. */
+  listen: (onHold: (holding: boolean) => void) => () => void;
+  /** Tells the app that submissions stopped, with whether a message is in hand. */
+  answer: (inHand: boolean) => void;
+  limitMs?: number;
+};
+
+/**
+ * Follows the hold. Submissions stop at once, and the app is answered, so
+ * that nothing submitted can fall between its last question about a message
+ * being prepared and the installer closing the app. They start again at the
+ * app's word; and when this page misses that word, once a follower is set up
+ * again or after the limit, so that the composer never ignores Enter for
+ * good.
+ */
+export const followHold = (
+  { listen, answer, limitMs = INSTALL_HOLD_LIMIT_MS }: HoldEvents,
+  onChange: (installing: boolean) => void
+): (() => void) => {
+  const set = (now: boolean) => {
+    clearTimeout(endTimer);
+    endTimer = undefined;
+    installing = now;
+    onChange(now);
+  };
+  // A hold whose end an earlier follower missed ends here.
+  set(false);
+  const stop = listen((holding) => {
+    set(holding);
+    if (!holding) return;
+    endTimer = setTimeout(() => set(false), limitMs);
+    answer(anySendsInHand());
+  });
+  return () => {
+    clearTimeout(endTimer);
+    endTimer = undefined;
+    installing = false;
+    stop();
+  };
+};

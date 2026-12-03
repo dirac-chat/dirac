@@ -10,6 +10,14 @@
 // app users install, `chat.dirac`, does not),
 // the homeserver reachable from the device at the address the suite is given
 // (`adb reverse` for a local one), and fresh app data. See the README.
+//
+// With DIRAC_TEST_RTC_FOCUS, the address of a JWT service on this machine,
+// it also starts a call: it signs in through a proxy that offers that
+// service as the homeserver's call transport, and gives the device the
+// proxy's, the service's and LiveKit's ports (CALL_TEST_LIVEKIT_PORTS,
+// default 17880,17881: LiveKit's signaling and its media over TCP) with
+// `adb reverse`. The second account then joins from the web client at
+// CALL_TEST_WEB_URL in a headless Chromium, and must hear the phone.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -17,8 +25,10 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _android as android } from 'playwright-core';
-import { device, eventually, png } from './support/homeserver.mjs';
+import { _android as android, chromium } from 'playwright-core';
+import { allowCalls, device, eventually, png } from './support/homeserver.mjs';
+import { startRtcProxy } from './support/rtcProxy.mjs';
+import { scrubber } from './support/scrub.mjs';
 import { HIDE_SECRETS, captureFailure, sameSecret, secretMatches } from './support/secrets.mjs';
 import { within } from './support/bounded.mjs';
 import { authorityOutcome, authorityScript, leftByRun } from './support/androidDevice.mjs';
@@ -37,6 +47,15 @@ const pkg = process.env.ANDROID_TEST_PACKAGE ?? 'chat.dirac.dev';
 // debug build (`http://localhost:9080`).
 const origin = process.env.ANDROID_TEST_ORIGIN ?? 'http://tauri.localhost';
 const shots = process.env.ANDROID_TEST_SCREENSHOTS;
+const focus = process.env.DIRAC_TEST_RTC_FOCUS;
+// Failure output names no homeserver, call transport, account, room or token.
+const { scrub, learn } = scrubber(homeserver);
+if (focus) learn(focus);
+const proxyPort = Number(process.env.CALL_TEST_PROXY_PORT ?? 8301);
+const proxy = focus ? await startRtcProxy({ homeserver, focus, port: proxyPort }) : undefined;
+// The address the app signs in to.
+const appHomeserver = proxy ? `http://127.0.0.1:${proxyPort}` : homeserver;
+const MEMBER = 'org.matrix.msc3401.call.member';
 const PATIENCE = { timeout: 90_000 };
 
 /** A one-second test pattern as WebM, when ffmpeg is there to make it. */
@@ -94,6 +113,8 @@ const longSound = (() => {
 const me = await device(homeserver, accounts[0]);
 const friend = await device(homeserver, accounts[1]);
 const talk = await me.createRoom({ name: 'Talk', preset: 'public_chat' });
+// As Dirac makes rooms: every member may join a call.
+await allowCalls(me, talk);
 await friend.join(talk);
 await friend.send(talk, 'morning from the other side');
 
@@ -251,6 +272,14 @@ const { phone, page } = await (async () => {
     throw error;
   }
 })();
+// The app signs in through the proxy, and calls reach the JWT service and
+// LiveKit's signaling and media over TCP (LiveKit announces 127.0.0.1).
+if (focus) {
+  const livekit = (process.env.CALL_TEST_LIVEKIT_PORTS ?? '17880,17881').split(',');
+  [String(proxyPort), new URL(focus).port, ...livekit].forEach((port) => {
+    execFileSync('adb', ['-s', phone.serial(), 'reverse', `tcp:${port}`, `tcp:${port}`]);
+  });
+}
 // What the page says about shares, for when one does not arrive.
 const shareConsole = [];
 page.on('console', (message) => {
@@ -498,12 +527,12 @@ const run = async () => {
   // is typed: the app opens on the default homeserver's page.
   await page.evaluate((hash) => {
     window.location.hash = hash;
-  }, `#/login/${encodeURIComponent(homeserver)}/`);
+  }, `#/login/${encodeURIComponent(appHomeserver)}/`);
   await page.waitForFunction(
     (hs) =>
       Array.from(document.querySelectorAll('input')).some((input) => input.value === hs) &&
       !document.body.innerText.includes('Looking for homeserver'),
-    homeserver,
+    appHomeserver,
     PATIENCE
   );
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
@@ -633,7 +662,7 @@ const run = async () => {
   await picker.waitFor(PATIENCE).catch(async (error) => {
     const log = await phone.shell('logcat -d -s ShareTarget:*');
     console.log(`share log: ${log.toString().split('\n').slice(-15).join(' | ')}`);
-    console.log(`share console: ${shareConsole.join(' | ')}`);
+    console.log(scrub(`share console: ${shareConsole.join(' | ')}`));
     throw error;
   });
   await page.getByText('Talk', { exact: true }).last().click();
@@ -841,6 +870,74 @@ const run = async () => {
     });
   }
 
+  // The account is online for as long as the app is in front. In the
+  // background it tells nothing and its sync says offline, so the homeserver
+  // lets it go after its own timeout, as it did for Dirac 1.9, whose page
+  // Android froze: Synapse within about a minute, Tuwunel at the next sync
+  // request. Continuwuity keeps an account online for half an hour; there,
+  // no change in the background shows in the last-active time, which every
+  // change sets back to zero. Back in front, it is online again.
+  const presenceOf = async () => friend.get(`/presence/${encodeURIComponent(me.userId)}/status`);
+  const myPresence = async () => (await presenceOf()).presence;
+  const isServer = async (name) => {
+    try {
+      return (await fetch(`${homeserver}/_${name}/server_version`)).ok;
+    } catch {
+      return false;
+    }
+  };
+  const continuwuity = await isServer('continuwuity');
+  const sample = async (ms) => {
+    const seen = [];
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+      // eslint-disable-next-line no-await-in-loop
+      seen.push(await presenceOf());
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, 5_000);
+      });
+    }
+    return seen;
+  };
+  await eventually(async () => (await myPresence()) === 'online', PATIENCE);
+  // Longer than Synapse keeps a device it does not hear from.
+  const front = await sample(70_000);
+  console.log(`  presence in front, every 5 s: ${front.map((p) => p.presence).join(' ')}`);
+  assert.ok(
+    front.every((p) => p.presence === 'online'),
+    `offline in front: ${front.map((p) => p.presence).join(' ')}`
+  );
+  await phone.shell('input keyevent KEYCODE_HOME');
+  const AWAY = 100_000;
+  const away = await sample(AWAY);
+  console.log(
+    `  presence in the background, every 5 s: ${away
+      .map((p) => `${p.presence}/${Math.round((p.last_active_ago ?? 0) / 1000)}s`)
+      .join(' ')}`
+  );
+  const last = away[away.length - 1];
+  if (continuwuity) {
+    assert.ok(
+      last.last_active_ago >= AWAY - 15_000,
+      `told in the background: ${JSON.stringify(last)}`
+    );
+  } else {
+    assert.equal(last.presence, 'offline', `online after the timeout: ${JSON.stringify(last)}`);
+  }
+  // Gone offline, it stays so: nothing tells it online again behind the
+  // homeserver's back.
+  const firstOffline = away.findIndex((p) => p.presence === 'offline');
+  if (firstOffline >= 0) {
+    assert.ok(
+      away.slice(firstOffline).every((p) => p.presence === 'offline'),
+      `online again in the background: ${away.map((p) => p.presence).join(' ')}`
+    );
+  }
+  await phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+  await eventually(async () => (await myPresence()) === 'online', PATIENCE);
+  await timeline.getByText('sent from the phone').waitFor(PATIENCE);
+
   // A picture, through the backend's media scheme, which answers ranges.
   const sunsetPng = png(64, [200, 80, 40]);
   const picture = await friend.upload(sunsetPng);
@@ -969,7 +1066,7 @@ const run = async () => {
     delete open.waited;
     const { middle } = open;
     delete open.middle;
-    assert.equal(middle.status, 206, JSON.stringify(middle).slice(0, 300));
+    assert.equal(middle.status, 206, scrub(JSON.stringify(middle)).slice(0, 300));
     assert.equal(middle.range, `bytes 5000000-5000099/${longSound.length}`);
     assert.deepEqual(middle.bytes, Array.from(longSound.subarray(5_000_000, 5_000_100)));
 
@@ -1372,6 +1469,118 @@ const run = async () => {
     );
     assert.equal(whole.status, 413);
   }
+  // A call in a room: Element Call in the app's webview, with the
+  // microphone and the camera, which the app asks Android for.
+  await page.evaluate((hash) => {
+    window.location.hash = hash;
+  }, `#/home/${encodeURIComponent(talk)}/`);
+  const callButton = page.getByTestId('room-call');
+  await callButton.waitFor(PATIENCE);
+  // Without a JWT service of the test's own no call starts: the button is
+  // there exactly when the homeserver offers a transport itself (Synapse on
+  // the test stacks names one whose service the suite cannot use).
+  const offered = focus ? [] : await me.callTransports();
+  offered.forEach((transport) => learn(transport.livekit_service_url ?? transport.url));
+  if (!focus && offered.length) {
+    // The button turns on once the app has found the transport.
+    await eventually(async () => !(await callButton.isDisabled()), PATIENCE);
+    console.log("call: the homeserver's own transport; no call without DIRAC_TEST_RTC_FOCUS");
+  } else if (!focus) {
+    assert.ok(await callButton.isDisabled(), 'a call button without a call transport');
+    console.log('call: no transport');
+  } else {
+    const webUrl = process.env.CALL_TEST_WEB_URL;
+    assert.ok(webUrl, 'CALL_TEST_WEB_URL: the web client, for the other side of the call');
+    const memberships = async (who) =>
+      (await me.get(`/rooms/${encodeURIComponent(talk)}/state`)).filter(
+        (each) =>
+          each.type === MEMBER &&
+          each.state_key.includes(who.userId) &&
+          Object.keys(each.content ?? {}).length > 0
+      ).length;
+    await callButton.click();
+    // Android asks for the microphone, which the app must declare to ask for
+    // it at all; a person allows it (and the camera, if it is asked for).
+    const allow = async (left) => {
+      if (left === 0) return;
+      const asked = await pressSystemButton(/^(While using the app|Allow)$/i, { timeout: 20_000 })
+        .then(() => true)
+        .catch(() => false);
+      if (asked) await allow(left - 1);
+    };
+    await allow(2);
+    const granted = (await phone.shell(`dumpsys package ${pkg}`)).toString();
+    // A call starts with the camera off unless the person turned it on, so
+    // only the microphone is asked for.
+    assert.match(granted, /android\.permission\.RECORD_AUDIO: granted=true/, 'the microphone');
+    await page.locator('iframe[title="Call Embed"]').waitFor({ state: 'attached', ...PATIENCE });
+    await eventually(async () => (await memberships(me)) === 1, PATIENCE);
+    await shot('4-call');
+
+    // The other side: the second account in a browser, with the web client,
+    // joins and must hear the phone.
+    const browser = await chromium.launch({
+      headless: true,
+      args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+    });
+    try {
+      const context = await browser.newContext({ permissions: ['microphone', 'camera'] });
+      await context.route(
+        (url) => url.pathname === '/config.json',
+        (route) =>
+          route.fulfill({
+            json: {
+              defaultHomeserver: 0,
+              homeserverList: [appHomeserver],
+              allowCustomHomeservers: false,
+              hashRouter: { enabled: true, basename: '/' },
+            },
+          })
+      );
+      const peer = await context.newPage();
+      await peer.goto(`${webUrl}/#/login/${encodeURIComponent(appHomeserver)}/`);
+      await peer.locator('input[name="usernameInput"]').fill(accounts[1].user);
+      await peer.locator('input[name="passwordInput"]').fill(accounts[1].password);
+      await peer.getByRole('button', { name: 'Login', exact: true }).click();
+      await peer.locator(`[data-room-id="${talk}"]`).getByText('Talk').click(PATIENCE);
+      const peerButton = peer.getByTestId('room-call');
+      await eventually(
+        async () => (await peerButton.getAttribute('aria-label')) === 'Join Call',
+        PATIENCE
+      );
+      await peerButton.click();
+      await eventually(async () => (await memberships(friend)) === 1, PATIENCE);
+      // A remote track turns unmuted once its media arrives.
+      const heard = await eventually(
+        async () => {
+          const audio = await peer
+            .frameLocator('iframe[title="Call Embed"]')
+            .locator('body')
+            .evaluate(
+              () =>
+                Array.from(document.querySelectorAll('audio'))
+                  .flatMap((element) =>
+                    element.srcObject instanceof MediaStream
+                      ? element.srcObject.getAudioTracks()
+                      : []
+                  )
+                  .filter((track) => track.readyState === 'live' && !track.muted).length
+            )
+            .catch(() => 0);
+          return audio > 0 ? audio : undefined;
+        },
+        { timeout: 90_000, every: 1_000 }
+      );
+      console.log(`call: the phone joined, and the other side hears it (${heard} audio)`);
+      await peer.getByRole('button', { name: 'End', exact: true }).first().click();
+      await eventually(async () => (await memberships(friend)) === 0, PATIENCE);
+    } finally {
+      await browser.close();
+    }
+    await page.getByRole('button', { name: 'End', exact: true }).first().click();
+    await eventually(async () => (await memberships(me)) === 0, PATIENCE);
+    await page.locator('iframe[title="Call Embed"]').waitFor({ state: 'detached', ...PATIENCE });
+  }
   // The same, encrypted (ANDROID_TEST_LARGE_ENCRYPTED: "<mxc> <sha256 of the
   // plaintext> <size> <the event's file, as base64url JSON, without url>"):
   // saved through the picker, decrypted a part at a time.
@@ -1465,15 +1674,19 @@ try {
     capture: async () => {
       await within(() => shot('failure'), DIAGNOSTIC_WAIT);
       console.error(
-        await within(
-          () => page.evaluate(() => document.body.innerText.slice(0, 1500)),
-          DIAGNOSTIC_WAIT,
-          '(the page did not answer)'
-        )
+        scrub(
+          await within(
+            () => page.evaluate(() => document.body.innerText),
+            DIAGNOSTIC_WAIT,
+            '(the page did not answer)'
+          )
+        ).slice(0, 1500)
       );
     },
   });
-  throw error;
+  const failure = error instanceof Error ? error : new Error(String(error));
+  console.error(scrub(failure.stack ?? failure.message));
+  process.exitCode = 1;
 } finally {
   // Closing the device connection can hang after a run, which would hold the
   // emulator until the run's time is up: give it a few seconds, then leave.
@@ -1484,5 +1697,6 @@ try {
     }),
   ]);
   await cleanDevice();
+  proxy?.close();
 }
 process.exit(process.exitCode ?? 0);

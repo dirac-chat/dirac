@@ -9,13 +9,19 @@ class FakeSharedWorker {
 
   port: { sent: unknown[]; onmessage: ((event: { data: unknown }) => void) | null } & {
     postMessage(message: unknown): void;
+    close(): void;
   };
 
   onerror: (() => void) | null = null;
 
   constructor(_url: URL, options: { name: string }) {
     const sent: unknown[] = [];
-    this.port = { sent, onmessage: null, postMessage: (message) => sent.push(message) };
+    this.port = {
+      sent,
+      onmessage: null,
+      postMessage: (message) => sent.push(message),
+      close: () => undefined,
+    };
     FakeSharedWorker.made.set(options.name, this);
   }
 }
@@ -72,4 +78,15 @@ const sentTo = (worker: string) =>
     assert.deepEqual(sentTo('dirac-account-one'), [logout]);
     assert.deepEqual(sentTo('dirac-account-two'), []);
   });
+});
+
+test('a tab that lets go of the workers during a call releases its hold', () => {
+  FakeSharedWorker.made.clear();
+  const transport = new WebTransport();
+  transport.hold(true);
+  transport.close();
+  const holds = (FakeSharedWorker.made.get('dirac-hub')?.port.sent ?? [])
+    .map((m) => (m as { t?: string }).t)
+    .filter((t) => t === 'hold' || t === 'release');
+  assert.deepEqual(holds, ['hold', 'release']);
 });

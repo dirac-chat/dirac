@@ -23,6 +23,7 @@ import { PerfProfiler } from '../../perf/PerfProbe';
 import { PanelErrorBoundary } from '../../components/error-boundary';
 import { EventItem, Focus, RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
+import { StateEvent } from '../../../types/matrix/room';
 
 const FN_KEYS_REGEX = /^F\d+$/;
 const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
@@ -66,6 +67,7 @@ export function RoomView({
   eventId,
   membersOpen,
   onMembersToggle,
+  callChat,
 }: {
   room: RoomSummary;
   details: RoomDetails;
@@ -73,6 +75,8 @@ export function RoomView({
   eventId?: string;
   membersOpen: boolean;
   onMembersToggle: () => void;
+  /** Shown as the chat beside the room's call, which has the room's header. */
+  callChat?: boolean;
 }) {
   const roomInputRef = useRef<HTMLDivElement>(null);
   const roomViewRef = useRef<HTMLDivElement>(null);
@@ -162,17 +166,20 @@ export function RoomView({
 
   return (
     <Page ref={roomViewRef}>
-      <PanelErrorBoundary label="Room header" variant="inline">
-        <RoomViewHeader
-          room={room}
-          direct={direct}
-          canInvite={permissions.action('invite')}
-          pinnedEventIds={details.pinnedEventIds}
-          canPinEvent={permissions.stateEvent('m.room.pinned_events')}
-          membersOpen={membersOpen}
-          onMembersToggle={onMembersToggle}
-        />
-      </PanelErrorBoundary>
+      {!callChat && (
+        <PanelErrorBoundary label="Room header" variant="inline">
+          <RoomViewHeader
+            room={room}
+            direct={direct}
+            canInvite={permissions.action('invite')}
+            canCall={permissions.stateEvent(StateEvent.GroupCallMemberPrefix)}
+            pinnedEventIds={details.pinnedEventIds}
+            canPinEvent={permissions.stateEvent('m.room.pinned_events')}
+            membersOpen={membersOpen}
+            onMembersToggle={onMembersToggle}
+          />
+        </PanelErrorBoundary>
+      )}
       <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
         {threadRootId && <ThreadRootHeader roomName={room.name} onBack={handleCloseThread} />}
         <PanelErrorBoundary label="Timeline" resetKeys={[roomId, threadRootId]}>

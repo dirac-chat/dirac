@@ -5,7 +5,12 @@ import { BackendClient } from '../src/backend/client';
 import type { Commands, Streams } from '../src/backend/protocol.gen';
 import { KeyedStore, ListStore, Replica, StreamStore, ValueStore } from '../src/backend/replica';
 import { WebTransport, sharedWorkersAvailable } from '../src/backend/webTransport';
-import { type AppBackend, BackendStartError, startBackend } from '../src/app/state/backend';
+import {
+  type AppBackend,
+  BackendStartError,
+  onStartWait,
+  startBackend,
+} from '../src/app/state/backend';
 import { PROTOCOL_VERSION } from '../src/backend/protocol.gen';
 import { BUILD } from '../src/backend/workerControl';
 
@@ -13,7 +18,7 @@ const fatal: string[] = [];
 // Every `uploadProgress` event, by the upload's name.
 const progress = new Map<string, { current: number; total: number }[]>();
 /** What the workers said about other versions of the app. */
-const versions = { updated: false, blocked: false };
+const versions = { updated: false, blocked: false, blockedForCall: false };
 // Made on first use: a page that only starts the app's backend (`startApp`)
 // runs no transport of its own.
 let made: { client: BackendClient; replica: Replica } | undefined;
@@ -25,8 +30,9 @@ const harness = () => {
         onUpdated: () => {
           versions.updated = true;
         },
-        onBlocked: () => {
+        onBlocked: (call) => {
           versions.blocked = true;
+          versions.blockedForCall = call;
         },
       })
     );
@@ -55,6 +61,11 @@ const read = (store: StreamStore) => {
 /** The app's backend (`startApp`), and why it was lost, each time. */
 let app: AppBackend | undefined;
 const appLost: string[] = [];
+/** Why the app's start waited, each time it said. */
+const startWaits: string[] = [];
+onStartWait((wait) => {
+  if (wait) startWaits.push(wait);
+});
 
 const api = {
   sharedWorkers: sharedWorkersAvailable(),
@@ -133,6 +144,9 @@ const api = {
       };
     }
   },
+  startWaits,
+  /** The app's tab is in a call, or no longer (see `Transport.hold`). */
+  holdApp: (holding: boolean) => app?.client.hold(holding),
   /** Breaks the app's hub as a panic would (development builds only). */
   breakApp: () =>
     app?.client.request('dirac.test.break' as keyof Commands, {} as never).then(

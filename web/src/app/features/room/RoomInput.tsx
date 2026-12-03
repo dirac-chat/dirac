@@ -108,6 +108,7 @@ import { getMentionContent, trimReplyFromBody } from '../../utils/room';
 import { scaleSystemEmojiWithSpoilers } from '../../plugins/react-custom-html-parser';
 import { getMessageEdit, getMessageEditInitialValue } from './message/messageEdit';
 import { mobileOrTablet } from '../../utils/user-agent';
+import { isInstallingUpdate } from '../../utils/desktop';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { ReplyLayout } from '../../components/message';
 import { useSenderLook } from '../../hooks/usePowerTags';
@@ -628,6 +629,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     );
 
     const submit = useCallback(() => {
+      // The desktop app is installing an update, which closes it: the
+      // composer keeps what was typed.
+      if (isInstallingUpdate()) return;
       if (editing && editItem) {
         if (editSavingRef.current) return;
         const submittedValue = editor.children;

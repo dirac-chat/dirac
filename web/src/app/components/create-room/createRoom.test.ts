@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { BackendError } from '../../../backend/client';
 import type { RunCommand } from '../../../backend/hooks';
 import { CreateRoomAccess } from './types';
-import { createRoom, keepUnlisted, listAgain, listInSpace, NotListedError } from './utils';
+import {
+  afterRepair,
+  createRoom,
+  keepUnlisted,
+  listAgain,
+  listInSpace,
+  NotListedError,
+} from './utils';
 
 type Call = { method: string; params: Record<string, unknown> };
 
@@ -68,6 +76,8 @@ test('a room created but not listed says so, and names the room to list again', 
     assert.equal(error.roomId, '!new');
     assert.equal(error.parentId, '!guild');
     assert.match(error.message, /created, but it could not be listed in the space/);
+    // The room's calls could not be set up either: that is said too.
+    assert.ok(error.callsError);
     return true;
   });
 });
@@ -111,4 +121,32 @@ test('a room left out of its space after its form was closed is kept for the lob
   assert.equal(kept.length, 0);
   keepUnlisted(failure, false, (error) => kept.push(error));
   assert.deepEqual(kept, [failure]);
+});
+
+test('repairing a created room s listing never discards its calls repair, nor the other way', () => {
+  const both = { listing: true, calls: true };
+  assert.deepEqual(afterRepair(both, 'listing'), {
+    left: { listing: false, calls: true },
+    open: false,
+  });
+  assert.deepEqual(afterRepair(both, 'calls'), {
+    left: { listing: true, calls: false },
+    open: false,
+  });
+  assert.equal(afterRepair({ listing: true, calls: false }, 'listing').open, true);
+  assert.equal(afterRepair({ listing: false, calls: true }, 'calls').open, true);
+  // The form opens the room, which closes it, only through these rules; the
+  // lobby's notice shows the calls failure of a room created after its form
+  // closed, and drops only once both are repaired.
+  const form = readFileSync(
+    new URL('../../features/create-room/CreateRoom.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.doesNotMatch(form, /onListed=\{\(roomId\) => onCreate/);
+  assert.equal(form.match(/afterRepair\(/g)?.length, 2);
+  const notice = readFileSync(new URL('./NotListedNotice.tsx', import.meta.url), 'utf8');
+  assert.match(notice, /afterRepair\(left\.current/);
+  assert.match(notice, /allowCallsForMembers\(command, error\.roomId\)/);
+  const lobby = readFileSync(new URL('../../features/lobby/Lobby.tsx', import.meta.url), 'utf8');
+  assert.match(lobby, /onListed=\{dropUnlisted\}\s*withCalls/);
 });

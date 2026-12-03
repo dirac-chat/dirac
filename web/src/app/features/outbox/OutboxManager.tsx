@@ -6,6 +6,7 @@ import { useAccount, useBackend, useCommand, useStreamItem } from '../../../back
 import { isHostFile } from '../../../backend/hostFile';
 import { BackendError } from '../../../backend/client';
 import {
+  FileRef,
   Focus,
   JsonValue,
   SendAttachmentParams,
@@ -16,26 +17,33 @@ import {
   OutboxFailure,
   dropOutboxThumbnailClient,
   getOutboxThumbnailClient,
+  otherTabsRoomsAtom,
   outboxAtom,
   outboxRecoveredAtom,
 } from '../../state/outbox';
 import {
   JournalRecord,
   MAX_JOURNAL_BYTES,
+  OtherTabSubmission,
+  announceSubmissions,
   deleteJournalRecord,
   journalBytes,
   journalError,
   markJournalIssued,
   newJournalRecord,
+  onSubmissionsAnnounced,
+  otherTabsSubmissions,
   putJournalRecord,
   releaseJournalRecords,
+  tabGone,
   takeJournalRecords,
 } from '../../state/outbox/journal';
 import { MsgContent, buildOutboxSendContents } from '../../state/outbox/sends';
 import { TUploadItem } from '../../state/room/roomInputDrafts';
 import { PreparedAttachment, prepareAttachment } from '../room/msgContent';
 import { usePushNotice } from '../../hooks/useNotice';
-import { isTauriApp, setSendsInHand } from '../../utils/desktop';
+import { directRetryDelay } from './directRetry';
+import { followSendsInHand, isTauriApp, setSendsInHand } from '../../utils/desktop';
 
 /**
  * In a browser the send queue keeps a file in IndexedDB until it is uploaded,
@@ -44,6 +52,12 @@ import { isTauriApp, setSendsInHand } from '../../utils/desktop';
  * files in SQLite, which takes them; they only go direct when storing fails.
  */
 const DIRECT_BYTES = 100 * 1024 * 1024;
+
+/**
+ * How often an entry waiting behind another tab's looks again, in case a
+ * word from that tab was missed: the journal is what counts.
+ */
+const OTHER_TABS_RECHECK_MS = 5_000;
 
 /** How often the card hears how far a direct upload got. */
 const PROGRESS_INTERVAL_MS = 250;
@@ -224,6 +238,7 @@ export function OutboxManager() {
         try {
           await putJournalRecord(record);
           patchEntry(entry.id, { journal: 'written' });
+          announceSubmissions(account);
         } catch (error) {
           journalError(error);
           patchEntry(entry.id, { journal: 'unwritten' });
@@ -239,7 +254,9 @@ export function OutboxManager() {
     const leave = (entryId: string) => {
       release(entryId);
       finished.add(entryId);
-      chain(entryId, () => deleteJournalRecord(account, entryId));
+      chain(entryId, () => deleteJournalRecord(account, entryId)).then(() =>
+        announceSubmissions(account)
+      );
       const progress = directs.get(entryId);
       if (progress) {
         command('media.cancelUpload', { progress }).catch(() => undefined);
@@ -321,22 +338,27 @@ export function OutboxManager() {
       }
       const { file } = item;
       const mimeType = file.type || 'application/octet-stream';
-      const staged = await backend.stage(file, account);
-      if (!wanted()) return false;
       const { thumbnail } = prepared;
-      const stagedThumbnail = thumbnail && (await backend.stage(thumbnail.blob, account));
-      if (!wanted()) return false;
-      const params = {
+      type Staged = { file: FileRef; thumbnail?: FileRef };
+      /** Stages the file and its thumbnail for one call: the backend takes what it is given. */
+      const stage = async (): Promise<Staged | undefined> => {
+        const stagedFile = await backend.stage(file, account);
+        if (!wanted()) return undefined;
+        const stagedThumbnail = thumbnail && (await backend.stage(thumbnail.blob, account));
+        if (!wanted()) return undefined;
+        return { file: stagedFile, thumbnail: stagedThumbnail };
+      };
+      const paramsOf = (staged: Staged): SendAttachmentParams => ({
         roomId: entry.roomId,
         focus,
-        file: staged,
+        file: staged.file,
         filename: (body.filename as string | undefined) ?? ('name' in file ? file.name : 'file'),
         mimeType,
         content: body as JsonValue,
         thumbnail:
-          thumbnail && stagedThumbnail
+          thumbnail && staged.thumbnail
             ? {
-                file: stagedThumbnail,
+                file: staged.thumbnail,
                 mimeType: thumbnail.mimeType,
                 width: thumbnail.width,
                 height: thumbnail.height,
@@ -344,29 +366,52 @@ export function OutboxManager() {
             : undefined,
         replyTo,
         txnId,
+      });
+      /**
+       * Uploads the file straight away, and again after an error that may
+       * pass (a lost connection, a failing homeserver). Answers false when
+       * the entry was withdrawn meanwhile.
+       */
+      const direct = async (first: Staged): Promise<boolean> => {
+        let staged = first;
+        for (let retries = 0; ; retries += 1) {
+          try {
+            // eslint-disable-next-line no-await-in-loop
+            await sendDirect(entry, index, paramsOf(staged));
+            return true;
+          } catch (error) {
+            const delay = directRetryDelay(error, retries);
+            if (delay === undefined || !wanted()) throw error;
+            console.warn(`[Outbox] Uploading a file failed, trying again in ${delay} ms:`, error);
+            patchEntry(entry.id, { retryAt: Date.now() + delay });
+            // eslint-disable-next-line no-await-in-loop
+            await new Promise((resolve) => {
+              setTimeout(resolve, delay);
+            });
+            patchEntry(entry.id, { retryAt: undefined });
+            if (!wanted()) return false;
+            // eslint-disable-next-line no-await-in-loop
+            const again = await stage();
+            if (!again) return false;
+            staged = again;
+          }
+        }
       };
+      const staged = await stage();
+      if (!staged) return false;
       try {
         if (!isTauriApp() && file.size > DIRECT_BYTES) {
-          await sendDirect(entry, index, params);
+          if (!(await direct(staged))) return false;
         } else {
           try {
-            await command('timeline.sendAttachment', params);
+            await command('timeline.sendAttachment', paramsOf(staged));
           } catch (error) {
             if (!isStorageRefusal(error)) throw error;
             // The backend took the staged files; they are staged again.
             if (!wanted()) return false;
-            const again = await backend.stage(file, account);
-            if (!wanted()) return false;
-            const againThumbnail = thumbnail && (await backend.stage(thumbnail.blob, account));
-            if (!wanted()) return false;
-            await sendDirect(entry, index, {
-              ...params,
-              file: again,
-              thumbnail:
-                params.thumbnail && againThumbnail
-                  ? { ...params.thumbnail, file: againThumbnail }
-                  : undefined,
-            });
+            const again = await stage();
+            if (!again) return false;
+            if (!(await direct(again))) return false;
           }
         }
       } catch (error) {
@@ -436,12 +481,92 @@ export function OutboxManager() {
     /** Whether closing the page now would lose a message. */
     const inHand = () =>
       store.get(outboxAtom).some((entry) => entry.journal !== 'written' || !!entry.direct);
+    const stopAnsweringInHand = followSendsInHand(inHand);
     let reported = false;
     const report = () => {
       const now = inHand();
       if (now === reported) return;
       reported = now;
       setSendsInHand(now);
+    };
+
+    // Entries waiting behind another tab's earlier message to their room, and
+    // those being looked at; the other tabs watched until they are gone.
+    const held = new Set<string>();
+    const checking = new Set<string>();
+    const watched = new Map<string, AbortController>();
+    let recheckTimer: ReturnType<typeof setInterval> | undefined;
+    // When this tab last took up what a closed tab left, for a message
+    // waiting behind it; at most once per recheck period.
+    let tookUpLeftAt = 0;
+
+    /** What other open tabs still hand over; keeps the composer's view of it. */
+    const lookAtOtherTabs = async (): Promise<OtherTabSubmission[]> => {
+      const others = await otherTabsSubmissions(account).catch((error) => {
+        journalError(error);
+        return [];
+      });
+      if (!disposed) {
+        const rooms = new Set(others.map((other) => other.roomId));
+        const shown = store.get(otherTabsRoomsAtom);
+        if (rooms.size !== shown.size || Array.from(rooms).some((room) => !shown.has(room))) {
+          store.set(otherTabsRoomsAtom, rooms);
+        }
+      }
+      return others;
+    };
+
+    /** Looks again at every waiting entry. */
+    const recheck = () => {
+      if (disposed) return;
+      held.clear();
+      if (recheckTimer !== undefined) {
+        clearInterval(recheckTimer);
+        recheckTimer = undefined;
+      }
+      lookAtOtherTabs();
+      // eslint-disable-next-line no-use-before-define
+      tick();
+    };
+
+    /**
+     * Hands the entry over once no other open tab has an earlier message to
+     * its room still on its way, a failed one included. A tab that goes lets
+     * the entry go at once; the next tab to look takes up what it left.
+     */
+    const admit = (entry: MediaOutboxEntry) => {
+      checking.add(entry.id);
+      lookAtOtherTabs().then((others) => {
+        checking.delete(entry.id);
+        if (disposed) return;
+        const now = current(entry.id);
+        if (!now || now.status !== 'preparing' || running.has(now.id)) return;
+        const ahead = others.filter(
+          (other) => other.roomId === now.roomId && other.createdAt < now.createdAt
+        );
+        if (ahead.length > 0) {
+          held.add(now.id);
+          if (!now.heldElsewhere) patchEntry(now.id, { heldElsewhere: true });
+          ahead.forEach((other) => {
+            // eslint-disable-next-line no-use-before-define
+            if (!other.left) watchTab(other.tabId);
+          });
+          recheckTimer ??= setInterval(recheck, OTHER_TABS_RECHECK_MS);
+          // What a closed tab left goes first, from here.
+          if (
+            ahead.some((other) => other.left) &&
+            Date.now() - tookUpLeftAt > OTHER_TABS_RECHECK_MS
+          ) {
+            tookUpLeftAt = Date.now();
+            // eslint-disable-next-line no-use-before-define
+            takeUp().finally(recheck);
+          }
+          return;
+        }
+        // eslint-disable-next-line no-use-before-define
+        run(now).then(tick);
+        if (now.heldElsewhere) patchEntry(now.id, { heldElsewhere: false });
+      });
     };
 
     const tick = () => {
@@ -463,8 +588,8 @@ export function OutboxManager() {
         const blocked = entries.some(
           (other, otherIndex) => otherIndex < index && other.roomId === entry.roomId
         );
-        if (blocked) return;
-        run(entry).then(tick);
+        if (blocked || held.has(entry.id) || checking.has(entry.id)) return;
+        admit(entry);
       });
       report();
     };
@@ -500,9 +625,30 @@ export function OutboxManager() {
           tick();
         });
     takeUp();
+
+    /** Once the tab is gone, takes up what it left and looks again. */
+    const watchTab = (tabId: string) => {
+      if (watched.has(tabId)) return;
+      const controller = new AbortController();
+      watched.set(tabId, controller);
+      tabGone(tabId, controller.signal)
+        .then(() => {
+          watched.delete(tabId);
+          if (disposed) return;
+          tookUpLeftAt = Date.now();
+          takeUp().finally(recheck);
+        })
+        .catch(() => {
+          watched.delete(tabId);
+        });
+    };
+    const stopHearing = onSubmissionsAnnounced(account, recheck);
+    // The composer's view of the rooms where another tab sends.
+    lookAtOtherTabs();
     // A tab that closed meanwhile left its messages to the others.
     const onVisible = () => {
-      if (document.visibilityState === 'visible') takeUp();
+      if (document.visibilityState !== 'visible') return;
+      takeUp().finally(recheck);
     };
     document.addEventListener('visibilitychange', onVisible);
 
@@ -518,9 +664,14 @@ export function OutboxManager() {
     return () => {
       disposed = true;
       unsubEntries();
+      stopHearing();
+      watched.forEach((controller) => controller.abort());
+      if (recheckTimer !== undefined) clearInterval(recheckTimer);
+      store.set(otherTabsRoomsAtom, new Set<string>());
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('beforeunload', onBeforeUnload);
       if (reported) setSendsInHand(false);
+      stopAnsweringInHand();
       // Client swap, logout or unmount: entries stay written down for the
       // session, which takes them up at its next start; the account's
       // removal deletes them.
@@ -535,6 +686,7 @@ export function OutboxManager() {
       working.set(account, (working.get(account) ?? 1) - 1);
       Promise.all(Array.from(writes.values()))
         .then(() => releaseJournalRecords(account, () => (working.get(account) ?? 0) > 0))
+        .then(() => announceSubmissions(account))
         .catch(journalError);
     };
   }, [command, backend, account, deviceId, ownUserId, store, pushNotice]);

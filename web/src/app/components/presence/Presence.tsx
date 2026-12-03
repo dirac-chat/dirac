@@ -48,6 +48,7 @@ export function PresenceBadge({ presence, status, size }: PresenceBadgeProps) {
       {(triggerRef) => (
         <Badge
           aria-labelledby={badgeLabelId}
+          data-presence={presence}
           ref={triggerRef}
           size={size}
           variant={PresenceToColor[presence]}

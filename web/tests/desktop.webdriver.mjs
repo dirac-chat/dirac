@@ -4,7 +4,11 @@
 // media served by the backend's `dirac-media` scheme (encrypted media decrypted
 // there), and files taken from the composer's file input and handed to the
 // backend a part at a time. WebKit answers the file input itself under
-// WebDriver, so the GTK file dialog is not involved.
+// WebDriver, so the GTK file dialog is not involved. With
+// DIRAC_TEST_RTC_FOCUS, the address of a JWT service, it also starts a call
+// with WebKit's fake camera and microphone (`DIRAC_TEST_MOCK_MEDIA` set for
+// the app) and signs in through a proxy that offers that service as the
+// homeserver's call transport.
 //
 // Linux only. It needs a debug or release build of the app (`DIRAC_APP`),
 // tauri-driver on `WEBDRIVER_URL` with WebKitWebDriver behind it, an X
@@ -30,6 +34,8 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { HIDE_SECRETS, captureFailure, sameSecret } from './support/secrets.mjs';
 import { device, png } from './support/homeserver.mjs';
+import { startRtcProxy } from './support/rtcProxy.mjs';
+import { scrubber } from './support/scrub.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 
 const app = process.env.DIRAC_APP;
@@ -40,6 +46,15 @@ if (!app || !homeserver || accounts.length < 2) {
   process.exit(0);
 }
 const shots = process.env.DESKTOP_TEST_SCREENSHOTS;
+const focus = process.env.DIRAC_TEST_RTC_FOCUS;
+// Failure output names no homeserver, call transport, account, room or token.
+const { scrub, learn } = scrubber(homeserver);
+if (focus) learn(focus);
+const proxyPort = Number(process.env.CALL_TEST_PROXY_PORT ?? 8301);
+const proxy = focus ? await startRtcProxy({ homeserver, focus, port: proxyPort }) : undefined;
+// The address the app signs in to.
+const appHomeserver = proxy ? `http://127.0.0.1:${proxyPort}` : homeserver;
+const MEMBER = 'org.matrix.msc3401.call.member';
 const files = mkdtempSync(join(tmpdir(), 'dirac-desktop-'));
 
 const wd = webdriver(process.env.WEBDRIVER_URL ?? 'http://127.0.0.1:4444');
@@ -316,6 +331,61 @@ const answerSaveDialog = async (path) => {
   }
 };
 
+/** The names of the windows on the display, to say what is up when one is missing. */
+const windowNames = () => {
+  try {
+    return execFileSync(
+      xdotool,
+      ['search', '--onlyvisible', '--name', '.', 'getwindowname', '%@'],
+      { encoding: 'utf8' }
+    )
+      .trim()
+      .split('\n');
+  } catch {
+    return [];
+  }
+};
+
+/** Whether a window titled `title` is up. */
+const shown = (title) => {
+  try {
+    execFileSync(xdotool, ['search', '--onlyvisible', '--name', title], { stdio: 'ignore' });
+    return true;
+  } catch (e) {
+    if (e.code === 'ENOENT') throw new Error(`no xdotool at "${xdotool}" (set XDOTOOL)`);
+    return false;
+  }
+};
+
+/** Closes the native message box titled `title` with Escape, which declines it. */
+const declineMessageBox = async (title) => {
+  await eventually(() => shown(title) || undefined, {
+    ...PATIENCE,
+    what: `the message box "${title}"`,
+  }).catch((error) => {
+    throw new Error(`${error.message}; windows up: ${JSON.stringify(windowNames())}`);
+  });
+  try {
+    execFileSync(
+      xdotool,
+      ['search', '--onlyvisible', '--name', title, 'windowfocus', '--sync', '%1', 'key', 'Escape'],
+      { stdio: 'ignore' }
+    );
+  } catch {
+    // xdotool can fail on the window the key closed; whether it closed is
+    // checked below.
+  }
+  try {
+    execFileSync(xdotool, ['keyup', 'Escape'], { stdio: 'ignore' });
+  } catch {
+    // Nothing was held.
+  }
+  await eventually(() => !shown(title) || undefined, {
+    ...PATIENCE,
+    what: `the message box "${title}" to close`,
+  });
+};
+
 /** The files in the download folder. */
 const downloaded = () => readdirSync(downloads).filter((name) => !name.startsWith('.'));
 
@@ -377,7 +447,7 @@ const run = async () => {
   // The app opens on the default homeserver's page first; the form must be
   // the one of the homeserver under test before anything is typed.
   await eventually(() => exists('input[name="usernameInput"]'), { what: 'the first login page' });
-  await js('location.hash = arguments[0]', `#/login/${encodeURIComponent(homeserver)}/`);
+  await js('location.hash = arguments[0]', `#/login/${encodeURIComponent(appHomeserver)}/`);
   await eventually(
     () =>
       js(
@@ -385,7 +455,7 @@ const run = async () => {
          const server = Array.from(document.querySelectorAll('input'))
            .some((input) => input.value === arguments[0]);
          return !!user && server && !document.body.innerText.includes('Looking for homeserver');`,
-        homeserver
+        appHomeserver
       ),
     { what: "the homeserver's login form" }
   );
@@ -1121,9 +1191,78 @@ const run = async () => {
     /^-----BEGIN MEGOLM SESSION DATA-----/
   );
   assert.equal(
+    // eslint-disable-next-line no-bitwise
     statSync(join(downloads, exported)).mode & 0o077,
     0,
     'the exported keys are readable by others'
+  );
+
+  // The account shows online while the window shows, and while it is
+  // hidden (minimized or in the tray) too, as Dirac 1.9 did for as long as
+  // it ran: sampled for longer than a homeserver keeps a device it does not
+  // hear from, every sample online.
+  const myPresence = async () =>
+    (await friend.get(`/presence/${encodeURIComponent(me.userId)}/status`)).presence;
+  await eventually(async () => (await myPresence()) === 'online', {
+    ...PATIENCE,
+    what: 'the account online',
+  });
+  const windows = execFileSync(xdotool, ['search', '--onlyvisible', '--class', '[Dd]irac'], {
+    encoding: 'utf8',
+  })
+    .split('\n')
+    .filter(Boolean);
+  assert.ok(windows.length > 0, 'the app window is found');
+  windows.forEach((win) =>
+    execFileSync(xdotool, ['windowunmap', '--sync', win], { stdio: 'ignore' })
+  );
+  await eventually(() => js("return document.visibilityState === 'hidden'"), {
+    what: 'the page hidden with its window',
+  });
+  const hiddenUntil = Date.now() + 70_000;
+  while (Date.now() < hiddenUntil) {
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal(await myPresence(), 'online', 'the account while its window is hidden');
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 5_000);
+    });
+  }
+  windows.forEach((win) =>
+    execFileSync(xdotool, ['windowmap', '--sync', win], { stdio: 'ignore' })
+  );
+  await eventually(() => js("return document.visibilityState === 'visible'"), {
+    what: 'the page shown with its window',
+  });
+  assert.equal(await myPresence(), 'online', 'the account once its window shows again');
+
+  // Restarting the app (a new proxy, an installed update) while a message is
+  // still being prepared asks first, as quitting does. Declined, nothing
+  // restarts: the page is the same one.
+  await js('window.__diracBeforeRestart = true;');
+  const asked = await session.executeAsync(
+    `const done = arguments[arguments.length - 1];
+     const { invoke } = window.__TAURI_INTERNALS__;
+     invoke('set_sends_in_hand', { pending: true })
+       .then(() => {
+         invoke('restart_app').catch(() => undefined);
+         done(true);
+       })
+       .catch((e) => done(String(e)));`
+  );
+  assert.equal(asked, true, `could not ask for a restart: ${asked}`);
+  await declineMessageBox('^Restart before the message is sent');
+  await new Promise((resolve) => {
+    setTimeout(resolve, 2000);
+  });
+  assert.equal(
+    await js('return window.__diracBeforeRestart === true'),
+    true,
+    'the app restarted although a message was still being prepared'
+  );
+  await session.executeAsync(
+    `const done = arguments[arguments.length - 1];
+     window.__TAURI_INTERNALS__.invoke('set_sends_in_hand', { pending: false }).then(done, done);`
   );
 
   // A reload attaches the page again; the session and the lists are there.
@@ -1133,6 +1272,189 @@ const run = async () => {
     what: 'the room list after a reload',
   });
   await shot('6-reloaded');
+
+  // A call in a room: Element Call in the app's own webview, with media.
+  await js('location.hash = arguments[0]', `#/home/${encodeURIComponent(talk)}/`);
+  await waitFor('[data-testid="room-call"]');
+  // What the webview offers a call, for when it fails.
+  const probe = () =>
+    session.executeAsync(`
+    const done = arguments[arguments.length - 1];
+    const out = {
+      webrtc: typeof RTCPeerConnection === 'function',
+      getUserMedia: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
+    };
+    if (!out.getUserMedia) return done(out);
+    navigator.mediaDevices.getUserMedia({ audio: true, video: true }).then(
+      (stream) => {
+        out.tracks = stream.getTracks().map((track) => track.kind);
+        stream.getTracks().forEach((track) => track.stop());
+        done(out);
+      },
+      (error) => {
+        // Not "error": the WebDriver helper takes a value naming one as a failed command.
+        out.refused = String(error);
+        done(out);
+      }
+    );
+  `);
+  const support = await probe();
+  console.log(`call support: ${JSON.stringify(support)}`);
+  // The shell gives the page the microphone, the camera and the screen only
+  // while it has a call open, and the camera alone while the QR scanner is
+  // open, as the app tells it. WebKitGTK gives its fake devices without
+  // asking the app, so the debug build says what its handler would answer.
+  if (process.env.DIRAC_TEST_MOCK_MEDIA) {
+    const invoke = (command, args) =>
+      session.executeAsync(
+        `const done = arguments[arguments.length - 1];
+         window.__TAURI_INTERNALS__.invoke(arguments[0], arguments[1]).then(
+           (value) => done({ value }), (error) => done({ error: String(error) }));`,
+        command,
+        args
+      );
+    const given = async () => {
+      const out = {};
+      for (const kind of ['microphone', 'camera', 'screen']) {
+        const { value, error } = await invoke('capture_answer', { kind });
+        assert.equal(error, undefined, error);
+        out[kind] = value;
+      }
+      return out;
+    };
+    const begin = async (purpose, video = false) => {
+      const { value, error } = await invoke('capture_begin', { purpose, video });
+      assert.equal(error, undefined, error);
+      return value;
+    };
+    const end = async (grant) => {
+      const { error } = await invoke('capture_end', { grant });
+      assert.equal(error, undefined, error);
+    };
+    const none = { microphone: false, camera: false, screen: false };
+    assert.deepEqual(await given(), none, 'media given with no call running');
+    const call = await begin('call', true);
+    assert.deepEqual(await given(), { microphone: true, camera: true, screen: true }, 'in a call');
+    const inCall = await probe();
+    assert.deepEqual([...(inCall.tracks ?? [])].sort(), ['audio', 'video'], inCall.refused);
+    await end(call);
+    assert.deepEqual(await given(), none, 'media given after the call ended');
+    const voice = await begin('call', false);
+    assert.deepEqual(await given(), { ...none, microphone: true, screen: true }, 'a voice call');
+    await end(voice);
+    const scan = await begin('scan');
+    assert.deepEqual(await given(), { ...none, camera: true }, 'the QR scanner');
+    await end(scan);
+    assert.deepEqual(await given(), none, 'the camera given after the scanner closed');
+    // A grant ends with its page.
+    await begin('call', true);
+    await session.execute('window.location.reload()');
+    await eventually(
+      async () => {
+        const { value } = await invoke('capture_answer', { kind: 'microphone' });
+        return value === false ? true : undefined;
+      },
+      { ...PATIENCE, what: 'the grant gone with the page' }
+    );
+    await eventually(
+      () => js(`return document.querySelector('[data-testid="room-call"]') ? true : null`),
+      { ...PATIENCE, what: 'the room again after the reload' }
+    );
+    console.log('call media: only while a call runs, or the QR scanner is open for the camera');
+  }
+  const callDisabled = () =>
+    js(`return document.querySelector('[data-testid="room-call"]').disabled`);
+  const transports = focus ? [] : await me.callTransports();
+  transports.forEach((transport) => learn(transport.livekit_service_url ?? transport.url));
+  if (!support.webrtc) {
+    // A WebKitGTK built without WebRTC, as Ubuntu's: the button says so.
+    assert.ok(await callDisabled(), 'a call button without WebRTC');
+    console.log('call: this WebKitGTK has no WebRTC; the call button says so');
+  } else if (!focus && transports.length) {
+    // The homeserver's own transport (Synapse on the test stacks names one
+    // whose service the suite cannot use): the button is there, no call.
+    await eventually(async () => !(await callDisabled()), {
+      ...PATIENCE,
+      what: "a call button with the homeserver's transport",
+    });
+    console.log("call: the homeserver's own transport; no call without DIRAC_TEST_RTC_FOCUS");
+  } else if (!focus) {
+    assert.ok(await callDisabled(), 'a call button without a call transport');
+    console.log('call: no transport');
+  } else {
+    const memberships = async () =>
+      (await me.get(`/rooms/${encodeURIComponent(talk)}/state`)).filter(
+        (each) =>
+          each.type === MEMBER &&
+          each.state_key.includes(me.userId) &&
+          Object.keys(each.content ?? {}).length > 0
+      ).length;
+    await click('[data-testid="room-call"]');
+    await waitFor('iframe[title="Call Embed"]');
+    // Element Call's own errors, kept from inside its frame.
+    await eventually(() =>
+      js(`
+        const frame = document.querySelector('iframe[title="Call Embed"]');
+        const win = frame && frame.contentWindow;
+        if (!win || !win.console) return null;
+        if (!win.__diracLog) {
+          win.__diracLog = [];
+          ['error', 'warn'].forEach((level) => {
+            const original = win.console[level].bind(win.console);
+            win.console[level] = (...args) => {
+              // Kept whole, and cut only once scrubbed: a cut token is not
+              // recognized as one.
+              win.__diracLog.push(level + ': ' + args.map(String).join(' '));
+              if (win.__diracLog.length > 60) win.__diracLog.shift();
+              original(...args);
+            };
+          });
+          win.addEventListener('error', (event) => win.__diracLog.push('onerror: ' + event.message));
+        }
+        return true;
+      `)
+    );
+    await eventually(async () => ((await memberships()) === 1 ? true : undefined), {
+      ...PATIENCE,
+      what: 'the call membership on the homeserver',
+    }).catch(async (error) => {
+      const said = await js(`
+        const frame = document.querySelector('iframe[title="Call Embed"]');
+        return (frame && frame.contentWindow && frame.contentWindow.__diracLog) || [];
+      `).catch(() => []);
+      const lines = said.slice(-30).map((line) => scrub(line).slice(0, 400));
+      console.error(`Element Call said: ${JSON.stringify(lines)}`);
+      throw error;
+    });
+    // The fake camera plays in the call, and the microphone is live.
+    const media = await eventually(
+      async () => {
+        const found = await js(`
+          const frame = document.querySelector('iframe[title="Call Embed"]');
+          const doc = frame && frame.contentDocument;
+          if (!doc) return null;
+          const live = (el) => el.srcObject instanceof MediaStream &&
+            el.srcObject.getTracks().some((track) => track.readyState === 'live');
+          const videos = Array.from(doc.querySelectorAll('video'))
+            .filter((video) => live(video) && video.videoWidth > 0).length;
+          return videos > 0 ? { videos } : null;
+        `);
+        return found ?? undefined;
+      },
+      { ...PATIENCE, what: 'the camera playing in the call' }
+    );
+    await shot('7-call');
+    console.log(`call: ${JSON.stringify(media)}`);
+    await clickText('button', 'End');
+    await eventually(async () => ((await memberships()) === 0 ? true : undefined), {
+      ...PATIENCE,
+      what: 'the call membership gone',
+    });
+    await eventually(
+      () => js(`return document.querySelector('iframe[title="Call Embed"]') ? null : true`),
+      { ...PATIENCE, what: 'the call to close' }
+    );
+  }
 };
 
 try {
@@ -1143,18 +1465,21 @@ try {
     hide: () => js(`return ${HIDE_SECRETS}`),
     capture: async () => {
       await shot('failure').catch(() => undefined);
-      const text = await js('return document.body.innerText.slice(0, 2000)').catch(() => '');
+      const text = scrub(await js('return document.body.innerText').catch(() => '')).slice(0, 2000);
       const videos = await js(
         `return Array.from(document.querySelectorAll('video')).map((v) => ({
            src: v.currentSrc || v.src, error: v.error && v.error.code, message: v.error && v.error.message,
            network: v.networkState, ready: v.readyState,
            sources: Array.from(v.querySelectorAll('source')).map((s) => s.src + ' ' + s.type) }))`
       ).catch(() => []);
-      if (videos.length > 0) console.error(JSON.stringify(videos));
+      if (videos.length > 0) console.error(scrub(JSON.stringify(videos)));
       console.error(text);
     },
   });
-  throw error;
+  const failure = error instanceof Error ? error : new Error(String(error));
+  console.error(scrub(failure.stack ?? failure.message));
+  process.exitCode = 1;
 } finally {
   await session.end().catch(() => undefined);
+  proxy?.close();
 }
