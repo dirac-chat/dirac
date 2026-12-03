@@ -500,12 +500,12 @@ impl Verifications {
         let mut requests = pin!(requests);
         while let Some(request) = requests.next().await {
             let this = self.clone();
-            spawn(async move {
+            self.keep(spawn(async move {
                 sleep(ANNOUNCED_SETTLE).await;
                 if !request.we_started() {
                     this.follow_announced_request(request);
                 }
-            });
+            }));
         }
     }
 
@@ -547,7 +547,9 @@ impl Verifications {
             if let Some(room) = client.get_room(&room_id) {
                 let this = self.clone();
                 let client = client.clone();
-                spawn(async move { this.look_back_for_requests(&client, &room).await });
+                self.keep(spawn(async move {
+                    this.look_back_for_requests(&client, &room).await
+                }));
             }
         }
     }
@@ -595,7 +597,10 @@ impl Verifications {
                             .unwrap()
                             .insert(event.event_id.clone(), now() + REQUEST_LIFETIME);
                     if new {
-                        spawn(async move { this.look_back_for_requests(&client, &room).await });
+                        let looking = this.clone();
+                        this.keep(spawn(async move {
+                            looking.look_back_for_requests(&client, &room).await
+                        }));
                     }
                 }
             },
@@ -618,7 +623,7 @@ impl Verifications {
                         // ask before the homeserver has said that it exists.
                         // With the account's keys fetched, asking again works.
                         None if client.user_id() == Some(&*event.sender) => {
-                            spawn(async move {
+                            this.keep(spawn(async move {
                                 if let Err(error) = client
                                     .encryption()
                                     .request_user_identity(&event.sender)
@@ -626,7 +631,7 @@ impl Verifications {
                                 {
                                     tracing::debug!(%error, "could not fetch the account's keys");
                                 }
-                            });
+                            }));
                         }
                         None => {}
                     }
