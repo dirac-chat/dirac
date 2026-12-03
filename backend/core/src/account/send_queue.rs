@@ -197,6 +197,24 @@ async fn online(sync: &SyncService) {
     }
 }
 
+/// Sets `redactions` to the redactions the queue holds, by transaction.
+async fn queued_redactions(
+    queue: &matrix_sdk::send_queue::SendQueue,
+    redactions: &mut HashMap<OwnedTransactionId, OwnedEventId>,
+) {
+    match queue.local_echoes().await {
+        Ok(echoes) => {
+            redactions.clear();
+            for echo in echoes.into_values().flatten() {
+                if let LocalEchoContent::Redaction { redacts, .. } = echo.content {
+                    redactions.insert(echo.transaction_id, redacts);
+                }
+            }
+        }
+        Err(error) => tracing::warn!(%error, "could not read the send queue's redactions"),
+    }
+}
+
 /// Starts each room's queue again after a recoverable failure stopped it,
 /// keeps the content of local echoes for showing them, and takes what this
 /// client redacts out of the search index once the homeserver accepts it.
@@ -208,8 +226,11 @@ pub(super) async fn keep_going(active: Arc<Active>) {
     // Recoverable failures in a row, by room.
     let mut failures: HashMap<OwnedRoomId, u32> = HashMap::new();
     let mut waiting = FuturesUnordered::new();
-    // The redactions queued, by transaction: what each removes.
+    // The redactions queued, by transaction: what each removes. Those an
+    // earlier run queued are read from the queue's store, after subscribing,
+    // so that none is missed between the two.
     let mut redactions: HashMap<OwnedTransactionId, OwnedEventId> = HashMap::new();
+    queued_redactions(&queue, &mut redactions).await;
     loop {
         tokio::select! {
             error = errors.recv() => match error {
@@ -260,7 +281,12 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                     }
                     _ => {}
                 },
-                Err(RecvError::Lagged(_)) => {}
+                // Updates were missed: the redactions still queued are read
+                // again. One sent meanwhile is taken out when its own sync
+                // brings it, as another device's would be.
+                Err(RecvError::Lagged(_)) => {
+                    queued_redactions(&queue, &mut redactions).await;
+                }
                 Err(RecvError::Closed) => return,
             },
             Some(room_id) = waiting.next() => {

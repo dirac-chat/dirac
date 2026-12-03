@@ -91,6 +91,11 @@ const QUEUED_UPDATES: usize = 1000;
 /// How long a request to the index's own thread may take at most.
 #[cfg(not(target_family = "wasm"))]
 const INDEX_ANSWER: Duration = Duration::from_secs(60);
+
+/// Requests that may wait for the native index's thread: past them, a
+/// request fails at once (the index is busy) rather than queue without end.
+#[cfg(not(target_family = "wasm"))]
+const INDEX_QUEUE: usize = 256;
 /// How often removals the index did not take are tried again, while
 /// nothing else comes.
 const RETRY_REMOVALS: Duration = Duration::from_secs(30);
@@ -161,6 +166,30 @@ impl Hold {
     }
 }
 
+/// The holds of this process, by homeserver: every account signed in to one
+/// homeserver here waits out its limit together, as one client to it.
+static HOLDS: std::sync::LazyLock<Mutex<HashMap<String, Hold>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// How long a history request to `server` waits at `now` (see [`Hold`]).
+fn held(server: &str, now: u64) -> Option<Duration> {
+    HOLDS
+        .lock()
+        .unwrap()
+        .get(server)
+        .and_then(|hold| hold.left(now))
+}
+
+/// Takes the outcome of a page asked of `server` (see [`Hold::after`]).
+fn hold_after(server: &str, now: u64, failure: Option<&FetchFailure>) {
+    let mut holds = HOLDS.lock().unwrap();
+    let hold = holds.entry(server.to_owned()).or_default();
+    hold.after(now, failure);
+    if hold.limits == 0 && hold.left(now).is_none() {
+        holds.remove(server);
+    }
+}
+
 /// When a room whose history failed `failures` times in a row is tried
 /// again: after its back-off, or after the wait the homeserver asked for
 /// when that is longer.
@@ -210,7 +239,7 @@ enum Transport {
     /// A thread of the backend's own that holds the database.
     #[cfg(not(target_family = "wasm"))]
     Thread {
-        requests: Mutex<Option<std::sync::mpsc::Sender<Pending>>>,
+        requests: Mutex<Option<std::sync::mpsc::SyncSender<Pending>>>,
         /// Told when the thread has closed the database.
         closed: Mutex<Option<oneshot::Receiver<()>>>,
         /// Set when the database could not be opened.
@@ -284,8 +313,8 @@ fn index_thread(
     owner: String,
     fresh: bool,
     failed: Arc<Mutex<Option<String>>>,
-) -> std::io::Result<(std::sync::mpsc::Sender<Pending>, oneshot::Receiver<()>)> {
-    let (requests, received) = std::sync::mpsc::channel::<Pending>();
+) -> std::io::Result<(std::sync::mpsc::SyncSender<Pending>, oneshot::Receiver<()>)> {
+    let (requests, received) = std::sync::mpsc::sync_channel::<Pending>(INDEX_QUEUE);
     let (closed_tx, closed) = oneshot::channel();
     std::thread::Builder::new()
         .name("search-index".to_owned())
@@ -299,6 +328,12 @@ fn index_thread(
             match opened {
                 Ok(mut index) => {
                     for (op, reply) in received {
+                        // Its caller stopped waiting, and took it as failed:
+                        // it is not run later behind its back. (Closing is
+                        // run whatever happens.)
+                        if reply.is_closed() && !matches!(op, Op::Close) {
+                            continue;
+                        }
                         let _ = reply.send(index.handle(op).map_err(|e| e.to_string()));
                     }
                     if let Err(error) = index.tidy() {
@@ -552,13 +587,20 @@ impl SearchIndex {
                     return Err(IndexError::Unavailable(unopenable(error)));
                 }
                 let (tx, rx) = oneshot::channel();
-                let sent = requests
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_some_and(|requests| requests.send((op, tx)).is_ok());
-                if !sent {
-                    return Err(IndexError::Failed("the index is closed".to_owned()));
+                // Whether it was sent; `Some(false)` when the queue is full.
+                let sent = requests.lock().unwrap().as_ref().map(|requests| {
+                    match requests.try_send((op, tx)) {
+                        Ok(()) => Some(true),
+                        Err(std::sync::mpsc::TrySendError::Full(_)) => Some(false),
+                        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => None,
+                    }
+                });
+                match sent.flatten() {
+                    Some(true) => {}
+                    Some(false) => {
+                        return Err(IndexError::Failed("the search index is busy".to_owned()));
+                    }
+                    None => return Err(IndexError::Failed("the index is closed".to_owned())),
                 }
                 // The thread answers in order; one stuck on a request is not
                 // waited for without end.
@@ -1689,7 +1731,8 @@ fn not_there(room: Option<&Room>) -> Option<String> {
 
 /// Asks the homeserver for one page of a room's history from `token`,
 /// backwards, once: a homeserver that does not answer gets the job's
-/// back-off, and one that limits the rate holds every room's (`Hold`),
+/// back-off, and one that limits the rate holds every room of every
+/// account of that homeserver here (`HOLDS`),
 /// rather than the SDK waiting it out behind the scenes.
 async fn page_of(
     client: &matrix_sdk::Client,
@@ -1836,7 +1879,7 @@ async fn history(active: Arc<Active>) {
     let mut enabled = search.enabled.subscribe();
     let mut settled = search.settled.subscribe();
     let mut failures: HashMap<String, u32> = HashMap::new();
-    let mut hold = Hold::default();
+    let server = active.client.homeserver().to_string();
     loop {
         if !(*enabled.borrow_and_update() && *settled.borrow_and_update()) {
             tokio::select! {
@@ -1845,7 +1888,7 @@ async fn history(active: Arc<Active>) {
             }
             continue;
         }
-        if let Some(left) = hold.left(now_ms()) {
+        if let Some(left) = held(&server, now_ms()) {
             sleep(left).await;
             continue;
         }
@@ -1866,7 +1909,7 @@ async fn history(active: Arc<Active>) {
             Job::Back { room_id, .. } | Job::Gap { room_id, .. } => room_id.clone(),
         };
         let fetched = fetch(&active, &job).await;
-        hold.after(now_ms(), fetched.as_ref().err());
+        hold_after(&server, now_ms(), fetched.as_ref().err());
         match fetched {
             Ok(()) => {
                 failures.remove(&room_id);
@@ -3251,6 +3294,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A request its caller stopped waiting for, and took as failed, is not
+    /// run later; and the queue is bounded.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn an_abandoned_request_is_not_run_later() {
+        let dir = std::env::temp_dir().join(format!("dirac-abandoned-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let failed = Arc::new(Mutex::new(None));
+        let (requests, closed) = index_thread(
+            dir.join(FILE),
+            "@me:example.org DEVICE".to_owned(),
+            false,
+            failed,
+        )
+        .unwrap();
+        let state = || async {
+            let (tx, rx) = oneshot::channel();
+            requests.send((Op::State, tx)).unwrap();
+            match rx.await.unwrap() {
+                Ok(Reply::State(state)) => state,
+                other => panic!("{other:?}"),
+            }
+        };
+        let before = state().await;
+        let (gave_up, abandoned) = oneshot::channel();
+        drop(abandoned);
+        requests
+            .send((Op::SetEnabled(!before.enabled), gave_up))
+            .unwrap();
+        assert_eq!(state().await, before);
+        drop(requests);
+        closed.await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_limit_holds_every_room_s_history() {
         let limit = |wait_ms| FetchFailure {
@@ -3276,6 +3354,13 @@ mod tests {
         hold.after(151_000, None);
         hold.after(151_000, Some(&limit(None)));
         assert_eq!(hold.left(151_000), Some(Duration::from_millis(30_000)));
+        // Every account of one homeserver here waits; another's does not.
+        let server = "https://limits.example.org/";
+        hold_after(server, 1_000, Some(&limit(Some(90_000))));
+        assert_eq!(held(server, 1_000), Some(Duration::from_millis(90_000)));
+        assert_eq!(held("https://other.example.org/", 1_000), None);
+        hold_after(server, 91_000, None);
+        assert_eq!(held(server, 91_000), None);
     }
 
     #[cfg(not(target_family = "wasm"))]
