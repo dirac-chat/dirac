@@ -7,9 +7,9 @@ use dirac_protocol::{
     BackendError, ErrorCode, Json, MatrixErrorInfo, RawRequestParams,
     rooms::{
         AccountDataParams, CreateRoomParams, EventAtParams, EventIdResult, GetStateParams,
-        JoinParams, Member, MemberActionParams, RoomDetails, RoomIdResult, RoomParams,
-        RoomStateEvent, RoomStateParams, RowRule, SetAccountDataParams, SetStateParams,
-        TypingParams, UserParams, UserRooms, UsersParams,
+        GetStatesParams, JoinParams, Member, MemberActionParams, RoomDetails, RoomIdResult,
+        RoomParams, RoomStateEvent, RoomStateParams, RoomStates, RowRule, SetAccountDataParams,
+        SetStateParams, TypingParams, UserParams, UserRooms, UsersParams,
     },
 };
 use futures_util::StreamExt;
@@ -20,8 +20,8 @@ use matrix_sdk::{
     reqwest::Method,
     room::{MessagesOptions, RoomMember},
     ruma::{
-        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomOrAliasId, OwnedServerName,
-        OwnedUserId, RoomId, UInt, UserId,
+        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedRoomOrAliasId,
+        OwnedServerName, OwnedUserId, RoomId, UInt, UserId,
         api::client::{
             membership::invite_user::{self, v3::InviteUserId},
             room::{get_event_by_timestamp, get_room_event},
@@ -230,6 +230,10 @@ const SYNCED_STATE: &[&str] = &[
 /// The name of the connection the state requests are made on, apart from the
 /// ones the SDK syncs on.
 const STATE_CONNECTION: &str = "dirac-state";
+/// The sliding sync connection the state of many rooms is asked on.
+const STATES_CONNECTION: &str = "dirac-states";
+/// How many rooms one request asks for.
+const STATE_BATCH: usize = 50;
 const SLIDING_SYNC_PATH: &str = "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync";
 
 fn origin_ts(event: &Value) -> u64 {
@@ -1223,6 +1227,86 @@ impl Active {
             .as_str()
             .and_then(|id| EventId::parse(id).ok())
             .ok_or_else(|| BackendError::internal("the homeserver named no event"))
+    }
+
+    pub(super) async fn get_states(&self, params: GetStatesParams) -> Result<Vec<RoomStates>> {
+        let event_type = params.event_type;
+        if SYNCED_STATE.contains(&event_type.as_str()) {
+            return Err(BackendError::bad_request(
+                "the sync carries this type: read it with room.getState",
+            ));
+        }
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
+        let mut found = Vec::new();
+        let mut asked = Vec::new();
+        for room_id in params.room_ids {
+            let id = OwnedRoomId::try_from(room_id.as_str())
+                .map_err(|_| BackendError::bad_request(format!("not a room ID: {room_id}")))?;
+            let cached = fresh_state(
+                self.state_cache
+                    .lock()
+                    .unwrap()
+                    .get(&(id.clone(), event_type.clone())),
+                now,
+                STATE_CACHE_MS,
+                true,
+            );
+            match cached {
+                Some(events) => found.push(RoomStates { room_id, events }),
+                None => asked.push(id),
+            }
+        }
+        for batch in asked.chunks(STATE_BATCH) {
+            let subscriptions: serde_json::Map<String, Value> = batch
+                .iter()
+                .map(|id| {
+                    (
+                        id.to_string(),
+                        serde_json::json!({ "required_state": [[event_type, "*"]], "timeline_limit": 0 }),
+                    )
+                })
+                .collect();
+            let response = self
+                .raw_request(RawRequestParams {
+                    method: "POST".to_owned(),
+                    path: SLIDING_SYNC_PATH.to_owned(),
+                    query: Some(vec![("timeout".to_owned(), "0".to_owned())]),
+                    body: Some(serde_json::json!({
+                        "conn_id": STATES_CONNECTION,
+                        "lists": {},
+                        "room_subscriptions": subscriptions,
+                    })),
+                })
+                .await?;
+            for id in batch {
+                let room_id = id.to_string();
+                let Some(answered) = response.pointer(&format!(
+                    "/rooms/{}",
+                    room_id.replace('~', "~0").replace('/', "~1")
+                )) else {
+                    return Err(BackendError::internal(format!(
+                        "the homeserver left {room_id} out of its answer"
+                    )));
+                };
+                let events: Vec<Value> = answered
+                    .get("required_state")
+                    .and_then(Value::as_array)
+                    .map(|events| {
+                        events
+                            .iter()
+                            .filter(|event| event["type"] == event_type.as_str())
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.state_cache.lock().unwrap().insert(
+                    (id.clone(), event_type.clone()),
+                    (now, events.clone(), true),
+                );
+                found.push(RoomStates { room_id, events });
+            }
+        }
+        Ok(found)
     }
 
     pub(super) async fn via(&self, params: RoomParams) -> Result<Vec<String>> {

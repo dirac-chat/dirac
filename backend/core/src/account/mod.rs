@@ -60,8 +60,8 @@ use dirac_protocol::{
     HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
     NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
     RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomForget,
-    RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMention,
-    RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping,
+    RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
+    RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping,
     RoomStopMentions, RoomUnban, RoomVia, RoomWarm, RoomsListShown, SearchCount, SearchEmoji,
     SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
     SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
@@ -1088,6 +1088,9 @@ impl Inner {
             )),
             Request::RoomGetState(p) => op!(reply::<RoomGetState>(
                 self.active().await?.get_state(p).await?
+            )),
+            Request::RoomGetStates(p) => op!(reply::<RoomGetStates>(
+                self.active().await?.get_states(p).await?
             )),
             Request::RoomSetTyping(p) => op!(reply::<RoomSetTyping>(
                 self.active().await?.set_typing(p).await?

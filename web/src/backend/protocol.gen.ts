@@ -531,13 +531,21 @@ export type GetStateParams = { roomId: string, type: string,
 /**
  * One event when set, every event of the type otherwise.
  */
-stateKey?: string, 
+stateKey?: string,
 /**
  * Fails, rather than answer from what this device has stored, when the
  * homeserver cannot be asked for state of a type it does not sync: for
  * a caller that must not take "none could be read" for "there is none".
  */
 complete?: boolean, };
+
+/**
+ * The state of one type of many rooms, asked of the homeserver in a few
+ * requests rather than one per room. Fails when any room's could not be
+ * read: for a caller that must not take "none could be read" for "there is
+ * none". Only for types the sync leaves out.
+ */
+export type GetStatesParams = { roomIds: Array<string>, type: string, };
 
 /**
  * A kind of content a message can have.
@@ -1510,6 +1518,12 @@ export type RoomStateParams = { roomId: string,
  * The event type.
  */
 type: string, };
+
+export type RoomStates = { roomId: string,
+/**
+ * Every event of the type, as the homeserver sends them.
+ */
+events: Array<JsonValue>, };
 
 /**
  * One room as the room list shows it. The `rooms` stream is keyed by
@@ -2499,6 +2513,7 @@ export interface Commands {
   'room.unban': { params: MemberActionParams; result: null };
   'room.setState': { params: SetStateParams; result: EventIdResult };
   'room.getState': { params: GetStateParams; result: Array<JsonValue> };
+  'room.getStates': { params: GetStatesParams; result: Array<RoomStates> };
   'room.setTyping': { params: TypingParams; result: null };
   'room.via': { params: RoomParams; result: Array<string> };
   'room.eventAt': { params: EventAtParams; result: EventIdResult };
@@ -2640,6 +2655,7 @@ export const COMMANDS = {
   'room.unban': { scope: 'account' },
   'room.setState': { scope: 'account' },
   'room.getState': { scope: 'account' },
+  'room.getStates': { scope: 'account' },
   'room.setTyping': { scope: 'account' },
   'room.via': { scope: 'account' },
   'room.eventAt': { scope: 'account' },

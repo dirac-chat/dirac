@@ -31,9 +31,9 @@ use dirac_core::protocol::{
     notifications::ListNotificationsParams,
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
-        AccountDataParams, CreateRoomParams, EventAtParams, GetStateParams, JoinParams,
-        MarkRoomReadParams, MemberActionParams, RoomParams, RoomStateParams, SetAccountDataParams,
-        SetStateParams, UserParams, WarmParams,
+        AccountDataParams, CreateRoomParams, EventAtParams, GetStateParams, GetStatesParams,
+        JoinParams, MarkRoomReadParams, MemberActionParams, RoomParams, RoomStateParams,
+        SetAccountDataParams, SetStateParams, UserParams, WarmParams,
     },
     timeline::{
         Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams, ReactParams,
@@ -2265,47 +2265,65 @@ async fn emoji_follow_the_account(first: &mut Ui, second: &mut Ui, account: &str
         })
         .await;
 
-    // The homeserver holds the journals of both devices, and cannot read
-    // them.
-    async fn account_data(ui: &mut Ui, account: &str, event_type: &str) -> Value {
-        ui.request::<p::RawRequest>(
+    // The homeserver holds the journals of both devices, one slot each,
+    // and cannot read them, nor which device wrote which.
+    async fn slot(ui: &mut Ui, account: &str, index: u32) -> Option<Value> {
+        ui.try_request::<p::RawRequest>(
             Some(account),
             RawRequestParams {
                 method: "GET".to_owned(),
-                path: format!("/_matrix/client/v3/user/{account}/account_data/{event_type}"),
+                path: format!(
+                    "/_matrix/client/v3/user/{account}/account_data/chat.dirac.emoji_usage.{index}"
+                ),
                 query: None,
                 body: None,
             },
         )
         .await
+        .ok()
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let writers = loop {
-        let index = account_data(first, account, "chat.dirac.emoji_usage").await;
-        let writers: Vec<String> = index["writers"]
-            .as_array()
-            .map(|w| {
-                w.iter()
-                    .filter_map(|w| w.as_str().map(ToOwned::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if writers.len() == 2 {
-            break writers;
+    let journals = loop {
+        let mut journals = Vec::new();
+        for index in 0..3 {
+            if let Some(journal) = slot(first, account, index).await {
+                journals.push(journal);
+            }
+        }
+        if journals.len() == 2 && journals.iter().all(|j| j["data"]["ciphertext"].is_string()) {
+            break journals;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "the index never named both devices: {index}"
+            "the two devices never wrote a slot each: {journals:?}"
         );
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     };
-    for writer in writers {
-        let journal =
-            account_data(first, account, &format!("chat.dirac.emoji_usage.{writer}")).await;
-        assert!(journal["data"]["ciphertext"].is_string(), "{journal}");
+    let devices = first
+        .request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: "/_matrix/client/v3/devices".to_owned(),
+                query: None,
+                body: None,
+            },
+        )
+        .await;
+    let device_ids: Vec<String> = devices["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["device_id"].as_str().map(ToOwned::to_owned))
+        .collect();
+    assert!(device_ids.len() >= 2, "{devices}");
+    for journal in journals {
         let text = journal.to_string();
         // Event IDs start with `$`, which base64 never has.
-        for plain in ["🎉", "👍", "🦄", "$"] {
+        for plain in ["🎉", "👍", "🦄", "$"]
+            .into_iter()
+            .chain(device_ids.iter().map(String::as_str))
+        {
             assert!(!text.contains(plain), "{plain} in the journal: {text}");
         }
     }
@@ -4234,6 +4252,31 @@ async fn state_the_sync_leaves_out_is_fetched() {
     assert_eq!(confirmed.len(), 1, "{confirmed:?}");
     assert_eq!(confirmed[0]["state_key"], "cats");
 
+    // So does the command that reads many rooms at once, which fails
+    // rather than answer for a room the homeserver left out.
+    let many = ui
+        .request::<p::RoomGetStates>(
+            Some(&grace),
+            GetStatesParams {
+                room_ids: vec![room_id.clone()],
+                event_type: PACK.to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(many.len(), 1, "{many:?}");
+    assert_eq!(many[0].room_id, room_id);
+    assert_eq!(many[0].events[0]["state_key"], "cats");
+    let left_out = ui
+        .try_request::<p::RoomGetStates>(
+            Some(&grace),
+            GetStatesParams {
+                room_ids: vec![room_id.clone(), "!nowhere:example.org".to_owned()],
+                event_type: "chat.dirac.test.other".to_owned(),
+            },
+        )
+        .await;
+    assert!(left_out.is_err(), "{left_out:?}");
+
     // The stream of the room's packs has it all the same.
     let packs = ui
         .subscribe::<p::RoomState>(
@@ -4442,6 +4485,120 @@ async fn an_upgraded_room_points_at_where_the_old_one_ended() {
     })
     .await;
 
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// How long reading the packs of many rooms takes, one request per room and
+/// in batches, and whether it holds up opening a room. A measurement, not a
+/// check: it runs only when `DIRAC_TEST_MANY_ROOMS` says how many rooms to
+/// make, and prints what it found.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_rooms_packs_are_read_quickly() {
+    const PACK: &str = "im.ponies.room_emotes";
+    let Some(count) = std::env::var("DIRAC_TEST_MANY_ROOMS")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+    else {
+        eprintln!("skipped: DIRAC_TEST_MANY_ROOMS is not set");
+        return;
+    };
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("many-rooms");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let user = login(&mut ui, &homeserver, &accounts[0]).await;
+    let made = std::time::Instant::now();
+    let mut room_ids = Vec::new();
+    for i in 0..count {
+        let initial_state = if i % 10 == 0 {
+            json!([{ "type": PACK, "state_key": "", "content": { "pack": { "display_name": format!("Pack {i}") }, "images": { "cat": { "url": format!("mxc://example.org/cat{i}") } } } }])
+        } else {
+            json!([])
+        };
+        let room = ui
+            .request::<p::RawRequest>(
+                Some(&user),
+                RawRequestParams {
+                    method: "POST".to_owned(),
+                    path: "/_matrix/client/v3/createRoom".to_owned(),
+                    query: None,
+                    body: Some(
+                        json!({ "name": format!("Room {i}"), "initial_state": initial_state }),
+                    ),
+                },
+            )
+            .await;
+        room_ids.push(room["room_id"].as_str().unwrap().to_owned());
+    }
+    eprintln!("made {count} rooms in {:?}", made.elapsed());
+    let rooms = ui.subscribe::<p::Rooms>(Some(&user), Empty {}).await;
+    ui.wait(rooms, "every room in the list", |r| {
+        (r.keyed.len() >= count).then_some(())
+    })
+    .await;
+
+    // Opening a room alone, for comparison.
+    async fn open(ui: &mut Ui, user: &str, room: &str) -> std::time::Duration {
+        let started = std::time::Instant::now();
+        let timeline = ui
+            .subscribe::<p::Timeline>(Some(user), live_timeline(room))
+            .await;
+        ui.wait(timeline, "the room's first items", |r| {
+            (!r.list.is_empty()).then_some(())
+        })
+        .await;
+        started.elapsed()
+    }
+    let alone = open(&mut ui, &user, &room_ids[1]).await;
+
+    // In batches, as the sweep reads them now, while a room opens.
+    let mut reader = Ui::connect(&backend);
+    let ids = room_ids.clone();
+    let reading_user = user.clone();
+    let batched = tokio::spawn(async move {
+        let started = std::time::Instant::now();
+        let states = reader
+            .request::<p::RoomGetStates>(
+                Some(&reading_user),
+                GetStatesParams {
+                    room_ids: ids,
+                    event_type: PACK.to_owned(),
+                },
+            )
+            .await;
+        (started.elapsed(), states)
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let during = open(&mut ui, &user, &room_ids[2]).await;
+    let (batched, states) = batched.await.unwrap();
+    assert_eq!(states.len(), count);
+    let with_packs = states.iter().filter(|s| !s.events.is_empty()).count();
+    assert_eq!(with_packs, count.div_ceil(10));
+
+    // One request per room, as the sweep read them before.
+    let started = std::time::Instant::now();
+    for room_id in &room_ids {
+        ui.request::<p::RoomGetState>(
+            Some(&user),
+            GetStateParams {
+                room_id: room_id.clone(),
+                event_type: "chat.dirac.test.other".to_owned(),
+                state_key: None,
+                complete: Some(true),
+            },
+        )
+        .await;
+    }
+    let one_by_one = started.elapsed();
+    eprintln!(
+        "MEASURE rooms={count} batched={batched:?} requests={} one_by_one={one_by_one:?} open_alone={alone:?} open_during_batched={during:?}",
+        count.div_ceil(50)
+    );
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

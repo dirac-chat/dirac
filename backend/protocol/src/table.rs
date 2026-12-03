@@ -291,6 +291,7 @@ commands! {
     "room.setState" => RoomSetState(SetStateParams) -> EventIdResult, Account;
     /// State events as the backend has them stored, raw.
     "room.getState" => RoomGetState(GetStateParams) -> Vec<Json>, Account;
+    "room.getStates" => RoomGetStates(GetStatesParams) -> Vec<RoomStates>, Account;
     "room.setTyping" => RoomSetTyping(TypingParams) -> (), Account;
     /// The servers a link to the room should name, so that someone who is
     /// not in the room yet can reach it.
