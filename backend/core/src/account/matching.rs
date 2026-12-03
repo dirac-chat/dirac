@@ -31,7 +31,8 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::notifications::{KeywordMatch, MatchKind, Matched, MessageLevel, SpecialLevel};
 use matrix_sdk::ruma::{
     EventId, OwnedEventId, OwnedRoomId, RoomId, UserId,
-    events::room::power_levels::RoomPowerLevels, html::Html,
+    events::room::{member::RoomMemberEventContent, power_levels::RoomPowerLevels},
+    html::Html,
 };
 use serde_json::Value;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -755,10 +756,18 @@ impl Matcher {
         let name = match known {
             Some(name) => name,
             None => {
+                // The account's member event alone: one read, where the
+                // member as a whole also reads its profile, the room's
+                // display names and its power levels.
                 let user_id = room.own_user_id();
-                let member = room.get_member_no_sync(user_id).await.ok().flatten();
+                let member = room
+                    .get_state_event_static_for_key::<RoomMemberEventContent, _>(user_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| raw.deserialize().ok());
                 let name = chosen_name(
-                    member.as_ref().and_then(|m| m.display_name()),
+                    member.as_ref().and_then(|m| m.displayname_value()),
                     user_id,
                     &None,
                 );

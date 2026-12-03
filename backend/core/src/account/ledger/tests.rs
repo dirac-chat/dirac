@@ -2650,3 +2650,28 @@ async fn a_count_before_the_syncs_message_arrives_keeps_what_the_sdk_counted() {
     lab.sync_with(vec![two], (0, 0), None, None).await;
     assert_eq!(lab.count().await.counts, counts(1, 0));
 }
+
+
+/// The account's name in the room is the display name of its member event
+/// there: a message that says it counts as a mention.
+#[tokio::test]
+async fn a_message_saying_the_accounts_name_in_the_room_is_a_mention() {
+    let mut lab = Lab::new().await;
+    let me = lab.me();
+    let renamed = json!({
+        "type": "m.room.member", "state_key": me, "sender": me,
+        "event_id": "$my-rename", "origin_server_ts": 6,
+        "content": { "membership": "join", "displayname": "Quinn" },
+    });
+    lab.apply(json!({ "timeline": { "events": [renamed], "limited": false } }))
+        .await;
+    // As a sync's member event of the account has it forgotten.
+    lab.book.matcher.forget_name(&lab.room_id);
+    let call = lab.message_from(
+        FRIEND,
+        "$call",
+        json!({ "msgtype": "m.text", "body": "Quinn, look at this" }),
+    );
+    lab.sync(vec![call], (1, 1)).await;
+    assert_eq!(lab.count().await.counts, counts(1, 1));
+}
