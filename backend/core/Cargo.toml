@@ -42,6 +42,8 @@ matrix-sdk = { workspace = true, features = ["js", "indexeddb"] }
 matrix-sdk-ui = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
+# A homeserver the unit tests mock.
+matrix-sdk = { workspace = true, features = ["testing"] }
 matrix-sdk-base.workspace = true
 # Reads the QR codes verifications show back, as a camera would.
 rqrr = { version = "0.11", default-features = false }

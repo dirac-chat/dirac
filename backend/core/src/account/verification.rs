@@ -28,16 +28,17 @@ use dirac_protocol::{
 use futures_util::{StreamExt, future, stream};
 use matrix_sdk::{
     Client, Room, SendOutsideWasm, SyncOutsideWasm,
-    deserialized_responses::{EncryptionInfo, VerificationLevel, VerificationState},
+    deserialized_responses::{EncryptionInfo, TimelineEvent, VerificationLevel, VerificationState},
     encryption::verification::{
         CancelInfo, QrVerification, QrVerificationData, QrVerificationState, SasState,
         SasVerification, VerificationRequest, VerificationRequestState,
     },
     executor::spawn,
-    room::MessagesOptions,
+    room::{IncludeRelations, MessagesOptions, RelationsOptions},
     ruma::{
         DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId,
         OwnedUserId, RoomId, UserId,
+        api::Direction,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
             key::verification::{
@@ -48,6 +49,7 @@ use matrix_sdk::{
                 request::ToDeviceKeyVerificationRequestEvent,
                 start::OriginalSyncKeyVerificationStartEvent,
             },
+            relation::RelationType,
             room::{
                 member::{MembershipChange, OriginalSyncRoomMemberEvent},
                 message::{MessageType, OriginalSyncRoomMessageEvent},
@@ -79,6 +81,10 @@ macro_rules! other_device {
 /// for a request to the account. A request is answered within minutes, so
 /// it is among the last few.
 const LOOK_BACK: u16 = 20;
+/// How many answers to a request are read at a time, and in how many reads
+/// at most, see `look_at_answers`. A request has a handful.
+const ANSWERS_PAGE: u16 = 50;
+const ANSWERS_PAGES: usize = 4;
 /// How long a request found that way waits at most for the next sync.
 const SETTLE: Duration = Duration::from_secs(3);
 /// How long a request the SDK announces waits before it is followed, by
@@ -165,12 +171,27 @@ trait EndsElsewhere: SendOutsideWasm + SyncOutsideWasm {
     /// Ends the request, sending nothing, as one another device of the
     /// account took up. Says whether it ended.
     fn answered_elsewhere(&self, device: &DeviceId) -> bool;
+    /// Whether the request can still be answered here.
+    fn is_open(&self) -> bool;
 }
 
 impl EndsElsewhere for VerificationRequest {
     fn answered_elsewhere(&self, device: &DeviceId) -> bool {
         VerificationRequest::answered_elsewhere(self, device)
     }
+
+    fn is_open(&self) -> bool {
+        !self.is_done() && !self.is_cancelled()
+    }
+}
+
+/// A request in `TakenIn`.
+struct Taken {
+    request: Arc<dyn EndsElsewhere>,
+    /// The user who asked.
+    requester: OwnedUserId,
+    /// When it can no longer be answered.
+    until: u64,
 }
 
 /// The requests other users sent in a room that the SDK took in, by room and
@@ -179,36 +200,45 @@ impl EndsElsewhere for VerificationRequest {
 /// shown for another reason, is still the SDK's, and would be canceled with
 /// the next request from the same user, sending that cancel into the room.
 /// At most `REMEMBERED` of them: the oldest go first.
-struct TakenIn(HashMap<(OwnedRoomId, OwnedEventId), (Arc<dyn EndsElsewhere>, u64)>);
+struct TakenIn(HashMap<(OwnedRoomId, OwnedEventId), Taken>);
 
 impl TakenIn {
-    /// Remembers a request until `until`.
-    fn insert(
-        &mut self,
-        key: (OwnedRoomId, OwnedEventId),
-        request: Arc<dyn EndsElsewhere>,
-        until: u64,
-    ) {
+    /// Remembers a request until `taken.until`.
+    fn insert(&mut self, key: (OwnedRoomId, OwnedEventId), taken: Taken) {
         let now = now();
-        self.0.retain(|_, (_, deadline)| *deadline > now);
+        self.0.retain(|_, taken| taken.until > now);
         if !self.0.contains_key(&key)
             && self.0.len() >= REMEMBERED
             && let Some(oldest) = self
                 .0
                 .iter()
-                .min_by_key(|(_, (_, deadline))| *deadline)
+                .min_by_key(|(_, taken)| taken.until)
                 .map(|(key, _)| key.clone())
         {
             self.0.remove(&oldest);
         }
-        self.0.insert(key, (request, until));
+        self.0.insert(key, taken);
     }
 
     /// The request with the given key, if it is remembered still.
     fn get(&mut self, key: &(OwnedRoomId, OwnedEventId)) -> Option<Arc<dyn EndsElsewhere>> {
         let now = now();
-        self.0.retain(|_, (_, deadline)| *deadline > now);
-        self.0.get(key).map(|(request, _)| request.clone())
+        self.0.retain(|_, taken| taken.until > now);
+        self.0.get(key).map(|taken| taken.request.clone())
+    }
+
+    /// The requests remembered still that can be answered here, with the
+    /// user who asked each.
+    fn open(&mut self) -> Vec<(OwnedRoomId, OwnedEventId, OwnedUserId)> {
+        let now = now();
+        self.0.retain(|_, taken| taken.until > now);
+        self.0
+            .iter()
+            .filter(|(_, taken)| taken.request.is_open())
+            .map(|((room_id, event_id), taken)| {
+                (room_id.clone(), event_id.clone(), taken.requester.clone())
+            })
+            .collect()
     }
 }
 
@@ -370,6 +400,52 @@ fn settled_by<'a>(
         }
     }
     settled
+}
+
+/// A room event as `settles` reads it, with how it was encrypted, if it was.
+fn message_like(
+    event: &TimelineEvent,
+) -> Option<(AnySyncMessageLikeEvent, Option<Arc<EncryptionInfo>>)> {
+    match event.raw().deserialize() {
+        Ok(AnySyncTimelineEvent::MessageLike(raw)) => Some((raw, event.encryption_info().cloned())),
+        _ => None,
+    }
+}
+
+/// What the events later in a room's history than the request with the
+/// given event ID from `requester`, oldest first, do with it, see
+/// `settled_by`. An event in the account's name, `own`, counts as it does
+/// when the sync brings it, see `from_own_device_in`: the homeserver could
+/// make up a plaintext one to keep a request from being shown.
+async fn settled_in(
+    client: &Client,
+    room: &Room,
+    request: &EventId,
+    requester: &UserId,
+    own: &UserId,
+    later: &[(AnySyncMessageLikeEvent, Option<Arc<EncryptionInfo>>)],
+) -> Settled {
+    let mut settling = Vec::new();
+    for (event, info) in later {
+        if !settles(event, request, requester, own) {
+            continue;
+        }
+        let sent_by = if event.sender() != own {
+            SentBy::Requester
+        } else {
+            let named = ended_how(event).and_then(|(_, named)| named);
+            let info = info.as_deref();
+            if let Some(device) = from_own_device_in(client, room, own, named, info).await {
+                SentBy::OtherOwnDevice(device)
+            } else if from_this_device(client, room, own, named, info).await {
+                SentBy::ThisDevice
+            } else {
+                SentBy::NotTold
+            }
+        };
+        settling.push((event, sent_by));
+    }
+    settled_by(settling)
 }
 
 /// Whether a room event of a verification comes from another device of the
@@ -802,7 +878,7 @@ impl Verifications {
     }
 
     fn look_again(self: &Arc<Self>, client: &Client, which: impl Fn(&RoomId) -> bool) {
-        let rooms = self.rooms_to_look_again();
+        let rooms = self.look_again.lock().unwrap().current();
         for room_id in rooms.into_iter().filter(|room_id| which(room_id)) {
             if let Some(room) = client.get_room(&room_id) {
                 let this = self.clone();
@@ -810,34 +886,83 @@ impl Verifications {
                 spawn(async move { this.look_back_for_requests(&client, &room).await });
             }
         }
+        self.look_at_answers_again(client, which);
     }
 
-    /// The rooms in `look_again`, and the room of a request shown here
-    /// unanswered, or accepted and not taken up yet: another device's answer
-    /// there may be readable only once its keys arrive, and the SDK, which
-    /// takes it then, does not pass it on.
-    fn rooms_to_look_again(&self) -> Vec<OwnedRoomId> {
-        let mut rooms = self.look_again.lock().unwrap().current();
-        let shown = self.state.borrow().as_ref().and_then(|verification| {
-            let open = verification.incoming
-                && matches!(
-                    verification.phase,
-                    VerificationPhase::Requested | VerificationPhase::Ready
-                );
-            open.then(|| {
-                verification
-                    .room_id
-                    .as_deref()
-                    .and_then(|id| RoomId::parse(id).ok())
-            })
-            .flatten()
-        });
-        if let Some(room_id) = shown
-            && !rooms.contains(&room_id)
-        {
-            rooms.push(room_id);
+    /// Reads the answers to the requests from other users the SDK took in,
+    /// in the rooms `which` names, that can still be answered here, shown or
+    /// not: another device's answer may be readable only once its room key
+    /// arrives, or tied to a device of the account only once that device is
+    /// known, and the SDK, which takes it then, does not pass it on.
+    fn look_at_answers_again(self: &Arc<Self>, client: &Client, which: impl Fn(&RoomId) -> bool) {
+        let open = self.taken_in.lock().unwrap().open();
+        for (room_id, request, requester) in open {
+            if !which(&room_id) {
+                continue;
+            }
+            if let Some(room) = client.get_room(&room_id) {
+                let this = self.clone();
+                let client = client.clone();
+                spawn(async move {
+                    this.look_at_answers(&client, &room, &request, &requester)
+                        .await
+                });
+            }
         }
-        rooms
+    }
+
+    /// Reads the answers to a request from `requester` in the room, from the
+    /// homeserver's relations of the request event, wherever in the room's
+    /// history they are, and ends the request here if another device of the
+    /// account took it up or ended it, see `settled_in`.
+    async fn look_at_answers(
+        self: &Arc<Self>,
+        client: &Client,
+        room: &Room,
+        request: &EventId,
+        requester: &UserId,
+    ) {
+        let Some(own) = client.user_id() else {
+            return;
+        };
+        let mut options = RelationsOptions {
+            dir: Direction::Forward,
+            limit: Some(ANSWERS_PAGE.into()),
+            include_relations: IncludeRelations::RelationsOfType(RelationType::Reference),
+            ..Default::default()
+        };
+        // Oldest first, as the room's history has them.
+        let mut answers = Vec::new();
+        for _ in 0..ANSWERS_PAGES {
+            let relations = match room.relations(request.to_owned(), options.clone()).await {
+                Ok(relations) => relations,
+                Err(error) => {
+                    tracing::debug!(%error, "could not read the answers to a request");
+                    return;
+                }
+            };
+            answers.extend(relations.chunk.iter().filter_map(message_like));
+            let Some(next) = relations.next_batch_token else {
+                break;
+            };
+            options.from = Some(next);
+        }
+        let settled = settled_in(client, room, request, requester, own, &answers).await;
+        self.take_settled(room.room_id(), request, &settled);
+    }
+
+    /// Takes in what another device of the account, or this one, did with a
+    /// request, as the events after it in the room's history say.
+    fn take_settled(&self, room_id: &RoomId, request: &EventId, settled: &Settled) {
+        if settled.answered_here {
+            self.answered_here_first(room_id, request);
+        }
+        // What another device of the account did closes the request here
+        // should it be shown already, and is remembered for one the SDK hands
+        // over only later.
+        if let Some((how, device)) = &settled.elsewhere {
+            self.ended_on_another_device(room_id, request, *how, device);
+        }
     }
 
     /// Takes in the requests the account's other devices and other users
@@ -1091,16 +1216,11 @@ impl Verifications {
             }
         };
         // Oldest first, so that a cancel or done comes after its request.
-        let events: Vec<(AnySyncMessageLikeEvent, Option<Arc<EncryptionInfo>>)> = messages
+        let events: Vec<_> = messages
             .chunk
             .iter()
             .rev()
-            .filter_map(|event| match event.raw().deserialize() {
-                Ok(AnySyncTimelineEvent::MessageLike(raw)) => {
-                    Some((raw, event.encryption_info().cloned()))
-                }
-                _ => None,
-            })
+            .filter_map(message_like)
             .collect();
         let mut unfinished = false;
         for (index, (event, _)) in events.iter().enumerate() {
@@ -1123,48 +1243,15 @@ impl Verifications {
                 continue;
             }
             // Ended, or answered on another device of the account, later in
-            // the same history: there is nothing left to ask. An event in the
-            // account's name counts as it does when the sync brings it, see
-            // `from_own_device_in`: the homeserver could make up a plaintext
-            // one to keep a request from being shown.
+            // the same history: there is nothing left to ask.
             let Some(own) = client.user_id() else {
                 continue;
             };
-            let mut later_events = Vec::new();
-            for (later, info) in &events[index + 1..] {
-                if !settles(later, &message.event_id, &message.sender, own) {
-                    continue;
-                }
-                let sent_by = if later.sender() != own {
-                    SentBy::Requester
-                } else {
-                    let named = ended_how(later).and_then(|(_, named)| named);
-                    let info = info.as_deref();
-                    if let Some(device) = from_own_device_in(client, room, own, named, info).await {
-                        SentBy::OtherOwnDevice(device)
-                    } else if from_this_device(client, room, own, named, info).await {
-                        SentBy::ThisDevice
-                    } else {
-                        SentBy::NotTold
-                    }
-                };
-                later_events.push((later, sent_by));
-            }
-            let Settled {
-                settled,
-                answered_here,
-                elsewhere,
-            } = settled_by(later_events);
-            if settled {
-                if answered_here {
-                    self.answered_here_first(room.room_id(), &message.event_id);
-                }
-                // What another device of the account did closes the request
-                // here should it be shown already, and is remembered for one
-                // the SDK hands over only later.
-                if let Some((how, device)) = elsewhere {
-                    self.ended_on_another_device(room.room_id(), &message.event_id, how, &device);
-                }
+            let later = &events[index + 1..];
+            let settled =
+                settled_in(client, room, &message.event_id, &message.sender, own, later).await;
+            if settled.settled {
+                self.take_settled(room.room_id(), &message.event_id, &settled);
                 self.requests_handed
                     .lock()
                     .unwrap()
@@ -1246,8 +1333,11 @@ impl Verifications {
             let until = sent_at(&request).unwrap_or_else(now) + REQUEST_LIFETIME;
             self.taken_in.lock().unwrap().insert(
                 (room_id.to_owned(), event_id),
-                Arc::new(request.clone()),
-                until,
+                Taken {
+                    request: Arc::new(request.clone()),
+                    requester: request.other_user_id().to_owned(),
+                    until,
+                },
             );
             if self.ended_on_another_device_before(room_id, request.flow_id()) {
                 request.answered_elsewhere("".into());
@@ -2187,7 +2277,7 @@ impl Active {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::{device_id, event_id, room_id, serde::Raw};
+    use matrix_sdk::ruma::{device_id, event_id, room_id, serde::Raw, user_id};
     use serde_json::json;
 
     use super::*;
@@ -2711,6 +2801,19 @@ mod tests {
         fn answered_elsewhere(&self, _: &DeviceId) -> bool {
             !self.0.swap(true, std::sync::atomic::Ordering::SeqCst)
         }
+
+        fn is_open(&self) -> bool {
+            !self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// A request from Bob in `TakenIn`, until `until`.
+    fn taken(request: Arc<Recorded>, until: u64) -> Taken {
+        Taken {
+            request,
+            requester: user_id!("@bob:example.org").to_owned(),
+            until,
+        }
     }
 
     /// A request the SDK took in that is not shown here, as the user was busy
@@ -2728,13 +2831,11 @@ mod tests {
             let mut taken_in = verifications.taken_in.lock().unwrap();
             taken_in.insert(
                 (dm.to_owned(), event_id!("$busy").to_owned()),
-                set_aside.clone(),
-                until,
+                taken(set_aside.clone(), until),
             );
             taken_in.insert(
                 (dm.to_owned(), event_id!("$other").to_owned()),
-                other.clone(),
-                until,
+                taken(other.clone(), until),
             );
         }
 
@@ -2820,44 +2921,109 @@ mod tests {
         assert!(verifications.ended_on_another_device_before(dm, "$theirs_first"));
     }
 
-    /// The room of a request shown here unanswered is looked through again
-    /// when keys arrive, for another device's answer that could not be read
-    /// before; one the verification went on with here is not.
+    /// The answers to the requests the SDK took in that can still be answered
+    /// here are read again, shown or not, with the user who asked each; one
+    /// that ended, or can no longer be answered, is not.
     #[test]
-    fn the_room_of_a_request_shown_is_looked_through_again() {
-        let shown = |phase: VerificationPhase| Verification {
-            flow_id: "$request".to_owned(),
-            incoming: true,
-            other_user_id: "@bob:example.org".to_owned(),
-            room_id: Some("!dm:example.org".to_owned()),
-            other_device_id: None,
-            other_device_name: None,
-            phase,
-            qr_code: None,
-            can_scan: false,
-            scanned: None,
-            emojis: None,
-            decimals: None,
-            cancel_reason: None,
-            cancelled_here: false,
-            keys_mismatched: false,
-            device_only: None,
-            device_verified: false,
-            ended_elsewhere: None,
-        };
+    fn the_answers_to_the_open_requests_taken_in_are_read_again() {
         let verifications = Verifications::new(tokio::sync::broadcast::channel(1).0);
-        assert!(verifications.rooms_to_look_again().is_empty());
-        for phase in [VerificationPhase::Requested, VerificationPhase::Ready] {
-            verifications.state.send_replace(Some(shown(phase)));
-            assert_eq!(
-                verifications.rooms_to_look_again(),
-                vec![room_id!("!dm:example.org")]
+        let dm = room_id!("!dm:example.org");
+        let open = Arc::new(Recorded::default());
+        let ended = Arc::new(Recorded::default());
+        let old = Arc::new(Recorded::default());
+        ended.answered_elsewhere(device_id!("OTHERDEVICE"));
+        {
+            let mut taken_in = verifications.taken_in.lock().unwrap();
+            let until = now() + REQUEST_LIFETIME;
+            taken_in.insert(
+                (dm.to_owned(), event_id!("$open").to_owned()),
+                taken(open, until),
+            );
+            taken_in.insert(
+                (dm.to_owned(), event_id!("$ended").to_owned()),
+                taken(ended, until),
+            );
+            taken_in.insert(
+                (dm.to_owned(), event_id!("$old").to_owned()),
+                taken(old, now() - 1),
             );
         }
-        verifications
-            .state
-            .send_replace(Some(shown(VerificationPhase::Compare)));
-        assert!(verifications.rooms_to_look_again().is_empty());
+        assert_eq!(
+            verifications.taken_in.lock().unwrap().open(),
+            vec![(
+                dm.to_owned(),
+                event_id!("$open").to_owned(),
+                user_id!("@bob:example.org").to_owned()
+            )]
+        );
+    }
+
+    /// Another device of the account answered a request the SDK took in, and
+    /// this device reads the answer only once its room key arrives, when the
+    /// room's latest events are long past it. The answer is read from the
+    /// homeserver's relations of the request event, and the request ends here
+    /// as one that device took up.
+    #[tokio::test]
+    async fn an_answer_read_late_ends_the_request_wherever_it_is() {
+        use matrix_sdk::{
+            ruma::events::AnyTimelineEvent,
+            test_utils::mocks::{MatrixMockServer, RoomRelationsResponseTemplate},
+        };
+
+        let server = MatrixMockServer::new().await;
+        let own = user_id!("@alice:example.org");
+        let client = server
+            .client_builder()
+            // The token the mocks expect.
+            .logged_in_with_token(
+                "1234".to_owned(),
+                own.to_owned(),
+                device_id!("THISDEVICE").to_owned(),
+            )
+            .build()
+            .await;
+        let dm = room_id!("!dm:example.org");
+        server.sync_joined_room(&client, dm).await;
+        server.mock_room_state_encryption().plain().mount().await;
+        let answer: Raw<AnyTimelineEvent> = serde_json::from_value(json!({
+            "type": "m.key.verification.ready",
+            "event_id": "$ready",
+            "room_id": dm,
+            "sender": own,
+            "origin_server_ts": 1,
+            "content": {
+                "from_device": "OTHERDEVICE",
+                "methods": ["m.sas.v1"],
+                "m.relates_to": { "rel_type": "m.reference", "event_id": "$request" },
+            },
+        }))
+        .unwrap();
+        server
+            .mock_room_relations()
+            .match_target_event(event_id!("$request").to_owned())
+            .match_subrequest(IncludeRelations::RelationsOfType(RelationType::Reference))
+            .ok(RoomRelationsResponseTemplate::default().events(vec![answer]))
+            .mount()
+            .await;
+
+        let verifications = Verifications::new(tokio::sync::broadcast::channel(1).0);
+        let request = Arc::new(Recorded::default());
+        verifications.taken_in.lock().unwrap().insert(
+            (dm.to_owned(), event_id!("$request").to_owned()),
+            taken(request.clone(), now() + REQUEST_LIFETIME),
+        );
+
+        // A room key of the room arrives.
+        verifications.look_again(&client, |room_id| room_id == dm);
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !request.0.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < until,
+                "the request should end as answered on another device"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(verifications.ended_on_another_device_before(dm, "$request"));
     }
 
     /// A request another device of the account took up or ended before this
