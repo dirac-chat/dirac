@@ -639,12 +639,6 @@ impl Pacer {
         self.changed.notify_waiters();
     }
 
-    /// Waits until the room list is there and the sync has settled.
-    async fn wait_open(&self) {
-        let mut open = self.open.subscribe();
-        let _ = open.wait_for(|open| *open).await;
-    }
-
     /// Holds history while the returned guard lives, and for a while after.
     pub fn acting(self: &Arc<Self>) -> Acting {
         self.acting.lock().unwrap().0 += 1;
@@ -1528,8 +1522,8 @@ const COUNTS_AT_ONCE: usize = 8;
 /// itself only when it has never been counted). `updates` is subscribed to
 /// before the sync starts, so that no sync is missed.
 pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
-    // No counting and no history for the counts until the room list is
-    // there and the sync has settled.
+    // No history for the counts until the room list is there and the sync
+    // has settled.
     active.book.pacer().set_open(false);
     let opener = open_history_when_settled(active.clone());
     let driver = Driver {
@@ -1724,13 +1718,6 @@ pub(super) async fn drive(
                 }
                 Wake::All => all = true,
             }
-        }
-        // Nothing is counted while the room list and the first syncs are
-        // under way: the list shows what the sync gave until then, and every
-        // room is counted once they are done.
-        if !*book.pacer().open.borrow() {
-            book.pacer().wait_open().await;
-            all = true;
         }
         if all {
             rooms = client
