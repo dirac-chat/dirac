@@ -106,6 +106,52 @@ pub(super) fn new_content<'a>(edit: &'a Value, sender: &str, target: &str) -> Op
     }
 }
 
+/// Whether a copy of an event is what a redaction left of it.
+pub(super) fn redacted(event: &Value) -> bool {
+    event.pointer("/unsigned/redacted_because").is_some()
+        || event
+            .get("content")
+            .is_some_and(|content| content.as_object().is_some_and(serde_json::Map::is_empty))
+}
+
+/// What a message reads as now, by the one rule every reader of a message
+/// keeps: the content of its newest valid edit (by its own sender, of it)
+/// of which no copy is redacted, among every copy of its edits known here,
+/// cached, bundled or in a page. `None` when it reads as sent, and when the
+/// message itself was redacted: nothing of it is left to read.
+pub(super) fn latest_content(original: &Value, edits: &[Value]) -> Option<Value> {
+    if redacted(original) {
+        return None;
+    }
+    let sender = original["sender"].as_str()?;
+    let target = original["event_id"].as_str()?;
+    let gone: HashSet<&str> = edits
+        .iter()
+        .filter(|edit| redacted(edit))
+        .filter_map(|edit| edit["event_id"].as_str())
+        .collect();
+    edits
+        .iter()
+        .filter(|edit| {
+            edit["event_id"]
+                .as_str()
+                .is_some_and(|id| !gone.contains(id))
+        })
+        .filter_map(|edit| Some((edit, new_content(edit, sender, target)?)))
+        .max_by(|(a, _), (b, _)| {
+            let ts = |edit: &Value| edit["origin_server_ts"].as_u64().unwrap_or_default();
+            ts(a)
+                .cmp(&ts(b))
+                .then_with(|| a["event_id"].as_str().cmp(&b["event_id"].as_str()))
+        })
+        .map(|(_, content)| content.clone())
+}
+
+/// What is left of an event a redaction names, for `latest_content`.
+fn redacted_stub(event_id: &str) -> Value {
+    serde_json::json!({ "event_id": event_id, "content": {} })
+}
+
 impl Active {
     /// The latest edit the homeserver bundled with an event, readable.
     pub(super) async fn bundled_edit(&self, room: &Room, event: &Value) -> Option<Value> {
@@ -179,16 +225,26 @@ impl Active {
             .min();
         let end = next_page(params.from.as_deref(), messages.end, reached || at_start)?;
 
-        // Edits the page holds, by the event they edit: the newest one of
-        // each, which comes first.
-        let mut edits: HashMap<&str, &Value> = HashMap::new();
+        // Edits the page holds, by the event they edit, and what is left of
+        // the events its deletions name: copies of edits for `latest_content`.
+        let mut edits: HashMap<&str, Vec<Value>> = HashMap::new();
         for (raw, _) in &page {
             if let Some(content) = raw.get("content")
                 && let Some(("m.replace", target)) = relation(content)
             {
-                edits.entry(target).or_insert(raw);
+                edits.entry(target).or_default().push(raw.clone());
             }
         }
+        let stubs: Vec<Value> = page
+            .iter()
+            .filter_map(|(raw, _)| redacted_by(raw))
+            .map(redacted_stub)
+            .collect();
+        let copies_of = |target: &str| -> Vec<Value> {
+            let mut copies = edits.get(target).cloned().unwrap_or_default();
+            copies.extend(stubs.iter().cloned());
+            copies
+        };
         let in_page: HashSet<&str> = page
             .iter()
             .filter_map(|(raw, _)| raw["event_id"].as_str())
@@ -200,12 +256,12 @@ impl Active {
             .filter_map(|(raw, _)| redacted_by(raw))
             .map(str::to_owned)
             .collect();
-        let outside: Vec<(String, Value)> = edits
-            .iter()
-            .filter(|(target, _)| !in_page.contains(**target))
-            .map(|(target, edit)| ((*target).to_owned(), (*edit).clone()))
+        let outside: Vec<String> = edits
+            .keys()
+            .filter(|target| !in_page.contains(**target))
+            .map(|target| (*target).to_owned())
             .collect();
-        changed.extend(outside.iter().map(|(target, _)| target.clone()));
+        changed.extend(outside.iter().cloned());
 
         let mut found: Vec<FoundMention> = Vec::new();
         for (raw, event) in &page {
@@ -232,16 +288,10 @@ impl Active {
             ) {
                 continue;
             }
-            let bundled = self.bundled_edit(&room, raw).await;
-            let edit = bundled
-                .as_ref()
-                .and_then(|edit| new_content(edit, sender, event_id.as_str()))
-                .or_else(|| {
-                    edits
-                        .get(event_id.as_str())
-                        .and_then(|edit| new_content(edit, sender, event_id.as_str()))
-                });
-            if mentions_me(edit.unwrap_or(content), &self.user_id, &names) {
+            let mut copies = copies_of(event_id.as_str());
+            copies.extend(self.bundled_edit(&room, raw).await);
+            let edit = latest_content(raw, &copies);
+            if mentions_me(edit.as_ref().unwrap_or(content), &self.user_id, &names) {
                 found.push(FoundMention {
                     event_id: event_id.to_string(),
                     ts: raw["origin_server_ts"].as_u64().unwrap_or_default(),
@@ -253,18 +303,25 @@ impl Active {
         // the user: where it is has to be loaded. A few at a time, and so
         // many at most for one page; one left out is read again where it
         // was found before, being among `changed`.
-        let candidates: Vec<(String, Value)> = outside
+        let candidates: Vec<String> = outside
             .into_iter()
-            .filter(|(target, edit)| {
-                edit["sender"].as_str().is_some_and(|sender| {
-                    new_content(edit, sender, target)
-                        .is_some_and(|new| mentions_me(new, &self.user_id, &names))
+            .filter(|target| {
+                let copies = copies_of(target);
+                copies.iter().any(|edit| {
+                    !redacted(edit)
+                        && !stubs
+                            .iter()
+                            .any(|stub| stub["event_id"] == edit["event_id"])
+                        && edit["sender"].as_str().is_some_and(|sender| {
+                            new_content(edit, sender, target)
+                                .is_some_and(|new| mentions_me(new, &self.user_id, &names))
+                        })
                 })
             })
             .take(OUTSIDE_LOADS)
             .collect();
         let loaded: Vec<FoundMention> = stream::iter(candidates)
-            .map(|(target, _)| self.found_now(&room, target, &names))
+            .map(|target| self.found_now(&room, target, &names))
             .buffered(LOADS_AT_ONCE)
             .filter_map(future::ready)
             .collect()
@@ -390,6 +447,68 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_message_reads_as_its_newest_edit_that_is_not_redacted() {
+        let original = json!({
+            "event_id": "$msg", "sender": "@bob:example.org", "origin_server_ts": 1,
+            "type": "m.room.message", "content": { "msgtype": "m.text", "body": "first" },
+        });
+        let edit = |id: &str, ts: u64, sender: &str, body: &str| {
+            json!({
+                "event_id": id, "sender": sender, "origin_server_ts": ts,
+                "type": "m.room.message",
+                "content": {
+                    "msgtype": "m.text", "body": format!("* {body}"),
+                    "m.new_content": { "msgtype": "m.text", "body": body },
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": "$msg" },
+                },
+            })
+        };
+        let body = |content: Option<Value>| content.map(|c| c["body"].clone());
+        let cached = edit("$edit1", 2, "@bob:example.org", "second");
+        let bundled = edit("$edit2", 3, "@bob:example.org", "third");
+        // A cached edit older than the one the homeserver bundled.
+        assert_eq!(
+            body(latest_content(
+                &original,
+                &[cached.clone(), bundled.clone()]
+            )),
+            Some(json!("third"))
+        );
+        // The bundled edit, redacted on its own since: the cache's copy says
+        // so, whatever the bundle still holds.
+        let bundled_gone = json!({
+            "event_id": "$edit2", "sender": "@bob:example.org", "origin_server_ts": 3,
+            "type": "m.room.message", "content": {},
+            "unsigned": { "redacted_because": { "type": "m.room.redaction" } },
+        });
+        assert_eq!(
+            body(latest_content(
+                &original,
+                &[cached.clone(), bundled.clone(), bundled_gone]
+            )),
+            Some(json!("second"))
+        );
+        // A deletion in a page names it: with no other edit, the original.
+        assert_eq!(
+            latest_content(&original, &[bundled.clone(), redacted_stub("$edit2")]),
+            None
+        );
+        // Someone else's edit is no edit of it.
+        let forged = edit("$edit3", 9, "@eve:example.org", "forged");
+        assert_eq!(
+            body(latest_content(&original, &[cached.clone(), forged])),
+            Some(json!("second"))
+        );
+        // A redacted message reads as nothing, whatever its edits say.
+        let gone = json!({
+            "event_id": "$msg", "sender": "@bob:example.org", "origin_server_ts": 1,
+            "type": "m.room.message", "content": {},
+            "unsigned": { "redacted_because": { "type": "m.room.redaction" } },
+        });
+        assert_eq!(latest_content(&gone, &[cached, bundled]), None);
+    }
 
     #[test]
     fn a_mention_is_by_id_or_by_a_name_on_request() {

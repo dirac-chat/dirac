@@ -1331,7 +1331,8 @@ impl Active {
         room: &matrix_sdk::Room,
         id: &EventId,
     ) -> Result<(TimelineEvent, Value, Option<Value>)> {
-        let cached = match crate::util::room_event_cache(room).await {
+        let cache = crate::util::room_event_cache(room).await;
+        let cached = match &cache {
             Some((cache, _handles)) => cache
                 .find_event_with_relations(id, Some(vec![RelationType::Replacement]))
                 .await
@@ -1350,18 +1351,24 @@ impl Active {
         };
         let raw = raw_value(event.raw())
             .ok_or_else(|| BackendError::internal("the event is not valid JSON"))?;
-        let sender = raw["sender"].as_str().unwrap_or_default().to_owned();
-        let latest = edits
-            .iter()
-            .filter_map(|edit| raw_value(edit.raw()))
-            .filter(|edit| super::mentions::new_content(edit, &sender, id.as_str()).is_some())
-            .max_by_key(|edit| edit["origin_server_ts"].as_u64().unwrap_or_default());
-        let latest = match latest {
-            Some(edit) => Some(edit),
-            None => self.bundled_edit(room, &raw).await,
-        };
-        let shown = latest
-            .and_then(|edit| super::mentions::new_content(&edit, &sender, id.as_str()).cloned());
+        // Every copy of its edits known here: the cached ones, and the one
+        // the homeserver bundled, with the cache's copy of that one, which
+        // says whether it was redacted since.
+        let mut copies: Vec<Value> = edits.iter().filter_map(|e| raw_value(e.raw())).collect();
+        if !super::mentions::redacted(&raw)
+            && let Some(bundled) = self.bundled_edit(room, &raw).await
+        {
+            if let Some((cache, _handles)) = &cache
+                && let Some(edit_id) = bundled["event_id"]
+                    .as_str()
+                    .and_then(|id| EventId::parse(id).ok())
+                && let Ok(Some(copy)) = cache.find_event(&edit_id).await
+            {
+                copies.extend(raw_value(copy.raw()));
+            }
+            copies.push(bundled);
+        }
+        let shown = super::mentions::latest_content(&raw, &copies);
         Ok((event, raw, shown))
     }
 
