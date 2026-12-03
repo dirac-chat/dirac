@@ -6,7 +6,9 @@
 // nothing either, though it holds none of the identity's keys. Unable to
 // open recovery, it resets the account's identity from two windows at once:
 // one gets the new recovery key, even when closed while it works, and the
-// other is told. The first device joins the new identity with that key.
+// other is told. "Not Now" leaves the key waiting, and the Devices page shows
+// it again. The first device is told that it has to be verified again, and
+// joins the new identity with that key.
 // It needs what the `app` suite needs; see the README.
 
 import assert from 'node:assert/strict';
@@ -287,10 +289,20 @@ const run = async () => {
   await reset.getByText('Show', { exact: true }).click();
   const recoveryKey = (await shown.innerText()).trim();
   assert.match(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/);
-  // The dialog goes on once the key is saved or copied.
-  await reset.getByRole('button', { name: 'Download', exact: true }).click();
-  await reset.getByRole('button', { name: 'I Have Saved It' }).click();
+  // "Not Now" leaves the new key waiting: the Devices page offers to finish,
+  // and shows the same key again.
+  await reset.getByRole('button', { name: 'Not Now', exact: true }).click();
   await reset.waitFor({ state: 'detached', ...PATIENCE });
+  const progress = second.locator('[data-testid="reset-progress"][data-progress="finishRecovery"]');
+  await progress.getByRole('button', { name: 'Finish Setting Up Recovery' }).click(PATIENCE);
+  const finish = second.getByTestId('finish-reset');
+  await finish.getByText('Show', { exact: true }).click(PATIENCE);
+  assert.equal((await finish.getByTestId('recovery-key').innerText()).trim(), recoveryKey);
+  // The dialog goes on once the key is saved or copied.
+  await finish.getByRole('button', { name: 'Download', exact: true }).click();
+  await finish.getByRole('button', { name: 'I Have Saved It' }).click();
+  await finish.waitFor({ state: 'detached', ...PATIENCE });
+  await second.getByTestId('reset-progress').waitFor({ state: 'detached', ...PATIENCE });
   const after = await recovery();
   assert.notEqual(after.master, before.master, 'the identity is a new one');
   assert.notEqual(after.backup, before.backup, 'the old key backup is gone');
@@ -311,6 +323,9 @@ const run = async () => {
   await verifyTab.waitFor(PATIENCE);
   await verifyTab.click();
   const verify = first.getByTestId('recovery-dialog');
+  await verify
+    .getByText('Your identity was reset on another device. Verify this device again.')
+    .waitFor(PATIENCE);
   const keyInput = verify.locator('input[name="keyInput"]');
   await keyInput.fill(oldRecoveryKey);
   await verify.getByRole('button', { name: 'Verify', exact: true }).click();

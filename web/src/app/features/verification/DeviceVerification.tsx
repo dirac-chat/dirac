@@ -78,6 +78,8 @@ function Emojis({ verification }: { verification: Verification }) {
 export function DeviceVerification() {
   const account = useAccount();
   const verification = useStreamValue('verification', {}, account) ?? undefined;
+  // A verified device asks one other device, from Settings > Devices.
+  const verifiedHere = useStreamValue('session', {}, account)?.verified === true;
   const command = useCommand();
   const canScan = useCanScan();
   const [scanning, setScanning] = useState<string>();
@@ -86,6 +88,10 @@ export function DeviceVerification() {
   // stream keeps the last one, also for a tab that is opened later.
   const [seen, setSeen] = useState<string>();
   const [dismissed, setDismissed] = useState<string>();
+  // Closed while under way: out of sight, not ended. Its end shows again.
+  const [hidden, setHidden] = useState<string>();
+  // The action that failed, to try again.
+  const last = useRef<Action>(undefined);
   const flowId = verification?.flowId;
   // Another user, rather than another device of the account.
   const otherUser =
@@ -98,9 +104,13 @@ export function DeviceVerification() {
   const [state, act] = useAsyncCallback<void, unknown, [Action]>(
     useCallback(
       async (action) => {
+        last.current = action;
         if (action === 'again') {
-          if (otherUser) await command('verification.requestUser', { userId: otherUser, canScan });
-          else await command('verification.request', { canScan });
+          // Only the verification shown is given up.
+          const replaces = flowId;
+          if (otherUser) {
+            await command('verification.requestUser', { userId: otherUser, canScan, replaces });
+          } else await command('verification.request', { canScan, replaces });
           return;
         }
         if (!flowId) return;
@@ -117,7 +127,6 @@ export function DeviceVerification() {
   const busy = state.status === AsyncStatus.Loading;
   // The failure is shown from the state.
   const run = (action: Action) => act(action).catch(() => undefined);
-  // Each code the camera reads is handed over once.
   // Each code the camera reads is handed over once, one at a time.
   const tried = useRef<string>(undefined);
   const [scanState, scan] = useAsyncCallback<void, unknown, [string, number[]]>(
@@ -141,6 +150,27 @@ export function DeviceVerification() {
 
   if (!verification || !flowId || dismissed === flowId) return null;
   if (!live && seen !== flowId) return null;
+  if (hidden === flowId && live) {
+    return (
+      <Box
+        style={{
+          position: 'fixed',
+          right: config.space.S400,
+          bottom: config.space.S400,
+          zIndex: 1,
+        }}
+      >
+        <Button
+          variant="Primary"
+          radii="Pill"
+          onClick={() => setHidden(undefined)}
+          data-testid="verification-reopen"
+        >
+          <Text size="B400">Verification in Progress</Text>
+        </Button>
+      </Box>
+    );
+  }
   // Turned down or given up here: there is nothing to tell the user. Keys
   // that did not match are told, whichever side noticed.
   if (
@@ -154,27 +184,59 @@ export function DeviceVerification() {
   const scannerOpen = scanning === flowId && phase === 'ready' && verification.canScan;
   const other = otherUser ?? otherDeviceLabel(verification);
   const dismiss = () => setDismissed(flowId);
+  // Closing only takes the dialog out of sight: the verification goes on,
+  // and Cancel or Decline end it.
   const close = () => {
-    if (live) {
-      // Leaving the dialog ends what it is about, on both devices.
-      dismiss();
-      run('cancel');
-    } else dismiss();
+    if (live) setHidden(flowId);
+    else dismiss();
   };
+  const cancel = () => run('cancel');
 
+  const error = state.status === AsyncStatus.Error ? state.error : undefined;
+  const unreached =
+    error instanceof BackendError && (error.code === 'network' || error.code === 'matrix');
   const failure = state.status === AsyncStatus.Error && (
-    <Text size="T200" style={{ color: color.Critical.Main }}>
-      <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
-    </Text>
+    <Box direction="Column" gap="200" data-testid="verification-failure">
+      <Text size="T200" style={{ color: color.Critical.Main }}>
+        <b>
+          {unreached && `Could not reach ${otherUser ? other : 'the other device'}. `}
+          {error instanceof Error ? error.message : 'Unexpected Error!'}
+        </b>
+      </Text>
+      {last.current && (
+        <Button
+          variant="Secondary"
+          fill="Soft"
+          disabled={busy}
+          onClick={() => last.current && run(last.current)}
+        >
+          <Text size="B400">Try Again</Text>
+        </Button>
+      )}
+    </Box>
   );
+  // The scanner stays open after a failed scan; the same code is read
+  // again only once the user asks.
   const scanFailure = scannerOpen && scanState.status === AsyncStatus.Error && (
-    <Text size="T200" style={{ color: color.Critical.Main }}>
-      <b>
-        {scanState.error instanceof BackendError && scanState.error.code === 'bad_request'
-          ? 'That is not the code of this verification.'
-          : 'The code could not be used. Try again, or compare emoji instead.'}
-      </b>
-    </Text>
+    <Box direction="Column" gap="200" data-testid="verification-scan-failure">
+      <Text size="T200" style={{ color: color.Critical.Main }}>
+        <b>
+          {scanState.error instanceof BackendError && scanState.error.code === 'bad_request'
+            ? 'That is not the code of this verification.'
+            : 'The code could not be used. Try again, or compare emoji instead.'}
+        </b>
+      </Text>
+      <Button
+        variant="Secondary"
+        fill="Soft"
+        onClick={() => {
+          tried.current = undefined;
+        }}
+        data-testid="verification-scan-again"
+      >
+        <Text size="B400">Scan Again</Text>
+      </Button>
+    </Box>
   );
   // Both sides are in, and a QR code can be shown or scanned: the user picks.
   const choosing = phase === 'ready' && (!!qrCode || verification.canScan);
@@ -195,7 +257,7 @@ export function DeviceVerification() {
           ? 'Verify User'
           : 'Verify Device'
       }
-      onClose={busy ? undefined : close}
+      onClose={close}
       testId="verification-dialog"
       phase={phase}
     >
@@ -218,7 +280,7 @@ export function DeviceVerification() {
             <Button variant="Primary" disabled={busy} onClick={() => run('accept')}>
               <Text size="B400">Accept</Text>
             </Button>
-            <Button variant="Secondary" fill="Soft" disabled={busy} onClick={close}>
+            <Button variant="Secondary" fill="Soft" disabled={busy} onClick={cancel}>
               <Text size="B400">Decline</Text>
             </Button>
           </Box>
@@ -233,6 +295,8 @@ export function DeviceVerification() {
                 another Matrix app.
               </>
             ) : (
+              (verifiedHere &&
+                'Accept the request on your other device, in Dirac or another Matrix app.') ||
               'Open Dirac, or another Matrix app, on a device of yours that is verified, and accept the request there.'
             )}
           </Text>
@@ -241,7 +305,7 @@ export function DeviceVerification() {
             <Button variant="Secondary" fill="Soft" disabled={busy} onClick={() => run('again')}>
               <Text size="B400">Ask Again</Text>
             </Button>
-            <Button variant="Secondary" fill="Soft" disabled={busy} onClick={close}>
+            <Button variant="Secondary" fill="Soft" disabled={busy} onClick={cancel}>
               <Text size="B400">Cancel</Text>
             </Button>
           </Box>
@@ -298,7 +362,7 @@ export function DeviceVerification() {
             >
               <Text size="B400">Compare Emoji Instead</Text>
             </Button>
-            <Button variant="Secondary" fill="Soft" disabled={busy} onClick={close}>
+            <Button variant="Secondary" fill="Soft" disabled={busy} onClick={cancel}>
               <Text size="B400">Cancel</Text>
             </Button>
           </Box>
@@ -313,15 +377,7 @@ export function DeviceVerification() {
             <Button variant="Primary" disabled={busy} onClick={() => run('confirm')}>
               <Text size="B400">Yes, It Worked</Text>
             </Button>
-            <Button
-              variant="Critical"
-              fill="Soft"
-              disabled={busy}
-              onClick={() => {
-                dismiss();
-                run('mismatch');
-              }}
-            >
+            <Button variant="Critical" fill="Soft" disabled={busy} onClick={() => run('mismatch')}>
               <Text size="B400">No</Text>
             </Button>
           </Box>
@@ -355,10 +411,7 @@ export function DeviceVerification() {
                 variant="Critical"
                 fill="Soft"
                 disabled={busy}
-                onClick={() => {
-                  dismiss();
-                  run('mismatch');
-                }}
+                onClick={() => run('mismatch')}
               >
                 <Text size="B400">They Do Not Match</Text>
               </Button>
@@ -428,23 +481,48 @@ export function DeviceVerification() {
           </Button>
         </>
       )}
-      {phase === 'cancelled' && !verification.keysMismatched && !verification.endedElsewhere && (
+      {phase === 'cancelled' && verification.crossed && (
         <>
-          <Text size="T300">
+          <Text size="T300" data-testid="verification-crossed">
             {otherUser
-              ? `The verification was canceled by ${other}, or took too long.`
-              : 'The verification was canceled on the other device, or took too long.'}
+              ? `${other} may have answered on another device first. Start over?`
+              : 'Another of your devices may have answered first. Start over?'}
           </Text>
-          {verification.cancelReason && (
-            <Text size="T200" priority="300">
-              {verification.cancelReason}
-            </Text>
-          )}
-          <Button variant="Secondary" fill="Soft" onClick={dismiss}>
-            <Text size="B400">Close</Text>
-          </Button>
+          <Box direction="Column" gap="200">
+            <Button variant="Primary" disabled={busy} onClick={() => run('again')}>
+              <Text size="B400">Ask Again</Text>
+            </Button>
+            <Button variant="Secondary" fill="Soft" onClick={dismiss}>
+              <Text size="B400">Close</Text>
+            </Button>
+          </Box>
         </>
       )}
+      {phase === 'cancelled' &&
+        !verification.keysMismatched &&
+        !verification.endedElsewhere &&
+        !verification.crossed && (
+          <>
+            <Text size="T300">
+              {otherUser
+                ? `The verification was canceled by ${other}, or took too long.`
+                : 'The verification was canceled on the other device, or took too long.'}
+            </Text>
+            {verification.cancelReason && (
+              <Text size="T200" priority="300">
+                {verification.cancelReason}
+              </Text>
+            )}
+            {!incoming && (
+              <Button variant="Primary" disabled={busy} onClick={() => run('again')}>
+                <Text size="B400">Ask Again</Text>
+              </Button>
+            )}
+            <Button variant="Secondary" fill="Soft" onClick={dismiss}>
+              <Text size="B400">Close</Text>
+            </Button>
+          </>
+        )}
       {failure}
     </RecoveryDialog>
   );

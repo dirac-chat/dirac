@@ -39,11 +39,12 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
     AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, Command,
-    CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDisableRecoveryPlan,
-    CryptoDropRecoveryKey, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
-    CryptoKeepRecoveryKey, CryptoRecover, CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete,
-    DevicesRename, ErrorCode, EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload,
-    MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
+    CryptoBackupDeletionPlan, CryptoBackupInfo, CryptoCancelReset, CryptoChangeRecoveryKey,
+    CryptoDeleteBackup, CryptoDropRecoveryKey, CryptoEnableRecovery, CryptoExportKeys,
+    CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover, CryptoRequestDeviceVerification,
+    CryptoResetIdentity, CryptoRestoreBackup, CryptoSetUpBackup, CryptoStagedRecoveryKey,
+    DevicesDelete, DevicesRename, ErrorCode, EventItemGet, EventRaw, HomeserverFeaturesOf,
+    MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
     NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan,
     RoomCreate, RoomEventAt, RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave,
     RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState,
@@ -174,9 +175,15 @@ pub(crate) struct Active {
     /// True while a reset's new identity is in place and its recovery is not
     /// set up yet: recovery reads as not set up then.
     pub reset_unfinished: SharedObservable<bool>,
-    /// True while a turn off of recovery is recorded as stopped before it
-    /// was done.
-    pub turn_off_unfinished: SharedObservable<bool>,
+    /// Where the recorded identity reset stands, see `Session::reset_progress`.
+    pub reset_progress: SharedObservable<Option<dirac_protocol::session::ResetProgress>>,
+    /// See `Session::identity_replaced`.
+    pub identity_replaced: SharedObservable<bool>,
+    /// The new recovery key of a reset, while it waits to be kept, for
+    /// another window to show, see `crypto.stagedRecoveryKey`.
+    pub staged_reset_key: std::sync::Mutex<Option<dirac_protocol::crypto::RecoveryKey>>,
+    /// Wakes `crypto::reset_progress_task` to read the reset progress again.
+    pub reset_changed: tokio::sync::Notify,
     /// How many resets of the account's identity this backend finished.
     pub resets_done: std::sync::atomic::AtomicU64,
     /// How many times this client joined, left or forgot each room itself.
@@ -909,12 +916,26 @@ impl Inner {
             Request::CryptoDropRecoveryKey(p) => {
                 reply::<CryptoDropRecoveryKey>(self.active().await?.drop_recovery_key(p).await?)
             }
-            Request::CryptoDisableRecovery(p) => {
-                reply::<CryptoDisableRecovery>(self.active().await?.disable_recovery(p).await?)
+            Request::CryptoRequestDeviceVerification(p) => {
+                reply::<CryptoRequestDeviceVerification>(
+                    self.active().await?.request_device_verification(p).await?,
+                )
             }
-            Request::CryptoDisableRecoveryPlan(_) => reply::<CryptoDisableRecoveryPlan>(
-                self.active().await?.disable_recovery_plan().await?,
+            Request::CryptoCancelReset(_) => {
+                reply::<CryptoCancelReset>(self.active().await?.cancel_reset().await?)
+            }
+            Request::CryptoStagedRecoveryKey(_) => {
+                reply::<CryptoStagedRecoveryKey>(self.active().await?.staged_recovery_key().await?)
+            }
+            Request::CryptoBackupDeletionPlan(_) => reply::<CryptoBackupDeletionPlan>(
+                self.active().await?.backup_deletion_plan().await?,
             ),
+            Request::CryptoDeleteBackup(p) => {
+                reply::<CryptoDeleteBackup>(self.active().await?.delete_backup(p).await?)
+            }
+            Request::CryptoSetUpBackup(p) => {
+                reply::<CryptoSetUpBackup>(self.active().await?.set_up_backup(p).await?)
+            }
             Request::CryptoBackupInfo(_) => {
                 reply::<CryptoBackupInfo>(self.active().await?.backup_info().await?)
             }

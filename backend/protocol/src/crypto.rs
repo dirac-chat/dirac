@@ -36,22 +36,48 @@ pub struct RecoveryKey {
     pub change: Option<String>,
 }
 
-/// What `crypto.disableRecovery` deletes, as `crypto.disableRecoveryPlan`
-/// reads it and the user is told, and as `crypto.disableRecovery` takes it
-/// back.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// What `crypto.stagedRecoveryKey` returns.
+#[derive(Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub struct DisableRecoveryPlan {
-    /// The version of the key backup deleted from the homeserver, none when
-    /// none is.
+pub struct StagedRecoveryKey {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub backup: Option<String>,
-    /// Whether the turn off finishes one that stopped before it was done.
-    /// Its backup is the one that turn off was to delete, while the
-    /// homeserver still has it, and none once it is gone.
-    #[serde(default)]
-    pub finishing: bool,
+    pub key: Option<RecoveryKey>,
+}
+
+/// A key backup on the homeserver, as `crypto.backupDeletionPlan` read it
+/// for the user to confirm deleting, and as `crypto.deleteBackup` takes it
+/// back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupToDelete {
+    pub version: String,
+    /// Its public key, unpadded base64; none for an algorithm the backend
+    /// does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub public_key: Option<String>,
+}
+
+/// What `crypto.backupDeletionPlan` read on the homeserver.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BackupDeletionPlan {
+    /// This backup is there, to delete once the user confirms it.
+    Delete(BackupToDelete),
+    /// The homeserver has no key backup.
+    None,
+}
+
+/// What `crypto.deleteBackup` did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BackupDeletion {
+    /// The confirmed backup is deleted, or was gone already.
+    Deleted,
+    /// The homeserver's backup is no longer the one confirmed: nothing was
+    /// deleted. `now` is what is there now, to confirm again.
+    Changed { now: BackupDeletionPlan },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

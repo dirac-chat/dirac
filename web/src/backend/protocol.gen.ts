@@ -108,6 +108,16 @@ export type Attention = "verify" | "recover" | "softLogout" | "loggedOut" | "tea
 export type BackendError = { code: ErrorCode, message: string, matrix?: MatrixErrorInfo, };
 
 /**
+ * What `crypto.deleteBackup` did.
+ */
+export type BackupDeletion = { "kind": "deleted" } | { "kind": "changed", now: BackupDeletionPlan, };
+
+/**
+ * What `crypto.backupDeletionPlan` read on the homeserver.
+ */
+export type BackupDeletionPlan = { "kind": "delete" } & BackupToDelete | { "kind": "none" };
+
+/**
  * The homeserver's latest key backup.
  */
 export type BackupInfo = {
@@ -129,6 +139,18 @@ keyMatches: boolean | null,
  * device of the account; `null` when there is no backup.
  */
 trusted: boolean | null, };
+
+/**
+ * A key backup on the homeserver, as `crypto.backupDeletionPlan` read it
+ * for the user to confirm deleting, and as `crypto.deleteBackup` takes it
+ * back.
+ */
+export type BackupToDelete = { version: string,
+/**
+ * Its public key, unpadded base64; none for an algorithm the backend
+ * does not know.
+ */
+publicKey?: string, };
 
 export type BeginLogin = {
 /**
@@ -211,24 +233,6 @@ verified: boolean, };
 export type DeviceOnly = "noUserSigningKey" | "notSigned";
 
 export type Direction = "back" | "forward";
-
-/**
- * What `crypto.disableRecovery` deletes, as `crypto.disableRecoveryPlan`
- * reads it and the user is told, and as `crypto.disableRecovery` takes it
- * back.
- */
-export type DisableRecoveryPlan = {
-/**
- * The version of the key backup deleted from the homeserver, none when
- * none is.
- */
-backup?: string,
-/**
- * Whether the turn off finishes one that stopped before it was done.
- * Its backup is the one that turn off was to delete, while the
- * homeserver still has it, and none once it is gone.
- */
-finishing: boolean, };
 
 export type DiscoverParams = {
 /**
@@ -1173,13 +1177,30 @@ export type ReorderParams = {
 accounts: Array<string>, };
 
 /**
+ * Asking one other device of the account to verify with this one.
+ */
+export type RequestDeviceVerificationParams = { deviceId: string,
+/**
+ * Whether the UI can scan a QR code with a camera.
+ */
+canScan: boolean,
+/**
+ * See `RequestVerificationParams::replaces`.
+ */
+replaces?: string, };
+
+/**
  * Asking another user to verify the account with theirs.
  */
 export type RequestUserVerificationParams = { userId: string,
 /**
  * Whether the UI can scan a QR code with a camera.
  */
-canScan: boolean, };
+canScan: boolean,
+/**
+ * See `RequestVerificationParams::replaces`.
+ */
+replaces?: string, };
 
 /**
  * Asking the account's other devices to verify this one.
@@ -1188,7 +1209,12 @@ export type RequestVerificationParams = {
 /**
  * Whether the UI can scan a QR code with a camera.
  */
-canScan: boolean, };
+canScan: boolean,
+/**
+ * The verification the UI shows, which the new request replaces: it is
+ * cancelled if it is still under way, and no other is.
+ */
+replaces?: string, };
 
 export type ResetIdentityParams = {
 /**
@@ -1215,6 +1241,13 @@ server: string,
  * An address the account has, where the homeserver mails its link.
  */
 email: string, newPassword: string, };
+
+/**
+ * Where an identity reset stands, as the homeserver's answers show it.
+ * Never decided by one answer that serves the replaced identity: a
+ * homeserver may serve that one for a while after it took the new one.
+ */
+export type ResetProgress = "checking" | "finishRecovery" | "changedElsewhere" | "refused";
 
 export type RestoreProgress = {
 /**
@@ -1648,14 +1681,20 @@ roomListLoaded: boolean,
  */
 roomCount?: number, recovery: RecoveryState,
 /**
- * Whether a turn off of recovery stopped before it was done, which
- * `crypto.disableRecovery` finishes.
- */
-recoveryTurnOffUnfinished: boolean,
-/**
  * Whether this device is verified by the account's own identity.
  */
-verified: boolean, };
+verified: boolean,
+/**
+ * Where an identity reset this device started stands, from before its
+ * keys go out until the user kept its new recovery key; none otherwise.
+ */
+resetProgress?: ResetProgress,
+/**
+ * True when an identity this device did not make replaced the one it
+ * had in use, as when the identity was reset on another device: this
+ * device has to be verified again.
+ */
+identityReplaced: boolean, };
 
 /**
  * A removed account whose session the homeserver was not told had ended,
@@ -1758,6 +1797,11 @@ redirectUrl: string, idpId?: string,
  * when absent.
  */
 action?: SsoAction, };
+
+/**
+ * What `crypto.stagedRecoveryKey` returns.
+ */
+export type StagedRecoveryKey = { key?: RecoveryKey, };
 
 export type StopMentionsParams = { scan: string, };
 
@@ -2052,7 +2096,13 @@ deviceVerified: boolean,
  * In the `cancelled` phase: another device of the account took up or
  * ended the request, which this device had not answered.
  */
-endedElsewhere?: EndedElsewhere, };
+endedElsewhere?: EndedElsewhere,
+/**
+ * In the `cancelled` phase of a request this device sent: the answers
+ * crossed, as when two of the other side's devices answered at once,
+ * and another device may have answered first. Asking again starts over.
+ */
+crossed: boolean, };
 
 /**
  * One of the seven emoji both devices show.
@@ -2145,11 +2195,14 @@ export interface Commands {
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.resetIdentity': { params: ResetIdentityParams; result: RecoveryKey };
+  'crypto.cancelReset': { params: Empty; result: null };
+  'crypto.stagedRecoveryKey': { params: Empty; result: StagedRecoveryKey };
   'crypto.changeRecoveryKey': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.keepRecoveryKey': { params: KeyChangeParams; result: null };
   'crypto.dropRecoveryKey': { params: KeyChangeParams; result: null };
-  'crypto.disableRecovery': { params: DisableRecoveryPlan; result: null };
-  'crypto.disableRecoveryPlan': { params: Empty; result: DisableRecoveryPlan };
+  'crypto.backupDeletionPlan': { params: Empty; result: BackupDeletionPlan };
+  'crypto.deleteBackup': { params: BackupToDelete; result: BackupDeletion };
+  'crypto.setUpBackup': { params: RecoverParams; result: null };
   'crypto.backupInfo': { params: Empty; result: BackupInfo };
   'crypto.restoreBackup': { params: Empty; result: RestoredBackup };
   'crypto.exportKeys': { params: ExportKeysParams; result: ExportedKeys };
@@ -2158,6 +2211,7 @@ export interface Commands {
   'devices.delete': { params: DeleteDevicesParams; result: null };
   'verification.request': { params: RequestVerificationParams; result: null };
   'verification.requestUser': { params: RequestUserVerificationParams; result: null };
+  'crypto.requestDeviceVerification': { params: RequestDeviceVerificationParams; result: null };
   'user.verification': { params: UserParams; result: UserVerification };
   'verification.accept': { params: AcceptVerificationParams; result: null };
   'verification.startSas': { params: VerificationParams; result: null };
@@ -2269,11 +2323,14 @@ export const COMMANDS = {
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },
   'crypto.resetIdentity': { scope: 'account' },
+  'crypto.cancelReset': { scope: 'account' },
+  'crypto.stagedRecoveryKey': { scope: 'account' },
   'crypto.changeRecoveryKey': { scope: 'account' },
   'crypto.keepRecoveryKey': { scope: 'account' },
   'crypto.dropRecoveryKey': { scope: 'account' },
-  'crypto.disableRecovery': { scope: 'account' },
-  'crypto.disableRecoveryPlan': { scope: 'account' },
+  'crypto.backupDeletionPlan': { scope: 'account' },
+  'crypto.deleteBackup': { scope: 'account' },
+  'crypto.setUpBackup': { scope: 'account' },
   'crypto.backupInfo': { scope: 'account' },
   'crypto.restoreBackup': { scope: 'account' },
   'crypto.exportKeys': { scope: 'account' },
@@ -2282,6 +2339,7 @@ export const COMMANDS = {
   'devices.delete': { scope: 'account' },
   'verification.request': { scope: 'account' },
   'verification.requestUser': { scope: 'account' },
+  'crypto.requestDeviceVerification': { scope: 'account' },
   'user.verification': { scope: 'account' },
   'verification.accept': { scope: 'account' },
   'verification.startSas': { scope: 'account' },

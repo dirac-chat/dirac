@@ -19,8 +19,8 @@ use dirac_core::protocol::{
         RegistrationStatus, ResetPasswordParams, SsoAction, SsoUrlParams,
     },
     crypto::{
-        DisableRecoveryPlan, EnableRecoveryParams, ExportKeysParams, ImportKeysParams,
-        KeyChangeParams, RecoverParams, ResetIdentityParams,
+        BackupDeletion, BackupDeletionPlan, BackupToDelete, EnableRecoveryParams, ExportKeysParams,
+        ImportKeysParams, KeyChangeParams, RecoverParams, ResetIdentityParams,
     },
     devices::{DeleteDevicesParams, RenameDeviceParams},
     media::{CancelUploadParams, FileRef, UploadParams},
@@ -677,6 +677,7 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
             RequestUserVerificationParams {
                 user_id: bob.to_owned(),
                 can_scan: false,
+                replaces: None,
             },
         )
         .await;
@@ -830,6 +831,7 @@ async fn a_spare_device_steps_aside(
             RequestUserVerificationParams {
                 user_id: bob.to_owned(),
                 can_scan: false,
+                replaces: None,
             },
         )
         .await;
@@ -1076,6 +1078,7 @@ async fn an_unverified_device_verifies_a_user(
             RequestUserVerificationParams {
                 user_id: bob.to_owned(),
                 can_scan: false,
+                replaces: None,
             },
         )
         .await;
@@ -2148,8 +2151,8 @@ async fn recovery_and_backup_are_managed(
     );
 
     // Another client replaces the backup: this device stops using the old
-    // one, and neither changes the recovery key nor turns recovery off over
-    // the new one. Once that backup is deleted too, turning off goes ahead.
+    // one, and does not change the recovery key over the new one. Once that
+    // backup is deleted too, the device uses its own again.
     let other_backup = ui
         .request::<p::RawRequest>(
             Some(account),
@@ -2159,7 +2162,7 @@ async fn recovery_and_backup_are_managed(
                 query: None,
                 body: Some(json!({
                     "algorithm": "m.megolm_backup.v1.curve25519-aes-sha2",
-                    "auth_data": { "public_key": "3f3HZ0yI1k1nNzpMmxGSmQ3ZRoaIvbkyXgsIQ8ADK2o" },
+                    "auth_data": { "public_key": OTHER_BACKUP_KEY },
                 })),
             },
         )
@@ -2167,23 +2170,17 @@ async fn recovery_and_backup_are_managed(
         .as_str()
         .expect("the other client's backup")
         .to_owned();
-    // No plan promises to delete a backup this device has no key of.
-    let refused = ui
-        .try_request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
-        .await
-        .expect_err("no plan over another device's backup");
-    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
-    assert!(refused.message.contains("another device"), "{refused:?}");
-    let plan = DisableRecoveryPlan {
-        backup: Some(other_backup.clone()),
-        ..Default::default()
-    };
-    let refused = ui
-        .try_request::<p::CryptoDisableRecovery>(Some(account), plan)
-        .await
-        .expect_err("no turning off over another device's backup");
-    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
-    assert!(refused.message.contains("another device"), "{refused:?}");
+    // The deletion plan names the backup there is, whoever made it.
+    let plan = ui
+        .request::<p::CryptoBackupDeletionPlan>(Some(account), Empty {})
+        .await;
+    assert_eq!(
+        plan,
+        BackupDeletionPlan::Delete(BackupToDelete {
+            version: other_backup.clone(),
+            public_key: Some(OTHER_BACKUP_KEY.to_owned()),
+        })
+    );
     ui.wait(backup, "the device to let go of the replaced backup", |r| {
         (r.value["state"] != "enabled").then_some(())
     })
@@ -2222,62 +2219,53 @@ async fn recovery_and_backup_are_managed(
     })
     .await;
 
-    // Turning recovery off deletes the backup the user was told it deletes,
-    // or nothing: told there was none, it turns nothing off.
+    // Deleting the message backup deletes the one the user confirmed, and
+    // nothing else: confirmed with another key, nothing is deleted, and the
+    // backup there is now comes back to confirm.
     let plan = ui
-        .request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
+        .request::<p::CryptoBackupDeletionPlan>(Some(account), Empty {})
         .await;
-    let (own_backup, _) = backup_and_recovery(ui, account).await;
+    let (own_backup, default_key) = backup_and_recovery(ui, account).await;
+    let BackupDeletionPlan::Delete(confirmed) = plan.clone() else {
+        panic!("a backup to delete: {plan:?}");
+    };
+    assert_eq!(json!(confirmed.version), own_backup);
+    let other_key = BackupToDelete {
+        public_key: Some(OTHER_BACKUP_KEY.to_owned()),
+        ..confirmed.clone()
+    };
+    let changed = ui
+        .request::<p::CryptoDeleteBackup>(Some(account), other_key)
+        .await;
+    assert_eq!(changed, BackupDeletion::Changed { now: plan });
     assert_eq!(
-        plan.backup.as_deref(),
-        own_backup.as_str(),
-        "{plan:?} {own_backup}"
-    );
-    assert!(plan.backup.is_some(), "{plan:?}");
-    let refused = ui
-        .try_request::<p::CryptoDisableRecovery>(Some(account), DisableRecoveryPlan::default())
-        .await
-        .expect_err("no turning off a backup the user was not told of");
-    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
-    assert!(
-        refused.message.contains("nothing was turned off"),
-        "{refused:?}"
-    );
-    let (still, default_key) = backup_and_recovery(ui, account).await;
-    assert_eq!(still, own_backup, "the backup stays");
-    assert!(
-        default_key["key"].is_string(),
-        "recovery stays: {default_key}"
+        backup_and_recovery(ui, account).await.0,
+        own_backup,
+        "the backup stays"
     );
 
-    // Turning recovery off deletes the backup and the secret storage, and
-    // records the backup as turned off.
-    ui.request::<p::CryptoDisableRecovery>(Some(account), plan)
+    // The confirmed one is deleted. Recovery, its key and the account's
+    // backup setting stay as they were, and the device stops backing up.
+    let setting_path = format!("/_matrix/client/v3/user/{account}/account_data/m.key_backup");
+    let setting = raw_get(ui, account, setting_path.clone()).await;
+    let deleted = ui
+        .request::<p::CryptoDeleteBackup>(Some(account), confirmed.clone())
         .await;
-    ui.wait(session, "recovery to be off", |r| {
-        (r.value["recovery"] == "disabled").then_some(())
-    })
-    .await;
-    let (no_backup, default_key) = backup_and_recovery(ui, account).await;
+    assert_eq!(deleted, BackupDeletion::Deleted);
+    let (no_backup, still) = backup_and_recovery(ui, account).await;
     assert!(no_backup.is_null(), "no key backup: {no_backup}");
-    // Written empty; Tuwunel takes empty account data for none at all.
-    assert!(
-        default_key == json!({})
-            || default_key["errcode"] == "M_NOT_FOUND"
-            || default_key["error"]
-                .as_str()
-                .is_some_and(|e| e.starts_with("M_NOT_FOUND")),
-        "no default secret storage key: {default_key}"
+    assert_eq!(still, default_key, "the recovery key stays");
+    assert_eq!(
+        raw_get(ui, account, setting_path).await,
+        setting,
+        "the setting stays"
     );
-    let setting = raw_get(
-        ui,
-        account,
-        format!("/_matrix/client/v3/user/{account}/account_data/m.key_backup"),
-    )
-    .await;
-    assert_eq!(setting, json!({ "enabled": false }));
     ui.wait(backup, "the device to stop backing keys up", |r| {
         (r.value["state"] != "enabled").then_some(())
+    })
+    .await;
+    ui.wait(session, "recovery to stay whole", |r| {
+        (r.value["recovery"] == "enabled").then_some(())
     })
     .await;
     let refused = ui
@@ -2286,27 +2274,57 @@ async fn recovery_and_backup_are_managed(
         .expect_err("no backup to restore from");
     assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
 
-    // Recovery set up again keeps the backup off, and turns off again.
-    ui.request::<p::CryptoEnableRecovery>(Some(account), EnableRecoveryParams::default())
+    // Deleted already, there is nothing to delete.
+    let gone = ui
+        .request::<p::CryptoDeleteBackup>(Some(account), confirmed)
         .await;
-    ui.wait(session, "recovery to be on", |r| {
+    assert_eq!(
+        gone,
+        BackupDeletion::Changed {
+            now: BackupDeletionPlan::None
+        }
+    );
+    let plan = ui
+        .request::<p::CryptoBackupDeletionPlan>(Some(account), Empty {})
+        .await;
+    assert_eq!(plan, BackupDeletionPlan::None);
+
+    // The recovery key can still be changed, with no backup.
+    let new_key = ui
+        .request::<p::CryptoChangeRecoveryKey>(Some(account), EnableRecoveryParams::default())
+        .await;
+    ui.request::<p::CryptoKeepRecoveryKey>(Some(account), change_of(&new_key))
+        .await;
+    recover(ui, &new_key.recovery_key)
+        .await
+        .expect("the changed key");
+
+    // A backup set up again is in use and stored with recovery; there is
+    // only ever one.
+    let key = RecoverParams {
+        key: new_key.recovery_key.clone(),
+    };
+    ui.request::<p::CryptoSetUpBackup>(Some(account), key.clone())
+        .await;
+    ui.wait(backup, "the device to back keys up again", |r| {
+        (r.value["state"] == "enabled").then_some(())
+    })
+    .await;
+    let (new_backup, _) = backup_and_recovery(ui, account).await;
+    assert!(new_backup.is_string(), "a new backup: {new_backup}");
+    ui.wait(session, "recovery to be whole with it", |r| {
         (r.value["recovery"] == "enabled").then_some(())
     })
     .await;
-    let (no_backup, default_key) = backup_and_recovery(ui, account).await;
-    assert!(no_backup.is_null(), "still no key backup: {no_backup}");
-    assert!(default_key["key"].is_string(), "{default_key}");
-    let plan = ui
-        .request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
-        .await;
-    assert_eq!(plan, DisableRecoveryPlan::default(), "no backup to delete");
-    ui.request::<p::CryptoDisableRecovery>(Some(account), plan)
-        .await;
-    ui.wait(session, "recovery to be off again", |r| {
-        (r.value["recovery"] == "disabled").then_some(())
-    })
-    .await;
+    let refused = ui
+        .try_request::<p::CryptoSetUpBackup>(Some(account), key)
+        .await
+        .expect_err("one backup at a time");
+    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
 }
+
+/// The public key of a key backup another client makes in the tests.
+const OTHER_BACKUP_KEY: &str = "3f3HZ0yI1k1nNzpMmxGSmQ3ZRoaIvbkyXgsIQ8ADK2o";
 
 /// A new device is verified by one the account has already: one asks, the
 /// other accepts, both are shown the same emoji and both say so.
@@ -2628,7 +2646,13 @@ async fn refuse_a_forged_qr_code(
     ivan: &str,
 ) {
     scanner
-        .request::<p::VerificationRequest>(Some(ivan), RequestVerificationParams { can_scan: true })
+        .request::<p::VerificationRequest>(
+            Some(ivan),
+            RequestVerificationParams {
+                can_scan: true,
+                replaces: None,
+            },
+        )
         .await;
     let flow_id = scanner
         .wait(scanner_flow, "the forged request to be out", |r| {
@@ -2732,7 +2756,13 @@ async fn verify_by_emoji_instead(
     ivan: &str,
 ) {
     asker
-        .request::<p::VerificationRequest>(Some(ivan), RequestVerificationParams { can_scan: true })
+        .request::<p::VerificationRequest>(
+            Some(ivan),
+            RequestVerificationParams {
+                can_scan: true,
+                replaces: None,
+            },
+        )
         .await;
     let flow_id = asker
         .wait(asker_flow, "the request to be out", |r| {
@@ -2837,6 +2867,7 @@ async fn verify_by_qr_code(
             Some(ivan),
             RequestVerificationParams {
                 can_scan: !shower_asks,
+                replaces: None,
             },
         )
         .await;

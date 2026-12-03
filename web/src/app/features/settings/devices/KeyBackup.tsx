@@ -29,6 +29,7 @@ import { useAccount, useCommand, useStreamValue } from '../../../../backend/hook
 import { BackupInfo, RestoreProgress, RestoredBackup } from '../../../../backend/protocol.gen';
 import { restoreReport } from './restoreReport';
 import { backupDetails } from './backupDetails';
+import { DeleteMessageBackup, SetUpMessageBackup } from '../../recovery/RecoveryDialogs';
 
 function BackupStatus({ enabled }: { enabled: boolean }) {
   return (
@@ -143,6 +144,7 @@ export function KeyBackupTile() {
   const session = useStreamValue('session', {}, account);
   const [info, setInfo] = useState<BackupInfo>();
   const [menuCords, setMenuCords] = useState<RectCords>();
+  const [dialog, setDialog] = useState<'delete' | 'setUp'>();
 
   const enabled = backup?.state === 'enabled';
   const waiting = backup?.waiting ?? 0;
@@ -198,6 +200,18 @@ export function KeyBackupTile() {
     setMenuCords(undefined);
     restoreBackup().catch(() => undefined);
   };
+  const handleDelete = () => {
+    setMenuCords(undefined);
+    // Let the menu's focus trap go before the dialog sets up its own.
+    setTimeout(() => setDialog('delete'), 100);
+  };
+  const closeDialog = useCallback(() => {
+    setDialog(undefined);
+    readInfo();
+  }, [readInfo]);
+  // With recovery set up and no backup, a new one is set up with it; without
+  // recovery, setting recovery up makes one.
+  const canSetUp = current?.version === null && session?.recovery === 'enabled';
 
   return (
     <InfoCard
@@ -261,6 +275,18 @@ export function KeyBackupTile() {
                     >
                       <Text size="B300">Restore Backup</Text>
                     </Button>
+                    {checked && !!info?.version && (
+                      <Button
+                        size="300"
+                        variant="Critical"
+                        fill="Soft"
+                        radii="300"
+                        onClick={handleDelete}
+                        before={<Icon size="100" src={Icons.Delete} />}
+                      >
+                        <Text size="B300">Delete Message Backup</Text>
+                      </Button>
+                    )}
                   </Box>
                 </Menu>
               </FocusTrap>
@@ -280,9 +306,22 @@ export function KeyBackupTile() {
         </Text>
       )}
       {!enabled && current && current.version === null && (
-        <Text size="T200" style={{ color: color.Critical.Main }}>
-          <b>No backup present on server!</b>
-        </Text>
+        <Box direction="Column" gap="200" alignItems="Start">
+          <Text size="T200" style={{ color: color.Critical.Main }}>
+            <b>No message backup</b>
+          </Text>
+          {canSetUp && (
+            <Button
+              size="300"
+              variant="Secondary"
+              fill="Soft"
+              radii="300"
+              onClick={() => setDialog('setUp')}
+            >
+              <Text size="B300">Set Up Message Backup</Text>
+            </Button>
+          )}
+        </Box>
       )}
       {!backup?.uploadFailed && !enabled && current?.version && <BackupTrustInfo info={current} />}
       {current?.version && current.keyMatches === null && (
@@ -309,6 +348,8 @@ export function KeyBackupTile() {
       {restoreState.status === AsyncStatus.Success && !restore && (
         <RestoreReport restored={restoreState.data} />
       )}
+      {dialog === 'delete' && <DeleteMessageBackup onClose={closeDialog} />}
+      {dialog === 'setUp' && <SetUpMessageBackup onClose={closeDialog} />}
     </InfoCard>
   );
 }

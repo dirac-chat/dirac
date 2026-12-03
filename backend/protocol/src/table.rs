@@ -403,7 +403,25 @@ commands! {
     /// `recovery` as `disabled`, and `crypto.enableRecovery` finishes the
     /// reset too. A command that waited for another one to reset the
     /// identity fails `cancelled`.
+    ///
+    /// The new identity's keys are uploaded once: never again after an
+    /// unclear answer. When the answer is lost, the command fails and the
+    /// `session` stream's `resetProgress` says where the reset stands, as the
+    /// homeserver's answers show it: `checking` until one serves the new
+    /// identity (`finishRecovery`) or another one (`changedElsewhere`).
     "crypto.resetIdentity" => CryptoResetIdentity(ResetIdentityParams) -> RecoveryKey, Account;
+    /// Stops following the reset `resetProgress` shows: the reset is
+    /// forgotten, and an upload of its keys that reaches the homeserver later
+    /// doesn't put them in use on this device; only a verification does. The
+    /// identity in use stays, if the homeserver still has it. A reset whose
+    /// identity this device holds (`finishRecovery`) is not cancelled: its
+    /// recovery is set up with `crypto.enableRecovery`.
+    "crypto.cancelReset" => CryptoCancelReset(Empty) -> (), Account;
+    /// The new recovery key of the reset `resetProgress` shows as
+    /// `finishRecovery`, as it was shown in another window, if this backend
+    /// still holds it; none after a restart, when `crypto.enableRecovery`
+    /// makes it again.
+    "crypto.stagedRecoveryKey" => CryptoStagedRecoveryKey(Empty) -> StagedRecoveryKey, Account;
     /// Makes a new recovery key, or passphrase, and stores every secret
     /// recovery keeps under it beside the key in use, which keeps working;
     /// returns the new key and its `change`. Only on a device that holds
@@ -428,23 +446,25 @@ commands! {
     /// key in use stays. Fails `not_found` as `crypto.keepRecoveryKey` does:
     /// the key in use may then be the one another change brought.
     "crypto.dropRecoveryKey" => CryptoDropRecoveryKey(KeyChangeParams) -> (), Account;
-    /// Turns recovery off: deletes the key backup on the homeserver and the
-    /// secrets recovery keeps there, and records the backup as turned off,
-    /// so that no client of the account makes a new one by itself. The
-    /// account's identity and this device's keys stay.
-    /// Takes the plan the user was told, from `crypto.disableRecoveryPlan`,
-    /// and fails `bad_request` without turning anything off when the plan
-    /// read from the homeserver now is another: its key backup is no longer
-    /// the one the plan names, or it named none and the homeserver has one,
-    /// or a turn off that stopped is no longer, or newly, finished by it.
-    "crypto.disableRecovery" => CryptoDisableRecovery(DisableRecoveryPlan) -> (), Account;
-    /// What `crypto.disableRecovery`, sent now, would do, decided from one
-    /// read of the homeserver: the key backup it deletes, unless it has none
-    /// or recovery is turned off already, and whether it finishes a turn off
-    /// that stopped before it was done (the session's
-    /// `recoveryTurnOffUnfinished`), which deletes the backup it was to
-    /// delete while the homeserver still has it, and none once it is gone.
-    "crypto.disableRecoveryPlan" => CryptoDisableRecoveryPlan(Empty) -> DisableRecoveryPlan, Account;
+    /// The homeserver's key backup, read once, for the user to confirm
+    /// deleting it with `crypto.deleteBackup`.
+    "crypto.backupDeletionPlan" => CryptoBackupDeletionPlan(Empty) -> BackupDeletionPlan, Account;
+    /// Deletes the key backup the user confirmed, from
+    /// `crypto.backupDeletionPlan`, and nothing else: the homeserver's backup
+    /// is read once more and deleted only if its version and public key are
+    /// the confirmed ones; otherwise nothing is sent, and `changed` says what
+    /// is there now. No account data is written: recovery, the recovery key
+    /// and the account's backup setting stay. This device stops using the
+    /// backup and makes no new one on its own until one is set up on it;
+    /// other devices may make one when they start, while the account's
+    /// backup setting is on.
+    "crypto.deleteBackup" => CryptoDeleteBackup(BackupToDelete) -> BackupDeletion, Account;
+    /// Sets up a new key backup for an account whose recovery has none, as
+    /// after `crypto.deleteBackup`: the recovery key or passphrase opens
+    /// recovery, a backup is made, its key is stored with recovery, and the
+    /// account's backup setting is turned on. Fails `bad_request` for a key
+    /// that opens nothing, or when the homeserver has a backup already.
+    "crypto.setUpBackup" => CryptoSetUpBackup(RecoverParams) -> (), Account;
     /// The homeserver's latest key backup, and whether this device's key
     /// opens it and it is trusted.
     "crypto.backupInfo" => CryptoBackupInfo(Empty) -> BackupInfo, Account;
@@ -469,13 +489,17 @@ commands! {
     "devices.delete" => DevicesDelete(DeleteDevicesParams) -> (), Account;
     /// Asks the account's other devices to verify this one. The
     /// `verification` stream reports how it goes; asking again gives up on
-    /// what was asked before.
+    /// the verification `replaces` names, if it is still under way, and on
+    /// no other.
     "verification.request" => VerificationRequest(RequestVerificationParams) -> (), Account;
     /// Asks another user to verify the account with theirs, in a direct
     /// chat with them, made for it if there is none. The `verification`
-    /// stream reports how it goes; asking again gives up on what was asked
-    /// before.
+    /// stream reports how it goes; asking again gives up on the verification
+    /// `replaces` names, as `verification.request` does.
     "verification.requestUser" => VerificationRequestUser(RequestUserVerificationParams) -> (), Account;
+    /// Asks one other device of the account to verify with this one, as
+    /// from its row in the device list. Followed like `verification.request`.
+    "crypto.requestDeviceVerification" => CryptoRequestDeviceVerification(RequestDeviceVerificationParams) -> (), Account;
     /// Whether the account vouches for a user's identity.
     "user.verification" => UserVerificationOf(UserParams) -> UserVerification, Account;
     /// Agrees to a verification another device, or another user, asked for.
@@ -490,7 +514,11 @@ commands! {
     /// that it scanned this device's code. The verification is done once
     /// both have said so.
     "verification.confirm" => VerificationConfirm(VerificationParams) -> (), Account;
-    /// Ends a verification, at any point before it is done.
+    /// Ends a verification, at any point before it is done. Every command
+    /// that names a verification acts on it only while it is the one the
+    /// `verification` stream shows, and fails `not_found` otherwise: a
+    /// verification that replaced it is never touched by a command meant
+    /// for the one before.
     "verification.cancel" => VerificationCancel(CancelVerificationParams) -> (), Account;
     /// Uploads a file the host took in and returns its address. The file is
     /// stored as it is; encrypting it is up to whoever hands it over.

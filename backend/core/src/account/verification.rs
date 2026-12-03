@@ -32,9 +32,9 @@ use dirac_protocol::{
     timeline::Focus,
     verification::{
         AcceptVerificationParams, CancelVerificationParams, DeviceOnly, EndedElsewhere, QrCode,
-        QrScanned, RequestUserVerificationParams, RequestVerificationParams,
-        ScanVerificationParams, UserVerification, Verification, VerificationEmoji,
-        VerificationParams, VerificationPhase,
+        QrScanned, RequestDeviceVerificationParams, RequestUserVerificationParams,
+        RequestVerificationParams, ScanVerificationParams, UserVerification, Verification,
+        VerificationEmoji, VerificationParams, VerificationPhase,
     },
 };
 use futures_util::{StreamExt, future, stream};
@@ -49,8 +49,8 @@ use matrix_sdk::{
     executor::{JoinHandle, spawn},
     room::{IncludeRelations, MessagesOptions, RelationsOptions},
     ruma::{
-        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
-        UserId,
+        EventId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedEventId, OwnedRoomId, OwnedUserId,
+        RoomId, UserId,
         api::Direction,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
@@ -1004,30 +1004,34 @@ impl Verifications {
                 vouching: false,
                 room: None,
             });
+            // The flow and what the UIs are told of it are installed in one
+            // step, under the flow's lock: a shown verification is always the
+            // one commands act on.
+            self.state.send_replace(Some(Verification {
+                flow_id: request.flow_id().to_owned(),
+                incoming,
+                other_user_id: request.other_user_id().to_string(),
+                room_id: request.room_id().map(ToString::to_string),
+                other_device_id: None,
+                other_device_name: None,
+                phase: VerificationPhase::Requested,
+                qr_code: None,
+                can_scan: false,
+                scanned: None,
+                emojis: None,
+                decimals: None,
+                cancel_reason: None,
+                cancelled_here: false,
+                keys_mismatched: false,
+                device_only: None,
+                device_verified: false,
+                ended_elsewhere: None,
+                crossed: false,
+            }));
         }
         if let Some(room_id) = request.room_id() {
             self.hold_room(&request, room_id.to_string());
         }
-        self.state.send_replace(Some(Verification {
-            flow_id: request.flow_id().to_owned(),
-            incoming,
-            other_user_id: request.other_user_id().to_string(),
-            room_id: request.room_id().map(ToString::to_string),
-            other_device_id: None,
-            other_device_name: None,
-            phase: VerificationPhase::Requested,
-            qr_code: None,
-            can_scan: false,
-            scanned: None,
-            emojis: None,
-            decimals: None,
-            cancel_reason: None,
-            cancelled_here: false,
-            keys_mismatched: false,
-            device_only: None,
-            device_verified: false,
-            ended_elsewhere: None,
-        }));
 
         let this = self.clone();
         self.keep(spawn(async move {
@@ -1492,7 +1496,7 @@ impl Verifications {
                     qr: flow.qr.as_ref().map(|(_, qr)| qr.clone()),
                 }
             })
-            .ok_or_else(|| BackendError::not_found("no such verification"))
+            .ok_or_else(|| BackendError::not_found("this verification is no longer shown"))
     }
 
     fn request(&self, flow_id: &str) -> Result<Handles> {
@@ -1553,8 +1557,13 @@ fn cancelled_with(verification: &mut Verification, code: &CancelCode, by_us: boo
     verification.cancel_reason = cancel_reason(code).map(ToOwned::to_owned);
     verification.cancelled_here = by_us;
     verification.keys_mismatched = *code == CancelCode::KeyMismatch;
+    // On a request this device sent, the answers crossed: another device
+    // may have answered first.
+    verification.crossed = !verification.incoming
+        && !by_us
+        && matches!(code, CancelCode::Accepted | CancelCode::UnexpectedMessage);
     // The device that asked tells the others that one of them took it up.
-    if *code == CancelCode::Accepted && !by_us {
+    if *code == CancelCode::Accepted && !by_us && verification.incoming {
         verification.ended_elsewhere = Some(EndedElsewhere::Answered);
     }
 }
@@ -1586,7 +1595,7 @@ impl Active {
             })?
             .ok_or_else(|| BackendError::not_found("the account has no identity to verify with"))?;
 
-        self.give_up_verification().await;
+        self.give_up_verification(params.replaces.as_deref()).await;
         let request = identity
             .request_verification_with_methods(methods(params.can_scan))
             .await
@@ -1597,15 +1606,19 @@ impl Active {
         Ok(())
     }
 
-    /// Asking again gives up on what was asked before.
-    async fn give_up_verification(&self) {
+    /// Asking again gives up on the verification the UI showed, `replaces`,
+    /// if it is still the one under way, and on no other.
+    async fn give_up_verification(&self, replaces: Option<&str>) {
+        let Some(replaces) = replaces else {
+            return;
+        };
         let previous = self
             .verifications
             .flow
             .lock()
             .unwrap()
             .as_ref()
-            .filter(|flow| !flow.over())
+            .filter(|flow| !flow.over() && flow.request.flow_id() == replaces)
             .map(|flow| flow.request.clone());
         if let Some(previous) = previous {
             let _ = previous.cancel().await;
@@ -1627,6 +1640,7 @@ impl Active {
             return self
                 .request_verification(RequestVerificationParams {
                     can_scan: params.can_scan,
+                    replaces: params.replaces,
                 })
                 .await;
         }
@@ -1637,11 +1651,38 @@ impl Active {
             .await
             .context("fetching the user's keys")?
             .ok_or_else(|| BackendError::not_found("the user has no identity to verify"))?;
-        self.give_up_verification().await;
+        self.give_up_verification(params.replaces.as_deref()).await;
         let request = identity
             .request_verification_with_methods(methods(params.can_scan))
             .await
             .map_err(|error| BackendError::internal(format!("asking the user: {error}")))?;
+        self.verifications.follow(request, false, params.can_scan);
+        Ok(())
+    }
+
+    /// Asks one other device of the account to verify with this one.
+    pub(super) async fn request_device_verification(
+        &self,
+        params: RequestDeviceVerificationParams,
+    ) -> Result<()> {
+        let device_id = OwnedDeviceId::from(params.device_id.as_str());
+        if self.client.device_id() == Some(device_id.as_ref()) {
+            return Err(BackendError::bad_request(
+                "this device cannot verify itself",
+            ));
+        }
+        let device = self
+            .client
+            .encryption()
+            .get_device(&self.user_id, &device_id)
+            .await
+            .map_err(|error| BackendError::internal(format!("reading the device: {error}")))?
+            .ok_or_else(|| BackendError::not_found("the device has no encryption keys"))?;
+        self.give_up_verification(params.replaces.as_deref()).await;
+        let request = device
+            .request_verification_with_methods(methods(params.can_scan))
+            .await
+            .map_err(|error| BackendError::internal(format!("asking the device: {error}")))?;
         self.verifications.follow(request, false, params.can_scan);
         Ok(())
     }
@@ -1916,6 +1957,7 @@ mod tests {
             device_only: None,
             device_verified: false,
             ended_elsewhere: None,
+            crossed: false,
         };
         let ready = |v: &mut Verification| {
             v.phase = VerificationPhase::Ready;
@@ -2044,6 +2086,7 @@ mod tests {
             device_only: None,
             device_verified: false,
             ended_elsewhere: None,
+            crossed: false,
         }
     }
 

@@ -57,7 +57,9 @@ export function UnverifiedTab() {
           data-need={need}
           onClick={() => setDialog(need)}
         >
-          <SidebarItemTooltip tooltip={TOOLTIP[need]}>
+          <SidebarItemTooltip
+            tooltip={session?.identityReplaced ? 'Verify This Device Again' : TOOLTIP[need]}
+          >
             {(triggerRef) => (
               <SidebarAvatar
                 className={critical ? css.UnverifiedAvatar : css.UnverifiedOtherAvatar}
