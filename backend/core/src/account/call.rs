@@ -267,6 +267,18 @@ fn only_older_endpoint(get_token: Option<u16>, sfu_get: Option<u16>) -> Option<b
     }
 }
 
+/// The widget's answer to `get_rtc_transports` from what the homeserver
+/// offers now. That offer, nothing included, is all a token may be asked
+/// from.
+fn transports_answer(scope: &mut Scope, transports: &[Value], own: &str) -> Value {
+    scope.offered(transports, own);
+    if transports.is_empty() {
+        error_response("the homeserver offers no RTC transport")
+    } else {
+        json!({ "rtc_transports": transports })
+    }
+}
+
 /// The widget actions answered here.
 pub(crate) const GET_RTC_TRANSPORTS: &str = "org.matrix.msc4515.get_rtc_transports";
 pub(crate) const DOWNLOAD_FILE: &str = "org.matrix.msc4039.download_file";
@@ -474,14 +486,11 @@ impl Active {
                 let refused = (answers.clone(), request.clone());
                 let job = async move {
                     let response = match active.rtc_transports().await {
-                        Ok(found) if !found.transports.is_empty() => {
-                            scope
-                                .lock()
-                                .unwrap()
-                                .offered(&found.transports, active.user_id.as_str());
-                            json!({ "rtc_transports": found.transports })
-                        }
-                        Ok(_) => error_response("the homeserver offers no RTC transport"),
+                        Ok(found) => transports_answer(
+                            &mut scope.lock().unwrap(),
+                            &found.transports,
+                            active.user_id.as_str(),
+                        ),
                         Err(error) => error_response(&error.message),
                     };
                     let _ = answers.send(answer(request, response));
@@ -1614,6 +1623,21 @@ mod tests {
         assert_eq!(only_older_endpoint(None, None), None);
         assert_eq!(only_older_endpoint(Some(404), Some(404)), None);
         assert_eq!(only_older_endpoint(Some(404), None), None);
+    }
+
+    #[test]
+    fn a_discovery_that_offers_nothing_leaves_nothing_offered() {
+        let mut scope = Scope::default();
+        let own = "@me:example.org";
+        let offer = [json!({ "type": "livekit", "url": "https://sfu.example.org" })];
+        assert_eq!(
+            transports_answer(&mut scope, &offer, own)["rtc_transports"],
+            json!(offer)
+        );
+        assert_eq!(scope.offered_count(), 1);
+        let answer = transports_answer(&mut scope, &[], own);
+        assert!(answer.get("rtc_transports").is_none());
+        assert_eq!(scope.offered_count(), 0);
     }
 
     #[test]

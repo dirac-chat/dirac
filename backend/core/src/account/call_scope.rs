@@ -138,6 +138,12 @@ impl Scope {
             .collect();
     }
 
+    /// How many transports a token may be asked from now.
+    #[cfg(test)]
+    pub(crate) fn offered_count(&self) -> usize {
+        self.transports.len()
+    }
+
     /// Whether the request writes this device's call membership, at once or
     /// later.
     pub(crate) fn writes_membership(request: &Value) -> bool {
@@ -267,14 +273,17 @@ impl Scope {
         let Some(url) = text(data, "/url") else {
             return Err("the transport is not one of the call's");
         };
+        // A request that names no server is asked from the account's own
+        // homeserver, by its name.
+        let own_server = matrix_sdk::ruma::UserId::parse(call.user_id)
+            .map(|user| user.server_name().to_string())
+            .map_err(|_| "the account has no server name")?;
         let server = match data.get("server_name") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(server)) => Some(server.as_str()),
+            None | Some(Value::Null) => own_server.as_str(),
+            Some(Value::String(server)) => server.as_str(),
             Some(_) => return Err("the server name is not one"),
         };
-        let matches = |(address, name): &(String, String)| {
-            address == url && server.is_none_or(|server| server == name)
-        };
+        let matches = |(address, name): &(String, String)| address == url && server == name;
         if self.transports.iter().any(matches) || room.transports.iter().any(matches) {
             Ok(())
         } else {
@@ -769,6 +778,23 @@ mod tests {
         assert!(ask(&scope, server.clone()).is_ok());
         server["server_name"] = json!("evil.example");
         assert!(ask(&scope, server).is_err());
+        // A request that names no server is asked from the account's own: a
+        // transport of another server is not its.
+        scope.offered(
+            &[json!({ "type": "livekit", "url": "https://sfu.remote.example", "server_name": "remote.example" })],
+            ME,
+        );
+        let remote = token(&me, "https://sfu.remote.example", ROOM);
+        assert!(ask(&scope, remote.clone()).is_err());
+        let mut null = remote.clone();
+        null["server_name"] = Value::Null;
+        assert!(ask(&scope, null).is_err());
+        let mut named = remote;
+        named["server_name"] = json!("remote.example");
+        assert!(ask(&scope, named).is_ok());
+        // An offer of nothing leaves nothing offered.
+        scope.offered(&[], ME);
+        assert!(ask(&scope, token(&me, "https://sfu.example.org", ROOM)).is_err());
         // A later offer replaces the earlier one.
         scope.offered(
             &[json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org" })],
