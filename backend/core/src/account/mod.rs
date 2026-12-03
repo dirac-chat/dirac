@@ -37,17 +37,17 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
     AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, Command,
-    CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery,
-    CryptoDisableRecoveryDeletesBackup, CryptoDropRecoveryKey, CryptoEnableRecovery,
-    CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover, CryptoResetIdentity,
-    CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventRaw, HomeserverFeaturesOf,
-    MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
-    NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan,
-    RoomCreate, RoomForget, RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave,
-    RoomMarkRead, RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe,
-    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
-    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
-    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    CryptoBackupInfo, CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDisableRecoveryPlan,
+    CryptoDropRecoveryKey, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
+    CryptoKeepRecoveryKey, CryptoRecover, CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete,
+    DevicesRename, ErrorCode, EventRaw, HomeserverFeaturesOf, MediaCancelUpload, MediaUpload,
+    NotificationsList, NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules,
+    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCreate, RoomForget,
+    RoomGetState, RoomHistory, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
+    RoomSetState, RoomSetTyping, RoomUnban, RoomVia, RoomWarm, Subscribe, TimelineCancel,
+    TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
+    TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore,
+    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
     VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
@@ -765,17 +765,12 @@ impl Inner {
             Request::CryptoDropRecoveryKey(p) => {
                 reply::<CryptoDropRecoveryKey>(self.active().await?.drop_recovery_key(p).await?)
             }
-            Request::CryptoDisableRecovery(_) => {
-                reply::<CryptoDisableRecovery>(self.active().await?.disable_recovery().await?)
+            Request::CryptoDisableRecovery(p) => {
+                reply::<CryptoDisableRecovery>(self.active().await?.disable_recovery(p).await?)
             }
-            Request::CryptoDisableRecoveryDeletesBackup(_) => {
-                reply::<CryptoDisableRecoveryDeletesBackup>(
-                    self.active()
-                        .await?
-                        .disable_recovery_deletes_backup()
-                        .await?,
-                )
-            }
+            Request::CryptoDisableRecoveryPlan(_) => reply::<CryptoDisableRecoveryPlan>(
+                self.active().await?.disable_recovery_plan().await?,
+            ),
             Request::CryptoBackupInfo(_) => {
                 reply::<CryptoBackupInfo>(self.active().await?.backup_info().await?)
             }

@@ -19,8 +19,8 @@ use dirac_core::protocol::{
         RegistrationStatus, ResetPasswordParams, SsoAction, SsoUrlParams,
     },
     crypto::{
-        EnableRecoveryParams, ExportKeysParams, ImportKeysParams, KeyChangeParams, RecoverParams,
-        ResetIdentityParams,
+        DisableRecoveryPlan, EnableRecoveryParams, ExportKeysParams, ImportKeysParams,
+        KeyChangeParams, RecoverParams, ResetIdentityParams,
     },
     devices::{DeleteDevicesParams, RenameDeviceParams},
     events::HistoryParams,
@@ -2001,8 +2001,16 @@ async fn recovery_and_backup_are_managed(
         .as_str()
         .expect("the other client's backup")
         .to_owned();
+    let plan = ui
+        .request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
+        .await;
+    assert_eq!(
+        plan.backup.as_deref(),
+        Some(other_backup.as_str()),
+        "{plan:?}"
+    );
     let refused = ui
-        .try_request::<p::CryptoDisableRecovery>(Some(account), Empty {})
+        .try_request::<p::CryptoDisableRecovery>(Some(account), plan)
         .await
         .expect_err("no turning off over another device's backup");
     assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
@@ -2045,9 +2053,37 @@ async fn recovery_and_backup_are_managed(
     })
     .await;
 
+    // Turning recovery off deletes the backup the user was told it deletes,
+    // or nothing: told there was none, it turns nothing off.
+    let plan = ui
+        .request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
+        .await;
+    let (own_backup, _) = backup_and_recovery(ui, account).await;
+    assert_eq!(
+        plan.backup.as_deref(),
+        own_backup.as_str(),
+        "{plan:?} {own_backup}"
+    );
+    assert!(plan.backup.is_some(), "{plan:?}");
+    let refused = ui
+        .try_request::<p::CryptoDisableRecovery>(Some(account), DisableRecoveryPlan::default())
+        .await
+        .expect_err("no turning off a backup the user was not told of");
+    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    assert!(
+        refused.message.contains("nothing was turned off"),
+        "{refused:?}"
+    );
+    let (still, default_key) = backup_and_recovery(ui, account).await;
+    assert_eq!(still, own_backup, "the backup stays");
+    assert!(
+        default_key["key"].is_string(),
+        "recovery stays: {default_key}"
+    );
+
     // Turning recovery off deletes the backup and the secret storage, and
     // records the backup as turned off.
-    ui.request::<p::CryptoDisableRecovery>(Some(account), Empty {})
+    ui.request::<p::CryptoDisableRecovery>(Some(account), plan)
         .await;
     ui.wait(session, "recovery to be off", |r| {
         (r.value["recovery"] == "disabled").then_some(())
@@ -2091,7 +2127,11 @@ async fn recovery_and_backup_are_managed(
     let (no_backup, default_key) = backup_and_recovery(ui, account).await;
     assert!(no_backup.is_null(), "still no key backup: {no_backup}");
     assert!(default_key["key"].is_string(), "{default_key}");
-    ui.request::<p::CryptoDisableRecovery>(Some(account), Empty {})
+    let plan = ui
+        .request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
+        .await;
+    assert_eq!(plan, DisableRecoveryPlan::default(), "no backup to delete");
+    ui.request::<p::CryptoDisableRecovery>(Some(account), plan)
         .await;
     ui.wait(session, "recovery to be off again", |r| {
         (r.value["recovery"] == "disabled").then_some(())

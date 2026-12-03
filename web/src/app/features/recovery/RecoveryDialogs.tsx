@@ -564,25 +564,33 @@ type DisableRecoveryProps = {
 /**
  * Turns recovery and the key backup off, after saying what that costs: what
  * the backend says the turn off will do, read from the homeserver when the
- * dialog opens, not what the account's settings suggest.
+ * dialog opens, not what the account's settings suggest. The turn off is
+ * handed back what the user was told, and the backend turns nothing off when
+ * the homeserver has another backup by then.
  */
 export function DisableRecovery({ onClose }: DisableRecoveryProps) {
   const command = useCommand();
   const [plan, readPlan] = useAsyncCallback(
-    useCallback(() => command('crypto.disableRecoveryDeletesBackup', {}), [command])
+    useCallback(() => command('crypto.disableRecoveryPlan', {}), [command])
   );
   useEffect(() => {
     readPlan().catch(() => undefined);
   }, [readPlan]);
-  const deletesBackup = plan.status === AsyncStatus.Success ? plan.data : undefined;
+  const told = plan.status === AsyncStatus.Success ? plan.data : undefined;
+  const deletesBackup = told === undefined ? undefined : told.backup !== undefined;
   const [state, disable] = useAsyncCallback(
-    useCallback(() => command('crypto.disableRecovery', {}), [command])
+    useCallback(async () => {
+      if (told === undefined) throw new Error('What turning recovery off deletes is not read yet.');
+      return command('crypto.disableRecovery', told);
+    }, [command, told])
   );
   const loading = state.status === AsyncStatus.Loading;
 
   useEffect(() => {
     if (state.status === AsyncStatus.Success) onClose();
-  }, [state, onClose]);
+    // A refused turn off says what it would delete now.
+    if (state.status === AsyncStatus.Error) readPlan().catch(() => undefined);
+  }, [state, onClose, readPlan]);
 
   return (
     <RecoveryDialog

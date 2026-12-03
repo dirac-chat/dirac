@@ -207,6 +207,18 @@ export type DeviceOnly = "noUserSigningKey" | "notSigned";
 
 export type Direction = "back" | "forward";
 
+/**
+ * What `crypto.disableRecovery` deletes, as `crypto.disableRecoveryPlan`
+ * reads it and the user is told, and as `crypto.disableRecovery` takes it
+ * back.
+ */
+export type DisableRecoveryPlan = { 
+/**
+ * The version of the key backup deleted from the homeserver, none when
+ * none is.
+ */
+backup?: string, };
+
 export type DiscoverParams = { 
 /**
  * What the user typed: a server name, a URL or an MXID.
@@ -1644,8 +1656,8 @@ export interface Commands {
   'crypto.changeRecoveryKey': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.keepRecoveryKey': { params: KeyChangeParams; result: null };
   'crypto.dropRecoveryKey': { params: KeyChangeParams; result: null };
-  'crypto.disableRecovery': { params: Empty; result: null };
-  'crypto.disableRecoveryDeletesBackup': { params: Empty; result: boolean };
+  'crypto.disableRecovery': { params: DisableRecoveryPlan; result: null };
+  'crypto.disableRecoveryPlan': { params: Empty; result: DisableRecoveryPlan };
   'crypto.backupInfo': { params: Empty; result: BackupInfo };
   'crypto.restoreBackup': { params: Empty; result: RestoredBackup };
   'crypto.exportKeys': { params: ExportKeysParams; result: ExportedKeys };
@@ -1752,7 +1764,7 @@ export const COMMANDS = {
   'crypto.keepRecoveryKey': { scope: 'account' },
   'crypto.dropRecoveryKey': { scope: 'account' },
   'crypto.disableRecovery': { scope: 'account' },
-  'crypto.disableRecoveryDeletesBackup': { scope: 'account' },
+  'crypto.disableRecoveryPlan': { scope: 'account' },
   'crypto.backupInfo': { scope: 'account' },
   'crypto.restoreBackup': { scope: 'account' },
   'crypto.exportKeys': { scope: 'account' },
