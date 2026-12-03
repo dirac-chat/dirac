@@ -531,6 +531,9 @@ struct State {
     /// event.
     baselines: HashMap<(String, String), Vec<EmojiUse>>,
     dirty: bool,
+    /// Set once the journals were first read: nothing is listed before, so
+    /// that what opens early does not take an empty list for the user's.
+    loaded: bool,
     /// Counts changes to `own`, so that a write knows whether it is current.
     generation: u64,
     written_with: Option<String>,
@@ -803,7 +806,7 @@ impl State {
 /// The emoji usage of one account.
 pub(crate) struct Usage {
     state: Mutex<State>,
-    recent: SharedObservable<Arc<RecentEmoji>>,
+    recent: SharedObservable<Option<Arc<RecentEmoji>>>,
     /// Wakes the task when a command changed this device's journal.
     changed: Notify,
 }
@@ -812,7 +815,7 @@ impl Default for Usage {
     fn default() -> Self {
         Self {
             state: Default::default(),
-            recent: SharedObservable::new(Arc::default()),
+            recent: SharedObservable::new(None),
             changed: Notify::new(),
         }
     }
@@ -898,13 +901,16 @@ impl Usage {
     fn publish(&self) {
         let recent = {
             let state = self.state.lock().unwrap();
+            if !state.loaded {
+                return;
+            }
             rank(
                 state.own.iter().chain(state.others.values().flatten()),
                 now_ms(),
             )
         };
-        if *self.recent.get() != recent {
-            self.recent.set(Arc::new(recent));
+        if self.recent.get().as_deref() != Some(&recent) {
+            self.recent.set(Some(Arc::new(recent)));
         }
     }
 }
@@ -914,8 +920,10 @@ impl Active {
         let mut changes = self.emoji.recent.subscribe();
         let mut last = None;
         loop {
-            let recent = changes.get();
-            if last.as_ref() != Some(&recent) {
+            // Nothing until the journals were read.
+            if let Some(recent) = changes.get()
+                && last.as_ref() != Some(&recent)
+            {
                 emitter.snap(&*recent);
                 last = Some(recent);
             }
@@ -1195,6 +1203,7 @@ pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<Se
 
     active.read_others(None).await;
     active.recover_own_journal().await;
+    active.emoji.state.lock().unwrap().loaded = true;
     active.emoji.publish();
 
     let own_type = active.own_journal_type();
