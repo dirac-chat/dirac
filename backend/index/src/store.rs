@@ -405,8 +405,10 @@ impl Index {
                 // The cuts outlive the rest: what was read before this
                 // stays out of whatever is made here next.
                 let cut = self.meta_number("cut_seq")?;
+                let removals = self.meta_number("removals")?;
                 self.conn.execute("DELETE FROM meta", [])?;
                 self.set_meta("cut_seq", &cut.to_string())?;
+                self.set_meta("removals", &removals.to_string())?;
                 self.cut(None)?;
                 Reply::Done
             }
@@ -437,11 +439,18 @@ impl Index {
             .unwrap_or(0))
     }
 
+    /// Counts a removal (`IndexState::removals`).
+    fn removed(&self) -> Result<()> {
+        let removals = self.meta_number("removals")? + 1;
+        self.set_meta("removals", &removals.to_string())
+    }
+
     /// Makes a cut (`Op::Cuts`) for `room`, or for every room, and
     /// answers its number.
     fn cut(&mut self, room: Option<&str>) -> Result<u64> {
         let seq = self.meta_number("cut_seq")? + 1;
         self.set_meta("cut_seq", &seq.to_string())?;
+        self.removed()?;
         match room {
             Some(room) => {
                 self.conn.execute(
@@ -461,7 +470,7 @@ impl Index {
             return Ok(current == owner);
         }
         let used: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM meta WHERE key NOT IN ('cut_seq', 'reset_seq')) \
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key NOT IN ('cut_seq', 'reset_seq', 'removals')) \
              OR EXISTS (SELECT 1 FROM rooms) \
              OR EXISTS (SELECT 1 FROM messages) OR EXISTS (SELECT 1 FROM sealed) \
              OR EXISTS (SELECT 1 FROM redacted) OR EXISTS (SELECT 1 FROM gaps)",
@@ -646,6 +655,7 @@ impl Index {
         }
         tx.commit()?;
         if removed {
+            self.removed()?;
             self.scrub()?;
         }
         Ok(())
@@ -902,6 +912,7 @@ impl Index {
             settled: self.settled()?,
             unavailable: None,
             rooms,
+            removals: self.meta_number("removals")?,
         })
     }
 

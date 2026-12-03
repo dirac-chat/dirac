@@ -202,6 +202,21 @@ const run = async () => {
   await second.getByTestId('room-title').getByText('Vault', { exact: true }).waitFor(PATIENCE);
   await second.getByTestId('timeline').getByText('Trim the lantern wick').waitFor(PATIENCE);
 
+  // A message deleted on one device leaves the results the other shows,
+  // without searching again.
+  const doomed = second
+    .getByTestId('timeline')
+    .locator('[data-item-id]')
+    .filter({ hasText: 'Another lantern for the pier' });
+  await doomed.waitFor(PATIENCE);
+  await doomed.hover();
+  await doomed.getByRole('button', { name: 'Message options' }).click();
+  await second.getByRole('button', { name: 'Delete', exact: true }).click();
+  await second.locator('form').getByRole('button', { name: 'Delete', exact: true }).click();
+  await doomed.waitFor({ state: 'detached', ...PATIENCE });
+  await eventually(async () => (await results(first).count()) === 2, PATIENCE);
+  assert.equal(await results(first).filter({ hasText: 'Another lantern' }).count(), 0);
+
   assert.deepEqual(errors, []);
 };
 
@@ -225,7 +240,14 @@ try {
   console.log(
     JSON.stringify(
       indexState === 'available'
-        ? { browser: browserName, index: indexState, live: true, history: true, open: true }
+        ? {
+            browser: browserName,
+            index: indexState,
+            live: true,
+            history: true,
+            open: true,
+            deletedLeaves: true,
+          }
         : { browser: browserName, index: indexState }
     )
   );

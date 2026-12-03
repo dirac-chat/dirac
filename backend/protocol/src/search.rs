@@ -269,6 +269,11 @@ pub struct IndexState {
     pub unavailable: Option<IndexUnavailable>,
     /// The rooms with indexed messages or picked, by room ID.
     pub rooms: Vec<IndexedRoom>,
+    /// Counts up whenever text left the index or a room left the search:
+    /// a redaction that removed something, a room left, forgotten or
+    /// deleted, a reset. Results shown before are then to be read again.
+    #[serde(default)]
+    pub removals: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

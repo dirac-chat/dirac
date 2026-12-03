@@ -23,7 +23,7 @@ import {
 } from 'folds';
 import { useAtomValue } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page';
 import { SettingsModal } from '../../components/SettingsModal';
@@ -56,6 +56,7 @@ import {
   ReactionSearchFilter,
   ReactionSearchPredicate,
   useEncryptedSearchAvailability,
+  useSearchIndexState,
 } from './searchIndex';
 import { SearchResultGroup } from './SearchResultGroup';
 import { SearchInput } from './SearchInput';
@@ -513,6 +514,19 @@ export function MessageSearch({
 
   const searchMessages = useMessageSearch(msgSearchParams);
   const searchCount = useMessageSearchCount(msgSearchParams);
+  // Text that left the index leaves the results shown: they are read again,
+  // every page shown, when the index removes something.
+  const queryClient = useQueryClient();
+  const removals = useSearchIndexState()?.removals;
+  const removalsShown = useRef(removals);
+  useEffect(() => {
+    if (removals === undefined || removals === removalsShown.current) return;
+    const first = removalsShown.current === undefined;
+    removalsShown.current = removals;
+    if (first) return;
+    queryClient.invalidateQueries({ queryKey: searchKey(account) });
+    queryClient.invalidateQueries({ queryKey: searchCountKey(account) });
+  }, [removals, account, queryClient]);
   const searchEnabled =
     !encryptedSearchDisabled &&
     !encryptedSearchUnavailable &&

@@ -137,7 +137,7 @@ class FakeBackend implements Transport {
   });
 
   state(): IndexState {
-    return { enabled: this.enabled, settled: true, rooms: [...this.index.values()] };
+    return { enabled: this.enabled, settled: true, rooms: [...this.index.values()], removals: 0 };
   }
 
   private snapshot(stream: string): unknown {

@@ -586,12 +586,14 @@ impl SearchIndex {
                 settled: *self.settled.borrow(),
                 unavailable: Some(why),
                 rooms: Vec::new(),
+                removals: 0,
             },
             _ => IndexState {
                 enabled: self.is_enabled(),
                 settled: *self.settled.borrow(),
                 unavailable: Some(IndexUnavailable::Failed),
                 rooms: Vec::new(),
+                removals: 0,
             },
         }
     }

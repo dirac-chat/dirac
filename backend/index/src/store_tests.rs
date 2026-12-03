@@ -1431,3 +1431,32 @@ fn only_a_redaction_that_removes_text_scrubs_the_files() {
     drop(index);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn removals_are_counted_for_the_results_shown() {
+    let mut index = Index::in_memory().unwrap();
+    let removals = |index: &mut Index| match index.handle(Op::State).unwrap() {
+        Reply::State(state) => state.removals,
+        other => panic!("{other:?}"),
+    };
+    apply(
+        &mut index,
+        vec![Change::Message(message("$1", ROOM, ALICE, 1, "shown"))],
+    );
+    assert_eq!(removals(&mut index), 0);
+    let redaction = |id: &str| Change::Redaction {
+        room_id: ROOM.to_owned(),
+        event_id: id.to_owned(),
+    };
+    // A redaction of nothing shown changes nothing.
+    apply(&mut index, vec![redaction("$unknown")]);
+    assert_eq!(removals(&mut index), 0);
+    apply(&mut index, vec![redaction("$1")]);
+    assert_eq!(removals(&mut index), 1);
+    index.handle(Op::Forget { room_id: OTHER.to_owned() }).unwrap();
+    assert_eq!(removals(&mut index), 2);
+    index.handle(Op::Reset { keep_picks: false }).unwrap();
+    assert_eq!(removals(&mut index), 3);
+    index.handle(Op::Destroy).unwrap();
+    assert!(removals(&mut index) > 3);
+}

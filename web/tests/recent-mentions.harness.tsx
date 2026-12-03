@@ -95,6 +95,7 @@ class FakeBackend implements Transport {
     return {
       enabled: true,
       settled: true,
+      removals: 0,
       rooms: indexed
         ? [
             {
