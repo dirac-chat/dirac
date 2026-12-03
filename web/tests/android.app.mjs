@@ -610,12 +610,42 @@ const run = async () => {
   await eventually(async () => !(await inFront()), { timeout: 5_000 });
   assert.equal(await running(), appProcess, 'leaving the app ended it');
 
+  // In the background the app keeps syncing for half a minute, then stops
+  // until it is opened again, when what came meanwhile arrives at once.
+  const leftAt = Date.now();
+  const unread = () =>
+    page.evaluate(
+      (id) =>
+        Number(
+          document
+            .querySelector(`[data-room-id="${id}"] [data-testid="unread-badge"]`)
+            ?.getAttribute('data-count') ?? 0
+        ),
+      talk
+    );
+  const mentionMe = (text) =>
+    friend.sendEvent(talk, 'm.room.message', {
+      msgtype: 'm.text',
+      body: `${me.userId} ${text}`,
+      'm.mentions': { user_ids: [me.userId] },
+    });
+  const before = await unread();
+  await mentionMe('still there?');
+  await eventually(async () => (await unread()) > before || undefined, { timeout: 20_000 });
+  const whileSyncing = await unread();
+  // The grace period is a timer of the app's; nothing shows its end.
+  await page.waitForTimeout(Math.max(0, leftAt + 35_000 - Date.now()));
+  await mentionMe('and now?');
+  await page.waitForTimeout(10_000);
+  assert.equal(await unread(), whileSyncing, 'the app went on syncing in the background');
+
   await phone.shell(
     `am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${pkg}/.MainActivity`
   );
   await eventually(inFront, { timeout: 15_000 });
   assert.equal(await running(), appProcess);
   await row.waitFor(PATIENCE);
+  await eventually(async () => (await unread()) > whileSyncing || undefined, PATIENCE);
   await shot('1-room-list-again');
 
   // In both orientations the app keeps clear of the status bar, the

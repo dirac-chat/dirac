@@ -332,6 +332,24 @@ pub(crate) async fn stop_sync(sync: &SyncService) -> bool {
     stop_within(sync.stop(), STOP_PATIENCE).await
 }
 
+/// Stops the sync while the app is in the background and starts it again
+/// when the app is back. Runs for as long as the account is logged in.
+pub(super) async fn follow_background(active: Arc<Active>, mut background: watch::Receiver<bool>) {
+    while background.changed().await.is_ok() {
+        let away = *background.borrow_and_update();
+        if active.ended.get() {
+            return;
+        }
+        if away {
+            tracing::info!("the app is in the background; stopping the sync");
+            stop_sync(&active.sync).await;
+        } else {
+            tracing::info!("the app is back; starting the sync");
+            active.sync.start().await;
+        }
+    }
+}
+
 async fn stop_within(
     stop: impl std::future::Future<Output = ()>,
     patience: std::time::Duration,
@@ -380,6 +398,9 @@ pub(crate) struct Inner {
     /// of its own: an identity reset waiting on the user, say, which would
     /// otherwise outlive a logout and go on with the old client.
     commands: Mutex<Commands>,
+    /// Whether the app is in the background, where the account does not
+    /// sync.
+    background: watch::Sender<bool>,
 }
 
 #[derive(Default)]
@@ -601,6 +622,7 @@ impl AccountBackend {
             uploads: Default::default(),
             scans: Default::default(),
             commands: Default::default(),
+            background: watch::channel(false).0,
         });
         let starting = inner.clone();
         spawn_small(async move {
@@ -622,6 +644,17 @@ impl AccountBackend {
 
     pub fn current_summary(&self) -> AccountSummary {
         self.inner.summary.get()
+    }
+
+    /// Stops the account's sync while the app is in the background, and
+    /// starts it again once the app is back. An account that logs in or is
+    /// restored meanwhile starts syncing only then.
+    pub fn set_background(&self, background: bool) {
+        self.inner.background.send_if_modified(|current| {
+            let changed = *current != background;
+            *current = background;
+            changed
+        });
     }
 
     /// Runs a command for the connection `conn`, which named the account

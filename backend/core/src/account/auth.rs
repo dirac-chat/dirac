@@ -1540,7 +1540,11 @@ impl Inner {
             active.rings.clone(),
         )));
         super::search::start(&active, client.subscribe_to_all_room_updates());
-        active.sync.start().await;
+        let mut background = self.background.subscribe();
+        if !*background.borrow_and_update() {
+            active.sync.start().await;
+        }
+        active.keep(spawn(super::follow_background(active.clone(), background)));
         // Calls an earlier run left behind (the app was quit, the last tab
         // closed, the network was down) are left now.
         active.keep(spawn(active.clone().leave_recorded()));

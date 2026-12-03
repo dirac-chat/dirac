@@ -157,6 +157,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Android, Back on the room list leaves Dirac, as on the first screen of any other app, instead of returning to the login page and from there to the room list again. Dirac stays ready in the background, as after Home, so nothing you changed just before is lost and it opens again where you left it. In a browser, Back after signing in no longer returns to the login page either.
 - On Android, Back on the room list leaves Dirac with one press, as on the first screen of any other app, instead of returning to the login page and from there to the room list again. Dirac stays in the background, as after Home, and opens again where you left it unless Android has closed it meanwhile. In a browser, Back after signing in no longer returns to the login page either.
 - On Android in landscape, the status bar and the camera cutout no longer cover the edges of the app.
+- On Android, Dirac stops syncing half a minute after it goes to the background, which saves battery and data, and catches up as soon as you open it again.
 - The Linux desktop app shows notifications for new messages and invitations, also while its window is hidden in the tray, and follows Dirac's notification setting and sound. Clicking one shows Dirac's window again and opens your notifications or invitations; whether the window also comes to the front is up to your desktop. A room's notification goes away once you read the room.
 
 ## [v1.9.3] - 2026-10-02

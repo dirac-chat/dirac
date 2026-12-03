@@ -26,7 +26,10 @@ pub mod util;
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 pub use account::AccountBackend;
@@ -53,6 +56,8 @@ struct Inner {
     app: Arc<AppBackend>,
     /// Every account, by slot.
     accounts: Mutex<HashMap<String, AccountBackend>>,
+    /// Whether the app is in the background, where no account syncs.
+    background: AtomicBool,
 }
 
 /// The registry and every account in one process.
@@ -79,6 +84,7 @@ impl Backend {
                 host: host.clone(),
                 app,
                 accounts: Mutex::new(HashMap::new()),
+                background: AtomicBool::new(false),
             }),
         };
         for slot in abandoned {
@@ -280,6 +286,16 @@ impl Backend {
         }
     }
 
+    /// Stops every account's sync while the app is in the background, and
+    /// starts them again once it is back. An account added meanwhile
+    /// follows. The host says when, after a grace period of its choosing.
+    pub fn set_background(&self, background: bool) {
+        self.inner.background.store(background, Ordering::SeqCst);
+        for account in self.inner.accounts.lock().unwrap().values() {
+            account.set_background(background);
+        }
+    }
+
     /// Stops every account's sync, before the process exits.
     pub async fn shutdown(&self) {
         let accounts: Vec<_> = self
@@ -320,6 +336,7 @@ impl Inner {
             return account.clone();
         }
         let account = AccountBackend::new(self.host.clone(), slot, self.app.clone());
+        account.set_background(self.background.load(Ordering::SeqCst));
         accounts.insert(slot.to_owned(), account.clone());
 
         let app = self.app.clone();

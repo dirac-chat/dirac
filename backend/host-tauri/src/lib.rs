@@ -41,8 +41,9 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use dirac_core::{Backend, Connection, host::native::DirHost, protocol::Down};
@@ -56,6 +57,11 @@ use tokio::sync::{OnceCell, mpsc};
 
 /// The plugin's name: commands are `plugin:dirac-host-tauri|<command>`.
 pub const NAME: &str = "dirac-host-tauri";
+
+/// How long the app may be in the background before its accounts stop
+/// syncing: long enough for a look at another app, a file picker or a
+/// permission prompt.
+const BACKGROUND_GRACE: Duration = Duration::from_secs(30);
 
 /// The URI scheme media loads from.
 pub const MEDIA_SCHEME: &str = "dirac-media";
@@ -152,6 +158,11 @@ struct HostState {
     /// Why the backend must not start in this process, when it must not:
     /// what the page says instead of starting.
     unusable: Option<String>,
+    /// Whether the app has been in the background for longer than the
+    /// grace period.
+    away: AtomicBool,
+    /// Counts down the grace period while the app is in the background.
+    grace: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
 impl HostState {
@@ -176,6 +187,43 @@ impl HostState {
             })
             .await
             .cloned()
+            .inspect(|backend| {
+                if self.away.load(Ordering::SeqCst) {
+                    backend.set_background(true);
+                }
+            })
+    }
+
+    /// The app went to the background (on Android, the activity paused): the
+    /// accounts stop syncing once the grace period is over. Only the mobile
+    /// apps go to the background this way.
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    fn went_away<R: Runtime>(&self, app: &tauri::AppHandle<R>) {
+        let mut grace = self.grace.lock().unwrap();
+        if grace.is_some() {
+            return;
+        }
+        let app = app.clone();
+        *grace = Some(tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(BACKGROUND_GRACE).await;
+            let state = app.state::<HostState>();
+            state.away.store(true, Ordering::SeqCst);
+            if let Some(backend) = state.backend.get() {
+                backend.set_background(true);
+            }
+        }));
+    }
+
+    /// The app is back in the foreground: the accounts sync again at once.
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    fn came_back(&self) {
+        if let Some(grace) = self.grace.lock().unwrap().take() {
+            grace.abort();
+        }
+        self.away.store(false, Ordering::SeqCst);
+        if let Some(backend) = self.backend.get() {
+            backend.set_background(false);
+        }
     }
 
     /// The window's connection, if it is still the one numbered `number`.
@@ -366,6 +414,8 @@ impl HostState {
             saves: save::Saves::new(downloads),
             shares,
             unusable: None,
+            away: AtomicBool::new(false),
+            grace: Mutex::new(None),
         }
     }
 
@@ -903,6 +953,12 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 match app.state::<HostState>().backend.get() {
                     Some(backend) => backend.set_in_background(background),
                     None => dirac_core::set_in_background(background),
+                }
+                let state = app.state::<HostState>();
+                if background {
+                    state.went_away(app);
+                } else {
+                    state.came_back();
                 }
             }
             RunEvent::Exit => {
