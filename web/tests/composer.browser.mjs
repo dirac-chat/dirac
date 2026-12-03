@@ -29,9 +29,11 @@ const done = {};
 
 /**
  * Who the homeserver says is typing in a room, as another member's device
- * sees it: every change, with the time it arrived, until `stop` resolves.
+ * sees it: every change, with the time it arrived. Watching starts from the
+ * room's present before this resolves, so nothing typed afterwards is missed;
+ * `stop()` ends it and gives the changes.
  */
-const watchTyping = async (watcher, roomId, stop) => {
+const watchTyping = async (watcher, roomId) => {
   const filter = encodeURIComponent(
     JSON.stringify({
       presence: { types: [] },
@@ -48,19 +50,25 @@ const watchTyping = async (watcher, roomId, stop) => {
   let since = (await watcher.get(`/sync?filter=${filter}&timeout=0`)).next_batch;
   const changes = [];
   let stopped = false;
-  stop.then(() => {
-    stopped = true;
-  });
-  while (!stopped) {
-    // eslint-disable-next-line no-await-in-loop
-    const response = await watcher.get(`/sync?filter=${filter}&since=${since}&timeout=1000`);
-    since = response.next_batch;
-    const typing = response.rooms?.join?.[roomId]?.ephemeral?.events?.find(
-      (event) => event.type === 'm.typing'
-    );
-    if (typing) changes.push({ at: Date.now(), userIds: typing.content.user_ids ?? [] });
-  }
-  return changes;
+  const watching = (async () => {
+    while (!stopped) {
+      // eslint-disable-next-line no-await-in-loop
+      const response = await watcher.get(`/sync?filter=${filter}&since=${since}&timeout=1000`);
+      since = response.next_batch;
+      const typing = response.rooms?.join?.[roomId]?.ephemeral?.events?.find(
+        (event) => event.type === 'm.typing'
+      );
+      if (typing) changes.push({ at: Date.now(), userIds: typing.content.user_ids ?? [] });
+    }
+  })();
+  return {
+    changes,
+    stop: async () => {
+      stopped = true;
+      await watching;
+      return changes;
+    },
+  };
 };
 
 const run = async (page) => {
@@ -102,11 +110,7 @@ const run = async (page) => {
   // While the user types, the others see it the whole time, not with a gap
   // every few seconds; once they stop, the others see that too.
   await composer.click();
-  let typed;
-  const finished = new Promise((resolve) => {
-    typed = resolve;
-  });
-  const watching = watchTyping(friend, workshop, finished);
+  const watching = await watchTyping(friend, workshop);
   const typingFrom = Date.now();
   while (Date.now() - typingFrom < 12_000) {
     // eslint-disable-next-line no-await-in-loop
@@ -119,9 +123,13 @@ const run = async (page) => {
   await page.keyboard.press('Backspace');
   // Only the placeholder is left.
   await eventually(async () => !(await composer.innerText()).includes('aaa'));
-  await page.waitForTimeout(3000);
-  typed();
-  const changes = await watching;
+  // The others learn that the user stopped.
+  await eventually(
+    async () =>
+      watching.changes.some(({ at, userIds }) => at >= typingUntil && !userIds.includes(me.userId)),
+    PATIENCE
+  ).catch(() => undefined);
+  const changes = await watching.stop();
   const shown = changes.map(({ at, userIds }) => ({
     at: at - typingFrom,
     typing: userIds.includes(me.userId),
