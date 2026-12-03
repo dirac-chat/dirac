@@ -76,6 +76,7 @@ export const device = async (homeserver, { user, password }) => {
      * else its `.well-known`), as the app looks for them.
      */
     callTransports: async () => {
+      /** @type {(path: string, headers?: Record<string, string>) => Promise<any>} */
       const read = (path, headers) =>
         fetch(`${homeserver}${path}`, { headers })
           .then((response) => (response.ok ? response.json() : {}))
