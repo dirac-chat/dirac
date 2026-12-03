@@ -19,6 +19,8 @@ const homeserver = (state: {
   children?: Record<string, unknown>;
   rules?: JoinRulesContent;
   failing?: boolean;
+  /** The rooms the account is in; every space it can read by default. */
+  joined?: string[];
 }): AccessIO => ({
   readParents: async () => {
     if (state.failing) throw new Error('timed out');
@@ -30,6 +32,13 @@ const homeserver = (state: {
   readChild: async (spaceId) =>
     (state.children ?? {})[spaceId] as Awaited<ReturnType<AccessIO['readChild']>>,
   readJoinRules: async () => state.rules,
+  readJoined: async () =>
+    new Set(
+      state.joined ??
+        Object.entries(state.children ?? {})
+          .filter(([, content]) => content !== null)
+          .map(([spaceId]) => spaceId)
+    ),
 });
 
 test('the parents the room names, and that list it, are the ones allowed', async () => {
@@ -134,4 +143,22 @@ test('a join rule event without a rule is not taken for one, and nothing is save
   const io = homeserver({ parents: { '!wing': VIA }, children: { '!wing': VIA }, rules: {} });
   await assert.rejects(joinRulesToSave(io, 'restricted', '!guild', []), /could not be told/);
   await assert.rejects(joinRulesToSave(io, 'invite', '!guild', []), /could not be told/);
+});
+
+test('a parent the account left is not checked: what it shows is from when the account left', async () => {
+  const io = homeserver({
+    parents: { '!left': VIA, '!wing': VIA },
+    // The homeserver answers with the child link from when the account left.
+    children: { '!left': VIA, '!wing': VIA },
+    joined: ['!wing'],
+  });
+  assert.deepEqual(await allowedSpaces(io, '!guild', []), ['!wing']);
+  await assert.rejects(
+    allowedSpaces(
+      homeserver({ parents: { '!left': VIA }, children: { '!left': VIA }, joined: [] }),
+      '!guild',
+      []
+    ),
+    /could be checked to list it/
+  );
 });

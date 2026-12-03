@@ -56,6 +56,7 @@ const across = {
   roomId: '!hall',
   from: '!guild',
   to: '!annex',
+  joined: true,
   joinRule: 'restricted',
   orders: [
     { roomId: '!hall', order: 'b' },
@@ -119,8 +120,7 @@ test('a rule that cannot follow the room keeps it listed in the old space', asyn
 });
 
 test('a rule the homeserver will not show stops the move before anything is written', async () => {
-  // A room the admin never joined: its state cannot be read, and what it
-  // allows cannot be told, so the old link must stay.
+  // What a room allows cannot be told, so the old link must stay.
   const w = world({ unreadable: ['rules/!hall'] });
   const { io, writes } = fake(w);
   await assert.rejects(
@@ -143,8 +143,9 @@ test('no rule at the homeserver while the room was last seen restricted stops th
 
 test('a rule that became Invite Only meanwhile is not overwritten with the old restricted one', async () => {
   const w = world();
+  // Changed after the first read and before the rule is written.
   w.before = (write) => {
-    if (write === '!annex/!hall') w.rules['!hall'] = { join_rule: 'invite' };
+    if (write === '!annex/!dock') w.rules['!hall'] = { join_rule: 'invite' };
   };
   const { io, writes } = fake(w);
   await moveRoom(io, across);
@@ -308,5 +309,49 @@ test('a join rule event without a rule stops the move before anything is written
   const w = world({ rules: { '!hall': {} } });
   const { io, writes } = fake(w);
   await assert.rejects(moveRoom(io, { ...across, joinRule: 'public' }), /could not be told/);
+  assert.deepEqual(writes, []);
+});
+
+test('a room that became open to members of its old space while the move went on stays listed there', async () => {
+  const w = world({ rules: { '!hall': { join_rule: 'public' } } });
+  w.before = (write) => {
+    if (write === '!annex/!dock') w.rules['!hall'] = restricted('!guild');
+  };
+  const { io, writes } = fake(w);
+  await assert.rejects(
+    moveRoom(io, { ...across, joinRule: 'public' }),
+    /only members of its spaces may join it now, and annex is not among them, so it was left in guild/
+  );
+  assert.deepEqual(writes, ['!annex/!hall', '!annex/!dock']);
+  assert.deepEqual(w.children['!guild']['!hall'], { via, auto_join: true });
+});
+
+test('for a room the account left, the rule its space shows decides, not the one from when it left', async () => {
+  // The homeserver still shows the rule from when the account left.
+  const w = world({ rules: { '!hall': { join_rule: 'public' } } });
+  const { io, writes } = fake(w);
+  const unjoined = { ...across, joined: false };
+  await assert.rejects(
+    moveRoom(io, { ...unjoined, joinRule: 'restricted' }),
+    /disagree, so it was not moved/
+  );
+  await assert.rejects(moveRoom(io, { ...unjoined, joinRule: undefined }), /could not be told/);
+  assert.deepEqual(writes, []);
+});
+
+test('a room the account was never in moves by the rule its space shows', async () => {
+  const w = world({ rules: {}, unreadable: ['rules/!hall'] });
+  const { io, writes } = fake(w);
+  await moveRoom(io, { ...across, joined: false, joinRule: 'public' });
+  assert.deepEqual(writes, ['!annex/!hall', '!annex/!dock', '!guild/!hall']);
+});
+
+test('a restricted room the account is not in is not moved without changing its rule', async () => {
+  const w = world({ unreadable: ['rules/!hall'] });
+  const { io, writes } = fake(w);
+  await assert.rejects(
+    moveRoom(io, { ...across, joined: false, may: { ...may, joinRule: undefined } }),
+    /could not be told, so it was not moved/
+  );
   assert.deepEqual(writes, []);
 });

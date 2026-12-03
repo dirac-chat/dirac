@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { InfiniteData, QueryClient, useInfiniteQuery } from '@tanstack/react-query';
 import { useAccount, useCommand, useStreamItems } from '../../backend/hooks';
 import { BackendError } from '../../backend/client';
 import { RoomSummary, SpaceNode } from '../../backend/protocol.gen';
@@ -216,6 +216,23 @@ export const requestHierarchyPage = async (
   return answer ?? {};
 };
 
+const hierarchyLevelKey = (account: string, roomId: string) => [account, roomId, 'hierarchy_level'];
+
+/**
+ * What the hierarchy answer the lobby shows says about one child of a space,
+ * or `undefined` when it has no answer for it.
+ */
+export const hierarchyRoomShown = (
+  queryClient: QueryClient,
+  account: string,
+  spaceId: string,
+  roomId: string
+): HierarchyRoom | undefined =>
+  queryClient
+    .getQueryData<InfiniteData<HierarchyPage>>(hierarchyLevelKey(account, spaceId))
+    ?.pages.flatMap((page) => page.rooms ?? [])
+    .find((room) => room.room_id === roomId);
+
 /** One level of a space's hierarchy, as its homeserver describes it. */
 export const useFetchSpaceHierarchyLevel = (
   roomId: string,
@@ -233,7 +250,7 @@ export const useFetchSpaceHierarchyLevel = (
 
   const queryResponse = useInfiniteQuery({
     refetchOnMount: enable,
-    queryKey: [account, roomId, 'hierarchy_level'],
+    queryKey: hierarchyLevelKey(account, roomId),
     initialPageParam: undefined as string | undefined,
     queryFn: fetchLevel,
     getNextPageParam: (result) => {

@@ -22,6 +22,11 @@ export type AccessIO = {
    * `null` when the account may not see the space's state (it is not in it).
    */
   readChild(spaceId: string): Promise<ChildContent | undefined | null>;
+  /**
+   * The rooms the account is in now. The homeserver answers for a room the
+   * account left with its state from when it left, so only these are read.
+   */
+  readJoined(): Promise<ReadonlySet<string>>;
   /** The room's join rule as it is now; `undefined` when it has none. */
   readJoinRules(): Promise<JoinRulesContent | undefined>;
 };
@@ -34,7 +39,8 @@ export const followsSpaces = (joinRule: unknown): boolean =>
  * The spaces whose members may join the room under a restricted rule. They
  * are the spaces the room names as its parents, with a valid server to join
  * through, that list the room in turn. A parent whose space the account
- * cannot see is left out: that it lists the room cannot be checked. Only a
+ * cannot see, or is not in now, is left out: that it lists the room cannot
+ * be checked. Only a
  * room that names no parent at all takes the space the settings were opened
  * in, and the spaces below it, that list it.
  */
@@ -48,8 +54,12 @@ export const allowedSpaces = async (
     .map((event) => event?.state_key)
     .filter((parentId): parentId is string => typeof parentId === 'string' && parentId !== '');
   const candidates = named.length > 0 ? named : [...subspaces, ...(spaceId ? [spaceId] : [])];
+  const joined = named.length > 0 ? await io.readJoined() : undefined;
   const listing = await Promise.all(
-    candidates.map(async (candidate) => isListed((await io.readChild(candidate)) ?? undefined))
+    candidates.map(
+      async (candidate) =>
+        (!joined || joined.has(candidate)) && isListed((await io.readChild(candidate)) ?? undefined)
+    )
   );
   const allowed = candidates.filter((_, index) => listing[index]);
   if (allowed.length === 0) {

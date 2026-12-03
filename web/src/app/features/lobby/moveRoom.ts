@@ -94,14 +94,24 @@ export const moveRoom = async (
     roomId: string;
     from: string;
     to: string;
-    /** The room's join rule as last synced: checked against what the homeserver says. */
+    /**
+     * Whether the account is in the room. The homeserver shows a room the
+     * account left as it was when it left, so for such a room its own state
+     * is not taken for what it is now.
+     */
+    joined: boolean;
+    /**
+     * The room's join rule: as last synced for a room the account is in,
+     * checked against what the homeserver says; from the space's hierarchy
+     * answer for one it is not in.
+     */
     joinRule: string | undefined;
     /** The orders the space it goes into needs, the room's own among them. */
     orders: NewOrder[];
     may: MovePermissions;
   }
 ): Promise<void> => {
-  const { roomId, from, to, joinRule, orders, may } = move;
+  const { roomId, from, to, joined, joinRule, orders, may } = move;
   const room = io.name(roomId);
   const fromName = io.name(from);
   const toName = io.name(to);
@@ -141,27 +151,47 @@ export const moveRoom = async (
   if (!isListed(source)) {
     throw new Error(`${fromName} no longer lists ${room}, so nothing was changed.`);
   }
-  let rules: JoinRules | undefined;
-  try {
-    rules = await io.readJoinRules(roomId);
-  } catch (error) {
-    throw new Error(
-      `Who may join ${room} could not be read, so it was not moved: the move could take away the way members of a space join it. (${reason(
-        error
-      )})`
-    );
+  let rule: string | undefined;
+  if (joined) {
+    let rules: JoinRules | undefined;
+    try {
+      rules = await io.readJoinRules(roomId);
+    } catch (error) {
+      throw new Error(
+        `Who may join ${room} could not be read, so it was not moved: the move could take away the way members of a space join it. (${reason(
+          error
+        )})`
+      );
+    }
+    if (rules && typeof rules.join_rule !== 'string') {
+      throw new Error(
+        `Who may join ${room} could not be told from what the homeserver has, so it was not moved.`
+      );
+    }
+    if (!rules && followsSpaces(joinRule)) {
+      throw new Error(
+        `Who may join ${room} could not be found, though it was last seen open to members of its spaces, so it was not moved.`
+      );
+    }
+    rule = rules?.join_rule;
+  } else {
+    // What the homeserver shows of a room the account is not in may be from
+    // when it left: it only has to agree with what the space says.
+    const shown = await io.readJoinRules(roomId).catch(() => undefined);
+    const stale = typeof shown?.join_rule === 'string' ? shown.join_rule : undefined;
+    if (joinRule === undefined) {
+      throw new Error(
+        `Who may join ${room} could not be told, as you are not in it, so it was not moved.`
+      );
+    }
+    if (stale !== undefined && stale !== joinRule) {
+      throw new Error(
+        `What the homeserver last showed you of who may join ${room} and what its space says now disagree, so it was not moved.`
+      );
+    }
+    rule = joinRule;
   }
-  if (rules && typeof rules.join_rule !== 'string') {
-    throw new Error(
-      `Who may join ${room} could not be told from what the homeserver has, so it was not moved.`
-    );
-  }
-  if (!rules && followsSpaces(joinRule)) {
-    throw new Error(
-      `Who may join ${room} could not be found, though it was last seen open to members of its spaces, so it was not moved.`
-    );
-  }
-  const restricted = followsSpaces(rules?.join_rule);
+  const restricted = followsSpaces(rule);
   if (restricted && may.joinRule !== true) {
     throw new Error(
       may.joinRule === false
@@ -224,7 +254,30 @@ export const moveRoom = async (
     }
   }
 
-  // 3. Taken out of the old space, unless someone already did.
+  // 3. Taken out of the old space, unless someone already did. Who may join
+  // is read once more right before: a room that became open to members of
+  // its spaces meanwhile, without the new space among them, stays listed in
+  // the old one.
+  if (joined) {
+    let now: JoinRules | undefined;
+    try {
+      now = await io.readJoinRules(roomId);
+      if (now && typeof now.join_rule !== 'string') throw new Error('it has no rule');
+    } catch (error) {
+      throw new Error(
+        `${stillIn}: who may join it could not be read again, so it was left in ${fromName}. (${reason(
+          error
+        )})`
+      );
+    }
+    const carried =
+      Array.isArray(now?.allow) && now.allow.some((entry) => isMembershipOf(entry, to));
+    if (followsSpaces(now?.join_rule) && !carried) {
+      throw new Error(
+        `${stillIn}: only members of its spaces may join it now, and ${toName} is not among them, so it was left in ${fromName}.`
+      );
+    }
+  }
   try {
     const still = await io.readChild(from, roomId);
     if (isListed(still)) await io.writeChild(from, roomId, {});

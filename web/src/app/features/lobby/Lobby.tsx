@@ -1,4 +1,5 @@
 import React, { MouseEventHandler, useCallback, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Box, Chip, Icon, IconButton, Icons, Line, Scroll, Spinner, Text, config } from 'folds';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useAtom, useAtomValue } from 'jotai';
@@ -9,6 +10,7 @@ import {
   HierarchyItem,
   HierarchyItemSpace,
   HierarchyRoom,
+  hierarchyRoomShown,
   useSpaceHierarchy,
 } from '../../hooks/useSpaceHierarchy';
 import { VirtualTile } from '../../components/virtualizer';
@@ -168,6 +170,7 @@ export function Lobby() {
   const navigate = useNavigate();
   const userId = useAccount();
   const command = useCommand();
+  const queryClient = useQueryClient();
   const rooms = useRooms();
   const mDirects = useAtomValue(mDirectAtom);
   const allRooms = useAtomValue(allRoomsAtom);
@@ -389,7 +392,10 @@ export function Lobby() {
             roomId: item.roomId,
             from: fromParentId,
             to: containerParentId,
-            joinRule: itemRoom?.joinRule,
+            joined: itemRoom !== undefined,
+            joinRule: itemRoom
+              ? itemRoom.joinRule
+              : hierarchyRoomShown(queryClient, userId, fromParentId, item.roomId)?.join_rule,
             orders: (reorders ?? []).map((reorder) => ({
               roomId: reorder.item.roomId,
               order: reorder.orderKey,
@@ -398,7 +404,7 @@ export function Lobby() {
           }
         );
       },
-      [hierarchy, lex, getRoom, command, childIO, readState]
+      [hierarchy, lex, getRoom, command, childIO, readState, queryClient, userId]
     )
   );
   const reorderingRoom = reorderRoomState.status === AsyncStatus.Loading;

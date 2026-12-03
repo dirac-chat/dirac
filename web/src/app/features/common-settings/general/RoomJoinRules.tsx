@@ -108,6 +108,19 @@ export function RoomJoinRules({ permissions }: RoomJoinRulesProps) {
               throw error;
             }),
           readJoinRules: () => readState(roomId, StateEvent.RoomJoinRules, ''),
+          readJoined: async () => {
+            const answer = (await command('raw.request', {
+              method: 'GET',
+              path: '/_matrix/client/v3/joined_rooms',
+              query: [],
+            })) as { joined_rooms?: unknown } | null;
+            if (!Array.isArray(answer?.joined_rooms)) {
+              throw new Error('the homeserver did not say which rooms you are in');
+            }
+            return new Set(
+              answer.joined_rooms.filter((id): id is string => typeof id === 'string')
+            );
+          },
         };
         const next = await joinRulesToSave(io, joinRule, spaceId, subspaces);
         await sendState(StateEvent.RoomJoinRules, next as RoomJoinRulesContent);
