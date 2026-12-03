@@ -21,8 +21,9 @@ use std::collections::{HashMap, HashSet};
 
 use dirac_protocol::{
     notifications::KeywordMatch,
-    timeline::{Mentions, MentionsParams},
+    timeline::{EventItem, Mentions, MentionsParams},
 };
+use futures_util::{StreamExt, future, stream};
 use matrix_sdk::{
     Room,
     deserialized_responses::TimelineEvent,
@@ -39,6 +40,9 @@ use crate::{
 
 /// The most events a page asks the homeserver for.
 const PAGE_LIMIT: u32 = 1000;
+
+/// How many mentions are made into items at once.
+const ITEMS_AT_ONCE: usize = 8;
 
 const ENCRYPTED: &str = "m.room.encrypted";
 
@@ -275,21 +279,23 @@ impl Active {
             .into_iter()
             .filter_map(|(_, event)| Some((event.event_id()?.to_owned(), event)))
             .collect();
-        let mut mentions = Vec::with_capacity(found.len());
-        for (edit, edited, event_id) in found {
-            let Some(event) = by_id.remove(&event_id) else {
-                continue;
-            };
-            if let Some(item) = self.loose_item(&room, event, edit, edited).await {
-                mentions.push(item);
-            }
-        }
-
-        for (event, new) in loaded {
-            if let Some(item) = self.loose_item(&room, event, Some(new), true).await {
-                mentions.push(item);
-            }
-        }
+        let shown: Vec<_> = found
+            .into_iter()
+            .filter_map(|(edit, edited, event_id)| Some((by_id.remove(&event_id)?, edit, edited)))
+            .chain(
+                loaded
+                    .into_iter()
+                    .map(|(event, new)| (event, Some(new), true)),
+            )
+            .collect();
+        // A sender's profile, and a reply's message when it is not cached,
+        // may each be a request: a few at a time, in order.
+        let mentions: Vec<EventItem> = stream::iter(shown)
+            .map(|(event, edit, edited)| self.loose_item(&room, event, edit, edited))
+            .buffered(ITEMS_AT_ONCE)
+            .filter_map(future::ready)
+            .collect()
+            .await;
 
         Ok(Mentions {
             mentions,
