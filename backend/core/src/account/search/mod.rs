@@ -501,6 +501,31 @@ impl SearchIndex {
         }
     }
 
+    /// Deletes what the index keeps of rooms the account forgot while a
+    /// deletion of them could not finish, as when the app closed before it
+    /// was tried again: the account no longer knows them.
+    async fn purge_forgotten(&self, client: &matrix_sdk::Client) {
+        let Ok(Reply::State(state)) = self.run(Op::State).await else {
+            return;
+        };
+        let indexed: Vec<String> = state.rooms.into_iter().map(|room| room.room_id).collect();
+        let known: HashSet<String> = client
+            .rooms()
+            .iter()
+            .map(|room| room.room_id().to_string())
+            .collect();
+        let gone = forgotten(&indexed, &known);
+        if gone.is_empty() {
+            return;
+        }
+        tracing::info!(
+            rooms = gone.len(),
+            "deleting forgotten rooms from the search index"
+        );
+        self.unpurged.lock().unwrap().extend(gone);
+        self.purge_again().await;
+    }
+
     /// The cut what is read now is written under (`Op::Apply::seen`).
     fn seen(&self) -> Option<u64> {
         Some(self.cuts.load(std::sync::atomic::Ordering::SeqCst))
@@ -866,6 +891,19 @@ fn read_event(room_id: &str, event: &Value, me: &OwnedUserId) -> Option<Change> 
     }
 }
 
+/// The rooms of `indexed` the account does not know, `known`, which it
+/// forgot. None while it knows no room at all, as before its rooms load.
+fn forgotten(indexed: &[String], known: &HashSet<String>) -> Vec<String> {
+    if known.is_empty() {
+        return Vec::new();
+    }
+    indexed
+        .iter()
+        .filter(|room| !known.contains(*room))
+        .cloned()
+        .collect()
+}
+
 /// Starts what keeps the index: the live feed, the history fetcher and the
 /// second reading of sealed events. `updates` is subscribed before the sync
 /// starts, so that nothing it brings is missed.
@@ -874,6 +912,7 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
     let setup = active.clone();
     active.keep(spawn(async move {
         setup.search.load().await;
+        setup.search.purge_forgotten(&setup.client).await;
         // The app was closed, or the index off: what came meanwhile is
         // fetched for the picked rooms.
         if setup.search.indexing() {
@@ -1886,6 +1925,18 @@ mod tests {
             search.close().await;
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rooms_forgotten_while_their_deletion_waited_are_deleted_at_start() {
+        let indexed = vec!["!kept:test".to_owned(), "!forgotten:test".to_owned()];
+        let known: HashSet<String> = ["!kept:test".to_owned(), "!other:test".to_owned()].into();
+        assert_eq!(
+            forgotten(&indexed, &known),
+            vec!["!forgotten:test".to_owned()]
+        );
+        // Nothing is taken for forgotten before the account's rooms load.
+        assert!(forgotten(&indexed, &HashSet::new()).is_empty());
     }
 
     #[test]
