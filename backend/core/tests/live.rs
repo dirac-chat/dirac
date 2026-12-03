@@ -4002,10 +4002,13 @@ async fn an_invite_shares_the_keys_of_the_history() {
     )
     .await;
     let olga_rooms = ui.subscribe::<p::Rooms>(Some(&olga), Empty {}).await;
+    // The invite carries its reason.
     ui.wait(olga_rooms, "the invite", |r| {
         r.keyed
             .get(&room_id)
-            .filter(|room| room["membership"] == "invited")
+            .filter(|room| {
+                room["membership"] == "invited" && room["inviteReason"] == "to read the notes"
+            })
             .map(|_| ())
     })
     .await;
@@ -4070,6 +4073,139 @@ async fn an_invite_shares_the_keys_of_the_history() {
             .map(|_| ())
     })
     .await;
+
+    // Nothing is shared from a room whose history is now for members only,
+    // even what was written while it was shared: the invitee is shown that
+    // message by the homeserver, but cannot read it.
+    let closed = ui
+        .request::<p::RoomCreate>(
+            Some(&ivan),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Closed notes",
+                    "preset": "private_chat",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(ivan_rooms, "the closed room", |r| {
+        r.keyed
+            .get(&closed)
+            .filter(|room| room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+    let closed_timeline = ui
+        .subscribe::<p::Timeline>(Some(&ivan), live_timeline(&closed))
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(&ivan),
+        SendParams {
+            room_id: closed.clone(),
+            ..send("written while shared")
+        },
+    )
+    .await;
+    ui.wait(closed_timeline, "the message to be sent", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(item, body)| *body == "written while shared" && item["eventId"].is_string())
+            .then_some(())
+    })
+    .await;
+    ui.request::<p::RoomSetState>(
+        Some(&ivan),
+        SetStateParams {
+            room_id: closed.clone(),
+            event_type: "m.room.history_visibility".to_owned(),
+            state_key: String::new(),
+            content: json!({ "history_visibility": "joined" }),
+        },
+    )
+    .await;
+    // The inviter's own client knows of the change before it invites.
+    let closed_details = ui
+        .subscribe::<p::RoomStream>(
+            Some(&ivan),
+            RoomParams {
+                room_id: closed.clone(),
+            },
+        )
+        .await;
+    ui.wait(closed_details, "history for members only", |r| {
+        (r.value["historyVisibility"] == "joined").then_some(())
+    })
+    .await;
+    ui.request::<p::RoomInvite>(
+        Some(&ivan),
+        MemberActionParams {
+            room_id: closed.clone(),
+            user_id: olga.clone(),
+            reason: None,
+        },
+    )
+    .await;
+    ui.wait(olga_rooms, "the second invite", |r| {
+        r.keyed
+            .get(&closed)
+            .filter(|room| room["membership"] == "invited")
+            .map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&olga),
+        JoinParams {
+            id_or_alias: closed.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let olga_closed = ui
+        .subscribe::<p::Timeline>(Some(&olga), live_timeline(&closed))
+        .await;
+    let unreadable = |r: &support::Replica| {
+        r.list
+            .iter()
+            .any(|item| item["body"]["t"] == "utd")
+            .then_some(())
+    };
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            if unreadable(ui.replica(olga_closed)).is_some() {
+                break;
+            }
+            ui.request::<p::TimelinePaginate>(
+                Some(&olga),
+                PaginateParams {
+                    room_id: closed.clone(),
+                    focus: Focus::Live,
+                    dir: Direction::Back,
+                    count: 20,
+                },
+            )
+            .await;
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                ui.wait(olga_closed, "the message, unreadable", unreadable),
+            )
+            .await;
+        }
+    })
+    .await
+    .expect("the message written while shared to be shown");
+    // Keys shared with an invite arrive within seconds, as above.
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    assert!(
+        messages(&ui.replica(olga_closed).list)
+            .iter()
+            .all(|(_, body)| *body != "written while shared")
+    );
 
     drop(ui);
     backend.shutdown().await;
