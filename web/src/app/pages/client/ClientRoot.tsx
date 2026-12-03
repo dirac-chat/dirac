@@ -257,11 +257,12 @@ function ClientSession({ children }: { children: ReactNode }) {
   const listShown = useListShownNotice();
   // Another account's client remounts this, at the same address or not.
   useEffect(() => cancelPendingNavigation, []);
-  // The text of deleted messages is kept again, also after the last account
-  // signed out on this page.
+  // The text of deleted messages is kept again after the last account signed
+  // out on this page. An account that is being removed stays so: only a new
+  // session of it takes that back (`accountSignedIn`).
   useEffect(() => {
     openMessageCache();
-  }, []);
+  }, [account]);
   const session = useStreamValue('session', {}, account);
   const homeserver = session?.homeserver;
   // Names the account in the addresses of files that are not uploaded yet,
@@ -318,6 +319,18 @@ export function ClientRoot({ children }: ClientRootProps) {
       .filter((summary) => summary.attention === 'loggedOut')
       .forEach((summary) => forgetAccountMessages(summary.account));
   }, [accounts]);
+  // An account removed in another tab leaves this tab's list: what this tab
+  // kept for it goes too.
+  const accountsStatus = useStreamStatus('accounts', {}, undefined);
+  const listed = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (accountsStatus !== 'ready') return;
+    const now = new Set(accounts.map((summary) => summary.account));
+    listed.current.forEach((account) => {
+      if (!now.has(account)) forgetAccountMessages(account);
+    });
+    listed.current = now;
+  }, [accounts, accountsStatus]);
 
   const account = active?.account;
   const { key: locationKey } = useLocation();

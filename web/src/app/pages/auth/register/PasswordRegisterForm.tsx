@@ -39,6 +39,7 @@ import {
   registerFailureMessage,
   toRegisterFailure,
 } from './registerUtil';
+import { accountSignedIn } from '../../../plugins/message-cache';
 
 const TOKEN = 'm.login.registration_token';
 const TERMS = 'm.login.terms';
@@ -136,7 +137,10 @@ export function PasswordRegisterForm({
           if (!registered) return undefined;
           // Without a session, or when it switched to an account this device
           // has, the slot is still a blank login, for the login that follows.
-          if (registered.signedIn && !registered.switched) pendingAccountUsed();
+          if (registered.signedIn && !registered.switched) {
+            pendingAccountUsed();
+            accountSignedIn(registered.account);
+          }
           return registered;
         } catch (error) {
           throw toRegisterFailure(error);

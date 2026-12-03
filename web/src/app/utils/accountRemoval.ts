@@ -1,5 +1,10 @@
 import { AppBackend, loggedInAccounts } from '../state/backend';
-import { clearMessageCache, forgetAccountMessages } from '../plugins/message-cache';
+import {
+  clearMessageCache,
+  forgetAccountMessages,
+  markAccountRemoving,
+  unmarkAccountRemoving,
+} from '../plugins/message-cache';
 import { clearAvatarMediaStore } from './avatar-media-store';
 import { clearMediaCache } from './media-cache';
 import { clearPackMediaStore } from './pack-media-store';
@@ -21,7 +26,15 @@ export { onSessionLeft } from './sessionLeft';
  */
 export const removeAccount = async (backend: AppBackend, account: string): Promise<void> => {
   const userId = backend.accounts.all().find((a) => a.account === account)?.userId ?? undefined;
-  const removed = await backend.client.request('accounts.remove', { account });
+  // No tab keeps texts for it from here on, whether or not it has heard of
+  // the removal yet.
+  markAccountRemoving(account);
+  const removed = await backend.client
+    .request('accounts.remove', { account })
+    .catch((error: unknown) => {
+      unmarkAccountRemoving(account);
+      throw error;
+    });
   deleteLastActivePath(account);
   // Decrypted text the Recent Mentions menu kept for it.
   forgetMentionScans(account);

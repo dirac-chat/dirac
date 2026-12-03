@@ -14,6 +14,8 @@ const MAX_CACHE_SIZE = 5000;
 const ME = '@me:example.org';
 
 let stored: string | null = null;
+// Every other key of the storage, which all tabs share as well.
+const otherKeys = new Map<string, string>();
 let setItemCalls = 0;
 let setItemImpl: (value: string) => void = (value) => {
   stored = value;
@@ -23,16 +25,24 @@ let setItemImpl: (value: string) => void = (value) => {
 let storageMode: 'ok' | 'missing' | 'throws' = 'ok';
 
 const storage = {
-  getItem: (key: string): string | null => (key === CACHE_KEY ? stored : null),
+  getItem: (key: string): string | null =>
+    key === CACHE_KEY ? stored : otherKeys.get(key) ?? null,
   setItem: (key: string, value: string) => {
-    assert.equal(key, CACHE_KEY);
+    if (key !== CACHE_KEY) {
+      otherKeys.set(key, value);
+      return;
+    }
     setItemCalls += 1;
     setItemImpl(value);
   },
   removeItem: (key: string) => {
     if (key === CACHE_KEY) stored = null;
+    else otherKeys.delete(key);
   },
-  clear: () => undefined,
+  clear: () => {
+    stored = null;
+    otherKeys.clear();
+  },
   key: () => null,
   length: 0,
 };
@@ -97,6 +107,7 @@ Object.defineProperty(globalThis, 'document', {
 let moduleCase = 0;
 async function loadFresh(): Promise<MessageCacheModule> {
   stored = null;
+  otherKeys.clear();
   setItemCalls = 0;
   setItemImpl = (value) => {
     stored = value;
@@ -430,6 +441,104 @@ test('forgetting an account also drops what it kept in an earlier run', async ()
   forgetAccountMessages('@gone:example.org');
   assert.deepEqual(storedKeys(), ['$mine']);
   assert.equal(getCachedMessage('@gone:example.org', '$theirs'), undefined);
+});
+
+/** A second tab of the page, sharing the first one's storage. */
+async function anotherTab(): Promise<MessageCacheModule> {
+  moduleCase += 1;
+  return import(`./message-cache.ts?case=${moduleCase}`);
+}
+
+test('a tab never writes the texts of an account removed in another tab, before it heard of it', async () => {
+  const other = '@other:example.org';
+  // Two tabs of the page, both showing both accounts. The second kept texts
+  // it has not written yet.
+  const first = await loadFresh();
+  const second = await anotherTab();
+  second.cacheMessage(other, '$theirs', 'secret', '@friend:example.org', 1);
+  second.cacheMessage(ME, '$mine', 'kept', '@friend:example.org', 2);
+
+  // The first tab removes the other account. The second has not processed
+  // anything since, and writes as the page goes away.
+  first.markAccountRemoving(other);
+  first.forgetAccountMessages(other);
+  second.flushMessageCache();
+  assert.deepEqual(storedKeys().sort(), ['$mine']);
+  assert.equal(second.getCachedMessage(other, '$theirs'), undefined);
+
+  // Nor does it keep one shown meanwhile.
+  second.cacheMessage(other, '$late', 'secret too', '@friend:example.org', 3);
+  second.flushMessageCache();
+  assert.equal(second.getCachedMessage(other, '$late'), undefined);
+  assert.deepEqual(storedKeys().sort(), ['$mine']);
+});
+
+test('a tab never writes a text it kept before the account was removed, also once it is back', async () => {
+  const first = await loadFresh();
+  const second = await anotherTab();
+  second.cacheMessage(ME, '$before', 'from the old session', '@friend:example.org', 1);
+  first.markAccountRemoving(ME);
+  first.forgetAccountMessages(ME);
+  // Signed in again with a new session, in the first tab.
+  first.accountSignedIn(ME);
+  second.flushMessageCache();
+  assert.deepEqual(storedKeys(), []);
+  // What is shown from now on is kept again.
+  second.cacheMessage(ME, '$after', 'from the new session', '@friend:example.org', 2);
+  second.flushMessageCache();
+  assert.deepEqual(storedKeys(), ['$after']);
+});
+
+test('a tab that shows the account again while it is being removed keeps nothing of it', async () => {
+  const first = await loadFresh();
+  const second = await anotherTab();
+  first.markAccountRemoving(ME);
+  // The second tab mounts the account's client once more (another account
+  // was shown, then this one), before the removal reaches it.
+  second.openMessageCache();
+  second.cacheMessage(ME, '$shown', 'secret', '@friend:example.org', 1);
+  second.flushMessageCache();
+  first.forgetAccountMessages(ME);
+  second.cacheMessage(ME, '$later', 'secret too', '@friend:example.org', 2);
+  second.flushMessageCache();
+  assert.deepEqual(storedKeys(), []);
+  assert.equal(second.getCachedMessage(ME, '$later'), undefined);
+});
+
+test('the removal of the last account holds in other tabs after the storage is cleared', async () => {
+  const first = await loadFresh();
+  const second = await anotherTab();
+  second.cacheMessage(ME, '$pending', 'secret', '@friend:example.org', 1);
+  first.markAccountRemoving(ME);
+  first.forgetAccountMessages(ME);
+  // The last account went: the whole storage is cleared.
+  localStorage.clear();
+  first.clearMessageCache();
+  second.flushMessageCache();
+  assert.deepEqual(storedKeys(), []);
+});
+
+test("a removal that failed keeps the account's texts again", async () => {
+  const first = await loadFresh();
+  const second = await anotherTab();
+  first.markAccountRemoving(ME);
+  first.unmarkAccountRemoving(ME);
+  second.cacheMessage(ME, '$kept', 'still here', '@friend:example.org', 1);
+  second.flushMessageCache();
+  assert.deepEqual(storedKeys(), ['$kept']);
+});
+
+test('a tab keeps what another tab kept meanwhile', async () => {
+  const first = await loadFresh();
+  const second = await loadFresh();
+  // The second tab read the storage before the first wrote to it.
+  assert.equal(second.getCachedMessage(ME, '$first'), undefined);
+  first.cacheMessage(ME, '$first', 'one', '@friend:example.org', 1);
+  first.flushMessageCache();
+  second.cacheMessage(ME, '$second', 'two', '@friend:example.org', 2);
+  second.flushMessageCache();
+  assert.deepEqual(storedKeys().sort(), ['$first', '$second']);
+  assert.equal(second.getCachedMessage(ME, '$first')?.body, 'one');
 });
 
 const invalidPersistedValues: Array<[label: string, persisted: string]> = [
