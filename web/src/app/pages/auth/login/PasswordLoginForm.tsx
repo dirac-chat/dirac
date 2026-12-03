@@ -132,12 +132,12 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
   const [loginState, startLogin] = useAsyncCallback<LoggedIn, LoginFailure, [PasswordLogin]>(
     useCallback(
       (login) => loginWithPassword(backend, clientConfig, account, login),
-      [backend, clientConfig, account],
-    ),
+      [backend, clientConfig, account]
+    )
   );
 
   const switchFailure = useLoginComplete(
-    loginState.status === AsyncStatus.Success ? loginState.data : undefined,
+    loginState.status === AsyncStatus.Success ? loginState.data : undefined
   );
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {

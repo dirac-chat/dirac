@@ -82,8 +82,8 @@ export function BrowserSSOLogin({
         inApp
           ? loginWithSsoInApp(backend, account, server, idpId, displayName, action)
           : loginWithSso(backend, account, server, idpId, displayName, action),
-      [backend, account, server, displayName, action],
-    ),
+      [backend, account, server, displayName, action]
+    )
   );
   const [inApp, setInApp] = useState(false);
   const start = (idpId: string | undefined, inAppWindow: boolean) => {
@@ -93,7 +93,7 @@ export function BrowserSSOLogin({
     startLogin(idpId, inAppWindow).catch(() => undefined);
   };
   const switchFailure = useLoginComplete(
-    loginState.status === AsyncStatus.Success ? loginState.data : undefined,
+    loginState.status === AsyncStatus.Success ? loginState.data : undefined
   );
 
   let failure: string | undefined = switchFailure;

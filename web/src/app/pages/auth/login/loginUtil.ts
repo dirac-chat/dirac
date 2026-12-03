@@ -145,7 +145,7 @@ export const pendingAccountUsed = () => {
 export const usablePendingAccount = async (
   backend: AppBackend,
   account: string,
-  server: string,
+  server: string
 ): Promise<string> => {
   if (backend.accounts.get(account)?.phase === 'pending') return account;
   pending = undefined;
@@ -182,7 +182,7 @@ export const loginWithPassword = async (
   backend: AppBackend,
   clientConfig: ClientConfig,
   pageAccount: string,
-  { server, user, password, deviceName, otherServer }: PasswordLogin,
+  { server, user, password, deviceName, otherServer }: PasswordLogin
 ): Promise<LoggedIn> => {
   try {
     const account = await usablePendingAccount(backend, pageAccount, server);
@@ -210,7 +210,7 @@ export const loginWithPassword = async (
     const result = await backend.client.request(
       'auth.loginPassword',
       { server: otherServer ?? server, user, password, deviceName },
-      account,
+      account
     );
     return loggedIn(result);
   } catch (error) {
@@ -223,13 +223,13 @@ export const loginWithToken = async (
   account: string,
   server: string,
   token: string,
-  deviceName: string,
+  deviceName: string
 ): Promise<LoggedIn> => {
   try {
     const result = await backend.client.request(
       'auth.loginToken',
       { server, token, deviceName },
-      await usablePendingAccount(backend, account, server),
+      await usablePendingAccount(backend, account, server)
     );
     return loggedIn(result);
   } catch (error) {
@@ -247,13 +247,13 @@ export const loginWithSso = async (
   server: string,
   idpId: string | undefined,
   deviceName: string,
-  action?: SsoAction,
+  action?: SsoAction
 ): Promise<LoggedIn> => {
   try {
     const result = await backend.client.request(
       'auth.loginSso',
       { server, idpId, deviceName, action },
-      await usablePendingAccount(backend, account, server),
+      await usablePendingAccount(backend, account, server)
     );
     return loggedIn(result);
   } catch (error) {
@@ -272,7 +272,7 @@ export const loginWithSsoInApp = async (
   server: string,
   idpId: string | undefined,
   deviceName: string,
-  action?: SsoAction,
+  action?: SsoAction
 ): Promise<LoggedIn> => {
   // Never loaded: the window stops there.
   const back = `http://127.0.0.1/dirac-sso/${crypto.randomUUID()}`;
@@ -281,7 +281,7 @@ export const loginWithSsoInApp = async (
     const { url } = await backend.client.request(
       'auth.ssoUrl',
       { server, redirectUrl: back, idpId, action },
-      account,
+      account
     );
     token = await ssoInApp(url, back);
   } catch (error) {
@@ -303,7 +303,7 @@ export const loginWithSsoInApp = async (
  * say.
  */
 export const useLoginComplete = (
-  done?: Pick<LoggedIn, 'account' | 'switched'> & { sessionLeft?: boolean },
+  done?: Pick<LoggedIn, 'account' | 'switched'> & { sessionLeft?: boolean }
 ): string | undefined => {
   const navigate = useNavigate();
   const backend = useAppBackend();
@@ -333,9 +333,9 @@ export const useLoginComplete = (
           if (!alive) return;
           const why = error instanceof Error ? error.message : String(error);
           setSwitchFailure(
-            `${account} is already signed in on this device, but Dirac could not switch to it: ${why}`,
+            `${account} is already signed in on this device, but Dirac could not switch to it: ${why}`
           );
-        },
+        }
       );
     } else {
       waitForAccount(backend, account).then(() => {
