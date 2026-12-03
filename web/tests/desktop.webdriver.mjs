@@ -946,16 +946,7 @@ const run = async () => {
   await click('[data-testid="recovery-tab"][data-need="setup"]');
   await clickText('[data-testid="recovery-dialog"] button', 'Continue');
   await waitFor('[data-testid="recovery-key"]');
-  await clickText('[data-testid="recovery-dialog"] *', 'Show');
-  const recoveryKey = await eventually(
-    () =>
-      js(
-        `const key = document.querySelector('[data-testid="recovery-key"]').innerText.trim();
-         return /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/.test(key) ? key : null`
-      ),
-    { what: 'the recovery key shown' }
-  );
-  // The dialog does not go on before the key is saved or copied.
+  // The dialog does not go on before the key is saved, copied or shown.
   assert.equal(
     await js(
       `return [...document.querySelectorAll('[data-testid="recovery-dialog"] button')]
@@ -991,6 +982,24 @@ const run = async () => {
     chmodSync(downloads, 0o755);
   }
   assert.deepEqual(downloaded(), beforeFailure, 'a failed save left a file');
+  // Shown, the key can be written down: that lets the dialog go on too.
+  await clickText('[data-testid="recovery-dialog"] *', 'Show');
+  const recoveryKey = await eventually(
+    () =>
+      js(
+        `const key = document.querySelector('[data-testid="recovery-key"]').innerText.trim();
+         return /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/.test(key) ? key : null`
+      ),
+    { what: 'the recovery key shown' }
+  );
+  assert.equal(
+    await js(
+      `return [...document.querySelectorAll('[data-testid="recovery-dialog"] button')]
+         .find((b) => b.innerText.trim() === 'I Have Saved It').disabled`
+    ),
+    false,
+    'the dialog cannot go on after the key was shown'
+  );
   const keysBefore = downloaded();
   await clickText('[data-testid="recovery-dialog"] button', 'Download');
   const recoverySaved = await eventually(

@@ -42,3 +42,10 @@ test('a copy keeps the key while a save is still under way, whatever the save do
   state = keyKeptAfter(state, { kind: 'saved' });
   assert.deepEqual(state, { kept: true });
 });
+
+test('showing the key to write it down lets the dialog go on', () => {
+  const failed = keyKeptAfter(KEY_NOT_KEPT, { kind: 'copyFailed' });
+  assert.equal(failed.kept, false);
+  assert.match(failed.notice ?? '', /show it and write it down/);
+  assert.deepEqual(keyKeptAfter(failed, { kind: 'shown' }), { kept: true });
+});

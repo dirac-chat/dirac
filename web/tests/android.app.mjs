@@ -1049,9 +1049,6 @@ const run = async () => {
   const setup = page.getByTestId('recovery-dialog');
   await setup.getByRole('button', { name: 'Continue' }).click(PATIENCE);
   await setup.getByTestId('recovery-key').waitFor(PATIENCE);
-  await setup.getByText('Show', { exact: true }).click(PATIENCE);
-  const recoveryKey = (await setup.getByTestId('recovery-key').innerText()).trim();
-  secretMatches(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/, 'the key shown');
   const keyBefore = await onDevice('recovery-key');
   // The dialog goes on only once the key is kept: not at first, and not
   // when the picker is closed without saving.
@@ -1065,6 +1062,15 @@ const run = async () => {
     /not saved: the Save dialog was closed/
   );
   assert.equal(await keyDone.isDisabled(), true, 'the dialog can go on after the picker closed');
+  // Shown, the key can be written down: that lets the dialog go on too.
+  await setup.getByText('Show', { exact: true }).click(PATIENCE);
+  const recoveryKey = (await setup.getByTestId('recovery-key').innerText()).trim();
+  secretMatches(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/, 'the key shown');
+  assert.equal(
+    await keyDone.isDisabled(),
+    false,
+    'the dialog cannot go on after the key was shown'
+  );
   await setup.getByRole('button', { name: 'Download', exact: true }).click(PATIENCE);
   await pressSystemButton(/^save$/i, PATIENCE);
   const keySaved = await savedOnDevice('recovery-key', recoveryKey.length, keyBefore, PATIENCE);

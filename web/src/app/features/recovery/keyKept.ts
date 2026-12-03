@@ -1,7 +1,7 @@
 /**
  * Whether the user holds a copy of a new Recovery Key, which is what lets the
- * dialog that shows it go on. Only a save that reported the file written, or
- * a copy that the clipboard took, counts. A Save dialog closed without
+ * dialog that shows it go on. A save that reported the file written, a copy
+ * that the clipboard took, or showing the key (to write it down) counts. A Save dialog closed without
  * saving, a failed save and a failed copy each leave it as it was and say
  * so. In a browser, a download is handed to the browser, which tells the
  * page nothing more: it counts as saved there.
@@ -17,7 +17,8 @@ export type KeyAttempt =
   | { kind: 'saveCancelled' }
   | { kind: 'saveFailed'; message: string }
   | { kind: 'copied' }
-  | { kind: 'copyFailed' };
+  | { kind: 'copyFailed' }
+  | { kind: 'shown' };
 
 export const KEY_NOT_KEPT: KeyKept = { kept: false };
 
@@ -25,6 +26,7 @@ export const keyKeptAfter = (state: KeyKept, attempt: KeyAttempt): KeyKept => {
   switch (attempt.kind) {
     case 'saved':
     case 'copied':
+    case 'shown':
       return { kept: true };
     case 'saveCancelled':
       return {

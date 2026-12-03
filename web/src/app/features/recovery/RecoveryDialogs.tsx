@@ -302,7 +302,15 @@ function RecoveryKeyDisplay({
           >
             {show ? recoveryKey : recoveryKey.replace(/[^\s]/g, '*')}
           </Text>
-          <Chip onClick={() => setShow(!show)} variant="Secondary" radii="Pill">
+          <Chip
+            onClick={() => {
+              // Shown, the key can be written down: that keeps it too.
+              if (!show) attempt({ kind: 'shown' });
+              setShow(!show);
+            }}
+            variant="Secondary"
+            radii="Pill"
+          >
             <Text size="B300">{show ? 'Hide' : 'Show'}</Text>
           </Chip>
         </Box>
@@ -330,7 +338,7 @@ function RecoveryKeyDisplay({
         )}
         {!held.kept && !held.notice && (
           <Text size="T200" priority="300" data-testid="recovery-key-hint">
-            Copy or download the Recovery Key to go on.
+            Download, copy or show the Recovery Key to go on.
           </Text>
         )}
         <Button
