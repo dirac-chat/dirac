@@ -36,7 +36,8 @@ import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { nameInitials } from '../../utils/common';
 import { useRoomUnread } from '../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
-import { copyToClipboard } from '../../utils/dom';
+import { copyToClipboard, copyToClipboardWhenReady } from '../../utils/dom';
+import { usePushNotice } from '../../hooks/useNotice';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { LeaveRoomPrompt } from '../../components/leave-room-prompt';
 import { stopPropagation } from '../../utils/keyboard';
@@ -148,13 +149,22 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
       setInvitePrompt(true);
     };
 
-    const handleCopyLink = async () => {
+    const pushNotice = usePushNotice();
+    // Within the click, as in v1.9.3: a browser may refuse a later write. A
+    // link by room ID only works with servers to reach the room through, so
+    // the clipboard gets it once they are looked up, never without them.
+    const handleCopyLink = () => {
       const roomIdOrAlias = aliasOrRoomId(rooms, room.roomId);
-      // A link by room ID only works with servers to reach the room through.
-      const viaServers = isRoomAlias(roomIdOrAlias)
-        ? undefined
-        : await command('room.via', { roomId: room.roomId }).catch(() => undefined);
-      copyToClipboard(getMatrixToRoom(roomIdOrAlias, viaServers));
+      const copied = isRoomAlias(roomIdOrAlias)
+        ? copyToClipboard(getMatrixToRoom(roomIdOrAlias))
+        : copyToClipboardWhenReady(
+            command('room.via', { roomId: room.roomId }).then((servers) =>
+              getMatrixToRoom(roomIdOrAlias, servers)
+            )
+          );
+      copied.then((done) => {
+        if (!done) pushNotice('Could not copy the link to the room.', 'error');
+      });
       requestClose();
     };
 

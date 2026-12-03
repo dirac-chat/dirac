@@ -1,4 +1,11 @@
-import React, { MouseEventHandler, forwardRef, useEffect, useState } from 'react';
+import React, {
+  MouseEventHandler,
+  forwardRef,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import { useNavigate } from 'react-router-dom';
 import { useAtom } from 'jotai';
@@ -30,7 +37,7 @@ import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { RoomTopicViewer } from '../../components/room-topic-viewer';
 import * as css from './RoomViewHeader.css';
-import { copyToClipboard } from '../../utils/dom';
+import { copyToClipboard, copyToClipboardWhenReady } from '../../utils/dom';
 import { usePushNotice } from '../../hooks/useNotice';
 import { LeaveRoomPrompt } from '../../components/leave-room-prompt';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
@@ -53,6 +60,7 @@ import { RoomMediaAutoLoadItem } from '../../components/RoomMediaAutoLoadItem';
 import { PopOut } from '../../components/popout';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { useCommand } from '../../../backend/hooks';
+import { useRoomDetails } from '../../hooks/useRoomDetails';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { aliasOrRoomId, isCallRoom, roomAvatarMxc } from '../../state/rooms';
@@ -65,8 +73,11 @@ import { _SearchPathSearchParams } from '../../pages/paths';
 
 type RoomMenuProps = {
   room: RoomSummary;
-  /** The servers a link to the room routes through, once known. */
-  via: string[] | undefined;
+  /**
+   * The servers a link to the room routes through: known, or on their way
+   * (see `RoomViewHeader`).
+   */
+  via: () => string[] | Promise<string[]>;
   canInvite: boolean;
   requestClose: () => void;
 };
@@ -94,15 +105,25 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
 
     const pushNotice = usePushNotice();
     // The clipboard is written within the click, as in v1.9.3: a browser
-    // may refuse a write that comes later. The routing servers are looked up
-    // beforehand, when the room's header shows.
+    // may refuse a write that comes later. A room without an address is
+    // linked with the servers it routes through; when they are still on
+    // their way, the clipboard gets the link once they arrive, never one
+    // without them.
     const handleCopyLink = () => {
-      const link = room.canonicalAlias
-        ? getMatrixToRoom(room.canonicalAlias)
-        : getMatrixToRoom(room.roomId, via);
-      copyToClipboard(link).then((copied) => {
+      const told = (copied: boolean) => {
         if (!copied) pushNotice('Could not copy the link to the room.', 'error');
-      });
+      };
+      if (room.canonicalAlias) {
+        copyToClipboard(getMatrixToRoom(room.canonicalAlias)).then(told);
+      } else {
+        const servers = via();
+        const { roomId } = room;
+        if (Array.isArray(servers)) copyToClipboard(getMatrixToRoom(roomId, servers)).then(told);
+        else
+          copyToClipboardWhenReady(servers.then((known) => getMatrixToRoom(roomId, known))).then(
+            told
+          );
+      }
       requestClose();
     };
 
@@ -297,26 +318,40 @@ export function RoomViewHeader({
     navigate(withSearchParam(path, searchParams));
   };
 
+  // The servers a link to the room routes through (`room.via`), ready
+  // before Copy Link is clicked: looked up when the room shows, again when
+  // its members or its details (power levels among them) change, and again
+  // when the menu opens, since a change of the room's server ACL is not told
+  // to the page. Until a lookup ends, Copy Link waits for it.
+  const command = useCommand();
+  const { roomId, canonicalAlias, joinedCount } = room;
+  const details = useRoomDetails(roomId);
+  const viaRef = useRef<{ roomId: string; servers?: string[]; pending?: Promise<string[]> }>(undefined);
+  const lookUpVia = useCallback((): Promise<string[]> => {
+    const pending = command('room.via', { roomId });
+    viaRef.current = { roomId, pending };
+    pending.then(
+      (servers) => {
+        if (viaRef.current?.pending === pending) viaRef.current = { roomId, servers };
+      },
+      () => {
+        if (viaRef.current?.pending === pending) viaRef.current = { roomId };
+      }
+    );
+    return pending;
+  }, [command, roomId]);
+  useEffect(() => {
+    if (!canonicalAlias) lookUpVia().catch(() => undefined);
+  }, [lookUpVia, canonicalAlias, joinedCount, details]);
+  const via = useCallback((): string[] | Promise<string[]> => {
+    const known = viaRef.current?.roomId === roomId ? viaRef.current : undefined;
+    return known?.pending ?? known?.servers ?? lookUpVia();
+  }, [roomId, lookUpVia]);
+
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuAnchor(evt.currentTarget.getBoundingClientRect());
+    if (!canonicalAlias) lookUpVia().catch(() => undefined);
   };
-
-  // The servers a link to the room routes through, ready before Copy Link
-  // is clicked.
-  const command = useCommand();
-  const [via, setVia] = useState<{ roomId: string; servers: string[] }>();
-  useEffect(() => {
-    if (room.canonicalAlias) return undefined;
-    let current = true;
-    command('room.via', { roomId: room.roomId })
-      .catch(() => [] as string[])
-      .then((servers) => {
-        if (current) setVia({ roomId: room.roomId, servers });
-      });
-    return () => {
-      current = false;
-    };
-  }, [command, room.roomId, room.canonicalAlias]);
 
   return (
     <PageHeader balance={screenSize === ScreenSize.Mobile}>
@@ -614,7 +649,7 @@ export function RoomViewHeader({
               >
                 <RoomMenu
                   room={room}
-                  via={via?.roomId === room.roomId ? via.servers : undefined}
+                  via={via}
                   canInvite={canInvite}
                   requestClose={() => setMenuAnchor(undefined)}
                 />

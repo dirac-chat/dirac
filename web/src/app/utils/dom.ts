@@ -240,6 +240,31 @@ export const copyToClipboard = async (text: string): Promise<boolean> => {
 };
 
 /**
+ * Copies a text that is not known yet, from within the click that asks for
+ * it, since a browser may refuse a write that starts later: the clipboard is
+ * given an item that becomes the text once it is known. A browser without
+ * such items gets the text when it is known. Says whether the clipboard took
+ * it; false also when the text could not be had, and then nothing is copied.
+ */
+export const copyToClipboardWhenReady = (text: Promise<string>): Promise<boolean> => {
+  const later = () => text.then(copyToClipboard, () => false);
+  if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) return later();
+  const blob = text.then((value) => new Blob([value], { type: 'text/plain' }));
+  // Handled where the write fails; the clipboard may never ask for it.
+  blob.catch(() => undefined);
+  let item: ClipboardItem;
+  try {
+    item = new ClipboardItem({ 'text/plain': blob });
+  } catch {
+    return later();
+  }
+  return navigator.clipboard.write([item]).then(
+    () => true,
+    () => later()
+  );
+};
+
+/**
  * Copies `text` to the clipboard and says whether the clipboard took it:
  * the browser's clipboard first, then the older copy command.
  */

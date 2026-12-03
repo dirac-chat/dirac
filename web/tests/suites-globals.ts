@@ -65,7 +65,9 @@ declare global {
     pruneStarted: boolean;
     pruneStore: IDBDatabase;
     heldStore: any;
+    heldVia: any;
     hiddenListWrites: any;
+    holdVia: any;
     held: any;
     heldCount: any;
     indexLockGranted: any;
@@ -82,6 +84,7 @@ declare global {
     release: any;
     releaseOlderHub: any;
     releaseTake: any;
+    releaseVia: any;
     releaseWorkerLock: any;
     removals: any;
     removed: any;

@@ -1054,14 +1054,42 @@ const run = async (page) => {
 
   // Copy Link writes the room's link within the click, as v1.9.3 did, with
   // the servers it routes through (the room has no address).
-  await page.getByRole('button', { name: 'More options' }).click();
-  await page.getByText('Copy Link', { exact: true }).click();
-  const [copied] = await eventually(async () => {
-    const copies = await page.evaluate(() => window.copies);
-    return copies.length > 0 ? copies : undefined;
+  const copiedLink = async () => {
+    await page.evaluate(() => {
+      window.copies = [];
+    });
+    await page.getByRole('button', { name: 'More options' }).click();
+    await page.getByText('Copy Link', { exact: true }).click();
+    const [copied] = await eventually(async () => {
+      const copies = await page.evaluate(() => window.copies);
+      return copies.length > 0 ? copies : undefined;
+    });
+    assert.ok(copied.inClick, 'the link was copied after the click');
+    return copied;
+  };
+  const copiedText = () => eventually(async () => page.evaluate(() => window.copies[0]?.text));
+  const viaLink = `https://matrix.to/#/${talk}?via=`;
+  await copiedLink();
+  const linked = await copiedText();
+  assert.ok(linked.startsWith(viaLink), `copied ${linked}`);
+
+  // A click before the servers are known still writes within the click,
+  // and the clipboard gets the link once they arrive, never one without
+  // them. Here the lookup made when the room shows is held, as on a slow
+  // device.
+  await page.evaluate(() => {
+    window.holdVia = true;
   });
-  assert.ok(copied.inClick, 'the link was copied after the click');
-  assert.ok(copied.text.startsWith(`https://matrix.to/#/${talk}?via=`), `copied ${copied.text}`);
+  await page.locator(`[data-room-id="${vault}"]`).getByText('Vault', { exact: true }).click();
+  await page.getByTestId('room-title').getByText('Vault', { exact: true }).waitFor(PATIENCE);
+  await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click();
+  await message('yes, all green').waitFor(PATIENCE);
+  await eventually(async () => (await page.evaluate(() => window.heldVia())) > 0);
+  const early = await copiedLink();
+  assert.equal(early.text, undefined, `copied ${early.text} before the servers were known`);
+  await page.evaluate(() => window.releaseVia());
+  const late = await copiedText();
+  assert.ok(late.startsWith(viaLink), `copied ${late}`);
 
   // Recent mentions lists what others wrote to the account, as the timeline
   // shows it, and opens it where it stands. Names count on request.
@@ -1127,7 +1155,10 @@ try {
   // While `window.refuseClipboard` is set, the browser refuses every write
   // to the clipboard, as it does when a copy follows the click too late.
   // `window.copies` records each write, and whether it was made within a
-  // click: between the click's first and last listener on the window.
+  // click: between the click's first and last listener on the window. A
+  // write of an item that becomes its text later records the text when it
+  // is there. While `window.holdVia` is set, the page's lookups of a room's
+  // routing servers (`room.via`) wait for `window.releaseVia()`.
   await context.addInitScript(() => {
     window.refuseClipboard = false;
     window.copies = [];
@@ -1152,8 +1183,44 @@ try {
           : writeText(text).catch(() => undefined);
       };
     }
+    if (clipboard?.write) {
+      const write = clipboard.write.bind(clipboard);
+      clipboard.write = (items) => {
+        const copy = { text: undefined, inClick: clicking };
+        window.copies.push(copy);
+        if (window.refuseClipboard) {
+          return Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError'));
+        }
+        const known = items[0].getType('text/plain').then((blob) => blob.text());
+        known.then(
+          (text) => {
+            copy.text = text;
+          },
+          () => undefined
+        );
+        return Promise.all([known, write(items).catch(() => undefined)]).then(() => undefined);
+      };
+    }
     const execCommand = document.execCommand.bind(document);
     document.execCommand = (...args) => (window.refuseClipboard ? false : execCommand(...args));
+    window.holdVia = false;
+    const heldVia = [];
+    window.heldVia = () => heldVia.length;
+    window.releaseVia = () => {
+      window.holdVia = false;
+      heldVia.splice(0).forEach((send) => send());
+    };
+    [window.MessagePort, window.Worker].forEach((kind) => {
+      const { postMessage } = kind.prototype;
+      // eslint-disable-next-line no-param-reassign
+      kind.prototype.postMessage = function post(message, ...rest) {
+        if (window.holdVia && message?.t === 'req' && message.method === 'room.via') {
+          heldVia.push(() => postMessage.call(this, message, ...rest));
+          return undefined;
+        }
+        return postMessage.call(this, message, ...rest);
+      };
+    });
   });
   const page = await context.newPage();
   page.on('pageerror', (error) => {
