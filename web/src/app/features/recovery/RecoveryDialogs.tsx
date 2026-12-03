@@ -206,7 +206,7 @@ export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
           {backupOff === false && (
             <>
               Enter the <b>Recovery Key</b> or passphrase of your account to verify this device and
-              read your encrypted messages on it.
+              read on it the encrypted messages whose keys are in your key backup.
             </>
           )}
         </Text>
@@ -269,7 +269,7 @@ function RecoveryKeyDisplay({
         {backupOff === true &&
           'You will need it to verify a new device. Your key backup is turned off, so the key does not bring back encrypted messages there.'}
         {backupOff === false &&
-          'You will need it to verify a new device and to read your encrypted messages there.'}{' '}
+          'You will need it to verify a new device and to read there the encrypted messages whose keys are in your key backup.'}{' '}
         It is not shown again.
       </Text>
       <Box direction="Column" gap="100">
@@ -461,8 +461,8 @@ export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
           )}
           {backupOff === false && (
             <>
-              Generate a <b>Recovery Key</b> that keeps your encrypted messages readable when you
-              log in on a new device or lose this one.
+              Generate a <b>Recovery Key</b> to verify a new device when you log in on it or lose
+              this one, and to read there the encrypted messages whose keys are in your key backup.
             </>
           )}{' '}
           Additionally, set a passphrase as a memorable alternative.
@@ -606,8 +606,9 @@ export function DisableRecovery({ onClose }: DisableRecoveryProps) {
           {deletesBackup === true && (
             <>
               Your encryption backup is deleted from the server, and your <b>Recovery Key</b> and{' '}
-              <b>Recovery Passphrase</b> stop working. A new device can then read your encrypted
-              messages only if you verify it with a device you are logged in on.
+              <b>Recovery Passphrase</b> stop working. A new device can then be verified only with a
+              device you are logged in on, and has no backup to read earlier encrypted messages
+              from.
             </>
           )}
         </Text>

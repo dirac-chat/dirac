@@ -28,6 +28,7 @@ import { stopPropagation } from '../../../utils/keyboard';
 import { useAccount, useCommand, useStreamValue } from '../../../../backend/hooks';
 import { BackupInfo, RestoreProgress, RestoredBackup } from '../../../../backend/protocol.gen';
 import { restoreReport } from './restoreReport';
+import { backupDetails } from './backupDetails';
 
 function BackupStatus({ enabled }: { enabled: boolean }) {
   return (
@@ -151,13 +152,17 @@ export function KeyBackupTile() {
 
   // The homeserver's backup, read again whenever this device's part changes,
   // and when the menu opens: another device may have deleted or replaced it
-  // without this device's part changing. Only the latest answer counts.
+  // without this device's part changing. Only the latest answer counts, and
+  // the menu shows none while a read is under way or after it failed.
   const state = backup?.state;
   const asked = useRef(0);
   const [checked, setChecked] = useState(false);
+  const [readError, setReadError] = useState<string>();
   const readInfo = useCallback(() => {
     asked.current += 1;
     const ask = asked.current;
+    setChecked(false);
+    setReadError(undefined);
     return command('crypto.backupInfo', {}).then(
       (latest) => {
         if (alive() && ask === asked.current) {
@@ -165,7 +170,11 @@ export function KeyBackupTile() {
           setChecked(true);
         }
       },
-      () => undefined
+      (error: unknown) => {
+        if (alive() && ask === asked.current) {
+          setReadError(error instanceof Error ? error.message : 'Unexpected Error!');
+        }
+      }
     );
   }, [command, alive]);
   useEffect(() => {
@@ -182,7 +191,6 @@ export function KeyBackupTile() {
 
   const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuCords(evt.currentTarget.getBoundingClientRect());
-    setChecked(false);
     readInfo();
   };
   const handleRestore = () => {
@@ -233,9 +241,12 @@ export function KeyBackupTile() {
                       title="Backup Details"
                       description={
                         <span data-testid="backup-details">
-                          <span>Version: {info?.version ?? 'NIL'}</span>
-                          <br />
-                          <span>Keys: {info?.count ?? 'NIL'}</span>
+                          {backupDetails(info, checked, readError).map((line, index) => (
+                            <React.Fragment key={line}>
+                              {index > 0 && <br />}
+                              <span>{line}</span>
+                            </React.Fragment>
+                          ))}
                         </span>
                       }
                     />
