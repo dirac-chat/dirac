@@ -3,8 +3,11 @@
 //! the user where they are: such a navigation is refused, and the page is
 //! told, so that it can offer to open the address in the browser instead.
 
+use std::{collections::HashMap, sync::Mutex};
+
 use tauri::{
     plugin::{Builder, TauriPlugin},
+    webview::PageLoadEvent,
     Config, Emitter, EventTarget, Manager, Runtime, Url, WebviewUrl,
 };
 
@@ -14,7 +17,9 @@ const OWN_RULES: &[&str] = &["sso"];
 
 /// Pages of other sites that the app's pages show in frames. On Linux and
 /// macOS a window is asked about the navigations of its frames as well, and
-/// cannot tell them from its own.
+/// cannot tell them from its own, so they are let through there; a window
+/// that starts to load one as its own page is sent back to the app
+/// ([`shown_as_the_page`]).
 const FRAMED: &[&str] = &["https://www.youtube-nocookie.com"];
 
 /// The event a page gets, with the address, when it was kept from leaving.
@@ -65,6 +70,31 @@ pub fn allowed(url: &Url, pages: &[Url]) -> bool {
     }
 }
 
+/// Whether a window may show `url` as its own page, not in a frame: what
+/// [`allowed`] lets through, but no site of [`FRAMED`].
+pub fn shown_as_the_page(url: &Url, pages: &[Url]) -> bool {
+    allowed(url, pages)
+        && !FRAMED
+            .iter()
+            .any(|site| same_site(url, &site.parse().expect("an address")))
+}
+
+/// Where a window goes back to when it starts to load a page of another
+/// site: the last page of the app it showed, else the app's start.
+fn home(pages: &[Url]) -> Url {
+    let ours = if cfg!(any(windows, target_os = "android")) {
+        "http://tauri.localhost"
+    } else {
+        "tauri://localhost"
+    };
+    pages
+        .iter()
+        .find(|page| page.as_str().starts_with(ours))
+        .or(pages.first())
+        .cloned()
+        .unwrap_or_else(|| ours.parse().expect("an address"))
+}
+
 /// Whether a refused address is one the page may offer to open elsewhere.
 fn openable(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https" | "mailto" | "tel")
@@ -77,7 +107,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             if OWN_RULES.contains(&webview.label()) {
                 return true;
             }
-            let pages = app_pages(&webview.app_handle().config());
+            let pages = app_pages(webview.app_handle().config());
             if allowed(url, &pages) {
                 return true;
             }
@@ -91,6 +121,34 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                     webview.emit_to(EventTarget::webview(webview.label()), REFUSED, url.as_str());
             }
             false
+        })
+        // Told about a window's own page only, never about its frames, on
+        // every platform.
+        .on_page_load(|webview, payload| {
+            static SHOWN: Mutex<Option<HashMap<String, Url>>> = Mutex::new(None);
+            let label = webview.label().to_owned();
+            if OWN_RULES.contains(&label.as_str()) {
+                return;
+            }
+            let pages = app_pages(webview.app_handle().config());
+            let url = payload.url();
+            if shown_as_the_page(url, &pages) {
+                if matches!(payload.event(), PageLoadEvent::Finished) {
+                    let mut shown = SHOWN.lock().unwrap();
+                    shown
+                        .get_or_insert_with(HashMap::new)
+                        .insert(label, url.clone());
+                }
+                return;
+            }
+            let back = SHOWN
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|shown| shown.get(&label).cloned())
+                .unwrap_or_else(|| home(&pages));
+            eprintln!("sent the {label} window back to the app from a page of another site");
+            let _ = webview.navigate(back);
         })
         .build()
 }
@@ -137,6 +195,23 @@ mod tests {
         ] {
             assert!(!allowed(&url(elsewhere), &pages), "{elsewhere}");
         }
+    }
+
+    #[test]
+    fn a_framed_site_is_never_the_window_s_own_page() {
+        let pages = vec![url("tauri://localhost"), url("http://tauri.localhost")];
+        let embed = url("https://www.youtube-nocookie.com/embed/abc");
+        assert!(allowed(&embed, &pages), "in a frame");
+        assert!(!shown_as_the_page(&embed, &pages), "as the page");
+        for page in [
+            "tauri://localhost/index.html#/home/",
+            "http://tauri.localhost/",
+            "about:blank",
+        ] {
+            assert!(shown_as_the_page(&url(page), &pages), "{page}");
+        }
+        assert!(!shown_as_the_page(&url("https://example.org/"), &pages));
+        assert!(home(&pages).as_str().contains("localhost"));
     }
 
     #[test]

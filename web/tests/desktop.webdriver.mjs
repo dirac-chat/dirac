@@ -451,8 +451,14 @@ const run = async () => {
     document.body.append(link);`);
   // eslint-disable-next-line no-restricted-syntax
   for (const [what, event] of [
-    ['a link clicked with Ctrl', "new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true })"],
-    ['a link clicked with Shift', "new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })"],
+    [
+      'a link clicked with Ctrl',
+      "new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true })",
+    ],
+    [
+      'a link clicked with Shift',
+      "new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })",
+    ],
     [
       'a link clicked with the middle button',
       "new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })",
@@ -482,6 +488,23 @@ const run = async () => {
     'an app link was offered to the browser'
   );
   assert.equal(await js('return location.href'), onTheApp);
+  // The site whose videos the app shows in frames is no page of the app:
+  // a window that starts to load it as its own page goes back to the app.
+  await js("location.href = 'https://www.youtube-nocookie.com/embed/dirac-probe'");
+  await eventually(
+    async () => {
+      try {
+        const now = new URL(await js('return location.href'));
+        return (
+          now.origin === new URL(onTheApp).origin &&
+          (await js(`return !!document.querySelector('[data-room-id="${talk}"]')`))
+        );
+      } catch {
+        return false;
+      }
+    },
+    { what: 'the window back on the app' }
+  );
 
   // Opening a room shows its history.
   await clickText(`[data-room-id="${talk}"] *`, 'Talk');
