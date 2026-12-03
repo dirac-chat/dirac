@@ -455,11 +455,13 @@ const run = async (page) => {
   await page.locator('button').getByText('/me', { exact: true }).waitFor({ state: 'detached' });
   assert.equal(await page.locator('button').getByText('/poll', { exact: true }).count(), 0);
   // The command list takes Ctrl+A for itself: the text goes key by key.
-  for (let index = 0; index < '/pol'.length; index += 1) {
-    // eslint-disable-next-line no-await-in-loop
-    await page.keyboard.press('Backspace');
-  }
-  await eventually(async () => !(await composer.innerText()).includes('/'));
+  const clearCommand = () =>
+    eventually(async () => {
+      if (!(await composer.innerText()).includes('/')) return true;
+      await page.keyboard.press('Backspace');
+      return false;
+    });
+  await clearCommand();
   // Only the stable name restricted: the button is back.
   await friend.put(levelsPath, pollAt('m.poll.start', 50));
   await pollButton.waitFor(PATIENCE);
@@ -486,10 +488,11 @@ const run = async (page) => {
   await page.waitForTimeout(2000);
   assert.ok(await page.getByTestId('upload-board').getByText('frame.png').isVisible());
   assert.equal((await friend.latest(gallery, 20)).length, galleryBefore, 'something was sent');
-  await page.getByTestId('upload-board').getByRole('button', { name: 'Remove All' }).click();
+  // One file: its button says "Remove".
+  await page.getByTestId('upload-board').getByRole('button', { name: 'Remove', exact: true }).click();
   await composer.click();
-  await page.keyboard.press('ControlOrMeta+A');
-  await page.keyboard.press('Backspace');
+  await page.keyboard.press('End');
+  await clearCommand();
   // A dialog that is open when the right is taken away refuses to create.
   await friend.put(levelsPath, pollAt('m.poll.start', 50));
   await pollButton.click(PATIENCE);
