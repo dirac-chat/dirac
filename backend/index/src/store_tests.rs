@@ -2389,7 +2389,13 @@ fn an_index_of_the_last_schema_keeps_what_it_holds() {
     index.handle(Op::SetEnabled(true)).unwrap();
     index
         .handle(Op::Apply {
-            changes: vec![Change::Message(message("$off", ROOM, BOB, 2, "zqxwhileoff"))],
+            changes: vec![Change::Message(message(
+                "$off",
+                ROOM,
+                BOB,
+                2,
+                "zqxwhileoff",
+            ))],
             heads: Vec::new(),
             progress: None,
             joined: Vec::new(),
