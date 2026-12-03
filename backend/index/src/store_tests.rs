@@ -1027,7 +1027,7 @@ fn forget_reset_and_the_switch() {
     assert!(index.enabled().unwrap());
     index.handle(Op::SetEnabled(false)).unwrap();
     assert!(!index.state().unwrap().enabled);
-    index.forget(OTHER).unwrap();
+    index.forget(OTHER, false).unwrap();
     assert_eq!(find(&index, filter("")), ids(&["$1"]));
     index.reset(true).unwrap();
     assert_eq!(find(&index, filter("")), Vec::<String>::new());
@@ -1425,6 +1425,65 @@ fn the_cut_counter_does_not_wrap() {
             .is_err()
     );
     assert!(matches!(index.handle(Op::Cuts).unwrap(), Reply::Count(cut) if cut == i64::MAX as u64));
+}
+
+#[test]
+fn a_deletion_counts_and_is_written_out_of_the_files_even_when_replayed() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-pending-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    let mut index = Index::open(&path, Journal::Wal).unwrap();
+    apply(
+        &mut index,
+        vec![Change::Message(message("$1", ROOM, BOB, 1, "kept"))],
+    );
+    let number = |index: &Index, key: &str| index.meta_number(key).unwrap();
+    let pending = |index: &Index| index.meta(SCRUB_PENDING).unwrap().is_some();
+    // A forget moves the cut and the count together, and leaves no mark
+    // once its text is out of the files.
+    let (cut, removals) = (number(&index, "cut_seq"), number(&index, "removals"));
+    index
+        .handle(Op::Leave {
+            room_id: ROOM.to_owned(),
+            forget: true,
+        })
+        .unwrap();
+    assert_eq!(number(&index, "cut_seq"), cut + 1);
+    assert_eq!(number(&index, "removals"), removals + 1);
+    assert!(!pending(&index));
+
+    // The app stopped after a deletion was written and before its text
+    // left the files: the mark is in the same transaction.
+    {
+        let tx = index.conn.transaction().unwrap();
+        mark_removed(&tx).unwrap();
+        tx.commit().unwrap();
+    }
+    assert!(pending(&index));
+    // The removal, replayed, deletes nothing more; it is acknowledged
+    // only after the files were written over.
+    index
+        .handle(Op::Remove {
+            changes: vec![Change::Redaction {
+                room_id: ROOM.to_owned(),
+                event_id: "$1".to_owned(),
+            }],
+        })
+        .unwrap();
+    assert!(!pending(&index));
+
+    // A mark left behind is taken care of when the index opens.
+    {
+        let tx = index.conn.transaction().unwrap();
+        mark_removed(&tx).unwrap();
+        tx.commit().unwrap();
+    }
+    drop(index);
+    let index = Index::open(&path, Journal::Wal).unwrap();
+    assert!(!pending(&index));
+    drop(index);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Whether `marker` is anywhere in the bytes of the index's files: the

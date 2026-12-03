@@ -260,6 +260,9 @@ impl Index {
             "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 1)",
             [],
         )?;
+        // Deleted text an earlier run could not write out of the files is,
+        // now; if it still cannot be, the next removal tries again.
+        let _ = index.finish_removal(false);
         Ok(index)
     }
 
@@ -370,9 +373,9 @@ impl Index {
                 Reply::Done
             }
             Op::Leave { room_id, forget } => {
-                self.leave(&room_id, forget)?;
-                if forget {
-                    Reply::Count(self.cut(Some(&room_id))?)
+                let cut = self.leave(&room_id, forget)?;
+                if let Some(cut) = cut {
+                    Reply::Count(cut)
                 } else {
                     // A departure takes its place in the sync's order: a
                     // later sync that has the account in the room again
@@ -394,14 +397,8 @@ impl Index {
                 self.pick(&room_id, picked)?;
                 Reply::Done
             }
-            Op::Forget { room_id } => {
-                self.forget(&room_id)?;
-                Reply::Count(self.cut(Some(&room_id))?)
-            }
-            Op::Reset { keep_picks } => {
-                self.reset(keep_picks)?;
-                Reply::Count(self.cut(None)?)
-            }
+            Op::Forget { room_id } => Reply::Count(self.forget(&room_id, false)?),
+            Op::Reset { keep_picks } => Reply::Count(self.reset(keep_picks)?),
             Op::AddGap { room_id, token } => {
                 self.add_gap(&room_id, token.as_deref())?;
                 Reply::Done
@@ -458,7 +455,8 @@ impl Index {
                 self.conn.execute("DELETE FROM meta", [])?;
                 self.set_meta("cut_seq", &cut.to_string())?;
                 self.set_meta("removals", &removals.to_string())?;
-                self.cut(None)?;
+                cut_in(&self.conn, None)?;
+                self.finish_removal(true)?;
                 Reply::Done
             }
             // The owner closes the index by dropping it.
@@ -467,59 +465,35 @@ impl Index {
     }
 
     fn meta(&self, key: &str) -> Result<Option<String>> {
-        self.conn
-            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
-            .optional()
+        meta_in(&self.conn, key)
     }
 
     fn set_meta(&self, key: &str, value: &str) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2) \
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            [key, value],
-        )?;
-        Ok(())
+        set_meta_in(&self.conn, key, value)
     }
 
     fn meta_number(&self, key: &str) -> Result<u64> {
-        Ok(self
-            .meta(key)?
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(0))
-    }
-
-    /// The number after the counter `key`, which stays within what SQLite
-    /// stores as an integer.
-    fn next_number(&self, key: &str) -> Result<u64> {
-        self.meta_number(key)?
-            .checked_add(1)
-            .filter(|next| *next <= i64::MAX as u64)
-            .ok_or(Error::IntegralValueOutOfRange(0, i64::MAX))
+        number_in(&self.conn, key)
     }
 
     /// Counts a removal (`IndexState::removals`).
     fn removed(&self) -> Result<()> {
-        let removals = self.next_number("removals")?;
+        let removals = next_in(&self.conn, "removals")?;
         self.set_meta("removals", &removals.to_string())
     }
 
-    /// Makes a cut (`Op::Cuts`) for `room`, or for every room, and
-    /// answers its number.
-    fn cut(&mut self, room: Option<&str>) -> Result<u64> {
-        let seq = self.next_number("cut_seq")?;
-        self.set_meta("cut_seq", &seq.to_string())?;
-        self.removed()?;
-        match room {
-            Some(room) => {
-                self.conn.execute(
-                    "INSERT INTO cuts (room_id, seq) VALUES (?1, ?2) \
-                     ON CONFLICT (room_id) DO UPDATE SET seq = excluded.seq",
-                    params![room, seq as i64],
-                )?;
-            }
-            None => self.set_meta("reset_seq", &seq.to_string())?,
+    /// Writes deleted text out of the files (`scrub`), after a removal or
+    /// while one written before was not: a removal replayed after a crash
+    /// deletes nothing more, and is acknowledged only once this is done.
+    fn finish_removal(&self, removed: bool) -> Result<()> {
+        if removed || self.meta(SCRUB_PENDING)?.is_some() {
+            self.scrub()?;
+            self.conn
+                .execute("DELETE FROM meta WHERE key = ?1", [SCRUB_PENDING])?;
+            // The mark's own change leaves the log too.
+            self.scrub()?;
         }
-        Ok(seq)
+        Ok(())
     }
 
     /// See [`Op::Claim`].
@@ -528,7 +502,7 @@ impl Index {
             return Ok(current == owner);
         }
         let used: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM meta WHERE key NOT IN ('cut_seq', 'reset_seq', 'removals')) \
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key NOT IN ('cut_seq', 'reset_seq', 'removals', 'scrub_pending')) \
              OR EXISTS (SELECT 1 FROM rooms) \
              OR EXISTS (SELECT 1 FROM messages) OR EXISTS (SELECT 1 FROM sealed) \
              OR EXISTS (SELECT 1 FROM redacted) OR EXISTS (SELECT 1 FROM gaps)",
@@ -724,12 +698,11 @@ impl Index {
             }
             None => {}
         }
-        tx.commit()?;
         if removed {
-            self.removed()?;
-            self.scrub()?;
+            mark_removed(&tx)?;
         }
-        Ok(())
+        tx.commit()?;
+        self.finish_removal(removed)
     }
 
     /// Applies redactions on their own (`Op::Remove`), counted for the
@@ -743,17 +716,10 @@ impl Index {
             }
         }
         if removed {
-            tx.execute(
-                "INSERT INTO meta (key, value) VALUES ('removals', '1') ON CONFLICT (key) \
-                 DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
-                [],
-            )?;
+            mark_removed(&tx)?;
         }
         tx.commit()?;
-        if removed {
-            self.scrub()?;
-        }
-        Ok(())
+        self.finish_removal(removed)
     }
 
     // Rooms and history.
@@ -788,10 +754,11 @@ impl Index {
         tx.commit()
     }
 
-    /// The account left `room_id`, or forgot it with `forget`.
-    fn leave(&mut self, room_id: &str, forget: bool) -> Result<()> {
+    /// The account left `room_id`, or forgot it with `forget`: then its
+    /// cut.
+    fn leave(&mut self, room_id: &str, forget: bool) -> Result<Option<u64>> {
         if forget {
-            self.forget(room_id)?;
+            return self.forget(room_id, true).map(Some);
         }
         let tx = self.conn.transaction()?;
         tx.execute(
@@ -802,10 +769,14 @@ impl Index {
         tx.execute("DELETE FROM gaps WHERE room_id = ?1", [room_id])?;
         tx.execute("DELETE FROM sealed WHERE room_id = ?1", [room_id])?;
         tx.commit()?;
-        self.next_epoch()
+        self.next_epoch()?;
+        Ok(None)
     }
 
-    fn forget(&mut self, room_id: &str) -> Result<()> {
+    /// Deletes what the index has of `room_id`, and with `leave` takes it
+    /// as left, in one transaction with its cut and the mark that the
+    /// files still hold its text; answers the cut.
+    fn forget(&mut self, room_id: &str, leave: bool) -> Result<u64> {
         let tx = self.conn.transaction()?;
         {
             let mut ids = tx.prepare("SELECT id FROM messages WHERE room_id = ?1")?;
@@ -855,9 +826,17 @@ impl Index {
             )?;
         }
         rebuild_emoji(&tx)?;
+        if leave {
+            tx.execute(
+                "INSERT INTO closed (room_id) VALUES (?1) ON CONFLICT DO NOTHING",
+                [room_id],
+            )?;
+        }
+        let cut = cut_in(&tx, Some(room_id))?;
         tx.commit()?;
         self.next_epoch()?;
-        self.scrub()
+        self.finish_removal(true)?;
+        Ok(cut)
     }
 
     /// Makes what was deleted unreadable in the files: `secure_delete`
@@ -889,7 +868,9 @@ impl Index {
         ))
     }
 
-    fn reset(&mut self, keep_picks: bool) -> Result<()> {
+    /// Deletes everything but the picks with `keep_picks`, in one
+    /// transaction with its cut; answers the cut.
+    fn reset(&mut self, keep_picks: bool) -> Result<u64> {
         let picks = if keep_picks {
             self.picked()?
         } else {
@@ -915,9 +896,11 @@ impl Index {
             ensure_room(&tx, room)?;
             tx.execute("UPDATE rooms SET picked = 1 WHERE room_id = ?1", [room])?;
         }
+        let cut = cut_in(&tx, None)?;
         tx.commit()?;
         self.next_epoch()?;
-        self.scrub()
+        self.finish_removal(true)?;
+        Ok(cut)
     }
 
     fn next_job(&self, now: u64) -> Result<Option<Job>> {
@@ -2027,6 +2010,66 @@ fn add_sealed(tx: &Transaction<'_>, sealed: &Sealed) -> Result<()> {
 /// Applies a redaction, and answers whether it removed anything: a
 /// redaction of what the index never had, or had removed already, leaves
 /// nothing to scrub (`Index::scrub`).
+/// Marks that deleted text waits to be written out of the files.
+const SCRUB_PENDING: &str = "scrub_pending";
+
+fn meta_in(conn: &Connection, key: &str) -> Result<Option<String>> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+        .optional()
+}
+
+fn set_meta_in(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) \
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    )?;
+    Ok(())
+}
+
+fn number_in(conn: &Connection, key: &str) -> Result<u64> {
+    Ok(meta_in(conn, key)?
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0))
+}
+
+/// The number after the counter `key`, which stays within what SQLite
+/// stores as an integer.
+fn next_in(conn: &Connection, key: &str) -> Result<u64> {
+    number_in(conn, key)?
+        .checked_add(1)
+        .filter(|next| *next <= i64::MAX as u64)
+        .ok_or(Error::IntegralValueOutOfRange(0, i64::MAX))
+}
+
+/// Records, with the deletion it belongs to, that text was removed: the
+/// count results are checked against, and the mark that the files still
+/// hold it (`Index::finish_removal`).
+fn mark_removed(conn: &Connection) -> Result<()> {
+    let removals = next_in(conn, "removals")?;
+    set_meta_in(conn, "removals", &removals.to_string())?;
+    set_meta_in(conn, SCRUB_PENDING, "1")
+}
+
+/// Makes a cut (`Op::Cuts`) for `room`, or for every room, with the
+/// deletion it belongs to, and answers its number.
+fn cut_in(conn: &Connection, room: Option<&str>) -> Result<u64> {
+    let seq = next_in(conn, "cut_seq")?;
+    set_meta_in(conn, "cut_seq", &seq.to_string())?;
+    mark_removed(conn)?;
+    match room {
+        Some(room) => {
+            conn.execute(
+                "INSERT INTO cuts (room_id, seq) VALUES (?1, ?2) \
+                 ON CONFLICT (room_id) DO UPDATE SET seq = excluded.seq",
+                params![room, seq as i64],
+            )?;
+        }
+        None => set_meta_in(conn, "reset_seq", &seq.to_string())?,
+    }
+    Ok(seq)
+}
+
 fn redact(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<bool> {
     tx.prepare_cached(
         "INSERT INTO redacted (event_id, room_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",

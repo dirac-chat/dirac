@@ -26,8 +26,17 @@ const BATCH: usize = 1000;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Removal {
-    Redaction { room_id: String, event_id: String },
-    Leave { room_id: String },
+    Redaction {
+        room_id: String,
+        event_id: String,
+    },
+    Leave {
+        room_id: String,
+    },
+    /// The account forgot the room: all the index has of it goes.
+    Forget {
+        room_id: String,
+    },
 }
 
 impl Removal {
@@ -123,7 +132,7 @@ impl SearchIndex {
             let mut added = false;
             for removal in removals {
                 // A room left takes nothing more, and its pick goes.
-                if let Removal::Leave { room_id } = &removal {
+                if let Removal::Leave { room_id } | Removal::Forget { room_id } = &removal {
                     picked.remove(room_id);
                 }
                 added |= pending.hold(removal);
@@ -134,6 +143,23 @@ impl SearchIndex {
             self.save_removals().await;
         }
         self.flush_removals().await
+    }
+
+    /// Records that the account forgets `room_id`, before it does: what
+    /// the index has of it goes, after a restart if need be.
+    pub(super) async fn record_forget(&self, room_id: &str) {
+        let forget = Removal::Forget {
+            room_id: room_id.to_owned(),
+        };
+        let added = self.pending.lock().unwrap().hold(forget);
+        if added {
+            self.save_removals().await;
+        }
+    }
+
+    /// Whether `removal` still waits for the index.
+    pub(super) fn is_waiting(&self, removal: &Removal) -> bool {
+        self.pending.lock().unwrap().set.contains(removal)
     }
 
     /// The account is in `room_id` again: a departure from before that the
@@ -172,11 +198,18 @@ impl SearchIndex {
                     },
                     done + 1,
                 ),
+                Removal::Forget { room_id } => (
+                    Op::Leave {
+                        room_id: room_id.clone(),
+                        forget: true,
+                    },
+                    done + 1,
+                ),
                 Removal::Redaction { .. } => {
                     let end = waiting[done..]
                         .iter()
                         .take(BATCH)
-                        .position(|removal| matches!(removal, Removal::Leave { .. }))
+                        .position(|removal| !matches!(removal, Removal::Redaction { .. }))
                         .map_or_else(|| (done + BATCH).min(waiting.len()), |at| done + at);
                     let changes = waiting[done..end]
                         .iter()
@@ -185,7 +218,7 @@ impl SearchIndex {
                                 room_id: room_id.clone(),
                                 event_id: event_id.clone(),
                             }),
-                            Removal::Leave { .. } => None,
+                            Removal::Leave { .. } | Removal::Forget { .. } => None,
                         })
                         .collect();
                     (Op::Remove { changes }, end)

@@ -798,6 +798,7 @@ impl Active {
                 };
             }
         };
+        self.search_room_forgetting(room.room_id().as_str()).await;
         room.forget().await.context("forgetting the room")?;
         // Nothing of a forgotten room stays searchable on this device.
         self.search_room_forgotten(room.room_id().as_str()).await
