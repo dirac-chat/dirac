@@ -518,7 +518,8 @@ export function MessageSearch({
   // what the index removed: text that left the index is never shown from
   // what was found before, here or after coming back.
   const slot = useStreamItem('accounts', {}, undefined, account)?.slot;
-  const removals = useSearchIndexState()?.removals;
+  const indexState = useSearchIndexState();
+  const removals = indexState?.removals;
   const generation = searchMode === 'encrypted' ? removals : 0;
   const searchEnabled =
     slot !== undefined &&
@@ -819,6 +820,19 @@ export function MessageSearch({
   useEffect(() => {
     encryptedRefreshRetryKeyRef.current = undefined;
   }, [encryptedSearchRetryKey]);
+
+  // A search the index could not answer, as while it opened, is asked again
+  // by itself once the index is ready.
+  const indexReady = indexState !== undefined && !indexState.unavailable;
+  const wasIndexReady = useRef(indexReady);
+  useEffect(() => {
+    const before = wasIndexReady.current;
+    wasIndexReady.current = indexReady;
+    if (!indexReady || before || searchMode !== 'encrypted' || status !== 'error') return;
+    refetch().then((result) => {
+      if (result.isSuccess && showResultCount) refetchCount();
+    });
+  }, [indexReady, searchMode, status, refetch, refetchCount, showResultCount]);
 
   // An encrypted search that found nothing is tried once more when the sync
   // comes up: the index may have been filled in the meantime.

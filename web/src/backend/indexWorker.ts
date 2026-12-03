@@ -32,15 +32,22 @@ let openingSince: number | undefined;
 /** Set by a browser suite: requests are carried out and their answers lost. */
 let holding = false;
 
+/** How many phases of work are under way: they nest, as opening in a request. */
+let working = 0;
+
 /**
- * Tells the tab a request of the index starts (`on`) or ended. The worker
- * cannot answer the tab's pings while the index works, which can take a
- * while for a large room deleted, and the tab waits longer for a worker
- * that is at work.
+ * Tells the tab a phase of work on the index starts (`on`) or ended. The
+ * worker cannot answer the tab's pings while the index works, which can
+ * take a while for a large room deleted, and the tab waits longer for a
+ * worker that is at work. The tab hears of the first phase starting and
+ * the last one ending: opening the index inside a request does not end the
+ * request's phase.
  */
 const busy = (on: boolean) => {
+  working += on ? 1 : -1;
   // A worker held by a browser suite says nothing at all.
   if (holding) return;
+  if (on ? working !== 1 : working !== 0) return;
   (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
     t: 'busy',
     on,
@@ -146,6 +153,10 @@ const start = async (port: MessagePort) => {
     if (db) return;
     try {
       db = await open();
+      // The tab counts the workers replaced in a row before one opened it.
+      (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
+        t: 'opened',
+      });
     } catch (error) {
       if (!noStorage(error)) failed = true;
       port.postMessage({
@@ -164,14 +175,20 @@ const start = async (port: MessagePort) => {
       endWithTheAccount();
     }
     queue = queue.then(async () => {
-      if (ask.t === 'op') {
-        try {
-          await opened();
-        } catch {
-          return;
+      // One phase from the open to the answer.
+      busy(true);
+      try {
+        if (ask.t === 'op') {
+          try {
+            await opened();
+          } catch {
+            return;
+          }
         }
+        await answer(port, ask);
+      } finally {
+        busy(false);
       }
-      await answer(port, ask);
     });
   };
 };
@@ -199,6 +216,8 @@ scope.onmessage = (event) => {
     (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
       t: 'pong',
       open: !!db,
+      // A phase of work under way goes on after this answer.
+      busy: working > 0,
     });
     return;
   }

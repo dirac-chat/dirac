@@ -243,10 +243,12 @@ export async function pbkdf2Sha512(passphrase, salt, rounds) {
 
 // How long a request waits for a tab to hand a port over.
 const INDEX_PATIENCE_MS = 20_000;
-// How long an answer may take at most. An index worker that died or hangs
-// is replaced by its tab (`webTransport.ts`), and what it left unanswered
-// is asked of the next one; meanwhile nothing waits longer than this.
-const INDEX_ANSWER_MS = 60_000;
+// A request sent to an index worker has no deadline here: its tab
+// (`webTransport.ts`) is the one judge of whether the worker still works,
+// and ends one that stopped. Then reads are answered that the index is
+// opening, and changes are asked again of the next worker; after the third
+// worker in a row the tab says the index failed, and every request is
+// answered so (`indexFail`).
 
 let indexPort = null;
 // Why there is no index ('noStorage', 'failed'), once the worker said so.
@@ -255,6 +257,9 @@ let indexUnavailable = null;
 // answered at once that the index is opening, instead of waiting for it;
 // changes wait, and go to the next worker.
 let indexRestarting = false;
+// The tab gave the index up (`indexFail`): no worker is taken until it is
+// made again.
+let indexGivenUp = false;
 
 // Whether a request only reads the index (JSON of an `Op`).
 const isRead = (op) => /^("state"|"picked"|"cuts"|\{"(search|count|suggest|emoji|message)")/.test(op);
@@ -277,6 +282,10 @@ function indexSettle(id, settle) {
 }
 
 export function indexAttach(port) {
+  if (indexGivenUp) {
+    port.close();
+    return;
+  }
   if (indexPort) indexPort.close();
   indexPort = port;
   indexUnavailable = null;
@@ -301,21 +310,33 @@ export function indexAttach(port) {
 // `deadline`: how long the answer may take at most (`INDEX_ANSWER_MS`
 // unless given). Without a port by `INDEX_PATIENCE_MS`, there is no index
 // for now.
-function indexAsk(message, deadline = INDEX_ANSWER_MS) {
+// Without a port within `patience`, there is no index for now.
+function noPortWithin(id, patience) {
+  return setTimeout(() => {
+    if (indexPort) return;
+    indexSettle(id, (entry) => entry.reject(new Error('unavailable:opening')));
+  }, patience);
+}
+
+// `patience`: how long the request waits for a port (`INDEX_PATIENCE_MS`
+// unless given); `deadline`, if given, how long its answer may take at
+// most, as for a deletion that has a way around a worker that hangs.
+function indexAsk(message, patience = INDEX_PATIENCE_MS, deadline = undefined) {
   if (indexUnavailable) return Promise.reject(new Error(`unavailable:${indexUnavailable}`));
   return new Promise((resolve, reject) => {
     const id = indexNext;
     indexNext += 1;
-    const noPort = setTimeout(() => {
-      if (indexPort) return;
-      indexSettle(id, (entry) => entry.reject(new Error('unavailable:opening')));
-    }, Math.min(deadline, INDEX_PATIENCE_MS));
-    const late = setTimeout(() => {
-      indexSettle(id, (entry) =>
-        entry.reject(new Error('the search index did not answer in time'))
+    const timers = [noPortWithin(id, patience)];
+    if (deadline !== undefined) {
+      timers.push(
+        setTimeout(() => {
+          indexSettle(id, (entry) =>
+            entry.reject(new Error('the search index did not answer in time'))
+          );
+        }, deadline)
       );
-    }, deadline);
-    indexPending.set(id, { message, resolve, reject, timers: [noPort, late] });
+    }
+    indexPending.set(id, { message, resolve, reject, timers });
     indexSend(id);
   });
 }
@@ -329,8 +350,25 @@ export function indexDetach() {
   [...indexPending.entries()].forEach(([id, entry]) => {
     if (entry.message.t === 'op' && isRead(entry.message.op)) {
       indexSettle(id, (pending) => pending.reject(new Error('unavailable:opening')));
+    } else {
+      // Asked again of the next worker, if one comes in time.
+      entry.timers.push(noPortWithin(id, INDEX_PATIENCE_MS));
     }
   });
+}
+
+// The tab ended the third index worker in a row that never had the index
+// open: the index fails here, and says so, until it is deleted and made
+// again from the settings, or the app starts again.
+export function indexFail() {
+  if (indexPort) indexPort.close();
+  indexPort = null;
+  indexRestarting = false;
+  indexGivenUp = true;
+  indexUnavailable = 'failed';
+  [...indexPending.keys()].forEach((id) =>
+    indexSettle(id, (entry) => entry.reject(new Error('unavailable:failed')))
+  );
 }
 
 // Answers a request to the index (JSON), with the index's reply (JSON).
@@ -418,7 +456,7 @@ async function removeIndexDirectory(dir) {
 export async function indexDestroy(dir) {
   if (indexPort && !indexUnavailable) {
     try {
-      await indexAsk({ t: 'destroy' }, INDEX_DESTROY_PATIENCE_MS);
+      await indexAsk({ t: 'destroy' }, INDEX_DESTROY_PATIENCE_MS, INDEX_DESTROY_PATIENCE_MS);
     } catch {
       // Removed from here instead.
     }

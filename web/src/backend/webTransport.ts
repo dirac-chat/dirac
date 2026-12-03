@@ -275,7 +275,7 @@ export class WebTransport implements Transport {
     ) {
       return;
     }
-    let release: ((again?: boolean) => void) | undefined;
+    let release: ((next?: 'again' | 'failed') => void) | undefined;
     this.closers.push(() => release?.());
     navigator.locks.request(`dirac-index-${slot}`, () => {
       if (this.closed) return undefined;
@@ -288,6 +288,7 @@ export class WebTransport implements Transport {
       if (import.meta.env.DEV) {
         globalThis.diracIndexWorkers ??= new Map();
         globalThis.diracIndexWorkers.set(slot, index);
+        if (globalThis.diracIndexBreakOnStart) index.postMessage({ t: 'crash' });
       }
       const channel = new MessageChannel();
       index.postMessage({ t: 'open', slot }, [channel.port1]);
@@ -300,42 +301,48 @@ export class WebTransport implements Transport {
       return new Promise<void>((resolve) => {
         let heard = Date.now();
         let working = false;
+        // A worker that stopped is ended: the next one is asked what it
+        // left, or, after `INDEX_RESTARTS` in a row, the index fails here
+        // for good. This is the one deadline of a request of the index.
+        const replace = () => {
+          const restarts = (this.indexRestarts.get(slot) ?? 0) + 1;
+          this.indexRestarts.set(slot, restarts);
+          release?.(restarts <= INDEX_RESTARTS ? 'again' : 'failed');
+        };
         const beat = setInterval(() => {
-          const restarts = this.indexRestarts.get(slot) ?? 0;
           const patience = working ? INDEX_BUSY_MS : INDEX_STUCK_MS;
-          if (Date.now() - heard > patience && restarts < INDEX_RESTARTS) {
-            this.indexRestarts.set(slot, restarts + 1);
-            release?.(true);
-          } else index.postMessage({ t: 'ping' });
+          if (Date.now() - heard > patience) replace();
+          else index.postMessage({ t: 'ping' });
         }, INDEX_BEAT_MS);
-        release = (again = false) => {
+        release = (next?: 'again' | 'failed') => {
           release = undefined;
           clearInterval(beat);
           index.terminate();
-          // The account's worker answers searches at once meanwhile.
-          if (again && !this.closed) port.postMessage({ t: 'index-lost' });
+          // The account's worker answers searches at once meanwhile, or
+          // says the index failed.
+          if (next === 'again' && !this.closed) port.postMessage({ t: 'index-lost' });
+          if (next === 'failed' && !this.closed) port.postMessage({ t: 'index-failed' });
           resolve();
-          if (again && !this.closed) this.startIndex(slot, port);
+          if (next === 'again' && !this.closed) this.startIndex(slot, port);
         };
         // Only a pong says the index answers: the worker sends one once a
         // query of the index went through, or while it holds no index.
-        index.onmessage = (event: MessageEvent<{ t?: string; open?: boolean; on?: boolean }>) => {
+        index.onmessage = (
+          event: MessageEvent<{ t?: string; open?: boolean; on?: boolean; busy?: boolean }>
+        ) => {
           if (event.data?.t === 'busy') {
             heard = Date.now();
             working = !!event.data.on;
           }
           if (event.data?.t === 'pong') {
             heard = Date.now();
-            working = false;
+            working = !!event.data.busy;
             if (event.data.open) this.indexRestarts.delete(slot);
           }
+          if (event.data?.t === 'opened') this.indexRestarts.delete(slot);
           if (event.data?.t === 'ended') release?.();
         };
-        index.onerror = () => {
-          const restarts = this.indexRestarts.get(slot) ?? 0;
-          this.indexRestarts.set(slot, restarts + 1);
-          release?.(restarts < INDEX_RESTARTS);
-        };
+        index.onerror = () => replace();
       });
     });
   }

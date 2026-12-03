@@ -590,6 +590,33 @@ try {
     found.includes('gulls along the pier')
   );
 
+  // An index worker that breaks again and again before it opens the index
+  // is replaced three times; then the index fails here, and the state and
+  // every search say so, and keep saying so, until the app starts again.
+  const indexState = await open(second, 'searchIndex', {}, alice);
+  const lastOpened = await second.evaluateHandle(
+    (slot) => globalThis.diracIndexWorkers.get(slot),
+    holdSlot
+  );
+  await second.evaluate((worker) => {
+    globalThis.diracIndexBreakOnStart = true;
+    worker.postMessage({ t: 'crash' });
+  }, lastOpened);
+  await until(second, indexState, 'the index given up', (s) => s.value?.unavailable === 'failed');
+  for (const wait of [0, 5_000]) {
+    await second.waitForTimeout(wait);
+    const failed = await request(
+      second,
+      'search.messages',
+      { rooms: [sealedId], terms: 'gulls', order: 'newest', limit: 20 },
+      alice
+    ).then(
+      () => 'answered',
+      (error) => error.message
+    );
+    assert.match(failed, /could not be opened/, `after ${wait} ms`);
+  }
+
   // A reload restores both sessions from storage.
   await second.reload();
   await second.waitForFunction(() => window.backendHarness !== undefined);

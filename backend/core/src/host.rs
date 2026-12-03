@@ -112,6 +112,13 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         Ok(())
     }
 
+    /// Changes each time the search index of the account in `slot` comes
+    /// or goes, on a host that `keeps_search_index`: the index's state is
+    /// read again then. `None` where nothing tells.
+    fn search_index_events(&self, _slot: &str) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
+
     /// The proxy every request to a homeserver goes through, as a URL
     /// (`http://`, `socks5://` or `socks5h://`). Only native hosts have one;
     /// in a browser the browser decides.

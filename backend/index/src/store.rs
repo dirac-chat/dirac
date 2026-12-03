@@ -784,31 +784,60 @@ impl Index {
                 .query_map([room_id], |r| r.get(0))?
                 .collect::<Result<_>>()?;
             // The rewrite costs about two microseconds for every message
-            // in the index, a delete one by one about a millisecond.
+            // in the index, a delete one by one about a millisecond. For a
+            // room that is most of the index, making the word index again
+            // from what stays costs less than either.
             let total: i64 = tx.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))?;
-            let bulk = ids.len() >= BULK_FORGET.max(total as usize / 500);
-            if bulk {
-                // Deletes are recorded as markers, and the rewrite below
-                // merges the whole word index into one segment without
-                // the deleted entries; `secure_delete` zeroes the old one.
+            let rebuild = ids.len() >= BULK_FORGET && ids.len() * 2 >= total as usize;
+            let bulk = !rebuild && ids.len() >= BULK_FORGET.max(total as usize / 500);
+            if rebuild {
+                // All of the word index goes (`secure_delete` zeroes its
+                // pages), and what stays is written to it again.
+                tx.execute("INSERT INTO fts (fts) VALUES ('delete-all')", [])?;
                 tx.execute(
-                    "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 0)",
-                    [],
+                    "DELETE FROM mentions WHERE message IN \
+                     (SELECT id FROM messages WHERE room_id = ?1)",
+                    [room_id],
                 )?;
-            }
-            let mut mentions = tx.prepare_cached("DELETE FROM mentions WHERE message = ?1")?;
-            let mut domains = tx.prepare_cached("DELETE FROM domains WHERE message = ?1")?;
-            for id in ids {
-                unindex(&tx, id)?;
-                mentions.execute([id])?;
-                domains.execute([id])?;
-            }
-            if bulk {
-                tx.execute("INSERT INTO fts (fts) VALUES ('optimize')", [])?;
                 tx.execute(
-                    "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 1)",
-                    [],
+                    "DELETE FROM domains WHERE message IN \
+                     (SELECT id FROM messages WHERE room_id = ?1)",
+                    [room_id],
                 )?;
+                let mut kept = tx.prepare("SELECT id, text FROM messages WHERE room_id <> ?1")?;
+                let mut put = tx.prepare("INSERT INTO fts (rowid, text) VALUES (?1, ?2)")?;
+                let rows = kept.query_map([room_id], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+                })?;
+                for row in rows {
+                    if let (id, Some(text)) = row? {
+                        put.execute(params![id, text::normalize(&text)])?;
+                    }
+                }
+            } else {
+                if bulk {
+                    // Deletes are recorded as markers, and the rewrite below
+                    // merges the whole word index into one segment without
+                    // the deleted entries; `secure_delete` zeroes the old one.
+                    tx.execute(
+                        "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 0)",
+                        [],
+                    )?;
+                }
+                let mut mentions = tx.prepare_cached("DELETE FROM mentions WHERE message = ?1")?;
+                let mut domains = tx.prepare_cached("DELETE FROM domains WHERE message = ?1")?;
+                for id in ids {
+                    unindex(&tx, id)?;
+                    mentions.execute([id])?;
+                    domains.execute([id])?;
+                }
+                if bulk {
+                    tx.execute("INSERT INTO fts (fts) VALUES ('optimize')", [])?;
+                    tx.execute(
+                        "INSERT INTO fts (fts, rank) VALUES ('secure-delete', 1)",
+                        [],
+                    )?;
+                }
             }
         }
         for table in [

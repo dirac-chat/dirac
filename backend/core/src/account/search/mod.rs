@@ -81,6 +81,9 @@ const RETRY_SEALED: u32 = 100;
 /// How long the state stream lets changes gather before it reads the state
 /// again.
 const STATE_PAUSE: Duration = Duration::from_millis(500);
+/// How often the state is read again while the index is opening, which
+/// nothing else announces: the stream says when it is ready.
+const OPENING_RECHECK: Duration = Duration::from_secs(2);
 /// How many syncs' worth of updates wait for the index at most: while the
 /// account's choice to index is not known, or the index is slow. What comes
 /// beyond them is fetched again for the picked rooms.
@@ -866,9 +869,14 @@ impl Active {
         let mut changed = self.search.changed.subscribe();
         let mut enabled = self.search.enabled.subscribe();
         let mut settled = self.search.settled.subscribe();
+        let mut moved = match &self.search.transport {
+            Transport::Host { host, slot, .. } => host.search_index_events(slot),
+            _ => None,
+        };
         let mut last: Option<IndexState> = None;
         loop {
             let state = self.search.state().await;
+            let opening = state.unavailable == Some(IndexUnavailable::Opening);
             if last.as_ref() != Some(&state) {
                 emitter.snap(&state);
                 last = Some(state);
@@ -877,13 +885,29 @@ impl Active {
                 result = changed.changed() => if result.is_err() { return Ok(()) },
                 result = enabled.changed() => if result.is_err() { return Ok(()) },
                 result = settled.changed() => if result.is_err() { return Ok(()) },
+                () = sleep(OPENING_RECHECK), if opening => {}
+                () = index_moved(&mut moved) => {}
             }
             sleep(STATE_PAUSE).await;
             changed.borrow_and_update();
             enabled.borrow_and_update();
             settled.borrow_and_update();
+            if let Some(moved) = &mut moved {
+                moved.borrow_and_update();
+            }
         }
     }
+}
+
+/// Waits until the host's index came or went (`Host::search_index_events`);
+/// never, where the host does not tell.
+async fn index_moved(moved: &mut Option<watch::Receiver<u64>>) {
+    if let Some(events) = moved
+        && events.changed().await.is_ok()
+    {
+        return;
+    }
+    std::future::pending().await
 }
 
 /// The newest event of a room the index has seen, from the event as given.
