@@ -4891,22 +4891,30 @@ async fn a_new_encrypted_room_gets_no_message_in_clear() {
 
     // As someone does who makes an encrypted room and types at once: the
     // message is sent as soon as the room is listed, which can be before
-    // the sync has brought the room's encryption.
-    const ROUNDS: usize = 10;
+    // the sync has brought the room's encryption. A third of the rooms are
+    // made unencrypted, written in, and then turned encrypted through
+    // `room.setState`, which is written in at once.
+    const ROUNDS: usize = 12;
     let mut made = Vec::new();
     for round in 0..ROUNDS {
-        let request = json!({
+        let encryption = json!({
+            "type": "m.room.encryption",
+            "state_key": "",
+            "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+        });
+        let mut request = json!({
             "name": format!("Sealed {round}"),
             "preset": "private_chat",
-            "initial_state": [{
-                "type": "m.room.encryption",
-                "state_key": "",
-                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
-            }],
+            "initial_state": [encryption],
         });
-        // Half made here, half as another client of the account makes them,
-        // which this backend learns of only from the sync.
-        let room_id = if round % 2 == 0 {
+        let turned_on = round % 3 == 2;
+        if turned_on {
+            request["initial_state"] = json!([]);
+        }
+        // Half of the others made here, half as another client of the
+        // account makes them, which this backend learns of only from the
+        // sync.
+        let room_id = if round % 3 != 1 {
             ui.request::<p::RoomCreate>(Some(&lena), CreateRoomParams { request })
                 .await
                 .room_id
@@ -4928,75 +4936,108 @@ async fn a_new_encrypted_room_gets_no_message_in_clear() {
         };
         ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
             .await;
-        ui.request::<p::TimelineSend>(
-            Some(&lena),
-            SendParams {
-                room_id: room_id.clone(),
-                focus: Focus::Live,
-                content: json!({ "msgtype": "m.text", "body": "the first words" }),
-                event_type: None,
-                reply_to: None,
-                txn_id: None,
-            },
+        if turned_on {
+            // The homeserver has said it is not encrypted, and a message
+            // went out so.
+            let txn = format!("sealed-plain-{round}");
+            send_text_with_txn(&mut ui, &lena, &room_id, "before", &txn).await;
+            let before = sent_event(&mut ui, &lena, &room_id, &txn).await;
+            assert_eq!(r_str(&before, "type"), "m.room.message");
+            ui.request::<p::RoomSetState>(
+                Some(&lena),
+                SetStateParams {
+                    room_id: room_id.clone(),
+                    event_type: "m.room.encryption".to_owned(),
+                    state_key: String::new(),
+                    content: encryption["content"].clone(),
+                },
+            )
+            .await;
+        }
+        send_text_with_txn(
+            &mut ui,
+            &lena,
+            &room_id,
+            "the first words",
+            &format!("sealed-{round}"),
         )
         .await;
-        made.push(room_id);
+        made.push((room_id, format!("sealed-{round}")));
     }
 
-    // What the homeserver holds of each: the message, encrypted.
+    // What the homeserver holds of each message: encrypted.
     let mut in_clear = Vec::new();
-    for room_id in &made {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let sent = loop {
-            let page = ui
-                .request::<p::RawRequest>(
-                    Some(&lena),
-                    RawRequestParams {
-                        method: "GET".to_owned(),
-                        path: format!("/_matrix/client/v3/rooms/{room_id}/messages"),
-                        query: Some(vec![
-                            ("dir".to_owned(), "b".to_owned()),
-                            ("limit".to_owned(), "30".to_owned()),
-                        ]),
-                        body: None,
-                    },
-                )
-                .await;
-            let found = page["chunk"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|event| {
-                    event.get("state_key").is_none()
-                        && matches!(r_str(event, "type"), "m.room.message" | "m.room.encrypted")
-                })
-                .cloned();
-            if let Some(event) = found {
-                break event;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the message never reached {room_id}"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        };
+    for (room_id, txn) in &made {
+        let sent = sent_event(&mut ui, &lena, room_id, txn).await;
         if r_str(&sent, "type") != "m.room.encrypted" {
             in_clear.push(room_id.clone());
         }
     }
     assert!(
         in_clear.is_empty(),
-        "{} of {ROUNDS} first messages went out in clear: {in_clear:?}",
+        "{} of {ROUNDS} messages went out in clear: {in_clear:?}",
         in_clear.len()
     );
 
-    for room_id in made {
+    for (room_id, _) in made {
         ui.request::<p::RoomLeave>(Some(&lena), RoomParams { room_id })
             .await;
     }
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sends a text message under the given transaction ID.
+async fn send_text_with_txn(ui: &mut Ui, account: &str, room_id: &str, body: &str, txn_id: &str) {
+    ui.request::<p::TimelineSend>(
+        Some(account),
+        SendParams {
+            room_id: room_id.to_owned(),
+            focus: Focus::Live,
+            content: json!({ "msgtype": "m.text", "body": body }),
+            event_type: None,
+            reply_to: None,
+            txn_id: Some(txn_id.to_owned()),
+        },
+    )
+    .await;
+}
+
+/// The event that the homeserver holds of what this device sent under the
+/// transaction ID, once it holds it.
+async fn sent_event(ui: &mut Ui, account: &str, room_id: &str, txn_id: &str) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let page = ui
+            .request::<p::RawRequest>(
+                Some(account),
+                RawRequestParams {
+                    method: "GET".to_owned(),
+                    path: format!("/_matrix/client/v3/rooms/{room_id}/messages"),
+                    query: Some(vec![
+                        ("dir".to_owned(), "b".to_owned()),
+                        ("limit".to_owned(), "30".to_owned()),
+                    ]),
+                    body: None,
+                },
+            )
+            .await;
+        let found = page["chunk"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|event| event["unsigned"]["transaction_id"] == txn_id)
+            .cloned();
+        if let Some(event) = found {
+            return event;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{txn_id} never reached {room_id}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

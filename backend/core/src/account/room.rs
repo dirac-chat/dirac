@@ -981,14 +981,29 @@ impl Active {
 
     pub(super) async fn set_state(&self, params: SetStateParams) -> Result<EventIdResult> {
         let room = self.room(&params.room_id)?;
-        let response = room
+        // Encryption turned on here counts at once: nothing goes out in
+        // plaintext until the homeserver confirms it.
+        let encrypting = params.event_type == "m.room.encryption"
+            && !self.client.expects_room_encryption(room.room_id());
+        if encrypting {
+            self.client.expect_room_encryption(room.room_id());
+        }
+        let response = match room
             .send_state_event_raw(
                 &params.event_type,
                 &params.state_key,
                 params.content.clone(),
             )
             .await
-            .context("sending the state event")?;
+        {
+            Ok(response) => response,
+            Err(error) => {
+                if encrypting {
+                    self.client.stop_expecting_room_encryption(room.room_id());
+                }
+                return Err(error).context("sending the state event");
+            }
+        };
         // Open streams show it until the homeserver's state has it.
         let sent = serde_json::json!({
             "type": params.event_type,
