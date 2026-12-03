@@ -395,6 +395,16 @@ const run = async () => {
     );
   }
 
+  // Cleartext reaches this device only, as when the WebView made these
+  // requests: an http homeserver anywhere else is refused before anything is
+  // sent (a documentation address, so nothing could answer anyway), while
+  // the whole suite runs over http to the loopback address.
+  const offDevice = await discoverInApp('http://192.0.2.10:8008');
+  assert.equal(offDevice.error?.code, 'insecure', JSON.stringify(offDevice));
+  assert.equal(offDevice.error?.message, 'This server does not use a secure connection.');
+  await page.reload();
+  console.log(`http: refused off the device, used on it (${homeserver})`);
+
   // The form must be the one of the homeserver under test before anything
   // is typed: the app opens on the default homeserver's page.
   await page.evaluate((hash) => {

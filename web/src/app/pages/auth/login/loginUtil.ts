@@ -20,6 +20,8 @@ export enum LoginError {
   InvalidServer = 'InvalidServer',
   /** The homeserver's certificate was refused (`certificateRefused`). */
   UntrustedCertificate = 'UntrustedCertificate',
+  /** The homeserver would be reached without encryption (`notSecure`). */
+  NotSecure = 'NotSecure',
   UnsupportedServer = 'UnsupportedServer',
   Forbidden = 'Forbidden',
   UserDeactivated = 'UserDeactivated',
@@ -40,6 +42,12 @@ export enum LoginError {
  */
 export const certificateRefused =
   "The homeserver's certificate was refused: this device does not trust it, or it is out of date or for another address. If the homeserver uses a certificate authority of its own, install that authority on this device, then try again.";
+
+/**
+ * What the login screens say when the homeserver would be reached without
+ * encryption, which the Android app refuses (`insecure` errors).
+ */
+export const notSecure = 'This server does not use a secure connection.';
 
 /** A login that did not go through, with the reason the forms show. */
 export class LoginFailure extends Error {
@@ -78,6 +86,7 @@ const toLoginFailure = (error: unknown): LoginFailure => {
   if (error.code === 'unsupported') return new LoginFailure(LoginError.UnsupportedServer);
   if (error.code === 'cancelled') return new LoginFailure(LoginError.Cancelled);
   if (error.code === 'certificate') return new LoginFailure(LoginError.UntrustedCertificate);
+  if (error.code === 'insecure') return new LoginFailure(LoginError.NotSecure);
   if (error.code === 'conflict') {
     return new LoginFailure(LoginError.AlreadySignedIn, undefined, error.message);
   }
@@ -180,6 +189,9 @@ export const loginWithPassword = async (
         }
         if (error instanceof BackendError && error.code === 'certificate') {
           throw new LoginFailure(LoginError.UntrustedCertificate);
+        }
+        if (error instanceof BackendError && error.code === 'insecure') {
+          throw new LoginFailure(LoginError.NotSecure);
         }
         throw new LoginFailure(LoginError.InvalidServer);
       }

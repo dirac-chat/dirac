@@ -246,7 +246,7 @@ export type EnableRecoveryParams = {
  */
 passphrase?: string, };
 
-export type ErrorCode = "matrix" | "network" | "certificate" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "storage" | "internal";
+export type ErrorCode = "matrix" | "network" | "certificate" | "insecure" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "storage" | "internal";
 
 /**
  * What an event shows. Message-like events carry the raw JSON `content` of

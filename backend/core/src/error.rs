@@ -71,6 +71,10 @@ fn from_http(error: &HttpError) -> BackendError {
             if let Some(why) = certificate_problem(error) {
                 return BackendError::new(ErrorCode::Certificate, why);
             }
+            #[cfg(not(target_family = "wasm"))]
+            if crate::transport::refused_redirect(error) {
+                return BackendError::new(ErrorCode::Insecure, crate::transport::NOT_SECURE);
+            }
             BackendError::new(ErrorCode::Network, message)
         }
         _ => BackendError::internal(message),

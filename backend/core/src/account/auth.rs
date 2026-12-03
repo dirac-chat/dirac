@@ -184,9 +184,9 @@ async fn end_session_now(host: &dyn Host, homeserver: &str, session: MatrixSessi
         // end of the session.
         .handle_refresh_tokens();
     #[cfg(not(target_family = "wasm"))]
-    let builder = match host.proxy() {
-        Some(proxy) => builder.proxy(proxy),
-        None => builder,
+    let builder = {
+        crate::transport::check(homeserver)?;
+        crate::transport::configure(builder, host.proxy())?
     };
     #[cfg(target_family = "wasm")]
     let _ = host;
@@ -402,9 +402,9 @@ impl Inner {
                 auto_enable_backups: true,
             });
         #[cfg(not(target_family = "wasm"))]
-        let builder = match self.host.proxy() {
-            Some(proxy) => builder.proxy(proxy),
-            None => builder,
+        let builder = {
+            crate::transport::check(homeserver)?;
+            crate::transport::configure(builder, self.host.proxy())?
         };
         #[cfg(not(target_family = "wasm"))]
         let builder = builder.sqlite_store(&location, None);
@@ -529,20 +529,28 @@ impl Inner {
             .server_name_or_homeserver_url(server)
             .request_config(at_once());
         #[cfg(not(target_family = "wasm"))]
-        let probe = match self.host.proxy() {
-            Some(proxy) => probe.proxy(proxy),
-            None => probe,
+        let probe = {
+            // An address the user gave as `http://`.
+            crate::transport::check(server)?;
+            crate::transport::configure(probe, self.host.proxy())?
         };
         let probe = probe.build().await.map_err(|e| {
             #[cfg(not(target_family = "wasm"))]
             if let Some(why) = crate::error::certificate_problem(&e) {
                 return BackendError::new(ErrorCode::Certificate, why);
             }
+            #[cfg(not(target_family = "wasm"))]
+            if crate::transport::refused_redirect(&e) {
+                return BackendError::new(ErrorCode::Insecure, crate::transport::NOT_SECURE);
+            }
             BackendError::new(
                 ErrorCode::NotFound,
                 format!("no homeserver at {server}: {e}"),
             )
         })?;
+        // Where discovery led, `.well-known` included.
+        #[cfg(not(target_family = "wasm"))]
+        crate::transport::check(probe.homeserver().as_str())?;
 
         let versions = probe
             .supported_versions()

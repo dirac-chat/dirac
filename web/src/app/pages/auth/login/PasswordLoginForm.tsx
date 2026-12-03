@@ -32,6 +32,7 @@ import { useAppBackend } from '../../../components/BackendLoader';
 import {
   alreadySignedInMessage,
   certificateRefused,
+  notSecure,
   LoginError,
   LoginFailure,
   PasswordLogin,
@@ -198,6 +199,9 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
             )}
             {loginState.error.errcode === LoginError.UntrustedCertificate && (
               <FieldError message={certificateRefused} />
+            )}
+            {loginState.error.errcode === LoginError.NotSecure && (
+              <FieldError message={notSecure} />
             )}
           </>
         )}
