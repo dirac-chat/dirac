@@ -99,7 +99,9 @@ const indexedEvents: IndexedEvent[] = indexed
 const indexState = (): IndexState => ({
   enabled: true,
   settled: true,
-  removals: 0,
+  generation: 0,
+  waiting: 0,
+  unsaved: false,
   rooms: indexed
     ? [
         {
@@ -108,6 +110,7 @@ const indexState = (): IndexState => ({
           picked: true,
           history: 'fetching',
           waitingForKeys: 0,
+          missing: 0,
         },
       ]
     : [],

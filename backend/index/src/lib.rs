@@ -9,6 +9,10 @@
 pub mod model;
 pub mod text;
 
+/// In the error of opening an index a newer version of the app wrote, which
+/// this one cannot read.
+pub const NEWER: &str = "written by a newer version of the app";
+
 #[cfg(feature = "store")]
 pub mod store;
 

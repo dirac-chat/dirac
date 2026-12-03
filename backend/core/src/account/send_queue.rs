@@ -27,7 +27,8 @@ use std::{
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use matrix_sdk::{
     Client, Room,
-    ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId},
+    executor::spawn,
+    ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId},
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
     sleep::sleep,
 };
@@ -355,9 +356,28 @@ async fn may_restart(gate: &Gate, room_id: &RoomId, pause: Duration, limit: Dura
     gate.waits.end(room_id, Some(ticket)) && gate.open()
 }
 
+/// Sets `redactions` to the redactions the queue holds, by transaction.
+async fn queued_redactions(
+    queue: &matrix_sdk::send_queue::SendQueue,
+    redactions: &mut HashMap<OwnedTransactionId, OwnedEventId>,
+) {
+    match queue.local_echoes().await {
+        Ok(echoes) => {
+            redactions.clear();
+            for echo in echoes.into_values().flatten() {
+                if let LocalEchoContent::Redaction { redacts, .. } = echo.content {
+                    redactions.insert(echo.transaction_id, redacts);
+                }
+            }
+        }
+        Err(error) => tracing::warn!(%error, "could not read the send queue's redactions"),
+    }
+}
+
 /// Starts each room's queue again after a recoverable failure stopped it,
-/// and keeps the content of local echoes for showing them. Runs for as long
-/// as the account is logged in.
+/// keeps the content of local echoes for showing them, and takes what this
+/// client redacts out of the search index once the homeserver accepts it.
+/// Runs for as long as the account is logged in.
 pub(super) async fn keep_going(active: Arc<Active>) {
     let queue = active.client.send_queue();
     let mut errors = queue.subscribe_errors();
@@ -365,6 +385,11 @@ pub(super) async fn keep_going(active: Arc<Active>) {
     // Recoverable failures in a row, by room.
     let mut failures: HashMap<OwnedRoomId, u32> = HashMap::new();
     let mut waiting = FuturesUnordered::new();
+    // The redactions queued, by transaction: what each removes. Those an
+    // earlier run queued are read from the queue's store, after subscribing,
+    // so that none is missed between the two.
+    let mut redactions: HashMap<OwnedTransactionId, OwnedEventId> = HashMap::new();
+    queued_redactions(&queue, &mut redactions).await;
     loop {
         tokio::select! {
             error = errors.recv() => match error {
@@ -386,21 +411,40 @@ pub(super) async fn keep_going(active: Arc<Active>) {
             update = updates.recv() => match update {
                 Ok(update) => match update.update {
                     RoomSendQueueUpdate::NewLocalEvent(echo) => {
+                        if let LocalEchoContent::Redaction { redacts, .. } = &echo.content {
+                            redactions.insert(echo.transaction_id.clone(), redacts.clone());
+                        }
                         if let Some(content) = echo_content(&echo) {
                             active.timelines.remember(echo.transaction_id.as_str(), content);
                         }
+                    }
+                    RoomSendQueueUpdate::CancelledLocalEvent { transaction_id } => {
+                        redactions.remove(&transaction_id);
                     }
                     RoomSendQueueUpdate::ReplacedLocalEvent { transaction_id, new_content } => {
                         if let Some(content) = raw_value(&new_content.into_raw().0) {
                             active.timelines.remember(transaction_id.as_str(), content);
                         }
                     }
-                    RoomSendQueueUpdate::SentEvent { .. } => {
+                    RoomSendQueueUpdate::SentEvent { transaction_id, .. } => {
                         failures.remove(&update.room_id);
+                        if let Some(redacts) = redactions.remove(&transaction_id) {
+                            let active = active.clone();
+                            spawn(async move {
+                                active
+                                    .search_redacted_here(update.room_id.as_str(), redacts.as_str())
+                                    .await;
+                            });
+                        }
                     }
                     _ => {}
                 },
-                Err(RecvError::Lagged(_)) => {}
+                // Updates were missed: the redactions still queued are read
+                // again. One sent meanwhile is taken out when its own sync
+                // brings it, as another device's would be.
+                Err(RecvError::Lagged(_)) => {
+                    queued_redactions(&queue, &mut redactions).await;
+                }
                 Err(RecvError::Closed) => return,
             },
             Some((room_id, restart)) = waiting.next() => {
