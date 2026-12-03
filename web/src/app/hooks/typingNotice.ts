@@ -8,27 +8,67 @@
  */
 export const TYPING_RENEW_MS = 3500;
 
+/** The clock and timer a notifier runs on; tests pass fake ones. */
+export type TypingClock = {
+  setTimeout: (run: () => void, ms: number) => unknown;
+  clearTimeout: (timer: unknown) => void;
+};
+
+const realClock: TypingClock = {
+  setTimeout: (run, ms) => setTimeout(run, ms),
+  clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+};
+
+export type TypingNotifier = {
+  /** A key was typed (`true`), or the user stopped: sent, emptied. */
+  (typing: boolean): void;
+  /** Stops renewing, without telling the room; the backend ends the notice. */
+  dispose(): void;
+};
+
 /**
- * Tells the room that the user is typing, at most once per renewal, and that
- * they stopped. The backend ends a notice that is not renewed for 5 seconds,
- * so the page keeps no timer of its own.
+ * Tells the room that the user is typing and that they stopped. The first key
+ * is announced at once; after that a timer renews the notice every
+ * `TYPING_RENEW_MS` for as long as a key came since the last one, whatever
+ * the gap between keys. When none came, renewing stops, and the backend ends
+ * the notice 5 seconds after the last one.
  */
 export const typingNotifier = (
   send: (typing: boolean) => void,
-  now: () => number = Date.now
-): ((typing: boolean) => void) => {
-  let sentAt: number | undefined;
-  return (typing) => {
+  clock: TypingClock = realClock
+): TypingNotifier => {
+  /** A start went out and no stop after it. */
+  let shown = false;
+  /** A key came since the last start went out. */
+  let keyed = false;
+  let timer: unknown;
+
+  const stopRenewing = () => {
+    if (timer !== undefined) clock.clearTimeout(timer);
+    timer = undefined;
+  };
+  function announce() {
+    keyed = false;
+    shown = true;
+    send(true);
+    timer = clock.setTimeout(() => {
+      timer = undefined;
+      if (keyed) announce();
+    }, TYPING_RENEW_MS);
+  }
+
+  const notice = ((typing: boolean) => {
     if (typing) {
-      const time = now();
-      if (sentAt !== undefined && time - sentAt < TYPING_RENEW_MS) return;
-      sentAt = time;
-      send(true);
+      keyed = true;
+      if (timer === undefined) announce();
       return;
     }
+    stopRenewing();
     // Only a notice this page started is ended.
-    if (sentAt === undefined) return;
-    sentAt = undefined;
+    if (!shown) return;
+    shown = false;
     send(false);
-  };
+  }) as TypingNotifier;
+  notice.dispose = stopRenewing;
+  return notice;
 };

@@ -1,8 +1,6 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useCommand } from '../../backend/hooks';
-import { typingNotifier } from './typingNotice';
-
-type TypingNotice = (typing: boolean) => void;
+import { TypingNotifier, typingNotifier } from './typingNotice';
 
 // Typing notices are fire-and-forget, so the promise needs a terminal handler
 // or every keystroke during an outage adds an unhandled rejection.
@@ -14,13 +12,16 @@ const logTypingError = (error: unknown) => {
  * Tells the room that the user is typing, renewed while they type, and that
  * they stopped.
  */
-export const useTypingNotice = (roomId: string): TypingNotice => {
+export const useTypingNotice = (roomId: string): TypingNotifier => {
   const command = useCommand();
-  return useMemo(
+  const notice = useMemo(
     () =>
       typingNotifier((typing) => {
         command('room.setTyping', { roomId, typing }).catch(logTypingError);
       }),
     [command, roomId]
   );
+  // Leaving the room stops the renewals; the backend ends the notice.
+  useEffect(() => notice.dispose, [notice]);
+  return notice;
 };
