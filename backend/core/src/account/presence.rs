@@ -203,6 +203,9 @@ struct Entry {
     known: Option<Known>,
     /// When the last answer came.
     answered: Option<Instant>,
+    /// When the user was last asked about, answered or not: any later look
+    /// is a repeat, held to [`RECHECK`].
+    attempted: Option<Instant>,
     /// The last attempt failed for this user alone, so many times in a row;
     /// it is not tried again before `retry`.
     failures: u32,
@@ -366,10 +369,22 @@ impl Schedule {
                 continue;
             }
             let nudged = entry.is_some_and(|e| e.nudged);
-            match entry.filter(|e| e.answered.is_some()) {
+            match entry.filter(|e| e.attempted.is_some()) {
                 None => {
                     if fill.is_none_or(|(first, _)| nudged && !first) {
                         fill = Some((nudged, user));
+                    }
+                }
+                // Asked about before and never answered (the look failed):
+                // a repeat, due once its retry allows.
+                Some(entry) if entry.answered.is_none() => {
+                    let since = now
+                        .saturating_duration_since(entry.attempted.expect("attempted"))
+                        .as_millis();
+                    let overdue = since * 1000 / DUE_ACTIVE.as_millis();
+                    let rank = (!nudged, std::cmp::Reverse(overdue));
+                    if recheck.is_none_or(|(best, _)| rank < best) {
+                        recheck = Some((rank, user));
                     }
                 }
                 Some(entry) => {
@@ -427,6 +442,7 @@ impl Schedule {
     }
 
     fn sent(&mut self, user: &UserId, kind: Kind, now: Instant) {
+        self.entries.entry(user.to_owned()).or_default().attempted = Some(now);
         self.in_flight.insert(user.to_owned());
         self.fill.record(now);
         if kind == Kind::Recheck {
@@ -562,7 +578,7 @@ impl Schedule {
     }
 
     /// Drops the answers about users nobody wants once there are too many.
-    fn trim(&mut self) {
+    fn trim(&mut self, now: Instant) {
         if self.entries.len() <= KEPT {
             return;
         }
@@ -570,7 +586,13 @@ impl Schedule {
         let mut unwanted: Vec<(u64, OwnedUserId)> = self
             .entries
             .iter()
-            .filter(|(u, _)| !wanted.contains(*u) && !self.in_flight.contains(*u))
+            // A user asked about within the minute stays, so that asking
+            // again is counted as a repeat.
+            .filter(|(u, e)| {
+                !wanted.contains(*u)
+                    && !self.in_flight.contains(*u)
+                    && e.attempted.is_none_or(|at| at + RECHECK.per <= now)
+            })
             .map(|(u, e)| (e.used, u.clone()))
             .collect();
         unwanted.sort();
@@ -956,7 +978,7 @@ pub(crate) async fn check_task(active: Arc<Active>) {
                     let changed = {
                         let mut schedule = presence.schedule.lock().unwrap();
                         let changed = schedule.answered(&user, outcome, Instant::now());
-                        schedule.trim();
+                        schedule.trim(Instant::now());
                         changed
                     };
                     if let Some(changed) = changed {
@@ -2324,6 +2346,63 @@ mod tests {
             outcome_of_error(BackendError::new(ErrorCode::Network, "down")),
             Outcome::Failed
         ));
+    }
+
+    #[test]
+    fn a_look_after_a_failed_first_one_is_a_repeat_held_to_the_minute() {
+        let mut schedule = Schedule::default();
+        let users: Vec<_> = (0..8).map(user).collect();
+        demand(&mut schedule, users.clone(), vec![]);
+        let failed = std::sync::Mutex::new(HashSet::new());
+        let sent = run(
+            &mut schedule,
+            Instant::now(),
+            Duration::from_secs(5 * 60),
+            |u| {
+                if failed.lock().unwrap().insert(u.to_owned()) {
+                    Outcome::UserFailed
+                } else {
+                    state(PresenceState::Online)
+                }
+            },
+        );
+        let mut first = HashSet::new();
+        for (at, user, kind) in &sent {
+            if first.insert(user.clone()) {
+                assert_eq!(*kind, Kind::Fill, "{user} at {at:?}");
+            } else {
+                assert_eq!(*kind, Kind::Recheck, "{user} again at {at:?}");
+            }
+        }
+        assert!(sent.len() > users.len(), "{sent:?}");
+        assert!(most_in_any(&sent, Kind::Recheck, Duration::from_secs(60)) <= RECHECK.max);
+    }
+
+    #[test]
+    fn a_user_asked_about_within_the_minute_is_kept_past_the_limit() {
+        let mut schedule = Schedule::default();
+        let start = Instant::now();
+        let id = demand(&mut schedule, vec![user(0)], vec![]);
+        let Next::Check(asked, kind) = schedule.next(start, OwnView::default()) else {
+            panic!("a check");
+        };
+        schedule.sent(&asked, kind, start);
+        schedule.answered(&asked, Outcome::UserFailed, start);
+        schedule.demands.retain(|(d, _)| *d != id);
+        // More users than are kept, each wanted later than the first.
+        let later = || Entry {
+            used: 100,
+            ..Entry::default()
+        };
+        for n in 1..=KEPT {
+            schedule.entries.insert(user(n), later());
+        }
+        schedule.trim(start + Duration::from_secs(1));
+        assert!(schedule.entries.contains_key(&user(0)));
+        // A minute on, it is the first to go.
+        schedule.entries.insert(user(KEPT + 1), later());
+        schedule.trim(start + RECHECK.per);
+        assert!(!schedule.entries.contains_key(&user(0)));
     }
 
     #[test]
