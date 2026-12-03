@@ -865,11 +865,9 @@ export function RoomTimeline({
     }
     return undefined;
   }, [items]);
-  const hasUnread =
-    room.unread.messages > 0 ||
-    room.unread.notifications > 0 ||
-    room.unread.mentions > 0 ||
-    room.unread.markedUnread;
+  // v1.9.3's `roomHaveUnread`: the room shows as unread, or, muted, still
+  // holds unread messages (a muted room is read as any other).
+  const hasUnread = room.unread.dot || room.unread.messages > 0 || room.unread.markedUnread;
   const markedRef = useRef<string>(undefined);
   const hasUnreadRef = useRef(hasUnread);
   hasUnreadRef.current = hasUnread;

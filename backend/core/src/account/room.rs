@@ -381,10 +381,10 @@ async fn details(room: &Room, rules: &Arc<Rules>, book: &Book) -> RoomDetails {
         _ => None,
     };
     let fully_read_event_id = match fully_read {
-        Some(marker) => Some(match crate::util::room_event_cache(room).await {
+        Some(marker) => match crate::util::room_event_cache(room).await {
             Some((cache, _handles)) => unread::marker_in_main(&cache, marker).await,
-            None => marker,
-        }),
+            None => Some(marker),
+        },
         None => None,
     }
     .map(|marker| marker.to_string());

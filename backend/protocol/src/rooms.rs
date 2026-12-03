@@ -307,6 +307,11 @@ pub struct MarkRoomReadParams {
     /// Send a private read receipt instead of a public one.
     #[serde(default)]
     pub private: bool,
+    /// Mark the room's own timeline read, up to its latest event, whatever
+    /// its threads hold: what marking a whole list of rooms read does. A
+    /// single room is marked read with its threads too.
+    #[serde(default)]
+    pub main_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]

@@ -105,9 +105,9 @@ use super::{
     matching::{Matcher, Me, same_room_notifiers},
     unread::{
         self, Counted, Counts, Edit, EditMemo, Fallback, Revision, RoomKind, Rules, SCAN_LIMIT,
-        Tallied, Tally, Unknown, is_notice, latest_revision, level_of, peek, pushed, read_up_to,
-        redaction_target, sdk_counts, server_counts, specials_shown, thread_root, ts_of,
-        with_unknown,
+        Tallied, Tally, Unknown, is_join, is_notice, latest_revision, level_of, peek, pushed,
+        read_up_to, redaction_target, sdk_counts, server_counts, specials_shown, thread_root,
+        ts_of, with_unknown,
     },
 };
 use crate::util::{BoxStream, boxed};
@@ -167,6 +167,12 @@ pub(crate) struct Ledger {
     /// The receipts for the room as a whole (sorted) when a look last met
     /// one's event: the thread replies kept since are after it.
     ordered_for: Option<Vec<OwnedEventId>>,
+    /// The homeserver's counts the last count went by, and what the thread
+    /// replies read since it gave them pushed: it still counts those until
+    /// it counts again, so they are still taken off what it counted beyond
+    /// the events (`room_fallback`).
+    server_seen: Option<ServerUnread>,
+    read_pushes: Counts,
 }
 
 /// How far back the room's own timeline was looked at.
@@ -238,6 +244,12 @@ struct Look {
     /// The look met the event of a receipt for the room as a whole, and
     /// everything after it: thread replies it did not meet are before it.
     read_met: bool,
+    /// The look met every event back to the room's start, which the device
+    /// holds: no thread reply was left out.
+    to_start: bool,
+    /// The look met every event back to the account's join: nothing before
+    /// it was ever unread for the account, thread replies included.
+    to_join: bool,
     /// Entries of the ledger whose events the look met.
     met: HashSet<OwnedEventId>,
     /// Events that the redactions the look met remove.
@@ -272,6 +284,8 @@ async fn look(
         replies: BTreeMap::new(),
         found: Vec::new(),
         read_met: false,
+        to_start: false,
+        to_join: false,
         met: HashSet::new(),
         redacted: HashSet::new(),
     };
@@ -301,7 +315,7 @@ async fn look(
         )
     };
     let mut start = false;
-    let _ = cache
+    let cut = cache
         .rfind_map_event_in_memory_by(|event| {
             if first {
                 first = false;
@@ -357,6 +371,20 @@ async fn look(
                 }
                 if !main_done {
                     look.stop = Stop::Receipt;
+                    main_done = true;
+                }
+                return None;
+            }
+            if peeked
+                .as_ref()
+                .is_some_and(|peek| peek.sender == user && is_join(peek))
+            {
+                // The account's join: nothing before it was ever unread for
+                // the account, and the look goes no further.
+                look.to_join = true;
+                room_read = true;
+                if !main_done {
+                    look.stop = Stop::Own;
                     main_done = true;
                 }
                 return None;
@@ -429,6 +457,8 @@ async fn look(
         look.server = server_counts(room);
         start = at_start();
     }
+    // Every event held was looked at, back to the room's start.
+    look.to_start = start && matches!(cut, Ok(None));
     if look.stop == Stop::Held && start && !main_done {
         // Every event of the room's own timeline was looked at.
         look.stop = Stop::Start;
@@ -607,12 +637,16 @@ pub(crate) struct Counting {
     pub rules: Arc<Rules>,
 }
 
-/// Where paging a room back stops: at its receipt, at the newest event of
-/// the last complete look, or, for a room without a receipt, at a message of
-/// the account's own.
+/// Where paging a room back stops: at the newest event of the last
+/// complete look, or where the room was read as a whole (an account's
+/// receipt for the room as a whole: every thread reply before it is read
+/// too), or, for a room without one, at its start. The SDK's receipt, or a
+/// message of the account's own, reads only the room's own timeline: its
+/// threads may have unread replies before it.
 #[derive(Clone, PartialEq, Eq)]
 struct Target {
     receipt: Option<OwnedEventId>,
+    unthreaded: Vec<OwnedEventId>,
     exact_at: Option<OwnedEventId>,
     me: OwnedUserId,
     /// The room's latest activity: the latest is paged back first.
@@ -621,24 +655,21 @@ struct Target {
 
 impl Target {
     async fn reached(&self, cache: &RoomEventCache) -> bool {
-        matches!(
-            cache
-                .rfind_map_event_in_memory_by(|event| {
-                    let id = event.event_id();
-                    if id.is_some()
-                        && (id == self.receipt.as_deref() || id == self.exact_at.as_deref())
-                    {
-                        return Some(());
-                    }
-                    let own = self.receipt.is_none()
-                        && peek(event).is_some_and(|peek| {
-                            peek.sender == self.me.as_str() && thread_root(&peek).is_none()
-                        });
-                    own.then_some(())
-                })
-                .await,
-            Ok(Some(()))
-        )
+        let found = cache
+            .rfind_map_event_in_memory_by(|event| {
+                let id = event.event_id()?;
+                (Some(id) == self.exact_at.as_deref()
+                    || self.unthreaded.iter().any(|read| read == id))
+                .then_some(())
+            })
+            .await;
+        matches!(found, Ok(Some(())))
+            || matches!(
+                cache.pagination().status().get(),
+                PaginationStatus::Idle {
+                    hit_timeline_start: true
+                }
+            )
     }
 }
 
@@ -711,8 +742,9 @@ pub(crate) struct Pacer {
     waits_at_most: Duration,
     /// What may let a page go: wakes the dispatcher, and only it.
     changed: tokio::sync::Notify,
-    /// The dispatcher, once a page waited.
-    dispatcher: Mutex<Option<AbortHandle>>,
+    /// The dispatcher, once a page waited; and whether turns stopped for
+    /// good (`Pacer::stop`): no dispatcher starts after that.
+    dispatcher: Mutex<(Option<AbortHandle>, bool)>,
     /// Rooms whose timeline the user has open: not paged back for the
     /// counts (the timeline pages back itself, and the user reads it). Each
     /// with how many views it has, and what wakes its worker when the last
@@ -889,7 +921,9 @@ impl Pacer {
 
     /// Stops handing out turns, for good: the account stopped.
     fn stop(&self) {
-        if let Some(dispatcher) = self.dispatcher.lock().unwrap().take() {
+        let mut dispatcher = self.dispatcher.lock().unwrap();
+        dispatcher.1 = true;
+        if let Some(dispatcher) = dispatcher.0.take() {
             dispatcher.abort();
         }
     }
@@ -926,9 +960,10 @@ impl Pacer {
     /// Starts the dispatcher, unless it runs.
     fn dispatch_once(self: &Arc<Self>) {
         let mut dispatcher = self.dispatcher.lock().unwrap();
-        if dispatcher.is_none() {
+        let (running, stopped) = &mut *dispatcher;
+        if running.is_none() && !*stopped {
             let pacer = self.clone();
-            *dispatcher = Some(spawn(async move { pacer.dispatch().await }).abort_handle());
+            *running = Some(spawn(async move { pacer.dispatch().await }).abort_handle());
         }
     }
 
@@ -1091,6 +1126,9 @@ struct Worker {
     #[cfg_attr(not(test), allow(dead_code))]
     id: u64,
     want: watch::Sender<Option<Want>>,
+    /// Each count of the room, also one that asks for nothing new: what a
+    /// worker waiting after a failure takes as a sign the network is back.
+    counted: watch::Sender<u64>,
     task: AbortHandle,
 }
 
@@ -1108,7 +1146,9 @@ struct Worker {
 /// thread summaries were seen to go missing; so the backend fetches only
 /// what the counts need.
 struct Chases {
-    workers: Mutex<HashMap<OwnedRoomId, Worker>>,
+    /// The workers, and whether paging back stopped for good (the account
+    /// stopped): no worker starts after that.
+    workers: Mutex<(HashMap<OwnedRoomId, Worker>, bool)>,
     /// The last worker's number.
     started: std::sync::atomic::AtomicU64,
     /// How long a room first waits after paging back failed; tests shorten
@@ -1143,6 +1183,7 @@ impl Default for Chases {
 struct WorkerCtx {
     room_id: OwnedRoomId,
     cache: RoomEventCache,
+    counted: watch::Receiver<u64>,
     pacer: Arc<Pacer>,
     ended: broadcast::Sender<OwnedRoomId>,
     retry: Duration,
@@ -1151,9 +1192,22 @@ struct WorkerCtx {
 
 impl Chases {
     /// Hands the room's worker what the room's count asks of it now,
-    /// starting the worker if the room has none.
-    fn want(&self, room_id: &RoomId, want: Want, cache: RoomEventCache) {
-        let mut workers = self.workers.lock().unwrap();
+    /// starting the worker if the room has none, unless `gone` says the room
+    /// is gone (asked under the same lock `stop` takes, so that a room
+    /// forgotten meanwhile gets no worker after its `stop`), or paging back
+    /// stopped for good.
+    fn want_unless(
+        &self,
+        room_id: &RoomId,
+        want: Want,
+        cache: RoomEventCache,
+        gone: impl FnOnce() -> bool,
+    ) {
+        let mut guard = self.workers.lock().unwrap();
+        let (workers, stopped) = &mut *guard;
+        if *stopped || gone() {
+            return;
+        }
         if let Some(worker) = workers.get(room_id) {
             worker.want.send_if_modified(|current| {
                 let changed = current.as_ref() != Some(&want);
@@ -1162,15 +1216,18 @@ impl Chases {
                 }
                 changed
             });
+            worker.counted.send_modify(|count| *count += 1);
             return;
         }
         let id = self
             .started
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (sender, wanted) = watch::channel(Some(want));
+        let (counted, counted_rx) = watch::channel(0);
         let ctx = WorkerCtx {
             room_id: room_id.to_owned(),
             cache,
+            counted: counted_rx,
             pacer: self.pacer.clone(),
             ended: self.ended.clone(),
             retry: self.retry,
@@ -1184,6 +1241,7 @@ impl Chases {
             Worker {
                 id,
                 want: sender,
+                counted,
                 task: task.abort_handle(),
             },
         );
@@ -1193,16 +1251,21 @@ impl Chases {
     /// Stops the room's worker, and the page it fetches: the room is exact,
     /// muted or gone.
     fn stop(&self, room_id: &RoomId) {
-        if let Some(worker) = self.workers.lock().unwrap().remove(room_id) {
+        if let Some(worker) = self.workers.lock().unwrap().0.remove(room_id) {
             worker.task.abort();
         }
     }
 
     /// Stops paging back for good: the account stopped.
     fn stop_all(&self) {
+        let workers = {
+            let mut guard = self.workers.lock().unwrap();
+            guard.1 = true;
+            std::mem::take(&mut guard.0)
+        };
         self.tasks.stop();
         self.pacer.stop();
-        for (_, worker) in self.workers.lock().unwrap().drain() {
+        for (_, worker) in workers {
             worker.task.abort();
         }
     }
@@ -1213,6 +1276,7 @@ impl Chases {
         self.workers
             .lock()
             .unwrap()
+            .0
             .iter()
             .map(|(room_id, worker)| (room_id.clone(), worker.id))
             .collect()
@@ -1225,6 +1289,7 @@ async fn work(ctx: WorkerCtx, mut wanted: watch::Receiver<Option<Want>>) {
     let WorkerCtx {
         room_id,
         cache,
+        mut counted,
         pacer,
         ended,
         retry,
@@ -1281,7 +1346,7 @@ async fn work(ctx: WorkerCtx, mut wanted: watch::Receiver<Option<Want>>) {
                 futures_util::future::Either::Right((Ok(()), _)) => continue,
             }
         };
-        let Some(_slot) = slot else {
+        let Some(slot) = slot else {
             continue;
         };
         if wanted.has_changed().unwrap_or(true) || pacer.viewed(&room_id) {
@@ -1320,6 +1385,9 @@ async fn work(ctx: WorkerCtx, mut wanted: watch::Receiver<Option<Want>>) {
             }
         };
         budget.pages = budget.pages.saturating_add(retries);
+        // The place for a page under way goes back now: not held through a
+        // wait after a failure.
+        drop(slot);
         match page {
             // Read elsewhere meanwhile, up to what is held: the page, and
             // the SDK's request with it, is dropped; the room's new
@@ -1335,7 +1403,9 @@ async fn work(ctx: WorkerCtx, mut wanted: watch::Receiver<Option<Want>>) {
                 budget.pages = pages_before;
                 budget.failures += 1;
                 let _ = ended.send(room_id.clone());
-                if !wait_after_failure(&mut wanted, &position, retry, budget.failures).await {
+                if !wait_after_failure(&mut wanted, &mut counted, &position, retry, budget.failures)
+                    .await
+                {
                     return;
                 }
             }
@@ -1359,7 +1429,9 @@ async fn work(ctx: WorkerCtx, mut wanted: watch::Receiver<Option<Want>>) {
                 budget.failures += 1;
                 // The room shows the homeserver's counts meanwhile.
                 let _ = ended.send(room_id.clone());
-                if !wait_after_failure(&mut wanted, &position, retry, budget.failures).await {
+                if !wait_after_failure(&mut wanted, &mut counted, &position, retry, budget.failures)
+                    .await
+                {
                     return;
                 }
             }
@@ -1403,11 +1475,13 @@ async fn useless(
 /// Waits after a page that failed, or took too long: not over and over
 /// while the network is gone. Until the wait for this many failures in a
 /// row ends, until the room's count asks for another position (which starts
-/// afresh), or, once the first `retry` has passed, until the room changes at
-/// all: a sync brought it something, so the network is back. `false`: the
-/// room no longer has its worker.
+/// afresh), or, once the first `retry` has passed, until the room is counted
+/// again at all (`counted`), what it asks changed or not: a sync brought it
+/// something, so the network is back. `false`: the room no longer has its
+/// worker.
 async fn wait_after_failure(
     wanted: &mut watch::Receiver<Option<Want>>,
+    counted: &mut watch::Receiver<u64>,
     position: &Option<Position>,
     retry: Duration,
     failures: u32,
@@ -1416,9 +1490,23 @@ async fn wait_after_failure(
     let soon = sleep(retry);
     futures_util::pin_mut!(wait, soon);
     let mut soon_over = false;
+    counted.mark_unchanged();
     loop {
         let changed = {
-            let changed = wanted.changed();
+            let changed = futures_util::future::select(
+                Box::pin(wanted.changed()),
+                Box::pin(async {
+                    // A count that changed nothing: a change once the first
+                    // wait is over. A worker no longer counted for waits on.
+                    if counted.changed().await.is_err() {
+                        futures_util::future::pending::<()>().await;
+                    }
+                }),
+            )
+            .map(|either| match either {
+                futures_util::future::Either::Left((changed, _)) => changed,
+                futures_util::future::Either::Right(_) => Ok(()),
+            });
             futures_util::pin_mut!(changed);
             if soon_over {
                 match futures_util::future::select(wait.as_mut(), changed).await {
@@ -1594,10 +1682,12 @@ impl Book {
         if let Some(counting) = self.published(room.room_id()) {
             return counting;
         }
-        // As of a sync applied whole (see `Book::count`).
-        applied_syncs(&room.client()).await;
+        // Both counts as of the same syncs, applied whole (see `Book::count`):
+        // none is taken in while they are read.
+        let applied = room.client().hold_applied_sync().await;
         let server = server_counts(room);
         let counts = sdk_counts(room);
+        drop(applied);
         Counting {
             counts,
             kind: RoomKind {
@@ -1660,16 +1750,19 @@ impl Book {
 
     /// The room's state: as last published, or counted now when it was not
     /// counted yet, or counted by other rules.
+    ///
+    /// Until the room list has been shown, nothing is counted: what is in
+    /// memory is given (`Book::shown`), as the room list has it.
     pub async fn get(&self, room: &Room, rules: &Arc<Rules>) -> Counting {
         match self.published(room.room_id()) {
             Some(counting) if Arc::ptr_eq(&counting.rules, rules) => counting,
+            _ if !self.pacer().counting() => self.shown(room, rules).await,
             _ => self.count(room, rules).await,
         }
     }
 
     /// Forgets a room that is gone.
     pub fn forget(&self, room_id: &RoomId) {
-        self.chases.stop(room_id);
         {
             let mut ledgers = self.ledgers.lock().unwrap();
             match ledgers.get(room_id) {
@@ -1683,6 +1776,9 @@ impl Book {
                 }
             }
         }
+        // After the mark: a count that has not seen it starts no worker
+        // after this (`Chases::want_unless`).
+        self.chases.stop(room_id);
         self.published.lock().unwrap().remove(room_id);
     }
 
@@ -1705,9 +1801,9 @@ impl Book {
         tracing::trace!(target: "dirac::cost", "room counted");
         if self.outdated(rules) {
             // By rules that have changed: worked out on the side, with
-            // nothing kept or published.
+            // nothing kept, published or fetched.
             let mut aside = Ledger::default();
-            return self.count_into(room, rules, &mut aside).await;
+            return self.count_into(room, rules, &mut aside).await.0;
         }
         let ledger = self.ledger(room.room_id());
         let mut ledger = ledger.lock().await;
@@ -1721,19 +1817,23 @@ impl Book {
         {
             panic!("a count failed");
         }
-        // Only what a sync applied whole is counted: the SDK takes a sync's
-        // room infos and receipts in before its event cache takes the
-        // events, and a count in between would find the room read while its
-        // new messages are on their way. A count a sync overlapped is done
-        // again, from what that sync applied.
-        let counting = loop {
-            let before = applied_syncs(&room.client()).await;
-            let counting = self.count_into(room, rules, &mut ledger).await;
-            let now = *room.client().sync_applied().borrow();
-            if now.applying == 0 && now.applied == before {
-                break counting;
-            }
-        };
+        // Everything the count reads, and its publication, as of the same
+        // syncs, each applied whole: no sync is taken in until it is
+        // published. The SDK takes a sync's room infos and receipts in before
+        // its event cache takes the events, and a count in between would find
+        // the room read while its new messages are on their way. The ledger's
+        // lock is taken first: a count never waits for it while it holds
+        // the syncs back.
+        let applied = room.client().hold_applied_sync().await;
+        if !applied.state.settled() {
+            // A sync whose events the event cache missed in part: the room
+            // infos are ahead of the events until the SDK gives them to it
+            // again. Worked out on the side; what was published stays.
+            let mut aside = Ledger::default();
+            let (counting, _) = self.count_into(room, rules, &mut aside).await;
+            return self.published(room.room_id()).unwrap_or(counting);
+        }
+        let (counting, chase) = self.count_into(room, rules, &mut ledger).await;
         if self.forgotten.lock().unwrap().remove(room.room_id()) {
             // Gone while it was counted.
             *ledger = Ledger::default();
@@ -1748,7 +1848,17 @@ impl Book {
             // well had seen it forgotten.
             *ledger = Ledger::default();
             self.published.lock().unwrap().remove(room.room_id());
+            self.chases.stop(room.room_id());
             return counting;
+        }
+        match chase {
+            Chase::Want(want, cache) => {
+                self.chases.want_unless(room.room_id(), want, cache, || {
+                    self.forgotten.lock().unwrap().contains(room.room_id())
+                });
+            }
+            Chase::Stop => self.chases.stop(room.room_id()),
+            Chase::Keep => {}
         }
         #[cfg(test)]
         self.publications.lock().unwrap().push(counting.counts);
@@ -1761,17 +1871,25 @@ impl Book {
                     || before.kind != counting.kind
                     || before.server != counting.server
                     || before.entries != counting.entries
+                    || before.latest_unread != counting.latest_unread
+                    || before.behind != counting.behind
             })
         };
         if changed {
             let _ = self.changed.send(room.room_id().to_owned());
         }
+        drop(applied);
         counting
     }
 
-    /// Counts the room into its ledger; `None` when the receipts moved under
-    /// every look, and the ledger is as it was.
-    async fn count_into(&self, room: &Room, rules: &Arc<Rules>, ledger: &mut Ledger) -> Counting {
+    /// Counts the room into its ledger, and gives what its worker is to do
+    /// (`Book::count` hands it over once it is sure to publish).
+    async fn count_into(
+        &self,
+        room: &Room,
+        rules: &Arc<Rules>,
+        ledger: &mut Ledger,
+    ) -> (Counting, Chase) {
         let kind = RoomKind {
             direct: room.is_direct().await.unwrap_or(false),
             encrypted: room.encryption_state().is_encrypted(),
@@ -1781,7 +1899,7 @@ impl Book {
             // Nothing to count from: what the SDK counts, and the
             // homeserver's counts it does not account for.
             let counts = sdk_counts(room);
-            return Counting {
+            let counting = Counting {
                 counts,
                 kind,
                 entries: Arc::default(),
@@ -1791,6 +1909,7 @@ impl Book {
                 latest_unread: counts.messages > 0,
                 rules: rules.clone(),
             };
+            return (counting, Chase::Keep);
         };
         let room_id = room.room_id();
         let name = self.matcher.name(room).await;
@@ -1845,6 +1964,18 @@ impl Book {
             fully_read.as_deref(),
         )
         .await;
+        if ledger.server_seen != Some(look.server) {
+            ledger.server_seen = Some(look.server);
+            ledger.read_pushes = Counts::default();
+        }
+        // The thread replies unread so far, with what they pushed: those a
+        // read takes off are still in the homeserver's counts.
+        let unread_replies: Vec<(OwnedEventId, Counts)> = ledger
+            .entries
+            .values()
+            .filter(|entry| entry.root.is_some() && entry.edit.is_none() && !entry.encrypted)
+            .map(|entry| (entry.id.clone(), entry.pushed))
+            .collect();
         let roots: Vec<OwnedEventId> = look
             .replies
             .keys()
@@ -1903,10 +2034,18 @@ impl Book {
             ledger.exact_at = None;
             ledger.position = Some(position);
         }
-        let complete = on_reply.is_some() || look.stop != Stop::Held;
+        // The room's own timeline is held back to where it was read: to a
+        // receipt, a message of the account's own, or its start.
+        let main_complete = on_reply.is_some() || look.stop != Stop::Held;
+        // Its threads too: held back to where the room was read as a whole,
+        // or to its start. A receipt for the room's own timeline only, or a
+        // message of the account's own, reads no thread reply before it.
+        let threads_complete = on_reply.is_some() || look.read_met || look.to_start || look.to_join;
+        let complete = main_complete && threads_complete;
         // The newest event of the last exact count stands for what came
         // before it only for the receipts it was counted with.
-        let exact = complete || (look.met_exact && !moved);
+        let after_exact = look.met_exact && !moved;
+        let exact = complete || after_exact;
 
         // The room's own timeline after the position.
         let mut found: Vec<Counted> = Vec::new();
@@ -1955,7 +2094,7 @@ impl Book {
                         .as_ref()
                         .is_some_and(|edit| look.redacted.contains(edit))
             })
-            .filter(|entry| entry.root.is_some() || !(complete || look.fully_read_main))
+            .filter(|entry| entry.root.is_some() || !(main_complete || look.fully_read_main))
             .collect();
 
         // Edits: of a message unread itself (found now or kept), nothing; of
@@ -2047,12 +2186,23 @@ impl Book {
             let thread_read = thread_reads.get(&root).copied().flatten();
             reads.insert(root, own_latest.max(thread_read));
         }
+        // A thread's root is the thread's first event: read with the thread,
+        // by its receipt or the account's own reply, as v1.9.3 read it.
+        let root_read = |entry: &Counted| {
+            entry.root.is_none()
+                && reads
+                    .get(&entry.id)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|read| entry.ts <= read)
+        };
+        found.retain(|entry| !root_read(entry));
+        kept.retain(|entry| !root_read(entry));
         // And by the reads of the room as a whole: by time only where the
         // order is not known. A reply newer than the newest event of the
         // last complete look, for the same receipts, is after the read
         // event too.
         let read_met = look.read_met;
-        let after_exact = look.met_exact && !moved;
         for (root, replies) in look.replies {
             let thread_read = reads.get(&root).copied().flatten();
             for reply in replies {
@@ -2111,6 +2261,11 @@ impl Book {
                 ledger.entries.insert(entry.id.clone(), entry);
             }
         }
+        for (id, pushed) in unread_replies {
+            if !ledger.entries.contains_key(&id) && !look.redacted.contains(&id) {
+                ledger.read_pushes = ledger.read_pushes.plus(pushed);
+            }
+        }
         if exact {
             ledger.exact_at = look.newest.clone();
         }
@@ -2133,32 +2288,30 @@ impl Book {
             ledger.entries.values(),
             Scopes {
                 exact,
-                main_covered: exact || look.fully_read_held,
+                main_covered: exact || main_complete || look.fully_read_held,
                 main_given: !look.fully_read_newest,
             },
+            ledger.read_pushes,
         )
         .unknown();
-        if behind {
-            let receipt = ledger.position.as_ref().and_then(|p| p.receipt.clone());
-            if muted {
-                self.chases.stop(room_id);
-            } else if let Some(position) = ledger.position.clone() {
-                let target = Target {
-                    receipt,
-                    exact_at: ledger.exact_at.clone(),
-                    me: user.to_owned(),
-                    priority: room.latest_event_timestamp().map_or(0, |ts| ts.0.into()),
-                };
-                self.chases
-                    .want(room_id, Want { position, target }, cache.clone());
-            }
-        } else {
+        let chase = if !behind || muted {
             // Nothing more to fetch for the counts.
-            self.chases.stop(room_id);
-        }
+            Chase::Stop
+        } else if let Some(position) = ledger.position.clone() {
+            let target = Target {
+                receipt: position.receipt.clone(),
+                unthreaded: position.unthreaded.clone(),
+                exact_at: ledger.exact_at.clone(),
+                me: user.to_owned(),
+                priority: room.latest_event_timestamp().map_or(0, |ts| ts.0.into()),
+            };
+            Chase::Want(Want { position, target }, cache.clone())
+        } else {
+            Chase::Keep
+        };
         let mut entries: Vec<Counted> = ledger.entries.values().cloned().collect();
         entries.sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
-        Counting {
+        let counting = Counting {
             counts,
             kind,
             entries: Arc::new(entries),
@@ -2167,8 +2320,19 @@ impl Book {
             server: look.server,
             latest_unread: look.latest_unread.unwrap_or(false),
             rules: rules.clone(),
-        }
+        };
+        (counting, chase)
     }
+}
+
+/// What a count asks of its room's worker.
+enum Chase {
+    /// Page the room back towards this.
+    Want(Want, RoomEventCache),
+    /// Stop: the room is exact, or muted.
+    Stop,
+    /// Leave it as it is.
+    Keep,
 }
 
 /// Where a room's own timeline and its threads stand against the events
@@ -2209,10 +2373,14 @@ struct Scopes {
 /// over a gap: a read on one thread, or on the room's own timeline by its
 /// fully-read marker only, leaves the count as given until the homeserver
 /// counts again, while another scope is uncovered.
+///
+/// `read`: what the thread replies read since the homeserver gave its counts
+/// pushed (`Ledger::read_pushes`): known too, for a count it gave.
 fn room_fallback<'a>(
     server: ServerUnread,
     entries: impl IntoIterator<Item = &'a Counted>,
     scopes: Scopes,
+    read: Counts,
 ) -> Fallback {
     let mut known = Counts::default();
     let mut pushed = Counts::default();
@@ -2233,6 +2401,12 @@ fn room_fallback<'a>(
         if !entry.encrypted {
             known = known.plus(entry.pushed);
         }
+    }
+    if server.notifications.is_some() {
+        known.notifications = known.notifications.saturating_add(read.notifications);
+    }
+    if server.highlights.is_some() {
+        known.mentions = known.mentions.saturating_add(read.mentions);
     }
     let main = scopes.main_given && (!scopes.main_covered || sealed_main);
     let threads = !scopes.exact || sealed_thread;
@@ -2318,15 +2492,11 @@ enum Wake {
     All,
 }
 
-/// Waits until no sync is being taken in, and gives how many were
+/// Waits until every sync taken in so far is applied whole
 /// (`Client::sync_applied`).
-async fn applied_syncs(client: &Client) -> u64 {
+async fn syncs_settled(client: &Client) {
     let mut applied = client.sync_applied();
-    applied
-        .wait_for(|state| state.applying == 0)
-        .await
-        .map(|state| state.applied)
-        .unwrap_or_default()
+    let _ = applied.wait_for(|state| state.settled()).await;
 }
 
 /// How many rooms are counted at once.
@@ -2388,7 +2558,7 @@ pub(super) async fn open_when_shown(
     };
     futures_util::pin_mut!(said, bound);
     futures_util::future::select(said, bound).await;
-    applied_syncs(client).await;
+    syncs_settled(client).await;
     pacer.settle();
     pacer.set_open(true);
 }
@@ -2602,15 +2772,26 @@ pub(crate) fn shown(
 pub(crate) fn as_unread(rules: &Rules, room: &Room, counting: &Counting) -> Unread {
     let marked_unread = room.is_marked_unread();
     let shown = shown(rules, room.room_id().as_str(), counting, marked_unread);
-    // Which messages count, and how they read: what the list of them shows.
+    // Which messages count, how they read, and how the room's rules show
+    // them (a change of the room's level turns a row into a highlight): what
+    // the list of them shows.
     let mut hasher = std::hash::DefaultHasher::new();
     for counted in counting.entries.iter() {
+        let row = unread::apply(
+            rules,
+            room.room_id().as_str(),
+            counting.kind,
+            counted.counts,
+            false,
+        );
         (
             &counted.id,
             &counted.revision,
             counted.counts.notifications,
             counted.counts.mentions,
             counted.encrypted,
+            row.notifications,
+            row.mentions,
         )
             .hash(&mut hasher);
     }

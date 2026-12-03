@@ -223,6 +223,9 @@ pub(super) struct PeekContent {
     /// What a redaction removes, from room version 11 on.
     #[serde(default)]
     redacts: Option<String>,
+    /// A member event's membership.
+    #[serde(default)]
+    membership: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -239,6 +242,28 @@ pub(super) struct PeekUnsigned {
     pub redacted_because: Option<serde::de::IgnoredAny>,
     #[serde(rename = "m.relations", default)]
     relations: Option<PeekRelations>,
+    /// A member event's content before it.
+    #[serde(default)]
+    prev_content: Option<PeekPrevContent>,
+}
+
+#[derive(Deserialize)]
+struct PeekPrevContent {
+    #[serde(default)]
+    membership: Option<String>,
+}
+
+/// Whether the event is a join of its sender's (not a change of a member
+/// who had joined already, such as a new display name).
+pub(super) fn is_join(peek: &Peek) -> bool {
+    peek.kind == "m.room.member"
+        && peek.content.membership.as_deref() == Some("join")
+        && peek
+            .unsigned
+            .prev_content
+            .as_ref()
+            .and_then(|prev| prev.membership.as_deref())
+            != Some("join")
 }
 
 /// The relations the homeserver bundles with an event.
@@ -258,7 +283,9 @@ pub(super) fn ts_of(event: &TimelineEvent) -> Option<u64> {
 }
 
 /// Whether an event is a message someone reads (or the creation of the
-/// room), as opposed to an edit, a reaction or another change of state.
+/// room), as opposed to an edit, a reaction or another change of state: as
+/// v1.9.3 told them apart (`isNotificationEvent`). The relation of a sealed
+/// event is in the clear: a sealed reaction is no message either.
 fn is_message(peek: &Peek) -> bool {
     let relation = peek
         .content
@@ -273,9 +300,7 @@ fn is_message(peek: &Peek) -> bool {
             | "m.sticker"
             | "m.poll.start"
             | "org.matrix.msc3381.poll.start"
-            | "m.poll.end"
-            | "org.matrix.msc3381.poll.end"
-    ) && relation != Some("m.replace")
+    ) && !matches!(relation, Some("m.replace" | "m.annotation" | "m.reference"))
         && peek.unsigned.redacted_because.is_none()
 }
 
@@ -960,115 +985,172 @@ pub(crate) async fn check_new_edit(
 }
 
 /// The event marking a room as read puts both its read receipt and its
-/// fully-read marker on, as v1.9.3 chose it (`markAsRead` with
-/// `clearThreads`): the latest event of the room's own timeline (`main`),
-/// unless the latest event of a thread with something unread (`threads`)
-/// is newer, by time. Events with their times.
-pub(crate) fn read_target(
-    main: Option<(OwnedEventId, u64)>,
-    threads: impl IntoIterator<Item = (OwnedEventId, u64)>,
+/// fully-read marker on, as v1.9.3 chose it (`markAsRead`, with
+/// `clearThreads` for `threads`), among the events this device holds:
+/// the latest event of the room's own timeline, in its order (whatever it
+/// is: a message, a change of state, the account's own message, which this
+/// device may have sent and the event cache not have yet), and, with
+/// `threads`, the latest event, in its order, of each thread with a reply of
+/// someone else's that notifies (by the homeserver's push rules) after where
+/// the thread was read: v1.9.3 took a thread whose homeserver count of
+/// notifications or highlights was positive. A thread was read up to the
+/// later of the account's receipt for the room as a whole, its own, and the
+/// account's own latest reply in it; a reply is after a receipt in the
+/// timeline's order where both are held, by time where one is not. Nothing
+/// is fetched.
+pub(crate) async fn read_target_of(
+    room: &Room,
+    cache: &RoomEventCache,
+    threads: bool,
 ) -> Option<OwnedEventId> {
+    // The events held, newest first, with their place (0 is the newest).
+    let mut place: HashMap<OwnedEventId, usize> = HashMap::new();
+    let mut main = None;
+    // The thread replies held, newest first in the timeline's order.
+    let mut replies: Vec<(OwnedEventId, OwnedEventId, u64, Counts, bool)> = Vec::new();
+    let user = room.own_user_id();
+    let _ = cache
+        .rfind_map_event_in_memory_by(|event| {
+            let event_id = event.event_id()?;
+            place.insert(event_id.to_owned(), place.len());
+            let ts = ts_of(event).unwrap_or_default();
+            match peek(event) {
+                Some(peek) if thread_root(&peek).is_some() => {
+                    if threads && let Some(root) = thread_root(&peek) {
+                        let own = peek.sender == user.as_str();
+                        let pushed = pushed(event, &peek);
+                        replies.push((root, event_id.to_owned(), ts, pushed, own));
+                    }
+                }
+                _ => {
+                    if main.is_none() {
+                        main = Some((event_id.to_owned(), ts));
+                    }
+                }
+            }
+            None::<()>
+        })
+        .await;
+    // Sent from here and newer than anything held: the end of the
+    // timeline, as v1.9.3's sent local echo was.
+    if let LatestEventValue::LocalHasBeenSent { event_id, value } = room.latest_event()
+        && !place.contains_key(&event_id)
+        && !holds(cache, &event_id).await
+    {
+        main = Some((event_id, value.timestamp.0.into()));
+    }
+    if !threads {
+        return main.map(|(event_id, _)| event_id);
+    }
+    let room_reads = reads_of(room, cache, &ReceiptThread::Unthreaded, user).await;
+    let mut candidates = Vec::new();
+    let mut seen = HashSet::new();
+    for (root, event_id, ts, _, _) in &replies {
+        if !seen.insert(root.clone()) {
+            continue;
+        }
+        let thread = ReceiptThread::Thread(root.clone());
+        let mut reads = room_reads.clone();
+        reads.extend(reads_of(room, cache, &thread, user).await);
+        let after = |reply: &OwnedEventId, reply_ts: u64| {
+            reads.iter().all(|(read, read_ts)| {
+                match (place.get(reply), place.get(read)) {
+                    // Newer in the timeline's order: nearer its end.
+                    (Some(reply), Some(read)) => reply < read,
+                    _ => read_ts.is_none_or(|read_ts| reply_ts > read_ts),
+                }
+            })
+        };
+        // The account's own latest reply reads the thread up to it.
+        let own_reply = replies
+            .iter()
+            .find(|(other, _, _, _, own)| other == root && *own)
+            .and_then(|(_, reply, ..)| place.get(reply).copied());
+        let notifies = replies.iter().any(|(other, reply, reply_ts, pushed, own)| {
+            other == root
+                && !own
+                && (pushed.notifications > 0 || pushed.mentions > 0)
+                && own_reply.is_none_or(|own| place.get(reply).is_some_and(|at| *at < own))
+                && after(reply, *reply_ts)
+        });
+        if notifies {
+            candidates.push((event_id.clone(), *ts));
+        }
+    }
+    // The newer by the timeline's order where both are held, by time where
+    // one is not (a local echo).
     let mut latest = main;
-    for (event_id, ts) in threads {
-        if latest.as_ref().is_none_or(|(_, newest)| ts > *newest) {
+    for (event_id, ts) in candidates {
+        let newer = match &latest {
+            None => true,
+            Some((newest, newest_ts)) => match (place.get(&event_id), place.get(newest)) {
+                (Some(candidate), Some(newest)) => candidate < newest,
+                _ => ts > *newest_ts,
+            },
+        };
+        if newer {
             latest = Some((event_id, ts));
         }
     }
     latest.map(|(event_id, _)| event_id)
 }
 
-/// What `read_target` chooses from, among the events this device holds:
-/// the latest event of the room's own timeline, in its order (whatever it
-/// is: a message, a change of state, the account's own message, which this
-/// device may have sent and the event cache not have yet), and the latest
-/// event, in its order, of each thread with something that notifies after
-/// where it was read (v1.9.3: a positive count of the thread's
-/// notifications or highlights). A thread was read up to the later of the
-/// account's receipt for the room as a whole and its own. Where the room is
-/// not held back to where it was read (`behind`), what lies in the gap is
-/// unknown: a thread with a reply after where it was read is taken too.
-/// Nothing is fetched.
-pub(crate) async fn read_target_of(
+/// The account's receipts of one kind (public and private), each with the
+/// time of its event where it is held, else the receipt's own time.
+async fn reads_of(
     room: &Room,
     cache: &RoomEventCache,
-    behind: bool,
-) -> Option<OwnedEventId> {
-    let mut main = cache
-        .rfind_map_event_in_memory_by(|event| {
-            let event_id = event.event_id()?;
-            if peek(event).is_some_and(|peek| thread_root(&peek).is_some()) {
-                return None;
-            }
-            Some((event_id.to_owned(), ts_of(event).unwrap_or_default()))
-        })
-        .await
-        .ok()
-        .flatten();
-    // Sent from here and newer than anything held: the end of the
-    // timeline, as v1.9.3's sent local echo was.
-    if let LatestEventValue::LocalHasBeenSent { event_id, value } = room.latest_event()
-        && !holds(cache, &event_id).await
-    {
-        main = Some((event_id, value.timestamp.0.into()));
-    }
-    // The thread replies held, newest first in the timeline's order.
-    let mut replies: Vec<(OwnedEventId, OwnedEventId, u64, Counts)> = Vec::new();
-    let _ = cache
-        .rfind_map_event_in_memory_by(|event| {
-            if let (Some(event_id), Some(peek)) = (event.event_id(), peek(event))
-                && let Some(root) = thread_root(&peek)
-            {
-                let ts = ts_of(event).unwrap_or_default();
-                replies.push((root, event_id.to_owned(), ts, pushed(event, &peek)));
-            }
-            None::<()>
-        })
-        .await;
-    let user = room.own_user_id();
-    let room_read = read_up_to(room, cache, &ReceiptThread::Unthreaded, user).await;
-    let mut threads = Vec::new();
-    let mut seen = HashSet::new();
-    for (root, event_id, ts, _) in &replies {
-        if !seen.insert(root.clone()) {
+    thread: &ReceiptThread,
+    user: &UserId,
+) -> Vec<(OwnedEventId, Option<u64>)> {
+    let mut reads = Vec::new();
+    for receipt_type in [ReceiptType::Read, ReceiptType::ReadPrivate] {
+        let Ok(Some((event_id, receipt))) =
+            room.load_user_receipt(receipt_type, thread, user).await
+        else {
             continue;
-        }
-        let thread = ReceiptThread::Thread(root.clone());
-        let read = room_read.max(read_up_to(room, cache, &thread, user).await);
-        let after = |reply_ts: u64| read.is_none_or(|read| reply_ts > read);
-        let notifies = replies.iter().any(|(other, _, reply_ts, pushed)| {
-            other == root && after(*reply_ts) && (pushed.notifications > 0 || pushed.mentions > 0)
-        });
-        if notifies || (behind && after(*ts)) {
-            threads.push((event_id.clone(), *ts));
-        }
+        };
+        let event_ts = match cache.find_event(&event_id).await {
+            Ok(Some(event)) => ts_of(&event),
+            _ => None,
+        };
+        reads.push((event_id, event_ts.or(receipt.ts.map(|ts| ts.0.into()))));
     }
-    read_target(main, threads)
+    reads
 }
 
 /// The fully-read marker as the room's own timeline places it: a marker on
 /// a thread reply (v1.9.3's Mark as Read puts it on the newest unread one)
-/// stands for the latest event of the room's own timeline at or before that
-/// reply, so that a room opened afterwards finds it among its events.
-pub(crate) async fn marker_in_main(cache: &RoomEventCache, marker: OwnedEventId) -> OwnedEventId {
+/// stands for the latest event of the room's own timeline before that
+/// reply in the timeline's order, so that a room opened afterwards finds it
+/// among its events. `None` when no such event is held: there is nothing
+/// in the room's own timeline to jump to.
+pub(crate) async fn marker_in_main(
+    cache: &RoomEventCache,
+    marker: OwnedEventId,
+) -> Option<OwnedEventId> {
     let Ok(Some(event)) = cache.find_event(&marker).await else {
-        return marker;
+        return Some(marker);
     };
     if !peek(&event).is_some_and(|peeked| thread_root(&peeked).is_some()) {
-        return marker;
+        return Some(marker);
     }
-    let at = ts_of(&event).unwrap_or_default();
+    let mut past = false;
     cache
         .rfind_map_event_in_memory_by(|event| {
             let event_id = event.event_id()?;
-            if peek(event).is_some_and(|peek| thread_root(&peek).is_some()) {
+            if event_id == marker {
+                past = true;
                 return None;
             }
-            (ts_of(event).unwrap_or_default() <= at).then(|| event_id.to_owned())
+            if !past || peek(event).is_some_and(|peek| thread_root(&peek).is_some()) {
+                return None;
+            }
+            Some(event_id.to_owned())
         })
         .await
         .ok()
         .flatten()
-        .unwrap_or(marker)
 }
 
 /// Up to where the account has read, as the time of the last event read: the
@@ -1391,12 +1473,24 @@ pub(super) fn sdk_counts(room: &Room) -> Counts {
 
 /// The homeserver's counts, each as it last gave it: a response that leaves
 /// one out changes nothing, a zero it gives clears it. Synapse's sliding
-/// sync gives none: they stay absent there.
+/// sync gives none: they stay absent there. A count is absent too once the
+/// read position the SDK counts from has moved past the one it was counted
+/// from onto a receipt of the account's (it read the room, here or
+/// elsewhere), until the homeserver gives it again from there: a stale count
+/// never comes back, not even when a late response gives it again. A message
+/// of the account's own moves nothing here (`ReadAt::passed_by`).
 pub(crate) fn server_counts(room: &Room) -> ServerUnread {
     let given = room.given_notification_counts();
+    let receipts = room.read_receipts();
+    let now = room.own_read_at();
+    let current = |count: Option<u64>, at: &matrix_sdk::sync::ReadAt| {
+        count
+            .filter(|_| !at.passed_by(&receipts, &now))
+            .map(clamp_u32)
+    };
     ServerUnread {
-        notifications: given.notification_count.map(clamp_u32),
-        highlights: given.highlight_count.map(clamp_u32),
+        notifications: current(given.notification_count, &given.notification_read_at),
+        highlights: current(given.highlight_count, &given.highlight_read_at),
     }
 }
 
@@ -1830,28 +1924,6 @@ mod tests {
                 .unwrap()
                 .cast_unchecked(),
         )
-    }
-
-    /// v1.9.3's choice, case by case: the room's own latest event, or an
-    /// unread thread's latest when it is newer; nothing without events.
-    #[test]
-    fn mark_as_read_targets_v1_9_3_s_event() {
-        let id = |id: &str| OwnedEventId::try_from(id).unwrap();
-        let main = Some((id("$last"), 20));
-        assert_eq!(read_target(main.clone(), []), Some(id("$last")));
-        assert_eq!(
-            read_target(main.clone(), [(id("$older-reply"), 10)]),
-            Some(id("$last"))
-        );
-        assert_eq!(
-            read_target(main.clone(), [(id("$reply"), 30), (id("$other"), 25)]),
-            Some(id("$reply"))
-        );
-        // At the same time, the room's own event stays.
-        assert_eq!(read_target(main, [(id("$same"), 20)]), Some(id("$last")));
-        // Only thread replies held.
-        assert_eq!(read_target(None, [(id("$reply"), 1)]), Some(id("$reply")));
-        assert_eq!(read_target(None, []), None);
     }
 
     #[test]

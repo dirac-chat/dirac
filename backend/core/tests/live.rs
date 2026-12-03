@@ -1474,6 +1474,7 @@ async fn spaces_list_their_children() {
         MarkRoomReadParams {
             room_id: room_id.clone(),
             private: false,
+            main_only: false,
         },
     )
     .await;
@@ -6110,6 +6111,7 @@ async fn unread_counts_follow_the_rules() {
     let read = |room_id: &str| MarkRoomReadParams {
         room_id: room_id.to_owned(),
         private: false,
+        main_only: false,
     };
     ui.request::<p::RoomMarkRead>(Some(&me), read(&yard)).await;
     ui.wait(rooms, "the room to be read", |r| {

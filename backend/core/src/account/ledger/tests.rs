@@ -316,6 +316,56 @@ impl Lab {
             .unwrap();
     }
 
+    /// A sync response delivered in a task of its own, given back once the
+    /// homeserver has answered it: taking it in waits for any count that
+    /// holds what the syncs applied (`Client::hold_applied_sync`).
+    async fn sync_aside(&mut self, rooms: Value) -> tokio::task::JoinHandle<()> {
+        self.pos += 1;
+        self.server
+            .mock_sync()
+            .ok_json(json!({ "next_batch": format!("s{}", self.pos), "rooms": rooms }))
+            .mock_once()
+            .mount()
+            .await;
+        let syncs = |requests: Vec<matrix_sdk::test_utils::wiremock::Request>| {
+            requests
+                .iter()
+                .filter(|request| request.url.path().ends_with("/sync"))
+                .count()
+        };
+        let before = syncs(self.server.server().received_requests().await.unwrap());
+        let client = self.client.clone();
+        let sync = tokio::spawn(async move {
+            client.sync_once(SyncSettings::default()).await.unwrap();
+        });
+        while syncs(self.server.server().received_requests().await.unwrap()) == before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // On to where it waits to take the answer in.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        sync
+    }
+
+    /// `sync_aside` with these events, the homeserver's counts and maybe a
+    /// receipt.
+    async fn sync_with_aside(
+        &mut self,
+        events: Vec<Value>,
+        server: (u64, u64),
+        receipt: Option<Value>,
+    ) -> tokio::task::JoinHandle<()> {
+        let room = json!({
+            "timeline": { "events": events, "limited": false },
+            "ephemeral": { "events": receipt.into_iter().collect::<Vec<_>>() },
+            "unread_notifications": {
+                "notification_count": server.0,
+                "highlight_count": server.1,
+            },
+        });
+        let rooms = json!({ "join": { self.room_id.as_str(): room } });
+        self.sync_aside(rooms).await
+    }
+
     /// A sync that brings these events and the homeserver's counts.
     async fn sync(&mut self, events: Vec<Value>, server: (u64, u64)) {
         self.sync_with(events, server, None, None).await;
@@ -619,7 +669,8 @@ async fn a_busy_room_recovers_after_every_gap() {
 }
 
 /// A thread reply read in its thread leaves the room's own count where it
-/// was, also while the room is behind.
+/// was, also while the room is behind, but for the thread's root, which
+/// reading the thread reads, as in v1.9.3.
 #[tokio::test]
 async fn reading_a_thread_leaves_the_rooms_own_count() {
     let mut lab = Lab::new().await;
@@ -628,15 +679,23 @@ async fn reading_a_thread_leaves_the_rooms_own_count() {
     let one = lab.message("$one");
     lab.sync(vec![root, reply, one], (3, 0)).await;
     assert_eq!(lab.count().await.counts, counts(3, 0));
-    // A gap unloads everything; the reply is read in its thread elsewhere.
+    // A gap unloads everything, and its history does not come; the reply
+    // is read in its thread elsewhere.
     let two = lab.message("$two");
-    lab.history("gap", vec![], None).await;
+    lab.book.pacer().set_open(false);
+    lab.endless_history().await;
     let receipt = lab.receipt("$reply", Some("$root"));
     lab.sync_with(vec![two], (3, 0), Some("gap"), Some(receipt))
         .await;
     lab.why = Why::Read;
     let counting = lab.count().await;
-    assert_eq!(counting.counts, counts(3, 0));
+    let ids: Vec<String> = counting
+        .entries
+        .iter()
+        .map(|entry| entry.id.to_string())
+        .collect();
+    assert_eq!(ids, ["$one", "$two"]);
+    assert_eq!(counting.counts, counts(2, 0), "{counting:?}");
     lab.assert_never_back();
 }
 
@@ -736,8 +795,9 @@ async fn receipt_change_during_limited_sync_keeps_unread_after_receipt() {
 
 /// A sync that brings a thread reply, a message after it and the account's
 /// receipt on that message, while a count has read the receipts but not yet
-/// looked at the events: the count does not take the reply as unread with
-/// the old receipt and the message as read with the new one.
+/// looked at the events: the sync waits for the count, which counts the room
+/// as it was, never the reply as unread by the old receipt and the message
+/// as read by the new one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_count_uses_the_same_whole_room_receipt_for_threads_and_main() {
     let mut lab = Lab::new().await;
@@ -759,10 +819,13 @@ async fn a_count_uses_the_same_whole_room_receipt_for_threads_and_main() {
     let reply = lab.reply("$reply", "$root");
     let after = lab.message("$after");
     let receipt = lab.receipt("$after", None);
-    lab.sync_with(vec![reply, after], (0, 0), None, Some(receipt))
+    let sync = lab
+        .sync_with_aside(vec![reply, after], (0, 0), Some(receipt))
         .await;
+    assert!(!sync.is_finished(), "a sync was taken in under a count");
     hold.go.notify_one();
     assert_eq!(held.await.unwrap().counts, counts(0, 0));
+    sync.await.unwrap();
     // The driver counts the room for the sync as well.
     tokio::time::sleep(Duration::from_millis(500)).await;
     driver.abort();
@@ -1772,7 +1835,7 @@ async fn mark_room_read_marks_the_newest_unread_thread_reply() {
     let (cache, _handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
     assert_eq!(
         crate::account::unread::marker_in_main(&cache, "$reply".try_into().unwrap()).await,
-        "$main"
+        Some("$main".try_into().unwrap())
     );
     // A newer message of the room's own and a newer reply in a thread read
     // already, by its own receipt.
@@ -1893,11 +1956,11 @@ async fn mark_room_read_sends_a_receipt_whatever_the_count_says() {
     );
 }
 
-/// A sync taken in while a count looks at the room moves its receipt: the
-/// count is done again from what that sync applied, and only that is
-/// published, never the count from before it.
+/// A sync that comes while a count looks at the room, and moves its receipt,
+/// waits for that count: it is published as of the syncs before, and the
+/// next count as of that sync.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_count_a_sync_overlaps_is_done_again_from_that_sync() {
+async fn a_sync_waits_for_a_count_looking_at_the_room() {
     let mut lab = Lab::new().await;
     let messages: Vec<Value> = (0..6).map(|i| lab.message(&format!("$m{i}"))).collect();
     lab.sync(messages, (6, 0)).await;
@@ -1911,12 +1974,14 @@ async fn a_count_a_sync_overlaps_is_done_again_from_that_sync() {
     let held = tokio::spawn(async move { book.count(&room, &rules).await });
     hold.reached.notified().await;
     let receipt = lab.receipt("$m0", None);
-    lab.sync_with(vec![], (5, 0), None, Some(receipt)).await;
+    let sync = lab.sync_with_aside(vec![], (5, 0), Some(receipt)).await;
+    assert!(!sync.is_finished(), "a sync was taken in under a count");
     hold.go.notify_one();
-    let counting = held.await.unwrap();
-    assert_eq!(counting.counts, counts(5, 0));
+    assert_eq!(held.await.unwrap().counts, counts(6, 0));
+    sync.await.unwrap();
+    assert_eq!(lab.count().await.counts, counts(5, 0));
     let publications = lab.book.publications.lock().unwrap().clone();
-    assert_eq!(publications, vec![counts(5, 0)]);
+    assert_eq!(publications, vec![counts(6, 0), counts(5, 0)]);
 }
 
 /// An edit of a read message by the account's friend that names the
@@ -2046,31 +2111,24 @@ async fn a_count_waiting_for_a_room_left_meanwhile_publishes_nothing() {
         tokio::task::yield_now().await;
     }
     drop(ledger);
-    // The account leaves; the driver forgets the room.
+    // The account leaves, in a sync that waits for the first count; the
+    // driver forgets the room.
     let me = lab.me();
-    lab.pos += 1;
-    lab.server
-        .mock_sync()
-        .ok_json(json!({
-            "next_batch": format!("s{}", lab.pos),
-            "rooms": { "leave": { lab.room_id.as_str(): {
-                "timeline": { "events": [{
-                    "type": "m.room.member", "state_key": me, "sender": me,
-                    "event_id": "$my-leave", "origin_server_ts": lab.ts + 1,
-                    "content": { "membership": "leave" },
-                }] },
-            } } },
-        }))
-        .mock_once()
-        .mount()
-        .await;
-    lab.client.sync_once(SyncSettings::default()).await.unwrap();
-    assert_ne!(lab.room().state(), matrix_sdk::RoomState::Joined);
+    let leave = json!({ "leave": { lab.room_id.as_str(): {
+        "timeline": { "events": [{
+            "type": "m.room.member", "state_key": me, "sender": me,
+            "event_id": "$my-leave", "origin_server_ts": lab.ts + 1,
+            "content": { "membership": "leave" },
+        }] },
+    } } });
+    let sync = lab.sync_aside(leave).await;
     let room_id = lab.room_id.clone();
     lab.book.forget(&room_id);
     hold.go.notify_one();
     first.await.unwrap();
     second.await.unwrap();
+    sync.await.unwrap();
+    assert_ne!(lab.room().state(), matrix_sdk::RoomState::Joined);
     assert!(
         lab.book.published(&room_id).is_none(),
         "a room left was published"
@@ -2261,7 +2319,9 @@ async fn a_zero_the_homeserver_gives_clears_its_count() {
 /// The room is read on another device up to a message this device does
 /// not hold: the stored receipt for the room as a whole moves, and the
 /// homeserver's counts drop to nothing with it. The room no longer shows
-/// the homeserver's old number.
+/// the homeserver's old number; the message held after the gap stays
+/// unread, since nothing tells whether the receipt's event is before it or
+/// after it.
 #[tokio::test]
 async fn a_read_elsewhere_clears_the_homeservers_count() {
     let mut lab = Lab::new().await;
@@ -2286,8 +2346,7 @@ async fn a_read_elsewhere_clears_the_homeservers_count() {
     lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
     lab.why = Why::Read;
     let counting = lab.count().await;
-    assert_eq!(counting.counts.mentions, 0, "{:?}", counting.counts);
-    assert!(counting.counts.messages < 3, "{:?}", counting.counts);
+    assert_eq!(counting.counts, counts(1, 0));
 }
 
 /// An edit by someone else of a read message this device no longer holds,
@@ -2572,7 +2631,7 @@ async fn a_count_waits_for_the_sync_being_taken_in() {
     assert_eq!(lab.count().await.counts, counts(1, 0));
     lab.book.publications.lock().unwrap().clear();
     // A sync is being taken in.
-    let held = lab.client.applying_sync();
+    let held = lab.client.applying_sync().await;
     let count = {
         let (book, room, rules) = (lab.book.clone(), lab.room(), lab.rules.clone());
         tokio::spawn(async move { book.count(&room, &rules).await })
@@ -2580,12 +2639,14 @@ async fn a_count_waits_for_the_sync_being_taken_in() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(!count.is_finished(), "counted while a sync was taken in");
     assert_eq!(lab.book.publications.lock().unwrap().len(), 0);
-    // It reads $one and brings $two.
+    // The next one reads $one and brings $two.
     let two = lab.message("$two");
     let receipt = lab.receipt("$one", None);
-    lab.sync_with(vec![two], (1, 0), None, Some(receipt)).await;
-    drop(held);
+    let sync = lab.sync_with_aside(vec![two], (1, 0), Some(receipt)).await;
+    held.commit();
     assert_eq!(count.await.unwrap().counts, counts(1, 0));
+    sync.await.unwrap();
+    assert_eq!(lab.count().await.counts, counts(1, 0));
     let publications = lab.book.publications.lock().unwrap().clone();
     assert!(
         publications.iter().all(|counts| counts.messages == 1),
@@ -2656,12 +2717,11 @@ async fn a_message_not_decrypted_yet_counts_once() {
 }
 
 /// Mark as Read on a device that holds nothing of the room but a thread
-/// reply that notifies nothing (the account's own, from another device):
-/// with the room held back to where it was read, nothing is unread and
-/// nothing is sent; with a gap before the reply, what the thread holds
-/// unread is unknown, and the receipt goes on that reply.
+/// reply of the account's own, across a gap: the reply notifies nothing, so
+/// no thread has anything unread to read, and nothing is sent, for one room
+/// or for a list of them.
 #[tokio::test]
-async fn mark_room_read_across_a_gap_takes_the_newest_thread_reply() {
+async fn mark_room_read_sends_nothing_for_an_own_thread_reply_across_a_gap() {
     let mut lab = Lab::new().await;
     lab.server
         .mock_send_read_markers()
@@ -2688,14 +2748,10 @@ async fn mark_room_read_across_a_gap_takes_the_newest_thread_reply() {
     crate::account::spaces::mark_read(&lab.room(), false, false)
         .await
         .unwrap();
-    assert_eq!(lab.read_markers().await, vec![]);
     crate::account::spaces::mark_read(&lab.room(), false, true)
         .await
         .unwrap();
-    assert_eq!(
-        lab.read_markers().await,
-        vec![(json!("$reply"), json!("$reply"))]
-    );
+    assert_eq!(lab.read_markers().await, vec![]);
 }
 
 /// The fully-read marker alone, moved on another device, reads the room's
@@ -2969,4 +3025,125 @@ async fn a_thread_receipt_reads_only_its_thread() {
     let counting = lab.count().await;
     assert_eq!(ids(&counting), ["$m", "$rb"]);
     assert_eq!(counting.unknown, Unknown::default());
+}
+
+/// v1.9.3's fixture as it gave it: the room's own timeline read by a receipt
+/// for it alone, held, and a mention in a thread this device has not
+/// loaded. Nothing tells which thread, so what the homeserver counts
+/// stands: a highlighted 1.
+#[tokio::test]
+async fn an_unloaded_thread_mention_shows_beside_a_receipt_for_the_rooms_own_timeline() {
+    let mut lab = Lab::new().await;
+    let message = lab.message("$m");
+    let receipt = lab.receipt("$m", Some("main"));
+    lab.sync_with(vec![message], (1, 1), Some("gap"), Some(receipt))
+        .await;
+    let counting = lab.count().await;
+    assert_eq!(
+        counting.unknown,
+        Unknown {
+            total: 1,
+            highlight: 1
+        },
+        "{:?}",
+        counting.entries
+    );
+    assert!(!counting.latest_unread);
+}
+
+/// A thread reply the homeserver counted, read by the thread's own receipt
+/// before the homeserver's counts change: the room shows nothing in its
+/// place, not the homeserver's old count as something unaccounted for.
+#[tokio::test]
+async fn a_thread_read_before_the_homeserver_counts_it_shows_nothing_in_its_place() {
+    let mut lab = Lab::new().await;
+    let root = lab.message("$root");
+    let receipt = lab.receipt("$root", Some("main"));
+    lab.sync_with(vec![root], (0, 0), Some("gap"), Some(receipt))
+        .await;
+    let reply = lab.reply("$reply", "$root");
+    lab.sync(vec![reply], (1, 0)).await;
+    let counting = lab.count().await;
+    let ids: Vec<String> = counting
+        .entries
+        .iter()
+        .map(|entry| entry.id.to_string())
+        .collect();
+    assert_eq!(ids, ["$reply"]);
+    assert_eq!(counting.unknown, Unknown::default());
+    // The thread is read; the next response leaves the counts out.
+    let receipt = lab.receipt("$reply", Some("$root"));
+    lab.sync_given(vec![], json!({}), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    let counting = lab.count().await;
+    assert!(counting.entries.is_empty(), "{:?}", counting.entries);
+    assert_eq!(counting.unknown, Unknown::default());
+    assert_eq!(counting.counts, counts(0, 0));
+    // The homeserver catches up.
+    lab.sync(vec![], (0, 0)).await;
+    let counting = lab.count().await;
+    assert_eq!(counting.unknown, Unknown::default());
+    assert_eq!(counting.counts, counts(0, 0));
+}
+
+/// Mark as Read, as v1.9.3 chose its target: a thread whose newest reply
+/// is the account's own was read with it, and gives no target; a reply
+/// after the room's own newest message in the timeline is the target even
+/// when its clock says it is older.
+#[tokio::test]
+async fn mark_room_read_goes_by_own_replies_and_by_the_timelines_order() {
+    let mut lab = Lab::new().await;
+    let a = lab.message("$a");
+    let b = lab.message("$b");
+    let receipt = lab.receipt("$b", None);
+    lab.sync_with(vec![a, b], (0, 0), None, Some(receipt)).await;
+    lab.server
+        .mock_send_read_markers()
+        .ok()
+        .named("read markers")
+        .mount()
+        .await;
+    let me = lab.me().to_string();
+    // Thread $a: a reply, then the account's own; then the room's own
+    // newest message.
+    let friends = lab.reply("$friends", "$a");
+    let mut mine = lab.reply("$mine", "$a");
+    mine["sender"] = json!(me);
+    let main = lab.message("$main");
+    lab.sync(vec![friends, mine, main], (1, 0)).await;
+    lab.count().await;
+    crate::account::spaces::mark_read(&lab.room(), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        lab.read_markers().await,
+        vec![(json!("$main"), json!("$main"))]
+    );
+    // Thread $b: a reply after the room's newest message, stamped earlier.
+    let mut late = lab.reply("$late", "$b");
+    late["origin_server_ts"] = json!(1);
+    lab.sync(vec![late], (1, 0)).await;
+    lab.count().await;
+    crate::account::spaces::mark_read(&lab.room(), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        lab.read_markers().await[1..],
+        [(json!("$late"), json!("$late"))]
+    );
+}
+
+/// A marker on a thread reply with nothing of the room's own timeline held
+/// before it (its root is beyond a gap): the room's details give no place
+/// to jump to.
+#[tokio::test]
+async fn a_marker_on_a_reply_with_nothing_before_it_has_no_place() {
+    let mut lab = Lab::with_join(false).await;
+    let reply = lab.reply("$reply", "$far-root");
+    lab.sync_with(vec![reply], (1, 0), Some("gap"), None).await;
+    let (cache, _handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
+    assert_eq!(
+        crate::account::unread::marker_in_main(&cache, "$reply".try_into().unwrap()).await,
+        None
+    );
 }

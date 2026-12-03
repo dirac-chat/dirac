@@ -829,7 +829,13 @@ export type MarkRoomReadParams = { roomId: string,
 /**
  * Send a private read receipt instead of a public one.
  */
-private: boolean, };
+private: boolean,
+/**
+ * Mark the room's own timeline read, up to its latest event, whatever
+ * its threads hold: what marking a whole list of rooms read does. A
+ * single room is marked read with its threads too.
+ */
+mainOnly: boolean, };
 
 /**
  * A kind of message that names the user.

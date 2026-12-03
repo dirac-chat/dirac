@@ -45,7 +45,7 @@ use matrix_sdk_ui::timeline::{
 };
 use serde_json::{Value, json};
 
-use super::{Active, ledger::Viewing};
+use super::Active;
 use crate::{
     conn::Emitter,
     error::{Context, Result},
@@ -69,14 +69,16 @@ struct Key {
 }
 
 /// A built timeline, by what it was built for.
-type Built = (Key, Arc<SdkTimeline>, Option<Viewing>);
+type Built = (Key, Arc<SdkTimeline>);
 
 #[derive(Default)]
 pub(crate) struct Timelines {
-    /// The timelines built, with what keeps the unread counts from paging a
-    /// room back while it has a live timeline: the timeline pages it back
-    /// itself, and two of them paging one room back at once were seen to
-    /// leave the timeline without its newest events.
+    /// The timelines built. The unread counts page a room back only while
+    /// no timeline of it pages it back too (two of them paging one room back
+    /// at once were seen to leave the timeline without its newest events):
+    /// not while the room is open (`timeline_stream`), nor while a timeline
+    /// is readied (`warm`). A built timeline nobody shows pages nothing, so
+    /// it does not hold the counts' history back.
     built: tokio::sync::Mutex<VecDeque<Built>>,
     /// The JSON of events this device sent, by transaction ID, for showing
     /// their local echoes exactly as sent.
@@ -704,7 +706,6 @@ impl Active {
         }
         let timeline = Arc::new(builder.build().await.context("opening the timeline")?);
 
-        let viewing = matches!(focus, Focus::Live).then(|| self.book.pacer().viewing(&room_id));
         built.push_back((
             Key {
                 room_id,
@@ -712,7 +713,6 @@ impl Active {
                 show_hidden,
             },
             timeline.clone(),
-            viewing,
         ));
         // Drop the least recently used timelines nothing holds any more.
         let mut excess = built.len().saturating_sub(KEPT);
