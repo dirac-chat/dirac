@@ -472,7 +472,7 @@ streams! {
     "room" => RoomStream(RoomParams) -> Shape::Value, RoomDetails, Account;
     "timeline" => Timeline(TimelineParams) -> Shape::List, TimelineItem, Account;
     /// The threads of a room. No snapshot comes before the homeserver has
-    /// answered for its list of threads, or failed to.
+    /// answered for its list of threads, failed to, or taken 15 seconds.
     "threads" => Threads(RoomParams) -> Shape::Keyed { key: "rootId" }, RoomThread, Account;
     "members" => Members(RoomParams) -> Shape::Keyed { key: "userId" }, Member, Account;
     /// Every state event of one type in a room.

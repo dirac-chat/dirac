@@ -45,6 +45,10 @@ const LISTED: u32 = 30;
 /// How many of a thread's newest replies are asked for when every reply the
 /// stream knows of was removed.
 const REFETCHED: u32 = 20;
+/// How long the first list waits for the homeserver's list of threads. On
+/// desktop and Android the SDK retries a failing homeserver for minutes; the
+/// list shows what the device holds instead.
+const LIST_PATIENCE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// What the stream knows of one thread besides what the event cache holds.
 #[derive(Default)]
@@ -435,7 +439,11 @@ impl Active {
             limit: Some(LISTED.into()),
             ..Default::default()
         };
-        match room.list_threads(options).await {
+        match matrix_sdk::timeout::timeout(room.list_threads(options), LIST_PATIENCE)
+            .await
+            .map_err(|_| "no answer in time".to_owned())
+            .and_then(|listed| listed.map_err(|error| error.to_string()))
+        {
             Ok(list) => {
                 for root in list.chunk {
                     let Some(id) = root.event_id().map(ToOwned::to_owned) else {
