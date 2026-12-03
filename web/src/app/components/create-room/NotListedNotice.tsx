@@ -1,8 +1,13 @@
 import React, { useCallback } from 'react';
+import { atom } from 'jotai';
 import { Box, Button, color, Icon, Icons, Spinner, Text } from 'folds';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { listInSpace, NotListedError } from './utils';
+import { useAlive } from '../../hooks/useAlive';
+import { listAgain, NotListedError } from './utils';
+
+/** Rooms created after their form was closed that their space did not take. */
+export const unlistedRoomsAtom = atom<NotListedError[]>([]);
 
 /**
  * Says that a room was created but is not in its space, and lists it there
@@ -17,11 +22,12 @@ export function NotListedNotice({
 }) {
   const command = useCommand();
   const userId = useAccount();
+  const alive = useAlive();
   const [state, list] = useAsyncCallback(
-    useCallback(async () => {
-      await listInSpace(command, error.parentId, error.roomId, userId);
-      onListed(error.roomId);
-    }, [command, error, userId, onListed])
+    useCallback(
+      () => listAgain(command, error, userId, alive, onListed),
+      [command, error, userId, alive, onListed]
+    )
   );
   const listing = state.status === AsyncStatus.Loading;
 

@@ -13,6 +13,7 @@ import {
   Text,
   TextArea,
 } from 'folds';
+import { useSetAtom } from 'jotai';
 import { SettingTile } from '../../components/setting-tile';
 import { SequenceCard } from '../../components/sequence-card';
 import {
@@ -29,8 +30,10 @@ import { useCapabilities } from '../../hooks/useCapabilities';
 import { useAlive } from '../../hooks/useAlive';
 import { ErrorCode } from '../../cs-errorcode';
 import {
+  keepUnlisted,
   NotListedError,
   NotListedNotice,
+  unlistedRoomsAtom,
   AdditionalCreatorInput,
   createRoom,
   CreateRoomAliasInput,
@@ -76,6 +79,11 @@ export function CreateRoomForm({
   const command = useCommand();
   const ownUserId = useAccount();
   const alive = useAlive();
+  const setUnlisted = useSetAtom(unlistedRoomsAtom);
+  const keepForLobby = useCallback(
+    (failure: NotListedError) => setUnlisted((kept) => [...kept, failure]),
+    [setUnlisted]
+  );
 
   const capabilities = useCapabilities();
   const roomVersions = capabilities['m.room_versions'];
@@ -162,7 +170,7 @@ export function CreateRoomForm({
           onCreate?.(roomId);
         }
       })
-      .catch(() => undefined);
+      .catch((failure) => keepUnlisted(failure, alive(), keepForLobby));
   };
 
   return (

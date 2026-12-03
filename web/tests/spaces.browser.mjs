@@ -113,11 +113,23 @@ const run = async (page) => {
   assert.ok(added.via?.includes(me.server), `the child names a server: ${JSON.stringify(added)}`);
   assert.equal(added.auto_join, false);
 
-  // A room is created inside the space and listed in it.
+  // A room is created inside the space. The space refuses it at first: the
+  // form says so, offers to add it again, and does not create it twice.
+  const controls = (values) =>
+    page.evaluate((next) => {
+      // @ts-expect-error: the test's own control, set up below
+      Object.assign(window.spaceControls, next);
+    }, values);
+  await controls({ refuseLinks: 1 });
   await button('Add Room', root).click();
   await menuItem('Chat Room').click();
   await page.locator('input[name="nameInput"]').fill('Galley');
   await button('Create').click();
+  const notListed = page.getByTestId('not-listed');
+  await notListed.waitFor(PATIENCE);
+  assert.ok(await button('Create').isDisabled(), 'the room is not created twice');
+  await button('Add It to the Space Again', notListed).click();
+  await page.locator('input[name="nameInput"]').waitFor({ state: 'detached', ...PATIENCE });
   const galleyCard = lobby.getByTestId('lobby-room').filter({ hasText: 'Galley' });
   await galleyCard.waitFor(PATIENCE);
   const galley = await galleyCard.getAttribute('data-lobby-id');
@@ -331,6 +343,26 @@ const run = async (page) => {
   await page.keyboard.press('Escape');
   await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
 
+  // A room whose form was closed before it was created, and that the space
+  // refuses, is offered again in the space's lobby.
+  await page.goto(lobbyPath(fleet));
+  await controls({ refuseLinks: 1, holdCreate: true });
+  await button('Add Room', card(fleet)).click(PATIENCE);
+  await menuItem('Chat Room').click();
+  await page.locator('input[name="nameInput"]').fill('Pantry');
+  await button('Create').click();
+  await page.keyboard.press('Escape');
+  await page.locator('input[name="nameInput"]').waitFor({ state: 'detached', ...PATIENCE });
+  await controls({ holdCreate: false });
+  const kept = lobby.getByTestId('not-listed');
+  await kept.waitFor(PATIENCE);
+  await button('Add It to the Space Again', kept).click();
+  await kept.waitFor({ state: 'detached', ...PATIENCE });
+  const pantryCard = lobby.getByTestId('lobby-room').filter({ hasText: 'Pantry' });
+  await pantryCard.waitFor(PATIENCE);
+  const pantry = await pantryCard.getAttribute('data-lobby-id');
+  assert.ok((await child(fleet, pantry))?.via?.length > 0, 'the kept room is a child of the space');
+
   // With the developer tools turned on, the space's menu opens its timeline.
   await page.evaluate(() => {
     const stored = JSON.parse(localStorage.getItem('settings') ?? '{}');
@@ -490,10 +522,30 @@ try {
     // @ts-expect-error: a test's own control on the page
     window.holdRoomDetails = hold;
     const held = new Map();
+    // How many space links the homeserver is made to refuse, by sending
+    // them to a room that does not exist, and whether room creation is held
+    // back for a while.
+    const controls = { refuseLinks: 0, holdCreate: false };
+    // @ts-expect-error: a test's own control on the page
+    window.spaceControls = controls;
     const watch = (proto) => {
       const send = proto.postMessage;
       // eslint-disable-next-line no-param-reassign, func-names
-      proto.postMessage = function (message, ...rest) {
+      proto.postMessage = function (sent, ...rest) {
+        let message = sent;
+        if (
+          message?.t === 'req' &&
+          message.method === 'room.setState' &&
+          message.params?.type === 'm.space.child' &&
+          controls.refuseLinks > 0
+        ) {
+          controls.refuseLinks -= 1;
+          message = { ...message, params: { ...message.params, roomId: '!refused:invalid' } };
+        }
+        if (message?.t === 'req' && message.method === 'room.create' && controls.holdCreate) {
+          setTimeout(() => send.call(this, message, ...rest), 3000);
+          return undefined;
+        }
         if (message?.t === 'sub') open.set(message.id, message);
         if (message?.t === 'unsub') open.delete(message.id);
         if (message?.t === 'sub' && message.stream === 'room' && hold.has(message.params?.roomId)) {

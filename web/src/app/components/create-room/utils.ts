@@ -44,6 +44,34 @@ export const listInSpace = async (
   });
 };
 
+/**
+ * Lists a room in its space again after it was left out, and says so through
+ * `onListed` only while the dialog that asked is still open: a dialog opened
+ * since then is not its to close.
+ */
+export const listAgain = async (
+  command: RunCommand,
+  error: NotListedError,
+  ownUserId: string,
+  open: () => boolean,
+  onListed: (roomId: string) => void
+): Promise<void> => {
+  await listInSpace(command, error.parentId, error.roomId, ownUserId);
+  if (open()) onListed(error.roomId);
+};
+
+/**
+ * A room created after its form was closed, but left out of its space, is
+ * kept for the space's lobby to say so and offer to add it again.
+ */
+export const keepUnlisted = (
+  error: unknown,
+  open: boolean,
+  keep: (error: NotListedError) => void
+): void => {
+  if (!open && error instanceof NotListedError) keep(error);
+};
+
 type StateEventInit = { type: string; state_key: string; content: Record<string, unknown> };
 
 export const createRoomCreationContent = (

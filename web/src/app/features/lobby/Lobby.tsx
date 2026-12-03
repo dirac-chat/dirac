@@ -4,6 +4,7 @@ import { Box, Chip, Icon, IconButton, Icons, Line, Scroll, Spinner, Text, config
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useAtom, useAtomValue } from 'jotai';
 import { useNavigate } from 'react-router-dom';
+import { NotListedNotice, unlistedRoomsAtom } from '../../components/create-room';
 import { Page, PageContent, PageContentCenter, PageHeroSection } from '../../components/page';
 import {
   GetJoinedRoom,
@@ -418,6 +419,17 @@ export function Lobby() {
     )
   );
   const reorderingRoom = reorderRoomState.status === AsyncStatus.Loading;
+  // Rooms created in a space on this page after their form was closed, that
+  // the space did not take.
+  const [unlisted, setUnlisted] = useAtom(unlistedRoomsAtom);
+  const unlistedHere = useMemo(
+    () => unlisted.filter((failure) => hierarchy.some((i) => i.space.roomId === failure.parentId)),
+    [unlisted, hierarchy]
+  );
+  const dropUnlisted = useCallback(
+    (roomId: string) => setUnlisted((kept) => kept.filter((failure) => failure.roomId !== roomId)),
+    [setUnlisted]
+  );
   const reordering = reorderingRoom || reorderingSpace;
   // A failed change shows at the place it was dropped, where the user is looking.
   const [dropFailure, setDropFailure] = useState<DropFailure>();
@@ -526,6 +538,13 @@ export function Lobby() {
                 >
                   <PageHeroSection ref={heroSectionRef} style={{ paddingTop: 0 }}>
                     <LobbyHero />
+                    {unlistedHere.map((failure) => (
+                      <NotListedNotice
+                        key={failure.roomId}
+                        error={failure}
+                        onListed={dropUnlisted}
+                      />
+                    ))}
                   </PageHeroSection>
                   {vItems.map((vItem) => {
                     const item = hierarchy[vItem.index];

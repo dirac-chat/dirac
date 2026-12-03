@@ -3,7 +3,7 @@ import test from 'node:test';
 import { BackendError } from '../../../backend/client';
 import type { RunCommand } from '../../../backend/hooks';
 import { CreateRoomAccess } from './types';
-import { createRoom, listInSpace, NotListedError } from './utils';
+import { createRoom, keepUnlisted, listAgain, listInSpace, NotListedError } from './utils';
 
 type Call = { method: string; params: Record<string, unknown> };
 
@@ -79,4 +79,36 @@ test('listing it again leaves a link someone already made as it is', async () =>
     calls.some((call) => call.method === 'room.setState'),
     false
   );
+});
+
+test('a retry that ends after its dialog was closed closes nothing', async () => {
+  const { command } = homeserver({});
+  const failure = new NotListedError('!new', '!guild', new Error('M_FORBIDDEN'));
+  const closed: string[] = [];
+  await listAgain(
+    command,
+    failure,
+    '@me:example.org',
+    () => false,
+    (roomId) => closed.push(roomId)
+  );
+  assert.equal(closed.length, 0);
+  await listAgain(
+    command,
+    failure,
+    '@me:example.org',
+    () => true,
+    (roomId) => closed.push(roomId)
+  );
+  assert.deepEqual(closed, ['!new']);
+});
+
+test('a room left out of its space after its form was closed is kept for the lobby', () => {
+  const failure = new NotListedError('!new', '!guild', new Error('M_FORBIDDEN'));
+  const kept: NotListedError[] = [];
+  keepUnlisted(failure, true, (error) => kept.push(error));
+  keepUnlisted(new Error('M_FORBIDDEN'), false, (error) => kept.push(error));
+  assert.equal(kept.length, 0);
+  keepUnlisted(failure, false, (error) => kept.push(error));
+  assert.deepEqual(kept, [failure]);
 });
