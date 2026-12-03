@@ -29,6 +29,7 @@ use eyeball::SharedObservable;
 use futures_util::StreamExt;
 use matrix_sdk::{
     event_handler::RawEvent,
+    executor::spawn,
     ruma::{
         MilliSecondsSinceUnixEpoch, RoomId,
         events::{AnyGlobalAccountDataEvent, GlobalAccountDataEventType},
@@ -1180,6 +1181,24 @@ fn writers_of(content: Option<&Value>) -> HashSet<String> {
 /// as the account is logged in. `updates` is subscribed to before anything
 /// is sent.
 pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<SendQueueUpdate>) {
+    // The send queue's channel holds few updates, and a journal write takes
+    // a while: they are taken off it at once, so that none is missed.
+    let (forward, mut sends) = mpsc::unbounded_channel::<SendQueueUpdate>();
+    spawn(async move {
+        loop {
+            match updates.recv().await {
+                Ok(update) => {
+                    if forward.send(update).is_err() {
+                        return;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(missed)) => {
+                    tracing::warn!(missed, "missed sends while learning the emoji used");
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
     active.load_journal().await;
 
     // Journals and the index arriving from other devices.
@@ -1216,22 +1235,24 @@ pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<Se
             }
         };
         tokio::select! {
-            update = updates.recv() => match update {
-                Ok(update) => {
-                    let changed = active.emoji.state.lock().unwrap().observe(
+            update = sends.recv() => {
+                let Some(update) = update else {
+                    return;
+                };
+                let mut changed = false;
+                for update in std::iter::once(update).chain(std::iter::from_fn(|| sends.try_recv().ok())) {
+                    changed |= active.emoji.state.lock().unwrap().observe(
                         &update.room_id,
                         &update.update,
                         now_ms(),
                     );
-                    if changed {
-                        active.emoji.publish();
-                        active.store_journal().await;
-                        write_after.get_or_insert(WRITE_DELAY);
-                    }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
-                Err(broadcast::error::RecvError::Closed) => return,
-            },
+                if changed {
+                    active.emoji.publish();
+                    active.store_journal().await;
+                    write_after.get_or_insert(WRITE_DELAY);
+                }
+            }
             () = active.emoji.changed.notified() => {
                 active.store_journal().await;
                 write_after.get_or_insert(WRITE_DELAY);
