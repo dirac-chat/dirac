@@ -2,15 +2,19 @@
 //! `incomingCalls` stream, and declining them.
 //!
 //! Element Call rings with an RTC notification of type `ring` when it starts a
-//! call in a direct chat. Only a ring in a direct chat with its sender, the
-//! only other member, is taken in, and only while it has not run out, was
-//! not declined, is not older than the room's ring, and its sender has not
-//! rung the room too often lately; nothing is done for any other. A ring is
-//! live while all of these hold: its lifetime has not run out; its sender is
-//! in the room's call; the account is not in that call from any device;
-//! nobody of the account's declined it; its sender is not ignored; and the
-//! room is not muted. A ring the account answered, declined or that ran out
-//! never rings again.
+//! call in a direct chat. The ring refers to the caller's call membership:
+//! it belongs to that call, and to no later one. Only a ring in a direct chat
+//! with its sender, the only other member, is taken in, and only while it
+//! has not run out, was not declined, is newer than the room's last ring and
+//! than the account's last answer there, and its sender has not rung the
+//! room too often lately; nothing is done for any other. A ring is live while
+//! all of these hold: its lifetime has not run out; the room is still a
+//! direct chat with its sender alone; the membership it refers to is in the
+//! room's call (who is in a call is `call_members`' one answer); the account
+//! is not in that call from any device, and no device of it joined since the
+//! ring; nobody of the account's declined it; its sender is not ignored; and
+//! the room is not muted. A ring the account answered, declined or that ran
+//! out never rings again.
 //!
 //! Rings come from the events of the syncs after the first, as notifications
 //! do (`notifications::announce`), encrypted ones once they can be read. Push
@@ -47,7 +51,7 @@ use matrix_sdk::{
 use serde::Deserialize;
 use tokio::sync::Notify;
 
-use super::Active;
+use super::{Active, call_members, membership::MEMBERSHIP};
 use crate::{
     conn::Emitter,
     error::{Context, Result},
@@ -86,6 +90,8 @@ struct Candidate {
     seen_ts: u64,
     /// Its place in the room, as the homeserver dated it.
     origin_ts: u64,
+    /// The call membership of the caller's that it rings for.
+    call: Option<OwnedEventId>,
 }
 
 #[derive(Default)]
@@ -99,13 +105,19 @@ pub(crate) struct Rings {
     rung: Mutex<HashMap<(OwnedRoomId, OwnedUserId), VecDeque<u64>>>,
     /// The rooms being readied for a ring.
     warming: Mutex<HashSet<OwnedRoomId>>,
+    /// Per room, the place of its newest ring or of the account's last
+    /// answer there, whichever is later, with when it was seen: a ring from
+    /// before never rings, also once the ring that came after it is gone.
+    floor: Mutex<HashMap<OwnedRoomId, (u64, u64)>>,
 }
 
 /// What the live check needs of a ring's room.
 struct RoomFacts {
     joined: bool,
-    has_call: bool,
-    participants: Vec<OwnedUserId>,
+    /// Still a direct chat with the ring's sender alone.
+    direct: bool,
+    /// Who is in the room's call: each device's user and membership event.
+    in_call: Vec<(OwnedUserId, Option<OwnedEventId>)>,
     muted: bool,
 }
 
@@ -133,12 +145,24 @@ fn verdict(
     let Some(room) = room else {
         return Verdict::Gone;
     };
-    // Answered on a device of the account's: leaving that call again does
-    // not bring the ring back.
-    if room.participants.iter().any(|user| user == own) {
+    if !room.direct {
         return Verdict::Gone;
     }
-    if !room.has_call || !room.participants.contains(&candidate.sender) {
+    // Answered on a device of the account's: leaving that call again does
+    // not bring the ring back.
+    if room.in_call.iter().any(|(user, _)| user == own) {
+        return Verdict::Gone;
+    }
+    // The caller's call, the one the ring refers to; a ring that refers to
+    // none rings for the caller being in the call.
+    let rings_for = |(user, event): &(OwnedUserId, Option<OwnedEventId>)| {
+        *user == candidate.sender
+            && candidate
+                .call
+                .as_ref()
+                .is_none_or(|call| event.as_ref() == Some(call))
+    };
+    if !room.in_call.iter().any(rings_for) {
         // The call may not show yet; once it should, the call is over.
         return if now.saturating_sub(candidate.seen_ts) > CALL_GRACE_MS {
             Verdict::Gone
@@ -158,6 +182,8 @@ struct Head {
     #[serde(rename = "type")]
     event_type: String,
     sender: OwnedUserId,
+    #[serde(default)]
+    origin_server_ts: u64,
 }
 
 #[derive(Deserialize)]
@@ -198,6 +224,14 @@ impl Rings {
             }
             return None;
         }
+        if head.event_type == MEMBERSHIP {
+            // Joined from a device of the account's: the rings there are
+            // answered, however soon it leaves again.
+            if head.sender == own && joins_call(raw) {
+                self.answered(room_id, head.origin_server_ts, now);
+            }
+            return None;
+        }
         if !RING_TYPES.contains(&head.event_type.as_str()) || head.sender == own {
             return None;
         }
@@ -214,12 +248,17 @@ impl Rings {
             return None;
         }
         let mut candidates = self.candidates.lock().unwrap();
-        if candidates.iter().any(|c| {
-            c.event_id == candidate.event_id
-                // An older ring read after a newer one (decrypted late) does
-                // not take its place.
-                || (c.room_id == candidate.room_id && c.origin_ts > candidate.origin_ts)
-        }) {
+        // An older ring read after a newer one (decrypted late), or after
+        // the account answered there, does not ring: also once the newer one
+        // is gone.
+        if candidates.iter().any(|c| c.event_id == candidate.event_id)
+            || self
+                .floor
+                .lock()
+                .unwrap()
+                .get(&candidate.room_id)
+                .is_some_and(|(floor, _)| candidate.origin_ts <= *floor)
+        {
             return None;
         }
         {
@@ -234,12 +273,49 @@ impl Rings {
             times.push_back(now);
         }
         let sender = candidate.sender.clone();
+        self.raise_floor(&candidate.room_id, candidate.origin_ts, now);
         // One ring per room, the latest: a call started again rings once.
         candidates.retain(|c| c.room_id != candidate.room_id);
         candidates.push(candidate);
         drop(candidates);
         self.changed.notify_one();
         Some(sender)
+    }
+
+    /// Whether a room starts being readied for a ring: not while it is.
+    fn start_warming(&self, room_id: &RoomId) -> bool {
+        self.warming.lock().unwrap().insert(room_id.to_owned())
+    }
+
+    /// A room was readied: the time its call has to show counts from now,
+    /// however long readying it took.
+    fn warmed(&self, room_id: &RoomId, now: u64) {
+        self.warming.lock().unwrap().remove(room_id);
+        for candidate in self.candidates.lock().unwrap().iter_mut() {
+            if candidate.room_id == room_id {
+                candidate.seen_ts = candidate.seen_ts.max(now);
+            }
+        }
+        self.changed.notify_one();
+    }
+
+    fn raise_floor(&self, room_id: &RoomId, origin_ts: u64, now: u64) {
+        let mut floor = self.floor.lock().unwrap();
+        let entry = floor.entry(room_id.to_owned()).or_insert((0, now));
+        if origin_ts >= entry.0 {
+            *entry = (origin_ts, now);
+        }
+    }
+
+    /// A device of the account's joined the room's call: what rings there
+    /// is answered, and an older ring read later does not ring.
+    fn answered(&self, room_id: &RoomId, origin_ts: u64, now: u64) {
+        self.raise_floor(room_id, origin_ts, now);
+        self.candidates
+            .lock()
+            .unwrap()
+            .retain(|c| !(c.room_id == room_id && c.origin_ts <= origin_ts));
+        self.changed.notify_one();
     }
 
     /// Takes a ring back: its sender is ignored.
@@ -268,29 +344,38 @@ impl Rings {
             times.retain(|t| now.saturating_sub(*t) < RING_WINDOW_MS);
             !times.is_empty()
         });
+        // A ring from before a floor this old has run out anyway.
+        self.floor
+            .lock()
+            .unwrap()
+            .retain(|_, (_, seen)| now.saturating_sub(*seen) < 2 * MAX_RING_MS);
     }
 
-    /// Works out which rings are live, and forgets the ones that cannot
-    /// ring again.
-    fn recheck(&self, active: &Active, ignored: &HashSet<OwnedUserId>, now: u64) {
-        let rules = active.rules();
+    /// Works out which rings are live from what their rooms are like, and
+    /// forgets the ones that cannot ring again.
+    fn recheck(
+        &self,
+        own: &UserId,
+        facts: &HashMap<(OwnedRoomId, OwnedUserId), RoomFacts>,
+        ignored: &HashSet<OwnedUserId>,
+        now: u64,
+    ) {
         self.forget_old_declines(now);
         let declined = self.declined.lock().unwrap().clone();
+        let warming = self.warming.lock().unwrap().clone();
         let mut candidates = self.candidates.lock().unwrap();
         let mut live = Vec::new();
         candidates.retain(|c| {
-            let facts = active.client.get_room(&c.room_id).map(|room| RoomFacts {
-                joined: room.state() == RoomState::Joined,
-                has_call: room.has_active_room_call(),
-                participants: room.active_room_call_participants(),
-                muted: rules
-                    .room(c.room_id.as_str())
-                    .is_some_and(|rule| rule.muted),
-            });
+            // Its room's call may not show before the room is ready.
+            let now = if warming.contains(&c.room_id) {
+                now.min(c.seen_ts)
+            } else {
+                now
+            };
             match verdict(
                 c,
-                facts.as_ref(),
-                &active.user_id,
+                facts.get(&(c.room_id.clone(), c.sender.clone())),
+                own,
                 declined.contains_key(&c.event_id),
                 ignored.contains(&c.sender),
                 now,
@@ -318,6 +403,47 @@ impl Rings {
     }
 }
 
+#[derive(Deserialize)]
+struct RingContent {
+    #[serde(rename = "m.relates_to")]
+    relates_to: Option<Reference>,
+}
+
+/// Whether a call membership event joins the room's call, as everyone
+/// reading it counts it.
+fn joins_call(raw: &Raw<AnySyncTimelineEvent>) -> bool {
+    let Ok(event) = raw.deserialize_as_unchecked::<serde_json::Value>() else {
+        return false;
+    };
+    !call_members::call_devices(&[event], |_| true).is_empty()
+}
+
+/// What a ring's room is like, for the live check.
+async fn room_facts(active: &Active, room_id: &RoomId, sender: &UserId) -> Option<RoomFacts> {
+    let room = active.client.get_room(room_id)?;
+    let in_call = call_members::devices_in(&room)
+        .await
+        .into_iter()
+        .filter_map(|device| {
+            Some((
+                OwnedUserId::try_from(device.user_id).ok()?,
+                device
+                    .event_id
+                    .and_then(|id| OwnedEventId::try_from(id).ok()),
+            ))
+        })
+        .collect();
+    Some(RoomFacts {
+        joined: room.state() == RoomState::Joined,
+        direct: one_to_one(&room, sender),
+        in_call,
+        muted: active
+            .rules()
+            .room(room_id.as_str())
+            .is_some_and(|rule| rule.muted),
+    })
+}
+
 /// A ring, if the event is one that can ring.
 fn candidate(room_id: &RoomId, raw: &Raw<AnySyncTimelineEvent>, now: u64) -> Option<Candidate> {
     let event = raw
@@ -337,7 +463,14 @@ fn candidate(room_id: &RoomId, raw: &Raw<AnySyncTimelineEvent>, now: u64) -> Opt
         .expiration_ts(event.origin_server_ts, None)
         .get()
         .into();
+    let call = raw
+        .get_field::<RingContent>("content")
+        .ok()
+        .flatten()
+        .and_then(|content| content.relates_to)
+        .map(|reference| reference.event_id);
     Some(Candidate {
+        call,
         room_id: room_id.to_owned(),
         event_id: event.event_id,
         sender: event.sender,
@@ -364,20 +497,24 @@ pub(crate) async fn rings_task(active: Weak<Active>, rings: Arc<Rings>) {
             let Some(active) = active.upgrade() else {
                 return;
             };
-            let senders: HashSet<OwnedUserId> = rings
+            let rooms: HashSet<(OwnedRoomId, OwnedUserId)> = rings
                 .candidates
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|c| c.sender.clone())
+                .map(|c| (c.room_id.clone(), c.sender.clone()))
                 .collect();
             let mut ignored = HashSet::new();
-            for sender in senders {
+            let mut facts = HashMap::new();
+            for (room_id, sender) in rooms {
                 if active.client.is_user_ignored(&sender).await {
-                    ignored.insert(sender);
+                    ignored.insert(sender.clone());
+                }
+                if let Some(found) = room_facts(&active, &room_id, &sender).await {
+                    facts.insert((room_id, sender), found);
                 }
             }
-            rings.recheck(&active, &ignored, now());
+            rings.recheck(&active.user_id, &facts, &ignored, now());
         }
         // A change that came during the check left a permit: nothing is missed.
         if rings.candidates.lock().unwrap().is_empty() {
@@ -444,13 +581,7 @@ pub(crate) fn observe(active: &Arc<Active>, room_id: &RoomId, raw: &Raw<AnySyncT
     else {
         return;
     };
-    if !active
-        .rings
-        .warming
-        .lock()
-        .unwrap()
-        .insert(room_id.to_owned())
-    {
+    if !active.rings.start_warming(room_id) {
         return;
     }
     let active = active.clone();
@@ -461,8 +592,7 @@ pub(crate) fn observe(active: &Arc<Active>, room_id: &RoomId, raw: &Raw<AnySyncT
         } else {
             active.warm_quietly(room_id.as_str(), false).await;
         }
-        active.rings.warming.lock().unwrap().remove(&room_id);
-        active.rings.changed.notify_one();
+        active.rings.warmed(&room_id, now());
     });
 }
 
@@ -802,43 +932,165 @@ mod tests {
             expires_ts: 60_000,
             seen_ts: 1_000,
             origin_ts: 1_000,
+            call: Some(OwnedEventId::try_from("$call").unwrap()),
         };
-        let facts = |participants: Vec<OwnedUserId>, muted: bool| RoomFacts {
+        let call = Some(OwnedEventId::try_from("$call").unwrap());
+        let facts = |in_call: Vec<(OwnedUserId, Option<OwnedEventId>)>, muted: bool| RoomFacts {
             joined: true,
-            has_call: !participants.is_empty(),
-            participants,
+            direct: true,
+            in_call,
             muted,
         };
         let check = |facts: RoomFacts, ignored: bool, now: u64| {
             verdict(&candidate, Some(&facts), me, false, ignored, now)
         };
-        assert_eq!(
-            check(facts(vec![friend.clone()], false), false, 2_000),
-            Verdict::Live
-        );
-        assert_eq!(
-            check(facts(vec![friend.clone()], true), false, 2_000),
-            Verdict::Quiet
-        );
-        assert_eq!(
-            check(facts(vec![friend.clone()], false), true, 2_000),
-            Verdict::Gone
-        );
+        let caller = || vec![(friend.clone(), call.clone())];
+        assert_eq!(check(facts(caller(), false), false, 2_000), Verdict::Live);
+        assert_eq!(check(facts(caller(), true), false, 2_000), Verdict::Quiet);
+        assert_eq!(check(facts(caller(), false), true, 2_000), Verdict::Gone);
         // Someone else's call in the room, not the caller's.
-        assert_eq!(
-            check(facts(vec![someone.clone()], false), false, 2_000),
-            Verdict::Quiet
-        );
-        assert_eq!(
-            check(facts(vec![someone], false), false, 20_000),
-            Verdict::Gone
-        );
+        let other = || vec![(someone.clone(), None)];
+        assert_eq!(check(facts(other(), false), false, 2_000), Verdict::Quiet);
+        assert_eq!(check(facts(other(), false), false, 20_000), Verdict::Gone);
         // Answered here or on another device: gone for good.
-        let answered = facts(vec![friend, me.to_owned()], false);
-        assert_eq!(check(answered, false, 2_000), Verdict::Gone);
+        let mut answered = caller();
+        answered.push((me.to_owned(), None));
+        assert_eq!(check(facts(answered, false), false, 2_000), Verdict::Gone);
         assert_eq!(
             check(facts(Vec::new(), false), false, 70_000),
             Verdict::Gone
         );
+    }
+
+    #[test]
+    fn a_ring_belongs_to_the_call_it_refers_to_in_a_direct_chat() {
+        let me = matrix_sdk::ruma::user_id!("@me:example.org");
+        let friend = matrix_sdk::ruma::owned_user_id!("@friend:example.org");
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let mut event = ring("$a", friend.as_str(), "ring", 1_000, 1_000);
+        event["content"]["m.relates_to"] =
+            json!({ "rel_type": "m.reference", "event_id": "$call" });
+        assert!(observe(&rings, &room, event, NOW));
+        let candidate = rings.candidates.lock().unwrap()[0].clone();
+        assert_eq!(candidate.call.as_ref().map(|c| c.as_str()), Some("$call"));
+        let facts = |call: &str, direct: bool| RoomFacts {
+            joined: true,
+            direct,
+            in_call: vec![(friend.clone(), Some(OwnedEventId::try_from(call).unwrap()))],
+            muted: false,
+        };
+        let check =
+            |facts: RoomFacts, now: u64| verdict(&candidate, Some(&facts), me, false, false, now);
+        assert_eq!(check(facts("$call", true), NOW), Verdict::Live);
+        // The caller ended that call and started another: not this ring's.
+        assert_eq!(check(facts("$later", true), NOW), Verdict::Quiet);
+        assert_eq!(
+            check(facts("$later", true), NOW + CALL_GRACE_MS + 1),
+            Verdict::Gone
+        );
+        // The room is no direct chat any more (someone else joined it).
+        assert_eq!(check(facts("$call", false), NOW), Verdict::Gone);
+    }
+
+    #[test]
+    fn a_device_of_the_account_joining_answers_the_ring_for_good() {
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let me = matrix_sdk::ruma::user_id!("@me:example.org");
+        let friend = "@friend:example.org";
+        assert!(observe(
+            &rings,
+            &room,
+            ring("$a", friend, "ring", 1_000, 1_000),
+            NOW
+        ));
+        // Joined and left again before any recheck saw it.
+        let joined = json!({
+            "type": MEMBERSHIP,
+            "event_id": "$joined",
+            "sender": me.as_str(),
+            "state_key": format!("_{me}_PHONE_m.call"),
+            "origin_server_ts": MilliSecondsSinceUnixEpoch::now().get(),
+            "content": {
+                "application": "m.call", "call_id": "", "scope": "m.room",
+                "device_id": "PHONE", "expires": 14_400_000,
+                "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+                "foci_preferred": [],
+            },
+        });
+        rings.observe(me, &room, &raw(joined), |_| true, NOW);
+        assert!(rings.candidates.lock().unwrap().is_empty());
+        // An earlier ring read late does not ring either.
+        assert!(!observe(
+            &rings,
+            &room,
+            ring("$early", friend, "ring", 900, 900),
+            NOW
+        ));
+    }
+
+    #[test]
+    fn an_older_ring_read_after_the_newer_one_is_gone_does_not_ring() {
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let me = matrix_sdk::ruma::user_id!("@me:example.org");
+        let friend = "@friend:example.org";
+        assert!(observe(
+            &rings,
+            &room,
+            ring("$new", friend, "ring", 1_500, 1_500),
+            NOW
+        ));
+        // The newer ring stops (its call ended).
+        rings.recheck(me, &HashMap::new(), &HashSet::new(), NOW);
+        assert!(rings.candidates.lock().unwrap().is_empty());
+        assert!(!observe(
+            &rings,
+            &room,
+            ring("$old", friend, "ring", 1_000, 1_000),
+            NOW
+        ));
+    }
+
+    #[test]
+    fn a_room_is_readied_once_at_a_time_and_its_call_has_time_to_show_after() {
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let me = matrix_sdk::ruma::user_id!("@me:example.org");
+        assert!(rings.start_warming(&room));
+        assert!(!rings.start_warming(&room), "not twice at once");
+        assert!(observe(
+            &rings,
+            &room,
+            ring("$a", "@friend:example.org", "ring", 1_000, 1_000),
+            NOW
+        ));
+        // Readying takes longer than the call has to show: the ring waits.
+        let late = NOW + CALL_GRACE_MS + 5_000;
+        let facts = HashMap::from([(
+            (
+                room.clone(),
+                matrix_sdk::ruma::owned_user_id!("@friend:example.org"),
+            ),
+            RoomFacts {
+                joined: true,
+                direct: true,
+                in_call: Vec::new(),
+                muted: false,
+            },
+        )]);
+        rings.recheck(me, &facts, &HashSet::new(), late);
+        assert_eq!(rings.candidates.lock().unwrap().len(), 1);
+        rings.warmed(&room, late);
+        rings.recheck(me, &facts, &HashSet::new(), late + 1_000);
+        assert_eq!(
+            rings.candidates.lock().unwrap().len(),
+            1,
+            "time from when it is ready"
+        );
+        rings.recheck(me, &facts, &HashSet::new(), late + CALL_GRACE_MS + 1);
+        assert!(rings.candidates.lock().unwrap().is_empty());
+        assert!(rings.start_warming(&room), "readied again later");
     }
 }

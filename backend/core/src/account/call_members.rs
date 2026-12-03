@@ -39,6 +39,8 @@ pub(crate) struct CallDevice {
     pub device_id: String,
     /// The state key of the membership.
     pub state_key: String,
+    /// The membership event, which a ring of the call refers to.
+    pub event_id: Option<String>,
     /// When the device joined, for the order participants are shown in.
     pub joined_ts: u64,
     /// What the device joined for: `audio` or `video`, when it says.
@@ -100,6 +102,10 @@ pub(crate) fn call_devices(events: &[Value], joined: impl Fn(&str) -> bool) -> V
                 user_id: sender.to_owned(),
                 device_id: device_id.clone(),
                 state_key: state_key.to_owned(),
+                event_id: event
+                    .get("event_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
                 joined_ts,
                 intent: membership
                     .call_intent()

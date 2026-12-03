@@ -466,6 +466,7 @@ mod tests {
             user_id: format!("@{user}:example.org"),
             device_id: device.to_owned(),
             state_key: String::new(),
+            event_id: None,
             joined_ts: 0,
             intent: intent.map(str::to_owned),
             transports: Vec::new(),
