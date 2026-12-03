@@ -28,7 +28,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { HIDE_SECRETS, sameSecret } from './support/secrets.mjs';
+import { HIDE_SECRETS, captureFailure, sameSecret } from './support/secrets.mjs';
 import { device, png } from './support/homeserver.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 
@@ -1045,17 +1045,21 @@ try {
   await run();
   console.log('desktop app: ok');
 } catch (error) {
-  await js(HIDE_SECRETS).catch(() => undefined);
-  await shot('failure').catch(() => undefined);
-  const text = await js('return document.body.innerText.slice(0, 2000)').catch(() => '');
-  const videos = await js(
-    `return Array.from(document.querySelectorAll('video')).map((v) => ({
-       src: v.currentSrc || v.src, error: v.error && v.error.code, message: v.error && v.error.message,
-       network: v.networkState, ready: v.readyState,
-       sources: Array.from(v.querySelectorAll('source')).map((s) => s.src + ' ' + s.type) }))`
-  ).catch(() => []);
-  if (videos.length > 0) console.error(JSON.stringify(videos));
-  console.error(text);
+  await captureFailure({
+    hide: () => js(`return ${HIDE_SECRETS}`),
+    capture: async () => {
+      await shot('failure').catch(() => undefined);
+      const text = await js('return document.body.innerText.slice(0, 2000)').catch(() => '');
+      const videos = await js(
+        `return Array.from(document.querySelectorAll('video')).map((v) => ({
+           src: v.currentSrc || v.src, error: v.error && v.error.code, message: v.error && v.error.message,
+           network: v.networkState, ready: v.readyState,
+           sources: Array.from(v.querySelectorAll('source')).map((s) => s.src + ' ' + s.type) }))`
+      ).catch(() => []);
+      if (videos.length > 0) console.error(JSON.stringify(videos));
+      console.error(text);
+    },
+  });
   throw error;
 } finally {
   await session.end().catch(() => undefined);

@@ -31,9 +31,34 @@ export const secretMatches = (secret, pattern, what) => {
 export const HIDDEN = '[hidden]';
 
 /**
- * A page script that replaces every Recovery Key shown with {@link HIDDEN},
- * to run before a screenshot or a dump of the page's text.
+ * A page expression that replaces every Recovery Key shown with
+ * {@link HIDDEN}, and is `true` only once none shows any more: run before a
+ * screenshot or a dump of the page's text.
  */
-export const HIDE_SECRETS = `for (const element of document.querySelectorAll('[data-testid="recovery-key"]')) element.textContent = ${JSON.stringify(
-  HIDDEN
-)};`;
+export const HIDE_SECRETS = `(() => {
+  const keys = [...document.querySelectorAll('[data-testid="recovery-key"]')];
+  keys.forEach((key) => { key.textContent = ${JSON.stringify(HIDDEN)}; });
+  return keys.every((key) => key.textContent === ${JSON.stringify(HIDDEN)});
+})()`;
+
+/**
+ * Captures a failure (`capture`: a screenshot, the page's text) only once
+ * `hide` answered `true`: when hiding the keys failed, timed out or answered
+ * anything else, nothing of the page is captured.
+ *
+ * @param {{ hide: () => unknown, capture: () => Promise<void> }} steps
+ */
+export const captureFailure = async ({ hide, capture }) => {
+  const hidden = await Promise.resolve()
+    .then(hide)
+    .then(
+      (answer) => answer === true,
+      () => false
+    );
+  if (!hidden) {
+    console.error('The Recovery Key could not be hidden: no screenshot or page text taken.');
+    return false;
+  }
+  await capture();
+  return true;
+};

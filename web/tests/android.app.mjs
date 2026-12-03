@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _android as android } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
-import { HIDE_SECRETS, sameSecret, secretMatches } from './support/secrets.mjs';
+import { HIDE_SECRETS, captureFailure, sameSecret, secretMatches } from './support/secrets.mjs';
 import { within } from './support/bounded.mjs';
 
 /** How long each step of a failure's diagnostics may take. */
@@ -1257,15 +1257,19 @@ try {
 } catch (error) {
   // The page may have stopped answering: each step has a while, and the
   // cleanup below runs whatever they do.
-  await within(() => page.evaluate(HIDE_SECRETS), DIAGNOSTIC_WAIT);
-  await within(() => shot('failure'), DIAGNOSTIC_WAIT);
-  console.error(
-    await within(
-      () => page.evaluate(() => document.body.innerText.slice(0, 1500)),
-      DIAGNOSTIC_WAIT,
-      '(the page did not answer)'
-    )
-  );
+  await captureFailure({
+    hide: () => within(() => page.evaluate(HIDE_SECRETS), DIAGNOSTIC_WAIT, false),
+    capture: async () => {
+      await within(() => shot('failure'), DIAGNOSTIC_WAIT);
+      console.error(
+        await within(
+          () => page.evaluate(() => document.body.innerText.slice(0, 1500)),
+          DIAGNOSTIC_WAIT,
+          '(the page did not answer)'
+        )
+      );
+    },
+  });
   throw error;
 } finally {
   // Closing the device connection can hang after a run, which would hold the
