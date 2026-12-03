@@ -890,7 +890,10 @@ fn not_implemented(error: &BackendError) -> bool {
 
 /// Whether a transport is LiveKit's, in a shape Element Call can use: a JWT
 /// service, an SFU address (MSC4195), or both, each it names a web address
-/// Element Call can reach.
+/// Element Call can reach. An address with a query, a fragment or user info
+/// is refused: Element Call appends its endpoints to the address as text, so
+/// they would land in the query or the fragment, outside the path that
+/// Element Call's frame recognizes a token request by.
 fn is_livekit(transport: &Value) -> bool {
     let kind = transport.get("type").and_then(Value::as_str);
     // None when the transport does not name it; whether it is good otherwise.
@@ -900,7 +903,14 @@ fn is_livekit(transport: &Value) -> bool {
             value
                 .as_str()
                 .and_then(|text| url::Url::parse(text).ok())
-                .is_some_and(|url| schemes.contains(&url.scheme()) && url.host().is_some()),
+                .is_some_and(|url| {
+                    schemes.contains(&url.scheme())
+                        && url.host().is_some()
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                }),
         )
     };
     let service = address("livekit_service_url", &["https", "http"]);
@@ -1434,12 +1444,22 @@ mod tests {
                 "url": "nonsense"
             }),
             json!({ "type": "m.livekit", "url": "file:///etc/passwd" }),
+            json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org/svc?v=1" }),
+            json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org/svc?" }),
+            json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org/svc#part" }),
+            json!({ "type": "livekit", "livekit_service_url": "https://who@jwt.example.org" }),
+            json!({ "type": "livekit", "livekit_service_url": "https://who:secret@jwt.example.org" }),
+            json!({ "type": "m.livekit", "url": "wss://sfu.example.org/?room=1" }),
         ] {
             assert!(!is_livekit(&broken), "{broken}");
             assert_eq!(usable(vec![broken]), Vec::<Value>::new());
         }
         assert!(is_livekit(
             &json!({ "type": "m.livekit", "url": "wss://sfu.example.org", "server_name": "example.org" })
+        ));
+        // A service under a path is fine.
+        assert!(is_livekit(
+            &json!({ "type": "livekit", "livekit_service_url": "https://example.org/livekit/jwt" })
         ));
     }
 
