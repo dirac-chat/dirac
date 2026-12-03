@@ -767,7 +767,7 @@ function PresenceSetting() {
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="Show Presence"
-          description="See who is active in member lists and profiles. Turned off, Dirac asks your homeserver nothing about anyone's presence. Others still see yours."
+          description="See who is active in member lists and profiles. Turned off, Dirac asks your homeserver nothing about other people's presence. Others still see yours."
           after={<Switch variant="Primary" value={showPresence} onChange={setShowPresence} />}
         />
       </SequenceCard>
