@@ -420,11 +420,14 @@ impl Active {
             if dirty.is_empty() && !counts {
                 continue;
             }
+            let dirty_was_empty = dirty.is_empty();
             for root_id in dirty {
                 let known = threads.entry(root_id.clone()).or_default();
                 refresh(&room, &cache, &root_id, known, &gone).await;
             }
-            if counts {
+            // A reply that came, went or became readable can change what is
+            // unread before the room is touched.
+            if counts || !dirty_was_empty {
                 unread = unread_now().await;
             }
             let ops = differ.update(shown(&threads, &unread));
