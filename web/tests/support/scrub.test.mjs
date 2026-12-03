@@ -59,3 +59,26 @@ test('a credential is hidden by its key, whatever its value looks like', () => {
   ].forEach((secret) => assert.ok(!text.includes(secret), `${secret} in ${text}`));
   assert.ok(text.includes('"expires_in":3600'), 'what is not a credential stays');
 });
+
+test('every long run of URL-safe characters is hidden, whatever stands around it', () => {
+  const { scrub } = scrubber('https://hs.example.org');
+  const text = scrub(
+    [
+      // An escaped quote inside the value ends the keyed rule early.
+      '{"access_token":"short\\"SUFFIXafterTheEscapedQuote01"}',
+      // A bare value after words, with no key.
+      'OpenID token BAREvalueWithNoKeyAtAll0123456789',
+      // A percent-encoded key the keyed rule does not read.
+      'GET /x?access%5Ftoken=PERCENTencodedKeyValue0123&y=1',
+      'percent%2Dencoded%2DvalueSPLITbyEscapes',
+      'kept 1234567890123456789 end',
+    ].join('\n')
+  );
+  [
+    'SUFFIXafterTheEscapedQuote01',
+    'BAREvalueWithNoKeyAtAll0123456789',
+    'PERCENTencodedKeyValue0123',
+    'valueSPLITbyEscapes',
+  ].forEach((secret) => assert.ok(!text.includes(secret), `${secret} in ${text}`));
+  assert.ok(text.includes('kept 1234567890123456789 end'), 'a run of 19 stays');
+});

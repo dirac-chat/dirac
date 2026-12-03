@@ -8,6 +8,10 @@
  * SFU). Any other address in the text loses its host too, except the
  * loopback ones the suite runs the app on. The value of any key named like a
  * credential is hidden whatever its shape, and any JWT wherever it stands.
+ * Last, every unbroken run of 20 or more URL-safe characters is hidden,
+ * whatever stands around it: a credential the rules above miss (a bare one,
+ * one with an escaped quote inside, one under a percent-encoded key) is such
+ * a run.
  */
 
 /**
@@ -98,6 +102,12 @@ const hideSecrets = (input) => {
   return text.replace(/\b(Bearer)\s+[\w.~+/=-]+/gi, `$1 ${HIDDEN}`);
 };
 
+/** A run of URL-safe characters (unreserved, and `%` of percent-encoding) long enough to be a credential. */
+const LONG_RUN = /[A-Za-z0-9_.~%-]{20,}/g;
+
+/** What stands in for such a run. */
+const LONG = '<long>';
+
 const LOOPBACK = /^(127\.\d+\.\d+\.\d+|localhost|\[::1\])(:\d+)?$/i;
 
 /** A JSON Web Token: three base64url parts, the first a JSON object. */
@@ -131,9 +141,10 @@ export const scrubber = (homeserver) => {
       .replace(/(!|%21)[\w-]{6,}((:|%3A)[\w.:%[\]-]+)?/gi, '<room>');
     text = named(text, homeserverHost, '<homeserver>');
     text = Array.from(transports).reduce((each, host) => named(each, host, '<transport>'), text);
-    return text.replace(ADDRESS, (whole, scheme, host) =>
+    text = text.replace(ADDRESS, (whole, scheme, host) =>
       host.startsWith('<') || LOOPBACK.test(host) ? whole : `${scheme}://<host>`
     );
+    return text.replace(LONG_RUN, LONG);
   };
   return { scrub, learn };
 };
