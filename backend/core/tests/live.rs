@@ -703,6 +703,7 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
         .then_some(())
     })
     .await;
+    forged_answers_end_nothing(ui, bob, &room_id, &flow_id, bob_flow).await;
     let flow = || VerificationParams {
         flow_id: flow_id.clone(),
     };
@@ -755,6 +756,73 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
     }
     ui.unsubscribe(alice_vouches);
     ui.unsubscribe(bob_vouches);
+}
+
+/// Plaintext events in Bob's name in the encrypted direct chat, as if
+/// another of his devices took up, canceled or finished the request, which
+/// the homeserver could make up: they end nothing, and the request still
+/// waits for Bob's answer.
+async fn forged_answers_end_nothing(
+    ui: &mut Ui,
+    bob: &str,
+    room_id: &str,
+    flow_id: &str,
+    bob_flow: u32,
+) {
+    let relates = json!({ "rel_type": "m.reference", "event_id": flow_id });
+    let forged = [
+        (
+            "m.key.verification.ready",
+            json!({
+                "from_device": "FORGEDDEVICE",
+                "methods": ["m.sas.v1"],
+                "m.relates_to": relates,
+            }),
+        ),
+        (
+            "m.key.verification.cancel",
+            json!({ "code": "m.user", "reason": "forged", "m.relates_to": relates }),
+        ),
+        (
+            "m.key.verification.done",
+            json!({ "m.relates_to": relates }),
+        ),
+        (
+            "m.room.message",
+            json!({ "msgtype": "m.text", "body": "after the forged answers" }),
+        ),
+    ];
+    for (index, (kind, content)) in forged.into_iter().enumerate() {
+        ui.request::<p::RawRequest>(
+            Some(bob),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/send/{kind}/forged{index}"),
+                query: None,
+                body: Some(content),
+            },
+        )
+        .await;
+    }
+    // Once the message after them shows, the sync took them in.
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(bob), live_timeline(room_id))
+        .await;
+    ui.wait(timeline, "the message after the forged answers", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "after the forged answers")
+            .then_some(())
+    })
+    .await;
+    ui.unsubscribe(timeline);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < until {
+        ui.pump(std::time::Duration::from_millis(500)).await;
+    }
+    let shown = &ui.replica(bob_flow).value;
+    assert_eq!(shown["flowId"], flow_id, "{shown}");
+    assert_eq!(shown["phase"], "requested", "{shown}");
 }
 
 /// A new device of Alice's, not verified itself, verifies Bob, whom Alice's

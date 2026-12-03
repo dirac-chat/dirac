@@ -28,6 +28,7 @@ use dirac_protocol::{
 use futures_util::{StreamExt, future, stream};
 use matrix_sdk::{
     Client, Room,
+    deserialized_responses::{EncryptionInfo, VerificationLevel, VerificationState},
     encryption::verification::{
         CancelInfo, QrVerification, QrVerificationData, QrVerificationState, SasState,
         SasVerification, VerificationRequest, VerificationRequestState,
@@ -247,6 +248,52 @@ fn settles(
 fn from_other_own_device(client: &Client, sender: &UserId, device: Option<&DeviceId>) -> bool {
     client.user_id() == Some(sender)
         && device.is_none_or(|device| client.device_id() != Some(device))
+}
+
+/// Whether a room event of a verification, in the given room, comes from
+/// another device of the account, as far as it can be told, see
+/// [`from_other_own_device`]. In an encrypted room, only an event that was
+/// decrypted counts, with a room key from a device of the account this device
+/// knows, which the event names if it names one: the homeserver could make up
+/// a plaintext event in the account's name. A plaintext event counts only in
+/// a room known not to be encrypted. The SDK itself takes a request's room
+/// events, plaintext or not, by their sender alone, and only from the user who
+/// asked.
+async fn from_own_device_in(
+    client: &Client,
+    room: &Room,
+    sender: &UserId,
+    device: Option<&DeviceId>,
+    info: Option<&EncryptionInfo>,
+) -> bool {
+    if !from_other_own_device(client, sender, device) {
+        return false;
+    }
+    let Some(info) = info else {
+        return matches!(
+            room.latest_encryption_state().await,
+            Ok(state) if !state.is_encrypted() && !state.is_unknown()
+        );
+    };
+    let Some(sent_by) = info.sender_device.as_deref() else {
+        return false;
+    };
+    if *info.sender != *sender
+        || device.is_some_and(|device| device != sent_by)
+        || client.device_id() == Some(sent_by)
+        || matches!(
+            info.verification_state,
+            VerificationState::Unverified(
+                VerificationLevel::None(_) | VerificationLevel::MismatchedSender
+            )
+        )
+    {
+        return false;
+    }
+    matches!(
+        client.encryption().get_device(sender, sent_by).await,
+        Ok(Some(_))
+    )
 }
 
 /// Whether the event is a request to verify the account, sent by another
@@ -642,15 +689,23 @@ impl Verifications {
         // the user who asked, so this device would keep asking.
         let this = self.clone();
         client.add_event_handler(
-            move |event: OriginalSyncKeyVerificationReadyEvent, client: Client| {
+            move |event: OriginalSyncKeyVerificationReadyEvent,
+                  room: Room,
+                  info: Option<EncryptionInfo>,
+                  client: Client| {
                 let this = this.clone();
                 async move {
-                    if from_other_own_device(
+                    let ours = from_own_device_in(
                         &client,
+                        &room,
                         &event.sender,
                         Some(&event.content.from_device),
-                    ) {
+                        info.as_ref(),
+                    )
+                    .await;
+                    if ours {
                         this.taken_elsewhere(
+                            room.room_id(),
                             event.content.relates_to.event_id.as_str(),
                             EndedElsewhere::Answered,
                         );
@@ -660,11 +715,18 @@ impl Verifications {
         );
         let this = self.clone();
         client.add_event_handler(
-            move |event: OriginalSyncKeyVerificationCancelEvent, client: Client| {
+            move |event: OriginalSyncKeyVerificationCancelEvent,
+                  room: Room,
+                  info: Option<EncryptionInfo>,
+                  client: Client| {
                 let this = this.clone();
                 async move {
-                    if from_other_own_device(&client, &event.sender, None) {
+                    let ours =
+                        from_own_device_in(&client, &room, &event.sender, None, info.as_ref())
+                            .await;
+                    if ours {
                         this.taken_elsewhere(
+                            room.room_id(),
                             event.content.relates_to.event_id.as_str(),
                             EndedElsewhere::Canceled,
                         );
@@ -674,11 +736,18 @@ impl Verifications {
         );
         let this = self.clone();
         client.add_event_handler(
-            move |event: OriginalSyncKeyVerificationDoneEvent, client: Client| {
+            move |event: OriginalSyncKeyVerificationDoneEvent,
+                  room: Room,
+                  info: Option<EncryptionInfo>,
+                  client: Client| {
                 let this = this.clone();
                 async move {
-                    if from_other_own_device(&client, &event.sender, None) {
+                    let ours =
+                        from_own_device_in(&client, &room, &event.sender, None, info.as_ref())
+                            .await;
+                    if ours {
                         this.taken_elsewhere(
+                            room.room_id(),
                             event.content.relates_to.event_id.as_str(),
                             EndedElsewhere::Verified,
                         );
@@ -1345,14 +1414,15 @@ impl Verifications {
         }));
     }
 
-    /// Ends the request with the given flow ID while this device shows it
-    /// unanswered, saying what another device of the account did with it:
-    /// nothing is sent. A request this device answered is left to the SDK.
-    /// Says whether it ended one.
-    fn taken_elsewhere(&self, flow_id: &str, how: EndedElsewhere) -> bool {
+    /// Ends the request with the given flow ID, sent in the given room, while
+    /// this device shows it unanswered, saying what another device of the
+    /// account did with it: nothing is sent. A request this device answered,
+    /// or one from another room, is left alone. Says whether it ended one.
+    fn taken_elsewhere(&self, room_id: &RoomId, flow_id: &str, how: EndedElsewhere) -> bool {
         let ended = self.state.send_if_modified(|state| match state {
             Some(verification)
                 if verification.flow_id == flow_id
+                    && verification.room_id.as_deref() == Some(room_id.as_str())
                     && verification.incoming
                     && verification.phase == VerificationPhase::Requested =>
             {
@@ -1734,7 +1804,7 @@ impl Active {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::{event_id, serde::Raw};
+    use matrix_sdk::ruma::{event_id, room_id, serde::Raw};
     use serde_json::json;
 
     use super::*;
@@ -2104,13 +2174,20 @@ mod tests {
             true,
             VerificationPhase::Requested,
         )));
-        assert!(!verifications.taken_elsewhere("$other", EndedElsewhere::Answered));
-        assert!(verifications.taken_elsewhere("$request", EndedElsewhere::Answered));
+        let dm = room_id!("!dm:example.org");
+        assert!(!verifications.taken_elsewhere(dm, "$other", EndedElsewhere::Answered));
+        // The same event ID in another room is another request.
+        assert!(!verifications.taken_elsewhere(
+            room_id!("!other:example.org"),
+            "$request",
+            EndedElsewhere::Answered
+        ));
+        assert!(verifications.taken_elsewhere(dm, "$request", EndedElsewhere::Answered));
         let ended = verifications.state.borrow().clone().unwrap();
         assert_eq!(ended.phase, VerificationPhase::Cancelled);
         assert_eq!(ended.ended_elsewhere, Some(EndedElsewhere::Answered));
         assert!(!ended.cancelled_here, "the dialog says what happened");
-        assert!(!verifications.taken_elsewhere("$request", EndedElsewhere::Canceled));
+        assert!(!verifications.taken_elsewhere(dm, "$request", EndedElsewhere::Canceled));
         assert_eq!(verifications.state.borrow().clone(), Some(ended.clone()));
 
         // The SDK does not know that another device took the request up: it
@@ -2166,7 +2243,7 @@ mod tests {
         ] {
             let before = shown("$request", incoming, phase);
             verifications.state.send_replace(Some(before.clone()));
-            assert!(!verifications.taken_elsewhere("$request", EndedElsewhere::Answered));
+            assert!(!verifications.taken_elsewhere(dm, "$request", EndedElsewhere::Answered));
             assert_eq!(verifications.state.borrow().clone(), Some(before));
         }
     }

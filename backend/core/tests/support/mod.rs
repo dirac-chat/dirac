@@ -303,6 +303,19 @@ impl Ui {
         }
     }
 
+    /// Takes in the next message, if one comes within `within`. False when
+    /// none came.
+    pub async fn pump(&mut self, within: Duration) -> bool {
+        match tokio::time::timeout(within, self.incoming.recv()).await {
+            Ok(Some(down)) => {
+                self.apply(down);
+                true
+            }
+            Ok(None) => panic!("the backend went away"),
+            Err(_) => false,
+        }
+    }
+
     /// Takes in messages until `done` says so.
     pub async fn until<T>(
         &mut self,
