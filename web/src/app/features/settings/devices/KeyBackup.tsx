@@ -306,7 +306,7 @@ export function KeyBackupTile() {
         </Text>
       )}
       {!enabled && current && current.version === null && (
-        <Box direction="Column" gap="200" alignItems="Start">
+        <Box direction="Column" gap="200" alignItems="Start" data-testid="no-message-backup">
           <Text size="T200" style={{ color: color.Critical.Main }}>
             <b>No message backup</b>
           </Text>

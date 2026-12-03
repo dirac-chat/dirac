@@ -272,8 +272,9 @@ const run = async () => {
     .waitFor(PATIENCE);
 
   // With no backup, one is set up again with the recovery key.
-  await tile.getByText('No message backup', { exact: true }).waitFor(PATIENCE);
-  await tile.getByRole('button', { name: 'Set Up Message Backup' }).click();
+  const noBackup = second.getByTestId('no-message-backup');
+  await noBackup.getByText('No message backup', { exact: true }).waitFor(PATIENCE);
+  await noBackup.getByRole('button', { name: 'Set Up Message Backup' }).click();
   const setUp = second.getByTestId('set-up-message-backup');
   await setUp.locator('input[name="keyInput"]').fill(changedKey);
   await setUp.getByRole('button', { name: 'Set Up', exact: true }).click();
