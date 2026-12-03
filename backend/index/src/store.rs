@@ -365,6 +365,10 @@ impl Index {
                 self.apply_in(&changes, &heads, progress.as_ref(), &joined, seen)?;
                 Reply::Done
             }
+            Op::Remove { changes } => {
+                self.remove_in(&changes)?;
+                Reply::Done
+            }
             Op::Leave { room_id, forget } => {
                 self.leave(&room_id, forget)?;
                 Reply::Count(self.cut(Some(&room_id))?)
@@ -686,6 +690,30 @@ impl Index {
         tx.commit()?;
         if removed {
             self.removed()?;
+            self.scrub()?;
+        }
+        Ok(())
+    }
+
+    /// Applies redactions on their own (`Op::Remove`), counted for the
+    /// results shown in the same transaction, then written out of the files.
+    fn remove_in(&mut self, changes: &[Change]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let mut removed = false;
+        for change in changes {
+            if let Change::Redaction { room_id, event_id } = change {
+                removed |= redact(&tx, room_id, event_id)?;
+            }
+        }
+        if removed {
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES ('removals', '1') ON CONFLICT (key) \
+                 DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
+                [],
+            )?;
+        }
+        tx.commit()?;
+        if removed {
             self.scrub()?;
         }
         Ok(())

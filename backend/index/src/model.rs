@@ -197,6 +197,11 @@ pub enum Op {
     /// the app's stored choice, which a new index takes before it indexes
     /// anything.
     SetDefault(bool),
+    /// Applies the redactions among `changes`, whatever else holds: a cut,
+    /// a reset, a job called off, indexing off. The rest is ignored.
+    Remove {
+        changes: Vec<Change>,
+    },
     /// Writes what happened, all of it or, for a page of a job that was
     /// called off since, none. Only redactions are written for a room the
     /// account left, or while indexing is off.

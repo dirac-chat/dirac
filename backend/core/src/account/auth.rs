@@ -1286,6 +1286,7 @@ impl Inner {
                 &self.slot,
                 super::search::owner_of(&client),
                 fresh,
+                Some(client.clone()),
             ),
             tasks: Default::default(),
         });

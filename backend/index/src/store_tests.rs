@@ -1254,6 +1254,53 @@ fn a_full_disk_fails_writes_and_keeps_what_the_index_has() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_removal_goes_through_whatever_else_holds() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$left", ROOM, BOB, 1, "gone after leaving")),
+            Change::Message(message("$reset", OTHER, BOB, 2, "gone after a reset")),
+        ],
+    );
+    // The room is left (a cut), and indexing is off.
+    index
+        .handle(Op::Leave {
+            room_id: ROOM.to_owned(),
+            forget: false,
+        })
+        .unwrap();
+    index.handle(Op::SetEnabled(false)).unwrap();
+    let before = match index.handle(Op::State).unwrap() {
+        Reply::State(state) => state.removals,
+        other => panic!("{other:?}"),
+    };
+    index
+        .handle(Op::Remove {
+            changes: vec![
+                Change::Redaction {
+                    room_id: ROOM.to_owned(),
+                    event_id: "$left".to_owned(),
+                },
+                Change::Redaction {
+                    room_id: OTHER.to_owned(),
+                    event_id: "$reset".to_owned(),
+                },
+                // Not a removal: ignored.
+                Change::Message(message("$new", OTHER, BOB, 3, "never added")),
+            ],
+        })
+        .unwrap();
+    assert_eq!(find(&index, filter("gone")), Vec::<String>::new());
+    assert_eq!(find(&index, filter("never")), Vec::<String>::new());
+    let after = match index.handle(Op::State).unwrap() {
+        Reply::State(state) => state.removals,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(after, before + 1);
+}
+
 /// Whether `marker` is anywhere in the bytes of the index's files: the
 /// database, its write-ahead log and its journal.
 fn on_disk(path: &std::path::Path, marker: &str) -> bool {
