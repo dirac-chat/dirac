@@ -21,6 +21,13 @@ const INDEX_BEAT_MS = 2_000;
  * them.
  */
 const INDEX_STUCK_MS = 10_000;
+/**
+ * How long a worker that said a request of the index started may go
+ * without a word: deleting a large room, or upgrading a large index, takes
+ * longer than the pause between pings, and ending the worker would only
+ * undo it and start it again.
+ */
+const INDEX_BUSY_MS = 120_000;
 // How many index workers in a row may be ended without one opening the index.
 const INDEX_RESTARTS = 3;
 
@@ -292,9 +299,11 @@ export class WebTransport implements Transport {
       // what the old one left unanswered.
       return new Promise<void>((resolve) => {
         let heard = Date.now();
+        let working = false;
         const beat = setInterval(() => {
           const restarts = this.indexRestarts.get(slot) ?? 0;
-          if (Date.now() - heard > INDEX_STUCK_MS && restarts < INDEX_RESTARTS) {
+          const patience = working ? INDEX_BUSY_MS : INDEX_STUCK_MS;
+          if (Date.now() - heard > patience && restarts < INDEX_RESTARTS) {
             this.indexRestarts.set(slot, restarts + 1);
             release?.(true);
           } else index.postMessage({ t: 'ping' });
@@ -311,8 +320,13 @@ export class WebTransport implements Transport {
         // Only a pong says the index answers: the worker sends one once a
         // query of the index went through, or while it holds no index.
         index.onmessage = (event: MessageEvent<{ t?: string; open?: boolean }>) => {
+          if (event.data?.t === 'busy') {
+            heard = Date.now();
+            working = true;
+          }
           if (event.data?.t === 'pong') {
             heard = Date.now();
+            working = false;
             if (event.data.open) this.indexRestarts.delete(slot);
           }
           if (event.data?.t === 'ended') release?.();

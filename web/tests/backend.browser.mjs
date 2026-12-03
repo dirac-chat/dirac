@@ -556,6 +556,29 @@ try {
     1
   );
 
+  // An index worker busy with one long request, such as deleting a large
+  // room, is not taken for a stuck one: it is still the same worker after
+  // longer than a silent one is given, and answers afterwards.
+  const stalledWorker = await second.evaluateHandle(
+    (slot) => globalThis.diracIndexWorkers.get(slot),
+    holdSlot
+  );
+  await second.evaluate(
+    (slot) => globalThis.diracIndexWorkers.get(slot).postMessage({ t: 'stall', ms: 16_000 }),
+    holdSlot
+  );
+  await second.waitForTimeout(20_000);
+  assert.ok(
+    await second.evaluate(
+      ([slot, worker]) => globalThis.diracIndexWorkers.get(slot) === worker,
+      [holdSlot, stalledWorker]
+    ),
+    'a busy index worker was replaced'
+  );
+  await searchUntil(second, alice, [sealedId], 'gulls', 'the index after a long request', (found) =>
+    found.includes('gulls along the pier')
+  );
+
   // An index worker that breaks is replaced, and the next search finds what
   // it had.
   await second.evaluate(

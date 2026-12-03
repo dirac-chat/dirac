@@ -16,6 +16,16 @@ const OPEN_PAUSE_MS = 500;
 /** How long opening may take before the worker stops saying it answers. */
 const OPEN_PATIENCE_MS = 25_000;
 
+/**
+ * Tells the tab a request of the index starts. The worker cannot answer the
+ * tab's pings while the index works, which can take a while for a large
+ * room deleted, and the tab waits longer for a worker that said this.
+ */
+const busy = () =>
+  (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
+    t: 'busy',
+  });
+
 const pause = (ms: number) =>
   new Promise<void>((resolve) => {
     setTimeout(resolve, ms);
@@ -40,6 +50,7 @@ async function openTrying(): Promise<IndexDb> {
   let last: unknown;
   for (let attempt = 0; attempt < OPEN_TRIES; attempt += 1) {
     try {
+      busy();
       // eslint-disable-next-line no-await-in-loop
       return await IndexDb.open(slot);
     } catch (error) {
@@ -75,6 +86,7 @@ async function removeDirectory() {
 
 async function answer(port: MessagePort, ask: Ask) {
   try {
+    busy();
     if (ask.t === 'destroy') {
       db?.destroy();
       db?.free();
@@ -156,7 +168,7 @@ const start = async (port: MessagePort) => {
 };
 
 const scope = globalThis as unknown as {
-  onmessage: ((event: MessageEvent<{ t?: string; slot?: string }>) => void) | null;
+  onmessage: ((event: MessageEvent<{ t?: string; slot?: string; ms?: number }>) => void) | null;
 };
 
 scope.onmessage = (event) => {
@@ -185,6 +197,15 @@ scope.onmessage = (event) => {
   // build.
   if (import.meta.env.DEV && event.data?.t === 'hold') {
     holding = true;
+    return;
+  }
+  // Works without a pause for as long as a slow request of the index.
+  if (import.meta.env.DEV && event.data?.t === 'stall') {
+    busy();
+    const until = Date.now() + Number(event.data.ms);
+    while (Date.now() < until) {
+      // Nothing else runs meanwhile, as in a request.
+    }
     return;
   }
   if (import.meta.env.DEV && event.data?.t === 'crash') {
