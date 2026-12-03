@@ -133,14 +133,18 @@ const run = async (page) => {
     (await me.get(`/profile/${encodeURIComponent(me.userId)}`).catch(() => ({}))).displayname ??
     nameOf(me);
   const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const today = await page.evaluate(() => {
-    const now = new Date();
-    return `${now.getDate()} ${now.toLocaleString('en-US', {
+  // The day the room was made, as this browser writes it, so that a run
+  // around midnight still agrees.
+  const made = (await me.get(`/rooms/${encodeURIComponent(room)}/messages?dir=f&limit=1`)).chunk[0]
+    .origin_server_ts;
+  const madeOn = await page.evaluate((ts) => {
+    const day = new Date(ts);
+    return `${day.getDate()} ${day.toLocaleString('en-US', {
       month: 'long',
-    })} ${now.getFullYear()}`;
-  });
+    })} ${day.getFullYear()}`;
+  }, made);
   await timeline
-    .getByText(new RegExp(`^Created by @${escape(creator)} on ${today} \\d{1,2}:\\d{2}`))
+    .getByText(new RegExp(`^Created by @${escape(creator)} on ${madeOn} \\d{1,2}:\\d{2}`))
     .waitFor(PATIENCE);
   await intro.click();
   const inviteInput = page.getByPlaceholder('@username:server');

@@ -437,8 +437,8 @@ const run = async (page) => {
   const entries = (
     await timeline
       .locator('[data-item-id]')
-      // A pin shows the entries it was about; they are not entries.
-      .filter({ hasNotText: /\b(un)?pinned / })
+      // A pin shows previews of the entries it was about; it is not one.
+      .filter({ hasNot: page.locator('[data-event-preview]') })
       .allInnerTexts()
   )
     // The answer quotes an entry; it is not one.
