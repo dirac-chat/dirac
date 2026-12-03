@@ -18,8 +18,12 @@ class CopyLimits(
      * every file of a share in memory until a room is chosen.
      */
     val maxBytes: Long = 256L * 1024 * 1024,
-    /** The space a copy always leaves free on the cache's file system. */
-    val keepFree: Long = 1024L * 1024 * 1024,
+    /**
+     * The space a copy always leaves free on the cache's file system. Small,
+     * so that a phone short of space still takes a picture: what the copies
+     * may take at all is bounded by [maxBytes] and [keptBytes].
+     */
+    val keepFree: Long = 100L * 1024 * 1024,
     /** What the copies kept from earlier shares may weigh together. */
     val keptBytes: Long = 256L * 1024 * 1024,
     /** How long a copy is kept; the page drops a share older than this. */

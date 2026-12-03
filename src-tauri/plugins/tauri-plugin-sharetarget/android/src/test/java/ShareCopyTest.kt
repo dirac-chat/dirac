@@ -155,4 +155,13 @@ class ShareCopyTest {
         assertTrue(message, message.contains("together are larger than"))
         nothingLeft(dir)
     }
+
+    @Test
+    fun a_phone_short_of_space_still_takes_a_picture() {
+        val dir = dir()
+        val picture = ByteArray(2_000_000)
+        val freeSpace = { 900L * 1024 * 1024 }
+        val size = ShareCopy.copy(ByteArrayInputStream(picture), File(dir, "a"), CopyLimits(), never, freeSpace)
+        assertEquals(picture.size.toLong(), size)
+    }
 }

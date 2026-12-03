@@ -31,7 +31,7 @@ changes that are specific to dirac and that we want under our own build:
 - **Bounded copies.** Any installed app can start a copy, so a copy is
   bounded (`ShareCopy.kt`): at most 256 MB for all the files of one share
   together, since the page holds them in memory until a room is chosen,
-  never leaving less than 1 GB free, ended 30 seconds after the page asked
+  never leaving less than 100 MB free, ended 30 seconds after the page asked
   for it (an open that hangs is given up on, a read that hangs is ended by
   closing the stream), one at a time, and removed whole when it fails. Only
   the newest share's files are copied. Old copies go first: those past 30
