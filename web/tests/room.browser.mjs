@@ -468,6 +468,85 @@ const run = async (page) => {
   );
   await onScreen('entry 1');
 
+  // A time picked to the minute opens on the first message of that minute,
+  // among messages from before and after it, and the room scrolls both ways
+  // from there.
+  const minutes = await me.createRoom({ name: 'Minutes', preset: 'public_chat' });
+  const sentAt = async (eventId) =>
+    (await me.get(`/rooms/${encodeURIComponent(minutes)}/event/${encodeURIComponent(eventId)}`))
+      .origin_server_ts;
+  for (let index = 1; index <= 30; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await me.send(minutes, `before ${index}`);
+  }
+  const startMinute = Math.floor((await sentAt(await me.send(minutes, 'tick 0'))) / 60_000);
+  let tick = 0;
+  let tickTs;
+  do {
+    tick += 1;
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1000);
+    });
+    // eslint-disable-next-line no-await-in-loop
+    tickTs = await sentAt(await me.send(minutes, `tick ${tick}`));
+  } while (Math.floor(tickTs / 60_000) === startMinute);
+  for (let index = 1; index <= 30; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await me.send(minutes, `after ${index}`);
+  }
+  await page.locator(`[data-room-id="${minutes}"]`).getByText('Minutes', { exact: true }).click();
+  await message('after 30').first().waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByRole('button', { name: 'Jump to Time', exact: true }).click();
+  const { hour, minute } = await page.evaluate((at) => {
+    const when = new Date(at);
+    return { hour: when.getHours(), minute: when.getMinutes() };
+  }, tickTs);
+  const two = (n) => String(n).padStart(2, '0');
+  const jumpDialog = page
+    .getByRole('button', { name: 'Open Timeline', exact: true })
+    .locator('xpath=ancestor::*[.//*[text()="Jump to Time"]][1]');
+  await jumpDialog.getByRole('button', { name: /^\d{1,2}:\d{2}( [AP]M)?$/ }).click();
+  const picker = page
+    .getByText('Minutes', { exact: true })
+    .locator('xpath=ancestor::*[.//*[text()="Hour"]][1]');
+  const twelveHour = (await picker.getByRole('button', { name: 'PM', exact: true }).count()) > 0;
+  if (twelveHour) {
+    await picker.getByRole('button', { name: hour >= 12 ? 'PM' : 'AM', exact: true }).click();
+  }
+  const hourLabel = twelveHour ? two(hour % 12 === 0 ? 12 : hour % 12) : two(hour);
+  await picker.getByRole('button', { name: hourLabel, exact: true }).first().click();
+  await picker
+    .getByRole('button', { name: two(minute), exact: true })
+    .last()
+    .click();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Open Timeline', exact: true }).click();
+  await onScreen(`tick ${tick}`);
+  // What came before is above it, back to the room's first messages, and
+  // what came after below it, to the newest.
+  await eventually(
+    async () => {
+      await timeline.evaluate((scroll) => {
+        // eslint-disable-next-line no-param-reassign
+        scroll.scrollTop = 0;
+      });
+      return (await timeline.getByText('before 1', { exact: true }).count()) > 0;
+    },
+    { timeout: 60_000, every: 400 }
+  );
+  await eventually(
+    async () => {
+      await timeline.evaluate((scroll) => {
+        // eslint-disable-next-line no-param-reassign
+        scroll.scrollTop = scroll.scrollHeight;
+      });
+      return (await timeline.getByText('after 30', { exact: true }).count()) > 0;
+    },
+    { timeout: 60_000, every: 400 }
+  );
+
   // A long room opens at its newest message and pages back to its first.
   await page.goto(`${base}/#/home/`);
   await page.locator(`[data-room-id="${archive}"]`).getByText('Archive', { exact: true }).click();

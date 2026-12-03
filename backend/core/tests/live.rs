@@ -3939,14 +3939,20 @@ async fn a_time_finds_the_first_event_sent_from_then() {
         "the room's beginning"
     );
 
-    // The time of a reaction finds the message after it, and at the end, the
-    // message it reacts to.
+    // The time of a reaction finds the message after it. At the end, where
+    // only a reaction follows the time, nothing is found, as after the last
+    // message, rather than a place earlier than the time.
     let after = ui.request::<p::RoomEventAt>(Some(&ivan), at(reacted)).await;
     assert_eq!(after.event_id, third);
     let end = ui
-        .request::<p::RoomEventAt>(Some(&ivan), at(reacted_last))
-        .await;
-    assert_eq!(end.event_id, second);
+        .try_request::<p::RoomEventAt>(Some(&ivan), at(reacted_last))
+        .await
+        .expect_err("only a reaction after the time");
+    assert_eq!(
+        end.matrix.as_ref().map(|m| m.errcode.as_str()),
+        Some("M_NOT_FOUND"),
+        "{end}"
+    );
 
     // After the last message there is nothing, and the homeserver says so.
     let error = ui

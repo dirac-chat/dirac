@@ -93,7 +93,8 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
   );
 
   const handleSubmit = () => {
-    timestampToEvent(ts)
+    // The dialog shows the time to the minute: it means the minute's start.
+    timestampToEvent(Math.max(createTs, ts - (ts % 60_000)))
       .then((eventId) => {
         if (alive()) {
           onSubmit(eventId);

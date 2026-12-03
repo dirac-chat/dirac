@@ -2,7 +2,7 @@
 //! the commands that act on a room.
 
 use dirac_protocol::{
-    BackendError, Json, RawRequestParams,
+    BackendError, ErrorCode, Json, MatrixErrorInfo, RawRequestParams,
     rooms::{
         AccountDataParams, CreateRoomParams, EventAtParams, EventIdResult, GetStateParams,
         JoinParams, Member, MemberActionParams, RoomDetails, RoomIdResult, RoomParams,
@@ -15,24 +15,27 @@ use matrix_sdk::{
     Room, RoomMemberships, RoomState,
     deserialized_responses::{RawAnySyncOrStrippedState, TimelineEvent},
     event_handler::RawEvent,
-    room::RoomMember,
+    reqwest::Method,
+    room::{MessagesOptions, RoomMember},
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedRoomOrAliasId, OwnedServerName, OwnedUserId, RoomId, UInt,
-        UserId,
+        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomOrAliasId, OwnedServerName,
+        OwnedUserId, RoomId, UInt, UserId,
         api::client::{
             membership::invite_user::{self, v3::InviteUserId},
             room::get_event_by_timestamp,
         },
         events::{
-            AnyGlobalAccountDataEvent, AnyRoomAccountDataEvent, GlobalAccountDataEventType,
-            RoomAccountDataEventType, StateEventType,
+            AnyGlobalAccountDataEvent, AnyRoomAccountDataEvent, AnySyncTimelineEvent,
+            GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType,
             fully_read::FullyReadEventContent,
             room::{member::MembershipState, power_levels::UserPowerLevel},
         },
+        room_version_rules::RoomVersionRules,
         serde::Raw,
     },
     sync::RoomUpdate,
 };
+use matrix_sdk_ui::timeline::default_event_filter;
 use serde_json::Value;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 
@@ -47,20 +50,22 @@ use crate::{
     util::{KeyedDiffer, raw_value},
 };
 
-/// The event that one the timeline folds into another belongs to: what a
-/// reaction, an edit or a deletion applies to, or the root of a reply in a
-/// thread. None for an event the timeline shows on its own.
-fn folded_into(event: &Value) -> Option<&str> {
-    if event["type"] == "m.room.redaction" {
-        return event["content"]["redacts"]
-            .as_str()
-            .or_else(|| event["redacts"].as_str());
+/// Whether the room's timeline shows an event with a place of its own, by the
+/// SDK's own rule for that: a reaction, an edit or a deletion is folded into
+/// the event it applies to, and a reply in a thread shows in its thread.
+fn shown_in_timeline(event: &Value, rules: &RoomVersionRules) -> bool {
+    if event["content"]["m.relates_to"]["rel_type"] == "m.thread" {
+        return false;
     }
-    let relation = &event["content"]["m.relates_to"];
-    match relation["rel_type"].as_str()? {
-        "m.annotation" | "m.replace" | "m.thread" => relation["event_id"].as_str(),
-        _ => None,
-    }
+    serde_json::from_value::<AnySyncTimelineEvent>(event.clone())
+        .is_ok_and(|event| default_event_filter(&event, rules))
+}
+
+/// Whether a homeserver's answer to the stable route of an endpoint says that
+/// it does not know the route, rather than that it found nothing.
+fn route_unknown(status: u16, errcode: Option<&str>) -> bool {
+    errcode == Some("M_UNRECOGNIZED")
+        || (matches!(status, 404 | 405) && errcode != Some("M_NOT_FOUND"))
 }
 
 fn user_id(user_id: &str) -> Result<OwnedUserId> {
@@ -902,49 +907,120 @@ impl Active {
     }
 
     pub(super) async fn event_at(&self, params: EventAtParams) -> Result<EventIdResult> {
-        /// How many events the timeline folds away are passed over before
-        /// the event they belong to is taken instead.
-        const FOLDED_SKIPS: usize = 20;
+        /// How many events are asked for at once after the homeserver's
+        /// event, when that one has no place of its own in the timeline.
+        const PAGE: u32 = 50;
+        /// How many such pages are looked through before giving up.
+        const PAGES: usize = 4;
         let room = self.room(&params.room_id)?;
-        let mut ts = params.ts;
-        let mut belongs_to: Option<String> = None;
-        for attempt in 0..=FOLDED_SKIPS {
-            let since = UInt::try_from(ts)
-                .map_err(|_| BackendError::bad_request("the time is out of range"))?;
-            let request = get_event_by_timestamp::v1::Request::since(
-                room.room_id().to_owned(),
-                MilliSecondsSinceUnixEpoch(since),
-            );
-            let response = match self.client.send(request).await {
-                Ok(response) => response,
-                // Nothing after a folded event: the event it belongs to.
-                Err(_) if attempt > 0 && belongs_to.is_some() => break,
-                // The homeserver's own words say why nothing was found.
-                Err(error) => return Err(error.into_backend_error()),
+        let found = self.timestamp_to_event(&room, params.ts).await?;
+        let rules = room.clone_info().room_version_rules_or_default();
+        let event = room
+            .load_or_fetch_event(&found, None)
+            .await
+            .map_err(IntoBackendError::into_backend_error)?;
+        if raw_value(event.raw()).is_some_and(|raw| shown_in_timeline(&raw, &rules)) {
+            return Ok(EventIdResult {
+                event_id: found.to_string(),
+            });
+        }
+        // A reaction, an edit, a deletion or a reply in a thread: the time is
+        // where the next event the timeline shows is, in the room's order.
+        let first_shown = |events: &[TimelineEvent]| -> Option<OwnedEventId> {
+            events.iter().find_map(|event| {
+                let raw = raw_value(event.raw())?;
+                if shown_in_timeline(&raw, &rules) {
+                    event.event_id().map(ToOwned::to_owned)
+                } else {
+                    None
+                }
+            })
+        };
+        let context = room
+            .event_with_context(&found, true, UInt::from(PAGE * 2), None)
+            .await
+            .map_err(IntoBackendError::into_backend_error)?;
+        if let Some(next) = first_shown(&context.events_after) {
+            return Ok(EventIdResult {
+                event_id: next.to_string(),
+            });
+        }
+        let mut token = context.next_batch_token;
+        for _ in 0..PAGES {
+            let Some(from) = token.take() else {
+                break;
             };
-            // A reaction, an edit, a deletion or a reply in a thread has no
-            // place of its own in the room's timeline: the first event after
-            // it that has one is where that time is.
-            let event = room.load_or_fetch_event(&response.event_id, None).await;
-            let folded = event
-                .ok()
-                .and_then(|event| raw_value(event.raw()))
-                .and_then(|raw| folded_into(&raw).map(str::to_owned));
-            match folded {
-                None => {
-                    return Ok(EventIdResult {
-                        event_id: response.event_id.to_string(),
-                    });
-                }
-                Some(target) => {
-                    belongs_to.get_or_insert(target);
-                    ts = u64::from(response.origin_server_ts.0) + 1;
-                }
+            let mut options = MessagesOptions::forward().from(Some(from.as_str()));
+            options.limit = UInt::from(PAGE);
+            let page = room
+                .messages(options)
+                .await
+                .map_err(IntoBackendError::into_backend_error)?;
+            if let Some(next) = first_shown(&page.chunk) {
+                return Ok(EventIdResult {
+                    event_id: next.to_string(),
+                });
+            }
+            // No further token, or the same one again: the room ends here.
+            token = page.end.filter(|end| *end != from);
+            if token.is_none() || page.chunk.is_empty() {
+                token = None;
+                break;
             }
         }
-        Ok(EventIdResult {
-            event_id: belongs_to.unwrap_or_default(),
+        Err(match token {
+            None => BackendError {
+                code: ErrorCode::Matrix,
+                message: "Nothing has been said in the room since then.".to_owned(),
+                matrix: Some(MatrixErrorInfo {
+                    errcode: "M_NOT_FOUND".to_owned(),
+                    status: 404,
+                    retry_after_ms: None,
+                }),
+            },
+            Some(_) => BackendError::internal(
+                "Only reactions, edits and deletions follow that time for a long while.",
+            ),
         })
+    }
+
+    /// The first event of a room at or after a time, as the homeserver
+    /// finds it: by the stable route, or by MSC3030's unstable one where the
+    /// homeserver does not know the stable route.
+    async fn timestamp_to_event(&self, room: &Room, ts: u64) -> Result<OwnedEventId> {
+        let since = UInt::try_from(ts)
+            .map_err(|_| BackendError::bad_request("the time is out of range"))?;
+        let request = get_event_by_timestamp::v1::Request::since(
+            room.room_id().to_owned(),
+            MilliSecondsSinceUnixEpoch(since),
+        );
+        let error = match self.client.send(request).await {
+            Ok(response) => return Ok(response.event_id),
+            Err(error) => error.into_backend_error(),
+        };
+        let unknown = error
+            .matrix
+            .as_ref()
+            .is_some_and(|m| route_unknown(m.status, Some(m.errcode.as_str())));
+        if !unknown {
+            // The homeserver's own words say why nothing was found.
+            return Err(error);
+        }
+        let path = format!(
+            "/_matrix/client/unstable/org.matrix.msc3030/rooms/{}/timestamp_to_event",
+            room.room_id()
+        );
+        let query = [
+            ("ts".to_owned(), ts.to_string()),
+            ("dir".to_owned(), "f".to_owned()),
+        ];
+        let answer = self
+            .send_raw(Method::GET, &path, Some(&query), None)
+            .await?;
+        answer["event_id"]
+            .as_str()
+            .and_then(|id| EventId::parse(id).ok())
+            .ok_or_else(|| BackendError::internal("the homeserver named no event"))
     }
 
     pub(super) async fn via(&self, params: RoomParams) -> Result<Vec<String>> {
@@ -1058,36 +1134,64 @@ impl Active {
 
 #[cfg(test)]
 mod tests {
+    use matrix_sdk::ruma::RoomVersionId;
     use serde_json::{Value, json};
 
-    use super::{Echoes, folded_into, redact_state};
+    use super::{Echoes, redact_state, route_unknown, shown_in_timeline};
 
     #[test]
-    fn what_the_timeline_folds_away_belongs_to_another_event() {
-        let reaction = json!({
-            "type": "m.reaction",
-            "content": { "m.relates_to": { "rel_type": "m.annotation", "event_id": "$a", "key": "👍" } },
-        });
-        assert_eq!(folded_into(&reaction), Some("$a"));
-        let edit = json!({
-            "type": "m.room.message",
-            "content": { "body": "* x", "m.relates_to": { "rel_type": "m.replace", "event_id": "$b" } },
-        });
-        assert_eq!(folded_into(&edit), Some("$b"));
-        let in_thread = json!({
-            "type": "m.room.message",
-            "content": { "body": "x", "m.relates_to": { "rel_type": "m.thread", "event_id": "$c" } },
-        });
-        assert_eq!(folded_into(&in_thread), Some("$c"));
-        let deletion = json!({ "type": "m.room.redaction", "content": { "redacts": "$d" } });
-        assert_eq!(folded_into(&deletion), Some("$d"));
-        let reply = json!({
-            "type": "m.room.message",
-            "content": { "body": "x", "m.relates_to": { "m.in_reply_to": { "event_id": "$e" } } },
-        });
-        assert_eq!(folded_into(&reply), None);
-        let joined = json!({ "type": "m.room.member", "content": { "membership": "join" } });
-        assert_eq!(folded_into(&joined), None);
+    fn only_what_has_a_place_of_its_own_is_shown() {
+        let rules = RoomVersionId::V11.rules().unwrap();
+        let event = |kind: &str, content: Value| {
+            json!({
+                "type": kind,
+                "event_id": "$x",
+                "sender": "@alex:example.org",
+                "origin_server_ts": 1,
+                "content": content,
+            })
+        };
+        let message = event(
+            "m.room.message",
+            json!({ "msgtype": "m.text", "body": "x" }),
+        );
+        assert!(shown_in_timeline(&message, &rules));
+        let reply = event(
+            "m.room.message",
+            json!({ "msgtype": "m.text", "body": "x", "m.relates_to": { "m.in_reply_to": { "event_id": "$e" } } }),
+        );
+        assert!(shown_in_timeline(&reply, &rules));
+        let reaction = event(
+            "m.reaction",
+            json!({ "m.relates_to": { "rel_type": "m.annotation", "event_id": "$a", "key": "👍" } }),
+        );
+        assert!(!shown_in_timeline(&reaction, &rules));
+        let edit = event(
+            "m.room.message",
+            json!({ "msgtype": "m.text", "body": "* x", "m.new_content": { "msgtype": "m.text", "body": "x" }, "m.relates_to": { "rel_type": "m.replace", "event_id": "$b" } }),
+        );
+        assert!(!shown_in_timeline(&edit, &rules));
+        let in_thread = event(
+            "m.room.message",
+            json!({ "msgtype": "m.text", "body": "x", "m.relates_to": { "rel_type": "m.thread", "event_id": "$c" } }),
+        );
+        assert!(!shown_in_timeline(&in_thread, &rules));
+        let deletion = event("m.room.redaction", json!({ "redacts": "$d" }));
+        assert!(!shown_in_timeline(&deletion, &rules));
+        let mut joined = event("m.room.member", json!({ "membership": "join" }));
+        joined["state_key"] = json!("@alex:example.org");
+        assert!(shown_in_timeline(&joined, &rules));
+    }
+
+    #[test]
+    fn an_unknown_route_is_told_from_nothing_found() {
+        assert!(route_unknown(400, Some("M_UNRECOGNIZED")));
+        assert!(route_unknown(404, Some("M_UNRECOGNIZED")));
+        assert!(route_unknown(404, None));
+        assert!(route_unknown(405, Some("M_UNKNOWN")));
+        assert!(!route_unknown(404, Some("M_NOT_FOUND")));
+        assert!(!route_unknown(429, Some("M_LIMIT_EXCEEDED")));
+        assert!(!route_unknown(403, Some("M_FORBIDDEN")));
     }
 
     fn state(id: &str, ts: u64, name: &str) -> Value {

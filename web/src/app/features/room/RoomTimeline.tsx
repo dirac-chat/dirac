@@ -833,13 +833,15 @@ export function RoomTimeline({
   useEffect(() => {
     if (status !== 'ready') return;
     if (rows.length === 0) {
-      // Nothing to show yet, as in a thread nobody has opened before: what
-      // there is has to be asked for.
+      // Nothing to show yet, as in a thread nobody has opened before, or
+      // around an event among others that show nothing: what there is has
+      // to be asked for, on both sides of the event.
       loadOlder();
+      loadNewer();
       return;
     }
     checkLoadOlder();
-  }, [status, rows.length, loadingBack, checkLoadOlder, loadOlder]);
+  }, [status, rows.length, loadingBack, checkLoadOlder, loadOlder, loadNewer]);
 
   const handleJumpToLatest = () => {
     if (!live) {
