@@ -409,11 +409,15 @@ impl Active {
                 _ => return Err(BackendError::not_found("the call is over")),
             }
         };
-        let request = serde_json::from_str::<Value>(&params.message)
-            .ok()
-            // Every `fromWidget` message is a request to the driver, as it
-            // reads them: the checks below see all it would serve.
-            .filter(|message| message.get("api").and_then(Value::as_str) == Some("fromWidget"));
+        // What cannot be read here never reaches the driver, and what does
+        // reach it is what was read, written anew: the checks below see all
+        // the driver would serve.
+        let message = widget_message(&params.message)
+            .map_err(|reason| BackendError::bad_request(reason.to_owned()))?;
+        // Every `fromWidget` message is a request to the driver; the others
+        // answer the driver's own requests.
+        let request = (message.get("api").and_then(Value::as_str) == Some("fromWidget"))
+            .then(|| message.clone());
         if let Some(request) = &request
             && let Err(reason) = self.in_scope(&room_id, &scope, request).await
         {
@@ -471,7 +475,7 @@ impl Active {
                 }
             }
             _ => {
-                if !driver.send(params.message) {
+                if !driver.send(message.to_string()) {
                     return Err(BackendError::not_found("the call is over"));
                 }
             }
@@ -519,8 +523,9 @@ impl Active {
         scope: &Mutex<Scope>,
         message: &str,
     ) -> bool {
+        // Nothing the widget cannot be checked for reaches it.
         let Ok(parsed) = serde_json::from_str::<Value>(message) else {
-            return true;
+            return false;
         };
         scope.lock().unwrap().told(&parsed);
         if parsed.get("api").and_then(Value::as_str) == Some("fromWidget")
@@ -883,6 +888,19 @@ fn usable(transports: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
+/// A message of the widget as the checks read it: a request to the driver
+/// (`fromWidget`), or the answer to one of its own (`toWidget` with a
+/// response). Anything else is refused.
+fn widget_message(raw: &str) -> std::result::Result<Value, &'static str> {
+    let message: Value =
+        serde_json::from_str(raw).map_err(|_| "not a message of the widget API")?;
+    match message.get("api").and_then(Value::as_str) {
+        Some("fromWidget") if message.get("action").is_some_and(Value::is_string) => Ok(message),
+        Some("toWidget") if message.get("response").is_some() => Ok(message),
+        _ => Err("not a message of the widget API"),
+    }
+}
+
 /// The widget's request with the answer to it, as the widget API wants it.
 fn answer(mut request: Value, response: Value) -> String {
     if let Some(object) = request.as_object_mut() {
@@ -1063,6 +1081,29 @@ mod tests {
         assert_eq!(
             read_capped(small, AVATAR_MAX_BYTES).await.unwrap().len(),
             128 * 1024
+        );
+    }
+
+    #[test]
+    fn only_a_message_the_checks_can_read_reaches_the_driver_as_they_read_it() {
+        for refused in [
+            "not json",
+            "[1, 2]",
+            r#"{"action": "send_to_device"}"#,
+            r#"{"api": "fromWidget"}"#,
+            r#"{"api": "toWidget", "action": "capabilities"}"#,
+            r#"{"api": "elsewhere", "action": "send_event"}"#,
+        ] {
+            assert!(widget_message(refused).is_err(), "{refused}");
+        }
+        // A key named twice: the driver gets the one that was checked.
+        let twice = r#"{"api": "fromWidget", "action": "send_event", "data": {"type": "a"}, "data": {"type": "b"}}"#;
+        let read = widget_message(twice).unwrap();
+        assert_eq!(read["data"]["type"], "b");
+        assert_eq!(read.to_string().matches("\"data\"").count(), 1);
+        assert!(
+            widget_message(r#"{"api": "toWidget", "action": "capabilities", "response": {}}"#)
+                .is_ok()
         );
     }
 
