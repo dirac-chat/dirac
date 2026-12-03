@@ -4,7 +4,7 @@
 // generates.
 
 export class Worker {
-  static start(name: string, build: string): Promise<Worker>;
+  static start(name: string, build: string, alone: boolean): Promise<Worker>;
 
   shutdown(): Promise<void>;
 
