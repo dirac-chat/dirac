@@ -3539,6 +3539,114 @@ async fn the_thread_list_does_not_wait_long_for_the_homeserver() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A root the device knows only from the homeserver's list of threads (the
+/// room's events it holds do not reach back to it) reads as removed in the
+/// list once it is removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_root_removed_later_reads_as_removed() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("thread-root-removed");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[2]).await;
+    let room_id = new_room(&mut ui, &me, "Removed root").await;
+    let (root, root_item) = say_in(&mut ui, &me, &room_id, Focus::Live, "a root to remove").await;
+    say_in(
+        &mut ui,
+        &me,
+        &room_id,
+        Focus::Thread {
+            root_id: root.clone(),
+        },
+        "a reply that stays",
+    )
+    .await;
+    // More messages than a device loads of a room it opens.
+    let timeline = ui
+        .subscribe::<p::Timeline>(
+            Some(&me),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+            },
+        )
+        .await;
+    for index in 0..60 {
+        ui.request::<p::TimelineSend>(
+            Some(&me),
+            SendParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                content: json!({ "msgtype": "m.text", "body": format!("filler {index}") }),
+                event_type: None,
+                reply_to: None,
+                txn_id: None,
+            },
+        )
+        .await;
+    }
+    ui.wait(timeline, "the fillers sent", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, text)| *text == "filler 59" && item["eventId"].as_str().is_some())
+            .map(|_| ())
+    })
+    .await;
+
+    let new_dir = data_dir("thread-root-removed-new");
+    let new_backend = start(&new_dir).await;
+    let mut new = Ui::connect(&new_backend);
+    let me_again = login(&mut new, &homeserver, &accounts[2]).await;
+    let new_rooms = new.subscribe::<p::Rooms>(Some(&me_again), Empty {}).await;
+    new.wait(new_rooms, "the room on the new device", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    let threads = new
+        .subscribe::<p::Threads>(
+            Some(&me_again),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    new.wait(threads, "the thread from the homeserver's list", |r| {
+        let listed = r.keyed.get(&root)?;
+        (summary_text(&listed["root"]) == Some("a root to remove")
+            && summary_text(&listed["latest"]) == Some("a reply that stays"))
+        .then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineRedact>(
+        Some(&me),
+        RedactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: root_item,
+            reason: None,
+        },
+    )
+    .await;
+    new.wait(threads, "the root, removed", |r| {
+        let listed = r.keyed.get(&root)?;
+        (listed["root"]["body"]["t"] == "redacted"
+            && summary_text(&listed["latest"]) == Some("a reply that stays"))
+        .then_some(())
+    })
+    .await;
+
+    drop(ui);
+    drop(new);
+    backend.shutdown().await;
+    new_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&new_dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn thread_counts_add_up_to_the_room() {
     let Some((homeserver, accounts)) = live() else {

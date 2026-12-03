@@ -28,7 +28,7 @@ use matrix_sdk::{
     room::{IncludeRelations, ListThreadsOptions, RelationsOptions},
     ruma::{EventId, OwnedEventId, UInt, api::Direction, events::relation::RelationType},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::{
@@ -139,6 +139,15 @@ fn edited_content(original: &Value, edit: &Value) -> Option<Value> {
         return None;
     }
     edit.pointer("/content/m.new_content").cloned()
+}
+
+/// The event as removed, for an event whose removal the stream saw while
+/// the copy at hand is older.
+fn as_removed(event: &Value) -> Value {
+    let mut removed = event.clone();
+    removed["content"] = json!({});
+    removed["unsigned"]["redacted_because"] = json!({});
+    removed
 }
 
 /// An event reduced for the list, as its latest edit reads: the newest of
@@ -399,7 +408,18 @@ async fn refresh(
         Some(id) => edits_of(cache, id).await,
         None => Vec::new(),
     };
-    let root = root.as_ref().and_then(|event| raw_value(event.raw()));
+    let root = root
+        .as_ref()
+        .and_then(|event| raw_value(event.raw()))
+        .map(|json| {
+            // A removal the stream saw counts also where the copy at hand is
+            // older (a root only the homeserver's list gave).
+            if gone.contains(root_id) && !removed(&json) {
+                as_removed(&json)
+            } else {
+                json
+            }
+        });
     let root_edits = match &root {
         Some(_) => edits_of(cache, root_id).await,
         None => Vec::new(),
