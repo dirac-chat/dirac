@@ -54,9 +54,9 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::{
-    Active,
+    Active, call_members,
     call_scope::{self, Scope},
-    membership::{MEMBERSHIP, Owner, own_keys},
+    membership::{Owner, own_keys},
 };
 use crate::{
     conn::{Connection, Emitter},
@@ -494,25 +494,10 @@ impl Active {
         };
         let room = match Scope::needs(request) {
             call_scope::Needs::Nothing => call_scope::Room::default(),
-            call_scope::Needs::Room => {
-                let events = match self.client.get_room(room_id) {
-                    Some(room) => room
-                        .get_state_events(StateEventType::from(MEMBERSHIP))
-                        .await
-                        .unwrap_or_default(),
-                    None => Vec::new(),
-                };
-                let events: Vec<Value> = events
-                    .iter()
-                    .filter_map(|event| match event {
-                        matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState::Sync(
-                            raw,
-                        ) => serde_json::from_str(raw.json().get()).ok(),
-                        _ => None,
-                    })
-                    .collect();
-                call_scope::Room::from_memberships(&events)
-            }
+            call_scope::Needs::Room => match self.client.get_room(room_id) {
+                Some(room) => call_scope::Room::of(&call_members::devices_in(&room).await),
+                None => call_scope::Room::default(),
+            },
         };
         scope.lock().unwrap().check(&call, &room, request)
     }
@@ -553,26 +538,26 @@ impl Active {
                 });
                 again["requestId"] = Value::from(format!("{RETRY}{attempt}-{original}"));
                 let driver = driver.clone();
+                let room = room.clone();
                 let wait = RETRY_AFTER[attempt];
                 spawn(async move {
                     matrix_sdk::sleep::sleep(wait).await;
-                    driver.send(again.to_string());
+                    // Only to the devices still in the call: one that left
+                    // meanwhile gets nothing more.
+                    let devices = call_scope::Room::of(&call_members::devices_in(&room).await);
+                    if call_scope::only_to(&mut again, &devices.devices) {
+                        driver.send(again.to_string());
+                    }
                 });
             }
             // The answers to the sends tried again here are not the widget's.
             return tried.is_none();
         }
-        let Some(sender) = call_scope::incoming_sender(&parsed) else {
+        if !call_scope::is_incoming_to_device(&parsed) {
             return true;
-        };
-        let member = match matrix_sdk::ruma::UserId::parse(sender) {
-            Ok(sender) => matches!(
-                room.get_member_no_sync(&sender).await,
-                Ok(Some(member)) if *member.membership() == matrix_sdk::ruma::events::room::member::MembershipState::Join
-            ),
-            Err(_) => false,
-        };
-        call_scope::incoming_allowed(&parsed, room.room_id().as_str(), |_| member)
+        }
+        let devices = call_scope::Room::of(&call_members::devices_in(room).await);
+        call_scope::incoming_allowed(&parsed, room.room_id().as_str(), &devices.devices)
     }
 
     /// `call.transports`: the homeserver's RTC transports (MSC4143), or the

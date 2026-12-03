@@ -12,6 +12,7 @@ use std::{
 
 use super::{
     Active,
+    call_members::CallDevice,
     ledger::{self, Book},
     unread::{Rules, Touch},
 };
@@ -28,10 +29,8 @@ use dirac_protocol::{
 use eyeball_im::VectorDiff;
 use futures_util::{FutureExt, StreamExt, pin_mut, stream};
 use matrix_sdk::{
-    CallIntentConsensus, Room, RoomState,
-    latest_events::LatestEventValue,
-    notification_settings::RoomNotificationMode,
-    ruma::{OwnedRoomId, events::rtc::notification::CallIntent as RtcCallIntent},
+    Room, RoomState, latest_events::LatestEventValue, notification_settings::RoomNotificationMode,
+    ruma::OwnedRoomId,
 };
 use serde_json::Value;
 
@@ -255,65 +254,76 @@ pub(crate) async fn summarize(room: &Room, rules: &Arc<Rules>, book: &Book) -> R
         unread: ledger::as_unread(rules, room, &book.shown(room, rules).await),
         notification_mode,
         has_active_call: room.has_active_room_call(),
-        call: room_call(room),
+        call: room_call(room).await,
         favorite: room.is_favourite(),
         low_priority: room.is_low_priority(),
     }
 }
 
-/// Who is in the room's call, if it has one running.
-pub(crate) fn room_call(room: &Room) -> Option<RoomCall> {
-    // One entry per device membership, the oldest first.
-    let devices = room.active_room_call_participants();
+/// Who is in the room's call, if it has one running, as
+/// [`call_members`](super::call_members) decides.
+pub(crate) async fn room_call(room: &Room) -> Option<RoomCall> {
+    // Cheap first: no membership the SDK counts, no call.
+    if !room.has_active_room_call() {
+        return None;
+    }
+    let devices = super::call_members::devices_in(room).await;
     if devices.is_empty() {
         return None;
     }
-    let mut seen = BTreeSet::new();
-    let participants = devices
-        .iter()
-        .filter(|user| seen.insert(user.as_str()))
-        .map(|user| user.to_string())
-        .collect();
     let client = room.client();
     let mine = client
         .user_id()
         .zip(client.device_id())
-        .is_some_and(|(user, device)| room.is_device_in_active_room_call(user, device));
-    let intent = match room.active_room_call_consensus_intent() {
-        CallIntentConsensus::Full(intent) | CallIntentConsensus::Partial { intent, .. } => {
-            match intent {
-                RtcCallIntent::Audio => Some(CallIntent::Audio),
-                RtcCallIntent::Video => Some(CallIntent::Video),
-                _ => None,
-            }
-        }
-        CallIntentConsensus::None => None,
-    };
+        .is_some_and(|(user, device)| {
+            devices
+                .iter()
+                .any(|d| d.user_id == user.as_str() && d.device_id == device.as_str())
+        });
     Some(RoomCall {
-        participants,
+        participants: participants(&devices),
         devices: clamp_u32(devices.len()),
         mine,
-        intent,
-        audio_only: audio_only(&room.active_room_call_intents()),
+        intent: consensus(&devices),
+        audio_only: audio_only(&devices),
     })
 }
 
-/// The users all of whose call memberships say they joined for a voice call,
-/// in the order they joined.
-fn audio_only(
-    memberships: &[(matrix_sdk::ruma::OwnedUserId, Option<RtcCallIntent>)],
-) -> Vec<String> {
+/// The users in the call, each once, the one who joined first first.
+fn participants(devices: &[CallDevice]) -> Vec<String> {
     let mut seen = BTreeSet::new();
-    memberships
+    devices
         .iter()
-        .filter(|(user, _)| seen.insert(user))
-        .filter(|(user, _)| {
-            memberships
+        .filter(|d| seen.insert(d.user_id.as_str()))
+        .map(|d| d.user_id.clone())
+        .collect()
+}
+
+/// What the devices that say what the call is for agree on.
+fn consensus(devices: &[CallDevice]) -> Option<CallIntent> {
+    let mut said = devices.iter().filter_map(|d| d.intent.as_deref());
+    let first = said.next()?;
+    if !said.all(|other| other == first) {
+        return None;
+    }
+    match first {
+        "audio" => Some(CallIntent::Audio),
+        "video" => Some(CallIntent::Video),
+        _ => None,
+    }
+}
+
+/// The users all of whose devices in the call joined for a voice call, in
+/// the order they joined.
+fn audio_only(devices: &[CallDevice]) -> Vec<String> {
+    participants(devices)
+        .into_iter()
+        .filter(|user| {
+            devices
                 .iter()
-                .filter(|(other, _)| other == user)
-                .all(|(_, intent)| matches!(intent, Some(RtcCallIntent::Audio)))
+                .filter(|d| &d.user_id == user)
+                .all(|d| d.intent.as_deref() == Some("audio"))
         })
-        .map(|(user, _)| user.to_string())
         .collect()
 }
 
@@ -449,21 +459,28 @@ impl Active {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::{OwnedUserId, events::rtc::notification::CallIntent as Rtc};
+    use super::{CallDevice, audio_only};
 
-    use super::audio_only;
+    fn device(user: &str, device: &str, intent: Option<&str>) -> CallDevice {
+        CallDevice {
+            user_id: format!("@{user}:example.org"),
+            device_id: device.to_owned(),
+            state_key: String::new(),
+            joined_ts: 0,
+            intent: intent.map(str::to_owned),
+            transports: Vec::new(),
+        }
+    }
 
     #[test]
     fn a_participant_is_on_voice_only_when_each_of_their_devices_says_so() {
-        let user = |name: &str| OwnedUserId::try_from(format!("@{name}:example.org")).unwrap();
-        let (alice, bob, carol) = (user("alice"), user("bob"), user("carol"));
-        let memberships = [
-            (alice.clone(), Some(Rtc::Audio)),
-            (bob.clone(), Some(Rtc::Audio)),
-            (carol.clone(), None),
-            (bob.clone(), Some(Rtc::Video)),
-            (alice.clone(), Some(Rtc::Audio)),
+        let devices = [
+            device("alice", "A1", Some("audio")),
+            device("bob", "B1", Some("audio")),
+            device("carol", "C1", None),
+            device("bob", "B2", Some("video")),
+            device("alice", "A2", Some("audio")),
         ];
-        assert_eq!(audio_only(&memberships), [alice.to_string()]);
+        assert_eq!(audio_only(&devices), ["@alice:example.org"]);
     }
 }

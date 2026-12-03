@@ -22,7 +22,7 @@ use std::collections::{HashSet, VecDeque};
 
 use serde_json::Value;
 
-use super::membership::MEMBERSHIP;
+use super::{call_members::CallDevice, membership::MEMBERSHIP};
 
 /// The most event and delay IDs a call remembers.
 const REMEMBERED: usize = 512;
@@ -78,49 +78,26 @@ pub(crate) struct Call<'a> {
     pub own_keys: &'a [String],
 }
 
-/// The room as the checks need it: its call participants' devices and the
-/// transports they advertise.
+/// The room as the checks need it: the devices in its call and the
+/// transports they advertise, as [`call_members`] decides who is in it.
 #[derive(Default)]
 pub(crate) struct Room {
-    /// (user, device) of everyone with a call membership.
+    /// (user, device) of every device in the call.
     pub devices: HashSet<(String, String)>,
-    /// The transport addresses the memberships advertise.
+    /// The transport addresses the devices in the call advertise.
     pub transports: HashSet<String>,
 }
 
 impl Room {
-    /// From the room's call membership events, as stored.
-    pub(crate) fn from_memberships<'a>(events: impl IntoIterator<Item = &'a Value>) -> Self {
+    /// From the devices in the call.
+    pub(crate) fn of(devices: &[CallDevice]) -> Self {
         let mut room = Room::default();
-        for event in events {
-            let Some(sender) = event.get("sender").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(content) = event
-                .get("content")
-                .filter(|c| c.as_object().is_some_and(|c| !c.is_empty()))
-            else {
-                continue;
-            };
-            let mut devices = Vec::new();
-            if let Some(device) = content.get("device_id").and_then(Value::as_str) {
-                devices.push(device);
+        for device in devices {
+            room.devices
+                .insert((device.user_id.clone(), device.device_id.clone()));
+            for (url, _) in &device.transports {
+                room.transports.insert(url.clone());
             }
-            // The legacy form: every device of the user in one event.
-            for each in content
-                .get("memberships")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(device) = each.get("device_id").and_then(Value::as_str) {
-                    devices.push(device);
-                }
-            }
-            for device in devices {
-                room.devices.insert((sender.to_owned(), device.to_owned()));
-            }
-            collect_transports(content, &mut room.transports, 0);
         }
         room
     }
@@ -338,30 +315,48 @@ fn check_to_device(call: &Call, room: &Room, data: &Value) -> Result<(), &'stati
 }
 
 /// Whether a to-device message the driver passes on may reach the widget:
-/// one that names the call's room, from a member of it.
+/// one that names the call's room, from a device in the call, as Olm
+/// decryption established the device (a message that came in the clear
+/// names none, and never reaches it).
 pub(crate) fn incoming_allowed(
     message: &Value,
     room_id: &str,
-    is_member: impl Fn(&str) -> bool,
+    devices: &HashSet<(String, String)>,
 ) -> bool {
-    if message.get("api").and_then(Value::as_str) != Some("toWidget")
-        || message.get("action").and_then(Value::as_str) != Some("send_to_device")
-    {
+    if !is_incoming_to_device(message) {
         return true;
     }
     let names_room = text(message, "/data/content/room_id") == Some(room_id);
-    names_room && text(message, "/data/sender").is_some_and(is_member)
+    let from = text(message, "/data/sender").zip(text(message, "/data/sender_device"));
+    names_room
+        && from
+            .is_some_and(|(user, device)| devices.contains(&(user.to_owned(), device.to_owned())))
 }
 
-/// The sender of an incoming to-device message, to check membership for.
-pub(crate) fn incoming_sender(message: &Value) -> Option<&str> {
-    if message.get("action").and_then(Value::as_str) == Some("send_to_device")
+/// Whether a message of the driver is a to-device message for the widget.
+pub(crate) fn is_incoming_to_device(message: &Value) -> bool {
+    message.get("action").and_then(Value::as_str) == Some("send_to_device")
         && message.get("api").and_then(Value::as_str) == Some("toWidget")
-    {
-        text(message, "/data/sender")
-    } else {
-        None
-    }
+}
+
+/// Narrows a to-device send tried again to the devices still in the call:
+/// false when none is left.
+pub(crate) fn only_to(request: &mut Value, devices: &HashSet<(String, String)>) -> bool {
+    let Some(messages) = request
+        .pointer_mut("/data/messages")
+        .and_then(Value::as_object_mut)
+    else {
+        return false;
+    };
+    messages.retain(|user, to| {
+        if let Some(to) = to.as_object_mut() {
+            to.retain(|device, _| devices.contains(&(user.clone(), device.clone())));
+            !to.is_empty()
+        } else {
+            false
+        }
+    });
+    !messages.is_empty()
 }
 
 /// When the driver answered a to-device send with devices it could not
@@ -435,14 +430,39 @@ mod tests {
         )
     }
 
+    /// A device's call membership, as Element Call writes it.
+    fn membership(user: &str, device: &str, transport: &str) -> Value {
+        json!({
+            "type": MEMBERSHIP,
+            "sender": user,
+            "state_key": format!("_{user}_{device}_m.call"),
+            "origin_server_ts": u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().0),
+            "content": {
+                "application": "m.call", "call_id": "", "scope": "m.room",
+                "device_id": device, "expires": 14_400_000,
+                "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+                "foci_preferred": [{ "type": "livekit", "livekit_service_url": transport }],
+            },
+        })
+    }
+
+    /// Bob is in the call; Carol left it; Dave's membership ran out.
     fn room() -> Room {
-        Room::from_memberships(&[
-            json!({ "sender": "@bob:example.org", "state_key": "_@bob:example.org_BOBDEVICE_m.call",
-                    "content": { "device_id": "BOBDEVICE", "foci_preferred": [
-                        { "type": "livekit", "livekit_service_url": "https://jwt.bob.example" }] } }),
-            json!({ "sender": "@carol:example.org", "state_key": "_@carol:example.org_GONE_m.call",
-                    "content": {} }),
-        ])
+        let mut expired = membership(
+            "@dave:example.org",
+            "DAVEDEVICE",
+            "https://jwt.dave.example",
+        );
+        expired["origin_server_ts"] = json!(1_000);
+        Room::of(&super::super::call_members::call_devices(
+            &[
+                membership("@bob:example.org", "BOBDEVICE", "https://jwt.bob.example"),
+                json!({ "type": MEMBERSHIP, "sender": "@carol:example.org",
+                        "state_key": "_@carol:example.org_GONE_m.call", "content": {} }),
+                expired,
+            ],
+            |_| true,
+        ))
     }
 
     #[test]
@@ -460,6 +480,9 @@ mod tests {
         assert!(send(json!({ "@bob:example.org": { "*": { "room_id": ROOM } } })).is_err());
         assert!(send(json!({ "@bob:example.org": { "OTHER": { "room_id": ROOM } } })).is_err());
         assert!(send(json!({ "@carol:example.org": { "GONE": { "room_id": ROOM } } })).is_err());
+        assert!(
+            send(json!({ "@dave:example.org": { "DAVEDEVICE": { "room_id": ROOM } } })).is_err()
+        );
         assert!(
             send(
                 json!({ "@bob:example.org": { "BOBDEVICE": { "room_id": "!other:example.org" } } })
@@ -479,32 +502,62 @@ mod tests {
     }
 
     #[test]
-    fn incoming_keys_reach_the_widget_only_for_its_room_from_its_members() {
-        let message = |room: &str, sender: &str| {
-            json!({ "api": "toWidget", "action": "send_to_device",
-            "data": { "type": "io.element.call.encryption_keys", "sender": sender, "content": { "room_id": room } } })
+    fn incoming_keys_reach_the_widget_only_for_its_room_from_a_device_in_the_call() {
+        let message = |room: &str, sender: &str, device: Option<&str>| {
+            let mut message = json!({ "api": "toWidget", "action": "send_to_device",
+                "data": { "type": "io.element.call.encryption_keys", "sender": sender,
+                          "encrypted": true, "content": { "room_id": room } } });
+            if let Some(device) = device {
+                message["data"]["sender_device"] = json!(device);
+            }
+            message
         };
-        let member = |user: &str| user == "@bob:example.org";
+        let devices = room().devices;
+        let bob = "@bob:example.org";
         assert!(incoming_allowed(
-            &message(ROOM, "@bob:example.org"),
+            &message(ROOM, bob, Some("BOBDEVICE")),
             ROOM,
-            member
+            &devices
         ));
         assert!(!incoming_allowed(
-            &message("!other:example.org", "@bob:example.org"),
+            &message("!other:example.org", bob, Some("BOBDEVICE")),
             ROOM,
-            member
+            &devices
         ));
+        // Another device of a member who is in the call: not in it itself.
         assert!(!incoming_allowed(
-            &message(ROOM, "@mallory:example.org"),
+            &message(ROOM, bob, Some("BOBPHONE")),
             ROOM,
-            member
+            &devices
+        ));
+        // No device established by decryption.
+        assert!(!incoming_allowed(&message(ROOM, bob, None), ROOM, &devices));
+        assert!(!incoming_allowed(
+            &message(ROOM, "@dave:example.org", Some("DAVEDEVICE")),
+            ROOM,
+            &devices
         ));
         assert!(incoming_allowed(
             &json!({ "api": "toWidget", "action": "update_state" }),
             ROOM,
-            member
+            &devices
         ));
+    }
+
+    #[test]
+    fn a_key_sent_again_goes_only_to_devices_still_in_the_call() {
+        let mut again = json!({ "api": "fromWidget", "action": "send_to_device",
+            "data": { "type": "io.element.call.encryption_keys", "messages": {
+                "@bob:example.org": { "BOBDEVICE": { "k": 1 } },
+                "@carol:example.org": { "GONE": { "k": 2 } } } } });
+        assert!(only_to(&mut again, &room().devices));
+        assert_eq!(
+            again["data"]["messages"],
+            json!({ "@bob:example.org": { "BOBDEVICE": { "k": 1 } } })
+        );
+        // Everyone it was for has left: nothing is sent.
+        let mut gone = json!({ "data": { "messages": { "@carol:example.org": { "GONE": {} } } } });
+        assert!(!only_to(&mut gone, &room().devices));
     }
 
     #[test]
