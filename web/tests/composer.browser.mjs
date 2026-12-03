@@ -71,6 +71,56 @@ const watchTyping = async (watcher, roomId) => {
   };
 };
 
+/** A browser context on the test homeserver, which is the app's only one. */
+const openContext = async (options = {}) => {
+  const context = await browser.newContext(options);
+  // The test homeserver is the app's only and default one, so that no step
+  // of the suite looks up a public homeserver.
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [homeserver],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  return context;
+};
+
+const login = async (page, account) => {
+  await page.goto(loginUrl);
+  await page.locator('input[name="usernameInput"]').fill(account.user);
+  await page.locator('input[name="passwordInput"]').fill(account.password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+};
+
+/**
+ * Holds the page's `timeline.edit` requests to the backend while
+ * `window.holdEdits` is set, until `window.releaseEdits()`, so that a save
+ * stays on its way for as long as a step needs.
+ */
+const holdEditsScript = () => {
+  const held = [];
+  window.holdEdits = false;
+  window.releaseEdits = () => {
+    window.holdEdits = false;
+    held.splice(0).forEach((send) => send());
+  };
+  [window.MessagePort, window.Worker].forEach((kind) => {
+    const original = kind.prototype.postMessage;
+    // eslint-disable-next-line no-param-reassign
+    kind.prototype.postMessage = function postMessage(message, ...rest) {
+      if (window.holdEdits && message?.t === 'req' && message.method === 'timeline.edit') {
+        held.push(() => original.call(this, message, ...rest));
+        return undefined;
+      }
+      return original.call(this, message, ...rest);
+    };
+  });
+};
+
 const run = async (page) => {
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
@@ -92,10 +142,7 @@ const run = async (page) => {
     },
   });
 
-  await page.goto(loginUrl);
-  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
-  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await login(page, accounts[0]);
 
   const timeline = page.getByTestId('timeline');
   const message = (text) => timeline.locator('[data-item-id]').filter({ hasText: text });
@@ -279,23 +326,92 @@ const run = async (page) => {
   assert.ok(mentioned.user_ids?.includes(friend.userId), JSON.stringify(noticeEdit.content));
   done.noticeEdit = true;
 
+  // On a phone a message is edited in the composer itself.
+  const phone = await openContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
+  });
+  await phone.addInitScript(holdEditsScript);
+  const mobile = await phone.newPage();
+  mobile.on('pageerror', (error) => errors.push(error.message));
+  const doomed = await me.send(workshop, 'the oak is curing');
+  await login(mobile, accounts[0]);
+  await mobile
+    .locator(`[data-room-id="${workshop}"]`)
+    .getByText('Workshop', { exact: true })
+    .click(PATIENCE);
+  const mobileTimeline = mobile.getByTestId('timeline');
+  await mobileTimeline
+    .locator('[data-item-id]')
+    .filter({ hasText: 'the oak is curing' })
+    .waitFor(PATIENCE);
+  const mobileComposer = mobile.locator('[data-editable-name="RoomInput"]');
+  const editingShown = mobile.getByText('Editing Message', { exact: true });
+
+  // A message deleted while it is being edited ends the edit, and the user
+  // is told why.
+  await mobileComposer.click();
+  await mobile.keyboard.press('ArrowUp');
+  await editingShown.waitFor(PATIENCE);
+  await me.put(
+    `/rooms/${encodeURIComponent(workshop)}/redact/${encodeURIComponent(
+      doomed
+    )}/gone-${Date.now()}`,
+    {}
+  );
+  await mobile.getByText('The message was deleted while you were editing it.').waitFor(PATIENCE);
+  await editingShown.waitFor({ state: 'detached', ...PATIENCE });
+  done.editOfDeletedMessageEnds = true;
+
+  // An edit on its way cannot be cancelled: the edit is not taken back, so
+  // the composer does not pretend it was.
+  await me.send(workshop, 'the pine is drying');
+  await mobileTimeline
+    .locator('[data-item-id]')
+    .filter({ hasText: 'the pine is drying' })
+    .waitFor(PATIENCE);
+  await mobileComposer.click();
+  await mobile.keyboard.press('ArrowUp');
+  await editingShown.waitFor(PATIENCE);
+  await mobile.evaluate(() => {
+    window.holdEdits = true;
+  });
+  await mobile.keyboard.press('End');
+  await mobile.keyboard.type(' slowly');
+  await mobile.keyboard.press('Enter');
+  await mobile.getByText('Saving edit…', { exact: true }).waitFor(PATIENCE);
+  const cancelEditing = mobile.getByRole('button', { name: 'Cancel editing' });
+  assert.ok(await cancelEditing.isDisabled(), 'an edit on its way can still be cancelled');
+  await mobile.keyboard.press('Escape');
+  await mobile.waitForTimeout(500);
+  assert.ok(
+    await mobile.getByText('Saving edit…', { exact: true }).isVisible(),
+    'Escape cancelled an edit on its way'
+  );
+  await mobile.evaluate(() => window.releaseEdits());
+  await mobile
+    .getByText('Saving edit…', { exact: true })
+    .waitFor({ state: 'detached', ...PATIENCE });
+  await eventually(async () =>
+    (
+      await friend.latest(workshop, 20)
+    ).some(
+      (event) =>
+        event.content?.['m.relates_to']?.rel_type === 'm.replace' &&
+        event.content['m.new_content']?.body === 'the pine is drying slowly'
+    )
+  );
+  done.savingEditIsNotCancelled = true;
+  await phone.close();
+
   assert.deepEqual(errors, []);
 };
 
 try {
-  const context = await browser.newContext();
-  // The test homeserver is the app's only and default one, so that no step
-  // of the suite looks up a public homeserver.
-  await context.route('**/config.json', (route) =>
-    route.fulfill({
-      json: {
-        defaultHomeserver: 0,
-        homeserverList: [homeserver],
-        allowCustomHomeservers: false,
-        hashRouter: { enabled: true, basename: '/' },
-      },
-    })
-  );
+  const context = await openContext();
   const page = await context.newPage();
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));

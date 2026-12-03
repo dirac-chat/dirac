@@ -65,6 +65,7 @@ declare global {
     pruneStore: IDBDatabase;
     heldStore: any;
     hiddenListWrites: any;
+    holdEdits: any;
     indexLockGranted: any;
     logout: any;
     lookedUp: any;
@@ -75,6 +76,7 @@ declare global {
     preparation?: PreparationBarrier;
     releaseIndexLock: any;
     releaseLocks: any;
+    releaseEdits: any;
     releaseOlderHub: any;
     releaseTake: any;
     releaseWorkerLock: any;

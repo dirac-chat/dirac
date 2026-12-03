@@ -89,6 +89,7 @@ import { useMessageParsing } from './useMessageParsing';
 import { TimelineRow, buildRows, reachedStart, rowForEvent } from './timelineRows';
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
+import { usePushNotice } from '../../hooks/useNotice';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
   ({ position, className, ...props }, ref) => (
@@ -1272,6 +1273,17 @@ export function RoomTimeline({
     );
     element?.scrollIntoView({ block: 'nearest' });
   }, [editId]);
+
+  // A message deleted while it is being edited can no longer be changed: the
+  // edit ends, and the user is told why.
+  const pushNotice = usePushNotice();
+  useEffect(() => {
+    if (!editId) return;
+    const edited = items.find((entry) => entry.kind === 'event' && entry.id === editId);
+    if (edited?.kind !== 'event' || edited.body.t !== 'redacted') return;
+    onEdit(undefined);
+    pushNotice('The message was deleted while you were editing it.');
+  }, [editId, items, onEdit, pushNotice]);
 
   // If the live page cannot reach the address, ask for a focused timeline.
   useEffect(() => {

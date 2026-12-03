@@ -875,7 +875,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             return;
           }
           if (editing) {
-            cancelEdit();
+            // A save on its way cannot be taken back.
+            if (!editSavingRef.current) cancelEdit();
             return;
           }
           setReplyDraft(undefined);
@@ -1271,8 +1272,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                     gap="300"
                     style={{ padding: `${config.space.S200} ${config.space.S300} 0` }}
                   >
+                    {/* Once the edit is on its way it cannot be taken back,
+                        so it cannot be cancelled either. */}
                     <IconButton
                       onClick={cancelEdit}
+                      disabled={editSaving}
                       variant="SurfaceVariant"
                       size="300"
                       radii="300"

@@ -72,6 +72,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When someone leaves a room, the timeline names them by the display name they had, instead of the first part of their user ID.
 - In the desktop app, the room list can show sooner after you sign in, because Dirac now skips reads on this device that only matter when another program shares its data. With about a hundred rooms on a Tuwunel homeserver it showed in 0.9 seconds instead of 1.3; on Synapse and Continuwuity it shows as fast as before.
 - When another copy of the desktop or Android app is already using the same data, Dirac waits up to 10 seconds for it to close, and then says so instead of signing your accounts in beside it. Retry starts it once the other copy has closed.
+- On a phone, a message deleted while you edit it ends the edit and says so, and an edit you have saved can no longer be cancelled while it is on its way, since it would arrive anyway.
 
 ### Fixed
 
