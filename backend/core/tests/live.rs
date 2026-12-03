@@ -3015,14 +3015,13 @@ async fn a_removed_account_loses_the_room_it_has_open() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    // Two accounts whose other tests look only at their own rooms: a device
-    // more does not disturb them, as it would a test that counts devices.
-    assert!(accounts.len() >= 7, "this test needs seven accounts");
+    // Two accounts no other live test uses: the test runs beside them all.
+    assert!(accounts.len() >= 12, "this test needs twelve accounts");
     let dir = data_dir("removed");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let boss = login(&mut ui, &homeserver, &accounts[5]).await;
-    let me = login(&mut ui, &homeserver, &accounts[6]).await;
+    let boss = login(&mut ui, &homeserver, &accounts[10]).await;
+    let me = login(&mut ui, &homeserver, &accounts[11]).await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
 
     // Kicked or banned, found by the check of the room on screen (the room
@@ -3044,6 +3043,13 @@ async fn a_removed_account_loses_the_room_it_has_open() {
             )
             .await
             .room_id;
+        // Joined from the invitation, as a user would: a join that overtakes
+        // the invitation on its way through the sync is turned back into an
+        // invitation by it on Continuwuity, which never sends the join after.
+        ui.wait(rooms, "the invitation", |r| {
+            r.keyed.get(&room_id).map(|_| ())
+        })
+        .await;
         ui.request::<p::RoomJoin>(
             Some(&me),
             JoinParams {
