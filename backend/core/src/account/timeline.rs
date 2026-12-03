@@ -973,6 +973,35 @@ impl Active {
         };
         let mut marks = marks_now().await;
         let (mut items, mut diffs) = timeline.subscribe().await;
+        // A poll's votes and ends that the timeline has not loaded are read
+        // from the homeserver, once for each poll the timeline shows, as
+        // v1.9.3 read a poll's responses.
+        let mut referenced = std::collections::HashSet::new();
+        let load_references =
+            |items: &eyeball_im::Vector<Arc<SdkItem>>,
+             referenced: &mut std::collections::HashSet<OwnedEventId>| {
+                for item in items {
+                    let Some(event) = item.as_event() else {
+                        continue;
+                    };
+                    let Some(poll_id) = event
+                        .event_id()
+                        .filter(|_| event.content().as_poll().is_some())
+                    else {
+                        continue;
+                    };
+                    if referenced.insert(poll_id.to_owned()) {
+                        let timeline = timeline.clone();
+                        let poll_id = poll_id.to_owned();
+                        matrix_sdk::executor::spawn(async move {
+                            if let Err(error) = timeline.load_references(&poll_id, 20).await {
+                                tracing::warn!(%error, "could not load a poll's votes");
+                            }
+                        });
+                    }
+                }
+            };
+        load_references(&items, &mut referenced);
         emitter.snap(
             &items
                 .iter()
@@ -990,6 +1019,7 @@ impl Active {
                     for diff in &batch {
                         diff.clone().apply(&mut items);
                     }
+                    load_references(&items, &mut referenced);
                     emitter.diff(
                         &batch
                             .into_iter()
