@@ -2,7 +2,7 @@ import React, { useEffect, useMemo } from 'react';
 import { Provider as JotaiProvider, getDefaultStore } from 'jotai';
 import { OverlayContainerProvider, PopOutContainerProvider, TooltipContainerProvider } from 'folds';
 import { RouterProvider } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
 
 import { ClientConfigLoader } from '../components/ClientConfigLoader';
@@ -18,8 +18,7 @@ import { DesktopExternalLinkManager } from '../components/DesktopExternalLinkMan
 import { MeteredConnectionBinder } from '../state/hooks/meteredConnection';
 import { PWAInstallRenderer } from '../components/pwa-install';
 import { mobileOrTablet } from '../utils/user-agent';
-
-const queryClient = new QueryClient();
+import { queryClient } from '../state/queryClient';
 
 function ClientDisplayNameSync({ clientConfig }: { clientConfig: ClientConfig }) {
   const displayName = clientDisplayName(clientConfig);

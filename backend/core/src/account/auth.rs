@@ -568,7 +568,7 @@ impl Inner {
             .restore_session(session)
             .await
             .context("restoring the session")?;
-        self.activate(client).await?;
+        self.activate(client, false).await?;
         Ok(())
     }
 
@@ -1123,7 +1123,7 @@ impl Inner {
                 .await
                 .context("starting the session")?;
             self.save_session(&client).await?;
-            self.activate(client).await
+            self.activate(client, true).await
         }
         .await;
         if let Err(error) = started {
@@ -1225,8 +1225,9 @@ impl Inner {
             .context("storing the session")
     }
 
-    /// Starts syncing and everything else a logged-in account does.
-    async fn activate(self: &Arc<Self>, client: Client) -> Result<Arc<Active>> {
+    /// Starts syncing and everything else a logged-in account does;
+    /// `fresh` for a login, as opposed to a session restored.
+    async fn activate(self: &Arc<Self>, client: Client, fresh: bool) -> Result<Arc<Active>> {
         // Before anything here sends a request: the homeserver can end the
         // session in answer to the very first.
         let mut changes = client.subscribe_to_session_changes();
@@ -1275,11 +1276,18 @@ impl Inner {
             resetting: Default::default(),
             reset_unfinished: eyeball::SharedObservable::new(false),
             resets_done: Default::default(),
+            membership_actions: Default::default(),
             ended: eyeball::SharedObservable::new(false),
             unreachable: eyeball::SharedObservable::new(None),
             queue_gate: Default::default(),
             restore: eyeball::SharedObservable::new(None),
             restoring: Default::default(),
+            search: super::search::SearchIndex::open(
+                &self.host,
+                &self.slot,
+                super::search::owner_of(&client),
+                fresh,
+            ),
             tasks: Default::default(),
         });
 
@@ -1316,6 +1324,7 @@ impl Inner {
             live,
             handle,
         )));
+        super::search::start(&active, client.subscribe_to_all_room_updates());
         active.sync.start().await;
 
         // Refreshed tokens must outlive this run; a token the server no
@@ -1399,6 +1408,7 @@ impl Inner {
         if closed {
             super::stop_sync(&active.sync).await;
             active.stop_tasks();
+            active.search.close().await;
             return Err(shut_down());
         }
         Ok(active)
@@ -1519,6 +1529,8 @@ impl Inner {
                 tracing::warn!(%error, "could not record that the session ended");
             }
             active.stop_tasks();
+            // Closed before its file goes with the stores.
+            active.search.close().await;
             // Streams end once they see the phase change; this was the last
             // hold on the client the commands had.
             self.phase.send_replace(Phase::NoSession);
@@ -1597,7 +1609,7 @@ impl Inner {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Mutex;
 
     use dirac_protocol::Down;
@@ -1824,6 +1836,45 @@ mod tests {
             .await
             .expect("discovered");
         (account, claims)
+    }
+
+    /// An account signed in on a fake homeserver that answers the login and
+    /// passes every other request to `answer` (404 when it has none), with
+    /// the homeserver's log of every request. For tests of what an account
+    /// does once it is signed in.
+    pub(in crate::account) async fn signed_in(
+        answer: impl Fn(&fake::Received) -> Option<(u16, serde_json::Value)> + Send + Sync + 'static,
+    ) -> (AccountBackend, Arc<Active>, std::path::PathBuf, fake::Log) {
+        let (url, log) = fake::homeserver_logged(move |received| {
+            fake::basics(received)
+                .or_else(|| {
+                    (received.method == "POST" && received.path == "/_matrix/client/v3/login").then(
+                        || {
+                            (
+                                200,
+                                json!({
+                                    "user_id": "@me:example.org",
+                                    "access_token": "token",
+                                    "device_id": "DEVICE",
+                                }),
+                            )
+                        },
+                    )
+                })
+                .or_else(|| answer(received))
+                .unwrap_or_else(|| (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })))
+        })
+        .await;
+        let (account, _, dir) = test_account(&url).await;
+        account
+            .inner
+            .login_password(password(&url))
+            .await
+            .expect("signed in");
+        let Phase::Active(active) = account.inner.phase.borrow().clone() else {
+            panic!("the account is not signed in");
+        };
+        (account, active, dir, log)
     }
 
     fn password(homeserver: &str) -> LoginPasswordParams {

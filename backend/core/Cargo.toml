@@ -10,8 +10,11 @@ publish.workspace = true
 
 [dependencies]
 dirac-protocol.workspace = true
+dirac-index.workspace = true
 matrix-sdk.workspace = true
 matrix-sdk-ui.workspace = true
+# For `RoomInfoNotableUpdateReasons`, which `matrix-sdk` does not re-export.
+matrix-sdk-base.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 futures-util.workspace = true
@@ -27,6 +30,7 @@ unicode-normalization = "0.1"
 matrix-sdk = { workspace = true, features = ["bundled-sqlite", "rustls-aws-lc-rs", "socks"] }
 tokio = { version = "1", default-features = false, features = ["fs", "net", "io-util", "time", "rt"] }
 getrandom = "0.4"
+dirac-index = { workspace = true, features = ["bundled"] }
 matrix-sdk-ui = { workspace = true, features = ["rustls-aws-lc-rs"] }
 # Downloads decrypted a part at a time (`account/download.rs`): the versions
 # the SDK's own attachment decryption uses.
@@ -45,7 +49,6 @@ matrix-sdk-ui = { workspace = true, features = ["js"] }
 # Sync responses and pages of history in the order a test chooses, against a
 # mocked homeserver (`account/ledger/tests.rs`).
 matrix-sdk = { workspace = true, features = ["testing"] }
-matrix-sdk-base.workspace = true
 # Reads the QR codes verifications show back, as a camera would.
 rqrr = { version = "0.11", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }

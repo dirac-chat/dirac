@@ -85,6 +85,9 @@ fn is_joined_space(room: &Room) -> bool {
 impl Active {
     pub(super) async fn spaces_stream(&self, emitter: &Emitter) -> Result<()> {
         let mut updates = self.client.subscribe_to_all_room_updates();
+        // Before the snapshot, so that a membership changed on this device
+        // while it is taken is not missed.
+        let mut memberships = self.client.room_info_notable_update_receiver();
         let mut nodes: BTreeMap<OwnedRoomId, SpaceNode> = BTreeMap::new();
         for room in self.client.joined_rooms() {
             if room.is_space() {
@@ -101,7 +104,6 @@ impl Active {
         differ.reset(keyed(&nodes));
         emitter.snap(&nodes.values().collect::<Vec<_>>());
 
-        let mut memberships = self.client.room_info_notable_update_receiver();
         loop {
             // A sync response names the rooms it changed; only those are
             // read again. A membership change made from this device shows up

@@ -15,6 +15,7 @@ crate-type = ["cdylib", "rlib"]
 [target.'cfg(target_family = "wasm")'.dependencies]
 dirac-core = { path = "../core" }
 dirac-protocol.workspace = true
+dirac-index.workspace = true
 matrix-sdk.workspace = true
 # Only to hear when a newer version of the app upgrades the stores.
 matrix-sdk-indexeddb = { path = "../sdk/crates/matrix-sdk-indexeddb", default-features = false }

@@ -1,11 +1,19 @@
 import { useCallback } from 'react';
-import { useAccount, useCommand } from '../../../backend/hooks';
-import { JsonValue } from '../../../backend/protocol.gen';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
-import { getMessageIndexClient } from '../message-index/MessageIndexClient';
-import { SearchEvent, storedMessageToEventWithRoomId } from '../message-index/storedEventMapper';
-import type { ReactionSearchFilter, StoredMessage } from '../message-index/types';
+import { useCommand } from '../../../backend/hooks';
+import type {
+  JsonValue,
+  ReactionCount,
+  SearchFilter,
+  SearchHit,
+  SearchOrder,
+} from '../../../backend/protocol.gen';
+import {
+  SearchEvent,
+  ReactionSearchFilter,
+  hasKinds,
+  reactionPredicates,
+  useSearchIndexEnabled,
+} from './searchIndex';
 
 /** The orders a search can be asked for. */
 export const SearchOrderBy = { Recent: 'recent', Rank: 'rank' } as const;
@@ -34,7 +42,8 @@ export type ResultItem = {
   rank: number;
   event: SearchEvent;
   context: SearchContext;
-  storedMessage?: StoredMessage;
+  /** From the device's own index: the reactions it counted, and the latest edit. */
+  indexed?: { reactions: ReactionCount[]; editedBy?: string };
 };
 
 export type ResultGroup = {
@@ -96,11 +105,11 @@ export const parseSearchResult = (result: ServerResponse): SearchResult => {
   return searchResult;
 };
 
-function storedMessageToResultItem(msg: StoredMessage): ResultItem {
+function hitToResultItem(hit: SearchHit): ResultItem {
   return {
     rank: 0,
-    event: storedMessageToEventWithRoomId(msg),
-    storedMessage: msg,
+    event: hit.event as unknown as SearchEvent,
+    indexed: { reactions: hit.reactions, editedBy: hit.editedBy },
     context: {
       events_before: [],
       events_after: [],
@@ -109,16 +118,16 @@ function storedMessageToResultItem(msg: StoredMessage): ResultItem {
   };
 }
 
-function groupLocalResults(results: StoredMessage[]): ResultGroup[] {
+function groupLocalResults(hits: SearchHit[]): ResultGroup[] {
   const groups: ResultGroup[] = [];
 
-  results.forEach((msg) => {
-    const item = storedMessageToResultItem(msg);
+  hits.forEach((hit) => {
+    const item = hitToResultItem(hit);
     const lastGroup = groups[groups.length - 1];
-    if (lastGroup && lastGroup.roomId === msg.room_id) {
+    if (lastGroup && lastGroup.roomId === item.event.room_id) {
       lastGroup.items.push(item);
     } else {
-      groups.push({ roomId: msg.room_id, items: [item] });
+      groups.push({ roomId: item.event.room_id, items: [item] });
     }
   });
 
@@ -142,8 +151,31 @@ export type MessageSearchParams = {
 };
 
 export const SearchOrderOldest = 'oldest';
+
+/** The search page's filters as the backend's index takes them. */
+const indexFilter = (params: MessageSearchParams): SearchFilter => ({
+  rooms: params.rooms,
+  terms: params.term ?? '',
+  ...(params.senders?.length ? { senders: params.senders } : {}),
+  ...(params.mentionedUser ? { mentionsMe: true } : {}),
+  ...(params.mentionedRoom ? { mentionsRoom: true } : {}),
+  ...(params.mentionedUserIds?.length ? { mentioned: params.mentionedUserIds } : {}),
+  ...(params.domains?.length ? { domains: params.domains } : {}),
+  ...(params.hasTypes?.length ? { has: hasKinds(params.hasTypes) } : {}),
+  ...(params.reactions?.predicates.length
+    ? { reactions: reactionPredicates(params.reactions) }
+    : {}),
+  ...(typeof params.afterTs === 'number' ? { after: params.afterTs } : {}),
+  ...(typeof params.beforeTs === 'number' ? { before: params.beforeTs } : {}),
+});
+
+const indexOrder = (order?: string): SearchOrder => {
+  if (order === SearchOrderBy.Rank) return 'rank';
+  if (order === SearchOrderOldest) return 'oldest';
+  return 'newest';
+};
+
 export const useMessageSearch = (params: MessageSearchParams) => {
-  const account = useAccount();
   const command = useCommand();
   const {
     kind,
@@ -160,7 +192,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
     afterTs,
     beforeTs,
   } = params;
-  const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
+  const encryptedSearchIndex = useSearchIndexEnabled();
   const hasEncryptedFilters =
     !!mentionedUser ||
     !!mentionedRoom ||
@@ -223,87 +255,36 @@ export const useMessageSearch = (params: MessageSearchParams) => {
         };
       }
 
-      const client = getMessageIndexClient();
-      const userId = account;
-      if (!client.isInitialized()) {
-        try {
-          await client.init(userId);
-        } catch {
-          return {
-            highlights: [],
-            groups: [],
-          };
-        }
-      }
-      if (!client.isInitialized() || !client.isPersistentStorageAvailable()) {
-        return {
-          highlights: [],
-          groups: [],
-        };
-      }
-
-      const sanitizedQuery = term
-        ? term
-            .split(/\s+/)
-            .filter((w) => w.length > 0)
-            .map((w) => `"${w.replace(/"/g, '""')}"`)
-            .join(' ')
-        : undefined;
-
-      if (term && !sanitizedQuery) {
-        return {
-          highlights: [],
-          groups: [],
-        };
-      }
-
-      const searchResult = await client.search(
-        rooms,
-        sanitizedQuery ?? '',
-        order ?? SearchOrderBy.Recent,
+      const page = await command('search.messages', {
+        ...indexFilter({
+          kind,
+          term,
+          rooms,
+          senders,
+          mentionedUserIds,
+          domains,
+          reactions,
+          mentionedUser,
+          mentionedRoom,
+          hasTypes,
+          afterTs,
+          beforeTs,
+        }),
+        order: indexOrder(order),
         limit,
-        nextBatch,
-        senders,
-        mentionedUser,
-        mentionedRoom,
-        mentionedUserIds,
-        domains,
-        hasTypes,
-        reactions,
-        afterTs,
-        beforeTs,
-        signal
-      );
-
-      const allLocalResults = searchResult?.results ?? [];
-      const localHasMore = searchResult?.hasMore ?? false;
-      const lastResult = searchResult?.results[searchResult.results.length - 1];
-
-      let nextToken: string | undefined;
-      if (localHasMore && lastResult) {
-        if (order === SearchOrderBy.Rank && sanitizedQuery) {
-          nextToken = String(
-            (nextBatch ? parseInt(nextBatch, 10) : 0) + (searchResult?.results.length ?? 0)
-          );
-        } else {
-          nextToken = JSON.stringify({
-            ts: lastResult.origin_server_ts,
-            eventId: lastResult.event_id,
-          });
-        }
-      }
-
+        cursor: nextBatch,
+      });
+      signal?.throwIfAborted();
       const highlights = term ? term.split(/\s+/).filter((w) => w.length > 0) : [];
       return {
-        nextToken,
+        nextToken: page.next,
         highlights,
-        groups: groupLocalResults(allLocalResults),
+        groups: groupLocalResults(page.results),
         totalCount: undefined,
       };
     },
     [
       kind,
-      account,
       command,
       term,
       order,
@@ -326,7 +307,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
 };
 
 export const useMessageSearchCount = (params: MessageSearchParams) => {
-  const account = useAccount();
+  const command = useCommand();
   const {
     kind,
     term,
@@ -341,7 +322,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
     afterTs,
     beforeTs,
   } = params;
-  const [encryptedSearchIndex] = useSetting(settingsAtom, 'encryptedSearchIndex');
+  const encryptedSearchIndex = useSearchIndexEnabled();
   const hasEncryptedFilters =
     !!mentionedUser ||
     !!mentionedRoom ||
@@ -369,49 +350,29 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
         return null;
       }
 
-      const client = getMessageIndexClient();
-      const userId = account;
-      if (!client.isInitialized()) {
-        try {
-          await client.init(userId);
-        } catch {
-          return null;
-        }
-      }
-      if (!client.isInitialized() || !client.isPersistentStorageAvailable()) {
-        return null;
-      }
-
-      const sanitizedQuery = term
-        ? term
-            .split(/\s+/)
-            .filter((w) => w.length > 0)
-            .map((w) => `"${w.replace(/"/g, '""')}"`)
-            .join(' ')
-        : undefined;
-
-      if (term && !sanitizedQuery) {
-        return null;
-      }
-
-      return client.searchCount(
-        rooms,
-        sanitizedQuery ?? '',
-        senders,
-        mentionedUser,
-        mentionedRoom,
-        mentionedUserIds,
-        domains,
-        hasTypes,
-        reactions,
-        afterTs,
-        beforeTs,
-        signal
+      const count = await command(
+        'search.count',
+        indexFilter({
+          kind,
+          term,
+          rooms,
+          senders,
+          mentionedUserIds,
+          domains,
+          reactions,
+          mentionedUser,
+          mentionedRoom,
+          hasTypes,
+          afterTs,
+          beforeTs,
+        })
       );
+      signal?.throwIfAborted();
+      return count;
     },
     [
       rooms,
-      account,
+      command,
       kind,
       term,
       hasEncryptedFilters,
