@@ -1810,21 +1810,21 @@ fn a_large_room_deleted_at_once_leaves_no_words() {
 fn an_index_is_its_owners_alone() {
     let mut index = Index::in_memory().unwrap();
     assert!(
-        index.claim("@alice:test DEVICEA").unwrap(),
+        index.claim("@owner:test DEVICEA").unwrap(),
         "a new index is claimed"
     );
-    assert!(index.claim("@alice:test DEVICEA").unwrap());
+    assert!(index.claim("@owner:test DEVICEA").unwrap());
     assert!(
-        !index.claim("@bob:test DEVICEB").unwrap(),
+        !index.claim("@stranger:test DEVICEB").unwrap(),
         "another account's"
     );
     assert!(
-        !index.claim("@alice:test DEVICEC").unwrap(),
+        !index.claim("@owner:test DEVICEC").unwrap(),
         "another login's"
     );
     // Destroyed, it is nobody's.
     index.handle(Op::Destroy).unwrap();
-    assert!(index.claim("@bob:test DEVICEB").unwrap());
+    assert!(index.claim("@stranger:test DEVICEB").unwrap());
 
     // What an index holds that nobody claimed is nobody's to take.
     let mut unowned = Index::in_memory().unwrap();
@@ -1838,10 +1838,10 @@ fn an_index_is_its_owners_alone() {
             "left behind",
         ))],
     );
-    assert!(!unowned.claim("@bob:test DEVICEB").unwrap());
+    assert!(!unowned.claim("@stranger:test DEVICEB").unwrap());
     let mut chosen = Index::in_memory().unwrap();
     chosen.handle(Op::SetEnabled(false)).unwrap();
-    assert!(!chosen.claim("@bob:test DEVICEB").unwrap());
+    assert!(!chosen.claim("@stranger:test DEVICEB").unwrap());
 }
 
 #[test]

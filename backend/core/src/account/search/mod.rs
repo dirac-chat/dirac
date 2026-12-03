@@ -2064,8 +2064,8 @@ mod tests {
     fn an_index_another_account_left_is_deleted_unread() {
         let dir = std::env::temp_dir().join(format!("dirac-owned-index-{}", std::process::id()));
         let path = dir.join("slot").join(FILE);
-        let alice = "@alice:test DEVICEA";
-        let mut index = open_owned(&path, alice).unwrap();
+        let owner = "@owner:test DEVICEA";
+        let mut index = open_owned(&path, owner).unwrap();
         index.handle(Op::SetEnabled(false)).unwrap();
         index
             .handle(Op::Pick {
@@ -2079,12 +2079,12 @@ mod tests {
             other => panic!("{other:?}"),
         };
         // The same account opening it again, as after a restart, keeps it.
-        let again = open_owned(&path, alice).unwrap();
+        let again = open_owned(&path, owner).unwrap();
         assert!(again.settled().unwrap());
         drop(again);
         // A login of another account, or a new login of the same user, on
         // the slot finds nothing of it: not its rooms, nor its choice.
-        let mut other = open_owned(&path, "@alice:test DEVICEB").unwrap();
+        let mut other = open_owned(&path, "@owner:test DEVICEB").unwrap();
         let found = state(&mut other);
         assert!(found.rooms.is_empty(), "{found:?}");
         assert!(!other.settled().unwrap());

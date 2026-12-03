@@ -307,9 +307,6 @@ export function indexAttach(port) {
   [...indexPending.keys()].forEach(indexSend);
 }
 
-// `deadline`: how long the answer may take at most (`INDEX_ANSWER_MS`
-// unless given). Without a port by `INDEX_PATIENCE_MS`, there is no index
-// for now.
 // Without a port within `patience`, there is no index for now.
 function noPortWithin(id, patience) {
   return setTimeout(() => {
