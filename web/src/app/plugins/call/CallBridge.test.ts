@@ -146,3 +146,29 @@ test("the app's own requests are answered here, and host actions are answered by
   assert.deepEqual((toPage[1] as { response: unknown }).response, {});
   made.stop();
 });
+
+test('the widget cannot pile up messages before the call starts', async () => {
+  const { toPage, toDriver, fromWidget, fromDriver } = bridge();
+  for (let i = 0; i < 100; i += 1) {
+    fromWidget({ api: 'fromWidget', requestId: `r${i}`, action: 'content_loaded', data: {} });
+  }
+  // One far too large.
+  fromWidget({
+    api: 'fromWidget',
+    requestId: 'big',
+    action: 'send_event',
+    data: { type: 'm.reaction', content: { key: 'x'.repeat(300 * 1024) } },
+  });
+  // What did not fit is answered with an error at once.
+  const refused = toPage as Array<{ requestId: string; response?: { error?: unknown } }>;
+  assert.equal(refused.length, 37);
+  assert.ok(refused.every((message) => message.response?.error));
+  assert.ok(refused.some((message) => message.requestId === 'big'));
+  fromDriver({ t: 'started', callId: 'call-1' });
+  await settle();
+  assert.equal(toDriver.length, 64);
+  assert.deepEqual(
+    toDriver.map((each) => each.message.requestId),
+    Array.from({ length: 64 }, (_, i) => `r${i}`)
+  );
+});

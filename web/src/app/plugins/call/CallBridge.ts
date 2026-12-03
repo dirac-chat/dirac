@@ -76,6 +76,13 @@ const isWidgetMessage = (data: unknown): data is WidgetMessage =>
 /** The prefix of the request IDs the app itself sends the widget. */
 const OWN_PREFIX = 'dirac-';
 
+/**
+ * The most the widget may send before the driver runs, in messages and in
+ * characters: what Element Call sends then is a handful of short ones.
+ */
+const EARLY_MESSAGES = 64;
+const EARLY_CHARS = 256 * 1024;
+
 /** How long the widget has to answer a request of the app's. */
 const ANSWER_PATIENCE_MS = 10_000;
 
@@ -110,6 +117,8 @@ export class CallBridge extends EventTarget {
 
   /** The widget's messages that came before the driver ran. */
   private early: string[] = [];
+
+  private earlyChars = 0;
 
   private readonly pending = new Map<string, Pending>();
 
@@ -236,7 +245,15 @@ export class CallBridge extends EventTarget {
   private toDriver(message: WidgetMessage) {
     const text = JSON.stringify(message);
     if (this.callId === undefined) {
+      if (this.early.length >= EARLY_MESSAGES || this.earlyChars + text.length > EARLY_CHARS) {
+        // Refused instead of kept: a request is told so, an answer dropped.
+        if (message.api === 'fromWidget') {
+          this.reply(message, { error: { message: 'the call has not started yet' } });
+        }
+        return;
+      }
       this.early.push(text);
+      this.earlyChars += text.length;
       return;
     }
     this.options.client
@@ -248,6 +265,7 @@ export class CallBridge extends EventTarget {
     if (this.stopped) return;
     if (update.t === 'started') {
       this.callId = update.callId;
+      this.earlyChars = 0;
       this.early.splice(0).forEach((text) => {
         this.options.client
           .request(
