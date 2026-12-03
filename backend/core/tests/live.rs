@@ -7573,7 +7573,7 @@ async fn reset_across_a_key_query(homeserver: &str, account: &TestAccount, recov
         .expect("an encryption machine");
     assert!(
         !status.is_complete(),
-        "no keys of the old identity are left to use: {status:?}"
+        "the old identity's keys are not all in use: {status:?}"
     );
     encryption
         .request_user_identity(&user_id)
