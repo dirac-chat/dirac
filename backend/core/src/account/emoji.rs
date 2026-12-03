@@ -994,6 +994,18 @@ impl Active {
         writers_of(content.as_ref())
     }
 
+    /// The devices the index names, as the homeserver has it now.
+    async fn fetched_writers(&self) -> Result<HashSet<String>> {
+        let index = self
+            .client
+            .account()
+            .fetch_account_data(GlobalAccountDataEventType::from(INDEX))
+            .await
+            .context("reading the emoji usage index")?
+            .and_then(|raw| raw_value(&raw));
+        Ok(writers_of(index.as_ref()))
+    }
+
     /// Reads a device's journal from the account's data; `None` when there
     /// is none or it cannot be read with the backup key this device holds.
     async fn read_journal(&self, event_type: &str) -> Option<Vec<Op>> {
@@ -1013,7 +1025,11 @@ impl Active {
             .await
             .ok()
             .flatten()?;
-        let data = serde_json::from_value(content.get("data")?.clone()).ok()?;
+        // A journal emptied because its device is gone.
+        let Some(data) = content.get("data") else {
+            return Some(Vec::new());
+        };
+        let data = serde_json::from_value(data.clone()).ok()?;
         let plaintext = key.decrypt_app_data(&data, event_type).ok()?;
         let value: Value = serde_json::from_slice(&plaintext).ok()?;
         Some(read_ops(&value))
@@ -1101,14 +1117,37 @@ impl Active {
             .context("writing the emoji usage")?;
 
         // The index is read from the homeserver: what this device's stores
-        // say may be older than another device's write.
-        let index = account
-            .fetch_account_data(GlobalAccountDataEventType::from(INDEX))
-            .await
-            .context("reading the emoji usage index")?
-            .and_then(|raw| raw_value(&raw));
-        let mut writers = writers_of(index.as_ref());
-        if writers.insert(device) {
+        // say may be older than another device's write. Two devices writing
+        // it at once can each drop the other, so it is read back until it
+        // names this device.
+        let devices: Option<HashSet<String>> = self.client.devices().await.ok().map(|response| {
+            response
+                .devices
+                .iter()
+                .map(|d| d.device_id.to_string())
+                .collect()
+        });
+        let mut gone = HashSet::new();
+        for _ in 0..3 {
+            let listed = self.fetched_writers().await?;
+            if listed.contains(&device)
+                && devices
+                    .as_ref()
+                    .is_none_or(|devices| listed.iter().all(|w| devices.contains(w)))
+            {
+                break;
+            }
+            let mut writers = listed;
+            writers.insert(device.clone());
+            if let Some(devices) = &devices {
+                writers.retain(|writer| {
+                    let kept = *writer == device || devices.contains(writer);
+                    if !kept {
+                        gone.insert(writer.clone());
+                    }
+                    kept
+                });
+            }
             let mut listed: Vec<String> = writers.into_iter().collect();
             listed.sort();
             let content = json!({ "writers": listed });
@@ -1123,8 +1162,28 @@ impl Active {
                 .await
                 .context("writing the emoji usage index")?;
         }
+        // The journals of devices that were signed out are emptied: account
+        // data cannot be deleted.
+        for writer in &gone {
+            let emptied = Raw::from_json(
+                serde_json::value::to_raw_value(&json!({})).context("an emptied journal")?,
+            );
+            if let Err(error) = account
+                .set_account_data_raw(
+                    GlobalAccountDataEventType::from(format!("{JOURNAL}{writer}").as_str()),
+                    emptied,
+                )
+                .await
+            {
+                tracing::debug!(%error, "could not empty the emoji usage of a gone device");
+            }
+        }
 
         let mut state = self.emoji.state.lock().unwrap();
+        for writer in &gone {
+            state.others.remove(writer);
+            state.writers.remove(writer);
+        }
         if state.generation == generation {
             state.dirty = false;
         }
