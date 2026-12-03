@@ -275,6 +275,76 @@ const openTabs = async (manager: LockManager): Promise<Set<string>> => {
   );
 };
 
+/** A submission another tab of this device made and has not handed over. */
+export type OtherTabSubmission = {
+  tabId: string;
+  entryId: string;
+  roomId: string;
+  createdAt: number;
+  /** Its tab is gone: the next tab to take up the account's records sends it. */
+  left: boolean;
+};
+
+/**
+ * The account's submissions that another tab still has to hand over to the
+ * backend, failed ones too, oldest first: what a message of this tab to the
+ * same room, sent later, waits behind. Those of a tab that is gone are marked:
+ * taking up the account's records makes them this tab's. Without Web Locks
+ * nothing tells the tabs apart, and nothing is answered.
+ */
+export const otherTabsSubmissions = async (account: string): Promise<OtherTabSubmission[]> => {
+  const manager = locks();
+  if (!manager) return [];
+  const open = await openTabs(manager);
+  const found: OtherTabSubmission[] = [];
+  await transact('readonly', (records) => {
+    const request = records.index(ACCOUNT_INDEX).openCursor(IDBKeyRange.only(account));
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const record = cursor.value as StoredRecord;
+      if (record.tabId !== TAB_ID && record.issued < record.txnIds.length) {
+        const { tabId, entryId, roomId, createdAt } = record;
+        found.push({ tabId, entryId, roomId, createdAt, left: !open.has(tabId) });
+      }
+      cursor.continue();
+    };
+  });
+  return found.sort((a, b) => a.createdAt - b.createdAt);
+};
+
+/**
+ * Resolves once the tab is gone: its lock is free. Asking holds nothing up:
+ * the lock is let go the moment it is granted.
+ */
+export const tabGone = (tabId: string, signal: AbortSignal): Promise<void> => {
+  const manager = locks();
+  if (!manager) return Promise.resolve();
+  return manager.request(tabLockName(tabId), { signal }, () => undefined).then(() => undefined);
+};
+
+/**
+ * Tells the account's other tabs that its submissions changed: one was
+ * made, written down, handed over, removed or let go.
+ */
+const CHANNEL = 'dirac-submissions';
+export const announceSubmissions = (account: string): void => {
+  if (typeof BroadcastChannel === 'undefined') return;
+  const channel = new BroadcastChannel(CHANNEL);
+  channel.postMessage({ account });
+  channel.close();
+};
+
+/** Calls `heard` whenever another tab announces a change of the account's submissions. */
+export const onSubmissionsAnnounced = (account: string, heard: () => void): (() => void) => {
+  if (typeof BroadcastChannel === 'undefined') return () => undefined;
+  const channel = new BroadcastChannel(CHANNEL);
+  channel.onmessage = (event: MessageEvent<{ account?: string }>) => {
+    if (event.data?.account === account) heard();
+  };
+  return () => channel.close();
+};
+
 /**
  * The account's records written by this session that no open tab works on,
  * oldest first, now this tab's, with those this tab already had, and the

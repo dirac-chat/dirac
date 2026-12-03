@@ -593,6 +593,12 @@ export type MockBackendView = {
   answered: () => number;
 };
 
+declare global {
+  interface Window {
+    mockBackend: MockBackendView;
+  }
+}
+
 /** Lets the suite read the backend's record from the page. */
 export const exposeMockBackend = (backend: MockBackend): void => {
   const view: MockBackendView = {
@@ -600,5 +606,5 @@ export const exposeMockBackend = (backend: MockBackend): void => {
     unhandled: () => backend.unhandled.slice(),
     answered: () => backend.answered,
   };
-  Object.assign(window, { mockBackend: view });
+  window.mockBackend = view;
 };

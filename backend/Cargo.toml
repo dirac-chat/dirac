@@ -16,7 +16,7 @@ publish = false
 # matrix-rust-sdk from the submodule (the `dirac` branch of our fork). Path
 # dependencies, so every build that uses the backend gets the fork, the
 # desktop and Android app in `src-tauri` included.
-matrix-sdk = { path = "sdk/crates/matrix-sdk", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "qrcode"] }
+matrix-sdk = { path = "sdk/crates/matrix-sdk", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "qrcode", "experimental-widgets"] }
 matrix-sdk-ui = { path = "sdk/crates/matrix-sdk-ui", default-features = false }
 # Only for tests that need the SDK's crypto primitives directly.
 matrix-sdk-base = { path = "sdk/crates/matrix-sdk-base", default-features = false, features = ["e2e-encryption"] }

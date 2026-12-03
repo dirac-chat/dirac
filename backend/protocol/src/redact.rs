@@ -218,17 +218,20 @@ impl fmt::Debug for Down {
                 .field("result", &hidden(result))
                 .field("error", error)
                 .finish(),
-            Down::Snap { sub, seq, data } => f
+            // A stream's data can be a call's message to its widget, with an
+            // OpenID or LiveKit token in it.
+            Down::Snap { sub, seq, .. } => f
                 .debug_struct("Snap")
                 .field("sub", sub)
                 .field("seq", seq)
-                .field("data", data)
+                .field("data", &HIDDEN)
                 .finish(),
             Down::Diff { sub, seq, ops } => f
                 .debug_struct("Diff")
                 .field("sub", sub)
                 .field("seq", seq)
-                .field("ops", ops)
+                .field("ops", &ops.len())
+                .field("each", &HIDDEN)
                 .finish(),
             Down::End { sub, error } => f
                 .debug_struct("End")
@@ -248,15 +251,11 @@ impl fmt::Debug for Down {
                 .field("data", data)
                 .finish(),
             Down::Unask { id } => f.debug_struct("Unask").field("id", id).finish(),
-            Down::Event {
-                account,
-                kind,
-                data,
-            } => f
+            Down::Event { account, kind, .. } => f
                 .debug_struct("Event")
                 .field("account", account)
                 .field("kind", kind)
-                .field("data", data)
+                .field("data", &HIDDEN)
                 .finish(),
         }
     }
@@ -381,6 +380,31 @@ mod tests {
                 }
             ),
             format!("{:?}", Down::ok(3, json!({ "recoveryKey": secret }))),
+            format!(
+                "{:?}",
+                Down::Snap {
+                    sub: 4,
+                    seq: 0,
+                    data: json!({ "t": "toWidget", "message":
+                        format!(r#"{{"response":{{"access_token":"{secret}"}}}}"#) }),
+                }
+            ),
+            format!(
+                "{:?}",
+                Down::Diff {
+                    sub: 4,
+                    seq: 1,
+                    ops: vec![json!({ "token": secret })],
+                }
+            ),
+            format!(
+                "{:?}",
+                Down::Event {
+                    account: None,
+                    kind: "kind".into(),
+                    data: json!({ "token": secret }),
+                }
+            ),
             format!(
                 "{:?}",
                 QrCode {

@@ -152,6 +152,20 @@ impl IntoBackendError for matrix_sdk::Error {
     fn into_backend_error(self) -> BackendError {
         match &self {
             matrix_sdk::Error::Http(http) => from_http(http),
+            // Larger than the homeserver says it takes: the SDK does not send
+            // it. Told as the homeserver would refuse it.
+            matrix_sdk::Error::Media(matrix_sdk::media::MediaError::MediaTooLargeToUpload {
+                max,
+                ..
+            }) => BackendError {
+                code: ErrorCode::Matrix,
+                message: format!("the homeserver takes files up to {max} bytes"),
+                matrix: Some(MatrixErrorInfo {
+                    errcode: "M_TOO_LARGE".to_owned(),
+                    status: 413,
+                    retry_after_ms: None,
+                }),
+            },
             other => BackendError::internal(other.to_string()),
         }
     }
@@ -197,6 +211,7 @@ impl IntoBackendError for &str {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+    use matrix_sdk::{media::MediaError, ruma::UInt};
 
     #[derive(Debug)]
     struct Outer(std::io::Error);
@@ -290,5 +305,18 @@ mod tests {
             rustls::Error::HandshakeNotComplete,
         );
         assert_eq!(certificate_problem(&Outer(handshake)), None);
+    }
+
+    #[test]
+    fn a_file_over_the_advertised_limit_is_too_large() {
+        let error = matrix_sdk::Error::Media(MediaError::MediaTooLargeToUpload {
+            max: UInt::from(100u32),
+            current: UInt::from(101u32),
+        })
+        .into_backend_error();
+        assert_eq!(error.code, ErrorCode::Matrix);
+        let matrix = error.matrix.expect("told as the homeserver's refusal");
+        assert_eq!(matrix.errcode, "M_TOO_LARGE");
+        assert_eq!(matrix.status, 413);
     }
 }

@@ -138,6 +138,11 @@ impl Asker {
         Self { conn, req }
     }
 
+    /// The connection that asked.
+    pub fn connection(&self) -> &Arc<Connection> {
+        &self.conn
+    }
+
     /// Asks the user and waits for the answer. Fails `cancelled` when the
     /// user gave up, or the UI went away. Dropping the future withdraws the
     /// question.
@@ -192,6 +197,11 @@ impl Emitter {
             sub,
             seq: AtomicU32::new(0),
         }
+    }
+
+    /// The connection the stream goes to.
+    pub fn connection(&self) -> Arc<Connection> {
+        self.conn.clone()
     }
 
     fn next_seq(&self) -> u32 {

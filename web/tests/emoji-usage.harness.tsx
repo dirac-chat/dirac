@@ -37,12 +37,16 @@ function Suggestions() {
   );
 }
 
-Object.assign(window, {
-  emojiUsageTests: {
-    add: (kind: EmojiUsageKind, key: string) => {
-      const id = crypto.randomUUID();
-      recordEmojiUsage(mx, { id, target: id, at: Date.now(), kind, emojis: [{ key }] });
-    },
+const emojiUsageTests = {
+  add: (kind: EmojiUsageKind, key: string) => {
+    const id = crypto.randomUUID();
+    recordEmojiUsage(mx, { id, target: id, at: Date.now(), kind, emojis: [{ key }] });
   },
-});
+};
+declare global {
+  interface Window {
+    emojiUsageTests: typeof emojiUsageTests;
+  }
+}
+window.emojiUsageTests = emojiUsageTests;
 createRoot(document.getElementById('root')!).render(<Suggestions />);

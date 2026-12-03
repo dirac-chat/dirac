@@ -3393,6 +3393,169 @@ async fn a_logout_does_not_wait_for_a_sync_that_hangs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A room's queue stopped by a failure it tries again by itself starts at
+/// once on a retry, though sync has not answered since it lost the
+/// homeserver; without a retry, it tries again after its pause and one long
+/// poll without an answer, and says meanwhile what it waits for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_queue_goes_on_without_sync() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let sends_fail = Arc::new(AtomicBool::new(false));
+    let syncs_fail = Arc::new(AtomicBool::new(false));
+    let proxy = {
+        let (sends_fail, syncs_fail) = (sends_fail.clone(), syncs_fail.clone());
+        Proxy::start(&homeserver, move |seen| {
+            let down = json!({ "errcode": "M_UNKNOWN", "error": "down for the test" });
+            let sync = seen.path.ends_with("/sync");
+            let send = seen.method == "PUT" && seen.path.contains("/send/");
+            if (sync && syncs_fail.load(Ordering::SeqCst))
+                || (send && sends_fail.load(Ordering::SeqCst))
+            {
+                Verdict::Answer(503, down)
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let dir = data_dir("queue-without-sync");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    ui.wait(session, "the first sync", |r| {
+        (r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&me),
+            CreateRoomParams {
+                request: json!({ "name": "Outage" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    let waits = ui
+        .subscribe::<p::SendQueueWaitStream>(
+            Some(&me),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    assert!(ui.replica(waits).value.is_null(), "nothing waits yet");
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let failed = |body: &'static str| {
+        move |r: &support::Replica| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, text)| {
+                    *text == body
+                        && item["sendState"]["t"] == "failed"
+                        && item["sendState"]["recoverable"] == true
+                })
+                .and_then(|(item, _)| item["id"].as_str().map(str::to_owned))
+        }
+    };
+    let sent = |body: &'static str| {
+        move |r: &support::Replica| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, text)| *text == body && item["eventId"].is_string())
+                .map(|_| ())
+        }
+    };
+
+    // The homeserver stops answering sync and taking messages.
+    syncs_fail.store(true, Ordering::SeqCst);
+    sends_fail.store(true, Ordering::SeqCst);
+    ui.wait(session, "sync to lose the homeserver", |r| {
+        matches!(r.value["sync"].as_str(), Some("error" | "offline")).then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineSend>(Some(&me), send("first"))
+        .await;
+    let item_id = ui
+        .wait(timeline, "the first to fail for now", failed("first"))
+        .await;
+    ui.wait(waits, "the wait to be shown", |r| {
+        r.value["until"].is_u64().then_some(())
+    })
+    .await;
+
+    // It takes messages again; sync still gets no answer. A retry sends at
+    // once, long before the pause and the wait for sync would end.
+    sends_fail.store(false, Ordering::SeqCst);
+    let retried = std::time::Instant::now();
+    ui.request::<p::TimelineRetry>(
+        Some(&me),
+        ItemParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id,
+        },
+    )
+    .await;
+    ui.wait(timeline, "the first to be sent", sent("first"))
+        .await;
+    assert!(
+        retried.elapsed() < std::time::Duration::from_secs(20),
+        "the retry waited {:?}",
+        retried.elapsed()
+    );
+    ui.wait(waits, "the wait to end", |r| {
+        r.value.is_null().then_some(())
+    })
+    .await;
+
+    // Without a retry, the queue waits out its pause, then waits for sync,
+    // and says so, and then tries anyway.
+    sends_fail.store(true, Ordering::SeqCst);
+    ui.request::<p::TimelineSend>(Some(&me), send("second"))
+        .await;
+    ui.wait(timeline, "the second to fail for now", failed("second"))
+        .await;
+    ui.wait(waits, "the wait for the homeserver", |r| {
+        (r.value["forHomeserver"] == true).then_some(())
+    })
+    .await;
+    sends_fail.store(false, Ordering::SeqCst);
+    ui.wait(
+        timeline,
+        "the second to be sent without a retry",
+        sent("second"),
+    )
+    .await;
+    // Every sync since the outage began got the proxy's 503.
+    ui.wait(waits, "the wait to end", |r| {
+        r.value.is_null().then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Waits until the member list has a user under a membership.
 async fn membership(ui: &mut Ui, members: u32, user_id: &str, wanted: &'static str) {
     ui.wait(members, wanted, |r| {
@@ -9918,4 +10081,294 @@ async fn measure_a_large_backup_restore() {
     second_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&first_dir);
     let _ = std::fs::remove_dir_all(&second_dir);
+}
+
+/// The widget's messages of a call, as the `call` stream delivered them.
+fn to_widget(r: &support::Replica) -> Vec<Value> {
+    r.values
+        .iter()
+        .filter(|v| v["t"] == "toWidget")
+        .filter_map(|v| serde_json::from_str(v["message"].as_str()?).ok())
+        .collect()
+}
+
+/// The driver's answer to the widget's request `id`, once it came.
+async fn answer_to(ui: &mut Ui, call: u32, id: &str) -> Value {
+    let id = id.to_owned();
+    ui.wait(call, &format!("the answer to {id}"), |r| {
+        to_widget(r).into_iter().find(|m| {
+            m["api"] == "fromWidget" && m["requestId"] == id.as_str() && m.get("response").is_some()
+        })
+    })
+    .await["response"]
+        .clone()
+}
+
+/// A call that runs through the backend as Element Call drives it: what the
+/// widget sends goes through the same checks and on to the SDK's driver.
+/// The call writes only this device's membership, over nothing of another
+/// device's, keeps its record of it on the native host under the exact user
+/// and device, refuses a request whose data is no object before the driver
+/// reads it (also when a field comes twice, or a redaction names two
+/// events), says which old call servers there are only to the window that
+/// runs the call, and leaves when it ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_writes_only_its_own_membership_through_the_driver() {
+    const MEMBER: &str = "org.matrix.msc3401.call.member";
+    const WIDGET: &str = "live-call";
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("call-boundary");
+    let (backend, _host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &homeserver, &accounts[0]).await;
+    let whoami = raw_get(
+        &mut ui,
+        &alice,
+        "/_matrix/client/v3/account/whoami".to_owned(),
+    )
+    .await;
+    let user_id = whoami["user_id"].as_str().unwrap().to_owned();
+    let device_id = whoami["device_id"].as_str().unwrap().to_owned();
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({ "name": "Call boundary", "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room to be joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+    let create = raw_get(
+        &mut ui,
+        &alice,
+        format!("/_matrix/client/v3/rooms/{room_id}/state/m.room.create"),
+    )
+    .await;
+    let version = create["room_version"].as_str().unwrap_or("1");
+    let tied = ["org.matrix.msc3757", "org.matrix.msc3779"]
+        .iter()
+        .any(|v| version.starts_with(v));
+    let key = format!(
+        "{}{user_id}_{device_id}_m.call",
+        if tied { "" } else { "_" }
+    );
+    let state_path = format!(
+        "/_matrix/client/v3/rooms/{room_id}/state/{MEMBER}/{}",
+        urlencode(&key)
+    );
+    let put = |body: Value| RawRequestParams {
+        method: "PUT".to_owned(),
+        path: state_path.clone(),
+        query: None,
+        body: Some(body),
+    };
+    // Another device's membership under this device's key: a device named
+    // as this device's key also reads (`D_m.call`'s short key).
+    ui.request::<p::RawRequest>(
+        Some(&alice),
+        put(json!({
+            "application": "m.call", "call_id": "", "scope": "m.room",
+            "device_id": format!("{device_id}_m.call"),
+            "membershipID": format!("{user_id}:{device_id}_m.call"),
+            "expires": 14_400_000,
+            "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+            "foci_preferred": [],
+        })),
+    )
+    .await;
+
+    let call = ui
+        .subscribe::<p::Call>(
+            Some(&alice),
+            p::calls::CallParams {
+                room_id: room_id.clone(),
+                widget_id: WIDGET.to_owned(),
+                url: "https://call.example.org/".to_owned(),
+            },
+        )
+        .await;
+    let call_id = ui.replica(call).values[0]["callId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let say = |message: String| p::calls::FromWidgetParams {
+        call_id: call_id.clone(),
+        message,
+    };
+    let request = |id: &str, action: &str, data: Value| {
+        json!({ "api": "fromWidget", "widgetId": WIDGET, "requestId": id, "action": action, "data": data })
+            .to_string()
+    };
+    ui.request::<p::CallFromWidget>(
+        Some(&alice),
+        say(request("loaded", "content_loaded", json!({}))),
+    )
+    .await;
+    // The driver asks what the widget wants, and says what it got.
+    let asked = ui
+        .wait(call, "the driver to ask for capabilities", |r| {
+            to_widget(r)
+                .into_iter()
+                .find(|m| m["api"] == "toWidget" && m["action"] == "capabilities")
+        })
+        .await;
+    let mut reply = asked.clone();
+    reply["response"] = json!({ "capabilities": [
+        format!("org.matrix.msc2762.send.state_event:{MEMBER}#{key}"),
+        "org.matrix.msc2762.send.event:m.room.redaction",
+    ] });
+    ui.request::<p::CallFromWidget>(Some(&alice), say(reply.to_string()))
+        .await;
+    let told = ui
+        .wait(call, "the capabilities to be told", |r| {
+            to_widget(r)
+                .into_iter()
+                .find(|m| m["api"] == "toWidget" && m["action"] == "notify_capabilities")
+        })
+        .await;
+    let mut reply = told.clone();
+    reply["response"] = json!({});
+    ui.request::<p::CallFromWidget>(Some(&alice), say(reply.to_string()))
+        .await;
+
+    let own = json!({
+        "application": "m.call", "call_id": "", "scope": "m.room",
+        "device_id": device_id, "membershipID": format!("{user_id}:{device_id}"),
+        "expires": 14_400_000, "m.call.intent": "audio",
+        "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+        "foci_preferred": [],
+    });
+    let write = json!({ "type": MEMBER, "state_key": key, "content": own });
+
+    // Data that is no object is refused before the driver reads it, by the
+    // backend's own check, whatever the action: the driver would read an
+    // array field by field, and takes an empty one for a request without
+    // fields.
+    for (id, action, data) in [
+        ("array", "send_event", json!([MEMBER, key, own])),
+        ("text", "send_event", json!("text")),
+        ("null", "send_to_device", Value::Null),
+        ("empty", "supported_api_versions", json!([])),
+    ] {
+        ui.request::<p::CallFromWidget>(Some(&alice), say(request(id, action, data)))
+            .await;
+        let answered = answer_to(&mut ui, call, id).await;
+        assert_eq!(
+            answered["error"]["message"], "the request's data is not an object",
+            "{id}: {answered}"
+        );
+    }
+    // A field twice: the checks read the message as the driver would.
+    let twice = format!(
+        r#"{{"api":"fromWidget","widgetId":"{WIDGET}","requestId":"twice","action":"send_event","data":{{"type":"m.room.message","state_key":"{key}","type":"{MEMBER}","content":{{}},"state_key":"elsewhere"}}}}"#
+    );
+    ui.request::<p::CallFromWidget>(Some(&alice), say(twice))
+        .await;
+    assert!(answer_to(&mut ui, call, "twice").await["error"].is_object());
+    // A redaction that names two events.
+    ui.request::<p::CallFromWidget>(
+        Some(&alice),
+        say(request(
+            "redact",
+            "send_event",
+            json!({ "type": "m.room.redaction", "content": { "redacts": "$a" }, "redacts": "$b" }),
+        )),
+    )
+    .await;
+    assert!(answer_to(&mut ui, call, "redact").await["error"].is_object());
+
+    // Over another device's membership: refused, and it stays.
+    ui.request::<p::CallFromWidget>(
+        Some(&alice),
+        say(request("over", "send_event", write.clone())),
+    )
+    .await;
+    let refused = answer_to(&mut ui, call, "over").await;
+    assert!(refused["error"].is_object(), "{refused}");
+    let held = raw_get(&mut ui, &alice, state_path.clone()).await;
+    assert_eq!(held["device_id"], format!("{device_id}_m.call"));
+
+    // Over nothing: written, and recorded on the host by the exact IDs.
+    ui.request::<p::RawRequest>(Some(&alice), put(json!({})))
+        .await;
+    ui.request::<p::CallFromWidget>(
+        Some(&alice),
+        say(request("join", "send_event", write.clone())),
+    )
+    .await;
+    let joined = answer_to(&mut ui, call, "join").await;
+    let event_id = joined["event_id"].as_str().expect("written").to_owned();
+    let hex = |id: &str| id.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let record = dir.join("values").join(format!(
+        "call_memberships_{}_{}.json",
+        hex(&user_id),
+        hex(&device_id)
+    ));
+    let recorded = tokio::fs::read_to_string(&record)
+        .await
+        .expect("the record");
+    assert!(recorded.contains(&event_id), "{recorded}");
+
+    // The old call servers: only the running call's, for its window.
+    let other = ui
+        .try_request::<p::CallOldServers>(
+            Some(&alice),
+            p::calls::CallRefParams {
+                call_id: "another".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(other.unwrap_err().code, ErrorCode::NotFound);
+    let mut elsewhere = Ui::connect(&backend);
+    let from_elsewhere = elsewhere
+        .try_request::<p::CallOldServers>(
+            Some(&alice),
+            p::calls::CallRefParams {
+                call_id: call_id.clone(),
+            },
+        )
+        .await;
+    assert_eq!(from_elsewhere.unwrap_err().code, ErrorCode::NotFound);
+    ui.request::<p::CallOldServers>(
+        Some(&alice),
+        p::calls::CallRefParams {
+            call_id: call_id.clone(),
+        },
+    )
+    .await;
+
+    // The call ends without its widget leaving: the backend leaves what it
+    // wrote, and forgets it.
+    ui.unsubscribe(call);
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let held = raw_get(&mut ui, &alice, state_path.clone()).await;
+        if held == json!({}) && !record.exists() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the call was not left: {held}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+fn urlencode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }

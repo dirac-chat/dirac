@@ -1,6 +1,6 @@
-import { ClientWidgetApi } from 'matrix-widget-api';
 import EventEmitter from 'events';
 import { CallControlState } from './CallControlState';
+import type { CallBridge } from './CallBridge';
 import { ElementMediaStateDetail, ElementMediaStatePayload, ElementWidgetActions } from './types';
 
 export enum CallControlEvent {
@@ -24,11 +24,14 @@ export class CallControl extends EventEmitter implements CallControlState {
   // When the user last pressed an EC shortcut that changes each device (m / space, v).
   private userInputAt: Record<MediaDevice, number> = { audio: 0, video: 0 };
 
-  private call: ClientWidgetApi;
+  private call: Pick<CallBridge, 'send'>;
 
   private iframe: HTMLIFrameElement;
 
   private controlMutationObserver: MutationObserver;
+
+  // New participants bring new audio elements, which must follow the sound switch.
+  private audioObserver: MutationObserver;
 
   // Document we listen to for layout switch `change` events.
   private observedDocument: Document | undefined;
@@ -93,8 +96,17 @@ export class CallControl extends EventEmitter implements CallControlState {
     return gridButton ?? undefined;
   }
 
-  constructor(state: CallControlState, call: ClientWidgetApi, iframe: HTMLIFrameElement) {
+  /** Gives the call the camera, or takes it away, before EC is told to use it. */
+  private allowCamera: (video: boolean) => Promise<void>;
+
+  constructor(
+    state: CallControlState,
+    call: Pick<CallBridge, 'send'>,
+    iframe: HTMLIFrameElement,
+    allowCamera: (video: boolean) => Promise<void> = async () => undefined
+  ) {
     super();
+    this.allowCamera = allowCamera;
 
     this.state = state;
     this.desiredMedia = { audio: state.microphone, video: state.video };
@@ -102,6 +114,9 @@ export class CallControl extends EventEmitter implements CallControlState {
     this.iframe = iframe;
 
     this.controlMutationObserver = new MutationObserver(this.onControlMutation.bind(this));
+    this.audioObserver = new MutationObserver(() => {
+      if (!this.sound) this.setSound(false);
+    });
   }
 
   public getState(): CallControlState {
@@ -150,6 +165,9 @@ export class CallControl extends EventEmitter implements CallControlState {
     // React sets the layout radios' `checked` as a property, which is not an attribute
     // mutation, so follow their `change` events instead.
     this.observedDocument = this.document;
+    if (this.observedDocument?.body) {
+      this.audioObserver.observe(this.observedDocument.body, { childList: true, subtree: true });
+    }
     this.observedDocument?.addEventListener('change', this.onDocumentChange, true);
     this.observedDocument?.addEventListener('keydown', this.onDocumentKey, true);
     this.observedDocument?.addEventListener('keyup', this.onDocumentKey, true);
@@ -159,6 +177,7 @@ export class CallControl extends EventEmitter implements CallControlState {
 
   private stopObserving() {
     this.controlMutationObserver.disconnect();
+    this.audioObserver.disconnect();
     this.observedDocument?.removeEventListener('change', this.onDocumentChange, true);
     this.observedDocument?.removeEventListener('keydown', this.onDocumentKey, true);
     this.observedDocument?.removeEventListener('keyup', this.onDocumentKey, true);
@@ -169,12 +188,19 @@ export class CallControl extends EventEmitter implements CallControlState {
     this.setSound(this.sound);
   }
 
-  private setMediaState(state: ElementMediaStatePayload) {
+  private async setMediaState(state: ElementMediaStatePayload) {
     this.desiredMedia = {
       audio: state.audio_enabled ?? this.desiredMedia.audio,
       video: state.video_enabled ?? this.desiredMedia.video,
     };
-    return this.call.transport.send(ElementWidgetActions.DeviceMute, state);
+    // The camera is the call's only while it is wanted: given before EC turns it on.
+    if (state.video_enabled === true) await this.allowCamera(true);
+    try {
+      return await this.call.send(ElementWidgetActions.DeviceMute, state);
+    } finally {
+      // Taken back even when EC did not answer in time: the user turned it off.
+      if (state.video_enabled === false) await this.allowCamera(false);
+    }
   }
 
   private setSound(sound: boolean): void {

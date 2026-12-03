@@ -1,0 +1,85 @@
+// Globals the browser suites read in the page.
+//
+// A harness page declares the API it puts on `window` with its type
+// (`declare global`), and these imports bring those declarations in, from
+// the harness project's output (`tsconfig.harness.json`): a suite calling a
+// helper that is gone, or with the wrong arguments, fails the check.
+import type {} from './backend.harness';
+import type {} from './emoji-usage.harness';
+import type {} from './login-switch.harness';
+import type {} from './pack-management.harness';
+import type {} from './pack-media.harness';
+import type {} from './search-settings.harness';
+import type {} from './support/mockBackend';
+import type {} from './uia-fallback.harness';
+
+// What is left is untyped: the records and hooks a suite installs on
+// `window` itself before the app loads, and the APIs of harness pages that
+// build them inline (avatar-media, editor, message-edit, mobile-surfaces,
+// recent-mentions, timeline-touch). Such a page gets its global typed by
+// declaring it, and its line here goes.
+
+/**
+ * Holds the page's preparation of attachments where the uploads suite says
+ * (see `barrier` there).
+ */
+type PreparationBarrier = {
+  thumbnails: boolean;
+  heldThumbnails: (() => void)[];
+  stageFile: string | undefined;
+  heldStage: (() => void) | undefined;
+  staged: string[];
+  release(): void;
+};
+
+declare global {
+  // Page code in the suites reads what a selector found as the HTML element
+  // it expects (an image's `complete`, a row's `innerText`).
+  interface Element {
+    readonly complete: boolean;
+    readonly dataset: DOMStringMap;
+    readonly innerText: string;
+    readonly isContentEditable: boolean;
+    readonly naturalWidth: number;
+    readonly src: string;
+    readonly style: CSSStyleDeclaration;
+    click(): void;
+  }
+
+  interface Window {
+    /** The bundles suite's handle on the `accounts` stream. */
+    accountsHandle?: number;
+    answerTakeover: any;
+    autocompleteBlurs: any;
+    avatarTests: any;
+    bus: any;
+    deletionWaits: any;
+    done: any;
+    editorTests: any;
+    fingers: any;
+    freeValues: any;
+    heard: any;
+    heldDatabase: any;
+    heldIndexFile: any;
+    heldStore: any;
+    hiddenListWrites: any;
+    logout: any;
+    lookedUp: any;
+    lookup: any;
+    mentionHarness: any;
+    messageEditTests: any;
+    mobileSurfaceTests: any;
+    preparation?: PreparationBarrier;
+    releaseLocks: any;
+    releaseOlderHub: any;
+    releaseTake: any;
+    releaseWorkerLock: any;
+    removals: any;
+    removed: any;
+    takeoverAsked: any;
+    testNotifications: any;
+    testSounds: any;
+    timelineTests: any;
+    tokenTapFocuses: any;
+  }
+}

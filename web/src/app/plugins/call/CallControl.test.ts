@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { ClientWidgetApi } from 'matrix-widget-api';
 import { CallControl } from './CallControl';
 import { CallControlState } from './CallControlState';
 import type { ElementMediaStateDetail, ElementMediaStatePayload } from './types';
@@ -14,13 +13,11 @@ globals.MutationObserver ??= function FakeMutationObserver() {
 const setup = (microphone: boolean, video: boolean) => {
   const sent: ElementMediaStatePayload[] = [];
   const call = {
-    transport: {
-      send: async (_action: string, data: ElementMediaStatePayload) => {
-        sent.push(data);
-        return {};
-      },
+    send: async (_action: string, data: Record<string, unknown>) => {
+      sent.push(data as ElementMediaStatePayload);
+      return {};
     },
-  } as unknown as ClientWidgetApi;
+  };
   // Just enough of EC's document for the shortcut listeners.
   const doc = Object.assign(new EventTarget(), {
     querySelector: () => null,
@@ -122,4 +119,66 @@ test('host toggles only name their own device', async () => {
   report(true, true);
   assert.deepEqual(shown(), [true, true]);
   assert.equal(sent.length, 1);
+});
+
+test('the camera is given to the call before EC turns it on, and taken back after it is off', async () => {
+  const said: string[] = [];
+  const call = {
+    send: async (_action: string, data: Record<string, unknown>) => {
+      said.push(`ec video ${String(data.video_enabled)}`);
+      return {};
+    },
+  };
+  const doc = Object.assign(new EventTarget(), {
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  });
+  const iframe = { contentDocument: doc } as unknown as HTMLIFrameElement;
+  const control = new CallControl(
+    new CallControlState(true, false, true),
+    call,
+    iframe,
+    async (on) => {
+      said.push(`camera ${on}`);
+    }
+  );
+  await control.toggleVideo();
+  assert.deepEqual(said, ['camera true', 'ec video true']);
+  control.onMediaState({
+    detail: { data: { audio_enabled: true, video_enabled: true } },
+  } as CustomEvent<ElementMediaStateDetail>);
+  await control.toggleVideo();
+  assert.deepEqual(said, ['camera true', 'ec video true', 'ec video false', 'camera false']);
+});
+
+test('the camera is taken back when turning it off gets no answer from EC', async () => {
+  const said: string[] = [];
+  let answer = true;
+  const call = {
+    send: async (_action: string, data: Record<string, unknown>) => {
+      said.push(`ec video ${String(data.video_enabled)}`);
+      if (!answer) throw new Error('timed out');
+      return {};
+    },
+  };
+  const doc = Object.assign(new EventTarget(), {
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  });
+  const iframe = { contentDocument: doc } as unknown as HTMLIFrameElement;
+  const control = new CallControl(
+    new CallControlState(true, false, true),
+    call,
+    iframe,
+    async (on) => {
+      said.push(`camera ${on}`);
+    }
+  );
+  await control.toggleVideo();
+  control.onMediaState({
+    detail: { data: { audio_enabled: true, video_enabled: true } },
+  } as CustomEvent<ElementMediaStateDetail>);
+  answer = false;
+  await control.toggleVideo().catch(() => undefined);
+  assert.deepEqual(said.slice(-2), ['ec video false', 'camera false']);
 });

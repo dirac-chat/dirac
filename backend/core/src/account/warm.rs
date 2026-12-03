@@ -56,7 +56,7 @@ impl Active {
         Ok(())
     }
 
-    async fn warm_quietly(&self, room_id: &str, show_hidden: bool) {
+    pub(super) async fn warm_quietly(&self, room_id: &str, show_hidden: bool) {
         let params = WarmParams {
             room_id: room_id.to_owned(),
             show_hidden,
