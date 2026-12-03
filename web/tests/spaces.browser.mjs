@@ -198,11 +198,18 @@ const run = async (page) => {
   await root.locator('[data-category-id]').click();
   await card(bridge).waitFor(PATIENCE);
 
-  // The space's members are listed beside the lobby.
+  // The space's members are listed beside the lobby, with their presence:
+  // the account online because the app is in use, the friend because their
+  // client says so.
+  await friend.put(`/presence/${enc(friend.userId)}/status`, { presence: 'online' });
   const drawer = page.getByTestId('members-drawer');
   if ((await drawer.count()) === 0) await button('Members').click();
   await drawer.getByText('2 Members').waitFor(PATIENCE);
   await drawer.locator(`[data-user-id="${friend.userId}"]`).waitFor(PATIENCE);
+  const onlineIn = (userId) =>
+    drawer.locator(`[data-user-id="${userId}"] [data-presence="online"]`).waitFor(PATIENCE);
+  await onlineIn(me.userId);
+  await onlineIn(friend.userId);
 
   // A joined room's row invites to the room and opens its settings.
   await button('More options', card(bridge)).click();
