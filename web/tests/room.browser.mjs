@@ -1240,6 +1240,39 @@ const run = async (page) => {
   );
   assert.ok(!JSON.stringify(stored).includes('combination'));
 
+  // A poll there too: its maker may change it while nobody has voted, until
+  // it ends; where it was ended, its final results show. Neither the poll
+  // nor its end reaches the homeserver readable.
+  await composer.click();
+  await page.keyboard.type('/poll');
+  await page.locator('button').getByText('/poll', { exact: true }).click(PATIENCE);
+  await page.keyboard.press('Enter');
+  await page.getByPlaceholder('Ask a question…').fill('Which lock?');
+  await page.getByPlaceholder('Option 1').fill('Brass');
+  await page.getByPlaceholder('Option 2').fill('Steel');
+  await page.getByRole('button', { name: 'Create poll', exact: true }).click();
+  const vaultPoll = timeline.getByTestId('poll').filter({ hasText: 'Which lock?' });
+  await vaultPoll.getByText('Edit', { exact: true }).waitFor(PATIENCE);
+  await vaultPoll.getByText('End poll', { exact: true }).click();
+  await page.getByRole('button', { name: 'End poll', exact: true }).last().click();
+  await vaultPoll.getByText('Poll ended').waitFor(PATIENCE);
+  assert.equal(await vaultPoll.getByText('Edit', { exact: true }).count(), 0);
+  const vaultResults = timeline.getByTestId('poll-results');
+  await vaultResults.getByText('Final results').waitFor(PATIENCE);
+  await vaultResults.getByText('Which lock?').waitFor(PATIENCE);
+  await vaultResults.getByText(/· 0 votes$/).waitFor(PATIENCE);
+  assert.equal(await vaultResults.count(), 1);
+  const sealed = await eventually(async () => {
+    const events = (await me.latest(vault, 20)).filter(
+      (event) => event.sender === me.userId && event.state_key === undefined
+    );
+    return events.length >= 4 ? events : undefined;
+  });
+  assert.ok(
+    sealed.every((event) => event.type === 'm.room.encrypted'),
+    `sent in the clear: ${sealed.map((event) => event.type)}`
+  );
+
   // Coming back to the first room finds it as it was left.
   await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click();
   await message('yes, all green').waitFor(PATIENCE);
