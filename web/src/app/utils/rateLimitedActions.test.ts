@@ -63,3 +63,28 @@ test('a limit that lifts lets the item through', async () => {
   assert.equal(tries, 3);
   assert.deepEqual(failures, []);
 });
+
+test('a rate limit is waited out for at most a minute, and nothing is waited after the last item', async () => {
+  const waits: number[] = [];
+  let first = true;
+  await rateLimitedActions(
+    ['!hall', '!dock'],
+    async () => {
+      if (first) {
+        first = false;
+        throw new BackendError({
+          code: 'matrix',
+          message: 'slow down',
+          matrix: { errcode: 'M_LIMIT_EXCEEDED', status: 429, retryAfterMs: 4_000_000_000 },
+        });
+      }
+    },
+    {
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+    }
+  );
+  // The wait before the retry, and the pause before the second item.
+  assert.deepEqual(waits, [60_000, 60_000]);
+});

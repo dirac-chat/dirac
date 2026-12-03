@@ -407,18 +407,26 @@ export type ActionFailure<T> = { item: T; index: number; error: unknown };
  * in order; with `stopOnFailure` the items after the first failure are not
  * tried.
  */
+/** The longest a batch waits after a rate limit, whatever the homeserver asks. */
+export const MAX_RATE_LIMIT_WAIT_MS = 60_000;
+
+const sleepFor = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
 export const rateLimitedActions = async <T, R = void>(
   data: T[],
   callback: (item: T, index: number) => Promise<R>,
-  { maxRetryCount = 5, stopOnFailure = false } = {}
+  {
+    maxRetryCount = 5,
+    stopOnFailure = false,
+    sleep = sleepFor,
+  }: { maxRetryCount?: number; stopOnFailure?: boolean; sleep?: (ms: number) => Promise<void> } = {}
 ): Promise<ActionFailure<T>[]> => {
   const failures: ActionFailure<T>[] = [];
   let actionInterval = 0;
-
-  const sleepForMs = (ms: number) =>
-    new Promise((resolve) => {
-      setTimeout(resolve, ms);
-    });
+  const sleepForMs = sleep;
 
   const performAction = async (dataItem: T, index: number, retryCount: number) => {
     let err: unknown;
@@ -441,11 +449,15 @@ export const rateLimitedActions = async <T, R = void>(
       return false;
     }
 
-    const waitMS =
+    // A homeserver may ask for any wait at all: past the cap the batch goes
+    // on and, if still limited, counts it as a failed try.
+    const waitMS = Math.min(
       (backendLimit !== undefined
         ? backendLimit.retryAfterMs
-        : (err as MatrixError).getRetryAfterMs()) ?? 3000;
-    actionInterval = waitMS * 1.5;
+        : (err as MatrixError).getRetryAfterMs()) ?? 3000,
+      MAX_RATE_LIMIT_WAIT_MS
+    );
+    actionInterval = Math.min(waitMS * 1.5, MAX_RATE_LIMIT_WAIT_MS);
     await sleepForMs(waitMS);
     return performAction(dataItem, index, retryCount + 1);
   };
@@ -454,7 +466,7 @@ export const rateLimitedActions = async <T, R = void>(
     // eslint-disable-next-line no-await-in-loop
     const done = await performAction(data[i], i, 0);
     if (!done && stopOnFailure) break;
-    if (actionInterval > 0) {
+    if (actionInterval > 0 && i < data.length - 1) {
       // eslint-disable-next-line no-await-in-loop
       await sleepForMs(actionInterval);
     }
