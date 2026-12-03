@@ -59,15 +59,24 @@ export async function deletesSettled() {
   }
 }
 
-// Deletes every database whose name starts with the prefix, and resolves
-// once they are all gone. Fails if one cannot be deleted, or is still held
-// open elsewhere after the patience; the browser then deletes it once the
-// last connection closes, and calling this again waits for that.
-export async function deleteDatabases(prefix) {
+// Deletes the databases of the stores of an account, whose locations are
+// `base` and `base:<name>` (see `store_prefix` in lib.rs), but those of the
+// location `keep` when it is given, and resolves once they are all gone. The
+// SDK names a location's databases after it: the location itself, and the
+// location, `::` and a store's name. Fails if one cannot be deleted, or is
+// still held open elsewhere after the patience; the browser then deletes it
+// once the last connection closes, and calling this again waits for that.
+export async function deleteDatabases(base, keep) {
+  const at = (name, location) => name === location || name.startsWith(`${location}::`);
   const databases = await indexedDB.databases();
   await Promise.all(
     databases
-      .filter((database) => database.name && database.name.startsWith(prefix))
+      .filter(
+        (database) =>
+          database.name &&
+          (at(database.name, base) || database.name.startsWith(`${base}:`)) &&
+          !(keep && at(database.name, keep))
+      )
       .map(
         (database) =>
           new Promise((resolve, reject) => {

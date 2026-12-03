@@ -234,8 +234,8 @@ impl AppBackend {
     /// Forgets a login that was never finished, found by `load`, once the
     /// caller made sure nothing uses its slot any more (on the web: it holds
     /// the lock of the slot's worker). A session that login could not end
-    /// moves to the list of removed accounts' sessions, and the caller then
-    /// deletes what is left of the slot. False, and nothing changes, when
+    /// moves to the list of removed accounts' sessions. The caller deletes
+    /// the slot's stores before. False, and nothing changes, when
     /// the slot is in use again or being removed.
     pub async fn prune_abandoned(&self, slot: &str) -> Result<bool> {
         let unended = crate::account::has_unended(self.host.as_ref(), slot).await;

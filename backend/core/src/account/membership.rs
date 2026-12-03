@@ -695,10 +695,14 @@ mod tests {
         fn device_name(&self) -> String {
             "test".to_owned()
         }
-        fn store_location(&self, slot: &str) -> String {
+        fn store_location(&self, slot: &str, _: crate::host::Stores<'_>) -> String {
             slot.to_owned()
         }
-        async fn delete_stores(&self, _: &str) -> std::result::Result<(), String> {
+        async fn delete_stores(
+            &self,
+            _: &str,
+            _: Option<crate::host::Stores<'_>>,
+        ) -> std::result::Result<(), String> {
             Ok(())
         }
         async fn load(&self, key: &str) -> std::result::Result<Option<String>, String> {

@@ -20,7 +20,7 @@ use dirac_core::{
     AccountBackend, AppBackend, Connection, Emitter, Host, MediaSession,
     account::{Claim, Claims, wipe_stored},
     app::pending_key,
-    host::IndexFailure,
+    host::{IndexFailure, Stores},
 };
 use dirac_index::model::{Op, Reply};
 use dirac_protocol::{
@@ -49,7 +49,7 @@ extern "C" {
     #[wasm_bindgen(js_name = kvRemove, catch)]
     async fn kv_remove(key: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = deleteDatabases, catch)]
-    async fn delete_databases(prefix: &str) -> Result<(), JsValue>;
+    async fn delete_databases(base: &str, keep: Option<String>) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = mediaSessionSet, catch)]
     async fn media_session_set(
         slot: &str,
@@ -246,6 +246,11 @@ impl Drop for Writing<'_> {
 }
 
 impl WebHost {
+    /// The SDK names the databases of the stores at a location after it:
+    /// the location itself (the state store's own), and the location,
+    /// `::` and a store's name for the others. The stores of a session from
+    /// before each login had its own are at `dirac-<slot>`, those of a
+    /// login at `dirac-<slot>:<name>`.
     fn store_prefix(slot: &str) -> String {
         format!("dirac-{slot}")
     }
@@ -297,8 +302,11 @@ impl Host for WebHost {
         "Dirac Web".to_owned()
     }
 
-    fn store_location(&self, slot: &str) -> String {
-        Self::store_prefix(slot)
+    fn store_location(&self, slot: &str, stores: Stores<'_>) -> String {
+        match stores {
+            Stores::Legacy => Self::store_prefix(slot),
+            Stores::Login(name) => format!("{}:{name}", Self::store_prefix(slot)),
+        }
     }
 
     fn keeps_search_index(&self) -> bool {
@@ -318,10 +326,16 @@ impl Host for WebHost {
             .map_err(|e| IndexFailure::Failed(e.to_string()))
     }
 
-    async fn delete_stores(&self, slot: &str) -> Result<(), String> {
-        // The SDK names its databases `<location>::<store>`.
-        self.write(delete_databases(&format!("{}::", Self::store_prefix(slot))))
+    async fn delete_stores(&self, slot: &str, keep: Option<Stores<'_>>) -> Result<(), String> {
+        let kept = keep.map(|keep| self.store_location(slot, keep));
+        self.write(delete_databases(&Self::store_prefix(slot), kept))
             .await?;
+        if keep.is_some() {
+            // The search index is the slot's, not a login's, and is kept
+            // with the session (`Op::Claim` deletes one that is not its
+            // account's).
+            return Ok(());
+        }
         // The search index, in the origin's private file system. Where the
         // browser has none there is none to delete. A login on the slot
         // deletes what may be left anyway, and an index that is not its
@@ -933,7 +947,7 @@ impl Hub {
             // with nothing to delete them later. Until they are gone, the
             // login stays, and the next start tries again. Its session, if
             // any, is kept for `prune_abandoned` to move.
-            if let Err(error) = host.delete_stores(&slot).await {
+            if let Err(error) = host.delete_stores(&slot, None).await {
                 tracing::warn!(%error, %slot, "could not delete what an unfinished login left");
                 let _ = release.call0(&JsValue::NULL);
                 continue;
