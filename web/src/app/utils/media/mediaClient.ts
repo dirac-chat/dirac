@@ -144,6 +144,18 @@ export const ASSEMBLE_LIMIT = 64 * 1024 * 1024;
 /** The status of a file too large to be read whole in the page. */
 export const MEDIA_TOO_LARGE = 413;
 
+/**
+ * A file too large to be read whole in the page (see `ASSEMBLE_LIMIT`), or
+ * to be played where the app's memory is short: it can be saved, not
+ * previewed.
+ */
+export class MediaTooLargeError extends Error {
+  constructor() {
+    super('Too large to preview');
+    this.name = 'MediaTooLargeError';
+  }
+}
+
 const tooLarge = (): Response =>
   new Response(null, { status: MEDIA_TOO_LARGE, statusText: 'too large to preview' });
 
@@ -231,6 +243,9 @@ export const fetchNative = async (
   await new Promise((resolve) => {
     setTimeout(resolve, retryAfter * 1000);
   });
+  // Given up meanwhile (the viewer closed): the backend stops the fetch once
+  // nobody asks for it.
+  if (init.signal?.aborted) return response;
   return fetchNative(src, init, until);
 };
 
@@ -327,25 +342,73 @@ export const nativeDecryptingSrc = (src: string, encrypted: object): string | un
  * range requests it makes to seek. WebKitGTK's player cannot load from a
  * custom scheme at all, so where the scheme is a scheme of its own (Linux,
  * and macOS until checked there) the file, decrypted by the backend, is
- * handed to the player as a blob.
+ * handed to the player as a blob. Aborting `signal` stops asking for it.
  */
 export const nativePlayableSrc = async (
   mx: Pick<MediaClient, 'getUserId'>,
   mxcUrl: string,
-  encrypted?: object
+  encrypted?: object,
+  signal?: AbortSignal
 ): Promise<string | undefined> => {
   const src = nativeMediaSrc(mx, mxcUrl, encrypted);
   if (!src) return src;
   if (/^https?:/.test(src)) {
     // The player gives up on a file the backend is still fetching, so the
     // backend has it first.
-    const ready = await fetchNative(src, { headers: { Range: 'bytes=0-0' } });
+    const ready = await fetchNative(src, { headers: { Range: 'bytes=0-0' }, signal });
+    // Larger than the app may hold to play it (Android: `HELD_LIMIT` in
+    // `media.rs`).
+    if (ready.status === MEDIA_TOO_LARGE) throw new MediaTooLargeError();
     if (!ready.ok) throw new Error(`Media download failed: ${ready.status}`);
     return src;
   }
-  const response = await fetchNative(src);
+  const response = await fetchNative(src, { signal });
   if (!response.ok) throw new Error(`Media download failed: ${response.status}`);
   return URL.createObjectURL(await response.blob());
+};
+
+/** `MediaError.MEDIA_ERR_NETWORK`: a request of the player failed. */
+const PLAYER_REQUEST_FAILED = 2;
+
+/**
+ * Loads a player again where it was after one of its requests failed
+ * because the apps' backend no longer held the file and could not fetch it
+ * again in time: where memory is short (Android) the backend holds one large
+ * file at a time, so another video opened meanwhile takes its place, and
+ * the player cannot ask again by itself. Waits until the backend has the
+ * file once more, then plays on (or stays paused) at the same time. False
+ * when the player's file is not one of the backend's, the failure was
+ * something else, or the file cannot be had.
+ */
+export const resumeNativePlayer = async (
+  element: HTMLMediaElement,
+  signal?: AbortSignal
+): Promise<boolean> => {
+  const src = element.currentSrc || element.src;
+  if (!/^https?:/.test(src) || !isNativeMediaSrc(src)) return false;
+  if (element.error && element.error.code !== PLAYER_REQUEST_FAILED) return false;
+  const at = element.currentTime;
+  const playing = !element.paused;
+  try {
+    const ready = await fetchNative(src, { headers: { Range: 'bytes=0-0' }, signal });
+    if (!ready.ok || signal?.aborted) return false;
+  } catch {
+    return false;
+  }
+  element.addEventListener(
+    'loadedmetadata',
+    () => {
+      // eslint-disable-next-line no-param-reassign
+      element.currentTime = at;
+      // The player starts on its own (`autoplay`); one the user paused stays
+      // paused.
+      if (playing) element.play().catch(() => undefined);
+      else element.pause();
+    },
+    { once: true }
+  );
+  element.load();
+  return true;
 };
 
 /**

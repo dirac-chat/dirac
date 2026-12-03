@@ -32,7 +32,7 @@ import {
   nativeSaveBytes,
   nativeSaveDownload,
 } from '../utils/nativeSave';
-import { resolveDownloadName } from '../utils/downloadName';
+import { namingType, resolveDownloadName } from '../utils/downloadName';
 import { FALLBACK_MIMETYPE } from '../utils/mimeTypes';
 
 // How long a finished/cancelled bar lingers before removing itself.
@@ -159,7 +159,7 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
       const name = resolveDownloadName({
         filename: params.filename,
         body: params.body,
-        mimeType: blob.type || params.mimeType,
+        mimeType: namingType(blob.type, params.mimeType),
         url: params.nameUrl ?? params.src,
         stableId: params.stableId,
         kind: params.kind ?? 'image',
@@ -214,7 +214,7 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
           const downloaded = await nativeDownload(handle, ({ received, total }) =>
             updateTask(id, { received, total: total ?? undefined })
           );
-          const name = nameFor(downloaded.contentType ?? params.mimeType);
+          const name = nameFor(namingType(downloaded.contentType, params.mimeType));
           updateTask(id, { filename: name, received: downloaded.size, total: downloaded.size });
           return (
             (await nativeSaveDownload(handle, name, nativeDestinationFor(saveMode))) === 'saved'
@@ -241,7 +241,7 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
             )
           : downloaded;
 
-        const name = nameFor(blob.type || params.mimeType);
+        const name = nameFor(namingType(blob.type, params.mimeType));
         updateTask(id, { filename: name });
         return (await nativeSaveBytes(blob, name, nativeDestinationFor(saveMode))) === 'saved';
       };

@@ -52,6 +52,39 @@ pub fn data_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// Waits until this process holds no file under `dir` open, and fails if it
+/// still does after a few seconds: an account that stopped (logged out, or
+/// its backend shut down and dropped) closes its stores a moment after. Only
+/// Linux lists what a process holds open; elsewhere this checks nothing.
+pub async fn assert_closed(dir: &std::path::Path, what: &str) {
+    if !cfg!(target_os = "linux") {
+        eprintln!("{what}: open files not checked (only on Linux)");
+        return;
+    }
+    let open = || -> Vec<PathBuf> {
+        std::fs::read_dir("/proc/self/fd")
+            .expect("the process's open files are readable in /proc/self/fd")
+            .map(|fd| fd.expect("an open file of the process"))
+            .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+            .filter(|target| target.starts_with(dir))
+            .collect()
+    };
+    let started = std::time::Instant::now();
+    loop {
+        let held = open();
+        if held.is_empty() {
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{what}: {} files are still open, among them {:?}",
+            held.len(),
+            &held[..held.len().min(3)]
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 pub async fn start(dir: &PathBuf) -> Backend {
     start_with_host(dir).await.0
 }

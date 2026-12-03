@@ -18,6 +18,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _android as android } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
+import { HIDE_SECRETS, captureFailure, sameSecret, secretMatches } from './support/secrets.mjs';
+import { within } from './support/bounded.mjs';
+
+/** How long each step of a failure's diagnostics may take. */
+const DIAGNOSTIC_WAIT = 15_000;
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -504,8 +509,15 @@ const run = async () => {
       saveDialog: await outcome(invoke('plugin:dialog|save', { options: {} })),
       exists: await outcome(invoke('plugin:fs|exists', { path: registry })),
       openDialog: await outcome(invoke('plugin:dialog|open', { options: {} })),
+      // Both spellings: Tauri checks the name a call asks for before it
+      // maps it to the Kotlin method.
       openPicked: await outcome(
         invoke('plugin:dirac-host-tauri|openPicked', {
+          uri: 'content://com.android.externalstorage.documents/document/primary%3ADownload%2Fprobe',
+        })
+      ),
+      open_picked: await outcome(
+        invoke('plugin:dirac-host-tauri|open_picked', {
           uri: 'content://com.android.externalstorage.documents/document/primary%3ADownload%2Fprobe',
         })
       ),
@@ -513,9 +525,15 @@ const run = async () => {
   });
   console.log(`fs probes: ${JSON.stringify(probes)}`);
   // Every call is refused by the command ACL: the share target copies shared
-  // files for the backend, and the backend saves files.
+  // files for the backend, and the backend saves files. A release build
+  // words a missing plugin and a denied one alike; a debug build (with
+  // ANDROID_TEST_ORIGIN) says the fs plugin is not registered at all.
+  // scripts/app-permissions.test.mjs checks that nothing grants either.
   for (const [what, result] of Object.entries(probes)) {
-    assert.match(result, /^refused: .*not allowed by ACL/, `${what}: ${result}`);
+    assert.match(result, /^refused: .*not allowed\b/, `${what}: ${result}`);
+    if (!/by ACL/.test(result) && /^(readKeys|write|exists)/.test(what)) {
+      assert.match(result, /Plugin not found/, `${what}: ${result}`);
+    }
   }
 
   // Plain http goes only to the hosts the app's network security config
@@ -995,7 +1013,7 @@ const run = async () => {
   await clickDownload('phone-notes.txt');
   await pressSystemButton(/^save$/i, { ...PATIENCE, press: false });
   await phone.shell('input keyevent 4');
-  await downloadSays(/^Cancelled phone-notes/);
+  await downloadSays(/^Canceled phone-notes/);
   await savedOnDevice('phone-notes', notes.length, notesBefore, { timeout: 0 });
 
   /**
@@ -1031,14 +1049,32 @@ const run = async () => {
   const setup = page.getByTestId('recovery-dialog');
   await setup.getByRole('button', { name: 'Continue' }).click(PATIENCE);
   await setup.getByTestId('recovery-key').waitFor(PATIENCE);
+  const keyBefore = await onDevice('recovery-key');
+  // The dialog goes on only once the key is kept: not at first, and not
+  // when the picker is closed without saving.
+  const keyDone = setup.getByRole('button', { name: 'I Have Saved It' });
+  assert.equal(await keyDone.isDisabled(), true, 'the dialog can go on with no copy of the key');
+  await setup.getByRole('button', { name: 'Download', exact: true }).click(PATIENCE);
+  await pressSystemButton(/^save$/i, { ...PATIENCE, press: false });
+  await phone.shell('input keyevent 4');
+  assert.match(
+    await setup.getByTestId('recovery-key-notice').innerText(PATIENCE),
+    /not saved: the Save dialog was closed/
+  );
+  assert.equal(await keyDone.isDisabled(), true, 'the dialog can go on after the picker closed');
+  // Shown, the key can be written down: that lets the dialog go on too.
   await setup.getByText('Show', { exact: true }).click(PATIENCE);
   const recoveryKey = (await setup.getByTestId('recovery-key').innerText()).trim();
-  assert.match(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/);
-  const keyBefore = await onDevice('recovery-key');
+  secretMatches(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/, 'the key shown');
+  assert.equal(
+    await keyDone.isDisabled(),
+    false,
+    'the dialog cannot go on after the key was shown'
+  );
   await setup.getByRole('button', { name: 'Download', exact: true }).click(PATIENCE);
   await pressSystemButton(/^save$/i, PATIENCE);
   const keySaved = await savedOnDevice('recovery-key', recoveryKey.length, keyBefore, PATIENCE);
-  assert.equal(await readOnDevice(keySaved.path), recoveryKey);
+  sameSecret(await readOnDevice(keySaved.path), recoveryKey, 'the saved key');
   await setup.getByRole('button', { name: 'I Have Saved It' }).click(PATIENCE);
   await setup.waitFor({ state: 'detached', ...PATIENCE });
 
@@ -1225,12 +1261,33 @@ try {
       : 'android app: ok, WITHOUT the https step (ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set)'
   );
 } catch (error) {
-  await shot('failure').catch(() => undefined);
-  console.error(await page.evaluate(() => document.body.innerText.slice(0, 1500)).catch(() => ''));
+  // The page may have stopped answering: each step has a while, and the
+  // cleanup below runs whatever they do.
+  await captureFailure({
+    hide: () => within(() => page.evaluate(HIDE_SECRETS), DIAGNOSTIC_WAIT, false),
+    capture: async () => {
+      await within(() => shot('failure'), DIAGNOSTIC_WAIT);
+      console.error(
+        await within(
+          () => page.evaluate(() => document.body.innerText.slice(0, 1500)),
+          DIAGNOSTIC_WAIT,
+          '(the page did not answer)'
+        )
+      );
+    },
+  });
   throw error;
 } finally {
-  await phone.close().catch(() => undefined);
+  // Closing the device connection can hang after a run, which would hold the
+  // emulator until the run's time is up: give it a few seconds, then leave.
+  await Promise.race([
+    phone.close().catch(() => undefined),
+    new Promise((resolve) => {
+      setTimeout(resolve, 10_000).unref();
+    }),
+  ]);
   await removeAuthority().catch((error) => {
     console.error(`the test authority is still on the device: ${error.message}`);
   });
 }
+process.exit(process.exitCode ?? 0);
