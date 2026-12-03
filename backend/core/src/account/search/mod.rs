@@ -825,10 +825,18 @@ struct Feed {
     ready: Notify,
 }
 
-/// One sync's updates, with the cut they were received under.
+/// One sync's updates, with the cut they were received under, and the
+/// account's choice to index then, where it was known.
 struct Received {
     updates: RoomUpdates,
     seen: Option<u64>,
+    enabled: Option<bool>,
+}
+
+/// Whether a sync's text is taken: only if indexing was on when it came,
+/// or the choice was not known yet, and is on now.
+fn takes_text(at_receipt: Option<bool>, now: bool) -> bool {
+    now && at_receipt != Some(false)
 }
 
 /// Moves what each sync brings into `feed` as it comes: the SDK keeps only
@@ -837,16 +845,20 @@ struct Received {
 async fn drain(
     feed: &Feed,
     mut updates: broadcast::Receiver<RoomUpdates>,
-    seen: impl Fn() -> Option<u64>,
+    seen: impl Fn() -> (Option<u64>, Option<bool>),
 ) {
     use std::sync::atomic::Ordering;
     loop {
         match updates.recv().await {
             Ok(updates) => {
-                let seen = seen();
+                let (seen, enabled) = seen();
                 let mut queue = feed.queue.lock().unwrap();
                 if queue.len() < QUEUED_UPDATES {
-                    queue.push_back(Received { updates, seen });
+                    queue.push_back(Received {
+                        updates,
+                        seen,
+                        enabled,
+                    });
                 } else {
                     feed.lost.store(true, Ordering::Relaxed);
                 }
@@ -867,7 +879,11 @@ async fn drain(
 async fn live(active: Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
     let feed = Feed::default();
     futures_util::join!(
-        drain(&feed, updates, || active.search.seen()),
+        drain(&feed, updates, || {
+            let search = &active.search;
+            let enabled = (*search.settled.borrow()).then(|| search.is_enabled());
+            (search.seen(), enabled)
+        }),
         take_in(&active, &feed)
     );
 }
@@ -902,7 +918,12 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
         }
         let next = feed.queue.lock().unwrap().pop_front();
         search.purge_again().await;
-        let Some(Received { updates, seen }) = next else {
+        let Some(Received {
+            updates,
+            seen,
+            enabled: at_receipt,
+        }) = next
+        else {
             if feed.closed.load(Ordering::Relaxed) {
                 return;
             }
@@ -921,7 +942,7 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
         }
         // While indexing is off, and in rooms it does not take, redactions
         // still go in: a room's rows may be from before.
-        let enabled = search.is_enabled();
+        let enabled = takes_text(at_receipt, search.is_enabled());
         if enabled && created.is_none() {
             created = device_creation(&active.client).await;
             *search.cutoff.lock().unwrap() = Some(created.unwrap_or(started));
@@ -1475,7 +1496,7 @@ mod tests {
             drop(sync);
         };
         // Nothing takes from the feed meanwhile, as when the index is busy.
-        futures_util::join!(drain(&feed, updates, || None), syncs);
+        futures_util::join!(drain(&feed, updates, || (None, None)), syncs);
         assert_eq!(feed.queue.lock().unwrap().len(), 50);
         assert!(!feed.lost.load(Ordering::Relaxed));
         assert!(feed.closed.load(Ordering::Relaxed));
@@ -1530,6 +1551,18 @@ mod tests {
         assert!(!other.settled().unwrap());
         drop(other);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_sync_received_while_indexing_was_off_stays_out() {
+        // Taken in after indexing was turned on again: still out.
+        assert!(!takes_text(Some(false), true));
+        assert!(takes_text(Some(true), true));
+        // Received before the choice was known: the choice decides.
+        assert!(takes_text(None, true));
+        assert!(!takes_text(None, false));
+        // Turned off since: out.
+        assert!(!takes_text(Some(true), false));
     }
 
     #[test]
