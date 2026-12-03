@@ -64,6 +64,7 @@ import { useTypingNotice } from '../../hooks/useTypingNotice';
 import { useEscapeWhile } from '../../hooks/useEscapeWhile';
 import { useFilePicker } from '../../hooks/useFilePicker';
 import { useFilePasteHandler } from '../../hooks/useFilePasteHandler';
+import { isEditorLocked, lockEditor } from '../../components/editor/lock';
 import { useFileDropZone } from '../../hooks/useFileDrop';
 import { TUploadContent } from '../../utils/matrix';
 import {
@@ -233,9 +234,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // edit is handed to the backend, Cancel, Escape and leaving the edit
     // abort it (`editSaveRef`); after that they are locked
     // (`editSavingRef`), as v1.9.3 locked them while its request was out.
+    // Throughout, nothing changes the editor (`lockEditor`): what is saved is
+    // what it shows.
     const [editSaving, setEditSaving] = useState(false);
     const [editHandedOver, setEditHandedOver] = useState(false);
     const editSaveRef = useRef<AbortController>(undefined);
+    const editUnlockRef = useRef<() => void>(undefined);
     const editSavingRef = useRef(false);
     const cancelEdit = useCallback(() => {
       onEdit?.(undefined);
@@ -247,6 +251,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       if (save) {
         save.abort();
         editSaveRef.current = undefined;
+        editUnlockRef.current?.();
         setEditSaving(false);
       }
       return true;
@@ -582,7 +587,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // typed since (plain text only — the formatting died with the entry).
     const restoreCancelledEntry = useCallback(
       (entry: MediaOutboxEntry) => {
-        if (!isEmptyEditor(editor)) return;
+        if (!isEmptyEditor(editor) || isEditorLocked(editor)) return;
         // A sticker has nothing to give back to the composer.
         if (entry.text?.eventType) return;
         // Never clobber a reply the user has picked in the meantime.
@@ -609,7 +614,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // share) is inserted exactly once and the stager may append to a non-empty
     // atom without duplicating what already reached the editor.
     useEffect(() => {
-      if (msgDraft.length === 0) return;
+      // Shared text waits while an edit is being saved.
+      if (msgDraft.length === 0 || editSaving) return;
       if (!editor.selection) Transforms.select(editor, Editor.end(editor, []));
       // Staged text landing at the caret of a non-empty composer (several
       // links shared in a row) must not fuse with its neighbors — pad with a
@@ -638,7 +644,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         }
       }
       setMsgDraft([]);
-    }, [editor, msgDraft, setMsgDraft]);
+    }, [editor, msgDraft, setMsgDraft, editSaving]);
 
     // Swap the editor between the in-progress draft and the message being edited.
     // Entering edit stashes the draft and loads the message body; leaving edit
@@ -708,6 +714,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         const { children } = editor;
         const controller = new AbortController();
         editSaveRef.current = controller;
+        const unlock = lockEditor(editor);
+        editUnlockRef.current = unlock;
         setEditSaving(true);
         saveMessageEdit({
           ownUserId,
@@ -730,8 +738,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             }),
         })
           .then(() => {
-            // Not when the user moved on to another edit meanwhile.
+            // Not when the user moved on to another edit meanwhile, nor over
+            // text the editor holds that was not saved.
             if (controller.signal.aborted || editItemRef.current?.id !== editItem.id) return;
+            if (editor.children !== children) return;
             cancelEdit();
             sendTypingStatus(false);
           })
@@ -742,6 +752,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             pushNotice('Failed to save edit', 'error');
           })
           .finally(() => {
+            unlock();
             if (editSaveRef.current !== controller) return;
             editSaveRef.current = undefined;
             editSavingRef.current = false;
@@ -998,6 +1009,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     }, [editor]);
 
     const handleEmoticonSelect = (key: string, shortcode: string) => {
+      if (isEditorLocked(editor)) return;
       editor.insertNode(createEmoticonElement(key, shortcode));
       moveCursor(editor);
     };

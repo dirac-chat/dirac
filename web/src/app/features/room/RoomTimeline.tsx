@@ -60,6 +60,7 @@ import { parseMembership, parseProfileChange } from './memberEventParser';
 import * as css from './RoomTimeline.css';
 import { timeDayMonthYear, today, yesterday } from '../../utils/time';
 import { createMentionElement, isEmptyEditor, moveCursor } from '../../components/editor';
+import { isEditorLocked } from '../../components/editor/lock';
 import { draftKey, roomIdToReplyDraftAtomFamily } from '../../state/room/roomInputDrafts';
 import { IImageContent } from '../../../types/matrix/common';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
@@ -1189,7 +1190,8 @@ export function RoomTimeline({
     (evt) => {
       evt.preventDefault();
       const userId = evt.currentTarget.getAttribute('data-user-id');
-      if (!userId) return;
+      // Not into an edit being saved.
+      if (!userId || isEditorLocked(editor)) return;
       const name = nameOf(userId);
       editor.insertNode(
         createMentionElement(userId, name.startsWith('@') ? name : `@${name}`, userId === account)
