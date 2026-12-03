@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright-core';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium, firefox, webkit } from 'playwright-core';
 
-const browser = await chromium.launch({
-  channel: process.env.AVATAR_TEST_BROWSER ?? 'msedge',
+// A bundled engine by name, or an installed browser by channel. The profile is
+// a fresh one on disk: a browser's own throwaway context is a private session,
+// in which WebKit keeps no files in IndexedDB, so nothing would last a reload.
+const engines = { chromium, firefox, webkit };
+const browserName = process.env.AVATAR_TEST_BROWSER ?? 'msedge';
+const profile = await mkdtemp(join(tmpdir(), 'avatar-media-'));
+const context = await (engines[browserName] ?? chromium).launchPersistentContext(profile, {
+  ...(engines[browserName] ? {} : { channel: browserName }),
   headless: true,
+  viewport: { width: 1000, height: 800 },
 });
-const context = await browser.newContext({ viewport: { width: 1000, height: 800 } });
 const page = await context.newPage();
 const errors = [];
 page.on('pageerror', (error) => errors.push(error.message));
@@ -254,5 +262,6 @@ try {
   assert.deepEqual(errors, []);
   console.log('Avatar browser regressions passed');
 } finally {
-  await browser.close();
+  await context.close();
+  await rm(profile, { recursive: true, force: true });
 }

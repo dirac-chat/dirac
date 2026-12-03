@@ -28,7 +28,7 @@ import { PasswordInput } from '../../components/password-input';
 import { UiaStep, useUia } from '../../components/uia';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { copyToClipboard } from '../../utils/dom';
+import { copyText } from '../../utils/dom';
 import { saveFile } from '../../utils/desktop';
 import { stopPropagation } from '../../utils/keyboard';
 import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
@@ -37,6 +37,7 @@ import type { RecoveryKey } from '../../../backend/protocol.gen';
 import { hasCamera } from '../verification/qr';
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT, backupTurnedOff } from './backupChoice';
 import { keyChangeReplaced } from './keyChange';
+import { KEY_NOT_KEPT, KeyAttempt, KeyKept, keyKeptAfter } from './keyKept';
 import { chosenPassphrase } from './passphrase';
 
 /**
@@ -249,9 +250,30 @@ function RecoveryKeyDisplay({
   const [show, setShow] = useState(false);
   const backupOff = useBackupTurnedOff();
 
+  // The dialog goes on only once the user holds a copy of the key: a save
+  // that reported the file written, or a copy the clipboard took.
+  const [held, setHeld] = useState<KeyKept>(KEY_NOT_KEPT);
+  const [downloading, setDownloading] = useState(false);
+  const attempt = (result: KeyAttempt) => setHeld((state) => keyKeptAfter(state, result));
+
   const handleDownload = () => {
+    if (downloading) return;
+    setDownloading(true);
     const blob = new Blob([recoveryKey], { type: 'text/plain;charset=us-ascii' });
-    saveFile(blob, 'recovery-key.txt', { secret: true });
+    saveFile(blob, 'recovery-key.txt', { secret: true })
+      .then(
+        (saved) => attempt({ kind: saved ? 'saved' : 'saveCanceled' }),
+        (failure: unknown) =>
+          attempt({
+            kind: 'saveFailed',
+            message: failure instanceof Error ? failure.message : 'The file was not saved.',
+          })
+      )
+      .finally(() => setDownloading(false));
+  };
+
+  const handleCopy = () => {
+    copyText(recoveryKey).then((copied) => attempt({ kind: copied ? 'copied' : 'copyFailed' }));
   };
 
   return (
@@ -280,23 +302,50 @@ function RecoveryKeyDisplay({
           >
             {show ? recoveryKey : recoveryKey.replace(/[^\s]/g, '*')}
           </Text>
-          <Chip onClick={() => setShow(!show)} variant="Secondary" radii="Pill">
+          <Chip
+            onClick={() => {
+              // Shown, the key can be written down: that keeps it too.
+              if (!show) attempt({ kind: 'shown' });
+              setShow(!show);
+            }}
+            variant="Secondary"
+            radii="Pill"
+          >
             <Text size="B300">{show ? 'Hide' : 'Show'}</Text>
           </Chip>
         </Box>
       </Box>
       <Box direction="Column" gap="200">
-        <Button onClick={() => copyToClipboard(recoveryKey)}>
+        <Button onClick={handleCopy}>
           <Text size="B400">Copy</Text>
         </Button>
-        <Button onClick={handleDownload} fill="Soft">
+        <Button
+          onClick={handleDownload}
+          fill="Soft"
+          disabled={downloading}
+          before={downloading && <Spinner size="200" variant="Primary" fill="Soft" />}
+        >
           <Text size="B400">Download</Text>
         </Button>
+        {held.notice && (
+          <Text
+            size="T200"
+            style={{ color: color.Critical.Main }}
+            data-testid="recovery-key-notice"
+          >
+            <b>{held.notice}</b>
+          </Text>
+        )}
+        {!held.kept && !held.notice && (
+          <Text size="T200" priority="300" data-testid="recovery-key-hint">
+            Download, copy or show the Recovery Key to go on.
+          </Text>
+        )}
         <Button
           onClick={onDone}
           variant="Secondary"
           fill="Soft"
-          disabled={saving}
+          disabled={saving || !held.kept}
           before={saving && <Spinner size="200" variant="Secondary" fill="Soft" />}
         >
           <Text size="B400">I Have Saved It</Text>

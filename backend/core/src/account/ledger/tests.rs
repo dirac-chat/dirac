@@ -2289,3 +2289,22 @@ async fn a_thousand_rooms_waiting_get_their_turns_quickly() {
         started.elapsed()
     );
 }
+
+/// A run paging a room back for its count holds the room's event cache: it
+/// stops with the account, also while it waits for its turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_stops_with_the_account() {
+    let mut lab = Lab::with_join(false).await;
+    // History waits: the room list has not settled.
+    lab.book.pacer().set_open(false);
+    let newest = lab.message("$newest");
+    lab.history("gap", vec![], None).await;
+    lab.sync_with(vec![newest], (0, 0), Some("gap"), None).await;
+    let counting = lab.count().await;
+    assert!(counting.behind);
+    let chases = lab.book.chases_watched();
+    assert!(!chases.is_empty(), "no run waits its turn");
+    lab.book.stop();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(chases.iter().all(|chase| chase.is_finished()));
+}

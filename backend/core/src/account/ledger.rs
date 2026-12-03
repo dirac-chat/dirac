@@ -83,7 +83,7 @@ use futures_util::{FutureExt, StreamExt, stream};
 use matrix_sdk::{
     Client, Room, RoomState, SendOutsideWasm, SyncOutsideWasm,
     event_cache::{PaginationStatus, RoomEventCache},
-    executor::spawn,
+    executor::{AbortHandle, spawn},
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
         events::{
@@ -944,12 +944,16 @@ struct Chases {
     retry: Duration,
     /// A room whose paging back ended, to be counted again.
     ended: broadcast::Sender<OwnedRoomId>,
-    /// Changes whenever a run stops serving its room, for the run to drop
-    /// what it waits for at once.
-    cancelled: watch::Sender<u64>,
+    /// Per room, the run under way and its number: a run that no longer
+    /// serves its room is aborted, with its turn and its fetch.
+    runs: Arc<Mutex<HashMap<OwnedRoomId, (u64, AbortHandle)>>>,
     /// How long one call for a page may take (ms); see `CALL_AT_MOST`.
     call_at_most: std::sync::atomic::AtomicU64,
     pacer: Arc<Pacer>,
+    /// The runs under way. Each holds its room's event cache, and with it
+    /// the account's stores: they are aborted with the account, the same
+    /// way as one that no longer serves its room.
+    tasks: super::Tasks,
 }
 
 impl Default for Chases {
@@ -959,10 +963,11 @@ impl Default for Chases {
             chased: Arc::default(),
             generations: std::sync::atomic::AtomicU64::new(0),
             retry: RETRY_AFTER,
-            cancelled: watch::channel(0).0,
+            runs: Arc::default(),
             call_at_most: std::sync::atomic::AtomicU64::new(CALL_AT_MOST.as_millis() as u64),
             pacer: Arc::new(Pacer::new(PAGE_EVERY, ended.clone())),
             ended,
+            tasks: super::Tasks::default(),
         }
     }
 }
@@ -990,7 +995,7 @@ impl Chases {
         let entry = chased.entry(room_id.to_owned()).or_insert_with(fresh);
         if entry.0 != *position {
             *entry = fresh();
-            self.cancelled.send_modify(|changes| *changes += 1);
+            self.abort(room_id);
         }
         if entry.1.running || chase_spent(&entry.1) {
             return None;
@@ -1002,21 +1007,25 @@ impl Chases {
     /// Stops paging the room back: it is exact, or gone.
     fn stop(&self, room_id: &RoomId) {
         if self.chased.lock().unwrap().remove(room_id).is_some() {
-            self.cancelled.send_modify(|changes| *changes += 1);
+            self.abort(room_id);
         }
     }
 
-    /// Ends once the run no longer serves its room.
-    async fn superseded(
-        chased: &Chased,
-        cancelled: &mut watch::Receiver<u64>,
-        room_id: &RoomId,
-        generation: u64,
-    ) {
-        while Self::current(chased, room_id, generation) {
-            if cancelled.changed().await.is_err() {
-                std::future::pending::<()>().await;
-            }
+    /// Aborts the room's run, if one is under way: its turn and its fetch
+    /// go with it (the SDK's own tries of a page run inside the fetch).
+    fn abort(&self, room_id: &RoomId) {
+        if let Some((_, run)) = self.runs.lock().unwrap().remove(room_id) {
+            run.abort();
+        }
+    }
+
+    /// Stops paging back for good: the account stopped. Every run is
+    /// aborted as one that no longer serves its room is, and none starts.
+    fn stop_all(&self) {
+        self.tasks.stop();
+        self.chased.lock().unwrap().clear();
+        for (_, (_, run)) in self.runs.lock().unwrap().drain() {
+            run.abort();
         }
     }
 
@@ -1027,14 +1036,15 @@ impl Chases {
             return;
         };
         let room_id = room_id.to_owned();
+        let room_id_kept = room_id.clone();
         let pacer = self.pacer.clone();
         let chased = self.chased.clone();
         let ended = self.ended.clone();
         let retry = self.retry;
-        let mut cancelled = self.cancelled.subscribe();
+        let runs = self.runs.clone();
         let call_at_most =
             Duration::from_millis(self.call_at_most.load(std::sync::atomic::Ordering::Relaxed));
-        drop(spawn(async move {
+        let run = spawn(async move {
             let mut how = How::Short { fetched: 0 };
             let mut fetched = 0;
             loop {
@@ -1056,17 +1066,8 @@ impl Chases {
                 // Each page waits its turn: after the room list, behind
                 // what the user does, a few at a time, the rooms with the
                 // latest activity first. A run that stops serving the room
-                // leaves the queue at once.
-                let slot = {
-                    let turn = pacer.turn(&room_id, target.priority);
-                    let gone = Self::superseded(&chased, &mut cancelled, &room_id, generation);
-                    futures_util::pin_mut!(turn, gone);
-                    match futures_util::future::select(turn, gone).await {
-                        futures_util::future::Either::Left((Some(slot), _)) => Some(slot),
-                        _ => None,
-                    }
-                };
-                let Some(_slot) = slot else {
+                // is aborted, and leaves the queue with it.
+                let Some(_slot) = pacer.turn(&room_id, target.priority).await else {
                     how = How::Cancelled;
                     break;
                 };
@@ -1082,8 +1083,8 @@ impl Chases {
                 // SDK fetches the page again by itself when a sync replaced
                 // the place it was to go; each try that shows counts too,
                 // and a call that takes too long counts as all the pages
-                // left. A run that stops serving the room drops the fetch,
-                // and the SDK's tries with it.
+                // left. A run that stops serving the room is aborted, and
+                // the fetch with it.
                 Self::paged(&chased, &room_id, generation, 1, 0);
                 let page = {
                     let fetch = page_back(&cache, || {
@@ -1091,27 +1092,11 @@ impl Chases {
                         Self::current(&chased, &room_id, generation)
                             && !Self::spent(&chased, &room_id, generation)
                     });
-                    let gone = Self::superseded(&chased, &mut cancelled, &room_id, generation);
                     let late = sleep(call_at_most);
-                    futures_util::pin_mut!(fetch, gone, late);
-                    match futures_util::future::select(
-                        fetch,
-                        futures_util::future::select(gone, late),
-                    )
-                    .await
-                    {
+                    futures_util::pin_mut!(fetch, late);
+                    match futures_util::future::select(fetch, late).await {
                         futures_util::future::Either::Left((page, _)) => page,
-                        futures_util::future::Either::Right((
-                            futures_util::future::Either::Left(_),
-                            _,
-                        )) => {
-                            how = How::Cancelled;
-                            break;
-                        }
-                        futures_util::future::Either::Right((
-                            futures_util::future::Either::Right(_),
-                            _,
-                        )) => {
+                        futures_util::future::Either::Right(_) => {
                             tracing::debug!(room = %room_id, "a page of history took too long");
                             Self::paged(&chased, &room_id, generation, CHASE_PAGES, 0);
                             break;
@@ -1170,8 +1155,33 @@ impl Chases {
             } else {
                 Self::finish(&chased, &room_id, generation, how, false);
             }
+            {
+                let mut runs = runs.lock().unwrap();
+                if runs
+                    .get(&room_id)
+                    .is_some_and(|(run, _)| *run == generation)
+                {
+                    runs.remove(&room_id);
+                }
+            }
             let _ = ended.send(room_id);
-        }));
+        });
+        // A newer position may have taken the room meanwhile: then this run
+        // is aborted at once, as it would have been.
+        let handle = run.abort_handle();
+        if Self::current(&self.chased, &room_id_kept, generation) {
+            let replaced = self
+                .runs
+                .lock()
+                .unwrap()
+                .insert(room_id_kept, (generation, handle));
+            if let Some((_, older)) = replaced {
+                older.abort();
+            }
+        } else {
+            handle.abort();
+        }
+        self.tasks.keep(run);
     }
 
     /// Whether this run is still the room's.
@@ -1373,6 +1383,19 @@ impl Default for Book {
 }
 
 impl Book {
+    /// Stops paging back for the counts, now and for good: the account
+    /// stopped (logout, shutdown). A run waiting for its turn would
+    /// otherwise hold its room's event cache, and with it the client.
+    pub(crate) fn stop(&self) {
+        self.chases.stop_all();
+    }
+
+    /// Tests: the runs paging back that are kept.
+    #[cfg(test)]
+    pub(crate) fn chases_watched(&self) -> Vec<tokio::task::AbortHandle> {
+        self.chases.tasks.watched()
+    }
+
     /// What lets history be fetched for the counts.
     pub fn pacer(&self) -> &Arc<Pacer> {
         &self.chases.pacer

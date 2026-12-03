@@ -88,10 +88,30 @@ const run = async () => {
   const shown = dialog.getByTestId('recovery-key');
   await shown.waitFor(PATIENCE);
   assert.match(await shown.innerText(), /^[*\s]+$/);
+  // The dialog goes on once the key is saved, copied or shown, and not
+  // before.
+  const done = dialog.getByRole('button', { name: 'I Have Saved It' });
+  assert.equal(await done.isDisabled(), true, 'the dialog can go on with no copy of the key');
+  await dialog.getByTestId('recovery-key-hint').waitFor(PATIENCE);
+  // A copy the clipboard refuses says so and keeps the dialog.
+  await first.evaluate(() => {
+    navigator.clipboard.writeText = () => Promise.reject(new Error('refused'));
+    document.execCommand = () => false;
+  });
+  await dialog.getByRole('button', { name: 'Copy', exact: true }).click();
+  assert.match(
+    await dialog.getByTestId('recovery-key-notice').innerText(PATIENCE),
+    /could not be copied.*show it and write it down/
+  );
+  assert.equal(await done.isDisabled(), true, 'the dialog can go on after a failed copy');
+  // Shown, as the notice says, the key can be written down: the dialog goes
+  // on.
   await dialog.getByText('Show', { exact: true }).click();
   const recoveryKey = (await shown.innerText()).trim();
-  assert.match(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/);
-  await dialog.getByRole('button', { name: 'I Have Saved It' }).click();
+  assert.ok(/^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/.test(recoveryKey), 'the key has its shape');
+  await eventually(async () => !(await done.isDisabled()), PATIENCE);
+  await dialog.getByRole('button', { name: 'Download', exact: true }).click();
+  await done.click();
   await dialog.waitFor({ state: 'detached', ...PATIENCE });
   await firstTab.waitFor({ state: 'detached', ...PATIENCE });
 
@@ -189,6 +209,8 @@ const run = async () => {
   const changedKey = (await newKey.innerText()).trim();
   assert.match(changedKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/);
   assert.notEqual(changedKey, recoveryKey);
+  // The dialog goes on once the key is saved, copied or shown.
+  await change.getByRole('button', { name: 'Download', exact: true }).click();
   await change.getByRole('button', { name: 'I Have Saved It' }).click();
   await change.waitFor({ state: 'detached', ...PATIENCE });
 
