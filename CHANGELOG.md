@@ -94,9 +94,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Room links that name the wrong space or tab open in the room's own section.
 - Find Rooms updates its results when you switch between room (`#`), space (`*`), and direct chat (`@`) search. Pressing Enter opens a result only when it matches the current search, and an open list updates when a room is renamed.
 - If refreshing your display name or avatar fails after a change, Dirac retries automatically.
-- On Android, system Back from a restored room opens the room list with the draft intact. Back from the visible list leaves Dirac in the background.
 - On Android, system Back from a restored room opens the room list with the draft intact. Back from the visible list leaves Dirac in the background. System Back also dismisses the notice for a file Android could not share.
-
 - In the desktop app on Linux and in the Android app, signing in again right after signing out no longer fails now and then with a disk error.
 - The Devices screen reads the key backup again when its menu opens, so it no longer offers to restore a backup that another device deleted or replaced. While it reads, or if it cannot, it no longer says there is no backup or shows trust warnings from an earlier read.
 - Once a device is verified, it asks your other devices for the account's keys again later when it could not right away: when it had asked within the last five minutes, when it could not tell whether your account uses a key backup, or when the request could not be saved. It tries a few times at most, while Dirac stays open and the device stays verified. An answer to a request it replaced by asking again can still be taken, from a device of yours that this device trusts, if it comes within ten minutes of being replaced, also after a restart, for the 16 latest replaced requests. Before, the device went without those keys until it was verified again.
@@ -158,13 +156,13 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In the desktop app on Windows, every file you save from a message is marked as downloaded from the internet, also when you choose where to save it, so Windows asks before it runs one. Your Recovery Key and exported keys are not marked.
 - In the desktop app, a link clicked with Ctrl, Shift or the middle mouse button opens in your browser as a plain click does, asking first while "Warn Before Opening Links" is on. On Windows it used to open in a window of its own, without asking and without an address bar.
 - On Android, Back on the room list leaves Dirac with one press, as on the first screen of any other app, instead of returning to the login page and from there to the room list again. Dirac stays in the background, as after Home, and opens again where you left it unless Android has closed it meanwhile. In a browser, Back after signing in no longer returns to the login page either.
-- On Android, the room list, dialogs and bottom sheets keep clear of the status bar, navigation bar and camera cutout, including in landscape.
+- On Android, the room list, dialogs and bottom sheets keep clear of the status bar, navigation bar and camera cutout, including in landscape. The message field sits flush with the on-screen keyboard when it opens.
 - Back after opening a space from a room returns to that room again, instead of to the page before it.
 - On a phone, picking a homeserver from the list on the login page no longer leaves the list behind for Back to come back to, even after signing in.
-- Back on the login page after signing out leaves Dirac, instead of going through the pages your account had open.
+- Signing out opens the login page even if the browser has discarded the earlier login entry. Back and Forward skip the pages your former account had open.
 - Browser single sign-on opens the room or message you followed to Dirac. Canceling single sign-on and using a password keeps you in Dirac. Returning to an open room with browser Back keeps its draft and staged files.
-- On Android, Dirac stops syncing half a minute after it goes to the background, and catches up as soon as you open it again.
-- The Linux desktop app shows notifications for new messages and invitations, also while its window is hidden in the tray, and follows Dirac's notification setting and sound. Clicking one shows Dirac's window again and opens notifications or invitations for the account that received it; whether the window also comes to the front is up to your desktop. A room's notification goes away once you read the room.
+- On Android, Dirac stops syncing half a minute after it goes to the background. It catches up when you open it again, even if it is still finishing the stop.
+- The Linux desktop app shows notifications for new messages and invitations, also while its window is hidden in the tray, and follows Dirac's notification setting and sound. Clicking one shows Dirac's window again and opens notifications or invitations for the account that received it; whether the window also comes to the front is up to your desktop. A room's notification goes away once you read the room. When the system notification service restarts, Dirac leaves notifications from other apps alone.
 
 ## [v1.9.3] - 2026-10-02
 
