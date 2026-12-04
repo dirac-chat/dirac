@@ -624,10 +624,58 @@ const run = async () => {
   await page.getByTestId('timeline').waitFor({ ...PATIENCE, state: 'detached' });
   await row.waitFor(PATIENCE);
   assert.ok(await inFront(), 'Back from a room left the app');
-  // An entry the router did not make, as one left from before its first
-  // redirect, is not somewhere to go back to: Back used to land on it, the
-  // router sent it straight back to the room list, and it took a second
-  // Back to leave.
+  const reopen = async () => {
+    await phone.shell(
+      `am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${pkg}/.MainActivity`
+    );
+    await eventually(inFront, { timeout: 15_000 });
+    assert.equal(await running(), appProcess, 'leaving the app ended it');
+  };
+  const navScrim = page.getByRole('button', { name: 'Close navigation' });
+  const composer = page.locator('[contenteditable="true"]').last();
+
+  assert.equal(await page.evaluate(() => window.history.state?.idx), 0);
+  await back();
+  await eventually(async () => !(await inFront()), { timeout: 5_000 });
+  await reopen();
+
+  // The header opens the list without changing the route. System Back
+  // leaves in one gesture even though the room entry has a predecessor.
+  await row.click();
+  const timeline = page.getByTestId('timeline');
+  await timeline.getByText('morning from the other side').waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await navScrim.waitFor(PATIENCE);
+  assert.ok(await navScrim.isEnabled());
+  assert.ok((await page.evaluate(() => window.history.state?.idx)) > 0);
+  await back();
+  await eventually(async () => !(await inFront()), { timeout: 5_000 });
+  await reopen();
+  await navScrim.click();
+
+  // A room restored as the first entry still has a visible timeline.
+  // Its list can open without navigating away or unmounting the draft.
+  const roomUrl = page.url();
+  await page.evaluate(() => window.history.replaceState({ ...window.history.state, idx: 0 }, ''));
+  await page.reload();
+  await timeline.getByText('morning from the other side').waitFor(PATIENCE);
+  assert.equal(await page.evaluate(() => window.history.state?.idx), 0);
+  const draft = 'unsent through Android Back';
+  await composer.fill(draft);
+  await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
+  await eventually(
+    async () => !/mInputShown=true/.test((await phone.shell('dumpsys input_method')).toString()),
+    { timeout: 15_000 }
+  );
+  await back();
+  await eventually(() => navScrim.isEnabled(), PATIENCE);
+  assert.ok(await inFront(), 'Back from the restored room left the app');
+  assert.equal(page.url(), roomUrl);
+  await row.click();
+  await composer.getByText(draft).waitFor(PATIENCE);
+
+  // A stray non-router entry on the list also leaves in one gesture.
+  await showRoomList();
   await page.evaluate(() => window.history.pushState(null, '', window.location.href));
   const leftAt = Date.now();
   await back();
@@ -647,11 +695,7 @@ const run = async () => {
   const backgroundText = 'received when the app returns to the foreground';
   await friend.send(talk, backgroundText);
 
-  await phone.shell(
-    `am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${pkg}/.MainActivity`
-  );
-  await eventually(inFront, { timeout: 15_000 });
-  assert.equal(await running(), appProcess);
+  await reopen();
   await row.waitFor(PATIENCE);
   await eventually(() => proxy.syncCount() > polls, PATIENCE);
   await row.click();

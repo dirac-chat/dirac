@@ -1,9 +1,12 @@
-import React, { ReactNode, createContext, useCallback, useContext, useRef, useState } from 'react';
+import React, { ReactNode, createContext, useCallback, useContext, useLayoutEffect, useRef, useState } from 'react';
 import { Box, color } from 'folds';
+import { useStore } from 'jotai';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import { useMobileNavOpenValue, useSetMobileNavOpen } from '../../state/mobileNav';
+import { mobileNavOpenAtom, useMobileNavOpenValue, useSetMobileNavOpen } from '../../state/mobileNav';
 import { useSwipeToRevealNav } from '../../hooks/useSwipeToRevealNav';
 import { useCloseMobileNavOnRoute } from '../../hooks/useCloseMobileNavOnRoute';
+import { hasEarlierRoute } from '../../hooks/useModalHistoryClose';
+import { setClientBackHandler } from './androidBack';
 import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
 import * as css from './MobileLayout.css';
 
@@ -24,10 +27,22 @@ type ClientLayoutProps = {
 function MobileClientLayout({ nav, children }: ClientLayoutProps) {
   const isNavOpen = useMobileNavOpenValue();
   const setNavOpen = useSetMobileNavOpen();
+  const store = useStore();
   const [pageNavPortal, setPageNavPortal] = useState<HTMLElement | null>(null);
 
   // Auto-open/close nav based on route
   const isIndexRoute = useCloseMobileNavOnRoute();
+
+  useLayoutEffect(
+    () =>
+      setClientBackHandler(() => {
+        if (isIndexRoute || store.get(mobileNavOpenAtom)) return false;
+        if (hasEarlierRoute(window.history.state)) window.history.back();
+        else store.set(mobileNavOpenAtom, true);
+        return true;
+      }),
+    [isIndexRoute, store]
+  );
 
   // Swipe right on the content reveals the nav; swipe left on the nav (or on
   // the peeking content sliver) brings the content back — except on index

@@ -252,31 +252,25 @@ class MainActivity : TauriActivity() {
   private val insetTypes = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
   private var tauriBackDropped = false
 
-  // Back goes back in the page's history only while the page has somewhere
-  // to go back to in the app, as it says on every change of its history
-  // (window.__diracBackInApp). An entry the page did not make, such as one
-  // left from before its first redirect, is not somewhere to go back to.
-  private val inApp = object : OnBackPressedCallback(false) {
+  // The page checks the visible surface at dispatch time. At its root,
+  // keep the task alive in the background, including for intent launches.
+  private val back = object : OnBackPressedCallback(true) {
     override fun handleOnBackPressed() {
-      webView?.goBack()
-    }
-  }
-
-  // Otherwise Back puts the app in the background, as Home does, instead of
-  // closing it. Closing ends the process, which loses what the page stored
-  // just before and takes along the app when it is opened again too soon.
-  // The system's own Back closes the activity of a task that was not
-  // started from the launcher, so this stays on, and the predictive back
-  // gesture cannot show the way home.
-  private val leave = object : OnBackPressedCallback(true) {
-    override fun handleOnBackPressed() {
-      moveTaskToBack(true)
+      val page = webView
+      if (page == null) {
+        moveTaskToBack(true)
+        return
+      }
+      page.evaluateJavascript("window.__diracHandleBack ? window.__diracHandleBack() : null") { result ->
+        if (result == "null" && page.canGoBack()) page.goBack()
+        else if (result != "true") moveTaskToBack(true)
+      }
     }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
-    onBackPressedDispatcher.addCallback(this, leave)
+    onBackPressedDispatcher.addCallback(this, back)
     super.onCreate(savedInstanceState)
 
     // Edge-to-edge makes adjustResize inert. Pad by the IME inset so the
@@ -295,15 +289,12 @@ class MainActivity : TauriActivity() {
     super.onWebViewHistoryChanged(webView)
     dropTauriBack()
     insetsJs?.let { webView.evaluateJavascript(it, null) }
-    webView.evaluateJavascript("window.__diracBackInApp ? window.__diracBackInApp() : null") { result ->
-      inApp.isEnabled = if (result == "true" || result == "false") result == "true" else webView.canGoBack()
-    }
   }
 
   // Tauri's app plugin adds a Back handler that goes back in the WebView's
   // history whenever there is any. It has no switch, so it is found among
   // the dispatcher's callbacks and removed. Should that fail, it stays and
-  // hands Back on to leave when there is none.
+  // hands Back on to our callback when there is none.
   private fun dropTauriBack() {
     if (tauriBackDropped) return
     try {
@@ -366,7 +357,6 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     this.webView = webView
-    onBackPressedDispatcher.addCallback(this, inApp)
     dropTauriBack()
     insetsJs = null
     showInsets(initialInsets())

@@ -94,6 +94,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Room links that name the wrong space or tab open in the room's own section.
 - Find Rooms updates its results when you switch between room (`#`), space (`*`), and direct chat (`@`) search. Pressing Enter opens a result only when it matches the current search, and an open list updates when a room is renamed.
 - If refreshing your display name or avatar fails after a change, Dirac retries automatically.
+- On Android, system Back from a restored room opens the room list with the draft intact. Back from the visible list leaves Dirac in the background.
+
 - In the desktop app on Linux and in the Android app, signing in again right after signing out no longer fails now and then with a disk error.
 - The Devices screen reads the key backup again when its menu opens, so it no longer offers to restore a backup that another device deleted or replaced. While it reads, or if it cannot, it no longer says there is no backup or shows trust warnings from an earlier read.
 - Once a device is verified, it asks your other devices for the account's keys again later when it could not right away: when it had asked within the last five minutes, when it could not tell whether your account uses a key backup, or when the request could not be saved. It tries a few times at most, while Dirac stays open and the device stays verified. An answer to a request it replaced by asking again can still be taken, from a device of yours that this device trusts, if it comes within ten minutes of being replaced, also after a restart, for the 16 latest replaced requests. Before, the device went without those keys until it was verified again.
