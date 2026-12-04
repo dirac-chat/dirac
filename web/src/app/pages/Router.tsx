@@ -69,6 +69,7 @@ import { CreateSpaceModalRenderer } from '../features/create-space';
 import { RouteSpaceProvider, Space } from './client/space';
 import { setAfterLoginRedirectPath } from './afterLoginRedirectPath';
 import { takeSsoReturnPath } from './auth/authHistory';
+import { isStaleClientEntry } from './client/clientHistory';
 import { getLastActivePath } from './lastActivePath';
 import { WelcomePage } from './client/WelcomePage';
 import { SidebarNav } from './client/SidebarNav';
@@ -116,7 +117,7 @@ export const createRouter = (
           const active = activeAccount();
           if (active) return redirect(getLastActivePath(active.account) ?? getHomePath());
           const afterLoginPath = getAppPathFromHref(getOriginBaseUrl(), window.location.href);
-          if (afterLoginPath) setAfterLoginRedirectPath(afterLoginPath);
+          if (afterLoginPath && !isStaleClientEntry()) setAfterLoginRedirectPath(afterLoginPath);
           return redirect(getLoginPath());
         }}
       />
@@ -168,7 +169,7 @@ export const createRouter = (
               getOriginBaseUrl(hashRouter),
               window.location.href
             );
-            if (afterLoginPath) setAfterLoginRedirectPath(afterLoginPath);
+            if (afterLoginPath && !isStaleClientEntry()) setAfterLoginRedirectPath(afterLoginPath);
             return redirect(getLoginPath());
           }
           return null;

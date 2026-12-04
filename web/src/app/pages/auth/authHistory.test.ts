@@ -1,6 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clearSsoHistory,
   finishSsoDeparture,
   leaveAuthHistory,
   noteSsoDeparture,
@@ -86,6 +87,16 @@ test('an unrelated token cannot use a previous SSO departure', (t) => {
   const window = tab(t);
   noteSsoDeparture('one');
   finishSsoDeparture('another', '/home/');
+  revalidateRestoredSso(restored);
+  assert.equal(window.reloaded(), 0);
+  assert.equal(takeSsoReturnPath(), undefined);
+});
+
+test('sign-out removes any completed SSO return path from the previous session', (t) => {
+  const window = tab(t);
+  noteSsoDeparture('original');
+  finishSsoDeparture('original', '/home/');
+  clearSsoHistory();
   revalidateRestoredSso(restored);
   assert.equal(window.reloaded(), 0);
   assert.equal(takeSsoReturnPath(), undefined);

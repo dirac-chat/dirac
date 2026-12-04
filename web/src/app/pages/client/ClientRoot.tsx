@@ -18,11 +18,12 @@ import React, {
   ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ListShownContext } from '../../hooks/useListShown';
 import { cancelPendingNavigation } from '../../hooks/useRoomNavigate';
 import {
@@ -49,7 +50,12 @@ import { pickActiveAccount } from '../../state/backend';
 import { removeAccount } from '../../utils/accountRemoval';
 import { makeMediaClient } from '../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
-import { getHomePath, getInboxInvitesPath, getInboxNotificationsPath, getLoginPath } from '../pathUtils';
+import {
+  getHomePath,
+  getInboxInvitesPath,
+  getInboxNotificationsPath,
+  getLoginPath,
+} from '../pathUtils';
 import { getLastActivePath } from '../lastActivePath';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -60,7 +66,9 @@ import {
   type ShellNotificationClick,
 } from '../../utils/desktop';
 import { deleteAfterLoginRedirectPath } from '../afterLoginRedirectPath';
+import { clearSsoHistory } from '../auth/authHistory';
 import { isModalHistoryEntry } from '../../hooks/useModalHistoryClose';
+import { isStaleClientEntry, markClientEntry, retireClientHistory } from './clientHistory';
 import { AccountSummary } from '../../../backend/protocol.gen';
 
 function ClientRootLoading() {
@@ -352,55 +360,42 @@ function useShellNotifications(active: AccountSummary | undefined) {
 type ClientRootProps = {
   children: ReactNode;
 };
-/**
- * Sends the user to the login page once no account is left. The pages of
- * the app the user went through stay no further back in the history: Back
- * from the login page would land on them, and the page of an account that
- * signed out has no business there. The app goes back to the first of them
- * (the router's own entries count from there), whose route then leads on to
- * the login page in its place.
- */
+/** Retires the signed-in routes and replaces the first reachable page with login. */
 function LeaveForLogin() {
   const navigate = useNavigate();
-  // Each entry it goes back to is a new location, from which it goes on.
-  const { key } = useLocation();
+  useLayoutEffect(() => {
+    retireClientHistory();
+    deleteAfterLoginRedirectPath();
+    clearSsoHistory();
+  }, []);
   useEffect(() => {
-    let left = false;
+    let leaving = false;
+    const fallback = () => navigate(getLoginPath(), { replace: true });
     const leave = () => {
-      if (left) return;
-      left = true;
+      if (leaving) return;
+      leaving = true;
       const { idx } = (window.history.state ?? {}) as { idx?: unknown };
-      const back = typeof idx === 'number' && idx > 0 ? idx : 0;
-      if (back === 0) {
-        navigate(getLoginPath(), { replace: true });
-        return;
+      if (typeof idx === 'number' && idx > 0 && idx < window.history.length) {
+        window.history.go(-idx);
+      } else {
+        fallback();
       }
-      // The route the app goes back to notes itself as where to go after
-      // the next login, as for a link opened while signed out: a page of
-      // the account that signed out is not. The router handles the event
-      // first.
-      window.addEventListener(
-        'popstate',
-        () => window.setTimeout(deleteAfterLoginRedirectPath, 0),
-        { once: true }
-      );
-      window.history.go(-back);
     };
-    if (!isModalHistoryEntry(window.history.state)) {
-      leave();
-      return undefined;
-    }
-    // An open surface, such as the settings signed out from, takes its own
-    // entry out of the history as it closes: that comes first.
-    const onPop = () => window.setTimeout(leave, 0);
-    window.addEventListener('popstate', onPop, { once: true });
-    const late = window.setTimeout(leave, 1000);
+    // A settings drawer may be consuming its own entry on unmount.
+    const onPop = () => {
+      if (!leaving) leave();
+    };
+    window.addEventListener('popstate', onPop);
+    if (!isModalHistoryEntry(window.history.state)) leave();
+    // Older entries can have been evicted even with a plausible index.
+    // The login screen must still open if Back goes nowhere.
+    const timeout = window.setTimeout(fallback, 500);
     return () => {
       window.removeEventListener('popstate', onPop);
-      window.clearTimeout(late);
+      window.clearTimeout(timeout);
     };
-  }, [navigate, key]);
-  return null;
+  }, [navigate]);
+  return <ClientRootLoading />;
 }
 
 /**
@@ -412,8 +407,13 @@ export function ClientRoot({ children }: ClientRootProps) {
   const accounts = useStreamItems('accounts', {}, undefined);
   const active = pickActiveAccount(accounts, backend.lastActive);
   useShellNotifications(active);
-  const account = active?.account;
   const { key: locationKey } = useLocation();
+  const stale = isStaleClientEntry();
+  useLayoutEffect(() => {
+    if (active && !stale) markClientEntry();
+  }, [active, locationKey, stale]);
+
+  const account = active?.account;
   const [accountRoute, setAccountRoute] = useState<{ account?: string; previousKey?: string }>({
     account,
   });
@@ -439,6 +439,7 @@ export function ClientRoot({ children }: ClientRootProps) {
   if (active.phase === 'failed' || active.attention === 'loggedOut') {
     return <SessionEnded summary={active} />;
   }
+  if (stale) return <Navigate replace to={getHomePath()} />;
   return (
     <AccountProvider key={active.account} account={active.account}>
       <ClientSession>{children}</ClientSession>

@@ -103,6 +103,12 @@ export const finishSsoDeparture = (attempt?: string, path?: string): void => {
   writeSso(SSO_DEPARTURE);
 };
 
+/** Session teardown invalidates any callback or restored auth route. */
+export const clearSsoHistory = (): void => {
+  writeSso(SSO_DEPARTURE);
+  writeSso(SSO_COMPLETED);
+};
+
 /** Only the auth document a completed SSO attempt left needs revalidation. */
 export const revalidateRestoredSso = (event: PageTransitionEvent): void => {
   const attempt = currentState()[SSO_ATTEMPT];

@@ -30,7 +30,7 @@ const consoleLines = [];
 
 const testSso = async (talk, event) => {
   const gate = await ssoGate(homeserver, accounts[0]);
-  const withProvider = async (use) => {
+  const withProvider = async (runCase) => {
     const context = await browser.newContext();
     try {
       await context.route('**/config.json', (route) =>
@@ -48,7 +48,7 @@ const testSso = async (talk, event) => {
         await page.getByRole('button', { name: 'Continue with SSO' }).click(PATIENCE);
         await page.getByRole('link', { name: 'Approve' }).waitFor(PATIENCE);
       };
-      await use(page, leaveForProvider);
+      await runCase(page, leaveForProvider);
     } finally {
       await context.close();
     }
@@ -83,7 +83,7 @@ const run = async (page) => {
   const friend = await device(homeserver, accounts[1]);
   const talk = await me.createRoom({ name: 'Talk', preset: 'public_chat' });
   await friend.join(talk);
-  const event = await friend.send(talk, 'a message to open');
+  const messageId = await friend.send(talk, 'a message to open');
 
   const roomRow = page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true });
   const settingsShown = page.getByText('Logout', { exact: true });
@@ -249,14 +249,46 @@ const run = async (page) => {
   await tab.goto(`${base}/#/home/`);
   await tab.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click(PATIENCE);
   await tab.getByTestId('timeline').getByText('a message to open').waitFor(PATIENCE);
-  await tab.getByTestId('account-tab').click(PATIENCE);
-  await tab.getByRole('button', { name: 'Logout' }).click(PATIENCE);
-  await tab.getByRole('button', { name: 'Logout' }).last().click(PATIENCE);
-  await tab.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+  const login = tab.locator('input[name="usernameInput"]');
+  const signOut = async () => {
+    await tab.getByTestId('account-tab').click(PATIENCE);
+    await tab.getByRole('button', { name: 'Logout' }).click(PATIENCE);
+    await tab.getByRole('button', { name: 'Logout' }).last().click(PATIENCE);
+    await login.waitFor(PATIENCE);
+  };
+  await signOut();
   await tab.goBack({ waitUntil: 'commit' });
   await tab.waitForURL('about:blank', PATIENCE);
+  await tab.goForward({ waitUntil: 'commit' });
+  await login.waitFor(PATIENCE);
+  // Going forward once more reopens an old route, not a deep link for the
+  // next account. This room is shared with the next account.
+  await tab.goForward({ waitUntil: 'commit' });
+  await login.waitFor(PATIENCE);
+  assert.equal(await tab.evaluate(() => sessionStorage.getItem('after_login_redirect_url')), null);
+  await login.fill(accounts[1].user);
+  await tab.locator('input[name="passwordInput"]').fill(accounts[1].password);
+  await tab.getByRole('button', { name: 'Login', exact: true }).click();
+  await tab.waitForURL(roomList, PATIENCE);
+  const oldRoom = tab.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true });
+  await oldRoom.click(PATIENCE);
+  await tab.getByTestId('timeline').getByText('a message to open').waitFor(PATIENCE);
 
-  await testSso(talk, event);
+  // The browser can discard entries without renumbering the router's idx.
+  // Simulate that case with an in-range index whose destination is missing.
+  await tab.evaluate(() => {
+    const { history } = window;
+    const backBy = history.length - 1;
+    history.replaceState({ ...history.state, idx: backBy }, '');
+    const { go } = history;
+    history.go = function pastEvictedRoot(delta) {
+      if (delta === -backBy) return;
+      go.call(this, delta);
+    };
+  });
+  await signOut();
+
+  await testSso(talk, messageId);
   assert.deepEqual(errors, []);
 };
 

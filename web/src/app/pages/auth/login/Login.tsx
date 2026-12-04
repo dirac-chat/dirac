@@ -118,13 +118,13 @@ export function Login() {
         <>
           <SSOLogin
             providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}
-            ssoUrl={async (ssoAttempt, idpId) =>
+            ssoUrl={async (attempt, idpId) =>
               (
                 await backend.client.request(
                   'auth.ssoUrl',
                   {
                     server: lookedUpServer,
-                    redirectUrl: withSearchParam(ssoRedirectUrl, { ssoAttempt }),
+                    redirectUrl: withSearchParam(ssoRedirectUrl, { ssoAttempt: attempt }),
                     idpId,
                   },
                   account
