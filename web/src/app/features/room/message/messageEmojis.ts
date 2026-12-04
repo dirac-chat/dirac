@@ -16,6 +16,27 @@ export const messageContent = (item: EventItem): Record<string, unknown> | undef
     : undefined;
 };
 
+/**
+ * What a reply to `item` quotes: its event type and content, for a message,
+ * a sticker, a poll and the end of a poll. `undefined` for anything else.
+ */
+export const quotedEvent = (
+  item: EventItem
+): { eventType: string; content: Record<string, unknown> } | undefined => {
+  const { body } = item;
+  if (body.t !== 'message' && body.t !== 'sticker' && body.t !== 'poll' && body.t !== 'pollEnd') {
+    return undefined;
+  }
+  const { content } = body;
+  return {
+    eventType: body.t === 'sticker' ? 'm.sticker' : body.eventType,
+    content:
+      content && typeof content === 'object' && !Array.isArray(content)
+        ? (content as Record<string, unknown>)
+        : {},
+  };
+};
+
 export function getMessageEmojis(item: EventItem): MessageEmoji[] {
   const content = messageContent(item);
   if (

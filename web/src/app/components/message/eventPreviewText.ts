@@ -49,6 +49,7 @@ export const previewOfItem = (
     case 'message':
     case 'sticker':
     case 'poll':
+    case 'pollEnd':
     case 'other':
       return previewOfRawEvent({ type: body.eventType, sender, content: body.content });
     default:

@@ -55,7 +55,7 @@ import { useSetting } from '../../state/hooks/settings';
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../state/settings';
 import { Reactions, Message, Event } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
-import { messageContent } from './message/messageEmojis';
+import { quotedEvent } from './message/messageEmojis';
 import { makeStateEventParser, humanizeEventType, StateEventLike } from './stateEventParser';
 import { parseMembership, parseProfileChange } from './memberEventParser';
 import * as css from './RoomTimeline.css';
@@ -1377,12 +1377,10 @@ export function RoomTimeline({
 
   const handleReply = useCallback(
     (item: EventItem) => {
-      const content = messageContent(item);
-      if (!item.eventId || !content) return;
-      const body = getEventDisplayBody(
-        item.body.t === 'sticker' ? 'm.sticker' : 'm.room.message',
-        content
-      );
+      const quoted = quotedEvent(item);
+      if (!item.eventId || !quoted) return;
+      const { content } = quoted;
+      const body = getEventDisplayBody(quoted.eventType, content);
       if (!body) return;
       setReplyDraft({
         userId: item.sender,
