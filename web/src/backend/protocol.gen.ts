@@ -2,11 +2,11 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 19;
+export const PROTOCOL_VERSION = 20;
 
 export type Up =
-  | { t: 'req'; id: number; account?: string; method: string; params: unknown }
-  | { t: 'sub'; id: number; account?: string; stream: string; params: unknown }
+  | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
+  | { t: 'sub'; id: number; account?: string; signIn?: string; stream: string; params: unknown }
   | { t: 'unsub'; id: number }
   | { t: 'answer'; id: number; result: unknown };
 
@@ -67,7 +67,15 @@ account: string,
  * Names the account's stores, and on the web its worker. Stable from
  * before login, never reused after logout.
  */
-slot: string, phase: AccountPhase, userId?: string, deviceId?: string,
+slot: string,
+/**
+ * The sign-in the account runs, or the one being cleaned up: an opaque
+ * ID minted when the homeserver handed the session out, never used for
+ * another. What a view keeps for an account belongs to one sign-in, and
+ * a command or stream that names one (`signIn` on the envelope) is
+ * refused once it is over. None without a session.
+ */
+signIn?: string, phase: AccountPhase, userId?: string, deviceId?: string,
 /**
  * The homeserver's base URL.
  */

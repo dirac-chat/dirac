@@ -18,7 +18,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration
 
 use dirac_core::{
     AccountBackend, AppBackend, Connection, Emitter, Host, MediaSession,
-    account::{Claim, Claims, Cleanup, erase},
+    account::{Claim, Claims, Cleanup, erase, located},
     app::pending_key,
     conn::{Beat, watched},
     host::{IndexFailure, Stores},
@@ -54,11 +54,12 @@ extern "C" {
     #[wasm_bindgen(js_name = mediaSessionSet, catch)]
     async fn media_session_set(
         slot: &str,
+        sign_in: &str,
         base_url: &str,
         access_token: &str,
     ) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = mediaSessionRemove, catch)]
-    async fn media_session_remove(slot: &str) -> Result<(), JsValue>;
+    async fn media_session_remove(slot: &str, sign_in: Option<&str>) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = pbkdf2Sha512, catch)]
     async fn pbkdf2_sha512(passphrase: &str, salt: &[u8], rounds: u32) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = openBus)]
@@ -73,6 +74,8 @@ extern "C" {
     fn wait_for_lock(name: &str, granted: &js_sys::Function) -> JsValue;
     #[wasm_bindgen(js_name = tryLock)]
     async fn try_lock(name: &str) -> JsValue;
+    #[wasm_bindgen(js_name = storedSlots, catch)]
+    async fn stored_slots() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = deletesSettled)]
     async fn deletes_settled() -> JsValue;
     #[wasm_bindgen(js_name = indexAttach)]
@@ -383,6 +386,7 @@ impl Host for WebHost {
     async fn set_media_session(
         &self,
         slot: &str,
+        sign_in: Option<&str>,
         session: Option<MediaSession>,
     ) -> Result<(), String> {
         // The service worker reads these and adds the token to media
@@ -390,9 +394,15 @@ impl Host for WebHost {
         self.write(async {
             match session {
                 Some(session) => {
-                    media_session_set(slot, &session.homeserver, &session.access_token).await
+                    media_session_set(
+                        slot,
+                        &session.sign_in,
+                        &session.homeserver,
+                        &session.access_token,
+                    )
+                    .await
                 }
-                None => media_session_remove(slot).await,
+                None => media_session_remove(slot, sign_in).await,
             }
         })
         .await
@@ -687,7 +697,14 @@ enum Role {
 #[serde(tag = "t", rename_all = "camelCase")]
 enum MediaAsk {
     #[serde(rename_all = "camelCase")]
-    Get { id: String, media_id: String },
+    Get {
+        id: String,
+        media_id: String,
+        /// The sign-in the address was made for: never answered from
+        /// another's stores.
+        #[serde(default)]
+        sign_in: Option<String>,
+    },
 }
 
 struct MediaChannel {
@@ -701,13 +718,19 @@ impl MediaChannel {
         let channel: Rc<RefCell<Option<Rc<JsValue>>>> = Rc::new(RefCell::new(None));
         let answer_on = channel.clone();
         let callback = Closure::<dyn FnMut(JsValue)>::new(move |data: JsValue| {
-            let Ok(MediaAsk::Get { id, media_id }) = serde_wasm_bindgen::from_value(data) else {
+            let Ok(MediaAsk::Get {
+                id,
+                media_id,
+                sign_in,
+            }) = serde_wasm_bindgen::from_value(data)
+            else {
                 return;
             };
             let Some(channel) = answer_on.borrow().clone() else {
                 return;
             };
-            let account = account.clone();
+            // Bound to the session in force now, before anything waits.
+            let media = account.local_media(media_id, sign_in.as_deref());
             spawn(async move {
                 let answer = js_sys::Object::new();
                 let set = |key: &str, value: &JsValue| {
@@ -715,7 +738,7 @@ impl MediaChannel {
                 };
                 set("t", &"got".into());
                 set("id", &id.into());
-                match account.local_media(&media_id).await {
+                match media.await {
                     Ok((data, mime_type)) => {
                         set("ok", &true.into());
                         set("data", &js_sys::Uint8Array::from(&data[..]).into());
@@ -861,6 +884,7 @@ impl Worker {
             Up::Req {
                 id,
                 account: key,
+                sign_in,
                 method,
                 params,
             } => {
@@ -870,10 +894,26 @@ impl Worker {
                 };
                 match (&self.role, request.scope()) {
                     (Role::Hub(hub), Scope::App) => {
+                        // The account a removal names is the one listed under
+                        // that key now, never one signed in by the time its
+                        // turn comes.
+                        let slot = match &request {
+                            Request::AccountsRemove(p) => match hub.app.slot_of(&p.account) {
+                                Some(slot) => Some(slot),
+                                None => {
+                                    let error = BackendError::not_found(format!(
+                                        "no account {}",
+                                        p.account
+                                    ));
+                                    return conn.respond::<()>(id, Err(error));
+                                }
+                            },
+                            _ => None,
+                        };
                         let hub = hub.clone();
                         spawn(async move {
                             let beat = Beat::new(conn.clone(), id);
-                            let result = watched(beat, None, hub.request(request))
+                            let result = watched(beat, None, hub.request(request, slot))
                                 .await
                                 .unwrap_or_else(|| Err(BackendError::internal("given up")));
                             conn.respond(id, result);
@@ -882,7 +922,7 @@ impl Worker {
                     // Progress the command reports goes out under the key
                     // the page named the account by.
                     (Role::Account { account, .. }, Scope::Account) => {
-                        account.request(&conn, id, request, key)
+                        account.request(&conn, id, request, key, sign_in)
                     }
                     _ => conn.respond::<()>(
                         id,
@@ -891,7 +931,11 @@ impl Worker {
                 }
             }
             Up::Sub {
-                id, stream, params, ..
+                id,
+                sign_in,
+                stream,
+                params,
+                ..
             } => {
                 let emitter = Emitter::new(conn.clone(), id);
                 let subscribe = match Subscribe::parse(&stream, params) {
@@ -909,7 +953,7 @@ impl Worker {
                         conn.add_sub(id, task);
                     }
                     (Role::Account { account, .. }, Scope::Account) => {
-                        account.subscribe(&conn, id, subscribe)
+                        account.subscribe(&conn, id, subscribe, sign_in)
                     }
                     _ => emitter.end(BackendError::bad_request("sent to the wrong worker")),
                 }
@@ -1026,6 +1070,47 @@ fn start_account(host: Arc<dyn Host>, slot: &str, build: &str) -> Role {
     }
 }
 
+/// Deletes what slots that went left in this browser (`storedSlots` in
+/// glue.js): only under a slot the registry made (`unlisted_known`), and
+/// only while no worker can run it, which holding its worker's lock proves.
+/// What else bears Dirac's names is left alone, and counted.
+async fn sweep(host: &dyn Host, app: &AppBackend) {
+    let stored = match stored_slots().await {
+        Ok(slots) => serde_wasm_bindgen::from_value::<Vec<String>>(slots).unwrap_or_default(),
+        Err(error) => {
+            tracing::warn!(error = %js_error(error), "could not look for what removed accounts left");
+            return;
+        }
+    };
+    let unknown = stored.iter().filter(|slot| !app.knows(slot)).count();
+    if unknown > 0 {
+        tracing::info!(unknown, "left alone stores Dirac has no record of making");
+    }
+    for slot in app.unlisted_known() {
+        let release = try_lock(&format!("dirac-worker:{ACCOUNT_PREFIX}{slot}")).await;
+        let Ok(release) = release.dyn_into::<js_sys::Function>() else {
+            continue;
+        };
+        let swept = if stored.contains(&slot) {
+            match host.delete_stores(&slot, None).await {
+                Ok(()) => host.set_media_session(&slot, None, None).await,
+                Err(error) => Err(error),
+            }
+        } else {
+            Ok(())
+        };
+        match swept {
+            Ok(()) => {
+                if let Err(error) = app.forget_known(&slot).await {
+                    tracing::warn!(%error, %slot, "could not record a slot swept");
+                }
+            }
+            Err(error) => tracing::warn!(%error, %slot, "could not delete what a slot left"),
+        }
+        let _ = release.call0(&JsValue::NULL);
+    }
+}
+
 impl Hub {
     async fn start(host: Arc<dyn Host>, build: &str) -> Result<Rc<Self>, BackendError> {
         let dirac_core::app::Loaded {
@@ -1058,12 +1143,21 @@ impl Hub {
             match app.begin_prune(&slot).await {
                 Ok(Some(_)) => removing.push(slot),
                 Ok(None) => {}
-                Err(error) => tracing::warn!(%error, %slot, "could not forget an unfinished login"),
+                Err(error) => {
+                    // Not used, and shown as a cleanup that stopped, until a
+                    // removal of it can be recorded.
+                    tracing::warn!(%error, %slot, "could not forget an unfinished login");
+                    app.block(&slot);
+                }
             }
             let _ = release.call0(&JsValue::NULL);
         }
         retry_search_cleanup("");
         app.end_unended_later();
+        {
+            let (host, app) = (host.clone(), app.clone());
+            spawn(async move { sweep(host.as_ref(), &app).await });
+        }
         let hub = Rc::new(Hub {
             host,
             app,
@@ -1308,7 +1402,14 @@ impl Hub {
             Next::Unrun => {
                 // No worker runs this account, nor can one start until the
                 // lock goes, which is after its entry is gone.
-                let cleanup = self.app.cleanup_of(slot).unwrap_or_else(Cleanup::removal);
+                // The sign-in it holds is recorded before its session goes.
+                let recorded = self.app.cleanup_of(slot).unwrap_or_else(Cleanup::removal);
+                let cleanup = located(self.host.as_ref(), slot, recorded.clone()).await?;
+                let cleanup = if cleanup == recorded {
+                    cleanup
+                } else {
+                    self.app.begin_cleanup(slot, cleanup).await?
+                };
                 let session_ended = erase(self.host.as_ref(), slot, &cleanup, true).await?;
                 self.app.finish_cleanup(slot, &cleanup).await?;
                 drop(lock);
@@ -1346,7 +1447,9 @@ impl Hub {
         Ok(session_ended)
     }
 
-    async fn request(&self, request: Request) -> Result<Value, BackendError> {
+    /// Runs an app-level command; `slot` is the slot an `accounts.remove`
+    /// named when it was accepted.
+    async fn request(&self, request: Request, slot: Option<String>) -> Result<Value, BackendError> {
         match request {
             Request::AppHello(p) => reply::<AppHello>(self.app.hello(p)?),
             Request::AppGetState(_) => reply::<AppGetState>(self.app.app_state()),
@@ -1361,9 +1464,7 @@ impl Hub {
                 })
             }
             Request::AccountsRemove(p) => {
-                let slot = self
-                    .app
-                    .slot_of(&p.account)
+                let slot = slot
                     .ok_or_else(|| BackendError::not_found(format!("no account {}", p.account)))?;
                 reply::<AccountsRemove>(Removed {
                     session_ended: self.remove(&slot).await?,

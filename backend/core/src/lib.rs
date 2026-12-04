@@ -81,7 +81,7 @@ impl Backend {
     pub async fn start(host: Arc<dyn Host>) -> Result<Self> {
         let app::Loaded {
             app,
-            mut slots,
+            slots,
             abandoned,
             mut removing,
         } = AppBackend::load(host.clone()).await?;
@@ -102,10 +102,10 @@ impl Backend {
                 Ok(Some(_)) => removing.push(slot),
                 Ok(None) => {}
                 Err(error) => {
-                    // Started instead, which keeps it from being offered to
-                    // a login until what it holds is gone.
+                    // Not used, and shown as a cleanup that stopped, until
+                    // a removal of it can be recorded.
                     tracing::warn!(%error, %slot, "could not forget an unfinished login");
-                    slots.push(slot);
+                    backend.inner.app.block(&slot);
                 }
             }
         }
@@ -154,6 +154,7 @@ impl Backend {
             Up::Req {
                 id,
                 account,
+                sign_in,
                 method,
                 params,
             } => {
@@ -163,19 +164,37 @@ impl Backend {
                 };
                 match request.scope() {
                     Scope::App => {
+                        // The account a removal names is the one listed under
+                        // that key now, never one signed in by the time its
+                        // turn comes.
+                        let slot = match &request {
+                            Request::AccountsRemove(p) => {
+                                match self.inner.app.slot_of(&p.account) {
+                                    Some(slot) => Some(slot),
+                                    None => {
+                                        let error = BackendError::not_found(format!(
+                                            "no account {}",
+                                            p.account
+                                        ));
+                                        return conn.respond::<()>(id, Err(error));
+                                    }
+                                }
+                            }
+                            _ => None,
+                        };
                         let inner = self.inner.clone();
                         let conn = conn.clone();
                         spawn(async move {
                             let beat = crate::conn::Beat::new(conn.clone(), id);
                             let result =
-                                crate::conn::watched(beat, None, inner.app_request(request))
+                                crate::conn::watched(beat, None, inner.app_request(request, slot))
                                     .await
                                     .unwrap_or_else(|| Err(BackendError::internal("given up")));
                             conn.respond(id, result);
                         });
                     }
                     Scope::Account => match self.inner.account(account.as_deref()) {
-                        Ok(backend) => backend.request(conn, id, request, account),
+                        Ok(backend) => backend.request(conn, id, request, account, sign_in),
                         Err(error) => conn.respond::<()>(id, Err(error)),
                     },
                 }
@@ -183,6 +202,7 @@ impl Backend {
             Up::Sub {
                 id,
                 account,
+                sign_in,
                 stream,
                 params,
             } => {
@@ -202,7 +222,7 @@ impl Backend {
                         conn.add_sub(id, task);
                     }
                     Scope::Account => match self.inner.account(account.as_deref()) {
-                        Ok(account) => account.subscribe(conn, id, subscribe),
+                        Ok(account) => account.subscribe(conn, id, subscribe, sign_in),
                         Err(error) => emitter.end(error),
                     },
                 }
@@ -327,9 +347,19 @@ impl Inner {
             let account = self.accounts.lock().unwrap().get(slot).cloned();
             let session_ended = match account {
                 Some(account) => account.wipe().await?,
-                // Not running: what it stored is all that is left.
-                None => account::erase(self.host.as_ref(), slot, &cleanup, true).await?,
+                // Not running: what it stored is all that is left, and the
+                // sign-in it holds is recorded before its session goes.
+                None => {
+                    let located =
+                        account::located(self.host.as_ref(), slot, cleanup.clone()).await?;
+                    if located != cleanup {
+                        self.app.begin_cleanup(slot, located).await?;
+                    }
+                    let cleanup = self.app.cleanup_of(slot).unwrap_or_else(Cleanup::removal);
+                    account::erase(self.host.as_ref(), slot, &cleanup, true).await?
+                }
             };
+            let cleanup = self.app.cleanup_of(slot).unwrap_or(cleanup);
             self.app.finish_cleanup(slot, &cleanup).await?;
             Ok(session_ended)
         }
@@ -388,7 +418,13 @@ impl Inner {
             .ok_or_else(|| BackendError::not_found(format!("no account {key}")))
     }
 
-    async fn app_request(self: &Arc<Self>, request: Request) -> Result<Value> {
+    /// Runs an app-level command; `slot` is the slot an `accounts.remove`
+    /// named when it was accepted.
+    async fn app_request(
+        self: &Arc<Self>,
+        request: Request,
+        slot: Option<String>,
+    ) -> Result<Value> {
         match request {
             Request::AppHello(p) => reply::<AppHello>(self.app.hello(p)?),
             Request::AppGetState(_) => reply::<AppGetState>(self.app.app_state()),
@@ -403,9 +439,7 @@ impl Inner {
                 })
             }
             Request::AccountsRemove(p) => {
-                let slot = self
-                    .app
-                    .slot_of(&p.account)
+                let slot = slot
                     .ok_or_else(|| BackendError::not_found(format!("no account {}", p.account)))?;
                 // Recorded before anything goes: a login of its user no
                 // longer switches to it, and a removal that stops part way

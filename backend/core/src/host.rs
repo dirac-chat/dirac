@@ -84,6 +84,13 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
     /// nothing else of the slot's.
     async fn delete_login_stores(&self, slot: &str, stores: Stores<'_>) -> Result<(), String>;
 
+    /// `delete_login_stores` for a login another sign-in of the slot came
+    /// after: a search index the host keeps for the slot is that sign-in's
+    /// now, and stays.
+    async fn delete_sign_in_stores(&self, slot: &str, stores: Stores<'_>) -> Result<(), String> {
+        self.delete_login_stores(slot, stores).await
+    }
+
     /// Whether this backend provably runs the accounts it runs alone: no
     /// other backend can be opening stores in their slots meanwhile. Only
     /// such a backend deletes stores of a slot that it cannot name as a
@@ -122,14 +129,32 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
 
     async fn save(&self, key: &str, value: &str) -> Result<(), String>;
 
+    /// Deletes a value, and what a write of it that stopped before it was
+    /// in place left beside it (`load_unsaved`).
     async fn remove(&self, key: &str) -> Result<(), String>;
 
+    /// What a write of `key` that stopped before it was in place left beside
+    /// it (the process ended between writing and renaming), if the host
+    /// writes so and anything was left. Read under the key's writer, which
+    /// takes it in or drops it (`discard_unsaved`).
+    async fn load_unsaved(&self, _key: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    /// Deletes what `load_unsaved` found for `key`.
+    async fn discard_unsaved(&self, _key: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Tells the host what its media route needs to fetch an account's
-    /// media, or that the account has none any more. Hosts that serve media
+    /// media, or with None that the sign-in `sign_in` has none any more:
+    /// only that sign-in's token goes, decided where it is kept (with
+    /// `sign_in` None, whatever the slot has). Hosts that serve media
     /// through the backend itself have nothing to do here.
     async fn set_media_session(
         &self,
         _slot: &str,
+        _sign_in: Option<&str>,
         _session: Option<MediaSession>,
     ) -> Result<(), String> {
         Ok(())
@@ -218,6 +243,9 @@ pub struct MediaSession {
     /// The homeserver's base URL.
     pub homeserver: String,
     pub access_token: String,
+    /// The sign-in the token is (`AccountSummary::sign_in`): a media address
+    /// made for another is never answered with it.
+    pub sign_in: String,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -446,8 +474,28 @@ pub mod native {
 
         async fn remove(&self, key: &str) -> Result<(), String> {
             let path = self.value_path(key);
+            self.discard_unsaved(key).await?;
             match std::fs::remove_file(&path) {
                 Ok(()) => sync_dir(&path),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+
+        async fn load_unsaved(&self, key: &str) -> Result<Option<String>, String> {
+            match std::fs::read(self.value_path(key).with_extension("tmp")) {
+                // A write cut short may have left anything: what is not text
+                // is nothing to take in.
+                Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+
+        async fn discard_unsaved(&self, key: &str) -> Result<(), String> {
+            let tmp = self.value_path(key).with_extension("tmp");
+            match std::fs::remove_file(&tmp) {
+                Ok(()) => sync_dir(&tmp),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(e.to_string()),
             }
@@ -854,8 +902,13 @@ pub(crate) mod flaky {
         /// `Gate::open`, and then lands even when its caller stopped
         /// waiting, as a browser's write does once begun.
         pub gate_save: std::sync::Mutex<Option<(String, Arc<Gate>)>>,
+        /// Each deletion of stores, "login" when the slot's search index
+        /// goes with them, "sign-in" when it is kept.
+        pub deletions: std::sync::Mutex<Vec<&'static str>>,
+        /// Handing the media route a token waits for `Gate::open`.
+        pub gate_media: std::sync::Mutex<Option<Arc<Gate>>>,
         /// The media route's token, by slot.
-        pub media: std::sync::Mutex<std::collections::HashMap<String, String>>,
+        pub media: std::sync::Mutex<std::collections::HashMap<String, (String, String)>>,
         dir: std::path::PathBuf,
     }
 
@@ -888,6 +941,8 @@ pub(crate) mod flaky {
                 hang_delete: AtomicBool::new(false),
                 shared: AtomicBool::new(false),
                 gate_save: Default::default(),
+                gate_media: Default::default(),
+                deletions: Default::default(),
                 media: Default::default(),
                 dir: dir.to_owned(),
             })
@@ -897,6 +952,13 @@ pub(crate) mod flaky {
         pub fn gate_saving(&self, prefix: &str) -> Arc<Gate> {
             let gate = Arc::new(Gate::default());
             *self.gate_save.lock().unwrap() = Some((prefix.to_owned(), gate.clone()));
+            gate
+        }
+
+        /// Holds handing the media route a token (see `gate_media`).
+        pub fn gate_media(&self) -> Arc<Gate> {
+            let gate = Arc::new(Gate::default());
+            *self.gate_media.lock().unwrap() = Some(gate.clone());
             gate
         }
 
@@ -963,7 +1025,21 @@ pub(crate) mod flaky {
             if held && self.fail_delete.load(Ordering::SeqCst) {
                 return Err("the stores are still open".to_owned());
             }
+            self.deletions.lock().unwrap().push("login");
             self.inner.delete_login_stores(slot, stores).await
+        }
+
+        async fn delete_sign_in_stores(
+            &self,
+            slot: &str,
+            stores: Stores<'_>,
+        ) -> Result<(), String> {
+            self.deletions.lock().unwrap().push("sign-in");
+            let held = std::path::Path::new(&self.inner.store_location(slot, stores)).exists();
+            if held && self.fail_delete.load(Ordering::SeqCst) {
+                return Err("the stores are still open".to_owned());
+            }
+            self.inner.delete_sign_in_stores(slot, stores).await
         }
 
         fn runs_slots_alone(&self) -> bool {
@@ -1011,9 +1087,18 @@ pub(crate) mod flaky {
             self.inner.remove(key).await
         }
 
+        async fn load_unsaved(&self, key: &str) -> Result<Option<String>, String> {
+            self.inner.load_unsaved(key).await
+        }
+
+        async fn discard_unsaved(&self, key: &str) -> Result<(), String> {
+            self.inner.discard_unsaved(key).await
+        }
+
         async fn set_media_session(
             &self,
             slot: &str,
+            sign_in: Option<&str>,
             session: Option<MediaSession>,
         ) -> Result<(), String> {
             if session.is_some() {
@@ -1023,14 +1108,33 @@ pub(crate) mod flaky {
                     let _ = release.await;
                 }
             }
+            let gated = self.gate_media.lock().unwrap().clone();
+            if let Some(gate) = gated
+                && session.is_some()
+            {
+                gate.arrived.notify_one();
+                let _open = gate.open.acquire().await;
+            }
             {
                 let mut media = self.media.lock().unwrap();
                 match &session {
-                    Some(session) => media.insert(slot.to_owned(), session.access_token.clone()),
-                    None => media.remove(slot),
+                    Some(session) => {
+                        media.insert(
+                            slot.to_owned(),
+                            (session.sign_in.clone(), session.access_token.clone()),
+                        );
+                    }
+                    None => {
+                        if media
+                            .get(slot)
+                            .is_some_and(|(own, _)| sign_in.is_none_or(|s| s == own))
+                        {
+                            media.remove(slot);
+                        }
+                    }
                 };
             }
-            self.inner.set_media_session(slot, session).await
+            self.inner.set_media_session(slot, sign_in, session).await
         }
     }
 }

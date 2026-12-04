@@ -101,7 +101,7 @@ use crate::{
 };
 
 pub use crate::app::{Cleanup, CleanupOp, Ends, stored_cleanup};
-pub use auth::{end_unended, erase, has_unended, stored_never_reached, stranded_key};
+pub use auth::{end_unended, erase, has_unended, located, stored_never_reached, stranded_key};
 
 /// What an account needs from the registry that lists it: the registry
 /// decides which slot an MXID names, and names one slot at most.
@@ -176,6 +176,27 @@ enum Phase {
     Failed(String),
 }
 
+/// The session a command, a stream or a media read was accepted on, fixed
+/// at acceptance, before anything is queued, read or spawned: it runs on
+/// that session or not at all, never on one that started since.
+#[derive(Clone)]
+pub(crate) enum Bound {
+    /// Accepted while this session ran.
+    Session(std::sync::Weak<Active>),
+    /// Accepted while the stored session was being restored: it runs on
+    /// what that restore activates, and on nothing else. With the sign-in
+    /// the UI named, only if it is that one.
+    Restore(Option<String>),
+    /// Accepted with no session it may run on: refused with this.
+    Refused(BackendError),
+}
+
+/// A command or stream that named a sign-in that is over, or ran past the
+/// end of the session it was accepted on.
+fn signed_out() -> BackendError {
+    BackendError::new(ErrorCode::Cancelled, "the account was signed out")
+}
+
 /// A logged-in account.
 /// Fetched room state by room and type, with the time it was fetched.
 /// State of one type the sync leaves out, by room: when it was fetched, the
@@ -195,6 +216,10 @@ pub(crate) struct Active {
     /// The name of the sign-in's stores; None for the slot's own location,
     /// of a session from before each sign-in had stores of its own.
     pub stores: Option<String>,
+    /// Restored from the stored session when the account started, as
+    /// opposed to a login of this run: what a command accepted during the
+    /// restore may run on (`Bound::Restore`).
+    pub restored: bool,
     pub timelines: timeline::Timelines,
     pub notifications: notifications::Feed,
     /// Told when a command changed the account's devices.
@@ -665,21 +690,22 @@ fn gave_up(request: &Request) -> BackendError {
 /// Runs a command and answers it. The command's own future is on the heap
 /// ([`work`]); what stays inline is small (`spawned_command_futures_stay_small`).
 /// While it gets on, the UI hears so ([`watched`]).
-async fn command(inner: Arc<Inner>, conn: Arc<Connection>, id: u32, request: Request) {
+async fn command(
+    inner: Arc<Inner>,
+    conn: Arc<Connection>,
+    id: u32,
+    request: Request,
+    bound: Bound,
+    registered: Option<(u64, futures_util::future::AbortRegistration)>,
+) {
     let asker = Asker::new(conn.clone(), id);
     let idle = given_up_when_idle(&request);
     let timeout = idle.map(|_| gave_up(&request));
     let room = reconcile::room_of(&request);
-    // The session the command was accepted on, if it had one by then.
-    let session = match &*inner.phase.borrow() {
-        Phase::Active(active) => Some(Arc::downgrade(active)),
-        _ => None,
-    };
-    let ends = ends_with_session(&request);
     let dispatch = watched(
         Beat::new(conn.clone(), id),
         idle,
-        inner.dispatch(request, &asker),
+        inner.dispatch(request, &asker, &bound),
     );
     // Given up, the command's future is dropped, with what it held.
     let dispatch = async move {
@@ -687,9 +713,7 @@ async fn command(inner: Arc<Inner>, conn: Arc<Connection>, id: u32, request: Req
             Err(timeout.unwrap_or_else(|| BackendError::internal("the command was given up")))
         })
     };
-    let result = if ends {
-        let (abort, registration) = futures_util::future::AbortHandle::new_pair();
-        let number = inner.keep_command(abort);
+    let result = if let Some((number, registration)) = registered {
         // Stopping drops the command where it stands, and with it the
         // question it may be waiting on, which the UI withdraws.
         let result = futures_util::future::Abortable::new(dispatch, registration)
@@ -712,7 +736,8 @@ async fn command(inner: Arc<Inner>, conn: Arc<Connection>, id: u32, request: Req
     // is not the one that was refused.
     if let (Some(room_id), Err(error)) = (&room, &result)
         && reconcile::may_mean_removed(error)
-        && let Some(active) = session.and_then(|session| session.upgrade())
+        && let Bound::Session(session) = &bound
+        && let Some(active) = session.upgrade()
         && matches!(&*inner.phase.borrow(), Phase::Active(now) if Arc::ptr_eq(now, &active))
     {
         active.check_in_background(room_id);
@@ -731,6 +756,7 @@ impl AccountBackend {
         let summary = AccountSummary {
             account: format!("pending:{slot}"),
             slot: slot.to_owned(),
+            sign_in: None,
             phase: AccountPhase::Restoring,
             user_id: None,
             device_id: None,
@@ -801,10 +827,19 @@ impl AccountBackend {
     }
 
     /// Runs a command for the connection `conn`, which named the account
-    /// `key`.
-    pub fn request(&self, conn: &Arc<Connection>, id: u32, request: Request, key: Option<String>) {
+    /// `key` and, with `sign_in`, the sign-in it means. The command is bound
+    /// to the session in force now (see `Bound`).
+    pub fn request(
+        &self,
+        conn: &Arc<Connection>,
+        id: u32,
+        request: Request,
+        key: Option<String>,
+        sign_in: Option<String>,
+    ) {
         let inner = self.inner.clone();
         let conn = conn.clone();
+        let bound = inner.bind(sign_in.as_deref());
         let direct = match &request {
             Request::MediaUpload(params) => Some(params.progress.clone()),
             Request::TimelineSendAttachment(params) if params.direct.is_some() => {
@@ -814,6 +849,8 @@ impl AccountBackend {
         };
         if let Some(name) = direct {
             let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+            // A sign-out stops it, named or not.
+            let command = inner.keep_command(abort.clone());
             let attempt = name
                 .as_ref()
                 .map(|name| inner.uploads.lock().unwrap().start(name.clone(), abort));
@@ -828,7 +865,7 @@ impl AccountBackend {
                         watched(
                             beat.clone(),
                             None,
-                            inner.upload(&conn, &key, request, attempt, &beat),
+                            inner.upload(&conn, &key, request, attempt, &beat, &bound),
                         )
                         .await
                         .unwrap_or_else(|| Err(BackendError::internal("the upload was given up")))
@@ -845,6 +882,7 @@ impl AccountBackend {
                 if let (Some(name), Some(attempt)) = (name, attempt) {
                     inner.uploads.lock().unwrap().end(&name, attempt);
                 }
+                inner.commands.lock().unwrap().running.remove(&command);
                 conn.respond(id, result);
             });
             return;
@@ -860,6 +898,7 @@ impl AccountBackend {
             && let Some(name) = params.scan.clone()
         {
             let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+            let command = inner.keep_command(abort.clone());
             if let Some(old) = inner.scans.lock().unwrap().insert(name.clone(), abort) {
                 old.abort();
             }
@@ -870,7 +909,7 @@ impl AccountBackend {
                     watched(
                         Beat::new(conn.clone(), id),
                         None,
-                        inner.dispatch(request, &asker),
+                        inner.dispatch(request, &asker, &bound),
                     ),
                     registration,
                 )
@@ -883,6 +922,7 @@ impl AccountBackend {
                 })
                 .unwrap_or_else(|| Err(BackendError::internal("the look was given up")));
                 inner.scans.lock().unwrap().remove(&name);
+                inner.commands.lock().unwrap().running.remove(&command);
                 conn.respond(id, result);
             });
             return;
@@ -912,14 +952,28 @@ impl AccountBackend {
             conn.respond(id, reply::<MediaCancelUpload>(()));
             return;
         }
-        spawn_small(command(inner, conn, id, request));
+        // Registered before it is spawned: a sign-out from here on stops it.
+        let registered = ends_with_session(&request).then(|| {
+            let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+            (inner.keep_command(abort), registration)
+        });
+        spawn_small(command(inner, conn, id, request, bound, registered));
     }
 
-    pub fn subscribe(&self, conn: &Arc<Connection>, id: u32, subscribe: Subscribe) {
+    /// Opens a stream for `conn`, bound, as a command is, to the session in
+    /// force now and to the sign-in `sign_in` names.
+    pub fn subscribe(
+        &self,
+        conn: &Arc<Connection>,
+        id: u32,
+        subscribe: Subscribe,
+        sign_in: Option<String>,
+    ) {
         let inner = self.inner.clone();
         let emitter = Emitter::new(conn.clone(), id);
+        let bound = inner.bind(sign_in.as_deref());
         let task = spawn_small(async move {
-            if let Err(error) = inner.stream(subscribe, &emitter).await {
+            if let Err(error) = inner.stream(subscribe, &emitter, &bound).await {
                 emitter.end(error);
             }
         });
@@ -928,39 +982,50 @@ impl AccountBackend {
 
     /// The content of a piece of media, for a host that serves media by URL.
     /// Waits for a session that is still being restored.
-    pub async fn media_content(
-        &self,
-        request: &matrix_sdk::media::MediaRequestParameters,
-    ) -> Result<Vec<u8>> {
-        self.inner.active().await?.media_content(request).await
+    pub fn media_content<'a>(
+        &'a self,
+        request: &'a matrix_sdk::media::MediaRequestParameters,
+    ) -> impl std::future::Future<Output = Result<Vec<u8>>> + 'a {
+        let bound = self.inner.bind(None);
+        async move { self.inner.bound(&bound).await?.media_content(request).await }
     }
 
     /// Starts a download of a whole file, a part at a time, for a native host
     /// that writes it to disk. Waits for a session that is still being
     /// restored.
     #[cfg(not(target_family = "wasm"))]
-    pub async fn download(
-        &self,
-        source: &matrix_sdk::ruma::events::room::MediaSource,
+    pub fn download<'a>(
+        &'a self,
+        source: &'a matrix_sdk::ruma::events::room::MediaSource,
         declared: Option<u64>,
-    ) -> Result<download::MediaDownload> {
-        self.inner.active().await?.download(source, declared).await
+    ) -> impl std::future::Future<Output = Result<download::MediaDownload>> + 'a {
+        let bound = self.inner.bind(None);
+        async move {
+            self.inner
+                .bound(&bound)
+                .await?
+                .download(source, declared)
+                .await
+        }
     }
 
     /// A whole file, as [`Self::media_content`] answers it, if it has at
     /// most `limit` bytes; a larger one is not fetched.
     #[cfg(not(target_family = "wasm"))]
-    pub async fn media_content_within(
-        &self,
-        request: &matrix_sdk::media::MediaRequestParameters,
+    pub fn media_content_within<'a>(
+        &'a self,
+        request: &'a matrix_sdk::media::MediaRequestParameters,
         limit: u64,
-        budget: Option<&Budget>,
-    ) -> Result<download::Within> {
-        self.inner
-            .active()
-            .await?
-            .media_content_within(request, limit, budget)
-            .await
+        budget: Option<&'a Budget>,
+    ) -> impl std::future::Future<Output = Result<download::Within>> + 'a {
+        let bound = self.inner.bind(None);
+        async move {
+            self.inner
+                .bound(&bound)
+                .await?
+                .media_content_within(request, limit, budget)
+                .await
+        }
     }
 
     /// The account's session, when it is logged in now.
@@ -988,8 +1053,16 @@ impl AccountBackend {
     /// A file the send queue holds for a local echo, by the media ID of its
     /// `mxc://send-queue.localhost/...` address, with its media type when
     /// known. For a host whose media route cannot reach the stores itself.
-    pub async fn local_media(&self, media_id: &str) -> Result<(Vec<u8>, Option<String>)> {
-        self.inner.active().await?.local_media(media_id).await
+    /// Bound to the session in force when it is called, and with `sign_in`
+    /// to that sign-in.
+    pub fn local_media(
+        &self,
+        media_id: String,
+        sign_in: Option<&str>,
+    ) -> impl std::future::Future<Output = Result<(Vec<u8>, Option<String>)>> + 'static {
+        let inner = self.inner.clone();
+        let bound = inner.bind(sign_in);
+        async move { inner.bound(&bound).await?.local_media(&media_id).await }
     }
 
     /// Stops syncing. The stores stay. A restore or a login under way ends
@@ -1078,7 +1151,11 @@ impl Inner {
         request: Request,
         attempt: Option<u64>,
         beat: &Arc<Beat>,
+        bound: &Bound,
     ) -> Result<Value> {
+        // Refused before a file is taken, and the session checked again
+        // after: a file staged for one sign-in never goes out as another.
+        self.bound(bound).await?;
         let take = |id: String| async move {
             self.host
                 .take_file(&id)
@@ -1120,7 +1197,7 @@ impl Inner {
         match request {
             Request::MediaUpload(params) => {
                 let data = take(params.file.id.clone()).await?;
-                let active = self.active().await?;
+                let active = self.bound(bound).await?;
                 reply::<MediaUpload>(active.upload(params, data, progress).await?)
             }
             Request::TimelineSendAttachment(params) => {
@@ -1129,7 +1206,7 @@ impl Inner {
                     Some(thumbnail) => Some(take(thumbnail.file.id.clone()).await?),
                     None => None,
                 };
-                let active = self.active().await?;
+                let active = self.bound(bound).await?;
                 let name = params.direct.clone();
                 let claim = || match (name, attempt) {
                     (Some(name), Some(attempt)) => self.uploads.lock().unwrap().end(&name, attempt),
@@ -1142,6 +1219,56 @@ impl Inner {
                 )
             }
             _ => Err(BackendError::internal("not an upload")),
+        }
+    }
+
+    /// The session a command, stream or media read accepted now is bound
+    /// to (see `Bound`); with `sign_in`, only if it is that sign-in's.
+    pub(crate) fn bind(&self, sign_in: Option<&str>) -> Bound {
+        match &*self.phase.borrow() {
+            Phase::Active(active) if sign_in.is_none_or(|s| s == active.sign_in) => {
+                Bound::Session(Arc::downgrade(active))
+            }
+            Phase::Active(_) => Bound::Refused(signed_out()),
+            Phase::Starting => Bound::Restore(sign_in.map(str::to_owned)),
+            Phase::NoSession if sign_in.is_some() => Bound::Refused(signed_out()),
+            Phase::NoSession => Bound::Refused(BackendError::not_found("not logged in")),
+            Phase::Failed(error) => Bound::Refused(BackendError::internal(format!(
+                "session not restored: {error}"
+            ))),
+        }
+    }
+
+    /// The session `bound` names, while it runs.
+    pub(crate) async fn bound(&self, bound: &Bound) -> Result<Arc<Active>> {
+        match bound {
+            Bound::Session(session) => match (session.upgrade(), &*self.phase.borrow()) {
+                (Some(active), Phase::Active(now)) if Arc::ptr_eq(&active, now) => Ok(active),
+                _ => Err(signed_out()),
+            },
+            Bound::Restore(sign_in) => {
+                let active = self.active().await?;
+                if !active.restored || sign_in.as_ref().is_some_and(|s| *s != active.sign_in) {
+                    return Err(signed_out());
+                }
+                Ok(active)
+            }
+            Bound::Refused(error) => Err(error.clone()),
+        }
+    }
+
+    /// Whether the session in force, if any, is the one `bound` names: a
+    /// logout accepted for one session never ends a later one.
+    fn still_bound(&self, bound: &Bound) -> bool {
+        match (&*self.phase.borrow(), bound) {
+            (Phase::Active(now), Bound::Session(session)) => session
+                .upgrade()
+                .is_some_and(|active| Arc::ptr_eq(&active, now)),
+            (Phase::Active(now), Bound::Restore(sign_in)) => {
+                now.restored && sign_in.as_ref().is_none_or(|s| *s == now.sign_in)
+            }
+            (Phase::Active(_), Bound::Refused(_)) => false,
+            _ => true,
         }
     }
 
@@ -1212,7 +1339,12 @@ impl Inner {
         }
     }
 
-    fn dispatch<'a>(self: &'a Arc<Self>, request: Request, asker: &'a Asker) -> Work<'a> {
+    fn dispatch<'a>(
+        self: &'a Arc<Self>,
+        request: Request,
+        asker: &'a Asker,
+        bound: &'a Bound,
+    ) -> Work<'a> {
         match request {
             Request::AuthDiscover(p) => op!(reply::<AuthDiscover>(self.discover(p).await?)),
             Request::AuthLoginPassword(p) => {
@@ -1228,13 +1360,15 @@ impl Inner {
             Request::AuthResetPassword(p) => op!(reply::<AuthResetPassword>(
                 self.reset_password(p, asker).await?
             )),
-            Request::AuthLogout(_) => op!(reply::<AuthLogout>(self.logout().await?)),
+            Request::AuthLogout(_) => op!(reply::<AuthLogout>(self.logout(bound).await?)),
 
             Request::TimelinePaginate(p) => op!(reply::<TimelinePaginate>(
-                self.active().await?.paginate(p).await?
+                self.bound(bound).await?.paginate(p).await?
             )),
             Request::TimelineSend(p) => {
-                op!(reply::<TimelineSend>(self.active().await?.send(p).await?))
+                op!(reply::<TimelineSend>(
+                    self.bound(bound).await?.send(p).await?
+                ))
             }
             Request::TimelineSendAttachment(p) => op!({
                 let take = |id: &str| {
@@ -1252,7 +1386,7 @@ impl Inner {
                     None => None,
                 };
                 reply::<TimelineSendAttachment>(
-                    self.active()
+                    self.bound(bound)
                         .await?
                         .send_attachment(p, data, thumbnail)
                         .await?,
@@ -1264,189 +1398,210 @@ impl Inner {
                     let edits = self.edits.lock().unwrap();
                     edits.get(name).map(watch::Sender::subscribe)
                 });
-                let edited = Box::pin(self.active().await?.edit(p, cancel)).await;
+                let edited = Box::pin(self.bound(bound).await?.edit(p, cancel)).await;
                 if let Some(name) = name {
                     self.edits.lock().unwrap().remove(&name);
                 }
                 reply::<TimelineEdit>(edited?)
             }),
             Request::TimelineRedact(p) => op!(reply::<TimelineRedact>(
-                self.active().await?.redact(p).await?
+                self.bound(bound).await?.redact(p).await?
             )),
             Request::TimelineReact(p) => {
-                op!(reply::<TimelineReact>(self.active().await?.react(p).await?))
+                op!(reply::<TimelineReact>(
+                    self.bound(bound).await?.react(p).await?
+                ))
             }
             Request::EmojiImportUsage(p) => op!(reply::<EmojiImportUsage>(
-                self.active().await?.import_emoji_usage(p).await?
+                self.bound(bound).await?.import_emoji_usage(p).await?
             )),
             Request::TimelineRetry(p) => {
-                op!(reply::<TimelineRetry>(self.active().await?.retry(p).await?))
+                op!(reply::<TimelineRetry>(
+                    self.bound(bound).await?.retry(p).await?
+                ))
             }
             Request::TimelineCancel(p) => op!(reply::<TimelineCancel>(
-                self.active().await?.cancel(p).await?
+                self.bound(bound).await?.cancel(p).await?
             )),
             Request::TimelineMarkRead(p) => op!(reply::<TimelineMarkRead>(
-                self.active().await?.mark_read(p).await?
+                self.bound(bound).await?.mark_read(p).await?
             )),
             Request::EventRaw(p) => {
-                op!(reply::<EventRaw>(self.active().await?.event_raw(p).await?))
+                op!(reply::<EventRaw>(
+                    self.bound(bound).await?.event_raw(p).await?
+                ))
             }
             Request::EventItemGet(p) => op!(reply::<EventItemGet>(
-                self.active().await?.one_event_item(p).await?
+                self.bound(bound).await?.one_event_item(p).await?
             )),
 
             Request::RoomCreate(p) => {
-                op!(reply::<RoomCreate>(self.active().await?.create(p).await?))
+                op!(reply::<RoomCreate>(
+                    self.bound(bound).await?.create(p).await?
+                ))
+            }
+            Request::RoomJoin(p) => op!(reply::<RoomJoin>(self.bound(bound).await?.join(p).await?)),
+            Request::RoomLeave(p) => {
+                op!(reply::<RoomLeave>(self.bound(bound).await?.leave(p).await?))
             }
             Request::RoomFinishEncryption(p) => op!(reply::<RoomFinishEncryption>(
-                self.active().await?.finish_encryption(p).await?
+                self.bound(bound).await?.finish_encryption(p).await?
             )),
-            Request::RoomJoin(p) => op!(reply::<RoomJoin>(self.active().await?.join(p).await?)),
-            Request::RoomLeave(p) => op!(reply::<RoomLeave>(self.active().await?.leave(p).await?)),
             Request::RoomForget(p) => {
-                op!(reply::<RoomForget>(self.active().await?.forget(p).await?))
+                op!(reply::<RoomForget>(
+                    self.bound(bound).await?.forget(p).await?
+                ))
             }
             Request::RoomInvite(p) => {
-                op!(reply::<RoomInvite>(self.active().await?.invite(p).await?))
+                op!(reply::<RoomInvite>(
+                    self.bound(bound).await?.invite(p).await?
+                ))
+            }
+            Request::RoomKick(p) => op!(reply::<RoomKick>(self.bound(bound).await?.kick(p).await?)),
+            Request::RoomBan(p) => op!(reply::<RoomBan>(self.bound(bound).await?.ban(p).await?)),
+            Request::RoomUnban(p) => {
+                op!(reply::<RoomUnban>(self.bound(bound).await?.unban(p).await?))
             }
             Request::RoomShareHistory(p) => op!(reply::<RoomShareHistory>(
-                self.active().await?.share_history(p).await?
+                self.bound(bound).await?.share_history(p).await?
             )),
-            Request::RoomKick(p) => op!(reply::<RoomKick>(self.active().await?.kick(p).await?)),
-            Request::RoomBan(p) => op!(reply::<RoomBan>(self.active().await?.ban(p).await?)),
-            Request::RoomUnban(p) => op!(reply::<RoomUnban>(self.active().await?.unban(p).await?)),
             Request::RoomSetState(p) => op!(reply::<RoomSetState>(
-                self.active().await?.set_state(p).await?
+                self.bound(bound).await?.set_state(p).await?
             )),
             Request::RoomGetState(p) => op!(reply::<RoomGetState>(
-                self.active().await?.get_state(p).await?
+                self.bound(bound).await?.get_state(p).await?
             )),
             Request::RoomGetStates(p) => op!(reply::<RoomGetStates>(
-                self.active().await?.get_states(p).await?
+                self.bound(bound).await?.get_states(p).await?
             )),
             Request::RoomSetTyping(p) => op!(reply::<RoomSetTyping>(
-                self.active().await?.set_typing(p).await?
+                self.bound(bound).await?.set_typing(p).await?
             )),
-            Request::RoomVia(p) => op!(reply::<RoomVia>(self.active().await?.via(p).await?)),
+            Request::RoomVia(p) => op!(reply::<RoomVia>(self.bound(bound).await?.via(p).await?)),
             Request::RoomEventAt(p) => op!(reply::<RoomEventAt>(
-                self.active().await?.event_at(p).await?
+                self.bound(bound).await?.event_at(p).await?
             )),
             Request::RoomMarkRead(p) => op!(reply::<RoomMarkRead>(
-                self.active().await?.mark_room_read(p).await?
+                self.bound(bound).await?.mark_room_read(p).await?
             )),
-            Request::RoomWarm(p) => op!(reply::<RoomWarm>(self.active().await?.warm(p).await?)),
+            Request::RoomWarm(p) => op!(reply::<RoomWarm>(self.bound(bound).await?.warm(p).await?)),
             Request::RoomMentions(p) => op!(reply::<RoomMentions>(
-                self.active().await?.mentions(p).await?
+                self.bound(bound).await?.mentions(p).await?
             )),
             Request::RoomMention(p) => {
-                op!(reply::<RoomMention>(self.active().await?.mention(p).await?))
+                op!(reply::<RoomMention>(
+                    self.bound(bound).await?.mention(p).await?
+                ))
             }
             Request::RoomMentionsLoaded(p) => op!(reply::<RoomMentionsLoaded>(
-                self.active().await?.mentions_loaded(p).await?
+                self.bound(bound).await?.mentions_loaded(p).await?
             )),
             Request::RoomMentionNames(p) => op!(reply::<RoomMentionNames>(
-                self.active().await?.names_to_mention(p).await?
+                self.bound(bound).await?.names_to_mention(p).await?
             )),
             // Answered before dispatch.
             Request::RoomStopMentions(_) => op!(reply::<RoomStopMentions>(())),
             Request::TimelineCancelEdit(_) => op!(reply::<TimelineCancelEdit>(())),
             Request::SearchMessages(p) => op!(reply::<SearchMessages>(
-                self.active().await?.search_messages(p).await?
+                self.bound(bound).await?.search_messages(p).await?
             )),
             Request::SearchCount(p) => op!(reply::<SearchCount>(
-                self.active().await?.search_count(p).await?
+                self.bound(bound).await?.search_count(p).await?
             )),
             Request::SearchSuggest(p) => op!(reply::<SearchSuggest>(
-                self.active().await?.search_suggest(p).await?
+                self.bound(bound).await?.search_suggest(p).await?
             )),
             Request::SearchEmoji(p) => op!(reply::<SearchEmoji>(
-                self.active().await?.search_emoji(p).await?
+                self.bound(bound).await?.search_emoji(p).await?
             )),
             Request::SearchMessage(p) => op!(reply::<SearchMessage>(
-                self.active().await?.search_message(p).await?
+                self.bound(bound).await?.search_message(p).await?
             )),
             Request::SearchPickRoom(p) => op!(reply::<SearchPickRoom>(
-                self.active().await?.search_pick_room(p).await?
+                self.bound(bound).await?.search_pick_room(p).await?
             )),
             Request::SearchForgetRoom(p) => op!(reply::<SearchForgetRoom>(
-                self.active().await?.search_forget_room(p).await?
+                self.bound(bound).await?.search_forget_room(p).await?
             )),
             Request::SearchReset(p) => op!(reply::<SearchReset>(
-                self.active().await?.search_reset(p).await?
+                self.bound(bound).await?.search_reset(p).await?
             )),
             Request::SearchSetIndexing(p) => op!(reply::<SearchSetIndexing>(
-                self.active().await?.search_set_indexing(p).await?
+                self.bound(bound).await?.search_set_indexing(p).await?
             )),
             Request::RoomCheckMembership(p) => op!({
-                let active = self.active().await?;
+                let active = self.bound(bound).await?;
                 let room_id = Active::room_id(&p.room_id)?;
                 active.check_room(&room_id).await?;
                 reply::<RoomCheckMembership>(())
             }),
             Request::NotificationsLocal(_) => op!(reply::<NotificationsLocal>(
-                self.active().await?.local_notifications().await
+                self.bound(bound).await?.local_notifications().await
             )),
             Request::NotificationsList(p) => op!(reply::<NotificationsList>(
-                self.active().await?.list_notifications(p).await?
+                self.bound(bound).await?.list_notifications(p).await?
             )),
             Request::NotificationsStillUnread(p) => op!(reply::<NotificationsStillUnread>(
-                self.active().await?.still_unread(p).await
+                self.bound(bound).await?.still_unread(p).await
             )),
             Request::NotificationsSetRules(p) => op!(reply::<NotificationsSetRules>(
                 self.set_unread_rules(p).await?
             )),
             Request::NotificationsMuteRoom(p) => op!(reply::<NotificationsMuteRoom>(
-                self.active().await?.mute_room(p).await?
+                self.bound(bound).await?.mute_room(p).await?
             )),
             Request::AccountSetData(p) => op!(reply::<AccountSetData>(
-                self.active().await?.set_account_data(p).await?
+                self.bound(bound).await?.set_account_data(p).await?
             )),
             Request::CryptoRecover(p) => op!(reply::<CryptoRecover>(
-                self.active().await?.recover(p).await?
+                self.bound(bound).await?.recover(p).await?
             )),
             Request::CryptoEnableRecovery(p) => op!(reply::<CryptoEnableRecovery>(
-                self.active().await?.enable_recovery(p).await?
+                self.bound(bound).await?.enable_recovery(p).await?
             )),
             Request::CryptoResetIdentity(p) => op!(reply::<CryptoResetIdentity>(
-                self.active().await?.reset_identity(p, asker).await?
+                self.bound(bound).await?.reset_identity(p, asker).await?
             )),
             Request::CryptoChangeRecoveryKey(p) => op!(reply::<CryptoChangeRecoveryKey>(
-                self.active().await?.change_recovery_key(p).await?
+                self.bound(bound).await?.change_recovery_key(p).await?
             )),
             Request::CryptoKeepRecoveryKey(p) => op!(reply::<CryptoKeepRecoveryKey>(
-                self.active().await?.keep_recovery_key(p).await?
+                self.bound(bound).await?.keep_recovery_key(p).await?
             )),
             Request::CryptoDropRecoveryKey(p) => op!(reply::<CryptoDropRecoveryKey>(
-                self.active().await?.drop_recovery_key(p).await?
+                self.bound(bound).await?.drop_recovery_key(p).await?
             )),
             Request::CryptoRequestDeviceVerification(p) => {
                 op!(reply::<CryptoRequestDeviceVerification>(
-                    self.active().await?.request_device_verification(p).await?,
+                    self.bound(bound)
+                        .await?
+                        .request_device_verification(p)
+                        .await?,
                 ))
             }
             Request::CryptoCancelReset(p) => op!(reply::<CryptoCancelReset>(
-                self.active().await?.cancel_reset(p).await?
+                self.bound(bound).await?.cancel_reset(p).await?
             )),
             Request::CryptoStagedRecoveryKey(_) => op!(reply::<CryptoStagedRecoveryKey>(
-                self.active().await?.staged_recovery_key().await?
+                self.bound(bound).await?.staged_recovery_key().await?
             )),
             Request::CryptoBackupDeletionPlan(_) => op!(reply::<CryptoBackupDeletionPlan>(
-                self.active().await?.backup_deletion_plan().await?,
+                self.bound(bound).await?.backup_deletion_plan().await?,
             )),
             Request::CryptoDeleteBackup(p) => op!(reply::<CryptoDeleteBackup>(
-                self.active().await?.delete_backup(p).await?
+                self.bound(bound).await?.delete_backup(p).await?
             )),
             Request::CryptoSetUpBackup(p) => op!(reply::<CryptoSetUpBackup>(
-                self.active().await?.set_up_backup(p).await?
+                self.bound(bound).await?.set_up_backup(p).await?
             )),
             Request::CryptoBackupInfo(_) => op!(reply::<CryptoBackupInfo>(
-                self.active().await?.backup_info().await?
+                self.bound(bound).await?.backup_info().await?
             )),
             Request::CryptoRestoreBackup(_) => op!(reply::<CryptoRestoreBackup>(
-                self.active().await?.restore_backup().await?
+                self.bound(bound).await?.restore_backup().await?
             )),
             Request::CryptoExportKeys(p) => op!(reply::<CryptoExportKeys>(
-                self.active().await?.export_keys(p, &self.host).await?
+                self.bound(bound).await?.export_keys(p, &self.host).await?
             )),
             Request::CryptoImportKeys(p) => op!({
                 let file =
@@ -1454,82 +1609,85 @@ impl Inner {
                         BackendError::not_found("the host does not have this file")
                     })?;
                 reply::<CryptoImportKeys>(
-                    self.active()
+                    self.bound(bound)
                         .await?
                         .import_keys(p, file, &self.host)
                         .await?,
                 )
             }),
             Request::VerificationRequest(p) => op!(reply::<VerificationRequest>(
-                self.active().await?.request_verification(p).await?
+                self.bound(bound).await?.request_verification(p).await?
             )),
             Request::VerificationRequestUser(p) => op!(reply::<VerificationRequestUser>(
-                self.active().await?.request_user_verification(p).await?,
+                self.bound(bound)
+                    .await?
+                    .request_user_verification(p)
+                    .await?,
             )),
             Request::UserVerificationOf(p) => op!(reply::<UserVerificationOf>(
-                self.active().await?.user_verification(p).await?
+                self.bound(bound).await?.user_verification(p).await?
             )),
             Request::VerificationAccept(p) => op!(reply::<VerificationAccept>(
-                self.active().await?.accept_verification(p).await?
+                self.bound(bound).await?.accept_verification(p).await?
             )),
             Request::VerificationStartSas(p) => op!(reply::<VerificationStartSas>(
-                self.active().await?.start_sas_verification(p).await?
+                self.bound(bound).await?.start_sas_verification(p).await?
             )),
             Request::VerificationScan(p) => op!(reply::<VerificationScan>(
-                self.active().await?.scan_verification(p).await?
+                self.bound(bound).await?.scan_verification(p).await?
             )),
             Request::VerificationConfirm(p) => op!(reply::<VerificationConfirm>(
-                self.active().await?.confirm_verification(p).await?
+                self.bound(bound).await?.confirm_verification(p).await?
             )),
             Request::VerificationCancel(p) => op!(reply::<VerificationCancel>(
-                self.active().await?.cancel_verification(p).await?
+                self.bound(bound).await?.cancel_verification(p).await?
             )),
             Request::DevicesRename(p) => op!(reply::<DevicesRename>(
-                self.active().await?.rename_device(p).await?
+                self.bound(bound).await?.rename_device(p).await?
             )),
             Request::DevicesDelete(p) => op!(reply::<DevicesDelete>(
-                self.active().await?.delete_devices(p, asker).await?
+                self.bound(bound).await?.delete_devices(p, asker).await?
             )),
             // Goes through `Account::request`, which knows who asked.
             Request::MediaUpload(_) | Request::MediaCancelUpload(_) => {
                 op!(Err(BackendError::internal("an upload went astray")))
             }
             Request::ProfileSetDisplayName(p) => op!({
-                let name = self.active().await?.set_display_name(p).await?;
+                let name = self.bound(bound).await?.set_display_name(p).await?;
                 self.update_summary(|s| s.display_name = name);
                 reply::<ProfileSetDisplayName>(())
             }),
             Request::ProfileSetAvatar(p) => op!({
-                let url = self.active().await?.set_avatar(p).await?;
+                let url = self.bound(bound).await?.set_avatar(p).await?;
                 self.update_summary(|s| s.avatar_url = url);
                 reply::<ProfileSetAvatar>(())
             }),
             Request::UserRoomsOf(p) => op!(reply::<UserRoomsOf>(
-                self.active().await?.user_rooms(p).await?
+                self.bound(bound).await?.user_rooms(p).await?
             )),
             Request::UserIgnore(p) => op!(reply::<UserIgnore>(
-                self.active().await?.ignore(p, true).await?
+                self.bound(bound).await?.ignore(p, true).await?
             )),
             Request::UserUnignore(p) => op!(reply::<UserUnignore>(
-                self.active().await?.ignore(p, false).await?
+                self.bound(bound).await?.ignore(p, false).await?
             )),
             Request::HomeserverFeaturesOf(_) => op!(reply::<HomeserverFeaturesOf>(
-                self.active().await?.homeserver_features().await?
+                self.bound(bound).await?.homeserver_features().await?
             )),
             Request::RawRequest(p) => op!(reply::<RawRequest>(
-                self.active().await?.raw_request(p).await?
+                self.bound(bound).await?.raw_request(p).await?
             )),
             Request::CallFromWidget(p) => op!(reply::<CallFromWidget>(
-                self.active()
+                self.bound(bound)
                     .await?
                     .call_from_widget(p, asker.connection())
                     .await?,
             )),
             Request::CallDecline(p) => op!(reply::<CallDecline>(
-                self.active().await?.call_decline(p).await?
+                self.bound(bound).await?.call_decline(p).await?
             )),
             Request::CallTransports(_) => op!(reply::<CallTransports>(
-                self.active().await?.rtc_transports().await?
+                self.bound(bound).await?.rtc_transports().await?
             )),
 
             other => op!(Err(BackendError::bad_request(format!(
@@ -1539,8 +1697,13 @@ impl Inner {
         }
     }
 
-    async fn stream(self: &Arc<Self>, subscribe: Subscribe, emitter: &Emitter) -> Result<()> {
-        let active = &self.active().await?;
+    async fn stream(
+        self: &Arc<Self>,
+        subscribe: Subscribe,
+        emitter: &Emitter,
+        bound: &Bound,
+    ) -> Result<()> {
+        let active = &self.bound(bound).await?;
         let run: Boxed<'_, Result<()>> = match subscribe {
             Subscribe::SessionStream(_) => work(move || active.session_stream(emitter)),
             Subscribe::KeyBackupStream(_) => work(move || active.key_backup_stream(emitter)),
@@ -1650,11 +1813,14 @@ mod tests {
             .app;
         let account = super::AccountBackend::new(host, "slot", app);
         let conn = crate::Connection::new(Arc::new(|_| {}));
+        let bound = account.inner.bind(None);
         let task = super::command(
             account.inner.clone(),
             conn.clone(),
             1,
             Request::AuthLogout(Empty {}),
+            bound.clone(),
+            None,
         );
         let spawned = std::mem::size_of_val(&task);
         assert!(

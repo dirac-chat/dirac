@@ -190,9 +190,10 @@ impl Host for HeldHost {
     async fn set_media_session(
         &self,
         slot: &str,
+        sign_in: Option<&str>,
         session: Option<MediaSession>,
     ) -> Result<(), String> {
-        self.dir.set_media_session(slot, session).await
+        self.dir.set_media_session(slot, sign_in, session).await
     }
 
     async fn take_file(&self, id: &str) -> Option<Vec<u8>> {
@@ -411,6 +412,7 @@ impl Ui {
             Up::Req {
                 id,
                 account: account.map(str::to_owned),
+                sign_in: None,
                 method: C::NAME.to_owned(),
                 params: serde_json::to_value(params).unwrap(),
             },
@@ -447,6 +449,7 @@ impl Ui {
             Up::Req {
                 id,
                 account: account.map(str::to_owned),
+                sign_in: None,
                 method: C::NAME.to_owned(),
                 params: serde_json::to_value(params).unwrap(),
             },
@@ -539,6 +542,7 @@ impl Ui {
             Up::Sub {
                 id,
                 account: account.map(str::to_owned),
+                sign_in: None,
                 stream: S::NAME.to_owned(),
                 params: serde_json::to_value(params).unwrap(),
             },

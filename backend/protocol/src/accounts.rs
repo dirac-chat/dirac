@@ -16,6 +16,14 @@ pub struct AccountSummary {
     /// Names the account's stores, and on the web its worker. Stable from
     /// before login, never reused after logout.
     pub slot: String,
+    /// The sign-in the account runs, or the one being cleaned up: an opaque
+    /// ID minted when the homeserver handed the session out, never used for
+    /// another. What a view keeps for an account belongs to one sign-in, and
+    /// a command or stream that names one (`signIn` on the envelope) is
+    /// refused once it is over. None without a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sign_in: Option<String>,
     pub phase: AccountPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
