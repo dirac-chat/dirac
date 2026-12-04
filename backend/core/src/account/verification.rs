@@ -227,26 +227,25 @@ fn flow_key(request: &VerificationRequest) -> FlowKey {
     )
 }
 
-/// The verifications followed so far, for as long as they could be answered:
-/// a flow ID names one of them only, so that the commands and the UIs, which
-/// name a verification by its flow ID, never act on another one that took
-/// the same ID, from another user or through another room.
-struct FlowIds(Remembered<FlowKey>);
+/// The verifications followed in this session: a flow ID names one of them
+/// only, for as long as the session lasts, so that the commands and the UIs,
+/// which name a verification by its flow ID, never act on another one that
+/// took the same ID, from another user or through another room. The other
+/// one is not followed: a flow ID is chosen at random, or is the event ID of
+/// the request, so only someone who copies one takes it.
+struct FlowIds(HashMap<String, FlowKey>);
 
 impl FlowIds {
     /// Takes the flow ID of `key` for it, unless another verification has
     /// it. Says whether it is the key's.
     fn claim(&mut self, key: FlowKey) -> bool {
-        if self
-            .0
-            .current()
-            .iter()
-            .any(|known| known.0 == key.0 && *known != key)
-        {
-            return false;
+        match self.0.get(&key.0) {
+            Some(known) => *known == key,
+            None => {
+                self.0.insert(key.0.clone(), key);
+                true
+            }
         }
-        self.0.insert(key, now() + REQUEST_LIFETIME);
-        true
     }
 }
 
@@ -461,6 +460,10 @@ impl Verified {
 
 /// The SDK's handles on the verification under way.
 struct Flow {
+    /// Which flow installed in this session it is, counting from one: a
+    /// command that waited on the network checks that the flow it acted for
+    /// is still the one under way.
+    installed: u64,
     request: VerificationRequest,
     sas: Option<SasVerification>,
     /// The verification by QR code under way, with its code's content to
@@ -529,6 +532,8 @@ impl Flow {
 pub(crate) struct Verifications {
     state: watch::Sender<Option<Verification>>,
     flow: Mutex<Option<Flow>>,
+    /// How many flows were installed in `flow` so far, see `Flow::installed`.
+    installs: std::sync::atomic::AtomicU64,
     /// Told when a verification went through: the device list changed.
     done: tokio::sync::broadcast::Sender<()>,
     /// The account, once it is running, for the rooms verifications go
@@ -561,13 +566,14 @@ impl Verifications {
         Arc::new(Self {
             state: watch::channel(None).0,
             flow: Mutex::new(None),
+            installs: Default::default(),
             done,
             active: OnceLock::new(),
             joins_looked_at: Mutex::new(Remembered::new()),
             requests_handed: Mutex::new(Remembered::new()),
             look_again: Mutex::new(Remembered::new()),
             shown: Mutex::new(Shown(Remembered::new())),
-            flow_ids: Mutex::new(FlowIds(Remembered::new())),
+            flow_ids: Mutex::new(FlowIds(HashMap::new())),
             answers_read: Mutex::new(Remembered::new()),
         })
     }
@@ -970,25 +976,75 @@ impl Verifications {
     /// Makes a request the account's verification and reports on it until
     /// it is over.
     fn follow(self: &Arc<Self>, request: VerificationRequest, incoming: bool, can_scan: bool) {
-        self.follow_from(request, incoming, can_scan, false, None);
+        self.follow_from(request, incoming, can_scan, false, None, None);
     }
 
     /// `follow` for a request the SDK announced, see `Shown::admit`.
     fn follow_announced_request(self: &Arc<Self>, request: VerificationRequest) {
-        self.follow_from(request, true, false, true, None);
+        self.follow_from(request, true, false, true, None, None);
     }
 
-    /// `follow` for a request this device sent to one other device of the
-    /// account, `asked`.
-    fn follow_sent_to(
+    /// The flow under way, as `Flow::installed` counts it, for a request this
+    /// device is about to send to take its place, see `follow_asked`: zero
+    /// for none. With `replaces`, the flow the UI showed, which the new
+    /// request replaces, is given up on, if it is still the one in place,
+    /// and on no other. Fails `not_found` when another one is in place: the
+    /// UI showed an older one, and the new request would push the current
+    /// one aside.
+    async fn give_up_for(&self, replaces: Option<&str>) -> Result<u64> {
+        let (reserved, previous) = {
+            let flow = self.flow.lock().unwrap();
+            let reserved = flow.as_ref().map_or(0, |flow| flow.installed);
+            match (replaces, flow.as_ref()) {
+                (None, _) => (reserved, None),
+                (Some(replaces), Some(flow)) if flow.request.flow_id() == replaces => {
+                    (reserved, (!flow.over()).then(|| flow.request.clone()))
+                }
+                (Some(_), _) => {
+                    return Err(BackendError::not_found(
+                        "another verification is under way now",
+                    ));
+                }
+            }
+        };
+        if let Some(previous) = previous {
+            previous
+                .cancel()
+                .await
+                .context("cancelling the verification asked again")?;
+        }
+        Ok(reserved)
+    }
+
+    /// `follow` for a request this device sent, to one other device of the
+    /// account, `asked`, or else to the account or another user, in the
+    /// place of the flow `give_up_for` found, `reserved`. Fails `not_found`
+    /// if another flow came in place meanwhile, such as a request from
+    /// another device: the request just sent is cancelled then, and the flow
+    /// in place stays.
+    fn follow_asked(
         self: &Arc<Self>,
         request: VerificationRequest,
         can_scan: bool,
-        asked: OwnedDeviceId,
-    ) {
-        self.follow_from(request, false, can_scan, false, Some(asked));
+        asked: Option<OwnedDeviceId>,
+        reserved: u64,
+    ) -> Result<()> {
+        if self.follow_from(request.clone(), false, can_scan, false, asked, Some(reserved)) {
+            return Ok(());
+        }
+        self.keep(spawn(async move {
+            if let Err(error) = request.cancel().await {
+                tracing::debug!(%error, "could not cancel a request another one overtook");
+            }
+        }));
+        Err(BackendError::not_found(
+            "another verification is under way now",
+        ))
     }
 
+    /// Installs the request as the flow under way, and follows it, unless
+    /// it is not to be: see the checks below and, for one this device sent,
+    /// `follow_asked`. Says whether it did.
     fn follow_from(
         self: &Arc<Self>,
         request: VerificationRequest,
@@ -996,7 +1052,8 @@ impl Verifications {
         can_scan: bool,
         announced: bool,
         asked_device: Option<OwnedDeviceId>,
-    ) {
+        reserved: Option<u64>,
+    ) -> bool {
         // Another device of the account may have answered it already, which
         // ends it in the SDK, whether it is shown here or not, also while the
         // user is busy with another verification.
@@ -1008,7 +1065,14 @@ impl Verifications {
             // A verification the user is in the middle of is not pushed
             // aside by another device, or another user, asking.
             if incoming && flow.as_ref().is_some_and(Flow::engaged) {
-                return;
+                return false;
+            }
+            // A request this device sent takes the place of the flow it was
+            // sent for, and of no other that came meanwhile.
+            if let Some(reserved) = reserved
+                && flow.as_ref().map_or(0, |flow| flow.installed) != reserved
+            {
+                return false;
             }
             // A flow ID another verification has is not taken for this one.
             if !self.flow_ids.lock().unwrap().claim(flow_key(&request)) {
@@ -1016,7 +1080,7 @@ impl Verifications {
                     flow_id = request.flow_id(),
                     "a verification came with the flow ID of another one; ignoring it"
                 );
-                return;
+                return false;
             }
             // The sync and the look through a joined room's latest events
             // can both bring the same request; it is followed once.
@@ -1025,14 +1089,14 @@ impl Verifications {
                     .as_ref()
                     .is_some_and(|flow| same_flow(&flow.request, &request))
             {
-                return;
+                return false;
             }
             if incoming {
                 // One cancelled or done before it could be shown asks
                 // nothing, nor one another device of the account took up or
                 // ended, which the SDK ended.
                 if request.is_cancelled() || request.is_done() {
-                    return;
+                    return false;
                 }
                 let key = (
                     request.other_user_id().to_owned(),
@@ -1045,7 +1109,7 @@ impl Verifications {
                         .unwrap()
                         .admit(key, sent_at(&request), announced, displayed);
                 if !admitted {
-                    return;
+                    return false;
                 }
             }
             // A request it replaces, ours waiting for an answer or an older
@@ -1062,7 +1126,12 @@ impl Verifications {
                     }
                 }));
             }
+            let installed = self
+                .installs
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
             *flow = Some(Flow {
+                installed,
                 request: request.clone(),
                 sas: None,
                 qr: None,
@@ -1165,6 +1234,7 @@ impl Verifications {
                 }
             }
         }));
+        true
     }
 
     /// Has the account's end stop `task`, which holds what a verification
@@ -1529,7 +1599,8 @@ impl Verifications {
         self.state.send_if_modified(|state| match state {
             Some(verification)
                 if verification.flow_id == request.flow_id()
-                    && verification.other_user_id == request.other_user_id().as_str() =>
+                    && verification.other_user_id == request.other_user_id().as_str()
+                    && verification.room_id.as_deref() == request.room_id().map(|id| id.as_str()) =>
             {
                 let before = verification.clone();
                 change(verification);
@@ -1619,6 +1690,10 @@ fn cancel_reason(code: &CancelCode) -> Option<&'static str> {
             "What one device sent did not match what it announced. Try again, and if it \
              happens again, do not trust that device."
         }
+        // The SDK's code for a result one side could not save.
+        code if code.as_str() == "chat.dirac.store_failed" => {
+            "One device could not save the result. Nothing was verified. Try again."
+        }
         _ => return None,
     })
 }
@@ -1666,7 +1741,9 @@ impl Active {
             })?
             .ok_or_else(|| BackendError::not_found("the account has no identity to verify with"))?;
 
-        self.give_up_verification(params.replaces.as_deref())
+        let reserved = self
+            .verifications
+            .give_up_for(params.replaces.as_deref())
             .await?;
         let request = identity
             .request_verification_with_methods(methods(params.can_scan))
@@ -1674,37 +1751,8 @@ impl Active {
             .map_err(|error| {
                 BackendError::internal(format!("asking the other devices: {error}"))
             })?;
-        self.verifications.follow(request, false, params.can_scan);
-        Ok(())
-    }
-
-    /// Asking again gives up on the verification the UI showed, `replaces`,
-    /// if it is still the one under way, and on no other. Fails `not_found`
-    /// when another one is under way: the UI showed an older one, and the
-    /// new request would push the current one aside while it goes on.
-    async fn give_up_verification(&self, replaces: Option<&str>) -> Result<()> {
-        let Some(replaces) = replaces else {
-            return Ok(());
-        };
-        let previous = {
-            let flow = self.verifications.flow.lock().unwrap();
-            match flow.as_ref().filter(|flow| !flow.over()) {
-                Some(flow) if flow.request.flow_id() == replaces => Some(flow.request.clone()),
-                Some(_) => {
-                    return Err(BackendError::not_found(
-                        "another verification is under way now",
-                    ));
-                }
-                None => None,
-            }
-        };
-        if let Some(previous) = previous {
-            previous
-                .cancel()
-                .await
-                .context("cancelling the verification asked again")?;
-        }
-        Ok(())
+        self.verifications
+            .follow_asked(request, params.can_scan, None, reserved)
     }
 
     fn other_user(&self, user_id: &str) -> Result<OwnedUserId> {
@@ -1733,14 +1781,16 @@ impl Active {
             .await
             .context("fetching the user's keys")?
             .ok_or_else(|| BackendError::not_found("the user has no identity to verify"))?;
-        self.give_up_verification(params.replaces.as_deref())
+        let reserved = self
+            .verifications
+            .give_up_for(params.replaces.as_deref())
             .await?;
         let request = identity
             .request_verification_with_methods(methods(params.can_scan))
             .await
             .map_err(|error| BackendError::internal(format!("asking the user: {error}")))?;
-        self.verifications.follow(request, false, params.can_scan);
-        Ok(())
+        self.verifications
+            .follow_asked(request, params.can_scan, None, reserved)
     }
 
     /// Asks one other device of the account to verify with this one.
@@ -1761,15 +1811,16 @@ impl Active {
             .await
             .map_err(|error| BackendError::internal(format!("reading the device: {error}")))?
             .ok_or_else(|| BackendError::not_found("the device has no encryption keys"))?;
-        self.give_up_verification(params.replaces.as_deref())
+        let reserved = self
+            .verifications
+            .give_up_for(params.replaces.as_deref())
             .await?;
         let request = device
             .request_verification_with_methods(methods(params.can_scan))
             .await
             .map_err(|error| BackendError::internal(format!("asking the device: {error}")))?;
         self.verifications
-            .follow_sent_to(request, params.can_scan, device_id);
-        Ok(())
+            .follow_asked(request, params.can_scan, Some(device_id), reserved)
     }
 
     /// Whether the account vouches for a user's identity, read again
@@ -1945,10 +1996,13 @@ impl Active {
 
     pub(super) async fn cancel_verification(&self, params: CancelVerificationParams) -> Result<()> {
         let handles = self.verifications.request(&params.flow_id)?;
+        // The method under way cancels, and a cancel repeated after the first
+        // one may not have reached the other side sends that one again: the
+        // method and the request each remember the cancel they sent.
         match (handles.sas, handles.qr) {
             (Some(sas), _) if params.mismatch => sas.mismatch().await,
             (Some(sas), _) => sas.cancel().await,
-            (None, Some(qr)) if !qr.is_done() && !qr.is_cancelled() => qr.cancel().await,
+            (None, Some(qr)) if !qr.is_done() => qr.cancel().await,
             _ => handles.request.cancel().await,
         }
         .context("cancelling the verification")
@@ -2226,6 +2280,13 @@ mod tests {
         let mut v = shown(VerificationPhase::Compare);
         cancelled_with(&mut v, &CancelCode::KeyMismatch, false);
         assert!(v.keys_mismatched);
+
+        let mut v = shown(VerificationPhase::Compare);
+        cancelled_with(&mut v, &CancelCode::from("chat.dirac.store_failed"), true);
+        assert_eq!(
+            v.cancel_reason.as_deref(),
+            Some("One device could not save the result. Nothing was verified. Try again.")
+        );
     }
 
     /// The answers to a request are read from the homeserver's relations of
@@ -2291,6 +2352,100 @@ mod tests {
             .map(|(event, _)| event.event_id().to_owned())
             .collect();
         assert_eq!(read, vec![event_id!("$first").to_owned()]);
+    }
+
+    /// A flow ID names one verification for the whole session, however many
+    /// came since and however long ago: another user's request with it, or
+    /// one through another room or none, is not followed, so a command naming
+    /// the ID never reaches it.
+    #[test]
+    fn a_flow_id_names_one_verification_for_the_session() {
+        let bob = user_id!("@bob:example.org").to_owned();
+        let mut ids = FlowIds(HashMap::new());
+        let first: FlowKey = (
+            "$first".to_owned(),
+            bob.clone(),
+            Some(room_id!("!dm:example.org").to_owned()),
+        );
+        assert!(ids.claim(first.clone()));
+        for n in 0..REMEMBERED + 10 {
+            assert!(ids.claim((format!("flow{n}"), user_id!("@carol:example.org").to_owned(), None)));
+        }
+        assert!(ids.claim(first), "the same verification keeps its ID");
+        assert!(
+            !ids.claim(("$first".to_owned(), user_id!("@eve:example.org").to_owned(), None)),
+            "another user does not take it"
+        );
+        assert!(
+            !ids.claim(("$first".to_owned(), bob, None)),
+            "nor the same user from device to device"
+        );
+    }
+
+    /// Asking again waits on the network. A request from another device that
+    /// comes in place meanwhile stays shown, and the request just sent for
+    /// the flow given up on is cancelled rather than shown over it. Asking
+    /// again for a flow no longer in place fails, also when the one in place
+    /// ended, and a command naming the flow given up on acts on nothing.
+    #[tokio::test]
+    async fn a_request_asked_again_leaves_one_that_came_meanwhile() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        server.mock_crypto_endpoints_preset().await;
+        server
+            .mock_send_to_device()
+            .expect_any_access_token()
+            .ok()
+            .mount()
+            .await;
+        let (alice, bob) = server.set_up_alice_and_bob_for_encryption().await;
+        let device = alice
+            .encryption()
+            .get_device(bob.user_id().unwrap(), bob.device_id().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let verifications = Verifications::new(tokio::sync::broadcast::channel(1).0);
+
+        let shown = device.request_verification().await.unwrap();
+        verifications
+            .follow_asked(shown.clone(), false, None, 0)
+            .unwrap();
+
+        let reserved = verifications
+            .give_up_for(Some(shown.flow_id()))
+            .await
+            .unwrap();
+        assert!(shown.is_cancelled(), "the flow asked again is given up on");
+        let came = device.request_verification().await.unwrap();
+        verifications.follow(came.clone(), true, false);
+        let again = device.request_verification().await.unwrap();
+        assert!(
+            verifications
+                .follow_asked(again.clone(), false, None, reserved)
+                .is_err()
+        );
+
+        let state = verifications.state.borrow().clone().unwrap();
+        assert_eq!(state.flow_id, came.flow_id(), "the one that came stays shown");
+        for _ in 0..50 {
+            if again.is_cancelled() {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert!(again.is_cancelled(), "the request just sent is cancelled");
+        assert!(verifications.request(shown.flow_id()).is_err());
+
+        came.cancel().await.unwrap();
+        assert!(
+            verifications
+                .give_up_for(Some(shown.flow_id()))
+                .await
+                .is_err(),
+            "the flow in place ended, but it is not the one asked again"
+        );
     }
 
     #[test]
