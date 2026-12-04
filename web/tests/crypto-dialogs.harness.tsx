@@ -100,6 +100,14 @@ const api = {
   },
   /** Whether the page asked for a new reset. */
   resetAsked: false,
+  /**
+   * Signs out and in again: the verification dialog of the session goes,
+   * with the verification it showed, and the new session's comes.
+   */
+  replaceSession() {
+    verification.set(null);
+    nextSession();
+  },
 };
 
 declare global {
@@ -135,13 +143,17 @@ function Closable({ children }: { children: (close: () => void) => React.ReactNo
   return <>{children(() => setOpen(false))}</>;
 }
 
+let nextSession: () => void = () => undefined;
+
 function Page() {
+  const [generation, setGeneration] = useState(0);
+  nextSession = () => setGeneration((current) => current + 1);
   if (view === 'reset') return <ResetNotice />;
   if (view === 'finish') return <Closable>{(close) => <FinishReset onClose={close} />}</Closable>;
   if (view === 'delete') {
     return <Closable>{(close) => <DeleteMessageBackup onClose={close} />}</Closable>;
   }
-  return <DeviceVerification />;
+  return <DeviceVerification key={generation} />;
 }
 
 createRoot(document.getElementById('root') as HTMLElement).render(

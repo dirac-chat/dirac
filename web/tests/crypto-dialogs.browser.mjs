@@ -3,8 +3,9 @@
 // (`crypto-dialogs.harness.tsx`) plays the backend and holds each answer
 // until this suite gives it, so that the stream can change in between:
 //
-// - an answer to one verification that arrives once another one is shown
-//   neither shows its failure nor is tried again on the new one;
+// - an answer to one verification that arrives once another one is shown,
+//   or once the session was signed out and in again, neither shows its
+//   failure nor is tried again on the new one;
 // - asking again a device asked alone asks it, and no other;
 // - a cancel that ended the verification here but did not reach the other
 //   side says so and can be sent again; one that ended by taking too long
@@ -100,6 +101,26 @@ try {
     (await callsOf(verify, 'verification.accept')).map((params) => params.flowId),
     ['flow-a', 'flow-b']
   );
+
+  // --- Signing out while an answer is held, and in again: the old answer
+  // shows nothing in the new session, even for a request with the same ID,
+  // and is not tried again there.
+  const relogin = await open('verification');
+  await show(relogin, shown({ flowId: 'flow-s', incoming: true }));
+  await relogin.getByRole('button', { name: 'Accept' }).click(PATIENCE);
+  await waitingFor(relogin, 'verification.accept');
+  await relogin.evaluate(() => window.cryptoDialogs.replaceSession());
+  await show(relogin, shown({ flowId: 'flow-s', incoming: true }));
+  await relogin.getByRole('button', { name: 'Accept' }).waitFor(PATIENCE);
+  await answer(relogin, 'verification.accept', null, NETWORK);
+  await relogin.waitForFunction(() => window.mockBackend.answered() > 0);
+  await relogin.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+  );
+  assert.equal(await relogin.getByTestId('verification-failure').count(), 0);
+  assert.equal(await relogin.getByRole('button', { name: 'Try Again' }).count(), 0);
+  assert.equal(await relogin.getByRole('button', { name: 'Accept' }).isEnabled(), true);
+  assert.equal((await callsOf(relogin, 'verification.accept')).length, 1);
 
   // --- Asking again a device that was asked alone.
   await show(verify, shown({ flowId: 'flow-c', askedDevice: 'ASKEDDEVICE' }));
@@ -242,7 +263,7 @@ try {
     { version: '4', publicKey: 'backup-public-key' },
   ]);
 
-  for (const page of [verify, reset, finish, stalled, replaced, unreadable, reread]) {
+  for (const page of [verify, relogin, reset, finish, stalled, replaced, unreadable, reread]) {
     assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   }
   assert.deepEqual(errors, []);
