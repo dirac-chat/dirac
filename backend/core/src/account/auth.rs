@@ -214,19 +214,29 @@ fn revoke_patience(homeserver: &str) -> std::time::Duration {
 
 /// Ends a session on the homeserver from a client of its own that stores
 /// nothing. A session the homeserver no longer knows counts as ended; one
-/// it does not answer for within `REVOKE_PATIENCE` does not.
-async fn end_session(host: &dyn Host, homeserver: &str, session: MatrixSession) -> Result<()> {
-    let patience = revoke_patience(homeserver);
-    matrix_sdk::timeout::timeout(end_session_now(host, homeserver, session), patience)
-        .await
-        .unwrap_or_else(|_| {
-            Err(BackendError::internal(
-                "ending the session: the homeserver did not answer in time",
-            ))
-        })
+/// it does not answer for within `REVOKE_PATIENCE` does not. With a failure
+/// comes the session as the homeserver now knows it when the attempt
+/// refreshed its tokens (the old refresh token no longer works), for the
+/// next attempt.
+async fn end_session(
+    host: &dyn Host,
+    homeserver: &str,
+    session: MatrixSession,
+) -> (Result<()>, Option<MatrixSession>) {
+    match end_session_with(host, homeserver, session).await {
+        Ok(()) => (Ok(()), None),
+        Err(not_ended) => {
+            let (error, latest) = *not_ended;
+            (Err(error), latest)
+        }
+    }
 }
 
-async fn end_session_now(host: &dyn Host, homeserver: &str, session: MatrixSession) -> Result<()> {
+async fn end_session_with(
+    host: &dyn Host,
+    homeserver: &str,
+    session: MatrixSession,
+) -> std::result::Result<(), Box<(BackendError, Option<MatrixSession>)>> {
     let builder = Client::builder()
         .homeserver_url(homeserver)
         // An access token that has run out is refreshed, not taken as the
@@ -234,20 +244,42 @@ async fn end_session_now(host: &dyn Host, homeserver: &str, session: MatrixSessi
         .handle_refresh_tokens();
     #[cfg(not(target_family = "wasm"))]
     let builder = {
-        crate::transport::check(homeserver)?;
-        crate::transport::configure(builder, host.proxy())?
+        crate::transport::check(homeserver).map_err(|error| Box::new((error, None)))?;
+        crate::transport::configure(builder, host.proxy())
+            .map_err(|error| Box::new((error, None)))?
     };
     #[cfg(target_family = "wasm")]
     let _ = host;
-    let client = builder.build().await.context("ending the session")?;
-    client
-        .restore_session(session)
+    let client = builder
+        .build()
         .await
-        .context("ending the session")?;
-    match client.logout().await.context("ending the session") {
-        Err(error) if !already_ended(&error) => Err(error),
-        _ => Ok(()),
-    }
+        .context("ending the session")
+        .map_err(|error| Box::new((error, None)))?;
+    let ending = async {
+        client
+            .restore_session(session.clone())
+            .await
+            .context("ending the session")?;
+        match client.logout().await.context("ending the session") {
+            Err(error) if !already_ended(&error) => Err(error),
+            _ => Ok(()),
+        }
+    };
+    let patience = revoke_patience(homeserver);
+    matrix_sdk::timeout::timeout(ending, patience)
+        .await
+        .unwrap_or_else(|_| {
+            Err(BackendError::internal(
+                "ending the session: the homeserver did not answer in time",
+            ))
+        })
+        .map_err(|error| {
+            let latest = client.matrix_auth().session().filter(|latest| {
+                latest.tokens.access_token != session.tokens.access_token
+                    || latest.tokens.refresh_token != session.tokens.refresh_token
+            });
+            Box::new((error, latest))
+        })
 }
 
 /// How long erasing a session waits for a write of it under way (a
@@ -310,8 +342,37 @@ pub async fn stored_never_reached(host: &dyn Host, slot: &str) -> bool {
     )
 }
 
+/// The entries of a slot's record of sessions to end, as stored. One that
+/// is not a stored session (damaged, or written by another version) is kept
+/// as it is, and a record that is not a list is kept whole as one entry:
+/// each may still name a session this device owes an end, so none is ever
+/// dropped unread.
+fn unended_entries(json: Option<String>) -> Vec<serde_json::Value> {
+    match json {
+        None => Vec::new(),
+        Some(json) => serde_json::from_str::<Vec<serde_json::Value>>(&json)
+            .unwrap_or_else(|_| vec![serde_json::Value::String(json)]),
+    }
+}
+
+fn unended_session(entry: &serde_json::Value) -> Option<StoredSession> {
+    serde_json::from_value(entry.clone()).ok()
+}
+
+async fn save_unended(host: &dyn Host, key: &str, entries: &[serde_json::Value]) -> Result<()> {
+    if entries.is_empty() {
+        host.remove(key).await
+    } else {
+        let json = serde_json::to_string(entries).context("recording the sessions to end")?;
+        host.save(key, &json).await
+    }
+    .context("recording the sessions to end")
+}
+
 /// Records a session the homeserver was not told had ended, to try again;
-/// not one whose homeserver is never reached, which no retry would end.
+/// not one whose homeserver is never reached, which no retry would end. It
+/// replaces an entry of the same device: the latest tokens are the ones
+/// that work.
 async fn keep_unended(host: &dyn Host, slot: &str, session: StoredSession) -> Result<()> {
     if never_reached(&session.homeserver) {
         tracing::warn!("a session whose homeserver this device does not reach is not ended");
@@ -319,22 +380,15 @@ async fn keep_unended(host: &dyn Host, slot: &str, session: StoredSession) -> Re
     }
     let _turn = UNENDED.lock().await;
     let key = unended_key(slot);
-    let mut sessions: Vec<StoredSession> = match host
-        .load(&key)
-        .await
-        .context("reading the sessions to end")?
-    {
-        Some(json) => serde_json::from_str(&json).unwrap_or_default(),
-        None => Vec::new(),
-    };
+    let mut entries = unended_entries(
+        host.load(&key)
+            .await
+            .context("reading the sessions to end")?,
+    );
     let device = session_device(&session);
-    if !sessions.iter().any(|s| session_device(s) == device) {
-        sessions.push(session);
-    }
-    let json = serde_json::to_string(&sessions).context("recording a session to end")?;
-    host.save(&key, &json)
-        .await
-        .context("recording a session to end")
+    entries.retain(|entry| unended_session(entry).is_none_or(|s| session_device(&s) != device));
+    entries.push(serde_json::to_value(&session).context("recording a session to end")?);
+    save_unended(host, &key, &entries).await
 }
 
 /// The device a stored session is.
@@ -343,7 +397,9 @@ fn session_device(stored: &StoredSession) -> String {
     format!("{} {}", session.meta.user_id, session.meta.device_id)
 }
 
-/// Drops a session from the ones to end: the homeserver took its end.
+/// Drops a session from the ones to end: the homeserver took its end. Only
+/// the very entry that was ended goes, not a newer one of the same device
+/// recorded meanwhile.
 async fn forget_unended(host: &dyn Host, slot: &str, session: &StoredSession) -> Result<()> {
     let _turn = UNENDED.lock().await;
     let key = unended_key(slot);
@@ -354,19 +410,30 @@ async fn forget_unended(host: &dyn Host, slot: &str, session: &StoredSession) ->
     else {
         return Ok(());
     };
-    let device = session_device(session);
-    let left: Vec<StoredSession> = serde_json::from_str::<Vec<StoredSession>>(&json)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|s| session_device(s) != device)
-        .collect();
-    if left.is_empty() {
-        host.remove(&key).await
-    } else {
-        let json = serde_json::to_string(&left).context("recording the sessions to end")?;
-        host.save(&key, &json).await
+    let ended = serde_json::to_value(session).context("recording the sessions to end")?;
+    let mut entries = unended_entries(Some(json));
+    entries.retain(|entry| *entry != ended);
+    save_unended(host, &key, &entries).await
+}
+
+/// Records the session a failed attempt to end `stored` left, when the
+/// attempt refreshed its tokens.
+async fn keep_refreshed(
+    host: &dyn Host,
+    slot: &str,
+    stored: &StoredSession,
+    latest: Option<MatrixSession>,
+) {
+    let Some(latest) = latest else {
+        return;
+    };
+    let refreshed = StoredSession {
+        auth: StoredAuth::Matrix(latest),
+        ..stored.clone()
+    };
+    if let Err(error) = keep_unended(host, slot, refreshed).await {
+        tracing::warn!(%error, "could not record the refreshed session to end");
     }
-    .context("recording the sessions to end")
 }
 
 /// Deletes the stores of a slot this backend may delete: all of them where
@@ -472,13 +539,14 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
             // part way, the device is signed out later.
             keep_unended(host, slot, stored.clone()).await?;
             match end_session(host, &stored.homeserver, session.clone()).await {
-                Ok(()) => {
+                (Ok(()), _) => {
                     if let Err(error) = forget_unended(host, slot, stored).await {
                         tracing::warn!(%error, "could not record that the session ended");
                     }
                 }
-                Err(error) => {
+                (Err(error), latest) => {
                     tracing::warn!(%error, "could not end the stored session");
+                    keep_refreshed(host, slot, stored, latest).await;
                     ended = false;
                 }
             }
@@ -550,55 +618,67 @@ pub async fn has_unended(host: &dyn Host, slot: &str) -> bool {
 /// the homeserver answers: a session recorded meanwhile is kept.
 pub async fn end_unended(host: &dyn Host, slot: &str) -> bool {
     let key = unended_key(slot);
-    let sessions: Vec<StoredSession> = {
+    let entries = {
         let _turn = UNENDED.lock().await;
         match host.load(&key).await {
-            Ok(Some(json)) => serde_json::from_str(&json).unwrap_or_default(),
             Ok(None) => return true,
+            Ok(json) => unended_entries(json),
             Err(error) => {
                 tracing::warn!(%error, "could not read the sessions to end");
                 return false;
             }
         }
     };
+    // The entries ended, and those whose tokens an attempt refreshed, with
+    // the entry each becomes: exactly as read, so that an entry recorded
+    // meanwhile is neither dropped nor overwritten.
     let mut ended = Vec::new();
-    for stored in &sessions {
+    let mut refreshed = Vec::new();
+    for entry in &entries {
+        let Some(stored) = unended_session(entry) else {
+            continue;
+        };
         let StoredAuth::Matrix(session) = &stored.auth;
         // Recorded before such sessions were left out: dropped.
         if never_reached(&stored.homeserver) {
-            ended.push(session_device(stored));
+            ended.push(entry.clone());
             continue;
         }
         match end_session(host, &stored.homeserver, session.clone()).await {
-            Ok(()) => ended.push(session_device(stored)),
-            Err(error) => {
+            (Ok(()), _) => ended.push(entry.clone()),
+            (Err(error), latest) => {
                 tracing::warn!(%error, "the homeserver did not take the end of a session yet");
+                if let Some(latest) = latest {
+                    let now = StoredSession {
+                        auth: StoredAuth::Matrix(latest),
+                        ..stored
+                    };
+                    if let Ok(now) = serde_json::to_value(&now) {
+                        refreshed.push((entry.clone(), now));
+                    }
+                }
             }
         }
     }
     let _turn = UNENDED.lock().await;
     // Read again: sessions may have been recorded while this asked.
-    let left: Vec<StoredSession> = match host.load(&key).await {
-        Ok(Some(json)) => serde_json::from_str::<Vec<StoredSession>>(&json)
-            .unwrap_or_default()
+    let left: Vec<serde_json::Value> = match host.load(&key).await {
+        Ok(json) => unended_entries(json)
             .into_iter()
-            .filter(|s| !ended.contains(&session_device(s)))
+            .filter(|entry| !ended.contains(entry))
+            .map(
+                |entry| match refreshed.iter().find(|(read, _)| *read == entry) {
+                    Some((_, now)) => now.clone(),
+                    None => entry,
+                },
+            )
             .collect(),
-        Ok(None) => Vec::new(),
         Err(error) => {
             tracing::warn!(%error, "could not read the sessions to end");
             return false;
         }
     };
-    let saved = if left.is_empty() {
-        host.remove(&key).await
-    } else {
-        match serde_json::to_string(&left) {
-            Ok(json) => host.save(&key, &json).await,
-            Err(error) => Err(error.to_string()),
-        }
-    };
-    if let Err(error) = saved {
+    if let Err(error) = save_unended(host, &key, &left).await {
         tracing::warn!(%error, "could not record the sessions still to end");
         return false;
     }
@@ -1605,8 +1685,9 @@ impl Inner {
         if let Err(error) = keep_unended(self.host.as_ref(), &self.slot, stored.clone()).await {
             tracing::error!(%error, "could not record a session to end");
         }
-        if let Err(error) = end_session(self.host.as_ref(), homeserver, session).await {
+        if let (Err(error), latest) = end_session(self.host.as_ref(), homeserver, session).await {
             tracing::warn!(%error, "could not end a session this device does not use");
+            keep_refreshed(self.host.as_ref(), &self.slot, &stored, latest).await;
             return false;
         }
         if let Err(error) = forget_unended(self.host.as_ref(), &self.slot, &stored).await {
@@ -3124,6 +3205,144 @@ pub(super) mod tests {
         assert!(homeserver.logouts.load(Ordering::SeqCst) > tries);
         assert!(!has_unended(host.as_ref(), "slot").await);
         account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A record of sessions to end that cannot be read, whole or an entry
+    /// of it, is kept as it is: recording another session to end, or ending
+    /// the ones it can read, never drops it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_session_to_end_that_cannot_be_read_is_never_dropped() {
+        use std::sync::atomic::Ordering;
+        let homeserver = counting_homeserver().await;
+        let (host, dir) = native_host();
+        for (damaged, kept) in [
+            ("not a list", r#"["not a list"]"#),
+            (r#"[{"homeserver":3}]"#, r#"[{"homeserver":3}]"#),
+        ] {
+            host.save("unended/slot", damaged).await.unwrap();
+            keep_unended(
+                host.as_ref(),
+                "slot",
+                stored_session(&homeserver.url, "DEVICE"),
+            )
+            .await
+            .unwrap();
+            let tries = homeserver.logouts.load(Ordering::SeqCst);
+            assert!(!end_unended(host.as_ref(), "slot").await, "{damaged}");
+            assert_eq!(homeserver.logouts.load(Ordering::SeqCst), tries + 1);
+            assert_eq!(
+                host.load("unended/slot").await.unwrap().as_deref(),
+                Some(kept)
+            );
+            assert!(has_unended(host.as_ref(), "slot").await);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The tokens of a session, as stored to end it.
+    fn tokens_of(stored: &StoredSession) -> (String, Option<String>) {
+        let StoredAuth::Matrix(session) = &stored.auth;
+        (
+            session.tokens.access_token.clone(),
+            session.tokens.refresh_token.clone(),
+        )
+    }
+
+    fn unended_of(json: Option<String>) -> Vec<StoredSession> {
+        serde_json::from_str(&json.expect("a record")).unwrap()
+    }
+
+    /// A session recorded again while an attempt to end it is under way
+    /// (with newer tokens) is kept: the attempt drops only the entry it
+    /// ended.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_session_recorded_again_while_it_is_ended_is_kept() {
+        let homeserver = counting_homeserver().await;
+        let (host, dir) = native_host();
+        let first = stored_session(&homeserver.url, "DEVICE");
+        keep_unended(host.as_ref(), "slot", first.clone())
+            .await
+            .unwrap();
+        let held = homeserver.hold_logouts();
+        let ending = tokio::spawn({
+            let host = host.clone();
+            async move { end_unended(host.as_ref(), "slot").await }
+        });
+        homeserver.logout_arrived().await;
+        let mut newer = first.clone();
+        let StoredAuth::Matrix(session) = &mut newer.auth;
+        session.tokens.access_token = "token-newer".to_owned();
+        keep_unended(host.as_ref(), "slot", newer.clone())
+            .await
+            .unwrap();
+        drop(held);
+        assert!(!ending.await.unwrap(), "the newer entry is left");
+        let left = unended_of(host.load("unended/slot").await.unwrap());
+        assert_eq!(left.len(), 1);
+        assert_eq!(tokens_of(&left[0]).0, "token-newer");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An attempt to end a session that refreshed its tokens, and then
+    /// failed, leaves the new tokens recorded: the old refresh token no
+    /// longer works.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_session_to_end_keeps_the_tokens_an_attempt_refreshed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let logouts = Arc::new(AtomicUsize::new(0));
+        let counted = logouts.clone();
+        let homeserver = fake::homeserver(move |received| {
+            fake::basics(received).unwrap_or_else(|| {
+                match (received.method.as_str(), received.path.as_str()) {
+                    ("POST", "/_matrix/client/v3/logout") => {
+                        if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (
+                                401,
+                                json!({
+                                    "errcode": "M_UNKNOWN_TOKEN",
+                                    "error": "expired",
+                                    "soft_logout": true,
+                                }),
+                            )
+                        } else {
+                            (400, json!({ "errcode": "M_UNKNOWN", "error": "not now" }))
+                        }
+                    }
+                    ("POST", "/_matrix/client/v3/refresh") => (
+                        200,
+                        json!({
+                            "access_token": "token-refreshed",
+                            "refresh_token": "refresh-refreshed",
+                            "expires_in_ms": 60000,
+                        }),
+                    ),
+                    _ => (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })),
+                }
+            })
+        })
+        .await;
+        let (host, dir) = native_host();
+        let mut stored = stored_session(&homeserver, "DEVICE");
+        let StoredAuth::Matrix(session) = &mut stored.auth;
+        session.tokens.refresh_token = Some("refresh-first".to_owned());
+        keep_unended(host.as_ref(), "slot", stored).await.unwrap();
+
+        assert!(!end_unended(host.as_ref(), "slot").await);
+        assert_eq!(
+            logouts.load(Ordering::SeqCst),
+            2,
+            "tried again once refreshed"
+        );
+        let left = unended_of(host.load("unended/slot").await.unwrap());
+        assert_eq!(left.len(), 1);
+        assert_eq!(
+            tokens_of(&left[0]),
+            (
+                "token-refreshed".to_owned(),
+                Some("refresh-refreshed".to_owned())
+            )
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
