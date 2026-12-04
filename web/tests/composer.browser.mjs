@@ -685,7 +685,7 @@ const run = async (page) => {
   await prompt.waitFor({ state: 'detached', ...PATIENCE });
   await page.goForward();
   await prompt.waitFor(PATIENCE);
-  await page.getByRole('button', { name: /Keep original|Send original|Don't compress/i }).click(PATIENCE);
+  await page.getByRole('button', { name: 'Not now — ask me next time' }).click(PATIENCE);
   await prompt.waitFor({ state: 'detached', ...PATIENCE });
   const afterChoice = await nextSent(submit);
   assert.equal(afterChoice.content.body, 'compression-choice.png');
@@ -1176,6 +1176,31 @@ const run = async (page) => {
   done.phoneSharesWaitForDraft = true;
   done.savingEditIsNotCancelled = true;
   done.nothingChangesAnEditBeingSaved = true;
+  // The inline sticker panel owns a temporary history entry. After sending
+  // a thread reply, two Back actions lead to main and then the preceding room.
+  await mobile.setViewportSize({ width: 1100, height: 800 });
+  const galleryItem = mobile.locator(`[data-room-id="${gallery}"]`).getByText('Gallery', { exact: true });
+  const workshopItem = mobile.locator(`[data-room-id="${workshop}"]`).getByText('Workshop', { exact: true });
+  await galleryItem.click(PATIENCE);
+  const precedingRoom = mobile.url();
+  await workshopItem.click(PATIENCE);
+  const mainRoom = mobile.url();
+  await mobileThreadRoot.click({ button: 'right', ...PATIENCE });
+  await mobile.getByText('Reply in Thread', { exact: true }).click(PATIENCE);
+  await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
+  const touchSticker = await nextSent(async () => {
+    await mobile.getByRole('button', { name: 'Stickers', exact: true }).click();
+    await mobile.getByRole('button', { name: 'a plank emoji', exact: true }).click(PATIENCE);
+  });
+  assert.equal(touchSticker.type, 'm.sticker');
+  assertThreadReply(touchSticker, asked);
+  await mobile.getByTestId('thread-header').waitFor(PATIENCE);
+  await mobile.goBack();
+  await mobile.waitForURL(mainRoom, PATIENCE);
+  await mobile.goBack();
+  await mobile.waitForURL(precedingRoom, PATIENCE);
+  done.mobileStickerHistory = true;
+
   await phone.close();
 
   assert.deepEqual(errors, []);

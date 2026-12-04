@@ -344,12 +344,13 @@ type EmojiBoardProps = {
   returnFocusOnDeactivate?: boolean;
   onEmojiSelect?: (unicode: string, shortcode: string) => void;
   onCustomEmojiSelect?: (mxc: string, shortcode: string) => void;
+  /** Return true when the caller owns closing the board. */
   onStickerSelect?: (
     mxc: string,
     shortcode: string,
     label: string,
     image?: PackImageReader
-  ) => void;
+  ) => boolean;
   allowTextCustomEmoji?: boolean;
   /** Which of the emoji the user uses most lead the board. */
   suggestionContext?: EmojiContext;
@@ -450,7 +451,7 @@ export function EmojiBoard({
       const image = imagePacks
         .flatMap((pack) => pack.getImages(ImageUsage.Sticker))
         .find((entry) => entry.url === emojiInfo.data && entry.shortcode === emojiInfo.shortcode);
-      onStickerSelect?.(emojiInfo.data, emojiInfo.shortcode, emojiInfo.label, image);
+      if (onStickerSelect?.(emojiInfo.data, emojiInfo.shortcode, emojiInfo.label, image)) return;
     }
     // Inline (mobile keyboard-swap) keeps the board open after picking an emoji
     // so you can add several without it collapsing and dropping the composer.

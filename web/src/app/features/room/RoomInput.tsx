@@ -57,7 +57,7 @@ import {
 import { collectMentions } from '../../components/editor/output';
 import { EmojiBoard, EmojiBoardTab } from '../../components/emoji-board';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
-import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
+import { navigateAfterModalHistory, useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { DownloadToasts } from './DownloadToasts';
 import { NoticeToasts } from './NoticeToasts';
 import { useTypingNotice } from '../../hooks/useTypingNotice';
@@ -341,7 +341,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             onAccepted: waiting ? undefined : navigate,
           }),
         });
-        if (waiting) navigate();
+        if (waiting) queueMicrotask(navigate);
       },
       [jotaiStore, roomId, threadRootId, threadFor, setOutbox, onSent]
     );
@@ -1045,22 +1045,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       moveCursor(editor);
     };
 
-    const handleStickerSelect = (
-      mxc: string,
-      shortcode: string,
-      label: string,
-      image?: PackImageReader
-    ) => {
-      if (editing) return;
-      const content = buildStickerSend(
-        { body: image?.body || label || shortcode, url: mxc, info: image?.info ?? {} },
-        replyDraft,
-        ownUserId
-      );
-      sendMessage(content as Record<string, JsonValue>, replyDraft, 'm.sticker');
-      setReplyDraft(undefined);
-    };
-
     // --- Mobile inline emoji board (Discord-style keyboard swap) ---
     // On touch the emoji/sticker board takes the soft keyboard's place inline in
     // the composer instead of opening as a popover/drawer over the UI. State is
@@ -1095,6 +1079,36 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       unmountEmojiBoard,
       inlineEmoji && emojiBoardTab !== undefined
     );
+
+    const handleStickerSelect = (
+      mxc: string,
+      shortcode: string,
+      label: string,
+      image?: PackImageReader
+    ): boolean => {
+      if (editing) return false;
+      const content = buildStickerSend(
+        { body: image?.body || label || shortcode, url: mxc, info: image?.info ?? {} },
+        replyDraft,
+        ownUserId
+      );
+      const send = () => {
+        sendMessage(content as Record<string, JsonValue>, replyDraft, 'm.sticker');
+        setReplyDraft(undefined);
+      };
+      const target = threadFor(replyDraft);
+      if (inlineEmoji && target && target !== threadRootId) {
+        const view = sendView.current;
+        navigateAfterModalHistory(() => {
+          if (sendView.current !== view) return;
+          unmountEmojiBoard();
+          send();
+        });
+        return true;
+      }
+      send();
+      return false;
+    };
 
     const closeEmojiBoard = useCallback(() => {
       if (!inlineEmoji) {
