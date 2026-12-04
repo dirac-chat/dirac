@@ -1099,7 +1099,17 @@ try {
     })
   );
   const page = await context.newPage();
-  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('pageerror', (error) => {
+    // WebKit reports a resize notification deferred to a later frame here.
+    if (
+      browserName === 'webkit' &&
+      error.message === 'ResizeObserver loop completed with undelivered notifications.'
+    ) {
+      consoleLines.push(error.message);
+      return;
+    }
+    errors.push(error.message);
+  });
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
   try {
     await run(page);
