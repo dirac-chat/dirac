@@ -91,6 +91,15 @@ export const rateLimitedMessage = (failure: LoginFailure): string =>
 export const alreadySignedInMessage = (detail?: string): string =>
   detail ?? 'This account is already on this device.';
 
+/**
+ * What the forms say for a failure the backend explains but the forms have
+ * no words of their own for: a sign-in the homeserver accepted that could
+ * not start on this device, for one, says why and whether the session it
+ * made is still to be ended.
+ */
+export const unknownFailureMessage = (detail?: string): string =>
+  detail ? `Failed to login. ${detail}` : 'Failed to login. Unknown reason.';
+
 const toLoginFailure = (error: unknown): LoginFailure => {
   if (error instanceof LoginFailure) return error;
   if (!(error instanceof BackendError)) return new LoginFailure(LoginError.Unknown);
@@ -111,7 +120,7 @@ const toLoginFailure = (error: unknown): LoginFailure => {
     return new LoginFailure(LoginError.UserDeactivated);
   }
   if (status === 403) return new LoginFailure(LoginError.Forbidden);
-  return new LoginFailure(LoginError.Unknown);
+  return new LoginFailure(LoginError.Unknown, undefined, error.message || undefined);
 };
 
 let pending: Promise<string> | undefined;

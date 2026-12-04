@@ -21,6 +21,7 @@ import {
   LoginFailure,
   loginWithToken,
   rateLimitedMessage,
+  unknownFailureMessage,
   useLoginComplete,
   redirected,
 } from './loginUtil';
@@ -103,7 +104,7 @@ export function TokenLogin({ token, ssoAttempt }: TokenLoginProps) {
             <LoginTokenError message={redirected} />
           )}
           {loginState.error.errcode === LoginError.Unknown && (
-            <LoginTokenError message="Failed to login. Unknown reason." />
+            <LoginTokenError message={unknownFailureMessage(loginState.error.detail)} />
           )}
         </>
       )}

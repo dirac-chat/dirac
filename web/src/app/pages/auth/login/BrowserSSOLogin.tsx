@@ -19,6 +19,7 @@ import {
   loginWithSso,
   loginWithSsoInApp,
   rateLimitedMessage,
+  unknownFailureMessage,
   useLoginComplete,
 } from './loginUtil';
 
@@ -39,7 +40,8 @@ const FAILURES: Record<LoginError, string | undefined> = {
   [LoginError.UntrustedCertificate]: certificateRefused,
   [LoginError.NotSecure]: notSecure,
   [LoginError.Redirected]: redirected,
-  [LoginError.Unknown]: 'Failed to login. Unknown reason.',
+  // Said with the reason, below.
+  [LoginError.Unknown]: undefined,
 };
 
 type BrowserSSOLoginProps = {
@@ -104,6 +106,8 @@ export function BrowserSSOLogin({
       failure = alreadySignedInMessage(error.detail);
     } else if (error.errcode === LoginError.InAppUnavailable) {
       failure = `The sign-in window cannot open: ${error.detail ?? 'unknown reason'}.`;
+    } else if (error.errcode === LoginError.Unknown) {
+      failure = unknownFailureMessage(error.detail);
     } else failure = FAILURES[error.errcode];
   }
 
