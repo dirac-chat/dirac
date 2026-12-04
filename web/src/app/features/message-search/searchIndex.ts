@@ -143,6 +143,64 @@ export const heldHit = (
   state: IndexState | undefined
 ): SearchHit | null | undefined => (stampHolds(reply.stamp, state) ? reply.hit ?? null : undefined);
 
+/** A search result picked for its debug copy. */
+export type DebugSelection = {
+  roomId: string;
+  roomName: string;
+  event: SearchEvent;
+  item: { rank: number; context: unknown; indexed?: unknown };
+  mainEventId: string;
+  openThreadRootId?: string;
+};
+
+/**
+ * The text a search result's debug copy puts on the clipboard. A result of
+ * the device's index is copied as the index has it now (`indexed`, checked
+ * with `heldHit`): a message deleted, or a room withheld, since leaves only
+ * its IDs, and one edited since (or whose edit was deleted) is copied as it
+ * reads now. What the result showed goes with it only while that is still
+ * what it says.
+ */
+export const debugCopy = (
+  selection: DebugSelection,
+  indexed: SearchHit | null | undefined,
+  highlights: string[],
+  searchTerm: string | undefined
+): string => {
+  const { event, item, mainEventId, openThreadRootId, roomId, roomName } = selection;
+  const content: unknown = item.indexed
+    ? (indexed?.event as { content?: unknown } | undefined)?.content ?? null
+    : event.content;
+  const shown =
+    !item.indexed || (!!indexed && JSON.stringify(content) === JSON.stringify(event.content));
+  return JSON.stringify(
+    {
+      roomId,
+      roomName,
+      eventId: event.event_id,
+      mainEventId,
+      openThreadRootId: openThreadRootId ?? null,
+      highlights: shown ? highlights : null,
+      result: {
+        rank: item.rank,
+        context: shown ? item.context : null,
+      },
+      event: {
+        event_id: event.event_id,
+        room_id: event.room_id,
+        sender: event.sender,
+        origin_server_ts: event.origin_server_ts,
+        type: event.type,
+        content,
+      },
+      searchTerm: searchTerm ?? null,
+      indexed: indexed ?? null,
+    },
+    null,
+    2
+  );
+};
+
 /** A reply of the index read under a stamp that no longer holds. */
 export class StaleSearchReply extends Error {
   constructor() {

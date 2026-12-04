@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { IndexState } from '../../../backend/protocol.gen';
-import { heldHit, stampHolds, stampKey } from './searchIndex';
+import { debugCopy, heldHit, stampHolds, stampKey } from './searchIndex';
 
 const state = (revision: number, session = 'a', extra: Partial<IndexState> = {}): IndexState =>
   ({
@@ -39,4 +39,37 @@ test("a result's own copy counts only while it is read under what holds", () => 
   assert.equal(heldHit({ stamp: { revision: 3, session: 'a' } }, state(3)), null);
   // Read before its room was withheld: not to be trusted, found or not.
   assert.equal(heldHit({ hit, stamp: { revision: 2, session: 'a' } }, state(3)), undefined);
+});
+
+test("a result's debug copy has the message as the index has it now", () => {
+  const event = {
+    event_id: '$1',
+    room_id: '!r:x',
+    sender: '@s:x',
+    origin_server_ts: 1,
+    type: 'm.room.message',
+    content: { msgtype: 'm.text', body: 'the original secret' },
+  };
+  const selection = {
+    roomId: '!r:x',
+    roomName: 'Room',
+    event,
+    item: { rank: 1, context: { before: 'the original secret' }, indexed: { reactions: [] } },
+    mainEventId: '$1',
+  };
+  // Edited between the result being picked and the copy.
+  const edited = {
+    event: { ...event, content: { msgtype: 'm.text', body: 'as it reads now' } },
+    reactions: [],
+  } as never;
+  const copied = debugCopy(selection, edited, ['secret'], 'secret');
+  assert.ok(copied.includes('as it reads now'));
+  assert.ok(!copied.includes('the original secret'), copied);
+  // Gone from the index since: only its IDs.
+  const gone = debugCopy(selection, null, ['secret'], 'secret');
+  assert.ok(!gone.includes('the original secret'), gone);
+  assert.equal(JSON.parse(gone).event.content, null);
+  // Unchanged: what the result showed goes with it.
+  const same = debugCopy(selection, { event, reactions: [] } as never, ['secret'], 'secret');
+  assert.equal(JSON.parse(same).result.context.before, 'the original secret');
 });

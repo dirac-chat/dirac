@@ -58,7 +58,7 @@ import { PowerIcon } from '../../components/power';
 import { copyToClipboard } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
 import type { ReactionCount, SearchHit } from '../../../backend/protocol.gen';
-import { SearchEvent, heldHit, useSearchIndexStateRef } from './searchIndex';
+import { SearchEvent, debugCopy, heldHit, useSearchIndexStateRef } from './searchIndex';
 import { useSetting } from '../../state/hooks/settings';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
 import { settingsAtom } from '../../state/settings';
@@ -374,7 +374,7 @@ export function SearchResultGroup({
   const handleCopyDebugData = useCallback(async () => {
     if (!debugSelection) return;
 
-    const { event, item, mainEventId, openThreadRootId, roomId, roomName } = debugSelection;
+    const { event, roomId } = debugSelection;
     let indexed: SearchHit | null | undefined;
     try {
       indexed = heldHit(
@@ -384,45 +384,7 @@ export function SearchResultGroup({
     } catch {
       // Preserve the rest of the debug payload if the index cannot answer.
     }
-    // A result of the device's index is copied as the index has it now,
-    // checked: a message deleted, or a room withheld, since leaves only its
-    // IDs, and one edited since (or whose edit was deleted) is copied as it
-    // reads now. What the result showed goes with it only while that is
-    // still what it says.
-    const content: unknown = item.indexed
-      ? (indexed?.event as { content?: unknown } | undefined)?.content ?? null
-      : event.content;
-    const shown =
-      !item.indexed || (!!indexed && JSON.stringify(content) === JSON.stringify(event.content));
-
-    copyToClipboard(
-      JSON.stringify(
-        {
-          roomId,
-          roomName,
-          eventId: event.event_id,
-          mainEventId,
-          openThreadRootId: openThreadRootId ?? null,
-          highlights: shown ? highlights : null,
-          result: {
-            rank: item.rank,
-            context: shown ? item.context : null,
-          },
-          event: {
-            event_id: event.event_id,
-            room_id: event.room_id,
-            sender: event.sender,
-            origin_server_ts: event.origin_server_ts,
-            type: event.type,
-            content,
-          },
-          searchTerm: searchTerm ?? null,
-          indexed: indexed ?? null,
-        },
-        null,
-        2
-      )
-    );
+    copyToClipboard(debugCopy(debugSelection, indexed, highlights, searchTerm));
     closeDebugMenu();
   }, [command, closeDebugMenu, debugSelection, highlights, indexStateRef, searchTerm]);
 
