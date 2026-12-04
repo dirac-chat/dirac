@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useSetAtom, useStore } from 'jotai';
-import { useAccount, useReplica } from '../../../backend/hooks';
+import { useAccount, useReplica, useSignIn } from '../../../backend/hooks';
 import { allInvitesAtom } from '../room-list/inviteList';
 import { allRoomsAtom } from '../room-list/roomList';
 import { compareRoomsEqual } from '../room-list/utils';
@@ -21,6 +21,7 @@ const sameSet = (a: Set<string>, b: Set<string>): boolean =>
 export const useBindAtoms = () => {
   const replica = useReplica();
   const account = useAccount();
+  const signIn = useSignIn();
   const store = useStore();
   const setRooms = useSetAtom(allRoomsAtom);
   const setInvites = useSetAtom(allInvitesAtom);
@@ -29,11 +30,11 @@ export const useBindAtoms = () => {
   const setRoomToUnread = useSetAtom(roomToUnreadAtom);
 
   useEffect(() => {
-    const rooms = replica.store('rooms', {}, account);
-    const spaces = replica.store('spaces', {}, account);
+    const rooms = replica.store('rooms', {}, account, signIn);
+    const spaces = replica.store('spaces', {}, account, signIn);
     // Who is typing where is known from the moment the stream opens; it
     // stays open with the client so that the room list knows it at once.
-    const typing = replica.store('typingRooms', {}, account);
+    const typing = replica.store('typingRooms', {}, account, signIn);
     replica.retain(rooms);
     replica.retain(spaces);
     replica.retain(typing);
@@ -83,6 +84,7 @@ export const useBindAtoms = () => {
   }, [
     replica,
     account,
+    signIn,
     store,
     setRooms,
     setInvites,

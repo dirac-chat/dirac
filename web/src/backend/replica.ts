@@ -389,7 +389,7 @@ export class Replica {
     stream: S,
     params: Streams[S]['params'],
     account: string | undefined,
-    signIn?: string
+    signIn: string | undefined
   ): StoreFor<S> {
     // One sign-in's stores are never another's, of the same user or not.
     const key = `${account ?? ''}\n${signIn ?? ''}\n${stream}\n${stableKey(params)}`;

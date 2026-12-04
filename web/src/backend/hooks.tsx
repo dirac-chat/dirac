@@ -321,6 +321,7 @@ export const useStreamValuesOfMany = <S extends ValueStream>(
  */
 export const useReadStreamValue = () => {
   const replica = useReplica();
+  const context = useContext(AccountContext);
   return useCallback(
     <S extends ValueStream>(
       stream: S,
@@ -328,7 +329,10 @@ export const useReadStreamValue = () => {
       account: string | undefined,
       wait = 2000
     ): Promise<ItemOf<S> | undefined> => {
-      const store = replica.store(stream, params, account) as unknown as ValueStore<ItemOf<S>>;
+      const signIn = context && context.account === account ? context.signIn : undefined;
+      const store = replica.store(stream, params, account, signIn) as unknown as ValueStore<
+        ItemOf<S>
+      >;
       replica.retain(store);
       return new Promise((resolve) => {
         let done = false;
@@ -349,7 +353,7 @@ export const useReadStreamValue = () => {
         if (store.status !== 'loading') finish();
       });
     },
-    [replica]
+    [replica, context]
   );
 };
 

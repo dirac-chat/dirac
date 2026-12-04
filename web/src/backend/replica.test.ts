@@ -73,7 +73,7 @@ test('a command resolves with its result and rejects with the backend error', as
 
 test('a keyed stream applies its snapshot and diffs, and tells only the keys that changed', () => {
   const { transport, replica } = setup();
-  const store = replica.store('rooms', {}, '@a:b');
+  const store = replica.store('rooms', {}, '@a:b', undefined);
   replica.retain(store);
   const { id } = transport.last('sub');
   assert.equal(store.status, 'loading');
@@ -157,7 +157,8 @@ test('a list stream follows every list operation', () => {
   const store = replica.store(
     'timeline',
     { roomId: '!1:b', focus: { t: 'live' }, showHidden: false },
-    '@a:b'
+    '@a:b',
+    undefined
   );
   replica.retain(store);
   const { id } = transport.last('sub');
@@ -180,7 +181,7 @@ test('a list stream follows every list operation', () => {
 
 test('a missing message makes the stream start over', () => {
   const { transport, replica } = setup();
-  const store = replica.store('rooms', {}, '@a:b');
+  const store = replica.store('rooms', {}, '@a:b', undefined);
   replica.retain(store);
   const first = transport.last('sub').id;
   transport.onMessage({ t: 'snap', sub: first, seq: 0, data: [room('!1:b', 'One')] });
@@ -211,9 +212,9 @@ test('a missing message makes the stream start over', () => {
 
 test('stores are shared by equal parameters and closed with their last user', () => {
   const { transport, replica } = setup();
-  const a = replica.store('room', { roomId: '!1:b' }, '@a:b');
-  const b = replica.store('room', { roomId: '!1:b' }, '@a:b');
-  const other = replica.store('room', { roomId: '!1:b' }, '@c:d');
+  const a = replica.store('room', { roomId: '!1:b' }, '@a:b', undefined);
+  const b = replica.store('room', { roomId: '!1:b' }, '@a:b', undefined);
+  const other = replica.store('room', { roomId: '!1:b' }, '@c:d', undefined);
   assert.equal(a, b);
   assert.notEqual(a, other);
 
@@ -225,7 +226,7 @@ test('stores are shared by equal parameters and closed with their last user', ()
   replica.release(b);
   assert.equal(transport.sent.filter((up) => up.t === 'unsub').length, 1);
   assert.notEqual(
-    replica.store('room', { roomId: '!1:b' }, '@a:b'),
+    replica.store('room', { roomId: '!1:b' }, '@a:b', undefined),
     a,
     'a closed store is not reused'
   );
@@ -238,7 +239,7 @@ test('a store released with a shorter wait closes after it, unless used again', 
     linger: 60_000,
   });
   const unsubs = () => transport.sent.filter((up) => up.t === 'unsub').length;
-  const store = replica.store('presence', { users: ['@a:b'] }, '@a:b');
+  const store = replica.store('presence', { users: ['@a:b'] }, '@a:b', undefined);
   replica.retain(store);
   replica.release(store, 5);
   replica.retain(store);
@@ -255,7 +256,7 @@ test('a store released with a shorter wait closes after it, unless used again', 
 
 test('an ended stream reports its error', () => {
   const { transport, replica } = setup();
-  const store = replica.store('session', {}, '@a:b');
+  const store = replica.store('session', {}, '@a:b', undefined);
   replica.retain(store);
   transport.onMessage({
     t: 'end',
@@ -270,8 +271,8 @@ test('an ended stream reports its error', () => {
 
 test('a sign-in under an account key that ended starts from fresh stores', () => {
   const { transport, replica } = setup();
-  const old = replica.store('session', {}, '@a:b');
-  const other = replica.store('session', {}, '@c:d');
+  const old = replica.store('session', {}, '@a:b', undefined);
+  const other = replica.store('session', {}, '@c:d', undefined);
   replica.retain(old);
   replica.retain(other);
   // The account was signed out: its stream ended, and a view still holds it.
@@ -284,15 +285,19 @@ test('a sign-in under an account key that ended starts from fresh stores', () =>
   replica.forgetSignIn('@a:b', undefined);
 
   // Signed in again as the same user: a new stream, not the ended one.
-  const fresh = replica.store('session', {}, '@a:b');
+  const fresh = replica.store('session', {}, '@a:b', undefined);
   assert.notEqual(fresh, old);
   replica.retain(fresh);
   assert.equal(fresh.status, 'loading');
   assert.equal(transport.sent.filter((up) => up.t === 'sub').length, 3);
   // The old view letting go leaves the new store in place.
   replica.release(old);
-  assert.equal(replica.store('session', {}, '@a:b'), fresh);
-  assert.equal(replica.store('session', {}, '@c:d'), other, 'other accounts keep theirs');
+  assert.equal(replica.store('session', {}, '@a:b', undefined), fresh);
+  assert.equal(
+    replica.store('session', {}, '@c:d', undefined),
+    other,
+    'other accounts keep theirs'
+  );
 });
 
 test("a sign-in's streams are its own, and go with it alone", () => {

@@ -105,7 +105,7 @@ const api = {
   ) => harness().client.request(method, params, account, { silenceMs }),
   open: <S extends keyof Streams>(stream: S, params: Streams[S]['params'], account?: string) => {
     const { replica } = harness();
-    const store: StreamStore = replica.store(stream, params, account);
+    const store: StreamStore = replica.store(stream, params, account, undefined);
     replica.retain(store);
     const handle = nextHandle;
     nextHandle += 1;

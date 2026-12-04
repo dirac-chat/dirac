@@ -30,7 +30,7 @@ import { isKeyHotkey } from 'is-hotkey';
 import { useAtom, useAtomValue } from 'jotai';
 import { normalize } from '../../utils/AsyncSearch';
 import { guessBestParent } from '../../utils/bestParent';
-import { useAccount, useReplica, useStreamItems } from '../../../backend/hooks';
+import { useAccount, useReplica, useSignIn, useStreamItems } from '../../../backend/hooks';
 import { ValueStore } from '../../../backend/replica';
 import { RoomDetails } from '../../../backend/protocol.gen';
 import { useMediaUrl } from '../../hooks/useMediaClient';
@@ -100,6 +100,7 @@ const useTopActiveRooms = (
 const useRoomDetailsOf = (roomIds: string[]): Map<string, RoomDetails> => {
   const replica = useReplica();
   const account = useAccount();
+  const signIn = useSignIn();
   const key = roomIds.join(' ');
   const stores = useMemo(
     () =>
@@ -107,12 +108,17 @@ const useRoomDetailsOf = (roomIds: string[]): Map<string, RoomDetails> => {
         (roomId) =>
           [
             roomId,
-            replica.store('room', { roomId }, account) as unknown as ValueStore<RoomDetails>,
+            replica.store(
+              'room',
+              { roomId },
+              account,
+              signIn
+            ) as unknown as ValueStore<RoomDetails>,
           ] as const
       ),
     // The ids are compared by content: callers build the list inline.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [replica, key, account]
+    [replica, key, account, signIn]
   );
   useEffect(() => {
     stores.forEach(([, store]) => replica.retain(store));

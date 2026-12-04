@@ -190,7 +190,7 @@ const start = async (forget: () => void): Promise<AppBackend> => {
     }),
     failed,
   ]);
-  const accounts = replica.store('accounts', {}, undefined);
+  const accounts = replica.store('accounts', {}, undefined, undefined);
   replica.retain(accounts);
   const [state] = await Promise.race([
     Promise.all([client.request('app.state', {}), waitForStore(replica, accounts)]),

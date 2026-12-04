@@ -4,7 +4,7 @@ import { useAtomValue } from 'jotai';
 import { mDirectAtom } from '../state/mDirectList';
 import { allRoomsAtom } from '../state/room-list/roomList';
 import { allInvitesAtom } from '../state/room-list/inviteList';
-import { useAccount, useReplica } from '../../backend/hooks';
+import { useAccount, useReplica, useSignIn } from '../../backend/hooks';
 import { encryptedRoomIds } from '../state/rooms';
 import { RoomToUnread, Unread } from '../../types/matrix/room';
 import { useNotificationSettings } from './useNotificationSettings';
@@ -43,7 +43,11 @@ export const useRoomsNotificationPreferencesContext = (): RoomsNotificationPrefe
 export const useRoomsNotificationPreferences = (): RoomsNotificationPreferences => {
   const replica = useReplica();
   const account = useAccount();
-  const store = useMemo(() => replica.store('rooms', {}, account), [replica, account]);
+  const signIn = useSignIn();
+  const store = useMemo(
+    () => replica.store('rooms', {}, account, signIn),
+    [replica, account, signIn]
+  );
   // Changes only when a room turns encryption on, not with every room change.
   const encryptedRooms = useSyncExternalStore(store.subscribe, () => encryptedRoomIds(store));
   const joinedRooms = useAtomValue(allRoomsAtom);
