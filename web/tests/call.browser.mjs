@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { allowCalls, device, eventually } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
-import { scrubber } from './support/scrub.mjs';
+import { report, scrubber } from './support/scrub.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -338,7 +338,12 @@ const run = async (sessions) => {
   await callBar(one.page, 1).waitFor(PATIENCE);
 
   // A ring in a room that is not a direct chat with its sender does not
-  // ring, though the sender is in the room's call.
+  // ring, though it names the sender's membership in the room's call as a
+  // ring must: it is the room that keeps it from ringing. A message sent
+  // after it shows the callee's app has read past it; the app decides
+  // whether a ring can ring as it reads it.
+  const [callerMembership] = await membership(caller);
+  assert.ok(callerMembership?.event_id, "the caller's membership has an event ID");
   await caller.put(
     `/rooms/${encodeURIComponent(
       roomId
@@ -348,15 +353,17 @@ const run = async (sessions) => {
       sender_ts: Date.now(),
       lifetime: 30_000,
       'm.mentions': { user_ids: [callee.userId], room: false },
+      'm.relates_to': { rel_type: 'm.reference', event_id: callerMembership.event_id },
     }
   );
-  await two.page.waitForTimeout(4_000);
+  await caller.send(roomId, 'after the ring');
+  await two.page.getByTestId('timeline').getByText('after the ring').waitFor(PATIENCE);
   assert.equal(
     await two.page.getByTestId('incoming-calls').count(),
     0,
     'a room that is not a direct chat rang'
   );
-  results.groupRing = 'not rung';
+  results.groupRing = 'not rung, with a real reference';
 
   // The second account sees the call going on in the room, and joins it.
   await roomRow(two.page, 1).waitFor(PATIENCE);
@@ -409,7 +416,19 @@ const run = async (sessions) => {
         grid: !!document.querySelector('input[value="grid"]'),
       };
     });
-  results.controls = controls;
+  assert.deepEqual(
+    controls,
+    {
+      leave: true,
+      reactions: true,
+      settings: true,
+      screenshare: true,
+      spotlight: true,
+      grid: true,
+    },
+    'every control the call bar drives is found'
+  );
+  results.controls = Object.keys(controls).length;
 
   // Element Call keeps what its logger writes, tokens included, in a store of
   // the app's origin (its frame is the app's): there during the call, gone
@@ -469,6 +488,14 @@ const run = async (sessions) => {
         ),
       [MEMBER, otherKey, OTHER_DEVICE]
     );
+  // The second account is in the call on two devices: the call bar counts
+  // each device, and so do the cards of the room's call for the first
+  // account, who is not in it; the room list counts people.
+  await callBar(two.page, 2).waitFor(PATIENCE);
+  const cards = one.page.locator(`[data-call-member="${callee.userId}"]`);
+  await eventually(async () => (await cards.count()) === 2, PATIENCE);
+  await roomRow(one.page, 1).waitFor(PATIENCE);
+  results.twoDevices = { bar: 2, cards: await cards.count(), people: 1 };
 
   // The second one's tab closes in the call while another tab of the same
   // browser keeps the app: the call is left for it at once, whether the
@@ -515,6 +542,11 @@ const run = async (sessions) => {
   };
   await eventually(async () => (await voiceMembership()).length === 1, PATIENCE);
   const twin = await two.context.newPage();
+  // Every time the other tab loads Element Call is a launch.
+  let launches = 0;
+  twin.on('request', (request) => {
+    if (new URL(request.url()).pathname.endsWith('/element-call/index.html')) launches += 1;
+  });
   twin.on('pageerror', (error) => errors.push(`${callee.userId}: ${error.message}`));
   twin.on('console', (message) => two.lines.push(`${message.type()}: ${message.text()}`));
   await twin.goto(`${base}/#/home/`);
@@ -522,13 +554,21 @@ const run = async (sessions) => {
   await twin.getByText('You are in a call in another window').waitFor(PATIENCE);
   assert.ok(await voiceJoin(twin).isDisabled(), 'Join is offered in the other tab');
   await voiceRow(twin).click();
-  await twin.waitForTimeout(2_000);
+  // The click is handled and drawn by the next frame.
+  await twin.evaluate(
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => setTimeout(resolve, 0));
+      })
+  );
+  await twin.getByText('You are in a call in another window').waitFor(PATIENCE);
+  assert.equal(launches, 0, 'the other tab launched Element Call');
   assert.equal(await twin.locator('iframe[title="Call Embed"]').count(), 0);
   assert.equal(await twin.getByText(/already in a call|Call failed/i).count(), 0);
   await twin.close();
   await two.page.getByRole('button', { name: 'End', exact: true }).first().click();
   await eventually(async () => (await voiceMembership()).length === 0, PATIENCE);
-  results.otherWindow = 'no second join from another tab';
+  results.otherWindow = { launches };
 
   // The second account's last tab closes in a call: nothing of the app is
   // left to leave it then, so the app leaves it when it starts again. (Where
@@ -624,6 +664,17 @@ const run = async (sessions) => {
   await eventually(async () => (await dmMembership(caller, lowDmId)).length === 0, PATIENCE);
   const endLow = one.page.getByRole('button', { name: 'End', exact: true }).first();
   if (await endLow.isVisible()) await endLow.click();
+
+  // The caller hangs up while it rings: the ring goes once the callee's app
+  // sees the caller's call is over, without anyone answering or declining.
+  await callButton(one.page).click(PATIENCE);
+  await eventually(async () => (await dmMembership(caller, lowDmId)).length === 1, PATIENCE);
+  await rung();
+  await one.page.getByRole('button', { name: 'End', exact: true }).first().click();
+  await eventually(async () => (await dmMembership(caller, lowDmId)).length === 0, PATIENCE);
+  const hungUp = Date.now();
+  await ring.waitFor({ state: 'detached', timeout: 30_000 });
+  results.callerHangsUp = `ring gone ${((Date.now() - hungUp) / 1000).toFixed(1)} s after`;
   await one.page.evaluate((id) => {
     window.location.hash = `#/direct/${encodeURIComponent(id)}/`;
   }, dmId);
@@ -712,9 +763,12 @@ try {
     console.error(scrub(`ERRORS: ${JSON.stringify(errors)}`));
     const failure = error instanceof Error ? error : new Error(String(error));
     console.error(scrub(failure.stack ?? failure.message));
+    // What the run measured up to the failing step: the last result
+    // recorded is the step before it.
+    console.error(`REACHED:\n${report(scrub, results)}`);
     process.exitCode = 1;
   }
-  if (!process.exitCode) console.log(scrub(JSON.stringify(results)));
+  if (!process.exitCode) console.log(report(scrub, results));
 } finally {
   // A run is over once its result is out: nothing left open (a request the
   // proxy still passes on, a browser slow to close) holds the process.

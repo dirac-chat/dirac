@@ -29,7 +29,7 @@ import { chromium } from 'playwright-core';
 import { allowCalls, device, eventually } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 import { startLegacyJwt } from './support/legacyJwt.mjs';
-import { scrubber } from './support/scrub.mjs';
+import { report, scrubber } from './support/scrub.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -412,9 +412,12 @@ try {
     console.error(scrub(`ERRORS: ${JSON.stringify(errors)}`));
     const failure = error instanceof Error ? error : new Error(String(error));
     console.error(scrub(failure.stack ?? failure.message));
+    // What the run measured up to the failing step: the last result
+    // recorded is the step before it.
+    console.error(`REACHED:\n${report(scrub, results)}`);
     process.exitCode = 1;
   }
-  if (!process.exitCode) console.log(scrub(JSON.stringify(results)));
+  if (!process.exitCode) console.log(report(scrub, results));
 } finally {
   current.close();
   olderProxy.close();
