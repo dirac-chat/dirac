@@ -14336,11 +14336,11 @@ async fn answer_to(ui: &mut Ui, call: u32, id: &str) -> Value {
 /// A call that runs through the backend as Element Call drives it: what the
 /// widget sends goes through the same checks and on to the SDK's driver.
 /// The call writes only this device's membership, over nothing of another
-/// device's, keeps its record of it on the native host under the exact user
-/// and device, refuses a request whose data is no object before the driver
-/// reads it (also when a field comes twice, or a redaction names two
-/// events), says which old call servers there are only to the window that
-/// runs the call, and leaves when it ends.
+/// device's, keeps its record of it on the native host (one per user, named
+/// by a hash of the user ID, with this device and the exact key written),
+/// refuses a request whose data is no object before the driver reads it
+/// (also when a field comes twice, or a redaction names two events), and
+/// leaves when it ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_writes_only_its_own_membership_through_the_driver() {
     const MEMBER: &str = "org.matrix.msc3401.call.member";
@@ -14526,7 +14526,8 @@ async fn a_call_writes_only_its_own_membership_through_the_driver() {
     let held = raw_get(&mut ui, &alice, state_path.clone()).await;
     assert_eq!(held["device_id"], format!("{device_id}_m.call"));
 
-    // Over nothing: written, and recorded on the host by the exact IDs.
+    // Over nothing: written, and recorded on the host under the user, with
+    // this device and the exact key, as written.
     ui.request::<p::RawRequest>(Some(&alice), put(json!({})))
         .await;
     ui.request::<p::CallFromWidget>(
@@ -14535,17 +14536,29 @@ async fn a_call_writes_only_its_own_membership_through_the_driver() {
     )
     .await;
     let joined = answer_to(&mut ui, call, "join").await;
-    let event_id = joined["event_id"].as_str().expect("written").to_owned();
-    let hex = |id: &str| id.bytes().map(|b| format!("{b:02x}")).collect::<String>();
-    let record = dir.join("values").join(format!(
-        "call_memberships_{}_{}.json",
-        hex(&user_id),
-        hex(&device_id)
-    ));
-    let recorded = tokio::fs::read_to_string(&record)
-        .await
-        .expect("the record");
-    assert!(recorded.contains(&event_id), "{recorded}");
+    assert!(joined["event_id"].is_string(), "{joined}");
+    let record = {
+        use sha2::Digest;
+        let hash: String = sha2::Sha256::digest(user_id.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        dir.join("values")
+            .join(format!("call_memberships_{hash}.json"))
+    };
+    let recorded: Value = serde_json::from_str(
+        &tokio::fs::read_to_string(&record)
+            .await
+            .expect("the record"),
+    )
+    .expect("the record is JSON");
+    let entries = recorded.as_array().expect("the record's entries");
+    assert!(
+        entries.iter().any(|entry| entry["key"] == json!(key)
+            && entry["device_id"] == json!(device_id)
+            && entry["outcome"] == json!("written")),
+        "{recorded}"
+    );
 
     // The call ends without its widget leaving: the backend leaves what it
     // wrote, and forgets it.
