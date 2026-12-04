@@ -137,7 +137,7 @@ What the design leaves open, each with what a user can see.
   - a start whose first two token requests the JWT service turns down connects on a retry;
   - a ring in a room that is not a direct chat with its sender does not ring, though it refers to the sender's membership in the room's call, checked once a message sent after it shows;
   - join, video both ways, and audio heard both ways (its loudness, not only a live track), every one of Element Call's controls the call bar drives found, and its log store gone after the call;
-  - an account in the call from two devices: two on the call bar and two cards for the one not in the call, one person on the room's row;
+  - an account in the call from two devices: two on the call bar, one person on the room's row, and in a voice room two cards in the call view of a tab not in the call;
   - a call tab closed while another tab stays open leaves at once, and leaves another device's membership of the account alone;
   - a voice room in a call in one tab offers no second join in another, which never loads Element Call;
   - a last tab closed in a call is left when the app starts again;
