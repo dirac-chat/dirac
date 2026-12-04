@@ -1029,7 +1029,14 @@ impl Verifications {
         asked: Option<OwnedDeviceId>,
         reserved: u64,
     ) -> Result<()> {
-        if self.follow_from(request.clone(), false, can_scan, false, asked, Some(reserved)) {
+        if self.follow_from(
+            request.clone(),
+            false,
+            can_scan,
+            false,
+            asked,
+            Some(reserved),
+        ) {
             return Ok(());
         }
         self.keep(spawn(async move {
@@ -1600,7 +1607,8 @@ impl Verifications {
             Some(verification)
                 if verification.flow_id == request.flow_id()
                     && verification.other_user_id == request.other_user_id().as_str()
-                    && verification.room_id.as_deref() == request.room_id().map(|id| id.as_str()) =>
+                    && verification.room_id.as_deref()
+                        == request.room_id().map(|id| id.as_str()) =>
             {
                 let before = verification.clone();
                 change(verification);
@@ -2369,11 +2377,19 @@ mod tests {
         );
         assert!(ids.claim(first.clone()));
         for n in 0..REMEMBERED + 10 {
-            assert!(ids.claim((format!("flow{n}"), user_id!("@carol:example.org").to_owned(), None)));
+            assert!(ids.claim((
+                format!("flow{n}"),
+                user_id!("@carol:example.org").to_owned(),
+                None
+            )));
         }
         assert!(ids.claim(first), "the same verification keeps its ID");
         assert!(
-            !ids.claim(("$first".to_owned(), user_id!("@eve:example.org").to_owned(), None)),
+            !ids.claim((
+                "$first".to_owned(),
+                user_id!("@eve:example.org").to_owned(),
+                None
+            )),
             "another user does not take it"
         );
         assert!(
@@ -2428,7 +2444,11 @@ mod tests {
         );
 
         let state = verifications.state.borrow().clone().unwrap();
-        assert_eq!(state.flow_id, came.flow_id(), "the one that came stays shown");
+        assert_eq!(
+            state.flow_id,
+            came.flow_id(),
+            "the one that came stays shown"
+        );
         for _ in 0..50 {
             if again.is_cancelled() {
                 break;

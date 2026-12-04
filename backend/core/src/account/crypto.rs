@@ -1266,7 +1266,10 @@ mod tests {
     #[test]
     fn no_two_resets_have_one_id() {
         let ids: Vec<u64> = (0..1000).map(|_| new_reset_id()).collect();
-        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "each ID is new");
+        assert!(
+            ids.windows(2).all(|pair| pair[0] < pair[1]),
+            "each ID is new"
+        );
         assert!(ids.iter().all(|id| *id < 1 << 53));
     }
 

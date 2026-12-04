@@ -971,7 +971,14 @@ async fn a_spare_device_steps_aside(
     let done = |r: &support::Replica| (r.value["phase"] == "done").then_some(());
     ui.wait(alice_flow, "Alice to be done", done).await;
     ui.wait(bob_flow, "Bob to be done", done).await;
-    crossed_answers(ui, homeserver, account, (alice, alice_flow), (bob, bob_flow)).await;
+    crossed_answers(
+        ui,
+        homeserver,
+        account,
+        (alice, alice_flow),
+        (bob, bob_flow),
+    )
+    .await;
 
     ui.unsubscribe(alice_flow);
     ui.unsubscribe(bob_flow);
@@ -1039,8 +1046,7 @@ async fn crossed_answers(
             })
             .await;
         let shown = |r: &support::Replica| {
-            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "requested")
-                .then_some(())
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "requested").then_some(())
         };
         ui.wait(bob_flow, "the crossed request on Bob's first device", shown)
             .await;
@@ -1093,7 +1099,10 @@ async fn crossed_answers(
     let late_device = late.replica(session).value["deviceId"].clone();
     assert!(late_device.is_string());
     let partner = ui.replica(alice_flow).value["otherDeviceId"].clone();
-    assert_ne!(partner, late_device, "Alice took the answer she could not read");
+    assert_ne!(
+        partner, late_device,
+        "Alice took the answer she could not read"
+    );
 
     // On the late device Bob says that the emoji match, as one who did not
     // look would, and Alice says so too. Then Alice reads what the late
@@ -1142,7 +1151,10 @@ async fn crossed_answers(
     let after = late
         .request::<p::UserVerificationOf>(Some(bob), of(alice))
         .await;
-    assert!(!after.verified, "the late device vouches for Alice: {after:?}");
+    assert!(
+        !after.verified,
+        "the late device vouches for Alice: {after:?}"
+    );
 
     late.request::<p::AuthLogout>(Some(bob), Empty {}).await;
     drop(late);
@@ -2507,9 +2519,16 @@ async fn recovery_and_backup_are_managed(
         .request::<p::CryptoBackupInfo>(Some(account), Empty {})
         .await;
     assert!(!info.setup_unfinished, "finished: {info:?}");
-    assert_eq!(info.version.as_deref(), Some(made.as_str()), "the same backup");
+    assert_eq!(
+        info.version.as_deref(),
+        Some(made.as_str()),
+        "the same backup"
+    );
     let saved = raw_get(ui, account, backup_key_path).await;
-    assert!(saved["encrypted"].is_object(), "the key is in recovery: {saved}");
+    assert!(
+        saved["encrypted"].is_object(),
+        "the key is in recovery: {saved}"
+    );
     ui.wait(backup, "the device to back keys up again", |r| {
         (r.value["state"] == "enabled").then_some(())
     })
@@ -2989,7 +3008,8 @@ async fn a_new_device_is_verified_by_another() {
     // holds nothing of that verification: no verification shown, no trust,
     // no secrets.
     let gate = UploadGate::start(&homeserver).await;
-    let with_keys = first.replica(devices)
+    let with_keys = first
+        .replica(devices)
         .keyed
         .values()
         .filter(|d| d["hasKeys"] == true)
@@ -3002,23 +3022,31 @@ async fn a_new_device_is_verified_by_another() {
         .subscribe::<p::VerificationStream>(Some(&ivan), Empty {})
         .await;
     first
-        .wait(devices, "the first to list the device that signs out", |r| {
-            (r.keyed.values().filter(|d| d["hasKeys"] == true).count() > with_keys)
-                .then_some(())
-        })
+        .wait(
+            devices,
+            "the first to list the device that signs out",
+            |r| {
+                (r.keyed.values().filter(|d| d["hasKeys"] == true).count() > with_keys)
+                    .then_some(())
+            },
+        )
         .await;
     let shown_before = first.replica(first_flow).value["flowId"].clone();
     fifth
         .request::<p::VerificationRequest>(Some(&ivan), RequestVerificationParams::default())
         .await;
     let leaving = first
-        .wait(first_flow, "the request of the device that signs out", |r| {
-            (r.value["phase"] == "requested"
-                && r.value["incoming"] == true
-                && r.value["flowId"] != shown_before)
-                .then(|| r.value["flowId"].as_str().map(str::to_owned))
-                .flatten()
-        })
+        .wait(
+            first_flow,
+            "the request of the device that signs out",
+            |r| {
+                (r.value["phase"] == "requested"
+                    && r.value["incoming"] == true
+                    && r.value["flowId"] != shown_before)
+                    .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                    .flatten()
+            },
+        )
         .await;
     let leaving_flow = || VerificationParams {
         flow_id: leaving.clone(),
@@ -10823,7 +10851,9 @@ impl UploadGate {
         let address = format!(
             "{}:{}",
             upstream.host_str().expect("the homeserver's host"),
-            upstream.port_or_known_default().expect("the homeserver's port")
+            upstream
+                .port_or_known_default()
+                .expect("the homeserver's port")
         );
         for request in &kept {
             let mut server = tokio::net::TcpStream::connect(&address)
