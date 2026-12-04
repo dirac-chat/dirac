@@ -24,11 +24,14 @@
 //! a request the webview cancelled is never granted.
 //!
 //! On Windows the decisions are never stored in the WebView2 profile, those
-//! an earlier build stored are cleared at start, and a screen capture is
-//! cancelled unless a call's entry is live (`webview2_capture`).
+//! an earlier build stored for the app's origin are cleared at start (and
+//! nothing is given before that is done), a request of a frame of another
+//! origin is refused, and a screen capture is cancelled unless a frame of
+//! the app's origin starts it while a call's entry is live
+//! (`webview2_capture`).
 //!
-//! Neither Tauri nor the webviews' handlers tell which frame of the page
-//! asks, so a request the page makes itself while a call's entry is live is
+//! Elsewhere neither Tauri nor the webviews' handlers tell which frame of the
+//! page asks, so a request the page makes itself while a call's entry is live is
 //! given too; the call's frame is of the page's own origin. For the same
 //! reason the entries are taken by the app's own page, which these commands
 //! trust: any frame of the app's origin, the call's among them, could call
@@ -305,6 +308,15 @@ fn is_app_url(url: &tauri::Url, dev: impl IntoIterator<Item = tauri::Url>) -> bo
     own
 }
 
+/// Whether `address` (an address or an origin) is the app's own page's.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn is_app_address<R: tauri::Runtime>(webview: &tauri::Webview<R>, address: &str) -> bool {
+    use tauri::Manager;
+    address
+        .parse::<tauri::Url>()
+        .is_ok_and(|url| is_app_url(&url, webview.config().build.dev_url.iter().cloned()))
+}
+
 /// Whether the webview shows the app's own page.
 fn is_app_page<R: tauri::Runtime>(webview: &tauri::Webview<R>) -> bool {
     use tauri::Manager;
@@ -549,6 +561,9 @@ mod tests {
         let url = |text: &str| text.parse::<tauri::Url>().unwrap();
         assert!(is_app_url(&url("tauri://localhost/"), None));
         assert!(is_app_url(&url("https://tauri.localhost/x"), None));
+        // WebView2 names an origin without a path.
+        assert!(is_app_url(&url("http://tauri.localhost"), None));
+        assert!(!is_app_url(&url("https://tauri.localhost.example.org"), None));
         assert!(!is_app_url(&url("https://example.org/"), None));
         assert_eq!(
             is_app_url(&url("http://localhost:9080/"), None),

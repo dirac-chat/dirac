@@ -440,12 +440,15 @@ fn enable_media(window: &tauri::WebviewWindow) {
     }) {
         eprintln!("failed to enable media capture: {err}");
     }
-    // WebView2 stores no answer, and starts no screen capture the app has not
-    // allowed (see webview2_capture).
+    // WebView2 stores no answer, gives nothing to a frame of another origin,
+    // and starts no screen capture the app has not allowed (see
+    // webview2_capture).
     #[cfg(windows)]
     {
         let page = window.as_ref().clone();
+        let app = page.clone();
         if let Err(err) = window.with_webview(move |webview| {
+            let is_app = move |address: &str| crate::media_permission::is_app_address(&app, address);
             let screen = move || {
                 let calls_disabled = page
                     .try_state::<DesktopState>()
@@ -466,10 +469,9 @@ fn enable_media(window: &tauri::WebviewWindow) {
                     tauri::webview::PermissionResponse::Allow
                 )
             };
-            let guarded = unsafe { webview.controller().CoreWebView2() }
-                .and_then(|core| crate::webview2_capture::guard(&core, screen));
-            if let Err(err) = guarded {
-                eprintln!("failed to guard media capture: {err}");
+            match unsafe { webview.controller().CoreWebView2() } {
+                Ok(core) => crate::webview2_capture::guard(&core, is_app, screen),
+                Err(err) => eprintln!("failed to guard media capture: {err}"),
             }
         }) {
             eprintln!("failed to guard media capture: {err}");
@@ -1225,6 +1227,31 @@ fn open_private_window(
         .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
         .build()
         .map_err(|err| format!("{UNAVAILABLE}opening the sign-on window: {err}"))
+        .inspect(deny_screen)
+}
+
+/// WebView2 puts no screen capture to the permission handler: the private
+/// window's are cancelled by one of their own, and a window that cannot
+/// have it closes.
+fn deny_screen(window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        let closing = window.clone();
+        let attached = window.with_webview(move |webview| {
+            let denied = unsafe { webview.controller().CoreWebView2() }
+                .and_then(|core| crate::webview2_capture::deny_screen(&core));
+            if let Err(err) = denied {
+                eprintln!("failed to refuse screen capture in the private window: {err}");
+                let _ = closing.destroy();
+            }
+        });
+        if let Err(err) = attached {
+            eprintln!("failed to refuse screen capture in the private window: {err}");
+            let _ = window.destroy();
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
 }
 
 /// Single sign-on in a window of the app, which uses the app's proxy, unlike
