@@ -460,19 +460,22 @@ const run = async (sessions) => {
   // membership, which the app refuses: what the app leaves for this device
   // never comes from what a widget asked for.
   const otherKey = `_${callee.userId}_${OTHER_DEVICE}_m.call`;
-  await callee.put(
-    `/rooms/${encodeURIComponent(roomId)}/state/${MEMBER}/${encodeURIComponent(otherKey)}`,
-    {
-      application: 'm.call',
-      call_id: '',
-      scope: 'm.room',
-      device_id: OTHER_DEVICE,
-      focus_active: { type: 'livekit', focus_selection: 'oldest_membership' },
-      foci_preferred: [],
-      // As Element Call writes it: a membership says how long it lasts.
-      expires: 4 * 3600 * 1000,
-    }
-  );
+  const putOther = (room, content) =>
+    callee.put(
+      `/rooms/${encodeURIComponent(room)}/state/${MEMBER}/${encodeURIComponent(otherKey)}`,
+      content
+    );
+  const otherMembership = {
+    application: 'm.call',
+    call_id: '',
+    scope: 'm.room',
+    device_id: OTHER_DEVICE,
+    focus_active: { type: 'livekit', focus_selection: 'oldest_membership' },
+    foci_preferred: [],
+    // As Element Call writes it: a membership says how long it lasts.
+    expires: 4 * 3600 * 1000,
+  };
+  await putOther(roomId, otherMembership);
   await two.page
     .frameLocator('iframe[title="Call Embed"]')
     .locator('body')
@@ -491,13 +494,11 @@ const run = async (sessions) => {
       [MEMBER, otherKey, OTHER_DEVICE]
     );
   // The second account is in the call on two devices: the call bar counts
-  // each device, and so do the cards of the room's call for the first
-  // account, who is not in it; the room list counts people.
+  // each device; the room list counts people. (The cards are checked in the
+  // voice room below, whose call view a tab not in the call shows.)
   await callBar(two.page, 2).waitFor(PATIENCE);
-  const cards = one.page.locator(`[data-call-member="${callee.userId}"]`);
-  await eventually(async () => (await cards.count()) === 2, PATIENCE);
   await roomRow(one.page, 1).waitFor(PATIENCE);
-  results.twoDevices = { bar: 2, cards: await cards.count(), people: 1 };
+  results.twoDevices = { bar: 2, people: 1 };
 
   // The second one's tab closes in the call while another tab of the same
   // browser keeps the app: the call is left for it at once, whether the
@@ -514,10 +515,7 @@ const run = async (sessions) => {
   two.page = spare;
   // The other device is still in the call; it leaves.
   assert.equal((await memberships(callee)).length, 1, "the other device's membership stays");
-  await callee.put(
-    `/rooms/${encodeURIComponent(roomId)}/state/${MEMBER}/${encodeURIComponent(otherKey)}`,
-    {}
-  );
+  await putOther(roomId, {});
   results.otherDevice = 'kept';
   // And the call is over.
   await eventually(
@@ -555,6 +553,14 @@ const run = async (sessions) => {
   await voiceRow(twin).click(PATIENCE);
   await twin.getByText('You are in a call in another window').waitFor(PATIENCE);
   assert.ok(await voiceJoin(twin).isDisabled(), 'Join is offered in the other tab');
+  // Another device of the account joins this call too: the call view of the
+  // tab not in it shows a card for each device.
+  await putOther(voiceId, otherMembership);
+  const cards = twin.locator(`[data-call-member="${callee.userId}"]`);
+  await eventually(async () => (await cards.count()) === 2, PATIENCE);
+  results.twoDevices.cards = await cards.count();
+  await putOther(voiceId, {});
+  await eventually(async () => (await cards.count()) === 1, PATIENCE);
   await voiceRow(twin).click();
   // The click is handled and drawn by the next frame.
   await twin.evaluate(
