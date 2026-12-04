@@ -1277,6 +1277,7 @@ dependencies = [
  "dirs",
  "futures-util",
  "gtk",
+ "jni 0.21.1",
  "notify-rust",
  "regex",
  "serde",
@@ -1295,6 +1296,8 @@ dependencies = [
  "tracing-subscriber",
  "urlpattern",
  "webkit2gtk",
+ "webview2-com",
+ "windows",
  "zbus 6.6.0",
 ]
 
