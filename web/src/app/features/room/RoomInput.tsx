@@ -212,7 +212,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const draftId = draftKey(ownUserId, roomId, threadRootId);
     // Moved texts are staged in the room's main composer.
     const movedTextsRoom = threadRootId === undefined ? roomId : undefined;
-    const [msgDraft, setMsgDraft] = useAtom(roomIdToMsgDraftAtomFamily(draftId));
+    const textDraftAtom = roomIdToMsgDraftAtomFamily(draftId);
+    const [msgDraft, setMsgDraft] = useAtom(textDraftAtom);
     const [replyDraft, setReplyDraft] = useAtom(roomIdToReplyDraftAtomFamily(draftId));
     const replyUserID = replyDraft?.userId;
     const replyMember = useMember(roomId, replyUserID ?? '');
@@ -589,7 +590,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         if (entry.replyTo && !jotaiStore.get(replyAtom)) jotaiStore.set(replyAtom, entry.replyTo);
         if (entry.caption?.body) jotaiStore.set(textAtom, textToDraft(entry.caption.body));
       },
-      [draftId, editing, editor, jotaiStore, ownUserId]
+      [ownUserId, draftId, editing, editor, jotaiStore]
     );
 
     useElementSizeObserver(
@@ -647,13 +648,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           value && (state.editId !== undefined || !isEmptyEditor(editor))
             ? (JSON.parse(JSON.stringify(value)) as Descendant[])
             : [];
-        const textAtom = roomIdToMsgDraftAtomFamily(draftId);
-        if (draft.length > 0) jotaiStore.set(textAtom, [...draft, ...jotaiStore.get(textAtom)]);
+        if (draft.length > 0 && textDraftAtom === roomIdToMsgDraftAtomFamily(draftId)) {
+          jotaiStore.set(textDraftAtom, [...draft, ...jotaiStore.get(textDraftAtom)]);
+        }
         editStateRef.current = { stashed: null };
         resetEditor(editor);
         resetEditorHistory(editor);
       },
-      [draftId, editor, jotaiStore]
+      [draftId, editor, jotaiStore, textDraftAtom]
     );
 
     useEffect(() => {

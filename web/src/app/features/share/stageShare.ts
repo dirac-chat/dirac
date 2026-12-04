@@ -7,7 +7,7 @@ import {
   roomIdToUploadItemsAtomFamily,
   TUploadItem,
 } from '../../state/room/roomInputDrafts';
-import { BlockType } from '../../components/editor';
+import { BlockType } from '../../components/editor/types';
 
 type JotaiStore = ReturnType<typeof createStore>;
 

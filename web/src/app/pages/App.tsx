@@ -20,6 +20,7 @@ import { MeteredConnectionBinder } from '../state/hooks/meteredConnection';
 import { PWAInstallRenderer } from '../components/pwa-install';
 import { mobileOrTablet } from '../utils/user-agent';
 import { queryClient } from '../state/queryClient';
+import { clearRoomInputDrafts } from '../state/room/roomInputDrafts';
 
 function ClientDisplayNameSync({ clientConfig }: { clientConfig: ClientConfig }) {
   const displayName = clientDisplayName(clientConfig);
@@ -41,6 +42,18 @@ function AppRouter({ clientConfig, screenSize, backend }: AppRouterProps) {
     () => createRouter(clientConfig, screenSize, backend),
     [clientConfig, screenSize, backend]
   );
+  useEffect(() => {
+    const store = getDefaultStore();
+    const accountIds = () => new Set(backend.accounts.all().map(({ account }) => account));
+    let known = accountIds();
+    return backend.accounts.subscribe(() => {
+      const current = accountIds();
+      known.forEach((account) => {
+        if (!current.has(account)) clearRoomInputDrafts(store, account);
+      });
+      known = current;
+    });
+  }, [backend]);
   return <RouterProvider router={router} />;
 }
 

@@ -1,0 +1,54 @@
+import { createStore } from 'jotai';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { textToDraft, stageShareToRoom } from '../../features/share/stageShare';
+import {
+clearRoomInputDrafts,
+draftKey,
+roomIdToMsgDraftAtomFamily,
+roomIdToReplyDraftAtomFamily,
+roomIdToUploadItemsAtomFamily,
+TUploadItem,
+} from './roomInputDrafts';
+
+test('isolates text, replies, files, and incoming shares across accounts and views', async () => {
+  const first = '@first:example.org';
+  const second = '@second:example.org';
+  const room = '!room:example.org';
+  const thread = '$thread';
+  const store = createStore();
+  const reply = { userId: second, eventId: '$target', body: 'Question', threadRoot: thread };
+  const file = new File(['draft'], 'draft.txt');
+  const item: TUploadItem = {
+    id: 'draft-file',
+    file,
+    originalFile: file,
+    encInfo: undefined,
+    metadata: { markedAsSpoiler: false },
+    animatedThumbnail: { status: 'idle' },
+  };
+  [undefined, thread].forEach((root) => {
+    const key = draftKey(first, room, root);
+    store.set(roomIdToMsgDraftAtomFamily(key), textToDraft('private text'));
+    store.set(roomIdToReplyDraftAtomFamily(key), reply);
+    store.set(roomIdToUploadItemsAtomFamily(key), { type: 'PUT', item });
+    const other = draftKey(second, room, root);
+    assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(other)), []);
+    assert.equal(store.get(roomIdToReplyDraftAtomFamily(other)), undefined);
+    assert.deepEqual(store.get(roomIdToUploadItemsAtomFamily(other)), []);
+  });
+
+  await stageShareToRoom(store, second, room, { files: [], text: 'shared text' });
+  const main = draftKey(second, room);
+  assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(main)), textToDraft('shared text'));
+  assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(draftKey(second, room, thread))), []);
+
+  clearRoomInputDrafts(store, first);
+  [undefined, thread].forEach((root) => {
+    const key = draftKey(first, room, root);
+    assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(key)), []);
+    assert.equal(store.get(roomIdToReplyDraftAtomFamily(key)), undefined);
+    assert.deepEqual(store.get(roomIdToUploadItemsAtomFamily(key)), []);
+  });
+  assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(main)), textToDraft('shared text'));
+});

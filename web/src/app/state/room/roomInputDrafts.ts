@@ -1,9 +1,9 @@
-import { atom } from 'jotai';
+import { atom, createStore } from 'jotai';
 import { atomFamily } from 'jotai-family';
 import { Descendant } from 'slate';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { IEventRelation, IMentions } from 'matrix-js-sdk';
-import { createUploadAtomFamily } from '../upload';
+import { createUploadAtomFamily, UploadStatus } from '../upload';
 import { TUploadContent } from '../../utils/matrix';
 import { createListAtom } from '../list';
 import {
@@ -77,9 +77,11 @@ export type TUploadItem = {
 
 export type TUploadListAtom = ReturnType<typeof createListAtom<TUploadItem>>;
 
-/** Text, replies and staged files belong to one account and timeline. */
+const accountDraftPrefix = (account: string): string => `${JSON.stringify(account)} `;
+
+/** Drafts belong to an account and to its main timeline or one thread. */
 export const draftKey = (account: string, roomId: string, threadRootId?: string): string =>
-  JSON.stringify([account, roomId, threadRootId]);
+  `${accountDraftPrefix(account)}${JSON.stringify([roomId, threadRootId])}`;
 
 export const roomIdToUploadItemsAtomFamily = atomFamily<string, TUploadListAtom>(createListAtom);
 
@@ -119,3 +121,33 @@ export type TReplyDraftAtom = ReturnType<typeof createReplyDraftAtom>;
 export const roomIdToReplyDraftAtomFamily = atomFamily<string, TReplyDraftAtom>(() =>
   createReplyDraftAtom()
 );
+
+
+/** Discard an account's drafts when its session is removed. */
+export const clearRoomInputDrafts = (store: ReturnType<typeof createStore>, account: string) => {
+  const prefix = accountDraftPrefix(account);
+  for (const key of roomIdToUploadItemsAtomFamily.getParams()) {
+    if (!key.startsWith(prefix)) continue;
+    const itemsAtom = roomIdToUploadItemsAtomFamily(key);
+    const items = store.get(itemsAtom);
+    items.forEach(({ file }) => {
+      const upload = store.get(roomUploadAtomFamily(file));
+      if (upload.status === UploadStatus.Loading) upload.task.cancel();
+      roomUploadAtomFamily.remove(file);
+    });
+    store.set(itemsAtom, { type: 'DELETE', item: items });
+    roomIdToUploadItemsAtomFamily.remove(key);
+  }
+  for (const key of roomIdToMsgDraftAtomFamily.getParams()) {
+    if (key.startsWith(prefix)) {
+      store.set(roomIdToMsgDraftAtomFamily(key), []);
+      roomIdToMsgDraftAtomFamily.remove(key);
+    }
+  }
+  for (const key of roomIdToReplyDraftAtomFamily.getParams()) {
+    if (key.startsWith(prefix)) {
+      store.set(roomIdToReplyDraftAtomFamily(key), undefined);
+      roomIdToReplyDraftAtomFamily.remove(key);
+    }
+  }
+};
