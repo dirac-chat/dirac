@@ -625,6 +625,145 @@ pub enum Verdict {
     Edit(Box<dyn FnOnce(u16, Value) -> (u16, Value) + Send>),
     /// Never answers, as a homeserver that hangs.
     Hang,
+    /// As `Edit`, with a function that may take its time: a test holds the
+    /// homeserver's answer there until it lets it go.
+    Later(LaterAnswer),
+    /// Waits before deciding: a test holds the request there, before the
+    /// homeserver has seen it.
+    Wait(BoxFuture<Verdict>),
+}
+
+pub type BoxFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>>;
+
+/// The function of [`Verdict::Later`].
+pub type LaterAnswer = Box<dyn FnOnce(u16, Value) -> BoxFuture<(u16, Value)> + Send>;
+
+/// One request or answer a [`Proxy`] rule holds back until the test lets it
+/// go. It holds the first one it is given after `arm`, and lets everything
+/// else pass.
+///
+/// A client may give up on a request whose answer is held and send it again
+/// (the SDK's sliding sync does when the rooms it follows change): the
+/// answer held then goes to the request sent again, as a slow homeserver's
+/// would, through `resent`.
+#[derive(Default)]
+pub struct Hold {
+    armed: std::sync::atomic::AtomicBool,
+    caught: tokio::sync::watch::Sender<Option<Value>>,
+    released: tokio::sync::watch::Sender<bool>,
+    /// The answer held, until a request takes it.
+    answer: std::sync::Mutex<Option<(u16, Value)>>,
+    /// Whether a request sent again waits for the answer held.
+    resent: std::sync::atomic::AtomicBool,
+}
+
+impl Hold {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Holds the next request or answer the rule offers.
+    pub fn arm(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.caught.send_replace(None);
+        self.released.send_replace(false);
+        *self.answer.lock().unwrap() = None;
+        self.resent.store(false, SeqCst);
+        self.armed.store(true, SeqCst);
+    }
+
+    /// Whether the hold is armed; disarms it.
+    pub fn take(&self) -> bool {
+        self.armed.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Reports `what` as held, and waits until the test releases it.
+    pub async fn held(&self, what: Value) {
+        self.caught.send_replace(Some(what));
+        let mut released = self.released.subscribe();
+        let _ = released.wait_for(|released| *released).await;
+    }
+
+    /// Holds an answer until the test releases it, and gives it back to go
+    /// to the client, unless a request sent again in the meantime takes it.
+    pub async fn hold_answer(&self, status: u16, body: Value) -> (u16, Value) {
+        *self.answer.lock().unwrap() = Some((status, body.clone()));
+        self.held(body.clone()).await;
+        if self.resent.load(std::sync::atomic::Ordering::SeqCst) {
+            // The client gave this request up; this goes nowhere.
+            return (status, body);
+        }
+        self.answer.lock().unwrap().take().unwrap_or((status, body))
+    }
+
+    /// For a request that may be one sent again while an answer is held:
+    /// it waits for the release and takes the answer held.
+    pub fn resent(self: &Arc<Self>) -> Option<Verdict> {
+        if self.answer.lock().unwrap().is_none() || *self.released.borrow() {
+            return None;
+        }
+        self.resent.store(true, std::sync::atomic::Ordering::SeqCst);
+        let hold = self.clone();
+        Some(Verdict::Wait(Box::pin(async move {
+            let mut released = hold.released.subscribe();
+            let _ = released.wait_for(|released| *released).await;
+            match hold.answer.lock().unwrap().take() {
+                Some((status, body)) => Verdict::Answer(status, body),
+                None => Verdict::Forward,
+            }
+        })))
+    }
+
+    /// Whether a request sent again took, or waits for, the answer held.
+    pub fn was_resent(&self) -> bool {
+        self.resent.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Holds the homeserver's answer if it is wanted and the hold is armed;
+    /// the answer goes on unchanged once released.
+    pub fn answer(
+        self: &Arc<Self>,
+        wanted: impl FnOnce(&Value) -> bool + Send + 'static,
+    ) -> Verdict {
+        let hold = self.clone();
+        Verdict::Later(Box::new(move |status, body| {
+            Box::pin(async move {
+                if wanted(&body) && hold.take() {
+                    return hold.hold_answer(status, body).await;
+                }
+                (status, body)
+            })
+        }))
+    }
+
+    /// Holds the request before the homeserver sees it, if the hold is
+    /// armed.
+    pub fn request(self: &Arc<Self>) -> Verdict {
+        if !self.take() {
+            return Verdict::Forward;
+        }
+        let hold = self.clone();
+        Verdict::Wait(Box::pin(async move {
+            hold.held(Value::Null).await;
+            Verdict::Forward
+        }))
+    }
+
+    /// Waits until something is held, and gives the answer held (`null` for
+    /// a request).
+    pub async fn caught(&self) -> Value {
+        let mut caught = self.caught.subscribe();
+        let held = tokio::time::timeout(PATIENCE, caught.wait_for(Option::is_some))
+            .await
+            .expect("the proxy held nothing in time")
+            .expect("the hold is there");
+        held.clone().unwrap()
+    }
+
+    /// Lets what is held go on.
+    pub fn release(&self) {
+        self.released.send_replace(true);
+    }
 }
 
 /// A request as a [`Proxy`]'s rule sees it.
@@ -632,6 +771,8 @@ pub struct Seen<'a> {
     pub method: &'a str,
     /// Without the query.
     pub path: &'a str,
+    /// The query, without the `?`.
+    pub query: &'a str,
     pub body: Value,
 }
 
@@ -704,6 +845,17 @@ impl Proxy {
             .cloned()
             .collect()
     }
+
+    /// How many requests passed whose request line contains every one of
+    /// `parts`.
+    pub fn count_all(&self, parts: &[&str]) -> usize {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, line)| parts.iter().all(|part| line.contains(part)))
+            .count()
+    }
 }
 
 fn response(status: u16, body: &Value) -> Vec<u8> {
@@ -773,11 +925,16 @@ async fn relay(
         return client.write_all(&response(404, &refusal)).await;
     }
     let body = serde_json::from_slice(&request[head_end..]).unwrap_or(Value::Null);
-    let verdict = rule(&Seen {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let mut verdict = rule(&Seen {
         method,
-        path: target.split('?').next().unwrap_or_default(),
+        path,
+        query,
         body,
     });
+    while let Verdict::Wait(later) = verdict {
+        verdict = later.await;
+    }
     let edit = match verdict {
         Verdict::Answer(status, body) => return client.write_all(&response(status, &body)).await,
         Verdict::AnswerWith(status, headers, body) => {
@@ -790,9 +947,27 @@ async fn relay(
             tokio::time::sleep(time).await;
             None
         }
-        Verdict::Edit(edit) => Some(edit),
+        Verdict::Edit(edit) => Some(Box::new(move |status, body| {
+            Box::pin(std::future::ready(edit(status, body))) as BoxFuture<_>
+        }) as LaterAnswer),
+        Verdict::Later(edit) => Some(edit),
         Verdict::Hang => return std::future::pending().await,
+        Verdict::Wait(_) => unreachable!(),
     };
+    // An answer to change is asked for uncompressed.
+    let head = if edit.is_some() {
+        head.split_inclusive("\r\n")
+            .filter(|line| {
+                !line
+                    .split(':')
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("accept-encoding"))
+            })
+            .collect::<String>()
+    } else {
+        head
+    };
+    let request = [head.as_bytes(), &request[head_end..]].concat();
 
     // The homeserver closes the connection after its answer, so that every
     // request comes through here with its own head.
@@ -827,7 +1002,7 @@ async fn relay(
     let Ok(body) = serde_json::from_slice::<Value>(&raw) else {
         return client.write_all(&answer).await;
     };
-    let (status, body) = edit(status, body);
+    let (status, body) = edit(status, body).await;
     client.write_all(&response(status, &body)).await
 }
 
