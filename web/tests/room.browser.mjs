@@ -54,7 +54,8 @@ const run = async (page) => {
     'm.relates_to': { 'm.in_reply_to': { event_id: entryIds[2] } },
   });
 
-  // And a long thread, which opens at its newest replies.
+  // The thread has more replies than the initial view and its automatic
+  // backfill can hold, even when the homeserver returns a short first page.
   const debate = await me.createRoom({ name: 'Debate', preset: 'public_chat' });
   await friend.join(debate);
   const aside = await friend.send(debate, 'an aside before the discussion');
@@ -66,7 +67,7 @@ const run = async (page) => {
     'm.in_reply_to': { event_id: eventId },
   });
   const points = [];
-  for (let index = 0; index < 80; index += 1) {
+  for (let index = 0; index < 200; index += 1) {
     points.push(
       // eslint-disable-next-line no-await-in-loop
       await friend.sendEvent(debate, 'm.room.message', {
