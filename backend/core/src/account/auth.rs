@@ -1766,6 +1766,11 @@ impl Inner {
                 // Tried again later, and taken as ended then.
                 tracing::warn!(%error, "could not record that the session ended");
             }
+            // A membership this device could not leave in time is now a later
+            // sign-in's to clear, if the homeserver still holds it.
+            if ended && let Err(error) = active.memberships.record.mark_ended().await {
+                tracing::warn!(%error, "could not record that this device's calls ended");
+            }
             active.stop_tasks();
             // Closed before its file goes with the stores.
             active.search.close().await;

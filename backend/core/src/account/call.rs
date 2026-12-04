@@ -198,6 +198,8 @@ struct Ending {
     current: Arc<Mutex<Option<Running>>>,
     id: String,
     active: Weak<Active>,
+    /// The call's claim on its room, from its start.
+    reservation: Option<membership::Reservation>,
     /// The room's membership, once the call has it.
     owner: Option<Owner>,
 }
@@ -213,6 +215,8 @@ impl Drop for Ending {
                 current.take();
             }
         }
+        // The room is no longer this call's: its leave may go on.
+        self.reservation.take();
         // Whatever the widget did or asked for, the device's membership is
         // left if the homeserver still has it: the widget may have gone
         // without leaving (its tab closed while another kept the backend),
@@ -277,7 +281,17 @@ fn checked_when_run(
             active
                 .in_scope(room.room_id(), &scope, &action)
                 .await
-                .map_err(str::to_owned)
+                .map_err(str::to_owned)?;
+            // A membership is recorded right before it goes out, so that it
+            // is left whatever becomes of its answer.
+            if let WidgetAction::SendEvent(sent) = &action
+                && let Some(key) = written_key(sent)
+                && let Err(error) = active.memberships.record.writing(room.room_id(), key).await
+            {
+                tracing::warn!(%error, "could not record a call membership");
+                return Err("the membership could not be recorded".to_owned());
+            }
+            Ok(())
         })
     })
 }
@@ -338,6 +352,8 @@ impl Active {
                 "a call needs a room the account is in",
             ));
         }
+        // Before anything is waited for: no leave clears the room from now.
+        let reservation = self.memberships.reserve(room.room_id());
         let settings = WidgetSettings::new(params.widget_id.clone(), true, &params.url)
             .map_err(|e| BackendError::bad_request(format!("the widget's address: {e}")))?;
         let conn = emitter.connection();
@@ -400,6 +416,7 @@ impl Active {
             current: self.calls.current.clone(),
             id: id.clone(),
             active: Arc::downgrade(self),
+            reservation: Some(reservation),
             owner: None,
         };
         // The room's membership is this call's once the leave of a call that
@@ -539,24 +556,6 @@ impl Active {
             let _ = answers.send(answer(request.clone(), error_response(reason)));
             return Ok(());
         }
-        // A membership is recorded before it goes out, so that it is left
-        // whatever becomes of its answer.
-        if let Some((key, content, _)) = request.as_ref().and_then(membership_written)
-            && let Err(error) = self
-                .memberships
-                .record
-                .writing(&room_id, &key, &content)
-                .await
-        {
-            tracing::warn!(%error, "could not record a call membership");
-            if let Some(request) = &request {
-                let _ = answers.send(answer(
-                    request.clone(),
-                    error_response("the membership could not be recorded"),
-                ));
-            }
-            return Ok(());
-        }
         match (action, request.clone()) {
             (Some(WidgetAction::GetRtcTransports), Some(request)) => {
                 let active = self.clone();
@@ -679,12 +678,8 @@ impl Active {
             && parsed.get("response").is_some()
         {
             scope.lock().unwrap().answered(&parsed);
-            if let Some((key, content, Some(event_id))) = membership_written(&parsed)
-                && let Err(error) = self
-                    .memberships
-                    .record
-                    .wrote(room.room_id(), &key, &content, &event_id)
-                    .await
+            if let Some(key) = membership_written(&parsed)
+                && let Err(error) = self.memberships.record.wrote(room.room_id(), &key).await
             {
                 tracing::warn!(%error, "could not record a call membership");
             }
@@ -1274,31 +1269,36 @@ fn next_attempt(answer: &Value) -> Option<(Value, std::time::Duration)> {
     Some((again, wait))
 }
 
-/// A membership a widget request writes, or the driver's answer says was
-/// written: its key, its content, and the event the homeserver made of it.
-/// Only one that is sent at once and is not the empty membership, which a
-/// leave has no need to clear.
-fn membership_written(message: &Value) -> Option<(String, Value, Option<String>)> {
-    if message.get("action").and_then(Value::as_str) != Some("send_event") {
+/// The key a send writes this device's membership under, at once: one that
+/// is not the empty membership, which a leave has no need to clear.
+fn written_key(sent: &matrix_sdk::widget::request::SendEvent) -> Option<&str> {
+    let content: Value = serde_json::from_str(sent.content.get()).ok()?;
+    let joins = sent.event_type == MEMBERSHIP
+        && sent.delay.is_none()
+        && content
+            .as_object()
+            .is_some_and(|content| !content.is_empty());
+    joins.then_some(sent.state_key.as_deref()?)
+}
+
+/// The key of a membership the driver's answer says the homeserver took.
+fn membership_written(answer: &Value) -> Option<String> {
+    if answer.get("action").and_then(Value::as_str) != Some("send_event") {
         return None;
     }
-    let data = message.get("data")?;
+    let data = answer.get("data")?;
     let written = data.get("type").and_then(Value::as_str) == Some(MEMBERSHIP)
         && data.get("delay").is_none()
-        && data.get("parent_delay_id").is_none()
+        && answer.pointer("/response/event_id").is_some()
         && data
             .get("content")
             .and_then(Value::as_object)
             .is_some_and(|content| !content.is_empty());
-    if !written {
-        return None;
-    }
-    let key = data.get("state_key").and_then(Value::as_str)?.to_owned();
-    let event_id = message
-        .pointer("/response/event_id")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    Some((key, data["content"].clone(), event_id))
+    written.then(|| {
+        data.get("state_key")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    })?
 }
 
 /// Grants Element Call what it asks for within a fixed list: of state, only

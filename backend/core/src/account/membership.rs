@@ -1,39 +1,46 @@
 //! The call memberships of this device: the one key a call writes under,
-//! what it may write there, and leaving what it wrote when a call ends
-//! without its widget having left.
+//! what it may write there, and leaving it when a call ends without its
+//! widget having left.
 //!
 //! A call of this device writes under one state key, the one Element Call
 //! builds for the room's call from the account's user and device and the
 //! room's version, and writes there only its own membership or the empty one
-//! (`writable`). Before a membership goes to the homeserver it is recorded as
-//! a write under way, with its content, and once the homeserver answers, as
-//! the event it made of it. The record is kept by the host, outside the
-//! account's stores, one per user and device, named by the exact IDs: a
-//! sign-out whose leave ran out of time, which deletes those stores, keeps
-//! it, and the next start or sign-in of the account on this device finishes
-//! the leave.
+//! (`writable`), and only over what this device may replace (`may_replace`):
+//! a key of this device can also read as the key of another device of the
+//! user. Right before a membership goes to the homeserver, the room, the
+//! device and the exact key are recorded, the outcome unknown, and once the
+//! homeserver answers, as written. The record is kept by the host, outside
+//! the account's stores, one per user, named by a hash of the user ID, so
+//! that its name has one length on every host: a sign-out whose leave ran out
+//! of time, which deletes those stores, keeps it, and the next start or
+//! sign-in of the account finishes the leave.
 //!
-//! A leave clears only what this device wrote: the membership the homeserver
-//! holds under a recorded key, read just before, when it is an event the
-//! homeserver answered this device with, or, for a write whose answer never
-//! came, the very content that write sent. An event this device does not
-//! know is never taken for its own, whoever it names. A room where nothing
-//! was written is never touched. A write whose answer never came may still
-//! reach the homeserver later, so the room is looked at again once such a
-//! write can no longer arrive.
+//! A leave, when a call ended and at every start, looks at each key this
+//! device recorded in the room. When the homeserver holds a membership
+//! there that names this user and device, it writes the empty one. Nothing
+//! else is evidence: no event ID or content is compared. A write whose
+//! outcome is unknown may still reach the homeserver, so its room stays
+//! recorded, and is looked at again, until such a write can no longer
+//! arrive. A room where nothing was written is never touched.
+//!
+//! The keys an earlier device of the same user on this host recorded are
+//! left to that device's own delayed leave, or to the membership running
+//! out: they are cleared only once that device's session ended here (its
+//! sign-out marks them) and the membership held still names that device.
 //!
 //! A room's membership has one owner at a time: the call that runs in it, or
-//! the leave of the call that ended there. A call waits for a leave attempt
-//! under way before it starts, and an attempt is never cut short here: a
-//! clear the homeserver may still apply ends first, so it cannot land on the
-//! membership of the call that comes next. A leave that has to wait to try
-//! again gives way to a newer call in the room, whose own end leaves whatever
-//! is left.
+//! the leave of the call that ended there. A call reserves its room as it
+//! starts, before it waits for anything, and a leave neither starts nor
+//! clears in a reserved room. A call waits for a leave attempt under way
+//! before it starts, and an attempt is never cut short here. A leave that has
+//! to wait to try again gives way to a newer call in the room, whose own end
+//! leaves whatever is left.
 //!
 //! A clear whose answer is lost may still be applied by the homeserver after
-//! the next call in the room joined. Element Call writes its membership
-//! again when it finds it gone, so that call is back in the room's call at
-//! its next membership update.
+//! the next call in the room joined. That call's membership is then gone
+//! until Element Call writes it again, which it does when a state update
+//! shows it missing and its write succeeds: how long that takes has no
+//! bound.
 
 use std::{
     collections::HashMap,
@@ -75,8 +82,6 @@ const MOST_BETWEEN_ATTEMPTS: Duration = Duration::from_secs(60);
 /// How long after it was sent a write whose answer never came may still
 /// reach the homeserver: past the SDK's own request timeout and retries.
 const WRITE_SETTLES: Duration = Duration::from_secs(120);
-/// The most events of one key the record keeps.
-const REMEMBERED_EVENTS: usize = 16;
 
 /// The state key of this device's membership in the room's call, as Element
 /// Call builds it: without the leading `_` only in the room versions of
@@ -148,57 +153,78 @@ fn now_ms() -> u64 {
     u64::from(MilliSecondsSinceUnixEpoch::now().0)
 }
 
-/// A membership write the homeserver answered: the event it made of it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Answered {
-    pub event_id: String,
-    pub content: Value,
+/// What became of a membership write.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Outcome {
+    /// Sent, and not answered yet: it may still reach the homeserver.
+    Pending,
+    /// The homeserver took it.
+    Written,
 }
 
-/// A membership write sent whose answer did not come.
+/// A key a device of the user wrote its membership under, in a room.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Pending {
-    pub content: Value,
-    /// When it was sent, in milliseconds.
-    pub sent: u64,
-}
-
-/// What this device wrote under one key of a room.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Written {
+pub(crate) struct Entry {
     pub room_id: String,
+    pub device_id: String,
+    /// The exact state key written.
     pub key: String,
-    /// The writes the homeserver answered, newest last.
-    pub answered: Vec<Answered>,
-    /// The writes sent whose answer did not come, oldest first.
-    pub pending: Vec<Pending>,
+    pub outcome: Outcome,
+    /// When the last write was sent, in milliseconds.
+    pub sent: u64,
+    /// Whether the device's session ended on this host.
+    #[serde(default)]
+    pub ended: bool,
 }
 
-impl Written {
-    /// When the last write whose answer did not come can no longer reach
-    /// the homeserver, in milliseconds: none once every write was answered.
+impl Entry {
+    /// When a write whose outcome is unknown can no longer reach the
+    /// homeserver, in milliseconds: none once it was answered.
     fn settles(&self) -> Option<u64> {
-        self.pending
-            .iter()
-            .map(|p| p.sent + WRITE_SETTLES.as_millis() as u64)
-            .max()
+        (self.outcome == Outcome::Pending).then(|| self.sent + WRITE_SETTLES.as_millis() as u64)
     }
 }
 
-/// The record of what this device wrote, kept by the host for one user and
-/// device.
+/// The record of the keys the user's devices on this host wrote their
+/// memberships under, kept by the host.
 pub(crate) struct Record {
     host: Arc<dyn Host>,
     user_id: String,
     device_id: String,
     /// Serializes changes.
     turn: tokio::sync::Mutex<()>,
+    /// Whether the records of earlier builds were merged in.
+    merged: std::sync::atomic::AtomicBool,
 }
 
 /// The exact text of an ID in the letters and digits every host keeps in a
 /// key as they are.
 fn hex(id: &str) -> String {
     id.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The host key of a user's record: the same length for every user, within
+/// what every host can name a file.
+fn record_key(user_id: &str) -> String {
+    use sha2::Digest;
+    format!(
+        "call-memberships/{}",
+        sha2::Sha256::digest(user_id.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    )
+}
+
+/// The device a key of `user_id` names, `[_]{user}_{device}[_m.call]`.
+fn device_of(key: &str, user_id: &str) -> Option<String> {
+    let rest = key
+        .strip_prefix('_')
+        .unwrap_or(key)
+        .strip_prefix(user_id)?
+        .strip_prefix('_')?;
+    Some(rest.strip_suffix("_m.call").unwrap_or(rest).to_owned())
 }
 
 impl Record {
@@ -208,20 +234,29 @@ impl Record {
             user_id: user_id.to_owned(),
             device_id: device_id.to_owned(),
             turn: Default::default(),
+            merged: Default::default(),
         }
     }
 
-    /// One key per user and device, from the exact IDs: no two accounts or
-    /// devices share it, whatever a host does with other characters.
     fn host_key(&self) -> String {
-        format!(
-            "call-memberships/{}-{}",
-            hex(&self.user_id),
-            hex(&self.device_id)
-        )
+        record_key(&self.user_id)
     }
 
-    async fn load(&self) -> Result<Vec<Written>> {
+    /// The records earlier builds kept, under the names this device can
+    /// find: the user's own (`call-memberships/{user}`), and this device's
+    /// (`call-memberships/{hex user}-{hex device}`).
+    fn earlier_keys(&self) -> [String; 2] {
+        [
+            format!("call-memberships/{}", self.user_id),
+            format!(
+                "call-memberships/{}-{}",
+                hex(&self.user_id),
+                hex(&self.device_id)
+            ),
+        ]
+    }
+
+    async fn load_own(&self) -> Result<Vec<Entry>> {
         let stored = self
             .host
             .load(&self.host_key())
@@ -232,95 +267,148 @@ impl Record {
             .unwrap_or_default())
     }
 
-    async fn change(&self, change: impl FnOnce(&mut Vec<Written>)) -> Result<()> {
+    /// The record, with the records of earlier builds merged in once: those
+    /// are removed only after the merged record was saved and read back.
+    async fn load(&self) -> Result<Vec<Entry>> {
+        let mut entries = self.load_own().await?;
+        if self.merged.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(entries);
+        }
+        let mut found = Vec::new();
+        for key in self.earlier_keys() {
+            // A name a host cannot keep held nothing.
+            let Ok(Some(json)) = self.host.load(&key).await else {
+                continue;
+            };
+            found.push(key);
+            let earlier: Vec<Value> = serde_json::from_str(&json).unwrap_or_default();
+            for written in earlier {
+                let text = |field: &str| written.get(field).and_then(Value::as_str);
+                let (Some(room_id), Some(key)) = (text("room_id"), text("key")) else {
+                    continue;
+                };
+                let Some(device_id) = text("device_id")
+                    .map(str::to_owned)
+                    .or_else(|| device_of(key, &self.user_id))
+                else {
+                    continue;
+                };
+                let entry = Entry {
+                    room_id: room_id.to_owned(),
+                    device_id,
+                    key: key.to_owned(),
+                    // Whatever was answered or not then can no longer arrive.
+                    outcome: Outcome::Written,
+                    sent: 0,
+                    ended: false,
+                };
+                if !entries
+                    .iter()
+                    .any(|e| e.room_id == entry.room_id && e.key == entry.key)
+                {
+                    entries.push(entry);
+                }
+            }
+        }
+        if !found.is_empty() {
+            let json = serde_json::to_string(&entries).context("recording a call membership")?;
+            self.host
+                .save(&self.host_key(), &json)
+                .await
+                .context("recording a call membership")?;
+            if self.load_own().await? != entries {
+                return Err(dirac_protocol::BackendError::internal(
+                    "the merged call membership record did not read back",
+                ));
+            }
+            for key in found {
+                let _ = self.host.remove(&key).await;
+            }
+        }
+        self.merged.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(entries)
+    }
+
+    async fn change(&self, change: impl FnOnce(&mut Vec<Entry>)) -> Result<()> {
         let _turn = self.turn.lock().await;
-        let mut written = self.load().await?;
-        let before = written.clone();
-        change(&mut written);
-        if written == before {
+        let mut entries = self.load().await?;
+        let before = entries.clone();
+        change(&mut entries);
+        if entries == before {
             return Ok(());
         }
         let key = self.host_key();
-        if written.is_empty() {
+        if entries.is_empty() {
             self.host.remove(&key).await
         } else {
-            let json = serde_json::to_string(&written).context("recording a call membership")?;
+            let json = serde_json::to_string(&entries).context("recording a call membership")?;
             self.host.save(&key, &json).await
         }
         .context("recording a call membership")
     }
 
-    /// Records a membership write about to be sent.
-    pub(crate) async fn writing(&self, room_id: &RoomId, key: &str, content: &Value) -> Result<()> {
-        self.change(|written| {
-            let entry = match written
-                .iter_mut()
-                .position(|w| w.room_id == room_id.as_str() && w.key == key)
-            {
-                Some(at) => &mut written[at],
-                None => {
-                    written.push(Written {
-                        room_id: room_id.to_string(),
-                        key: key.to_owned(),
-                        ..Written::default()
-                    });
-                    written.last_mut().expect("just added")
-                }
-            };
-            entry.pending.push(Pending {
-                content: content.clone(),
+    /// Records a membership write of this device about to be sent under
+    /// `key`, its outcome unknown.
+    pub(crate) async fn writing(&self, room_id: &RoomId, key: &str) -> Result<()> {
+        let device_id = self.device_id.clone();
+        self.change(|entries| {
+            entries.retain(|e| !(e.room_id == room_id.as_str() && e.key == key));
+            entries.push(Entry {
+                room_id: room_id.to_string(),
+                device_id,
+                key: key.to_owned(),
+                outcome: Outcome::Pending,
                 sent: now_ms(),
+                ended: false,
             });
-            if entry.pending.len() > REMEMBERED_EVENTS {
-                entry.pending.remove(0);
-            }
         })
         .await
     }
 
-    /// Records the event the homeserver made of a membership write.
-    pub(crate) async fn wrote(
-        &self,
-        room_id: &RoomId,
-        key: &str,
-        content: &Value,
-        event_id: &str,
-    ) -> Result<()> {
-        self.change(|written| {
-            if let Some(entry) = written
-                .iter_mut()
-                .find(|w| w.room_id == room_id.as_str() && w.key == key)
-            {
-                if let Some(at) = entry.pending.iter().position(|p| &p.content == content) {
-                    entry.pending.remove(at);
-                }
-                if !entry.answered.iter().any(|a| a.event_id == event_id) {
-                    entry.answered.push(Answered {
-                        event_id: event_id.to_owned(),
-                        content: content.clone(),
-                    });
-                    if entry.answered.len() > REMEMBERED_EVENTS {
-                        entry.answered.remove(0);
-                    }
+    /// Records that the homeserver took a membership write under `key`.
+    pub(crate) async fn wrote(&self, room_id: &RoomId, key: &str) -> Result<()> {
+        self.change(|entries| {
+            for entry in entries.iter_mut() {
+                if entry.room_id == room_id.as_str() && entry.key == key {
+                    entry.outcome = Outcome::Written;
                 }
             }
         })
         .await
     }
 
-    /// What was written in a room, or in every room.
-    async fn written(&self, room_id: Option<&RoomId>) -> Result<Vec<Written>> {
+    /// The entries a leave of this device looks at, in a room or in every
+    /// room: its own, and those of an earlier device whose session ended.
+    async fn to_leave(&self, room_id: Option<&RoomId>) -> Result<Vec<Entry>> {
         Ok(self
             .load()
             .await?
             .into_iter()
-            .filter(|w| room_id.is_none_or(|room| w.room_id == room.as_str()))
+            .filter(|e| room_id.is_none_or(|room| e.room_id == room.as_str()))
+            .filter(|e| e.device_id == self.device_id || e.ended)
             .collect())
     }
 
-    /// Forgets what a leave found gone, unless more was written since.
-    async fn forget(&self, seen: &Written) -> Result<()> {
-        self.change(|written| written.retain(|w| w != seen)).await
+    /// Forgets an entry a leave settled, unless it changed since.
+    async fn forget(&self, seen: &Entry) -> Result<()> {
+        self.change(|entries| entries.retain(|e| e != seen)).await
+    }
+
+    /// Marks this device's entries as of a session that ended here: a later
+    /// sign-in of the user may then clear them.
+    pub(crate) async fn mark_ended(&self) -> Result<()> {
+        let device_id = self.device_id.clone();
+        self.change(|entries| {
+            for entry in entries.iter_mut().filter(|e| e.device_id == device_id) {
+                entry.ended = true;
+            }
+        })
+        .await
+    }
+
+    #[cfg(test)]
+    async fn entries(&self) -> Vec<Entry> {
+        self.load().await.unwrap()
     }
 }
 
@@ -352,27 +440,19 @@ impl Held {
     }
 }
 
-/// Whether the membership held under a key is one this device wrote: an
-/// event the homeserver answered one of its writes with, or the content of a
-/// write whose answer never came. A homeserver that gives only the content
-/// is answered by the content of any write recorded. An event this device
-/// does not know is never its own, whatever it names.
-fn ours(held: &Held, written: &Written, user_id: &str) -> bool {
-    if !held.content.as_object().is_some_and(|c| !c.is_empty()) {
+/// Whether the membership held under a key names the user and `device_id`:
+/// what a leave clears. The empty membership, and one another user sent or
+/// that names another device, are never cleared.
+fn attributable(held: &Held, user_id: &str, device_id: &str) -> bool {
+    let Some(content) = held.content.as_object() else {
         return false;
-    }
-    if held
-        .sender
-        .as_deref()
-        .is_some_and(|sender| sender != user_id)
-    {
-        return false;
-    }
-    let pending = written.pending.iter().any(|p| p.content == held.content);
-    match &held.event_id {
-        Some(id) => written.answered.iter().any(|a| &a.event_id == id) || pending,
-        None => pending || written.answered.iter().any(|a| a.content == held.content),
-    }
+    };
+    !content.is_empty()
+        && held
+            .sender
+            .as_deref()
+            .is_none_or(|sender| sender == user_id)
+        && content.get("device_id").and_then(Value::as_str) == Some(device_id)
 }
 
 /// Who owns this device's membership in each room, and what it wrote.
@@ -390,6 +470,18 @@ struct Slot {
     /// Counts the owners the room had: an owner that is no longer the
     /// newest gives way.
     generation: AtomicU64,
+    /// The calls that started in the room and have not ended.
+    reserved: std::sync::atomic::AtomicUsize,
+}
+
+/// A call's claim on its room from its start to its end: no leave starts or
+/// clears there meanwhile.
+pub(crate) struct Reservation(Arc<Slot>);
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.0.reserved.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// The ownership of the device's membership in one room.
@@ -406,9 +498,10 @@ impl Owner {
         &self.room_id
     }
 
-    /// Whether a newer owner took the room.
+    /// Whether a newer owner took the room, or a call reserved it.
     fn superseded(&self) -> bool {
         self.slot.generation.load(Ordering::SeqCst) != self.generation
+            || self.slot.reserved.load(Ordering::SeqCst) > 0
     }
 
     /// Gives up the room's lock while waiting to try again.
@@ -471,6 +564,14 @@ impl Memberships {
             .entry(room_id.to_owned())
             .or_default()
             .clone()
+    }
+
+    /// Reserves the room for a call that starts: taken before the call waits
+    /// for anything, and held until it ends.
+    pub(crate) fn reserve(&self, room_id: &RoomId) -> Reservation {
+        let slot = self.slot(room_id);
+        slot.reserved.fetch_add(1, Ordering::SeqCst);
+        Reservation(slot)
     }
 
     /// Takes the room's membership for a new owner: waits for a leave
@@ -538,25 +639,30 @@ pub(crate) async fn leave<H: Homeserver>(
         // reach the homeserver after the next call in the room wrote.
         let attempt = async {
             let mut settling = None;
-            for written in record.written(Some(owner.room_id())).await? {
-                if let Some(held) = homeserver.held(owner.room_id(), &written.key).await?
-                    && ours(&held, &written, &record.user_id)
+            for entry in record.to_leave(Some(owner.room_id())).await? {
+                if let Some(held) = homeserver.held(owner.room_id(), &entry.key).await?
+                    && attributable(&held, &record.user_id, &entry.device_id)
                 {
-                    homeserver.clear(owner.room_id(), &written.key).await?;
+                    // A call that started while the membership was read
+                    // keeps it.
+                    if owner.superseded() {
+                        return Result::Ok(Err(()));
+                    }
+                    homeserver.clear(owner.room_id(), &entry.key).await?;
                 }
-                match written.settles() {
+                match entry.settles() {
                     // A write may still arrive: looked at again then.
                     Some(settles) if now_ms() < settles => {
                         settling = settling.max(Some(settles - now_ms()));
                     }
-                    _ => record.forget(&written).await?,
+                    _ => record.forget(&entry).await?,
                 }
             }
-            Result::Ok(settling)
+            Result::Ok(Ok(settling))
         };
         let next = match attempt.await {
-            Ok(None) => return,
-            Ok(Some(settling)) => Duration::from_millis(settling),
+            Ok(Err(())) | Ok(Ok(None)) => return,
+            Ok(Ok(Some(settling))) => Duration::from_millis(settling),
             Err(error) => {
                 tracing::warn!(room = %owner.room_id(), %error, "could not leave a call; trying again");
                 let next = wait;
@@ -640,13 +746,13 @@ impl Active {
     }
 
     /// Leaves what an earlier run of the app, or an earlier session of the
-    /// account on this device, left behind.
+    /// user on this host that ended, left behind.
     pub(crate) async fn leave_recorded(self: Arc<Self>) {
-        let Ok(written) = self.memberships.record.written(None).await else {
+        let Ok(entries) = self.memberships.record.to_leave(None).await else {
             return;
         };
         let rooms: std::collections::BTreeSet<String> =
-            written.into_iter().map(|w| w.room_id).collect();
+            entries.into_iter().map(|e| e.room_id).collect();
         for room_id in rooms {
             let Ok(room_id) = OwnedRoomId::try_from(room_id) else {
                 continue;
@@ -738,6 +844,8 @@ mod tests {
         clears: StdMutex<Vec<String>>,
         /// Holds every clear until it is told to go on.
         gate: StdMutex<Option<Arc<tokio::sync::Semaphore>>>,
+        /// Runs at every read, after it was answered.
+        on_read: StdMutex<Option<Box<dyn FnMut() + Send>>>,
     }
 
     impl Fake {
@@ -776,7 +884,11 @@ mod tests {
         async fn held(&self, _: &RoomId, key: &str) -> Result<Option<Held>> {
             self.fail()?;
             *self.reads.lock().unwrap() += 1;
-            Ok(self.held.lock().unwrap().get(key).cloned())
+            let held = self.held.lock().unwrap().get(key).cloned();
+            if let Some(on_read) = self.on_read.lock().unwrap().as_mut() {
+                on_read();
+            }
+            Ok(held)
         }
 
         async fn clear(&self, _: &RoomId, key: &str) -> Result<()> {
@@ -826,17 +938,11 @@ mod tests {
         room_id!("!call:example.org")
     }
 
-    /// A record of one answered write, `membership(1)` as `$joined`.
+    /// A record of one answered write under this device's key.
     async fn joined(host: &Arc<MemoryHost>) -> Arc<Record> {
         let record = record(host);
-        record
-            .writing(room(), &key(), &membership(1))
-            .await
-            .unwrap();
-        record
-            .wrote(room(), &key(), &membership(1), "$joined")
-            .await
-            .unwrap();
+        record.writing(room(), &key()).await.unwrap();
+        record.wrote(room(), &key()).await.unwrap();
         record
     }
 
@@ -962,59 +1068,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_leave_clears_only_the_events_this_device_wrote() {
+    async fn a_leave_clears_what_names_this_user_and_device_and_nothing_else() {
         let host = Arc::new(MemoryHost::default());
-        // What it wrote.
-        let record = joined(&host).await;
-        let fake = Arc::new(Fake::default());
-        fake.hold(&key(), Some("$joined"), ME, membership(1));
-        leave_now(&fake, &host, record.clone()).await;
-        assert_eq!(*fake.clears.lock().unwrap(), vec![key()]);
-        assert!(record.written(None).await.unwrap().is_empty());
-        // Under its key, an event it does not know: never, whoever sent it
-        // and whatever it names, even with the content it once wrote.
-        for (event_id, sender, content) in [
-            ("$forged", "@mallory:example.org", membership(1)),
-            ("$sibling", ME, membership(2)),
-            ("$again", ME, membership(1)),
+        // What it wrote, whatever event the homeserver made of it, and from
+        // a homeserver that gives only the content.
+        for (event_id, sender) in [(Some("$any"), ME), (None, ME)] {
+            let record = joined(&host).await;
+            let fake = Arc::new(Fake::default());
+            fake.hold(&key(), event_id, sender, membership(1));
+            leave_now(&fake, &host, record.clone()).await;
+            assert_eq!(*fake.clears.lock().unwrap(), vec![key()]);
+            assert!(record.entries().await.is_empty());
+        }
+        // Under its key, a membership of someone else, of the device whose
+        // short key this key also is, or none: never cleared, and the room
+        // is forgotten.
+        let sibling = json!({
+            "application": "m.call", "call_id": "", "scope": "m.room",
+            "device_id": format!("{DEVICE}_m.call"), "expires": 14_400_000,
+        });
+        for (sender, content) in [
+            ("@mallory:example.org", membership(1)),
+            (ME, sibling),
+            (ME, json!({})),
         ] {
             let record = joined(&host).await;
             let fake = Arc::new(Fake::default());
-            fake.hold(&key(), Some(event_id), sender, content);
+            fake.hold(&key(), Some("$held"), sender, content.clone());
             leave_now(&fake, &host, record.clone()).await;
-            assert!(fake.clears.lock().unwrap().is_empty(), "{event_id}");
-            assert!(fake.holds(&key()));
-            assert!(record.written(None).await.unwrap().is_empty());
+            assert!(fake.clears.lock().unwrap().is_empty(), "{sender} {content}");
+            assert!(record.entries().await.is_empty());
         }
     }
 
     #[tokio::test]
-    async fn a_homeserver_that_gives_only_content_is_answered_by_the_content() {
-        let host = Arc::new(MemoryHost::default());
-        let record = joined(&host).await;
-        let fake = Arc::new(Fake::default());
-        fake.hold(&key(), None, ME, membership(2));
-        leave_now(&fake, &host, record).await;
-        assert!(fake.clears.lock().unwrap().is_empty(), "not what it wrote");
-        let record = joined(&host).await;
-        let fake = Arc::new(Fake::default());
-        fake.hold(&key(), None, ME, membership(1));
-        leave_now(&fake, &host, record).await;
-        assert_eq!(*fake.clears.lock().unwrap(), vec![key()]);
-    }
-
-    #[tokio::test]
-    async fn a_write_whose_answer_never_came_is_settled_by_its_content() {
+    async fn a_write_whose_outcome_is_unknown_keeps_its_room_until_it_cannot_arrive() {
         let host = Arc::new(MemoryHost::default());
         let record = record(&host);
-        record
-            .writing(room(), &key(), &membership(1))
-            .await
-            .unwrap();
-        // An event it does not know, of this user and device, is not the
-        // write: it stays.
+        record.writing(room(), &key()).await.unwrap();
+        // Nothing there yet: the room stays recorded and is looked at again.
         let fake = Arc::new(Fake::default());
-        fake.hold(&key(), Some("$unknown"), ME, membership(2));
         let waits = Arc::new(StdMutex::new(Vec::new()));
         let (late, waited, kept) = (fake.clone(), waits.clone(), host.clone());
         let pause = move |wait: Duration| -> BoxFuture<'static, ()> {
@@ -1025,9 +1118,9 @@ mod tests {
                 // then the time it could still arrive in is over.
                 late.hold(&key(), Some("$late"), ME, membership(1));
                 let record = Record::new(kept, ME, DEVICE);
-                let mut written = record.written(None).await.unwrap();
-                written[0].pending[0].sent = 0;
-                let json = serde_json::to_string(&written).unwrap();
+                let mut entries = record.entries().await;
+                entries[0].sent = 0;
+                let json = serde_json::to_string(&entries).unwrap();
                 record.host.save(&record.host_key(), &json).await.unwrap();
             })
         };
@@ -1044,58 +1137,140 @@ mod tests {
         let waits = waits.lock().unwrap().clone();
         assert_eq!(waits.len(), 1);
         assert!(waits[0] <= WRITE_SETTLES && waits[0] > WRITE_SETTLES / 2);
-        assert!(record.written(None).await.unwrap().is_empty());
+        assert!(record.entries().await.is_empty());
     }
 
     #[tokio::test]
-    async fn what_was_written_outlives_the_session_and_is_kept_per_user_and_device() {
+    async fn an_earlier_device_is_cleared_only_once_its_session_ended_here() {
         let host = Arc::new(MemoryHost::default());
-        joined(&host).await;
-        // A sign-out deletes the account's stores, not the host's record: the
-        // next session of the user on this device finds it, no one else does.
-        assert_eq!(record(&host).written(Some(room())).await.unwrap().len(), 1);
-        for (user, device) in [("@bob:example.org", DEVICE), (ME, "OTHERDEVICE")] {
-            let other = Record::new(host.clone(), user, device);
-            assert!(other.written(None).await.unwrap().is_empty());
-        }
+        // An earlier device of the user wrote, and is still signed in.
+        let earlier = joined(&host).await;
+        let later = Arc::new(Record::new(host.clone(), ME, "LATERDEVICE"));
         let fake = Arc::new(Fake::default());
         fake.hold(&key(), Some("$joined"), ME, membership(1));
-        leave_now(&fake, &host, record(&host)).await;
-        assert!(!fake.holds(&key()));
-        assert!(host.0.lock().unwrap().is_empty());
+        leave_now(&fake, &host, later.clone()).await;
+        assert!(
+            fake.clears.lock().unwrap().is_empty(),
+            "its own leave is its own"
+        );
+        assert_eq!(*fake.reads.lock().unwrap(), 0);
+        // Its sign-out here marks what it left: the later device clears it,
+        // as long as the membership still names that device.
+        earlier.mark_ended().await.unwrap();
+        leave_now(&fake, &host, later.clone()).await;
+        assert_eq!(*fake.clears.lock().unwrap(), vec![key()]);
+        assert!(later.entries().await.is_empty());
+        // Another user's record is not this one.
+        let bob = Record::new(host.clone(), "@bob:example.org", DEVICE);
+        joined(&host).await;
+        assert!(bob.entries().await.is_empty());
     }
 
-    /// On the native host, which keeps only letters and digits of a key as
-    /// they are: users and devices whose IDs differ only elsewhere never
-    /// share a record.
+    /// On the native host: one record per user, whose name has the same
+    /// length however long the user ID is.
     #[tokio::test]
-    async fn the_native_host_keeps_one_record_per_exact_user_and_device() {
+    async fn the_native_host_keeps_one_record_per_user_named_by_a_fixed_length_hash() {
         let dir =
             std::env::temp_dir().join(format!("dirac-call-record-{}", crate::util::random_id()));
         let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "test"));
-        let owners = [
-            ("@first.last:example.org", "PHONE"),
-            ("@first_last:example.org", "PHONE"),
-            ("@first-last:example.org", "PHONE"),
-            ("@first.last:example.org", "PHONE.2"),
-            ("@first.last:example.org", "PHONE_2"),
+        let long = format!("@{}:example.org", "a".repeat(255 - 13));
+        assert_eq!(long.len(), 255);
+        let users = [
+            long.as_str(),
+            "@first.last:example.org",
+            "@first_last:example.org",
+            "@first-last:example.org",
         ];
-        for (n, (user, device)) in owners.iter().enumerate() {
-            Record::new(host.clone(), user, device)
-                .writing(room(), &own_key(user, device, "11"), &json!({ "n": n }))
+        for (n, user) in users.iter().enumerate() {
+            let device = format!("D{n}");
+            Record::new(host.clone(), user, &device)
+                .writing(room(), &own_key(user, &device, "11"))
                 .await
                 .unwrap();
+            assert_eq!(record_key(user).len(), "call-memberships/".len() + 64);
         }
-        for (n, (user, device)) in owners.iter().enumerate() {
-            let written = Record::new(host.clone(), user, device)
-                .written(None)
-                .await
-                .unwrap();
-            assert_eq!(written.len(), 1, "{user} {device}");
-            assert_eq!(written[0].pending.len(), 1, "{user} {device}");
-            assert_eq!(written[0].pending[0].content, json!({ "n": n }));
+        for (n, user) in users.iter().enumerate() {
+            let entries = Record::new(host.clone(), user, "ANY").entries().await;
+            assert_eq!(entries.len(), 1, "{user}");
+            assert_eq!(entries[0].device_id, format!("D{n}"));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_records_of_earlier_builds_are_merged_before_they_go() {
+        let host = Arc::new(MemoryHost::default());
+        let user_only = format!("call-memberships/{ME}");
+        let own_device = format!("call-memberships/{}-{}", hex(ME), hex(DEVICE));
+        let other_device = format!("call-memberships/{}-{}", hex(ME), hex("OTHER"));
+        let old = |room: &str, key: &str| {
+            json!([{ "room_id": room, "key": key,
+            "answered": [], "pending": [] }])
+            .to_string()
+        };
+        host.save(&user_only, &old("!a:example.org", &key()))
+            .await
+            .unwrap();
+        host.save(&own_device, &old("!b:example.org", &key()))
+            .await
+            .unwrap();
+        host.save(
+            &other_device,
+            &old("!c:example.org", &own_key(ME, "OTHER", "11")),
+        )
+        .await
+        .unwrap();
+        let entries = record(&host).entries().await;
+        let rooms: Vec<_> = entries.iter().map(|e| e.room_id.as_str()).collect();
+        assert_eq!(rooms, ["!a:example.org", "!b:example.org"]);
+        assert!(entries.iter().all(|e| e.device_id == DEVICE));
+        let stored = host.0.lock().unwrap().clone();
+        assert!(!stored.contains_key(&user_only) && !stored.contains_key(&own_device));
+        // Another device's record of an earlier build cannot be found from
+        // here: it stays.
+        assert!(stored.contains_key(&other_device));
+        assert!(stored.contains_key(&record_key(ME)));
+    }
+
+    #[tokio::test]
+    async fn a_reserved_room_is_never_cleared() {
+        let host = Arc::new(MemoryHost::default());
+        // A call that started in the room before the leave.
+        let record = joined(&host).await;
+        let fake = Arc::new(Fake::default());
+        fake.hold(&key(), Some("$joined"), ME, membership(1));
+        let memberships = memberships(&host);
+        let reservation = memberships.reserve(room());
+        let owner = memberships.take(room()).await;
+        leave(Arc::downgrade(&fake), record.clone(), owner, no_pause).await;
+        assert_eq!(*fake.reads.lock().unwrap(), 0);
+        drop(reservation);
+        // A call that starts while the leave reads what is held.
+        let memberships = Arc::new(memberships);
+        let starting = memberships.clone();
+        let started = Arc::new(StdMutex::new(None));
+        let kept = started.clone();
+        *fake.on_read.lock().unwrap() = Some(Box::new(move || {
+            kept.lock().unwrap().replace(starting.reserve(room()));
+        }));
+        leave(
+            Arc::downgrade(&fake),
+            record.clone(),
+            memberships.take(room()).await,
+            no_pause,
+        )
+        .await;
+        assert_eq!(*fake.reads.lock().unwrap(), 1);
+        assert!(
+            fake.clears.lock().unwrap().is_empty(),
+            "the starting call keeps it"
+        );
+        assert!(fake.holds(&key()));
+        assert_eq!(
+            record.entries().await.len(),
+            1,
+            "and the room stays recorded"
+        );
     }
 
     #[tokio::test]
@@ -1114,7 +1289,7 @@ mod tests {
         )
         .await;
         assert!(!fake.holds(&key()));
-        assert!(record.written(None).await.unwrap().is_empty());
+        assert!(record.entries().await.is_empty());
     }
 
     #[tokio::test]
@@ -1170,7 +1345,7 @@ mod tests {
             "the newer call's membership stays"
         );
         assert_eq!(
-            record.written(None).await.unwrap().len(),
+            record.entries().await.len(),
             1,
             "and what was written stays recorded"
         );
