@@ -125,7 +125,14 @@ fn emoji_key(text: &str) -> Option<String> {
                 .next()
                 .is_some_and(|c| ('\u{1F300}'..='\u{1FAFF}').contains(&c))
     };
-    (known || newer()).then_some(bare)
+    // A regional indicator letter alone, which the picker offers and the
+    // table has only in pairs, as flags.
+    let mut chars = bare.chars();
+    let letter = chars
+        .next()
+        .is_some_and(|c| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c))
+        && chars.next().is_none();
+    (known || letter || newer()).then_some(bare)
 }
 
 /// Whether a key is the `mxc://` address of a custom emoji.
@@ -1947,6 +1954,27 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn every_emoji_the_picker_offers_is_learned() {
+        // The web client's picker, with every skin tone and flag, as
+        // `plugins/emoji.test.ts` checks it there.
+        let offered = include_str!("../../tests/picker-emoji.txt");
+        let unknown: Vec<&str> = offered
+            .lines()
+            .filter(|emoji| emoji_key(emoji).is_none())
+            .collect();
+        assert_eq!(unknown, Vec::<&str>::new());
+        // A regional indicator letter alone, as the picker offers it.
+        assert_eq!(emoji_key("🇦").as_deref(), Some("🇦"));
+        assert_eq!(
+            keys(&message_emojis(
+                &json!({ "msgtype": "m.text", "body": "🇿 🇫🇷" })
+            )),
+            ["🇿", "🇫🇷"]
+        );
+        assert_eq!(emoji_key("🇦🇦🇦"), None);
     }
 
     #[test]

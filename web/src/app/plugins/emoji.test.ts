@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { emojis, IEmoji } from './emoji';
 import { getEmoticonSearchStr } from './utils';
 // Every shortcode the emoji board and the composer found with emojibase-data
@@ -46,4 +47,18 @@ test('a renamed shortcode is found under its old name but shows the new one', ()
   assert.ok(family);
   assert.equal(family.shortcode, 'family_adult_adult_child');
   assert.ok(searchNames(family).includes('family_aac'));
+});
+
+test('the backend checks that it learns every emoji the picker offers', () => {
+  // backend/core/tests/picker-emoji.txt, which the backend's unit test of
+  // recent emoji reads: written again from this list when it changes.
+  const offered = emojis.flatMap((emoji) => [
+    emoji.unicode,
+    ...(emoji.skins ?? []).map((skin) => skin.unicode),
+  ]);
+  const listed = readFileSync(
+    new URL('../../../../backend/core/tests/picker-emoji.txt', import.meta.url),
+    'utf8'
+  );
+  assert.deepEqual(listed.split('\n').filter(Boolean), offered);
 });
