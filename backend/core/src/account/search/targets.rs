@@ -647,8 +647,14 @@ impl SdkTargets {
                         Ok(Kept1 { room_id, what }) => match (OwnedRoomId::try_from(room_id), what)
                         {
                             (Ok(room_id), What::Event(event_id)) => {
-                                if let Ok(event_id) = OwnedEventId::try_from(event_id) {
-                                    write.events.entry(room_id).or_default().insert(event_id);
+                                match OwnedEventId::try_from(event_id) {
+                                    Ok(event_id) => {
+                                        write.events.entry(room_id).or_default().insert(event_id);
+                                    }
+                                    // Its room is known: all of it is.
+                                    Err(_) => {
+                                        write.rooms.insert(room_id);
+                                    }
                                 }
                             }
                             (Ok(room_id), What::Room) => {
@@ -708,16 +714,26 @@ impl TargetStore for SdkTargets {
 
     async fn record_many(&self, batch: &[(String, Vec<String>)]) -> Result<(), String> {
         let mut write = RedactionTargetsWrite::default();
+        // What cannot be named one by one is named by what holds it.
         for (room_id, event_ids) in batch {
             let Ok(room_id) = OwnedRoomId::try_from(room_id.as_str()) else {
+                write.everything = true;
                 continue;
             };
-            let ids = write.events.entry(room_id).or_default();
-            ids.extend(
-                event_ids
-                    .iter()
-                    .filter_map(|id| OwnedEventId::try_from(id.as_str()).ok()),
-            );
+            for event_id in event_ids {
+                match OwnedEventId::try_from(event_id.as_str()) {
+                    Ok(event_id) => {
+                        write
+                            .events
+                            .entry(room_id.clone())
+                            .or_default()
+                            .insert(event_id);
+                    }
+                    Err(_) => {
+                        write.rooms.insert(room_id.clone());
+                    }
+                }
+            }
         }
         let _writing = Box::pin(self.write_lock()).await?;
         self.sdk.record(write).await.map_err(|e| e.to_string())?;
@@ -1085,6 +1101,11 @@ mod tests {
             .set_custom_value(&place(3), old("!c:x", What::Event("$3".to_owned())))
             .await
             .unwrap();
+        // An event that cannot be named: its room can.
+        store
+            .set_custom_value(&place(4), old("!d:x", What::Event("no ID".to_owned())))
+            .await
+            .unwrap();
 
         let targets = SdkTargets::new(Arc::new(Revision::new()), client.clone());
         targets.load().await.unwrap();
@@ -1092,13 +1113,33 @@ mod tests {
         assert_eq!(targets.source(), "state-old/sdk");
         assert_eq!(
             targets.pending_rooms().unwrap().rooms,
-            HashSet::from(["!a:x".to_owned(), "!b:x".to_owned(), "!c:x".to_owned()])
+            HashSet::from([
+                "!a:x".to_owned(),
+                "!b:x".to_owned(),
+                "!c:x".to_owned(),
+                "!d:x".to_owned()
+            ])
         );
         let read = targets.read(10).await.unwrap();
-        assert_eq!(read.len(), 3);
-        for seq in 1..=3 {
+        assert_eq!(read.len(), 4);
+        assert!(
+            read.iter()
+                .any(|t| t.room_id == "!d:x" && t.what == What::Room)
+        );
+        for seq in 1..=4 {
             assert!(store.get_custom_value(&place(seq)).await.unwrap().is_none());
         }
+        // The same for a redaction seen now.
+        targets
+            .record_many(&[("!e:x".to_owned(), vec!["no ID".to_owned()])])
+            .await
+            .unwrap();
+        assert!(targets.pending_rooms().unwrap().rooms.contains("!e:x"));
+        let read = targets.read(10).await.unwrap();
+        assert!(
+            read.iter()
+                .any(|t| t.room_id == "!e:x" && t.what == What::Room)
+        );
 
         // A record that cannot be read: its room is unknown.
         store
