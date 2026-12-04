@@ -35,7 +35,6 @@ use matrix_sdk::{
         events::{
             StateEventType,
             call::member::{Application, MembershipData, SessionMembershipData},
-            room::member::MembershipState,
         },
     },
 };
@@ -300,13 +299,16 @@ pub(crate) fn livekit_transport(focus: &Value, advertiser: &str) -> Option<(Stri
     Some((url.to_owned(), server))
 }
 
-/// A room's call memberships as stored, with whether each of their senders
-/// is joined to the room: what [`call_devices`] decides on.
+/// A room's call memberships as stored, with the member events of their
+/// senders that are joined to the room: what [`call_devices`] decides on,
+/// read at once.
 pub(crate) struct CallState {
     /// The call membership events, as the homeserver sent them.
     pub events: Vec<Value>,
     /// The senders of those that are joined to the room.
     pub joined: BTreeSet<String>,
+    /// The member event of each joined sender, as the homeserver sent it.
+    pub members: HashMap<String, Value>,
 }
 
 impl CallState {
@@ -321,25 +323,32 @@ impl CallState {
     }
 }
 
-/// Of the senders of `events`, those joined to the room as stored; `Err` when
-/// the store cannot be read.
-pub(crate) async fn joined(room: &Room, events: &[Value]) -> Result<BTreeSet<String>, String> {
+/// Of the senders of `events`, the member event of each joined to the room
+/// as stored; `Err` when the store cannot be read.
+async fn joined(room: &Room, events: &[Value]) -> Result<HashMap<String, Value>, String> {
     let senders: BTreeSet<String> = events
         .iter()
         .filter_map(|event| event.get("sender").and_then(Value::as_str))
         .map(str::to_owned)
         .collect();
-    let mut joined = BTreeSet::new();
+    let mut joined = HashMap::new();
     for sender in senders {
-        let Ok(user) = UserId::parse(&sender) else {
-            continue;
-        };
-        let member = room
-            .get_member_no_sync(&user)
+        let found = room
+            .get_state_event(StateEventType::RoomMember, &sender)
             .await
             .map_err(|error| format!("the room's members could not be read: {error}"))?;
-        if member.is_some_and(|member| *member.membership() == MembershipState::Join) {
-            joined.insert(sender);
+        let Some(RawAnySyncOrStrippedState::Sync(raw)) = found else {
+            continue;
+        };
+        let Ok(member) = serde_json::from_str::<Value>(raw.json().get()) else {
+            continue;
+        };
+        if member
+            .pointer("/content/membership")
+            .and_then(Value::as_str)
+            == Some("join")
+        {
+            joined.insert(sender, member);
         }
     }
     Ok(joined)
@@ -358,8 +367,12 @@ pub(crate) async fn call_state(room: &Room) -> Result<CallState, String> {
             RawAnySyncOrStrippedState::Stripped(_) => None,
         })
         .collect();
-    let joined = joined(room, &events).await?;
-    Ok(CallState { events, joined })
+    let members = joined(room, &events).await?;
+    Ok(CallState {
+        events,
+        joined: members.keys().cloned().collect(),
+        members,
+    })
 }
 
 /// The devices in a room's call, as the stored state has them; `Err` when

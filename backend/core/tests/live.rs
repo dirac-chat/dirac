@@ -14333,6 +14333,125 @@ async fn answer_to(ui: &mut Ui, call: u32, id: &str) -> Value {
         .clone()
 }
 
+/// A call ends with the account's place in its room: a leave no one else
+/// sees ends it at once, and so does a leave and a join again, though the
+/// account is in the room again by the time the call looks. And a call
+/// membership as Element Call reads one, with no `expires`, counts in the
+/// room's summary as the call counts it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_ends_with_the_accounts_place_in_its_room() {
+    const MEMBER: &str = "org.matrix.msc3401.call.member";
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("call-place");
+    let (backend, _host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &homeserver, &accounts[0]).await;
+    let whoami = raw_get(
+        &mut ui,
+        &alice,
+        "/_matrix/client/v3/account/whoami".to_owned(),
+    )
+    .await;
+    let user_id = whoami["user_id"].as_str().unwrap().to_owned();
+    let device_id = whoami["device_id"].as_str().unwrap().to_owned();
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({ "name": "Call place", "preset": "public_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room to be joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+    let raw = |method: &str, path: String, body: Value| RawRequestParams {
+        method: method.to_owned(),
+        path,
+        query: None,
+        body: Some(body),
+    };
+
+    // A membership with no `expires`: Element Call takes four hours.
+    let key = format!("_{user_id}_{device_id}_m.call");
+    let state_path = format!(
+        "/_matrix/client/v3/rooms/{room_id}/state/{MEMBER}/{}",
+        urlencode(&key)
+    );
+    ui.request::<p::RawRequest>(
+        Some(&alice),
+        raw(
+            "PUT",
+            state_path.clone(),
+            json!({
+                "application": "m.call", "call_id": "", "scope": "m.room",
+                "device_id": device_id, "membershipID": format!("{user_id}:{device_id}"),
+                "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+                "foci_preferred": [],
+            }),
+        ),
+    )
+    .await;
+    ui.wait(rooms, "the call in the room's summary", |r| {
+        let room = r.keyed.get(&room_id)?;
+        (room["hasActiveCall"] == true && room["call"]["devices"] == 1).then_some(())
+    })
+    .await;
+    ui.request::<p::RawRequest>(Some(&alice), raw("PUT", state_path, json!({})))
+        .await;
+    ui.wait(rooms, "no call in the room's summary", |r| {
+        (r.keyed.get(&room_id)?["hasActiveCall"] == false).then_some(())
+    })
+    .await;
+
+    let leave = format!("/_matrix/client/v3/rooms/{room_id}/leave");
+    let join = format!("/_matrix/client/v3/rooms/{room_id}/join");
+    for rejoin in [false, true] {
+        let call = ui
+            .subscribe::<p::Call>(
+                Some(&alice),
+                p::calls::CallParams {
+                    room_id: room_id.clone(),
+                    widget_id: "live-place".to_owned(),
+                    url: "https://call.example.org/".to_owned(),
+                    answering: None,
+                    launch: None,
+                },
+            )
+            .await;
+        // Nothing of the widget's: no message wakes the call.
+        ui.request::<p::RawRequest>(Some(&alice), raw("POST", leave.clone(), json!({})))
+            .await;
+        if rejoin {
+            ui.request::<p::RawRequest>(Some(&alice), raw("POST", join.clone(), json!({})))
+                .await;
+        }
+        let ended = ui
+            .until("the call to end with its place", |ui| {
+                ui.replica(call).ended.clone()
+            })
+            .await;
+        assert!(
+            ended.message.contains("no longer in the call's room"),
+            "{ended:?}"
+        );
+        if !rejoin {
+            ui.request::<p::RawRequest>(Some(&alice), raw("POST", join.clone(), json!({})))
+                .await;
+            ui.wait(rooms, "the room to be joined again", |r| {
+                (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+            })
+            .await;
+        }
+    }
+}
+
 /// A call that runs through the backend as Element Call drives it: what the
 /// widget sends goes through the same checks and on to the SDK's driver.
 /// The call writes only this device's membership, over nothing of another

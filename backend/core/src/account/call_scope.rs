@@ -59,13 +59,6 @@ pub(crate) struct Scope {
     transports: Vec<(String, String)>,
     /// How many discoveries of the transports were asked.
     discoveries: u64,
-    /// Keys from devices not in the call yet.
-    pub(crate) early: EarlyKeys,
-    /// Keys for devices a send left out.
-    pub(crate) omitted: Omitted,
-    /// The call memberships the widget was given, by state key: whether each
-    /// was given as a device in the call.
-    pub(crate) given: std::collections::HashMap<String, bool>,
 }
 
 #[derive(Default)]
@@ -375,7 +368,7 @@ pub(crate) enum Incoming {
     /// It reaches the widget.
     Pass,
     /// It comes from a device that is not in the call yet: it waits for the
-    /// device's membership ([`EarlyKeys`]).
+    /// device's membership (`call_bridge`).
     Wait,
     /// It never reaches the widget.
     Drop,
@@ -423,227 +416,10 @@ pub(crate) fn incoming(message: &Value, room_id: &str, devices: &[CallDevice]) -
     }
 }
 
-/// The most keys that wait for their device to join the call, and how long
-/// one waits.
-const EARLY_KEYS: usize = 64;
-const EARLY_KEY_WAIT_MS: u64 = 60_000;
-
-/// The keys that came from a device before the call had its membership
-/// (they travel faster than room state): held, in the order they came, until
-/// the device is in the call, for at most [`EARLY_KEY_WAIT_MS`] and
-/// [`EARLY_KEYS`] of them, the oldest given up first.
-#[derive(Default)]
-pub(crate) struct EarlyKeys {
-    waiting: VecDeque<(u64, Value)>,
-}
-
-impl EarlyKeys {
-    /// Holds a key that came at `now`.
-    pub(crate) fn hold(&mut self, now: u64, message: Value) {
-        self.waiting.push_back((now, message));
-        while self.waiting.len() > EARLY_KEYS {
-            self.waiting.pop_front();
-        }
-    }
-
-    /// The keys whose devices are in the call now, in the order they came;
-    /// those that waited too long, or turned out not to be the device's, are
-    /// given up.
-    pub(crate) fn release(
-        &mut self,
-        now: u64,
-        room_id: &str,
-        devices: &[CallDevice],
-    ) -> Vec<Value> {
-        let mut released = Vec::new();
-        self.waiting.retain(|(came, message)| {
-            if now.saturating_sub(*came) > EARLY_KEY_WAIT_MS {
-                return false;
-            }
-            match incoming(message, room_id, devices) {
-                Incoming::Pass => {
-                    released.push(message.clone());
-                    false
-                }
-                Incoming::Wait => true,
-                Incoming::Drop => false,
-            }
-        });
-        released
-    }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.waiting.len()
-    }
-}
-
-/// The most keys kept for devices a send left out, and how long one is kept.
-const OMITTED: usize = 32;
-const OMITTED_WAIT_MS: u64 = 60_000;
-
-/// The keys a send left out because their devices were not in the call when
-/// it went (`call::in_call_now`): Element Call takes every device it named
-/// as served and never sends again, so a device that joins the call within
-/// [`OMITTED_WAIT_MS`] of the first send that left it out gets its key from
-/// here, through the same checked send; a resend left out again keeps that
-/// first time. At most [`OMITTED`] are kept, the oldest given up first.
-#[derive(Default)]
-pub(crate) struct Omitted {
-    waiting: VecDeque<OmittedKey>,
-}
-
-struct OmittedKey {
-    since: u64,
-    user: String,
-    device: String,
-    kind: String,
-    content: Value,
-}
-
-impl Omitted {
-    /// Keeps the keys the driver's answer `answer` to a send says it left
-    /// out, as they were written for each device, as left out `since` then.
-    /// Says whether it kept any.
-    pub(crate) fn keep(&mut self, since: u64, answer: &Value) -> bool {
-        let Some(omitted) = answer
-            .pointer("/response/omitted")
-            .and_then(Value::as_object)
-        else {
-            return false;
-        };
-        let mut kept = false;
-        let kind = text(answer, "/data/type").unwrap_or_default();
-        for (user, devices) in omitted {
-            for device in devices
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-            {
-                let Some(content) = answer
-                    .pointer("/data/messages")
-                    .and_then(|messages| messages.get(user))
-                    .and_then(|devices| devices.get(device))
-                else {
-                    continue;
-                };
-                kept = true;
-                self.waiting.push_back(OmittedKey {
-                    since,
-                    user: user.clone(),
-                    device: device.to_owned(),
-                    kind: kind.to_owned(),
-                    content: content.clone(),
-                });
-            }
-        }
-        while self.waiting.len() > OMITTED {
-            self.waiting.pop_front();
-        }
-        kept
-    }
-
-    /// The sends due now: one for each kept key whose device is in the call,
-    /// to that device alone, as the `data` of a `send_to_device` request,
-    /// with when it was first left out. Keys kept too long are given up.
-    pub(crate) fn due(&mut self, now: u64, devices: &[CallDevice]) -> Vec<(u64, Value)> {
-        let mut due = Vec::new();
-        self.waiting.retain(|key| {
-            if now.saturating_sub(key.since) > OMITTED_WAIT_MS {
-                return false;
-            }
-            let joined = devices
-                .iter()
-                .any(|known| known.user_id == key.user && known.device_id == key.device);
-            if joined {
-                due.push((
-                    key.since,
-                    serde_json::json!({
-                        "type": key.kind,
-                        "encrypted": true,
-                        "messages": { &key.user: { &key.device: key.content } },
-                    }),
-                ));
-            }
-            !joined
-        });
-        due
-    }
-}
-
 /// Whether a message of the driver is a to-device message for the widget.
 pub(crate) fn is_incoming_to_device(message: &Value) -> bool {
     message.get("action").and_then(Value::as_str) == Some("send_to_device")
         && message.get("api").and_then(Value::as_str) == Some("toWidget")
-}
-
-/// Narrows a to-device send tried again to the devices still in the call:
-/// false when none is left.
-pub(crate) fn only_to(request: &mut Value, devices: &HashSet<(String, String)>) -> bool {
-    let Some(messages) = request
-        .pointer_mut("/data/messages")
-        .and_then(Value::as_object_mut)
-    else {
-        return false;
-    };
-    messages.retain(|user, to| {
-        if let Some(to) = to.as_object_mut() {
-            to.retain(|device, _| devices.contains(&(user.clone(), device.clone())));
-            !to.is_empty()
-        } else {
-            false
-        }
-    });
-    !messages.is_empty()
-}
-
-/// When the driver answered a to-device send with devices it could not
-/// reach (their keys were not known yet), the request again for those
-/// devices only; when the send failed as a whole (the homeserver could not
-/// be reached), the request again.
-pub(crate) fn retry_for(answer: &Value) -> Option<Value> {
-    if answer.get("action").and_then(Value::as_str) != Some("send_to_device") {
-        return None;
-    }
-    if answer.pointer("/response/error").is_some() {
-        let mut request = answer.clone();
-        request.as_object_mut()?.remove("response");
-        return Some(request);
-    }
-    let failures = answer.pointer("/response/failures")?.as_object()?;
-    let messages = answer.pointer("/data/messages")?.as_object()?;
-    let mut retry = serde_json::Map::new();
-    for (user, devices) in failures {
-        let Some(sent) = messages.get(user).and_then(Value::as_object) else {
-            continue;
-        };
-        let mut again = serde_json::Map::new();
-        for device in devices
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            if let Some(content) = sent.get(device) {
-                again.insert(device.to_owned(), content.clone());
-            }
-        }
-        if !again.is_empty() {
-            retry.insert(user.clone(), Value::Object(again));
-        }
-    }
-    if retry.is_empty() {
-        return None;
-    }
-    let mut request = answer.clone();
-    let object = request.as_object_mut()?;
-    object.remove("response");
-    object
-        .get_mut("data")?
-        .as_object_mut()?
-        .insert("messages".to_owned(), Value::Object(retry));
-    Some(request)
 }
 
 #[cfg(test)]
@@ -844,117 +620,11 @@ mod tests {
     }
 
     #[test]
-    fn an_early_key_waits_for_its_device_in_order_and_within_bounds() {
-        let bob = "@bob:example.org";
-        let mut early = EarlyKeys::default();
-        let mut first = key_from(ROOM, bob, Some("BOBDEVICE"), "BOBDEVICE");
-        first["data"]["content"]["n"] = json!(1);
-        let mut second = first.clone();
-        second["data"]["content"]["n"] = json!(2);
-        early.hold(1_000, first.clone());
-        early.hold(2_000, second.clone());
-        // Not in the call yet: both wait.
-        assert!(early.release(3_000, ROOM, &[]).is_empty());
-        assert_eq!(early.len(), 2);
-        // In the call: both reach the widget, in the order they came.
-        assert_eq!(
-            early.release(4_000, ROOM, &devices()),
-            [first.clone(), second]
-        );
-        assert_eq!(early.len(), 0);
-        // One that waited past the bound is given up.
-        early.hold(10_000, first.clone());
-        assert!(
-            early
-                .release(10_000 + EARLY_KEY_WAIT_MS + 1, ROOM, &devices())
-                .is_empty()
-        );
-        assert_eq!(early.len(), 0);
-        // No more than the bound wait, the oldest given up first.
-        for n in 0..(EARLY_KEYS + 5) {
-            let mut key = first.clone();
-            key["data"]["content"]["n"] = json!(n);
-            early.hold(20_000, key);
-        }
-        assert_eq!(early.len(), EARLY_KEYS);
-        let released = early.release(20_000, ROOM, &devices());
-        assert_eq!(released[0]["data"]["content"]["n"], 5);
-    }
-
-    #[test]
-    fn a_device_a_send_left_out_gets_its_key_once_it_is_in_the_call() {
-        let answer = json!({ "api": "fromWidget", "action": "send_to_device",
-            "data": { "type": "io.element.call.encryption_keys", "encrypted": true, "messages": {
-                "@bob:example.org": { "BOBDEVICE": { "k": 1 } },
-                "@carol:example.org": { "CAROLDEVICE": { "k": 2 } } } },
-            "response": { "omitted": { "@carol:example.org": ["CAROLDEVICE"] } } });
-        let mut omitted = Omitted::default();
-        assert!(omitted.keep(1_000, &answer));
-        let mut none = answer.clone();
-        none["response"] = json!({});
-        assert!(!omitted.keep(1_000, &none));
-        // Carol is not in the call yet: nothing is due.
-        assert!(omitted.due(2_000, &devices()).is_empty());
-        // Carol's membership comes in, as it was when the key was sent: her
-        // key alone goes to her alone, once.
-        let carol = super::super::call_members::call_devices(
-            &[membership(
-                "@carol:example.org",
-                "CAROLDEVICE",
-                "https://sfu.example.org",
-            )],
-            |_| true,
-        );
-        assert_eq!(
-            omitted.due(3_000, &carol),
-            [(
-                1_000,
-                json!({ "type": "io.element.call.encryption_keys", "encrypted": true,
-                     "messages": { "@carol:example.org": { "CAROLDEVICE": { "k": 2 } } } })
-            )]
-        );
-        assert!(omitted.due(4_000, &carol).is_empty());
-        // One kept past the bound is given up, counted from when the first
-        // send left it out, also when a resend left it out again later.
-        omitted.keep(10_000, &answer);
-        assert!(omitted.due(10_000 + OMITTED_WAIT_MS + 1, &carol).is_empty());
-        assert!(omitted.due(10_000 + OMITTED_WAIT_MS + 2, &carol).is_empty());
-        // No more than the bound are kept, the oldest given up first.
-        for n in 0..(OMITTED + 3) {
-            let mut answer = answer.clone();
-            answer["data"]["messages"]["@carol:example.org"]["CAROLDEVICE"]["k"] = json!(n);
-            omitted.keep(20_000, &answer);
-        }
-        let due = omitted.due(20_000, &carol);
-        assert_eq!(due.len(), OMITTED);
-        assert_eq!(
-            due[0].1["messages"]["@carol:example.org"]["CAROLDEVICE"]["k"],
-            3
-        );
-    }
-
-    #[test]
     fn a_request_naming_another_widget_is_refused() {
         let request = json!({ "api": "fromWidget", "widgetId": "other", "requestId": "r",
             "action": "org.matrix.msc4515.get_rtc_transports", "data": {} });
         assert!(read(&request, "w").is_err());
         assert!(read(&request, "other").is_ok());
-    }
-
-    #[test]
-    fn a_key_sent_again_goes_only_to_devices_still_in_the_call() {
-        let mut again = json!({ "api": "fromWidget", "action": "send_to_device",
-            "data": { "type": "io.element.call.encryption_keys", "messages": {
-                "@bob:example.org": { "BOBDEVICE": { "k": 1 } },
-                "@carol:example.org": { "GONE": { "k": 2 } } } } });
-        assert!(only_to(&mut again, &room().devices));
-        assert_eq!(
-            again["data"]["messages"],
-            json!({ "@bob:example.org": { "BOBDEVICE": { "k": 1 } } })
-        );
-        // Everyone it was for has left: nothing is sent.
-        let mut gone = json!({ "data": { "messages": { "@carol:example.org": { "GONE": {} } } } });
-        assert!(!only_to(&mut gone, &room().devices));
     }
 
     #[test]
@@ -1231,23 +901,6 @@ mod tests {
             .unwrap_err();
             assert!(refused.contains("not supported"), "{refused}");
         }
-    }
-
-    #[test]
-    fn devices_a_key_did_not_reach_are_sent_it_again() {
-        let answer = json!({ "api": "fromWidget", "action": "send_to_device", "requestId": "r",
-            "data": { "type": "io.element.call.encryption_keys", "encrypted": true, "messages": {
-                "@bob:example.org": { "B1": { "k": 1 }, "B2": { "k": 2 } } } },
-            "response": { "failures": { "@bob:example.org": ["B2"] } } });
-        let retry = retry_for(&answer).unwrap();
-        assert_eq!(
-            retry["data"]["messages"],
-            json!({ "@bob:example.org": { "B2": { "k": 2 } } })
-        );
-        assert!(retry.get("response").is_none());
-        let fine =
-            json!({ "action": "send_to_device", "data": { "messages": {} }, "response": {} });
-        assert!(retry_for(&fine).is_none());
     }
 
     #[test]

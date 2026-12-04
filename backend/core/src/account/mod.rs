@@ -5,6 +5,7 @@
 mod auth;
 mod backup;
 mod call;
+mod call_bridge;
 mod call_members;
 mod call_scope;
 mod crypto;
