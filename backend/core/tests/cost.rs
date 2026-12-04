@@ -13,6 +13,8 @@
 #![recursion_limit = "256"]
 
 mod support;
+// The runtime of every `#[tokio::test]` here: the apps' (see the module).
+use support::tokio;
 
 use std::{
     collections::HashMap,

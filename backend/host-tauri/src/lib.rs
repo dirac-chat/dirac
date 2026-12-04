@@ -644,6 +644,26 @@ fn default_device_name() -> String {
     format!("Dirac on {os}")
 }
 
+/// The runtime everything async in the app runs on, the backend and Tauri
+/// alike ([`dirac_core::runtime`]): owned here for the life of the process.
+static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+
+/// Gives Tauri the backend's runtime, whose threads have the stack the
+/// backend needs, instead of the default one Tauri would make. The app
+/// calls it first thing, before it builds anything of Tauri's: once Tauri
+/// has made its own runtime, it cannot be given another. A second call does
+/// nothing.
+pub fn install_runtime() {
+    let mut made = false;
+    let runtime = RUNTIME.get_or_init(|| {
+        made = true;
+        dirac_core::runtime::runtime().expect("the backend's runtime starts")
+    });
+    if made {
+        tauri::async_runtime::set(runtime.handle().clone());
+    }
+}
+
 /// The plugin. The backend starts with the app and runs until it exits.
 pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
     Builder::new(NAME)
@@ -805,6 +825,9 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             // Accounts start syncing with the app, before any window asks.
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
+                if let Some((low, high)) = dirac_core::runtime::thread_stack() {
+                    tracing::info!(bytes = high - low, "the backend's threads have this stack");
+                }
                 if let Err(error) = handle.state::<HostState>().backend().await {
                     tracing::error!(%error, "the backend did not start");
                 }
@@ -846,13 +869,19 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 let state = app.state::<HostState>();
                 if let Some(backend) = state.backend.get().cloned() {
                     // The stores survive a hard stop; this only lets the
-                    // syncs end their requests cleanly.
+                    // syncs end their requests cleanly. On a worker, whose
+                    // stack the backend's work fits, not on the thread
+                    // that ends the app; dropped where it stands when the
+                    // time is up.
+                    let mut shutdown =
+                        tauri::async_runtime::spawn(async move { backend.shutdown().await });
                     tauri::async_runtime::block_on(async {
-                        let _ = tokio::time::timeout(
-                            std::time::Duration::from_secs(2),
-                            backend.shutdown(),
-                        )
-                        .await;
+                        let in_time =
+                            tokio::time::timeout(std::time::Duration::from_secs(2), &mut shutdown)
+                                .await;
+                        if in_time.is_err() {
+                            shutdown.abort();
+                        }
                     });
                 }
             }
@@ -931,6 +960,42 @@ mod tests {
             assert!(keep_private(std::path::Path::new("/")).is_err());
         }
         assert_eq!(std::fs::metadata("/").unwrap().permissions().mode(), before);
+    }
+
+    /// What the app spawns through Tauri runs on the backend's runtime,
+    /// with its stack. In a process of its own: Tauri takes a runtime only
+    /// before anything has used its default one, which another test in this
+    /// one may have.
+    #[test]
+    fn tauri_tasks_run_with_the_backends_stack() {
+        const ALONE: &str = "DIRAC_HOST_TAURI_RUNTIME_TEST";
+        if std::env::var_os(ALONE).is_none() {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "tests::tauri_tasks_run_with_the_backends_stack",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                run.status.success() && out.contains("1 passed"),
+                "{out}{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            return;
+        }
+        install_runtime();
+        install_runtime();
+        let worker = tauri::async_runtime::block_on(tauri::async_runtime::spawn(async {
+            dirac_core::runtime::thread_stack()
+        }))
+        .unwrap();
+        if let Some((low, high)) = worker {
+            assert!(high - low >= dirac_core::runtime::THREAD_STACK);
+        }
     }
 
     #[tokio::test]

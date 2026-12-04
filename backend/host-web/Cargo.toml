@@ -11,6 +11,12 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Measures how much of its stack the backend uses, and fails past half of it
+# (`stack_meter` in lib.rs). Never in a shipped build:
+# `node scripts/build-backend-web.mjs --stack-meter`.
+stack-meter = []
+
 # The crate is empty on other targets.
 [target.'cfg(target_family = "wasm")'.dependencies]
 dirac-core = { path = "../core" }

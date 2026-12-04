@@ -1244,6 +1244,7 @@ dependencies = [
  "eyeball-im",
  "futures-util",
  "getrandom 0.4.3",
+ "libc",
  "matrix-sdk",
  "matrix-sdk-base",
  "matrix-sdk-ui",

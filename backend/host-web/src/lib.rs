@@ -717,6 +717,8 @@ impl Worker {
     /// account's Web Lock, or is the one shared worker of its name.
     pub async fn start(name: String, build: String, alone: bool) -> Result<Worker, JsValue> {
         console_error_panic_hook::set_once();
+        #[cfg(feature = "stack-meter")]
+        stack_meter::paint(&name);
         // A newer version of the app, in another tab, upgraded the stores
         // this worker has open: they closed, and the worker stops.
         matrix_sdk_indexeddb::set_upgrade_listener(store_upgraded);
@@ -797,6 +799,8 @@ impl Worker {
 
     /// Takes in one message from a tab.
     pub fn receive(&self, id: u32, message: JsValue) {
+        #[cfg(feature = "stack-meter")]
+        stack_meter::check();
         let Some(conn) = self.connections.borrow().get(&id).cloned() else {
             return;
         };
@@ -1271,6 +1275,106 @@ impl Hub {
                 "{} is not an app command",
                 other.name()
             ))),
+        }
+    }
+}
+
+/// How much of its stack the backend uses, in a build made to measure it.
+/// The linker puts the stack first in memory, below everything else, and
+/// it does not grow: a module that runs past its low end traps, and the
+/// worker is lost. At its start the worker writes a pattern over the
+/// stack's unused part; each message from a tab then reads how far down the
+/// pattern was overwritten, says so when it is deeper than before
+/// (`dirac-stack: <worker>: <bytes> of <bytes> bytes`), and panics past
+/// half the stack. It says so on the console and on the broadcast channel
+/// `dirac-stack`, where the tabs hear it (`web/tests/support/stack-meter.mjs`):
+/// a shared worker's console reaches a test only through the browser's
+/// debugger, which changes how the app runs. Between two messages no frame
+/// of the backend is on the stack, so the pattern is written where nothing
+/// lives.
+#[cfg(feature = "stack-meter")]
+mod stack_meter {
+    use std::cell::{Cell, RefCell};
+
+    use wasm_bindgen::prelude::*;
+
+    /// At most this share of the stack: half.
+    const BUDGET_SHARE: usize = 2;
+    const PAINT: u32 = 0x5a17_e5a1;
+    /// Left alone at the low end, which holds address 0.
+    const SKIP: usize = 1024;
+
+    unsafe extern "C" {
+        /// The stack's ends, from the linker.
+        static __stack_low: u8;
+        static __stack_high: u8;
+    }
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = console)]
+        fn log(line: &str);
+
+        type BroadcastChannel;
+        #[wasm_bindgen(constructor)]
+        fn new(name: &str) -> BroadcastChannel;
+        #[wasm_bindgen(method, js_name = postMessage)]
+        fn post_message(this: &BroadcastChannel, message: &str);
+    }
+
+    thread_local! {
+        static SEEN: Cell<usize> = const { Cell::new(0) };
+        static WORKER: RefCell<String> = const { RefCell::new(String::new()) };
+        static CHANNEL: BroadcastChannel = BroadcastChannel::new("dirac-stack");
+    }
+
+    /// Says a line on the console and to the tabs.
+    fn say(what: &str) {
+        let line = WORKER.with_borrow(|worker| format!("dirac-stack: {worker}: {what}"));
+        log(&line);
+        CHANNEL.with(|channel| channel.post_message(&line));
+    }
+
+    /// The addresses of the linker's symbols.
+    fn ends() -> (usize, usize) {
+        (
+            std::ptr::addr_of!(__stack_low) as usize,
+            std::ptr::addr_of!(__stack_high) as usize,
+        )
+    }
+
+    #[inline(never)]
+    pub fn paint(worker: &str) {
+        let (low, high) = ends();
+        let here = 0u8;
+        let below = (std::ptr::addr_of!(here) as usize).saturating_sub(64 * 1024);
+        WORKER.set(worker.to_owned());
+        say(&format!("the stack is {} bytes", high - low));
+        let mut at = (low + SKIP).next_multiple_of(4);
+        while at < below {
+            // SAFETY: the stack, below every frame that is there now.
+            unsafe { std::ptr::write_volatile(at as *mut u32, PAINT) };
+            at += 4;
+        }
+    }
+
+    pub fn check() {
+        let (low, high) = ends();
+        let mut at = (low + SKIP).next_multiple_of(4);
+        // SAFETY: the stack, below every frame that is there now.
+        while at < high && unsafe { std::ptr::read_volatile(at as *const u32) } == PAINT {
+            at += 4;
+        }
+        let (used, size) = (high - at, high - low);
+        if used >= SEEN.get() + 4096 {
+            SEEN.set(used);
+            say(&format!("{used} of {size} bytes"));
+        }
+        let budget = size / BUDGET_SHARE;
+        if used > budget {
+            let over = format!("over budget: {used} bytes of {size}, more than {budget}");
+            say(&over);
+            panic!("the backend's stack is {over}");
         }
     }
 }

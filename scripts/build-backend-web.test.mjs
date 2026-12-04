@@ -9,6 +9,9 @@ import {
   MODULES,
   SHIPPED_LIMIT,
   sizeProblem,
+  stackLayout,
+  stackProblem,
+  WASM_STACK,
 } from "./build-backend-web.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -74,3 +77,96 @@ test("each module is named in a refusal, and both are built", () => {
     ["dirac-host-web", "dirac-index-web"]
   );
 });
+
+/** A module with the given globals and data segments, as bytes. */
+function module({ globals = [], data = [] }) {
+  const uleb = (n) => {
+    const out = [];
+    do {
+      let byte = n & 0x7f;
+      n >>>= 7;
+      if (n) byte |= 0x80;
+      out.push(byte);
+    } while (n);
+    return out;
+  };
+  const sleb = (n) => {
+    const out = [];
+    for (;;) {
+      const byte = n & 0x7f;
+      n >>= 7;
+      if ((n === 0 && !(byte & 0x40)) || (n === -1 && byte & 0x40)) {
+        out.push(byte);
+        return out;
+      }
+      out.push(byte | 0x80);
+    }
+  };
+  const section = (id, items) => {
+    const body = [...uleb(items.length), ...items.flat()];
+    return [id, ...uleb(body.length), ...body];
+  };
+  const header = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+  return Uint8Array.from([
+    ...header,
+    // A type section, skipped.
+    ...section(1, [[0x60, 0x00, 0x00]]),
+    ...section(
+      6,
+      globals.map(({ type = 0x7f, mutable, value }) => [
+        type,
+        mutable ? 1 : 0,
+        0x41,
+        ...sleb(value),
+        0x0b,
+      ])
+    ),
+    ...section(
+      11,
+      data.map((segment) =>
+        segment === "passive"
+          ? [0x01, 0x02, 0xaa, 0xbb]
+          : [0x00, 0x41, ...sleb(segment), 0x0b, 0x01, 0xcc]
+      )
+    ),
+  ]);
+}
+
+test("reads where a module's stack and data start", () => {
+  const layout = stackLayout(
+    module({
+      globals: [
+        { mutable: true, value: WASM_STACK },
+        { mutable: false, value: 7 },
+      ],
+      data: ["passive", WASM_STACK + 4096, WASM_STACK],
+    })
+  );
+  assert.deepEqual(layout, { stack: WASM_STACK, data: WASM_STACK });
+  assert.equal(stackProblem(layout), undefined);
+  // An immutable global before the stack pointer is not it.
+  assert.equal(
+    stackLayout(
+      module({
+        globals: [
+          { mutable: false, value: 3 },
+          { mutable: true, value: 65536 },
+        ],
+      })
+    ).stack,
+    65536
+  );
+});
+
+test("a module whose stack is not the one measured is refused", () => {
+  assert.match(
+    stackProblem({ stack: 65536, data: 65536 }),
+    /stack is 65536 bytes, not the 1048576/
+  );
+  assert.match(
+    stackProblem({ stack: WASM_STACK, data: 1024 }),
+    /data starts at 1024, inside its stack/
+  );
+  assert.match(stackProblem({ stack: undefined, data: undefined }), /not the/);
+});
+

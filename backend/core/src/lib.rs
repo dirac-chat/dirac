@@ -19,6 +19,8 @@ pub mod conn;
 pub mod error;
 pub mod host;
 #[cfg(not(target_family = "wasm"))]
+pub mod runtime;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod transport;
 pub mod util;
 

@@ -17,6 +17,10 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::UpdaterExt;
 
 fn main() {
+    // Before anything of Tauri's: its tasks and the backend's run on the
+    // backend's runtime.
+    dirac_host_tauri::install_runtime();
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

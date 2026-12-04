@@ -3,6 +3,9 @@
 
 #![allow(dead_code)]
 
+pub mod stack;
+pub mod tokio;
+
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use dirac_core::{

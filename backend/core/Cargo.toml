@@ -31,7 +31,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["stream"] 
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 matrix-sdk = { workspace = true, features = ["bundled-sqlite", "rustls-aws-lc-rs", "socks"] }
-tokio = { version = "1", default-features = false, features = ["fs", "net", "io-util", "time", "rt"] }
+tokio = { version = "1", default-features = false, features = ["fs", "net", "io-util", "time", "rt", "rt-multi-thread"] }
 getrandom = "0.4"
 dirac-index = { workspace = true, features = ["bundled"] }
 matrix-sdk-ui = { workspace = true, features = ["rustls-aws-lc-rs"] }
@@ -43,6 +43,10 @@ sha2 = "0.11.1"
 # To tell a refused certificate from other connection errors (`error.rs`):
 # the TLS library the SDK's HTTP client uses.
 rustls = { version = "0.23", default-features = false }
+
+# Where a thread's stack is (`runtime.rs`).
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+libc = "0.2.191"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 matrix-sdk = { workspace = true, features = ["js", "indexeddb"] }

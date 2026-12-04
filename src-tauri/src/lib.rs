@@ -6,6 +6,9 @@ mod media_permission;
 #[cfg(mobile)]
 #[tauri::mobile_entry_point]
 pub fn run() {
+    // Before anything of Tauri's (see main.rs).
+    dirac_host_tauri::install_runtime();
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
