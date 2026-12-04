@@ -6418,14 +6418,11 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         asked(&attic) - before.2
     );
     // What the held answer brought of the attic is there, though its
-    // membership was not taken in: Grace's join in the timeline, never
-    // fetched again from the homeserver. The account's own member event
+    // membership was not taken in: Grace's join in the timeline, paged back
+    // to as the view does when it is not full: the sync after the held
+    // answer may skip part of the room's history, and leave the join behind
+    // that gap. The account's own member event
     // stored is the leave, from the homeserver's answer.
-    let fetched = || proxy.count_all(&["/messages", localpart(&attic)]);
-    let fetched_before = fetched();
-    let attic_timeline = ui
-        .subscribe::<p::Timeline>(Some(&grace), live_timeline(&attic))
-        .await;
     let joined_item = |list: &[Value]| {
         list.iter().any(|item| {
             item["body"]["t"] == "membership"
@@ -6433,6 +6430,23 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
                 && item["body"]["content"]["membership"] == "join"
         })
     };
+    let fetched = || proxy.count_all(&["/messages", localpart(&attic)]);
+    let fetched_before = fetched();
+    let attic_timeline = ui
+        .subscribe::<p::Timeline>(Some(&grace), live_timeline(&attic))
+        .await;
+    if !joined_item(&ui.replica(attic_timeline).list) {
+        ui.request::<p::TimelinePaginate>(
+            Some(&grace),
+            PaginateParams {
+                room_id: attic.clone(),
+                focus: Focus::Live,
+                dir: Direction::Back,
+                count: 20,
+            },
+        )
+        .await;
+    }
     ui.wait(
         attic_timeline,
         "Grace's join in the attic's timeline",
