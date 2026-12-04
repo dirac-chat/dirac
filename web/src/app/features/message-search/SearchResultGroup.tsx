@@ -58,7 +58,7 @@ import { PowerIcon } from '../../components/power';
 import { copyToClipboard } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
 import type { ReactionCount, SearchHit } from '../../../backend/protocol.gen';
-import { SearchEvent } from './searchIndex';
+import { SearchEvent, debugCopy, heldHit, useSearchIndexStateRef } from './searchIndex';
 import { useSetting } from '../../state/hooks/settings';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
 import { settingsAtom } from '../../state/settings';
@@ -194,6 +194,7 @@ export function SearchResultGroup({
 }: SearchResultGroupProps) {
   const account = useAccount();
   const command = useCommand();
+  const indexStateRef = useSearchIndexStateRef();
   const rooms = useRooms();
   const media = useMediaClient();
   const mediaUrl = useMediaUrl();
@@ -373,44 +374,19 @@ export function SearchResultGroup({
   const handleCopyDebugData = useCallback(async () => {
     if (!debugSelection) return;
 
-    const { event, item, mainEventId, openThreadRootId, roomId, roomName } = debugSelection;
+    const { event, roomId } = debugSelection;
     let indexed: SearchHit | null | undefined;
     try {
-      indexed = await command('search.message', { roomId, eventId: event.event_id });
+      indexed = heldHit(
+        await command('search.message', { roomId, eventId: event.event_id }),
+        indexStateRef.current
+      );
     } catch {
       // Preserve the rest of the debug payload if the index cannot answer.
     }
-
-    copyToClipboard(
-      JSON.stringify(
-        {
-          roomId,
-          roomName,
-          eventId: event.event_id,
-          mainEventId,
-          openThreadRootId: openThreadRootId ?? null,
-          highlights,
-          result: {
-            rank: item.rank,
-            context: item.context,
-          },
-          event: {
-            event_id: event.event_id,
-            room_id: event.room_id,
-            sender: event.sender,
-            origin_server_ts: event.origin_server_ts,
-            type: event.type,
-            content: event.content,
-          },
-          searchTerm: searchTerm ?? null,
-          indexed: indexed ?? null,
-        },
-        null,
-        2
-      )
-    );
+    copyToClipboard(debugCopy(debugSelection, indexed, highlights, searchTerm));
     closeDebugMenu();
-  }, [command, closeDebugMenu, debugSelection, highlights, searchTerm]);
+  }, [command, closeDebugMenu, debugSelection, highlights, indexStateRef, searchTerm]);
 
   return (
     <Box direction="Column" gap="200" data-testid="search-result-group" data-room-id={room.roomId}>
@@ -537,8 +513,8 @@ export function SearchResultGroup({
                 </Box>
                 {renderBody(event, displayName)}
                 {item.indexed && item.indexed.reactions.length > 0 && (
-                    <SearchResultReactions reactions={item.indexed.reactions} />
-                  )}
+                  <SearchResultReactions reactions={item.indexed.reactions} />
+                )}
               </ModernLayout>
             </SequenceCard>
           );

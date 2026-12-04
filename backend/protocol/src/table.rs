@@ -361,14 +361,14 @@ commands! {
     /// Searches the messages indexed on this device (see `search.rs`).
     "search.messages" => SearchMessages(SearchParams) -> SearchPage, Account;
     /// How many indexed messages a search would find.
-    "search.count" => SearchCount(SearchFilter) -> u64, Account;
+    "search.count" => SearchCount(SearchFilter) -> SearchTotal, Account;
     /// Values a search filter can take, from what is indexed.
-    "search.suggest" => SearchSuggest(SuggestParams) -> Vec<String>, Account;
+    "search.suggest" => SearchSuggest(SuggestParams) -> Suggestions, Account;
     /// Custom emoji reacted with in indexed messages, by shortcode.
-    "search.emoji" => SearchEmoji(EmojiParams) -> Vec<EmojiAlias>, Account;
-    /// One indexed message, as a search would find it; `null` when it is
+    "search.emoji" => SearchEmoji(EmojiParams) -> EmojiAliases, Account;
+    /// One indexed message, as a search would find it; no hit when it is
     /// not in the index.
-    "search.message" => SearchMessage(MessageParams) -> Option<SearchHit>, Account;
+    "search.message" => SearchMessage(MessageParams) -> MessageHit, Account;
     /// Picks a room to have its history indexed too, or takes that back.
     "search.pickRoom" => SearchPickRoom(PickRoomParams) -> (), Account;
     /// Deletes what is indexed of a room and takes back its pick.

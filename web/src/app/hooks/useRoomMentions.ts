@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAccount, useCommand, useStreamValue } from '../../backend/hooks';
-import { EventItem, FoundMention } from '../../backend/protocol.gen';
+import { EventItem, FoundMention, SearchPage, SearchParams } from '../../backend/protocol.gen';
 import {
   MentionScan,
   ScanStep,
@@ -11,7 +11,12 @@ import {
   takePage,
   withLoaded,
 } from './mentionScan';
-import { useSearchIndexState } from '../features/message-search/searchIndex';
+import {
+  StaleSearchReply,
+  stampHolds,
+  stampKey,
+  useSearchIndexState,
+} from '../features/message-search/searchIndex';
 import {
   IndexedMentionsState,
   emptyIndexedMentions,
@@ -133,9 +138,27 @@ export function useRoomMentions(
   // Whether the room is read from the index is known once the index says,
   // and has opened: an index still opening is not a reason to scan.
   const indexKnown =
-    !encrypted || (indexState !== undefined && indexState.unavailable !== 'opening');
+    !encrypted ||
+    (indexState !== undefined &&
+      indexState.unavailable !== 'opening' &&
+      indexState.unavailable !== 'busy');
   const indexedRoomRef = useRef(indexedRoom);
   indexedRoomRef.current = indexedRoom;
+  const indexStateRef = useRef(indexState);
+  indexStateRef.current = indexState;
+  // A page of the index's search, read again when it was read under what
+  // the page's state has moved past (its reply came after a newer state).
+  const searchStamped = useCallback(
+    async (params: SearchParams): Promise<SearchPage> => {
+      for (let tries = 0; tries < 3; tries += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const page = await command('search.messages', params);
+        if (stampHolds(page.stamp, indexStateRef.current)) return page;
+      }
+      throw new StaleSearchReply();
+    },
+    [command]
+  );
   // Decided at the first page of a menu session, and kept for it.
   const useIndexRef = useRef<boolean | undefined>(undefined);
   const indexSearchRef = useRef<IndexedMentionsState>(emptyIndexedMentions());
@@ -213,7 +236,7 @@ export function useRoomMentions(
       const { found, hasMore } = await nextIndexedMentionsInOrder(
         mentionSearches(roomId, names),
         indexSearchRef.current,
-        (params) => command('search.messages', params),
+        searchStamped,
         account,
         (content) => matchesRecentMention(content, account, names),
         Math.min(count, 100)
@@ -241,7 +264,7 @@ export function useRoomMentions(
         hasMore,
       };
     },
-    [account, command, includeNames, readAgain, roomId, show]
+    [account, command, includeNames, readAgain, roomId, searchStamped, show]
   );
 
   /** A scan of the room's history from the homeserver. */
@@ -313,7 +336,15 @@ export function useRoomMentions(
       const known = readsRef.current.get(eventId);
       if (known) return known;
       const read = command('room.mention', { roomId, eventId, names: includeNames }).then(
-        ({ item }) => {
+        ({ item, stamp, withheld }) => {
+          if (withheld || !stampHolds(stamp, indexStateRef.current)) {
+            // Not to be shown now (the room was left, or waits for the index
+            // to apply a deletion), or read under what has changed since:
+            // shown as nothing, kept in the list, and read again when the
+            // index's state changes.
+            readsRef.current.delete(eventId);
+            return null;
+          }
           if (item) return item;
           // No mention any more: it leaves the list, and what is kept.
           loadedRef.current = loadedRef.current.filter((found) => found.eventId !== eventId);
@@ -371,16 +402,23 @@ export function useRoomMentions(
     readAgain('all');
   }, [ignoredKey, readAgain]);
 
-  // Something removed from the index (a deletion, a room left), or the
-  // generation no longer known (`IndexState.generation`): every card is read
-  // again.
-  const generation = indexState?.generation;
-  const generationSeenRef = useRef(generation);
+  // What may be shown changed (a deletion, a room left or withheld, the
+  // index's session), or it is no longer known: every card is read again,
+  // under the new stamp (`stampKey`). So are they when a withheld room is
+  // released, which shows its cards again.
+  // A scan the backend refused while the room was withheld goes on then
+  // too: a withheld room's scan says nothing, not even where its mentions
+  // are.
+  const stamp = `${stampKey(indexState)}/${indexState?.withheld}`;
+  const stampSeenRef = useRef(stamp);
+  const failedRef = useRef(false);
+  failedRef.current = state.error !== undefined;
   useEffect(() => {
-    if (generationSeenRef.current === generation) return;
-    generationSeenRef.current = generation;
-    if (useIndexRef.current) readAgain('all');
-  }, [generation, readAgain]);
+    if (stampSeenRef.current === stamp) return;
+    stampSeenRef.current = stamp;
+    readAgain('all');
+    if (failedRef.current && useIndexRef.current === false) loadMore(HISTORY_BATCH_SIZE, false);
+  }, [stamp, readAgain, loadMore]);
 
   const stopAutoScan = useCallback(() => {
     autoScanRef.current = false;

@@ -22,10 +22,12 @@ const INDEX_BEAT_MS = 2_000;
  */
 const INDEX_STUCK_MS = 10_000;
 /**
- * How long a worker that said a request of the index started may go
- * without a word: deleting a large room, or upgrading a large index, takes
- * longer than the pause between pings, and ending the worker would only
- * undo it and start it again.
+ * How long a worker may be at one phase of work, a request of the index or
+ * opening it, whether or not it answers its pings meanwhile: deleting a
+ * large room, or upgrading a large index, takes longer than the pause
+ * between pings, and ending the worker would only undo it and start it
+ * again; but a call that never settles must not hold every request behind
+ * it for ever.
  */
 const INDEX_BUSY_MS = 120_000;
 // How many index workers in a row may be ended without one answering a request.
@@ -326,7 +328,9 @@ export class WebTransport implements Transport {
       // what the old one left unanswered.
       return new Promise<void>((resolve) => {
         let heard = Date.now();
-        let working = false;
+        // Since when the worker is at the phase of work under way, as it
+        // says; `undefined` while it is idle.
+        let workingSince: number | undefined;
         // A worker that stopped is ended: the next one is asked what it
         // left, or, after `INDEX_RESTARTS` in a row, the index fails here
         // for good. This is the one deadline of a request of the index.
@@ -336,8 +340,12 @@ export class WebTransport implements Transport {
           release?.(restarts <= INDEX_RESTARTS ? 'again' : 'failed');
         };
         const beat = setInterval(() => {
-          const patience = working ? INDEX_BUSY_MS : INDEX_STUCK_MS;
-          if (Date.now() - heard > patience) replace();
+          const now = Date.now();
+          // Alive is not enough: busy past its deadline is stuck too.
+          const tooLong = workingSince !== undefined && now - workingSince > INDEX_BUSY_MS;
+          const silent =
+            now - heard > (workingSince !== undefined ? INDEX_BUSY_MS : INDEX_STUCK_MS);
+          if (tooLong || silent) replace();
           else index.postMessage({ t: 'ping' });
         }, INDEX_BEAT_MS);
         release = (next?: 'again' | 'failed') => {
@@ -356,15 +364,24 @@ export class WebTransport implements Transport {
         // Only a pong says the index answers: the worker sends one once a
         // query of the index went through, or while it holds no index.
         index.onmessage = (
-          event: MessageEvent<{ t?: string; open?: boolean; on?: boolean; busy?: boolean }>
+          event: MessageEvent<{
+            t?: string;
+            open?: boolean;
+            on?: boolean;
+            busy?: boolean;
+            since?: number;
+          }>
         ) => {
+          // The worker's clock is this tab's: `since` compares with `now`.
+          const since = (on?: boolean) =>
+            on ? event.data.since ?? workingSince ?? Date.now() : undefined;
           if (event.data?.t === 'busy') {
             heard = Date.now();
-            working = !!event.data.on;
+            workingSince = since(event.data.on);
           }
           if (event.data?.t === 'pong') {
             heard = Date.now();
-            working = !!event.data.busy;
+            workingSince = since(event.data.busy);
           }
           // Only a request that went through to its end resets the count:
           // a worker that opens the index and then hangs on the request
@@ -466,6 +483,11 @@ export class WebTransport implements Transport {
         break;
       case 'index-wanted':
         if (worker.startsWith(ACCOUNT_PREFIX)) this.wantIndex(worker.slice(ACCOUNT_PREFIX.length));
+        break;
+      case 'index-let-go':
+        if (worker.startsWith(ACCOUNT_PREFIX)) {
+          this.indexRunning.get(worker.slice(ACCOUNT_PREFIX.length))?.();
+        }
         break;
       default:
     }

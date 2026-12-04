@@ -1468,6 +1468,121 @@ mod tests {
         f.end().await;
     }
 
+    /// A join by address of a room being forgotten waits for the forget:
+    /// the address is looked up first, and the room it names is joined by
+    /// its ID once the homeserver answered the forget, never meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_join_by_alias_waits_for_a_forget_of_its_room() {
+        let answer = Arc::new(AtomicBool::new(false));
+        let answering = answer.clone();
+        let (account, active, dir, log) = signed_in(move |received: &Received| {
+            let path = received.path.as_str();
+            Some(
+                if received.method == "POST" && (path.ends_with("/join") || path.contains("/join/"))
+                {
+                    (200, json!({ "room_id": HALL }))
+                } else if path.contains("/directory/room/") {
+                    (200, json!({ "room_id": HALL, "servers": ["example.org"] }))
+                } else if path.contains("/state/m.room.encryption") {
+                    (
+                        404,
+                        json!({ "errcode": "M_NOT_FOUND", "error": "not encrypted" }),
+                    )
+                } else if received.method == "POST" && path.ends_with("/leave") {
+                    (200, json!({}))
+                } else if received.method == "POST" && path.ends_with("/forget") {
+                    tokio::task::block_in_place(|| {
+                        while !answering.load(SeqCst) {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    });
+                    (200, json!({}))
+                } else {
+                    return None;
+                },
+            )
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        assert!(crate::account::stop_sync(&active.sync).await);
+        active
+            .leave(RoomParams {
+                room_id: HALL.to_owned(),
+            })
+            .await
+            .unwrap();
+        log.lock().unwrap().clear();
+        let sent = |what: &str| {
+            log.lock()
+                .unwrap()
+                .iter()
+                .position(|line| line.starts_with("POST") && line.contains(what))
+        };
+        let forgetting = {
+            let active = active.clone();
+            tokio::spawn(async move {
+                active
+                    .forget(RoomParams {
+                        room_id: HALL.to_owned(),
+                    })
+                    .await
+            })
+        };
+        for _ in 0..400 {
+            if sent("/forget").is_some() {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        assert!(sent("/forget").is_some(), "the forget was not sent");
+        let joining = {
+            let active = active.clone();
+            tokio::spawn(async move {
+                active
+                    .join(JoinParams {
+                        id_or_alias: "#hall:example.org".to_owned(),
+                        via: vec![],
+                    })
+                    .await
+            })
+        };
+        for _ in 0..400 {
+            if log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.contains("/directory/room/"))
+            {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        sleep(Duration::from_millis(300)).await;
+        // Let go before any assertion: a held answer would keep the test
+        // from ending.
+        let joined_early = sent("/join");
+        answer.store(true, SeqCst);
+        assert_eq!(
+            joined_early, None,
+            "joined while the room was being forgotten"
+        );
+        forgetting.await.unwrap().unwrap();
+        assert_eq!(joining.await.unwrap().unwrap().room_id, HALL);
+        let joined = sent("/join").expect("joined");
+        assert!(joined > sent("/forget").unwrap());
+        let line = log.lock().unwrap()[joined].clone();
+        assert!(
+            line.contains("/join/!hall") || line.contains("/join/%21hall"),
+            "not joined by the room's ID: {line}"
+        );
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_refused_token_or_an_unreadable_list_ends_the_pass() {
         let f = account_in(

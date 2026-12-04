@@ -29,7 +29,7 @@ use std::{
 };
 
 use dirac_protocol::{
-    BackendError,
+    BackendError, ErrorCode,
     notifications::KeywordMatch,
     rooms::RoomParams,
     timeline::{
@@ -196,6 +196,13 @@ impl Active {
     }
 
     pub(super) async fn mentions(&self, params: MentionsParams) -> Result<Mentions> {
+        // Like a card (`mention`), a scan says nothing of a room a deletion
+        // waiting for the search index withholds: not even where its
+        // mentions are, nor when they were sent. It waits a moment for the
+        // deletion, its own page's included, to be applied.
+        let Some(session) = self.mention_shown(&params.room_id).await else {
+            return Err(withheld_scan());
+        };
         let room = self.room(&params.room_id)?;
         // One look at a room's history at a time, whoever asks: a menu opened
         // again, the other tab of it, another window.
@@ -209,6 +216,14 @@ impl Active {
             .await
             .context("loading the room's history")?;
         let names = self.mention_names(&room, params.names).await;
+        // The whole page may be the first to say what was redacted, past
+        // `until` too.
+        let all: Vec<Value> = messages
+            .chunk
+            .iter()
+            .filter_map(|event| raw_value(event.raw()))
+            .collect();
+        self.search_saw_all(room.room_id().as_str(), &all).await;
 
         // The events of the page short of `until`, newest first.
         let mut page: Vec<(Value, TimelineEvent)> = Vec::new();
@@ -244,6 +259,9 @@ impl Active {
         let end = next_page(params.from.as_deref(), messages.end, reached || at_start)?;
 
         let (found, changed) = self.look_through(&room, page, &names).await;
+        if self.mention_shown(&params.room_id).await != Some(session) {
+            return Err(withheld_scan());
+        }
 
         Ok(Mentions {
             found,
@@ -266,7 +284,7 @@ impl Active {
         names: &[String],
     ) -> Option<FoundMention> {
         let id = OwnedEventId::try_from(event_id.as_str()).ok()?;
-        let (_, raw, shown) = self.with_latest_edit(room, &id).await.ok()?;
+        let (_, raw, shown, _) = self.with_latest_edit(room, &id, false).await.ok()?;
         self.still_mentions(&raw, shown.as_ref(), names)
             .await
             .then(|| FoundMention {
@@ -310,6 +328,9 @@ impl Active {
         page: Vec<(Value, TimelineEvent)>,
         names: &[String],
     ) -> (Vec<FoundMention>, Vec<String>) {
+        // A page fetched here may be the first to say what was redacted.
+        self.search_saw_all(room.room_id().as_str(), page.iter().map(|(raw, _)| raw))
+            .await;
         // Edits the page holds, by the event they edit, and what is left of
         // the events its deletions name: copies of edits for `latest_content`.
         let mut edits: HashMap<&str, Vec<Value>> = HashMap::new();
@@ -422,6 +443,9 @@ impl Active {
     /// the homeserver is asked. They say nothing of how far the history was
     /// looked through.
     pub(super) async fn mentions_loaded(&self, params: MentionsParams) -> Result<Mentions> {
+        let Some(session) = self.mention_shown(&params.room_id).await else {
+            return Err(withheld_scan());
+        };
         let room = self.room(&params.room_id)?;
         let names = self.mention_names(&room, params.names).await;
         let events = match crate::util::room_event_cache(&room).await {
@@ -439,6 +463,9 @@ impl Active {
             .filter_map(|event| Some((raw_value(event.raw())?, event)))
             .collect();
         let (found, _) = self.look_through(&room, page, &names).await;
+        if self.mention_shown(&params.room_id).await != Some(session) {
+            return Err(withheld_scan());
+        }
         Ok(Mentions {
             found,
             scanned: 0,
@@ -525,19 +552,78 @@ impl Active {
     }
 
     /// One message `room.mentions` found, as it reads now.
+    /// A card is read only for a room the account is in and that no
+    /// redaction waiting for the search index withholds, and is answered
+    /// with the stamp it was read under: if what may be shown changed while
+    /// it was read, it is answered empty (`Active::mention_stamp`).
     pub(super) async fn mention(&self, params: MentionParams) -> Result<Mention> {
+        let (shown_here, stamp) = self.mention_stamp(&params.room_id);
+        let withheld = |stamp| Mention {
+            item: None,
+            stamp,
+            withheld: true,
+        };
+        if !shown_here {
+            return Ok(withheld(stamp));
+        }
         let room = self.room(&params.room_id)?;
         let id = super::timeline::event_id(&params.event_id)?;
-        let (event, raw, shown) = self.with_latest_edit(&room, &id).await?;
+        // Where the index applied an invalidation, it may not know what was
+        // redacted there one by one: the card is read from the homeserver,
+        // not from this device's copies. While it cannot say, and while an
+        // edit could not be checked, the card is not shown.
+        let Some(fresh) = self.search_repaired(room.room_id().as_str()).await else {
+            return Ok(withheld(stamp));
+        };
+        let (event, raw, shown, checked) = self.with_latest_edit(&room, &id, fresh).await?;
+        if !checked {
+            return Ok(withheld(stamp));
+        }
+        // The search index may know it redacted before the SDK's copy does:
+        // then it is no mention; and while the index cannot say, it is not
+        // shown.
+        match self
+            .search_known_redacted(room.room_id().as_str(), vec![id.to_string()])
+            .await
+        {
+            None => return Ok(withheld(stamp)),
+            Some(redacted) if !redacted.is_empty() => {
+                return Ok(Mention {
+                    item: None,
+                    stamp,
+                    withheld: false,
+                });
+            }
+            Some(_) => {}
+        }
         let names = self.mention_names(&room, params.names).await;
         if !self.still_mentions(&raw, shown.as_ref(), &names).await {
-            return Ok(Mention { item: None });
+            return Ok(Mention {
+                item: None,
+                stamp,
+                withheld: false,
+            });
         }
         let edited = shown.is_some();
+        let item = self.loose_item(&room, event, shown, edited).await;
+        if !self.mention_still(&params.room_id, &stamp) {
+            return Ok(withheld(stamp));
+        }
         Ok(Mention {
-            item: self.loose_item(&room, event, shown, edited).await,
+            item,
+            stamp,
+            withheld: false,
         })
     }
+}
+
+/// The answer to a scan of a room that may not be shown now; the menu
+/// scans again when what may be shown changes.
+fn withheld_scan() -> BackendError {
+    BackendError::new(
+        ErrorCode::Storage,
+        "a deletion in this room is still being applied; try again in a moment",
+    )
 }
 
 /// Where the next page goes on from. The homeserver's `end` is it, unless

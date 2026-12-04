@@ -127,9 +127,8 @@ const indexState = (): IndexState => ({
   enabled,
   settled: true,
   rooms: unopenable ? [] : [...index.values()],
-  generation: 0,
-  waiting: 0,
-  unsaved: false,
+  stamp: { revision: 1, session: 'harness' },
+  withheld: 0,
   ...(unopenable ? { unavailable: 'newer' as const } : {}),
 });
 const summary = (fixture: Fixture): RoomSummary =>

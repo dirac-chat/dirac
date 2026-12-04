@@ -13,6 +13,9 @@ import {
   hasKinds,
   reactionPredicates,
   useSearchIndexEnabled,
+  StaleSearchReply,
+  stampHolds,
+  useSearchIndexStateRef,
 } from './searchIndex';
 
 /** The orders a search can be asked for. */
@@ -177,6 +180,7 @@ const indexOrder = (order?: string): SearchOrder => {
 
 export const useMessageSearch = (params: MessageSearchParams) => {
   const command = useCommand();
+  const indexState = useSearchIndexStateRef();
   const {
     kind,
     term,
@@ -275,6 +279,8 @@ export const useMessageSearch = (params: MessageSearchParams) => {
         cursor: nextBatch,
       });
       signal?.throwIfAborted();
+      // Read in another session of the index: what it may show is not known.
+      if (!stampHolds(page.stamp, indexState.current)) throw new StaleSearchReply();
       const highlights = term ? term.split(/\s+/).filter((w) => w.length > 0) : [];
       return {
         nextToken: page.next,
@@ -286,6 +292,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
     [
       kind,
       command,
+      indexState,
       term,
       order,
       rooms,
@@ -308,6 +315,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
 
 export const useMessageSearchCount = (params: MessageSearchParams) => {
   const command = useCommand();
+  const indexState = useSearchIndexStateRef();
   const {
     kind,
     term,
@@ -368,11 +376,13 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
         })
       );
       signal?.throwIfAborted();
-      return count;
+      if (!stampHolds(count.stamp, indexState.current)) throw new StaleSearchReply();
+      return count.count;
     },
     [
       rooms,
       command,
+      indexState,
       kind,
       term,
       hasEncryptedFilters,

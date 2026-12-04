@@ -120,6 +120,21 @@ pub struct SearchParams {
     pub cursor: Option<String>,
 }
 
+/// What a read of the index answered under. The page shows a reply, and
+/// keeps showing what it read (results, cards, a menu), only while the
+/// index's state (`IndexState::stamp`) has the same session and no newer
+/// revision: the revision moves whenever what may be shown narrows (a
+/// redaction known and not yet applied, a room left or forgotten, a
+/// deletion). A withheld room released again does not move it: what was
+/// read before is still true, and the state's `withheld` count says it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchStamp {
+    pub revision: u64,
+    /// The account's run on this device.
+    pub session: String,
+}
+
 /// A page of results.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -129,6 +144,43 @@ pub struct SearchPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub next: Option<String>,
+    #[serde(default)]
+    pub stamp: SearchStamp,
+}
+
+/// How many indexed messages a search would find.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchTotal {
+    pub count: u64,
+    pub stamp: SearchStamp,
+}
+
+/// Values a search filter can take.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Suggestions {
+    pub items: Vec<String>,
+    pub stamp: SearchStamp,
+}
+
+/// Custom emoji reacted with, by shortcode.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmojiAliases {
+    pub items: Vec<EmojiAlias>,
+    pub stamp: SearchStamp,
+}
+
+/// One indexed message, absent when it is not in the index or not to be
+/// shown.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageHit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub hit: Option<SearchHit>,
+    pub stamp: SearchStamp,
 }
 
 /// A message found.
@@ -194,6 +246,8 @@ pub struct SuggestParams {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EmojiParams {
+    /// The rooms searched: only what was reacted there counts.
+    pub rooms: Vec<String>,
     /// Part of a shortcode, in any case.
     pub query: String,
     /// 100 at most.
@@ -267,24 +321,16 @@ pub struct IndexState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub unavailable: Option<IndexUnavailable>,
-    /// The rooms with indexed messages or picked, by room ID.
+    /// The rooms with indexed messages or picked, by room ID: those the
+    /// account is in and that no redaction waiting withholds.
     pub rooms: Vec<IndexedRoom>,
-    /// Counts up whenever something is to leave the index or the search:
-    /// a redaction, a room left, forgotten or deleted, a reset, an index
-    /// made again. It never repeats for the account on this device, and is
-    /// absent when it cannot be relied on (the index is unavailable, or its
-    /// removals could not be written down). Results read under another
-    /// generation, or none, are not to be shown.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub generation: Option<u64>,
-    /// Removals the index has not taken yet; reads leave out what they
-    /// name meanwhile.
+    /// The revision and session reads are shown under (`SearchStamp`).
     #[serde(default)]
-    pub waiting: u64,
-    /// The removals waiting could not be written down; tried again.
+    pub stamp: SearchStamp,
+    /// Rooms withheld from every read until the index applied redactions
+    /// of theirs.
     #[serde(default)]
-    pub unsaved: bool,
+    pub withheld: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -301,6 +347,10 @@ pub enum IndexUnavailable {
     /// It was written by a newer version of the app, which this one cannot
     /// read: it is kept until the user deletes it (`search.reset`).
     Newer,
+    /// It works, but is behind on its requests: too many wait, or one has
+    /// run longer than a request is waited for. It answers again once it
+    /// caught up, and the state says so by itself.
+    Busy,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

@@ -21,7 +21,7 @@ use matrix_sdk::{
     room::{MessagesOptions, RoomMember},
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedRoomOrAliasId,
-        OwnedServerName, OwnedUserId, RoomId, UInt, UserId,
+        OwnedServerName, OwnedUserId, RoomAliasId, RoomId, RoomOrAliasId, UInt, UserId,
         api::client::{
             membership::invite_user::{self, v3::InviteUserId},
             room::{get_event_by_timestamp, get_room_event},
@@ -37,6 +37,7 @@ use matrix_sdk::{
     },
     sync::RoomUpdate,
 };
+use matrix_sdk_base::store::redaction_targets::targets_of_json;
 use matrix_sdk_ui::timeline::default_event_filter;
 use serde_json::Value;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
@@ -982,15 +983,42 @@ impl Active {
             .map(|s| OwnedServerName::try_from(s.as_str()))
             .collect::<std::result::Result<_, _>>()
             .map_err(|e| BackendError::bad_request(format!("via: {e}")))?;
-        if let Ok(room_id) = <&RoomId>::try_from(target.as_str()) {
-            self.note_membership_action(room_id);
-        }
-        let joined = self.client.join_room_by_id_or_alias(&target, &via).await;
-        if let Ok(room_id) = <&RoomId>::try_from(target.as_str()) {
-            self.note_membership_action(room_id);
-        }
+        // A join waits for a forget of the room under way, and the forget
+        // for it: the homeserver never has the two at once. An alias is
+        // resolved first, and the room it names is joined by its ID under
+        // that room's lock.
+        let (room_id, via) = match <&RoomId>::try_from(target.as_str()) {
+            Ok(room_id) => (room_id.to_owned(), via),
+            Err(_) => {
+                let alias = <&RoomAliasId>::try_from(target.as_str())
+                    .map_err(|e| BackendError::bad_request(format!("room alias: {e}")))?;
+                let resolved = self
+                    .client
+                    .resolve_room_alias(alias)
+                    .await
+                    .context("looking up the room's address")?;
+                // The servers asked for first, then those the alias's
+                // homeserver names.
+                let mut servers = via;
+                for server in resolved.servers {
+                    if !servers.contains(&server) {
+                        servers.push(server);
+                    }
+                }
+                (resolved.room_id, servers)
+            }
+        };
+        let lock = membership_lock(&self.user_id, &room_id);
+        let _held = lock.lock().await;
+        self.note_membership_action(&room_id);
+        let joined = self
+            .client
+            .join_room_by_id_or_alias(<&RoomOrAliasId>::from(&*room_id), &via)
+            .await;
+        self.note_membership_action(&room_id);
         let room = joined.context("joining")?;
-        self.note_membership_action(room.room_id());
+        // The room takes text again from here, under a new cut.
+        self.search_joined_here(room.room_id().as_str()).await;
         Ok(RoomIdResult {
             room_id: room.room_id().to_string(),
         })
@@ -1004,31 +1032,75 @@ impl Active {
         left.context("leaving")
     }
 
+    /// Forgets a room the account left. Nothing of it stays searchable on
+    /// this device: before the homeserver is asked, the search index closes
+    /// the room to text, deletes what it has of it and writes that out of
+    /// its files, recording the forget as not confirmed
+    /// (`search_forget_closing`). Should anything stop after that, the
+    /// forget is asked again at the next start (`forget_again`); before it,
+    /// nothing was done and the caller tries again. One forget or join of a
+    /// room at a time.
     pub(super) async fn forget(&self, params: RoomParams) -> Result<()> {
-        let room = match self.room(&params.room_id) {
-            Ok(room) => room,
-            // Forgotten already: asked again, what the search index may
-            // still have of it goes, as the first time could not.
-            Err(error) => {
-                return if self.search_room_forgotten(&params.room_id).await {
-                    Ok(())
-                } else {
-                    Err(error)
-                };
+        let room_id = Active::room_id(&params.room_id)?;
+        let lock = membership_lock(&self.user_id, &room_id);
+        let _held = lock.lock().await;
+        self.forget_held(&room_id, false).await
+    }
+
+    /// `again` for a forget recorded earlier: a room the SDK no longer has
+    /// was forgotten by the homeserver after that record. Asked first, a
+    /// room unknown here says nothing of the account's membership, and
+    /// nothing is done.
+    async fn forget_held(&self, room_id: &RoomId, again: bool) -> Result<()> {
+        let Some(room) = self.client.get_room(room_id) else {
+            if !again {
+                return Err(BackendError::bad_request("the room is not known here"));
             }
+            // Gone from the SDK's stores since the forget was recorded: the
+            // homeserver forgot it, and only the index may still hold
+            // something of it.
+            self.search_forget_closing(room_id.as_str()).await?;
+            self.search_forget_sent(room_id.as_str()).await;
+            return Ok(());
         };
-        self.search_room_forgetting(&room).await;
+        if !matches!(room.state(), RoomState::Left | RoomState::Banned) {
+            return Err(BackendError::bad_request(
+                "only a room the account left can be forgotten",
+            ));
+        }
+        self.search_forget_closing(room_id.as_str()).await?;
         self.note_membership_action(room.room_id());
         let forgotten = room.forget().await;
         self.note_membership_action(room.room_id());
-        if let Err(error) = forgotten {
-            self.search_room_forget_failed(room.room_id().as_str())
-                .await;
-            return Err(error).context("forgetting the room");
+        // An answer lost on the way is asked again at the next start: the
+        // room stays closed meanwhile, and what it held is gone already.
+        forgotten.context("forgetting the room")?;
+        self.search_forget_sent(room_id.as_str()).await;
+        Ok(())
+    }
+
+    /// Asks again the forgets recorded and not confirmed. A room the
+    /// account is in again, or invited to, keeps what it has: the record
+    /// goes, and the room is never deleted again for it.
+    pub(super) async fn forget_again(&self) -> Result<()> {
+        for room_id in self.search_forgets_waiting().await? {
+            let Ok(room_id) = Active::room_id(&room_id) else {
+                continue;
+            };
+            let lock = membership_lock(&self.user_id, &room_id);
+            let _held = lock.lock().await;
+            let left = self
+                .client
+                .get_room(&room_id)
+                .is_none_or(|room| matches!(room.state(), RoomState::Left | RoomState::Banned));
+            if !left {
+                self.search_forget_sent(room_id.as_str()).await;
+                continue;
+            }
+            if let Err(error) = self.forget_held(&room_id, true).await {
+                tracing::warn!(%room_id, ?error, "could not finish forgetting a room; asked again at the next start");
+            }
         }
-        // Nothing of a forgotten room stays searchable on this device: what
-        // the index cannot take now waits, recorded, and is tried again.
-        self.search_room_forgotten(room.room_id().as_str()).await;
         Ok(())
     }
 
@@ -1177,7 +1249,17 @@ impl Active {
         // The event as the homeserver has it now: a copy held here may not
         // know yet that it was deleted.
         let request = get_room_event::v3::Request::new(room.room_id().to_owned(), found.clone());
-        let raw = match self.client.send(request).await {
+        // Written down as the SDK's own fetches are: a deletion the copy
+        // fetched now is the first to tell is not lost if the app stops.
+        let fetched = room
+            .capture_redaction_targets(
+                "event",
+                std::future::IntoFuture::into_future(self.client.send(request)),
+                |response, rules, out| targets_of_json(response.event.json(), rules, out),
+            )
+            .await
+            .map_err(IntoBackendError::into_backend_error)?;
+        let raw = match fetched {
             Ok(response) => raw_value(&response.event),
             Err(_) => room
                 .load_or_fetch_event(&found, None)
@@ -1185,6 +1267,9 @@ impl Active {
                 .map_err(IntoBackendError::into_backend_error)
                 .map(|event| raw_value(event.raw()))?,
         };
+        if let Some(raw) = &raw {
+            self.search_saw(room.room_id().as_str(), raw).await;
+        }
         let rows = params.rows.clone().unwrap_or_default();
         if raw.is_some_and(|raw| row_shown(&raw, &rules, &rows)) {
             return Ok(EventIdResult {
@@ -1208,6 +1293,14 @@ impl Active {
             .event_with_context(&found, true, UInt::from(PAGE * 2), None)
             .await
             .map_err(IntoBackendError::into_backend_error)?;
+        let seen: Vec<Value> = context
+            .events_before
+            .iter()
+            .chain(&context.event)
+            .chain(&context.events_after)
+            .filter_map(|event| raw_value(event.raw()))
+            .collect();
+        self.search_saw_all(room.room_id().as_str(), &seen).await;
         if let Some(next) = first_shown(&context.events_after) {
             return Ok(EventIdResult {
                 event_id: next.to_string(),
@@ -1224,6 +1317,12 @@ impl Active {
                 .messages(options)
                 .await
                 .map_err(IntoBackendError::into_backend_error)?;
+            let seen: Vec<Value> = page
+                .chunk
+                .iter()
+                .filter_map(|event| raw_value(event.raw()))
+                .collect();
+            self.search_saw_all(room.room_id().as_str(), &seen).await;
             if let Some(next) = first_shown(&page.chunk) {
                 return Ok(EventIdResult {
                     event_id: next.to_string(),
@@ -1499,6 +1598,30 @@ fn fresh_state(
 ) -> Option<Vec<Value>> {
     let (at, events, answered) = entry?;
     (now.saturating_sub(*at) < max_age_ms && (*answered || !strict)).then(|| events.clone())
+}
+
+/// The lock that keeps a forget and a join of one room by one account
+/// apart.
+fn membership_lock(
+    user_id: &matrix_sdk::ruma::UserId,
+    room_id: &RoomId,
+) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, LazyLock, Mutex, Weak},
+    };
+    type Key = (matrix_sdk::ruma::OwnedUserId, matrix_sdk::ruma::OwnedRoomId);
+    static LOCKS: LazyLock<Mutex<HashMap<Key, Weak<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(Default::default);
+    let mut locks = LOCKS.lock().unwrap();
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let key = (user_id.to_owned(), room_id.to_owned());
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    lock
 }
 
 #[cfg(test)]

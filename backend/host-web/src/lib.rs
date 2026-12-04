@@ -81,9 +81,20 @@ extern "C" {
     #[wasm_bindgen(js_name = indexFail)]
     fn index_fail();
     #[wasm_bindgen(js_name = indexRequest, catch)]
-    async fn index_request(op: &str) -> Result<JsValue, JsValue>;
+    async fn index_request(location: &str, dir: &str, op: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = indexDestroy, catch)]
-    async fn index_destroy(dir: &str) -> Result<(), JsValue>;
+    async fn index_destroy(dir: &str, lock: &str, reopen: bool) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_name = indexDeleting, catch)]
+    async fn index_deleting(dir: &str, slot: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_name = indexDestroySlot, catch)]
+    async fn index_destroy_slot(
+        root: &str,
+        legacy: &str,
+        prefix: &str,
+        keep: Option<String>,
+        slot: &str,
+        lock_prefix: &str,
+    ) -> Result<(), JsValue>;
 }
 
 /// Takes the port to this account's search index, in the dedicated worker a
@@ -124,6 +135,7 @@ fn index_failure(message: String) -> IndexFailure {
         Some("noStorage") => IndexFailure::Unavailable(IndexUnavailable::NoStorage),
         Some("opening") => IndexFailure::Unavailable(IndexUnavailable::Opening),
         Some("newer") => IndexFailure::Unavailable(IndexUnavailable::Newer),
+        Some("busy") => IndexFailure::Unavailable(IndexUnavailable::Busy),
         Some(_) => IndexFailure::Unavailable(IndexUnavailable::Failed),
         None => IndexFailure::Failed(message),
     }
@@ -180,10 +192,11 @@ impl Drop for WorkerLock {
 fn bus_name(build: &str) -> String {
     format!("dirac-backend:{build}")
 }
-/// The directory of the search index of the account in `slot`, in the
-/// origin's private file system: the one `dirac-index-web` keeps it in.
-fn index_directory(slot: &str) -> String {
-    format!(".dirac-search/{slot}")
+/// The directory of the search index of the login whose stores are at
+/// `location`, in the origin's private file system: the one
+/// `dirac-index-web` keeps it in.
+fn index_directory(location: &str) -> String {
+    dirac_index::web_directory(location)
 }
 
 /// The name of the hub worker. Account workers are named by `ACCOUNT_PREFIX`
@@ -271,12 +284,39 @@ impl WebHost {
         write.await.map_err(js_error)
     }
 
-    /// Deletes the search index of a slot, in the origin's private file
-    /// system. Where the browser has none there is none to delete. A login
-    /// on the slot deletes what may be left anyway, and an index that is
-    /// not its account's is never opened (`Op::Claim`).
-    async fn delete_search_index(&self, slot: &str) -> Result<(), String> {
-        match self.write(index_destroy(&index_directory(slot))).await {
+    /// Deletes the search index in `dir`, in the origin's private file
+    /// system, under its Web Lock: busy while another still holds it, and
+    /// written down as to be deleted until it is gone. Where the browser
+    /// has none there is none to delete. An index that is not its login's
+    /// is never opened in any case (`Op::Claim`, and the worker's checks).
+    async fn delete_search_index(&self, dir: &str) -> Result<(), String> {
+        let lock = dirac_index::web_lock(dir);
+        match self.write(index_destroy(dir, &lock, false)).await {
+            Err(error) if error.starts_with("unavailable:noStorage") => Ok(()),
+            other => other,
+        }
+    }
+
+    /// Deletes the search indexes of the logins of the account in `slot`,
+    /// and the one of its session from before each login had stores of its
+    /// own, but the one in `keep`.
+    async fn delete_slot_search_indexes(
+        &self,
+        slot: &str,
+        keep: Option<String>,
+    ) -> Result<(), String> {
+        let legacy = index_directory(&Self::store_prefix(slot));
+        let deleted = self
+            .write(index_destroy_slot(
+                dirac_index::WEB_ROOT,
+                &legacy,
+                &dirac_index::web_slot_prefix(slot),
+                keep,
+                slot,
+                &dirac_index::web_lock(""),
+            ))
+            .await;
+        match deleted {
             Err(error) if error.starts_with("unavailable:noStorage") => Ok(()),
             other => other,
         }
@@ -327,49 +367,71 @@ impl Host for WebHost {
         true
     }
 
-    fn search_index_events(&self, _slot: &str) -> Option<tokio::sync::watch::Receiver<u64>> {
+    fn search_index_events(&self, _location: &str) -> Option<tokio::sync::watch::Receiver<u64>> {
         Some(INDEX_EVENTS.subscribe())
     }
 
-    async fn search_index(&self, _slot: &str, op: Op) -> Result<Reply, IndexFailure> {
+    async fn search_index(&self, location: &str, op: Op) -> Result<Reply, IndexFailure> {
         let op = serde_json::to_string(&op).map_err(|e| IndexFailure::Failed(e.to_string()))?;
-        let reply = index_request(&op)
+        let reply = index_request(location, &index_directory(location), &op)
             .await
             .map_err(|error| index_failure(js_error(error)))?;
         serde_json::from_str(&reply.as_string().unwrap_or_default())
             .map_err(|e| IndexFailure::Failed(e.to_string()))
     }
 
+    async fn search_index_deleting(
+        &self,
+        slot: &str,
+        stores: Option<Stores<'_>>,
+    ) -> Result<(), String> {
+        // Every index of the slot, or the one of a login.
+        let dir = stores
+            .map(|stores| index_directory(&self.store_location(slot, stores)))
+            .unwrap_or_default();
+        self.write(index_deleting(&dir, if dir.is_empty() { slot } else { "" }))
+            .await
+    }
+
     async fn delete_stores(&self, slot: &str, keep: Option<Stores<'_>>) -> Result<(), String> {
         let kept = keep.map(|keep| self.store_location(slot, keep));
-        self.write(delete_databases(&Self::store_prefix(slot), kept, false))
-            .await?;
-        if keep.is_some() {
-            // The search index is the slot's, not a login's, and is kept
-            // with the session (`Op::Claim` deletes one that is not its
-            // account's).
-            return Ok(());
+        if kept.is_none() {
+            self.search_index_deleting(slot, None).await?;
         }
-        self.delete_search_index(slot).await
+        self.write(delete_databases(
+            &Self::store_prefix(slot),
+            kept.clone(),
+            false,
+        ))
+        .await?;
+        // Each login's index goes with its stores; the kept login's stays.
+        self.delete_slot_search_indexes(slot, kept.as_deref().map(index_directory))
+            .await
     }
 
     async fn delete_login_stores(&self, slot: &str, stores: Stores<'_>) -> Result<(), String> {
+        self.search_index_deleting(slot, Some(stores)).await?;
         self.write(delete_databases(
             &self.store_location(slot, stores),
             None,
             true,
         ))
         .await?;
-        // The slot's, and so the one this login used.
-        self.delete_search_index(slot).await
+        // That login's own, and nothing else of the slot's.
+        self.delete_search_index(&index_directory(&self.store_location(slot, stores)))
+            .await
     }
 
     fn runs_slots_alone(&self) -> bool {
         self.alone
     }
 
-    async fn clear_search_index(&self, slot: &str) -> Result<(), IndexFailure> {
-        self.write(index_destroy(&index_directory(slot)))
+    async fn clear_search_index(&self, location: &str) -> Result<(), IndexFailure> {
+        let dir = index_directory(location);
+        self.write(index_deleting(&dir, ""))
+            .await
+            .map_err(index_failure)?;
+        self.write(index_destroy(&dir, &dirac_index::web_lock(&dir), true))
             .await
             .map_err(index_failure)
     }

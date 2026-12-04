@@ -12637,7 +12637,11 @@ async fn the_search_index_keeps_what_the_rooms_say() {
         .subscribe::<p::SearchIndexStream>(Some(&me), Empty {})
         .await;
     assert_eq!(ui.replica(index).value["enabled"], true);
-    assert!(ui.replica(index).value.get("unavailable").is_none());
+    // The index opens once the redactions waiting for it are known.
+    ui.wait(index, "the index to open", |r| {
+        r.value.get("unavailable").is_none().then_some(())
+    })
+    .await;
     // Nothing is indexed until the account has its choice to index or not,
     // and what came meanwhile goes in once it has.
     assert_eq!(ui.replica(index).value["settled"], false);
@@ -12653,7 +12657,7 @@ async fn the_search_index_keeps_what_the_rooms_say() {
             },
         )
         .await;
-    assert_eq!(early, 0, "indexed before the choice was known");
+    assert_eq!(early.count, 0, "indexed before the choice was known");
     stored_index_choice(&mut ui, &me, true).await;
     // A later stored choice does not undo the account's own.
     stored_index_choice(&mut ui, &me, false).await;

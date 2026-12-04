@@ -27,7 +27,6 @@ use std::{
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use matrix_sdk::{
     Client, Room,
-    executor::spawn,
     ruma::{
         MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId,
         api::error::ErrorKind,
@@ -369,21 +368,65 @@ async fn may_restart(gate: &Gate, room_id: &RoomId, pause: Duration, limit: Dura
     gate.waits.end(room_id, Some(ticket)) && gate.open()
 }
 
-/// Sets `redactions` to the redactions the queue holds, by transaction.
+/// Sets `redactions` to the redactions the queue holds, by transaction, and
+/// tells the search index: each withholds its room while it waits. One that
+/// left the queue unseen was sent, or may have been: it counts as accepted,
+/// which takes it out of the index; its sync would bring it anyway. Says
+/// whether the queue could be read.
 async fn queued_redactions(
+    active: &Active,
     queue: &matrix_sdk::send_queue::SendQueue,
-    redactions: &mut HashMap<OwnedTransactionId, OwnedEventId>,
-) {
-    match queue.local_echoes().await {
-        Ok(echoes) => {
-            redactions.clear();
-            for echo in echoes.into_values().flatten() {
-                if let LocalEchoContent::Redaction { redacts, .. } = echo.content {
-                    redactions.insert(echo.transaction_id, redacts);
+    redactions: &mut HashMap<OwnedTransactionId, Option<OwnedEventId>>,
+) -> bool {
+    // Those queued, and those waiting for the event they redact to be sent,
+    // which name it once it was.
+    match queue.waiting_redactions().await {
+        Ok(waiting) => {
+            let before = std::mem::take(redactions);
+            // One that could not be written down is read again: until all
+            // are, search is not told they are known.
+            let mut written = true;
+            for redaction in waiting {
+                let redacts = redaction.redacts.as_ref().map_or("", |id| id.as_str());
+                written &= active
+                    .search_redaction_queued(
+                        redaction.transaction_id.as_str(),
+                        redaction.room_id.as_str(),
+                        redacts,
+                    )
+                    .await
+                    .is_ok();
+                redactions.insert(redaction.transaction_id, redaction.redacts);
+            }
+            for transaction_id in before.keys() {
+                if !redactions.contains_key(transaction_id) {
+                    active
+                        .search_redaction_accepted(transaction_id.as_str())
+                        .await;
                 }
             }
+            written
         }
-        Err(error) => tracing::warn!(%error, "could not read the send queue's redactions"),
+        Err(error) => {
+            tracing::warn!(%error, "could not read the send queue's redactions");
+            false
+        }
+    }
+}
+
+/// Reads the redactions the queue holds (`queued_redactions`) until it
+/// can, then tells search they are known. Search waits until then: a room
+/// with one waiting is not to be read meanwhile, and no room is.
+async fn know_queued(
+    active: &Active,
+    queue: &matrix_sdk::send_queue::SendQueue,
+    redactions: &mut HashMap<OwnedTransactionId, Option<OwnedEventId>>,
+) {
+    let mut wait = Duration::from_secs(1);
+    while !(queued_redactions(active, queue, redactions).await && active.search_queue_known().await)
+    {
+        sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(60));
     }
 }
 
@@ -401,8 +444,8 @@ pub(super) async fn keep_going(active: Arc<Active>) {
     // The redactions queued, by transaction: what each removes. Those an
     // earlier run queued are read from the queue's store, after subscribing,
     // so that none is missed between the two.
-    let mut redactions: HashMap<OwnedTransactionId, OwnedEventId> = HashMap::new();
-    queued_redactions(&queue, &mut redactions).await;
+    let mut redactions: HashMap<OwnedTransactionId, Option<OwnedEventId>> = HashMap::new();
+    know_queued(&active, &queue, &mut redactions).await;
     loop {
         tokio::select! {
             error = errors.recv() => match error {
@@ -432,14 +475,33 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                 Ok(update) => match update.update {
                     RoomSendQueueUpdate::NewLocalEvent(echo) => {
                         if let LocalEchoContent::Redaction { redacts, .. } = &echo.content {
-                            redactions.insert(echo.transaction_id.clone(), redacts.clone());
+                            let _ = active
+                                .search_redaction_queued(
+                                    echo.transaction_id.as_str(),
+                                    update.room_id.as_str(),
+                                    redacts.as_str(),
+                                )
+                                .await;
+                            redactions.insert(echo.transaction_id.clone(), Some(redacts.clone()));
                         }
                         if let Some(content) = echo_content(&echo) {
                             active.timelines.remember(echo.transaction_id.as_str(), content);
                         }
                     }
                     RoomSendQueueUpdate::CancelledLocalEvent { transaction_id } => {
-                        redactions.remove(&transaction_id);
+                        if redactions.remove(&transaction_id).is_some() {
+                            active.search_redaction_dropped(transaction_id.as_str()).await;
+                        } else if !Box::pin(queued_redactions(&active, &queue, &mut redactions))
+                            .await
+                        {
+                            // An event deleted while it was being sent is
+                            // redacted once it is: that redaction waits in
+                            // the queue under a transaction of its own, and
+                            // withholds its room from now on. Unread, the
+                            // queue is unknown until it is read.
+                            active.search_queue_unknown();
+                            Box::pin(know_queued(&active, &queue, &mut redactions)).await;
+                        }
                     }
                     RoomSendQueueUpdate::ReplacedLocalEvent { transaction_id, new_content } => {
                         if let Some(content) = raw_value(&new_content.into_raw().0) {
@@ -448,22 +510,21 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                     }
                     RoomSendQueueUpdate::SentEvent { transaction_id, .. } => {
                         failures.remove(&update.room_id);
-                        if let Some(redacts) = redactions.remove(&transaction_id) {
-                            let active = active.clone();
-                            spawn(async move {
-                                active
-                                    .search_redacted_here(update.room_id.as_str(), redacts.as_str())
-                                    .await;
-                            });
+                        if redactions.remove(&transaction_id).is_some() {
+                            active
+                                .search_redaction_accepted(transaction_id.as_str())
+                                .await;
                         }
                     }
                     _ => {}
                 },
-                // Updates were missed: the redactions still queued are read
-                // again. One sent meanwhile is taken out when its own sync
-                // brings it, as another device's would be.
+                // Updates were missed: no room is readable until the
+                // redactions still queued were read again, which is tried
+                // until it can be. One that left meanwhile counts as
+                // accepted.
                 Err(RecvError::Lagged(_)) => {
-                    queued_redactions(&queue, &mut redactions).await;
+                    active.search_queue_unknown();
+                    Box::pin(know_queued(&active, &queue, &mut redactions)).await;
                 }
                 Err(RecvError::Closed) => return,
             },
@@ -539,6 +600,167 @@ mod tests {
     use matrix_sdk::ruma::UInt;
 
     use super::*;
+
+    /// A send queue whose redactions cannot be read at the start is read
+    /// again: until it is, search is opening and names no room; then the
+    /// redaction found waiting withholds its room.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn search_waits_for_a_queue_that_could_not_be_read() {
+        use matrix_sdk::ruma::{RoomId, TransactionId};
+        use matrix_sdk_base::store::QueuedRequestKind;
+
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        active.search.known_for_tests().await;
+        // The start's own reading of the queue is over.
+        active.search.queue_told_for_tests().await;
+        active
+            .client
+            .state_store()
+            .save_send_queue_request(
+                &RoomId::parse(HALL).unwrap(),
+                TransactionId::new(),
+                MilliSecondsSinceUnixEpoch::now(),
+                QueuedRequestKind::Redaction {
+                    redacts: OwnedEventId::try_from("$gone").unwrap(),
+                    reason: None,
+                },
+                0,
+            )
+            .await
+            .unwrap();
+        active.search.targets_for_tests().queue_unknown();
+        let queue = active.client.send_queue();
+        queue.fail_next_reads(1);
+        let mut redactions = HashMap::new();
+        assert!(!queued_redactions(&active, &queue, &mut redactions).await);
+        assert!(active.search.targets_for_tests().pending_rooms().is_none());
+        let state = active.search_index_state_for_tests().await;
+        assert_eq!(
+            state.unavailable,
+            Some(dirac_protocol::search::IndexUnavailable::Opening)
+        );
+        assert!(state.rooms.is_empty());
+        // Read again, as the start does until it can.
+        queue.fail_next_reads(1);
+        know_queued(&active, &queue, &mut redactions).await;
+        let pending = active
+            .search
+            .targets_for_tests()
+            .pending_rooms()
+            .expect("known");
+        assert!(pending.contains(HALL), "the redaction waiting was missed");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An event deleted while it is being sent is redacted once it is,
+    /// under a transaction of its own: its room is withheld from search
+    /// from the deletion on, not only once that redaction goes out, and
+    /// until the redaction was applied.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_event_deleted_while_being_sent_withholds_its_room_at_once() {
+        use matrix_sdk::ruma::{RoomId, events::room::message::RoomMessageEventContent};
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        // The homeserver answers the message only when told to.
+        let answer = Arc::new(AtomicBool::new(false));
+        let answering = answer.clone();
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if path.contains("/state/m.room.encryption") {
+                Some((
+                    404,
+                    json!({ "errcode": "M_NOT_FOUND", "error": "not encrypted" }),
+                ))
+            } else if received.method == "PUT" && path.contains("/send/") {
+                tokio::task::block_in_place(|| {
+                    while !answering.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                });
+                Some((200, json!({ "event_id": "$sent" })))
+            } else if received.method == "PUT" && path.contains("/redact/") {
+                Some((200, json!({ "event_id": "$redaction" })))
+            } else {
+                None
+            }
+        })
+        .await;
+        let room = active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active.search.queue_told_for_tests().await;
+        let withheld = || {
+            active
+                .search
+                .targets_for_tests()
+                .pending_rooms()
+                .is_some_and(|pending| pending.contains(HALL))
+        };
+        active.client.send_queue().set_enabled(true).await;
+        room.send_queue().set_enabled(true);
+        let handle = room
+            .send_queue()
+            .send(RoomMessageEventContent::text_plain("a word too many").into())
+            .await
+            .expect("queued");
+        let mut in_flight = false;
+        for _ in 0..400 {
+            if log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.starts_with("PUT") && line.contains("/send/"))
+            {
+                in_flight = true;
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        assert!(in_flight, "the message was not sent");
+        assert!(!withheld());
+        // Too late to take back: it is redacted once it is sent.
+        assert!(handle.abort().await.expect("deleted"));
+        let mut held = false;
+        for _ in 0..200 {
+            if withheld() {
+                held = true;
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        answer.store(true, Ordering::SeqCst);
+        assert!(
+            held,
+            "the room stayed readable while its deleted message went out"
+        );
+        // The message goes out, then its redaction, which is accepted: the
+        // room stays withheld until the index applied it.
+        let mut redacted = false;
+        for _ in 0..400 {
+            if log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.starts_with("PUT") && line.contains("/redact/"))
+            {
+                redacted = true;
+                break;
+            }
+            assert!(withheld(), "released before the redaction went out");
+            sleep(Duration::from_millis(25)).await;
+        }
+        assert!(redacted, "the deleted message was not redacted");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn at(ms: u64) -> MilliSecondsSinceUnixEpoch {
         MilliSecondsSinceUnixEpoch(UInt::new(ms).unwrap())

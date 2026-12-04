@@ -259,6 +259,8 @@ const announce = () => {
 scope.addEventListener('dirac-store-upgraded', () => supersede(true));
 // The search index was made again: the tabs start a new index worker.
 scope.addEventListener('dirac-index-wanted', () => tellTabs({ t: 'index-wanted' }));
+// An index worker that did not answer its account's end: the tabs end it.
+scope.addEventListener('dirac-index-let-go', () => tellTabs({ t: 'index-let-go' }));
 
 /**
  * Runs the backend. `alone` when no other worker can run the same account
