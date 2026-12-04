@@ -63,9 +63,30 @@ const joinedRooms = async (replica: Replica, account: string): Promise<string[]>
   return rooms.filter((room): room is string => typeof room === 'string');
 };
 
+/**
+ * The user's own pack as the homeserver has it now: what this device stored
+ * may be older than another device's edit. `undefined` when it has none.
+ */
+const userPackNow = async (replica: Replica, account: string): Promise<unknown> => {
+  try {
+    return await replica.client.request(
+      'raw.request',
+      {
+        method: 'GET',
+        path: `/_matrix/client/v3/user/${encodeURIComponent(
+          account
+        )}/account_data/${USER_PACK}`,
+      },
+      account
+    );
+  } catch (error) {
+    if ((error as { errcode?: string }).errcode === 'M_NOT_FOUND') return undefined;
+    throw error;
+  }
+};
+
 const addAccountMedia = async (replica: Replica, account: string, into: Set<string>) => {
-  const userPack = replica.store('accountData', { type: USER_PACK }, account);
-  await readOnce(replica, [userPack], () => addPackContentMedia(userPack.get(), into));
+  addPackContentMedia(await userPackNow(replica, account), into);
   // The homeserver's list, not the room list: that one may not have every
   // room yet, and a room missing from it would count as one without packs.
   const joined = await joinedRooms(replica, account);
@@ -84,13 +105,17 @@ const addAccountMedia = async (replica: Replica, account: string, into: Set<stri
   );
 };
 
-const accountsNow = async (replica: Replica): Promise<string> => {
+type Summary = { account: string; phase: string };
+
+const readAccounts = (replica: Replica): Promise<readonly Summary[]> => {
   const accounts = replica.store('accounts', {}, undefined);
-  const summaries = await readOnce(replica, [accounts], () => accounts.all());
-  return JSON.stringify(
+  return readOnce(replica, [accounts], () => accounts.all());
+};
+
+const signature = (summaries: readonly Summary[]): string =>
+  JSON.stringify(
     summaries.map(({ account, phase }) => [account, phase]).sort((a, b) => (a[0] < b[0] ? -1 : 1))
   );
-};
 
 /**
  * Every picture a pack of any account on this device refers to: the user's
@@ -101,15 +126,17 @@ const accountsNow = async (replica: Replica): Promise<string> => {
  */
 export const referencedPackMedia = async (replica: Replica): Promise<Set<string>> => {
   const referenced = new Set<string>();
-  const accounts = replica.store('accounts', {}, undefined);
-  const summaries = await readOnce(replica, [accounts], () => accounts.all());
-  const before = await accountsNow(replica);
+  // The accounts scanned are the ones compared afterwards.
+  const summaries = await readAccounts(replica);
+  const before = signature(summaries);
   await summaries.reduce(async (previous, summary) => {
     await previous;
     if (summary.phase !== 'ready') throw new Error(`the account ${summary.account} is not ready`);
     await addAccountMedia(replica, summary.account, referenced);
   }, Promise.resolve());
-  if ((await accountsNow(replica)) !== before) throw new Error('the accounts changed meanwhile');
+  if (signature(await readAccounts(replica)) !== before) {
+    throw new Error('the accounts changed meanwhile');
+  }
   return referenced;
 };
 

@@ -94,6 +94,10 @@ backend.handle('raw.request', async (request) => {
   if (request.method === 'GET' && request.path === '/_matrix/client/v3/joined_rooms') {
     return { joined_rooms: [roomId] };
   }
+  // The pack sweep reads the user's own pack from the homeserver.
+  if (request.method === 'GET' && request.path.endsWith('/account_data/im.ponies.user_emotes')) {
+    return {};
+  }
   if (request.method !== 'POST' || !request.path.includes('/report/')) {
     throw backend.unsupported(`raw.request ${request.method} ${request.path}`);
   }

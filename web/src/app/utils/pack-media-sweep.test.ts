@@ -12,7 +12,10 @@ const pack = (...urls: string[]) => ({
 
 type Account = {
   phase: string;
+  /** The user's own pack, as the homeserver has it. */
   userPack?: unknown;
+  /** As this device stored it, which may be older. */
+  storedPack?: unknown;
   /** The rooms the homeserver lists; the room list may have fewer yet. */
   rooms: Array<{ roomId: string; packs?: unknown[] }>;
 };
@@ -25,7 +28,8 @@ type Account = {
 const backend = (
   accounts: Record<string, Account>,
   failing?: string,
-  during?: (accounts: Record<string, Account>) => void
+  during?: (accounts: Record<string, Account>) => void,
+  listed?: (accounts: Record<string, Account>) => void
 ) => {
   const transport: Transport & { onMessage: (down: Down) => void } = {
     onMessage: () => undefined,
@@ -42,11 +46,29 @@ const backend = (
         const snap = (data: unknown) => answer({ t: 'snap', sub: up.id, seq: 0, data });
         if (up.stream === 'accounts') {
           snap(Object.entries(accounts).map(([account, { phase }]) => ({ account, phase })));
+          listed?.(accounts);
         } else if (up.stream === 'accountData') {
-          snap(accounts[up.account!].userPack ?? null);
+          snap(accounts[up.account!].storedPack ?? null);
         }
       } else if (up.t === 'req' && up.method === 'raw.request') {
         const { path } = up.params as { path: string };
+        const own = accounts[up.account!];
+        if (path.endsWith('/account_data/im.ponies.user_emotes')) {
+          if (own.userPack === 'unreachable') fail();
+          else if (own.userPack === undefined) {
+            answer({
+              t: 'res',
+              id: up.id,
+              ok: false,
+              error: {
+                code: 'matrix',
+                message: 'Not found',
+                matrix: { errcode: 'M_NOT_FOUND', status: 404 },
+              },
+            });
+          } else answer({ t: 'res', id: up.id, ok: true, result: own.userPack });
+          return;
+        }
         if (path !== '/_matrix/client/v3/joined_rooms') {
           fail();
           return;
@@ -150,4 +172,42 @@ test('nothing is swept while any account cannot say what it refers to', async ()
       })
     )
   );
+});
+
+test("the user's own pack counts as the homeserver has it, not as stored", async () => {
+  const replica = backend({
+    '@a:example.org': {
+      phase: 'ready',
+      // Another device replaced the old picture since this one stored it.
+      storedPack: pack('mxc://example.org/old'),
+      userPack: pack('mxc://example.org/new'),
+      rooms: [{ roomId: '!one:example.org', packs: [pack('mxc://example.org/one')] }],
+    },
+    '@b:example.org': { phase: 'ready', rooms: [] },
+  });
+  assert.deepEqual([...(await referencedPackMedia(replica))].sort(), [
+    'mxc://example.org/new',
+    'mxc://example.org/one',
+  ]);
+  // Only an answer that there is none counts as none.
+  await assert.rejects(
+    referencedPackMedia(
+      backend({ '@a:example.org': { phase: 'ready', userPack: 'unreachable', rooms: [] } })
+    )
+  );
+});
+
+test('an account added just after the accounts were listed stops the sweep', async () => {
+  let lists = 0;
+  const replica = backend(
+    { '@a:example.org': { phase: 'ready', rooms: [] } },
+    undefined,
+    undefined,
+    (accounts) => {
+      lists += 1;
+      // eslint-disable-next-line no-param-reassign
+      if (lists === 1) accounts['@new:example.org'] = { phase: 'ready', rooms: [] };
+    }
+  );
+  await assert.rejects(referencedPackMedia(replica));
 });
