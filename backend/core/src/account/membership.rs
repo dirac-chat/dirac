@@ -430,7 +430,10 @@ pub(crate) struct Owner {
     slot: Arc<Slot>,
     generation: u64,
     guard: Option<OwnedMutexGuard<()>>,
-    _busy: Working,
+    busy: Busy,
+    /// While the owner works: none while a leave only waits to look again
+    /// for a write that may still land.
+    working: Option<Working>,
 }
 
 impl Owner {
@@ -449,11 +452,23 @@ impl Owner {
         self.guard.take();
     }
 
+    /// Gives up the room's lock, and counts as nothing under way, while
+    /// waiting only to look again for a write that may still land: a
+    /// sign-out or a stop does not wait for that (the record keeps it for
+    /// the next start or sign-in).
+    fn rest(&mut self) {
+        self.release();
+        self.working.take();
+    }
+
     /// Takes the room's lock again: false if a newer owner took the room
     /// meanwhile.
     async fn reacquire(&mut self) -> bool {
         if self.superseded() {
             return false;
+        }
+        if self.working.is_none() {
+            self.working = Some(self.busy.start());
         }
         if self.guard.is_none() {
             self.guard = Some(self.slot.lock.clone().lock_owned().await);
@@ -528,7 +543,8 @@ impl Memberships {
 
     /// [`Self::take`], as a future that holds nothing of `self`.
     fn taking(&self, room_id: &RoomId) -> impl Future<Output = Owner> + SendOutsideWasm + 'static {
-        let busy = self.busy.start();
+        let busy = self.busy.clone();
+        let working = busy.start();
         let slot = self.slot(room_id);
         let room_id = room_id.to_owned();
         async move {
@@ -539,7 +555,8 @@ impl Memberships {
                 slot,
                 generation,
                 guard: Some(guard),
-                _busy: busy,
+                busy,
+                working: Some(working),
             }
         }
     }
@@ -623,16 +640,19 @@ pub(crate) async fn leave<H: Homeserver>(
         };
         let next = match attempt.await {
             Ok(Err(())) | Ok(Ok(None)) => return,
-            Ok(Ok(Some(settling))) => Duration::from_millis(settling),
+            Ok(Ok(Some(settling))) => {
+                owner.rest();
+                Duration::from_millis(settling)
+            }
             Err(error) => {
                 tracing::warn!(room = %owner.room_id(), %error, "could not leave a call; trying again");
+                owner.release();
                 let next = wait;
                 wait = (wait * 2).min(MOST_BETWEEN_ATTEMPTS);
                 next
             }
         };
         drop(homeserver);
-        owner.release();
         pause(next).await;
     }
 }
@@ -1511,6 +1531,48 @@ mod tests {
         assert!(!newer.superseded());
         // Another room never waits.
         let _other = memberships.take(room_id!("!other:example.org")).await;
+    }
+
+    #[tokio::test]
+    async fn a_leave_waiting_only_for_a_late_write_is_not_under_way() {
+        let host = Arc::new(MemoryHost::default());
+        let record = record(&host);
+        // Sent just now: once cleared, the room is looked at again later.
+        record.writing(room(), &key()).await.unwrap();
+        let fake = Arc::new(Fake::default());
+        fake.hold(&key(), ME, membership(1));
+        *fake.failing.lock().unwrap() = 1;
+        let memberships = Arc::new(memberships(&host));
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let (waiting, saw, kept) = (memberships.clone(), seen.clone(), host.clone());
+        let pause = move |_: Duration| -> BoxFuture<'static, ()> {
+            let (waiting, saw, kept) = (waiting.clone(), saw.clone(), kept.clone());
+            Box::pin(async move {
+                let settled = waiting.settled(Duration::from_millis(20)).await;
+                let looks = {
+                    let mut saw = saw.lock().unwrap();
+                    saw.push(settled);
+                    saw.len()
+                };
+                // Then the time the write could last land passes.
+                if looks == 2 {
+                    sent_ago(&kept, ME, SETTLED).await;
+                }
+            })
+        };
+        leave(
+            Arc::downgrade(&fake),
+            record.clone(),
+            memberships.take(room()).await,
+            pause,
+        )
+        .await;
+        // Waiting to try again after a failure, the leave is under way; once
+        // cleared and waiting only for the write, it is not.
+        assert_eq!(*seen.lock().unwrap(), vec![false, true]);
+        assert_eq!(*fake.clears.lock().unwrap(), vec![key()]);
+        assert!(record.entries().await.is_empty());
+        assert!(memberships.settled(Duration::from_millis(20)).await);
     }
 
     #[tokio::test]
