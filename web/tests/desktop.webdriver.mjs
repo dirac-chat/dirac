@@ -1790,8 +1790,14 @@ const run = async () => {
       ...PATIENCE,
       what: "the other account's invitations to open from the notification",
     });
+    // The local member cache may put the sender in Public instead of Primary.
     await eventually(
-      () => js("return document.body.innerText.includes('Another meeting') || null"),
+      () =>
+        js(`if (document.body.innerText.includes('Another meeting')) return true;
+          const publicFilter = Array.from(document.querySelectorAll('button[aria-selected="false"]'))
+            .find((button) => /^Public\\s+1$/.test(button.innerText.trim()));
+          publicFilter?.click();
+          return null;`),
       {
         ...PATIENCE,
         what: 'the invitation on the other account',
