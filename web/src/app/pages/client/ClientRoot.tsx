@@ -318,7 +318,6 @@ function reportNotificationError(error: unknown) {
 
 function useShellNotifications(active: AccountSummary | undefined) {
   const backend = useAppBackend();
-  const navigate = useNavigate();
   const [enabled] = useSetting(settingsAtom, 'showNotifications');
   const [clicked, setClicked] = useState<ShellNotificationClick>();
   const account = active?.account;
@@ -350,11 +349,7 @@ function useShellNotifications(active: AccountSummary | undefined) {
     };
   }, [account, backend]);
 
-  useEffect(() => {
-    if (!clicked || clicked.account !== account) return;
-    navigate(clicked.opens === 'invites' ? getInboxInvitesPath() : getInboxNotificationsPath());
-    setClicked(undefined);
-  }, [account, clicked, navigate]);
+  return [clicked, setClicked] as const;
 }
 
 type ClientRootProps = {
@@ -406,7 +401,8 @@ export function ClientRoot({ children }: ClientRootProps) {
   const backend = useAppBackend();
   const accounts = useStreamItems('accounts', {}, undefined);
   const active = pickActiveAccount(accounts, backend.lastActive);
-  useShellNotifications(active);
+  const [clicked, setClicked] = useShellNotifications(active);
+  const navigate = useNavigate();
   const { key: locationKey } = useLocation();
   const stale = isStaleClientEntry();
   useLayoutEffect(() => {
@@ -417,6 +413,16 @@ export function ClientRoot({ children }: ClientRootProps) {
   const [accountRoute, setAccountRoute] = useState<{ account?: string; previousKey?: string }>({
     account,
   });
+  const activeClick = clicked?.account === account ? clicked : undefined;
+  const notificationPath =
+    activeClick &&
+    (activeClick.opens === 'invites' ? getInboxInvitesPath() : getInboxNotificationsPath());
+  useEffect(() => {
+    // An account switch uses the notification in its route replacement.
+    if (accountRoute.previousKey !== undefined || !notificationPath) return;
+    navigate(notificationPath);
+    setClicked(undefined);
+  }, [accountRoute.previousKey, navigate, notificationPath, setClicked]);
 
   // On an account change, wait for the router to replace the old address
   // before the new account's section can save it. A fresh mount uses its URL.
@@ -427,8 +433,11 @@ export function ClientRoot({ children }: ClientRootProps) {
     });
   } else if (account && accountRoute.previousKey !== undefined) {
     if (accountRoute.previousKey === locationKey) {
-      return <Navigate to={getLastActivePath(account) ?? getHomePath()} replace />;
+      return (
+        <Navigate to={notificationPath ?? getLastActivePath(account) ?? getHomePath()} replace />
+      );
     }
+    if (notificationPath) setClicked(undefined);
     setAccountRoute({ account });
   }
 

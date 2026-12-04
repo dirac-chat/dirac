@@ -1784,8 +1784,19 @@ const run = async () => {
     before = daemon.notifications.length;
     await me.createRoom({ name: 'Another meeting', invite: [friend.userId] });
     const invitation = await newNotification(before, 'Invitation');
+    await click(`[data-room-id="${otherRoom}"]`);
+    await eventually(
+      () =>
+        js(
+          "return decodeURIComponent(localStorage.getItem('last_active_path:' + arguments[0]) ?? '').includes(arguments[1])",
+          friend.userId,
+          otherRoom
+        ),
+      { ...PATIENCE, what: "the other account's saved room" }
+    );
     await runAccountCommands([['accounts.setActive', { account: me.userId }]]);
     await waitFor(`[data-room-id="${talk}"]`);
+    const beforeClickIndex = await js('return history.state.idx');
     daemon.click(invitation.id);
     await eventually(() => js("return location.hash.includes('/inbox/invites') || null"), {
       ...PATIENCE,
@@ -1803,6 +1814,11 @@ const run = async () => {
         ...PATIENCE,
         what: 'the invitation on the other account',
       }
+    );
+    assert.equal(
+      await js('return history.state.idx'),
+      beforeClickIndex,
+      'the account switch must replace its address directly with the clicked Inbox filter'
     );
 
     await js("location.hash = '#/home/'");
