@@ -620,7 +620,7 @@ struct Stored {
 /// which changes far more often.
 #[derive(Default, Serialize, Deserialize)]
 struct StoredLegacy {
-    /// As the account's data has them, until they are decrypted.
+    /// As the account's data has them, decrypted or not.
     #[serde(default)]
     sealed: HashMap<String, Value>,
     /// Decrypted.
@@ -643,8 +643,8 @@ struct State {
     others: HashMap<String, Journal>,
     /// The devices whose journals the account's data holds, readable or not.
     journals: BTreeSet<String>,
-    /// v1.9.3's journals by type: still encrypted, and decrypted. They are
-    /// only read.
+    /// v1.9.3's journals by type: as the account's data has them, and those
+    /// of them decrypted. They are only read.
     legacy_sealed: HashMap<String, Value>,
     legacy_open: HashMap<String, Value>,
     legacy: HashMap<String, Legacy>,
@@ -1126,6 +1126,10 @@ impl State {
     /// Takes in a v1.9.3 journal as the account's data has it now. Says
     /// whether what this device keeps of them changed.
     fn legacy_arrived(&mut self, event_type: &str, content: Value) -> bool {
+        // Delivered again as it was: what was decrypted of it stays.
+        if self.legacy_sealed.get(event_type) == Some(&content) {
+            return false;
+        }
         self.legacy.remove(event_type);
         self.legacy_open.remove(event_type);
         // v1.9.3 emptied a journal it compacted away.
@@ -1147,17 +1151,22 @@ impl State {
 
     /// Takes in a v1.9.3 journal decrypted.
     fn legacy_opened(&mut self, event_type: &str, plaintext: Value) {
-        self.legacy_sealed.remove(event_type);
         self.legacy
             .insert(event_type.to_owned(), read_legacy(&plaintext));
         self.legacy_open.insert(event_type.to_owned(), plaintext);
     }
 
+    /// v1.9.3's journals not decrypted yet, with their content.
+    fn legacy_pending(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.legacy_sealed
+            .iter()
+            .filter(|(event_type, _)| !self.legacy_open.contains_key(*event_type))
+    }
+
     /// v1.9.3's journals that only secret storage opens: those it wrote
     /// while it had no backup key.
     fn legacy_for_secret_storage(&self) -> Vec<String> {
-        self.legacy_sealed
-            .iter()
+        self.legacy_pending()
             .filter(|(_, content)| content.get("encryptedBackup").is_none())
             .map(|(event_type, _)| event_type.clone())
             .collect()
@@ -1176,7 +1185,8 @@ pub(crate) struct Usage {
     /// Wakes the task when a command made an intent to keep.
     intended: Notify,
     /// Secret storage as the user opened it, for v1.9.3's journals only it
-    /// opens; the task wakes with `unlocked` and lets it go once read.
+    /// opens; the task wakes with `unlocked` and lets it go once they are
+    /// read and the account's data was searched for them.
     secret_store: Mutex<Option<SecretStore>>,
     unlocked: Notify,
 }
@@ -1289,14 +1299,10 @@ impl Usage {
     }
 
     /// Whether v1.9.3's journals include some that only secret storage
-    /// opens.
+    /// opens, or may: the account's data was not searched for them yet.
     pub(super) fn wants_secret_storage(&self) -> bool {
-        !self
-            .state
-            .lock()
-            .unwrap()
-            .legacy_for_secret_storage()
-            .is_empty()
+        let state = self.state.lock().unwrap();
+        !state.discovered || !state.legacy_for_secret_storage().is_empty()
     }
 
     /// The user opened secret storage: v1.9.3's journals that only it opens
@@ -1621,8 +1627,7 @@ impl Active {
         };
         let mut state = self.emoji.state.lock().unwrap();
         let opened: Vec<(String, Value)> = state
-            .legacy_sealed
-            .iter()
+            .legacy_pending()
             .filter_map(|(event_type, content)| {
                 Some((
                     event_type.clone(),
@@ -1638,19 +1643,27 @@ impl Active {
     }
 
     /// Decrypts v1.9.3's journals that only secret storage opens, now that
-    /// the user opened it.
-    async fn read_legacy_with_secret_storage(&self) -> bool {
+    /// the user opened it. Says whether any was, and whether one could not
+    /// be read for now: secret storage is kept open for another try then,
+    /// and while the account's data was not searched for them yet.
+    async fn read_legacy_with_secret_storage(&self) -> (bool, bool) {
         let Some(store) = self.emoji.secret_store.lock().unwrap().take() else {
-            return false;
+            return (false, false);
         };
-        let wanted = self.emoji.state.lock().unwrap().legacy_for_secret_storage();
+        let (discovered, wanted) = {
+            let state = self.emoji.state.lock().unwrap();
+            (state.discovered, state.legacy_for_secret_storage())
+        };
         let mut changed = false;
+        let mut failed = false;
         for event_type in wanted {
             let plaintext = match store.get_secret(event_type.as_str()).await {
                 Ok(Some(text)) => serde_json::from_str::<Value>(&text).ok(),
+                // Not for the key it was opened with.
                 Ok(None) => None,
                 Err(error) => {
                     tracing::debug!(%error, "could not open older emoji usage");
+                    failed = true;
                     None
                 }
             };
@@ -1663,7 +1676,14 @@ impl Active {
                 changed = true;
             }
         }
-        changed
+        if failed || !discovered {
+            self.emoji
+                .secret_store
+                .lock()
+                .unwrap()
+                .get_or_insert(store);
+        }
+        (changed, failed)
     }
 
     async fn put_journal(&self, device: &str, content: &Value) -> Result<()> {
@@ -1895,6 +1915,7 @@ pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<Se
     // are looked for then, too.
     let mut write_at = Some(now_ms() + WRITE_DELAY_MS);
     let mut failures = 0u32;
+    let mut secret_failures = 0u32;
     loop {
         let timer = async {
             match write_at {
@@ -1925,9 +1946,24 @@ pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<Se
                 active.store_journal().await;
             }
             () = active.emoji.unlocked.notified() => {
-                if active.read_legacy_with_secret_storage().await {
+                let (changed, failed) = active.read_legacy_with_secret_storage().await;
+                if changed {
                     active.store_legacy().await;
                     active.emoji.publish();
+                }
+                if failed {
+                    // Tried again later, as long as the account is here.
+                    secret_failures += 1;
+                    let delay = retry_delay_ms(secret_failures);
+                    let active = Arc::downgrade(&active);
+                    spawn(async move {
+                        sleep(Duration::from_millis(delay)).await;
+                        if let Some(active) = active.upgrade() {
+                            active.emoji.unlocked.notify_one();
+                        }
+                    });
+                } else {
+                    secret_failures = 0;
                 }
             }
             Some(arrival) = arrivals.recv() => {
@@ -1958,6 +1994,10 @@ pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<Se
                 if legacy {
                     active.read_legacy().await;
                     active.store_legacy().await;
+                }
+                if legacy || discovered {
+                    // Secret storage the user opened meanwhile reads them.
+                    active.emoji.unlocked.notify_one();
                 }
                 if discovered {
                     active.emoji.state.lock().unwrap().loaded = true;
@@ -2712,7 +2752,7 @@ mod tests {
         // Another type's name does not open it.
         assert!(decrypt_legacy(&key, "chat.dirac.emoji_usage.v1.other.0", &content).is_none());
         state.legacy_opened(event_type, plaintext);
-        assert!(state.legacy_sealed.is_empty());
+        assert_eq!(state.legacy_pending().count(), 0);
         let now = 1_790_000_000_010;
         let recent = rank(state.counting(), now);
         assert_eq!(keys(&recent.reaction)[0], "🎉");
@@ -2770,13 +2810,25 @@ mod tests {
         let sealed = json!({ "encrypted": { "made-up-key-id": {
             "iv": "AAAAAAAAAAAAAAAAAAAAAA==", "ciphertext": "AAAA", "mac": "AAAA",
         }}});
-        assert!(state.legacy_arrived(event_type, sealed));
+        assert!(state.legacy_arrived(event_type, sealed.clone()));
         assert_eq!(state.legacy_for_secret_storage(), [event_type]);
         assert!(message_keys(&state, 200).is_empty());
         // Secret storage opened it.
         state.legacy_opened(event_type, legacy_plaintext(None, &[("$s", 150, "🐙")]));
         assert!(state.legacy_for_secret_storage().is_empty());
         assert_eq!(message_keys(&state, 200), ["🐙"]);
+        // Delivered again as it was, by a sync or the search of the
+        // account's data: what secret storage opened stays.
+        assert!(!state.legacy_arrived(event_type, sealed.clone()));
+        assert!(state.legacy_for_secret_storage().is_empty());
+        assert_eq!(message_keys(&state, 200), ["🐙"]);
+        // Changed: read again.
+        let changed = json!({ "encrypted": { "made-up-key-id": {
+            "iv": "BBBBBBBBBBBBBBBBBBBBBB==", "ciphertext": "BBBB", "mac": "BBBB",
+        }}});
+        assert!(state.legacy_arrived(event_type, changed));
+        assert_eq!(state.legacy_for_secret_storage(), [event_type]);
+        assert!(message_keys(&state, 200).is_empty());
         // Emptied by v1.9.3, in either form: nothing is kept of it.
         for empty in [json!({}), json!({ "encrypted": {} })] {
             state.legacy_arrived(event_type, empty);
@@ -2784,5 +2836,22 @@ mod tests {
             assert!(state.legacy_open.is_empty());
             assert!(message_keys(&state, 200).is_empty());
         }
+    }
+
+    #[test]
+    fn recovery_before_the_search_keeps_secret_storage_for_it() {
+        let usage = Usage::default();
+        // Recovery opened before the account's data was searched: v1.9.3's
+        // journals in secret storage may be found yet.
+        assert!(usage.wants_secret_storage());
+        usage.state.lock().unwrap().discovered = true;
+        assert!(!usage.wants_secret_storage());
+        usage.state.lock().unwrap().legacy_arrived(
+            "chat.dirac.emoji_usage.v1.c.0",
+            json!({ "encrypted": { "made-up-key-id": {
+                "iv": "AAAAAAAAAAAAAAAAAAAAAA==", "ciphertext": "AAAA", "mac": "AAAA",
+            }}}),
+        );
+        assert!(usage.wants_secret_storage());
     }
 }
