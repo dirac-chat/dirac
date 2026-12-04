@@ -95,6 +95,8 @@ export type MediaOutboxEntry = {
   items: TUploadItem[];
   /** A text entry's message, as it is sent, and the event it replies to. */
   text?: OutboxText;
+  /** In-memory notification for the composer that submitted this entry. */
+  onAccepted?: () => void;
 };
 
 export type OutboxEntry = MediaOutboxEntry;
@@ -191,13 +193,14 @@ export const createOutboxEntry = (input: OutboxEntryInput): MediaOutboxEntry => 
   journal: 'pending',
 });
 
-/** A text message that waits behind an earlier entry of its room. */
+/** A text or sticker submission to the room send queue. */
 export const createTextOutboxEntry = (
   input: {
     roomId: string;
     threadId?: string;
     draftThreadId?: string | null;
     replyDraft?: IReplyDraft;
+    onAccepted?: () => void;
   } & OutboxText
 ): MediaOutboxEntry => ({
   kind: 'text',
@@ -206,6 +209,7 @@ export const createTextOutboxEntry = (
   threadId: input.threadId,
   draftThreadId: input.draftThreadId,
   replyTo: input.replyDraft,
+  onAccepted: input.onAccepted,
   createdAt: Date.now(),
   status: 'preparing',
   issued: 0,

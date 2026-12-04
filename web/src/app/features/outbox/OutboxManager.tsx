@@ -464,7 +464,10 @@ export function OutboxManager() {
             if (!finished.has(entry.id)) await markJournalIssued(account, entry.id, issued);
           });
         }
-        if (!disposed) store.set(outboxAtom, { type: 'REMOVE', id: entry.id });
+        if (!disposed) {
+          store.set(outboxAtom, { type: 'REMOVE', id: entry.id });
+          entry.onAccepted?.();
+        }
       } catch (error) {
         console.error('[Outbox] Could not hand a message over:', error);
         if (!disposed && current(entry.id)) {

@@ -128,9 +128,7 @@ import { memberName, useMember } from '../../hooks/useMembers';
 
 // Sends are fire-and-forget by design (the composer frees on submit, never on
 // completion), so every send promise needs a terminal handler or the rejection
-// goes unhandled. A send that fails once queued shows as a failed row with Retry
-// and Delete; one the backend refuses before queuing it is only logged here. A
-// failed edit also gets a notice.
+// goes unhandled. A failed edit also gets a notice.
 const logSendError = (error: unknown) => {
   console.error('[RoomInput] Failed to send event:', error);
 };
@@ -303,33 +301,49 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       [threadRootId]
     );
 
-    // A message without files queues behind any older outbox entry.
-    const sendMessage = useCallback(
-      (content: Record<string, JsonValue>, reply?: IReplyDraft, eventType?: string) => {
-        const threadId = threadFor(reply);
-        const replyTo = reply?.eventId;
-        if (roomHasOutboxEntries(jotaiStore, roomId)) {
-          setOutbox({
-            type: 'ADD',
-            entry: createTextOutboxEntry({
-              roomId,
-              threadId,
-              draftThreadId: threadRootId ?? null,
-              replyDraft: reply,
-              content,
-              replyTo,
-              eventType,
-            }),
-          });
-        } else {
-          const target: Focus = threadId ? { t: 'thread', rootId: threadId } : LIVE;
-          command('timeline.send', { roomId, focus: target, content, replyTo, eventType }).catch(
-            logSendError
-          );
-        }
-        return threadId;
+    const sendView = useRef(0);
+    useLayoutEffect(
+      () => () => {
+        sendView.current += 1;
       },
-      [jotaiStore, roomId, threadRootId, threadFor, setOutbox, command]
+      [draftId, editFocus]
+    );
+
+    const sendMessage = useCallback(
+      (
+        content: Record<string, JsonValue>,
+        reply?: IReplyDraft,
+        eventType?: string,
+        afterClose?: Promise<void>
+      ) => {
+        const threadId = threadFor(reply);
+        const view = sendView.current;
+        const navigate = () => {
+          if (sendView.current === view) onSent?.(threadId);
+        };
+        const finish = () => {
+          if (afterClose) afterClose.then(navigate);
+          else navigate();
+        };
+        // A submission already waiting behind another entry can open its
+        // destination at once. A direct submission waits for queue acceptance.
+        const waiting = roomHasOutboxEntries(jotaiStore, roomId);
+        setOutbox({
+          type: 'ADD',
+          entry: createTextOutboxEntry({
+            roomId,
+            threadId,
+            draftThreadId: threadRootId ?? null,
+            replyDraft: reply,
+            content,
+            replyTo: reply?.eventId,
+            eventType,
+            onAccepted: waiting ? undefined : finish,
+          }),
+        });
+        if (waiting) finish();
+      },
+      [jotaiStore, roomId, threadRootId, threadFor, setOutbox, onSent]
     );
     // Same limit (and same `>=` comparison) the upload card uses for its
     // `fileSizeExceeded` error and "Compress to send" rescue.
@@ -928,7 +942,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       resetEditorHistory(editor);
       setReplyDraft(undefined);
       sendTypingStatus(false);
-      onSent?.(threadId);
     }, [
       command,
       ownUserId,
@@ -1023,9 +1036,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         replyDraft,
         ownUserId
       );
-      const threadId = sendMessage(content as Record<string, JsonValue>, replyDraft, 'm.sticker');
+      sendMessage(content as Record<string, JsonValue>, replyDraft, 'm.sticker');
       setReplyDraft(undefined);
-      onSent?.(threadId);
     };
 
     // --- Mobile inline emoji board (Discord-style keyboard swap) ---

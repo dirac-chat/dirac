@@ -72,6 +72,8 @@ declare global {
     held: any;
     heldCount: any;
     indexLockGranted: any;
+    refuse: (method: string) => void;
+    sendTxnIds: (string | undefined)[];
     logout: any;
     lookedUp: any;
     lookup: any;

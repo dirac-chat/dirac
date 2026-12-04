@@ -118,10 +118,15 @@ const holdScript = () => {
     };
   });
   window.held = new Set();
+  window.sendTxnIds = [];
   window.heldCount = (method) => (held.get(method) ?? []).length;
   window.release = (method) => {
     window.held.delete(method);
     (held.get(method) ?? []).splice(0).forEach((send) => send());
+  };
+  window.refuse = (method) => {
+    window.held.delete(method);
+    (held.get(method) ?? []).splice(0).forEach((send) => send(true));
   };
   // What the backend says of the message `window.unloadReplyOf` answers is
   // replaced by "not loaded", as for a message far back in the history,
@@ -168,9 +173,25 @@ const holdScript = () => {
       if (message?.t === 'sub' && message.stream === 'timeline') {
         window.timelineFocus = { roomId: message.params.roomId, kind: message.params.focus?.t };
       }
+      if (message?.t === 'req' && message.method === 'timeline.send') {
+        window.sendTxnIds.push(message.params.txnId);
+      }
       if (message?.t === 'req' && window.held.has(message.method)) {
         if (!held.has(message.method)) held.set(message.method, []);
-        held.get(message.method).push(() => {
+        held.get(message.method).push((refused = false) => {
+          if (refused) {
+            this.dispatchEvent(
+              new MessageEvent('message', {
+                data: {
+                  t: 'res',
+                  id: message.id,
+                  ok: false,
+                  error: { code: 'storage', message: 'Test queue refusal' },
+                },
+              })
+            );
+            return;
+          }
           awaiting.set(message.id, message.method);
           original.call(this, message, ...rest);
         });
@@ -475,6 +496,46 @@ const run = async (page) => {
     assert.equal(new URLSearchParams(routes[0].split('?')[1]).get('thread'), root);
     return sent;
   };
+
+  // A local queue refusal stays in the outbox and keeps the original routing
+  // on Retry. Even if the next draft is already started, it is left intact.
+  await pickThreadReply();
+  await page.evaluate(() => window.held.add('timeline.send'));
+  await sendText('retry this thread reply');
+  await eventually(async () => (await page.evaluate(() => window.heldCount('timeline.send'))) === 1);
+  assert.equal(await threadHeader.count(), 0, 'thread opened before queue acceptance');
+  const refusedTxn = await page.evaluate(() => window.sendTxnIds.at(-1));
+  assert.ok(refusedTxn, 'the direct submission has no transaction ID');
+  await page.evaluate(() => window.refuse('timeline.send'));
+  const failed = page.locator('[data-outbox-entry="text"]').filter({ hasText: 'retry this thread reply' });
+  await failed.getByText('Failed — Test queue refusal').waitFor(PATIENCE);
+  await composer.click();
+  await page.keyboard.type('next draft');
+  const retried = await sendAndOpen(() => failed.getByRole('button', { name: 'Retry' }).click());
+  assert.equal(retried.content.body, 'retry this thread reply');
+  assert.equal(await page.evaluate(() => window.sendTxnIds.at(-1)), refusedTxn);
+  await openMain();
+  await draftContains('next draft');
+  await clearDraft();
+  done.directQueueRefusal = true;
+
+  // A late acceptance belongs to the view that sent it, even if the user
+  // switches to another thread in the meantime.
+  await pickThreadReply();
+  await page.evaluate(() => window.held.add('timeline.send'));
+  await sendText('accepted after leaving');
+  await eventually(async () => (await page.evaluate(() => window.heldCount('timeline.send'))) === 1);
+  const leavingFor = page.url();
+  await page.locator(`[data-thread-id="${asked}"]`).click(PATIENCE);
+  await threadHeader.waitFor(PATIENCE);
+  assert.notEqual(page.url(), leavingFor);
+  await page.evaluate(() => { window.navigations.length = 0; });
+  const acceptedLater = await nextSent(() => page.evaluate(() => window.release('timeline.send')));
+  assertThreadReply(acceptedLater, asked);
+  await page.locator('[data-outbox-entry="text"]').waitFor({ state: 'detached', ...PATIENCE });
+  assert.deepEqual(await page.evaluate(() => window.navigations), []);
+  await openMain();
+  done.directAcceptanceRespectsView = true;
 
   const threadRow = page.locator(`[data-thread-id="${asked}"]`);
   await threadRow.click(PATIENCE);
