@@ -763,6 +763,32 @@ fn poll_edit_refusal(poll: &PollState) -> Option<&'static str> {
     }
 }
 
+/// When a poll's references may be loaded from the homeserver.
+#[derive(Clone, Copy)]
+enum LoadOn {
+    /// The timeline shows the poll.
+    Shown,
+    /// Room keys arrived.
+    Keys,
+    /// The timeline is subscribed to: a timeline kept built while nobody
+    /// followed it missed the keys that arrived meanwhile.
+    Subscribed,
+}
+
+/// Whether to load a poll's references, `Some(again)`, and whether again:
+/// those of a poll that hasn't had them read, and again those of a poll
+/// with some that couldn't be decrypted, when keys arrive and when the
+/// timeline is subscribed to.
+fn references_to_load(references: PollReferences, unreadable: usize, on: LoadOn) -> Option<bool> {
+    let not_loaded = references == PollReferences::NotLoaded;
+    match on {
+        LoadOn::Shown => not_loaded.then_some(false),
+        LoadOn::Keys => (unreadable > 0).then_some(true),
+        LoadOn::Subscribed if not_loaded => Some(false),
+        LoadOn::Subscribed => (unreadable > 0).then_some(true),
+    }
+}
+
 /// The items a change of the timeline adds or replaces.
 fn diff_values<T>(diff: &VectorDiff<T>) -> Box<dyn Iterator<Item = &T> + '_> {
     match diff {
@@ -1117,10 +1143,9 @@ impl Active {
         let mut marks = marks_now().await;
         let (mut items, mut diffs) = timeline.subscribe().await;
         // A poll's votes and ends that the timeline has not loaded are read
-        // from the homeserver, as v1.9.3 read a poll's responses: for each
-        // poll the timeline shows that has not had them read, and again for
-        // those with some that couldn't be decrypted once keys arrive.
-        let load_references = |items: &mut dyn Iterator<Item = &Arc<SdkItem>>, again: bool| {
+        // from the homeserver, as v1.9.3 read a poll's responses: see
+        // `references_to_load`.
+        let load_references = |items: &mut dyn Iterator<Item = &Arc<SdkItem>>, on: LoadOn| {
             for item in items {
                 let Some(event) = item.as_event() else {
                     continue;
@@ -1129,12 +1154,9 @@ impl Active {
                 else {
                     continue;
                 };
-                let wanted = if again {
-                    state.unreadable_count() > 0
-                } else {
-                    state.references() == PollReferences::NotLoaded
-                };
-                if wanted {
+                if let Some(again) =
+                    references_to_load(state.references(), state.unreadable_count(), on)
+                {
                     let timeline = timeline.clone();
                     let poll_id = poll_id.to_owned();
                     matrix_sdk::executor::spawn(async move {
@@ -1145,7 +1167,7 @@ impl Active {
         };
         let keys = self.client.encryption().room_keys_received_stream().await;
         let mut keys = std::pin::pin!(futures_util::stream::iter(keys).flatten());
-        load_references(&mut items.iter(), false);
+        load_references(&mut items.iter(), LoadOn::Subscribed);
         emitter.snap(
             &items
                 .iter()
@@ -1162,7 +1184,7 @@ impl Active {
                     // rules or the name change.
                     for diff in &batch {
                         diff.clone().apply(&mut items);
-                        load_references(&mut diff_values(diff), false);
+                        load_references(&mut diff_values(diff), LoadOn::Shown);
                     }
                     emitter.diff(
                         &batch
@@ -1179,7 +1201,7 @@ impl Active {
                         Err(_) => true,
                     };
                     if ours {
-                        load_references(&mut items.iter(), true);
+                        load_references(&mut items.iter(), LoadOn::Keys);
                     }
                     false
                 }
@@ -2217,6 +2239,33 @@ mod tests {
         let unsent = ending("@grace:example.org", None);
         assert!(timelines.end_counts(&unsent, creator, &grace_moderates));
         assert!(!timelines.end_counts(&unsent, creator, &nobody_moderates));
+    }
+
+    #[test]
+    fn a_poll_s_references_are_loaded_again_for_votes_unreadable_when_followed_again() {
+        use PollReferences::{Complete, Incomplete, Loading, NotLoaded};
+        // Shown for the first time: loaded once.
+        assert_eq!(references_to_load(NotLoaded, 0, LoadOn::Shown), Some(false));
+        assert_eq!(references_to_load(Complete, 2, LoadOn::Shown), None);
+        // Keys arrived: again where some couldn't be decrypted, also while
+        // they are being loaded.
+        assert_eq!(references_to_load(Complete, 2, LoadOn::Keys), Some(true));
+        assert_eq!(references_to_load(Loading, 1, LoadOn::Keys), Some(true));
+        assert_eq!(references_to_load(Complete, 0, LoadOn::Keys), None);
+        // A timeline followed again, kept while keys may have arrived.
+        assert_eq!(
+            references_to_load(NotLoaded, 0, LoadOn::Subscribed),
+            Some(false)
+        );
+        assert_eq!(
+            references_to_load(Complete, 1, LoadOn::Subscribed),
+            Some(true)
+        );
+        assert_eq!(
+            references_to_load(Incomplete, 1, LoadOn::Subscribed),
+            Some(true)
+        );
+        assert_eq!(references_to_load(Complete, 0, LoadOn::Subscribed), None);
     }
 
     #[test]
