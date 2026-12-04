@@ -1358,9 +1358,11 @@ impl SearchIndex {
 /// second reading of sealed events. `updates` is subscribed before the sync
 /// starts, so that nothing it brings is missed.
 pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
-    use matrix_sdk::executor::spawn;
     let setup = active.clone();
-    active.keep(spawn(async move {
+    // On the heap, and so is each part that runs alongside the others: a
+    // join holds its parts inline, and each poll of it would otherwise
+    // reserve stack for all of them (see `work` in `account`).
+    active.keep(super::spawn_small(Box::pin(async move {
         let feed = Feed::default();
         let search = &setup.search;
         let seen = || {
@@ -1380,13 +1382,13 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
                 search.fill_picked().await;
             }
             futures_util::join!(
-                take_in(&setup, &feed),
-                history(setup.clone()),
-                keys(setup.clone())
+                Box::pin(take_in(&setup, &feed)),
+                Box::pin(history(setup.clone())),
+                Box::pin(keys(setup.clone()))
             );
         })
         .await;
-    }));
+    })));
 }
 
 /// Moves what the sync brings into `feed` from the start, while `then`

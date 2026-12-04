@@ -43,6 +43,9 @@ mod unread;
 mod verification;
 mod warm;
 
+#[cfg(all(test, debug_assertions, target_arch = "x86_64", target_os = "linux"))]
+mod frames;
+
 use std::sync::{Arc, Mutex};
 
 use dirac_protocol::{
@@ -429,12 +432,72 @@ impl Uploads {
     }
 }
 
-/// Runs a command and answers it. Every command's future is as large as the
-/// largest one's, which grows with each command: it goes on the heap from
-/// the start, never held inline in the task or moved by value (into
-/// `Abortable`, say), which in a debug build copies it onto a worker
-/// thread's stack, enough to overflow it. What stays inline is small
-/// (`spawned_command_futures_stay_small`).
+/// A future of the account's on the heap: a command's ([`work`]) or a
+/// stream's.
+#[cfg(not(target_family = "wasm"))]
+type Boxed<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+#[cfg(target_family = "wasm")]
+type Boxed<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>;
+
+/// What a command does.
+type Work<'a> = Boxed<'a, Result<Value>>;
+
+/// The most one command's or stream's own future may hold, checked as it is
+/// built: a box at the router must not hide a command that grows.
+const WORK_BUDGET: usize = 32 * 1024;
+
+/// Makes one command's or stream's future, in a frame of its own, and puts
+/// it on the heap. The routers (`Inner::dispatch`, `Inner::stream`) only
+/// pick which: a function that made every command's future itself would
+/// have stack for all of them reserved each time it ran, as the router did
+/// once: 1 MB of a worker's stack in a debug build, before the command even
+/// started (`frames.rs` keeps each of these functions small).
+#[inline(never)]
+fn work<'a, T, F>(make: impl FnOnce() -> F) -> Boxed<'a, T>
+where
+    F: std::future::Future<Output = T> + matrix_sdk::SendOutsideWasm + 'a,
+{
+    const {
+        assert!(
+            size_of::<F>() <= WORK_BUDGET,
+            "a command's future is over WORK_BUDGET: box what it holds across an await"
+        )
+    };
+    Box::pin(make())
+}
+
+/// A command's work, from what it does, with `self`, `asker` and its
+/// parameters at hand and `?` for its errors: each arm of the router is
+/// `Request::Name(p) => op!(...)`.
+macro_rules! op {
+    ($($work:tt)+) => {
+        work(move || async move { $($work)+ })
+    };
+}
+
+/// The most a task of an account may hold inline ([`spawn_small`]).
+const SPAWNED_BUDGET: usize = 2048;
+
+/// Spawns a task that holds little inline: what it runs is on the heap. A
+/// debug build copies a future onto the stack of the thread that moves it
+/// by value, into the task or into `Abortable`, which once took a large
+/// part of a worker's stack.
+fn spawn_small<F>(task: F) -> JoinHandle<F::Output>
+where
+    F: std::future::Future + matrix_sdk::SendOutsideWasm + 'static,
+    F::Output: matrix_sdk::SendOutsideWasm + 'static,
+{
+    const {
+        assert!(
+            size_of::<F>() <= SPAWNED_BUDGET,
+            "a task holds over SPAWNED_BUDGET inline: box what it runs"
+        )
+    };
+    spawn(task)
+}
+
+/// Runs a command and answers it. The command's own future is on the heap
+/// ([`work`]); what stays inline is small (`spawned_command_futures_stay_small`).
 async fn command(inner: Arc<Inner>, conn: Arc<Connection>, id: u32, request: Request) {
     let asker = Asker::new(conn.clone(), id);
     let room = reconcile::room_of(&request);
@@ -444,7 +507,7 @@ async fn command(inner: Arc<Inner>, conn: Arc<Connection>, id: u32, request: Req
         _ => None,
     };
     let ends = ends_with_session(&request);
-    let dispatch = Box::pin(inner.dispatch(request, &asker));
+    let dispatch = inner.dispatch(request, &asker);
     let result = if ends {
         let (abort, registration) = futures_util::future::AbortHandle::new_pair();
         let number = inner.keep_command(abort);
@@ -523,8 +586,8 @@ impl AccountBackend {
             commands: Default::default(),
         });
         let starting = inner.clone();
-        spawn(async move {
-            starting.restore().await;
+        spawn_small(async move {
+            Box::pin(starting.restore()).await;
             drop(restoring);
         });
         Self { inner }
@@ -561,7 +624,7 @@ impl AccountBackend {
             let attempt = name
                 .as_ref()
                 .map(|name| inner.uploads.lock().unwrap().start(name.clone(), abort));
-            spawn(async move {
+            spawn_small(async move {
                 let key = key.unwrap_or_else(|| inner.slot.clone());
                 // Stopping drops the upload, and with it its request.
                 let result = futures_util::future::Abortable::new(
@@ -596,12 +659,11 @@ impl AccountBackend {
             if let Some(old) = inner.scans.lock().unwrap().insert(name.clone(), abort) {
                 old.abort();
             }
-            spawn(async move {
+            spawn_small(async move {
                 let asker = Asker::new(conn.clone(), id);
-                // Stopping drops the look, and with it its requests. On the
-                // heap, as a command's below.
+                // Stopping drops the look, and with it its requests.
                 let result = futures_util::future::Abortable::new(
-                    Box::pin(inner.dispatch(request, &asker)),
+                    inner.dispatch(request, &asker),
                     registration,
                 )
                 .await
@@ -623,15 +685,14 @@ impl AccountBackend {
             conn.respond(id, reply::<MediaCancelUpload>(()));
             return;
         }
-        spawn(command(inner, conn, id, request));
+        spawn_small(command(inner, conn, id, request));
     }
 
     pub fn subscribe(&self, conn: &Arc<Connection>, id: u32, subscribe: Subscribe) {
         let inner = self.inner.clone();
         let emitter = Emitter::new(conn.clone(), id);
-        let task = spawn(async move {
-            // On the heap, as a command's (see `command`).
-            if let Err(error) = Box::pin(inner.stream(subscribe, &emitter)).await {
+        let task = spawn_small(async move {
+            if let Err(error) = inner.stream(subscribe, &emitter).await {
                 emitter.end(error);
             }
         });
@@ -920,29 +981,31 @@ impl Inner {
         }
     }
 
-    async fn dispatch(self: &Arc<Self>, request: Request, asker: &Asker) -> Result<Value> {
+    fn dispatch<'a>(self: &'a Arc<Self>, request: Request, asker: &'a Asker) -> Work<'a> {
         match request {
-            Request::AuthDiscover(p) => reply::<AuthDiscover>(self.discover(p).await?),
+            Request::AuthDiscover(p) => op!(reply::<AuthDiscover>(self.discover(p).await?)),
             Request::AuthLoginPassword(p) => {
-                reply::<AuthLoginPassword>(self.login_password(p).await?)
+                op!(reply::<AuthLoginPassword>(self.login_password(p).await?))
             }
-            Request::AuthSsoUrl(p) => reply::<AuthSsoUrl>(self.sso_url(p).await?),
-            Request::AuthLoginToken(p) => reply::<AuthLoginToken>(self.login_token(p).await?),
-            Request::AuthLoginSso(p) => reply::<AuthLoginSso>(self.login_sso(p).await?),
+            Request::AuthSsoUrl(p) => op!(reply::<AuthSsoUrl>(self.sso_url(p).await?)),
+            Request::AuthLoginToken(p) => op!(reply::<AuthLoginToken>(self.login_token(p).await?)),
+            Request::AuthLoginSso(p) => op!(reply::<AuthLoginSso>(self.login_sso(p).await?)),
             Request::AuthRegisterFlows(p) => {
-                reply::<AuthRegisterFlows>(self.register_flows(p).await?)
+                op!(reply::<AuthRegisterFlows>(self.register_flows(p).await?))
             }
-            Request::AuthRegister(p) => reply::<AuthRegister>(self.register(p, asker).await?),
-            Request::AuthResetPassword(p) => {
-                reply::<AuthResetPassword>(self.reset_password(p, asker).await?)
-            }
-            Request::AuthLogout(_) => reply::<AuthLogout>(self.logout().await?),
+            Request::AuthRegister(p) => op!(reply::<AuthRegister>(self.register(p, asker).await?)),
+            Request::AuthResetPassword(p) => op!(reply::<AuthResetPassword>(
+                self.reset_password(p, asker).await?
+            )),
+            Request::AuthLogout(_) => op!(reply::<AuthLogout>(self.logout().await?)),
 
-            Request::TimelinePaginate(p) => {
-                reply::<TimelinePaginate>(self.active().await?.paginate(p).await?)
+            Request::TimelinePaginate(p) => op!(reply::<TimelinePaginate>(
+                self.active().await?.paginate(p).await?
+            )),
+            Request::TimelineSend(p) => {
+                op!(reply::<TimelineSend>(self.active().await?.send(p).await?))
             }
-            Request::TimelineSend(p) => reply::<TimelineSend>(self.active().await?.send(p).await?),
-            Request::TimelineSendAttachment(p) => {
+            Request::TimelineSendAttachment(p) => op!({
                 let take = |id: &str| {
                     let host = self.host.clone();
                     let id = id.to_owned();
@@ -963,151 +1026,163 @@ impl Inner {
                         .send_attachment(p, data, thumbnail)
                         .await?,
                 )
+            }),
+            Request::TimelineEdit(p) => {
+                op!(reply::<TimelineEdit>(self.active().await?.edit(p).await?))
             }
-            Request::TimelineEdit(p) => reply::<TimelineEdit>(self.active().await?.edit(p).await?),
-            Request::TimelineRedact(p) => {
-                reply::<TimelineRedact>(self.active().await?.redact(p).await?)
-            }
+            Request::TimelineRedact(p) => op!(reply::<TimelineRedact>(
+                self.active().await?.redact(p).await?
+            )),
             Request::TimelineReact(p) => {
-                reply::<TimelineReact>(self.active().await?.react(p).await?)
+                op!(reply::<TimelineReact>(self.active().await?.react(p).await?))
             }
             Request::TimelineRetry(p) => {
-                reply::<TimelineRetry>(self.active().await?.retry(p).await?)
+                op!(reply::<TimelineRetry>(self.active().await?.retry(p).await?))
             }
-            Request::TimelineCancel(p) => {
-                reply::<TimelineCancel>(self.active().await?.cancel(p).await?)
+            Request::TimelineCancel(p) => op!(reply::<TimelineCancel>(
+                self.active().await?.cancel(p).await?
+            )),
+            Request::TimelineMarkRead(p) => op!(reply::<TimelineMarkRead>(
+                self.active().await?.mark_read(p).await?
+            )),
+            Request::EventRaw(p) => {
+                op!(reply::<EventRaw>(self.active().await?.event_raw(p).await?))
             }
-            Request::TimelineMarkRead(p) => {
-                reply::<TimelineMarkRead>(self.active().await?.mark_read(p).await?)
-            }
-            Request::EventRaw(p) => reply::<EventRaw>(self.active().await?.event_raw(p).await?),
-            Request::EventItemGet(p) => {
-                reply::<EventItemGet>(self.active().await?.one_event_item(p).await?)
-            }
+            Request::EventItemGet(p) => op!(reply::<EventItemGet>(
+                self.active().await?.one_event_item(p).await?
+            )),
 
-            Request::RoomCreate(p) => reply::<RoomCreate>(self.active().await?.create(p).await?),
-            Request::RoomJoin(p) => reply::<RoomJoin>(self.active().await?.join(p).await?),
-            Request::RoomLeave(p) => reply::<RoomLeave>(self.active().await?.leave(p).await?),
-            Request::RoomForget(p) => reply::<RoomForget>(self.active().await?.forget(p).await?),
-            Request::RoomInvite(p) => reply::<RoomInvite>(self.active().await?.invite(p).await?),
-            Request::RoomKick(p) => reply::<RoomKick>(self.active().await?.kick(p).await?),
-            Request::RoomBan(p) => reply::<RoomBan>(self.active().await?.ban(p).await?),
-            Request::RoomUnban(p) => reply::<RoomUnban>(self.active().await?.unban(p).await?),
-            Request::RoomSetState(p) => {
-                reply::<RoomSetState>(self.active().await?.set_state(p).await?)
+            Request::RoomCreate(p) => {
+                op!(reply::<RoomCreate>(self.active().await?.create(p).await?))
             }
-            Request::RoomGetState(p) => {
-                reply::<RoomGetState>(self.active().await?.get_state(p).await?)
+            Request::RoomJoin(p) => op!(reply::<RoomJoin>(self.active().await?.join(p).await?)),
+            Request::RoomLeave(p) => op!(reply::<RoomLeave>(self.active().await?.leave(p).await?)),
+            Request::RoomForget(p) => {
+                op!(reply::<RoomForget>(self.active().await?.forget(p).await?))
             }
-            Request::RoomSetTyping(p) => {
-                reply::<RoomSetTyping>(self.active().await?.set_typing(p).await?)
+            Request::RoomInvite(p) => {
+                op!(reply::<RoomInvite>(self.active().await?.invite(p).await?))
             }
-            Request::RoomVia(p) => reply::<RoomVia>(self.active().await?.via(p).await?),
-            Request::RoomEventAt(p) => {
-                reply::<RoomEventAt>(self.active().await?.event_at(p).await?)
-            }
-            Request::RoomMarkRead(p) => {
-                reply::<RoomMarkRead>(self.active().await?.mark_room_read(p).await?)
-            }
-            Request::RoomsListShown(_) => {
+            Request::RoomKick(p) => op!(reply::<RoomKick>(self.active().await?.kick(p).await?)),
+            Request::RoomBan(p) => op!(reply::<RoomBan>(self.active().await?.ban(p).await?)),
+            Request::RoomUnban(p) => op!(reply::<RoomUnban>(self.active().await?.unban(p).await?)),
+            Request::RoomSetState(p) => op!(reply::<RoomSetState>(
+                self.active().await?.set_state(p).await?
+            )),
+            Request::RoomGetState(p) => op!(reply::<RoomGetState>(
+                self.active().await?.get_state(p).await?
+            )),
+            Request::RoomSetTyping(p) => op!(reply::<RoomSetTyping>(
+                self.active().await?.set_typing(p).await?
+            )),
+            Request::RoomVia(p) => op!(reply::<RoomVia>(self.active().await?.via(p).await?)),
+            Request::RoomEventAt(p) => op!(reply::<RoomEventAt>(
+                self.active().await?.event_at(p).await?
+            )),
+            Request::RoomMarkRead(p) => op!(reply::<RoomMarkRead>(
+                self.active().await?.mark_room_read(p).await?
+            )),
+            Request::RoomsListShown(_) => op!({
                 self.active().await?.book.pacer().list_shown();
                 reply::<RoomsListShown>(())
+            }),
+            Request::RoomWarm(p) => op!(reply::<RoomWarm>(self.active().await?.warm(p).await?)),
+            Request::RoomMentions(p) => op!(reply::<RoomMentions>(
+                self.active().await?.mentions(p).await?
+            )),
+            Request::RoomMention(p) => {
+                op!(reply::<RoomMention>(self.active().await?.mention(p).await?))
             }
-            Request::RoomWarm(p) => reply::<RoomWarm>(self.active().await?.warm(p).await?),
-            Request::RoomMentions(p) => {
-                reply::<RoomMentions>(self.active().await?.mentions(p).await?)
-            }
-            Request::RoomMention(p) => reply::<RoomMention>(self.active().await?.mention(p).await?),
-            Request::RoomMentionsLoaded(p) => {
-                reply::<RoomMentionsLoaded>(self.active().await?.mentions_loaded(p).await?)
-            }
-            Request::RoomMentionNames(p) => {
-                reply::<RoomMentionNames>(self.active().await?.names_to_mention(p).await?)
-            }
+            Request::RoomMentionsLoaded(p) => op!(reply::<RoomMentionsLoaded>(
+                self.active().await?.mentions_loaded(p).await?
+            )),
+            Request::RoomMentionNames(p) => op!(reply::<RoomMentionNames>(
+                self.active().await?.names_to_mention(p).await?
+            )),
             // Answered before dispatch.
-            Request::RoomStopMentions(_) => reply::<RoomStopMentions>(()),
-            Request::SearchMessages(p) => {
-                reply::<SearchMessages>(self.active().await?.search_messages(p).await?)
-            }
-            Request::SearchCount(p) => {
-                reply::<SearchCount>(self.active().await?.search_count(p).await?)
-            }
-            Request::SearchSuggest(p) => {
-                reply::<SearchSuggest>(self.active().await?.search_suggest(p).await?)
-            }
-            Request::SearchEmoji(p) => {
-                reply::<SearchEmoji>(self.active().await?.search_emoji(p).await?)
-            }
-            Request::SearchMessage(p) => {
-                reply::<SearchMessage>(self.active().await?.search_message(p).await?)
-            }
-            Request::SearchPickRoom(p) => {
-                reply::<SearchPickRoom>(self.active().await?.search_pick_room(p).await?)
-            }
-            Request::SearchForgetRoom(p) => {
-                reply::<SearchForgetRoom>(self.active().await?.search_forget_room(p).await?)
-            }
-            Request::SearchReset(p) => {
-                reply::<SearchReset>(self.active().await?.search_reset(p).await?)
-            }
-            Request::SearchSetIndexing(p) => {
-                reply::<SearchSetIndexing>(self.active().await?.search_set_indexing(p).await?)
-            }
-            Request::RoomCheckMembership(p) => {
+            Request::RoomStopMentions(_) => op!(reply::<RoomStopMentions>(())),
+            Request::SearchMessages(p) => op!(reply::<SearchMessages>(
+                self.active().await?.search_messages(p).await?
+            )),
+            Request::SearchCount(p) => op!(reply::<SearchCount>(
+                self.active().await?.search_count(p).await?
+            )),
+            Request::SearchSuggest(p) => op!(reply::<SearchSuggest>(
+                self.active().await?.search_suggest(p).await?
+            )),
+            Request::SearchEmoji(p) => op!(reply::<SearchEmoji>(
+                self.active().await?.search_emoji(p).await?
+            )),
+            Request::SearchMessage(p) => op!(reply::<SearchMessage>(
+                self.active().await?.search_message(p).await?
+            )),
+            Request::SearchPickRoom(p) => op!(reply::<SearchPickRoom>(
+                self.active().await?.search_pick_room(p).await?
+            )),
+            Request::SearchForgetRoom(p) => op!(reply::<SearchForgetRoom>(
+                self.active().await?.search_forget_room(p).await?
+            )),
+            Request::SearchReset(p) => op!(reply::<SearchReset>(
+                self.active().await?.search_reset(p).await?
+            )),
+            Request::SearchSetIndexing(p) => op!(reply::<SearchSetIndexing>(
+                self.active().await?.search_set_indexing(p).await?
+            )),
+            Request::RoomCheckMembership(p) => op!({
                 let active = self.active().await?;
                 let room_id = Active::room_id(&p.room_id)?;
                 active.check_room(&room_id).await?;
                 reply::<RoomCheckMembership>(())
-            }
-            Request::NotificationsLocal(_) => {
-                reply::<NotificationsLocal>(self.active().await?.local_notifications().await)
-            }
-            Request::NotificationsList(p) => {
-                reply::<NotificationsList>(self.active().await?.list_notifications(p).await?)
-            }
-            Request::NotificationsSetRules(p) => {
-                reply::<NotificationsSetRules>(self.set_unread_rules(p).await?)
-            }
-            Request::NotificationsMuteRoom(p) => {
-                reply::<NotificationsMuteRoom>(self.active().await?.mute_room(p).await?)
-            }
-            Request::AccountSetData(p) => {
-                reply::<AccountSetData>(self.active().await?.set_account_data(p).await?)
-            }
-            Request::CryptoRecover(p) => {
-                reply::<CryptoRecover>(self.active().await?.recover(p).await?)
-            }
-            Request::CryptoEnableRecovery(p) => {
-                reply::<CryptoEnableRecovery>(self.active().await?.enable_recovery(p).await?)
-            }
-            Request::CryptoResetIdentity(p) => {
-                reply::<CryptoResetIdentity>(self.active().await?.reset_identity(p, asker).await?)
-            }
-            Request::CryptoChangeRecoveryKey(p) => {
-                reply::<CryptoChangeRecoveryKey>(self.active().await?.change_recovery_key(p).await?)
-            }
-            Request::CryptoKeepRecoveryKey(p) => {
-                reply::<CryptoKeepRecoveryKey>(self.active().await?.keep_recovery_key(p).await?)
-            }
-            Request::CryptoDropRecoveryKey(p) => {
-                reply::<CryptoDropRecoveryKey>(self.active().await?.drop_recovery_key(p).await?)
-            }
-            Request::CryptoDisableRecovery(p) => {
-                reply::<CryptoDisableRecovery>(self.active().await?.disable_recovery(p).await?)
-            }
-            Request::CryptoDisableRecoveryPlan(_) => reply::<CryptoDisableRecoveryPlan>(
+            }),
+            Request::NotificationsLocal(_) => op!(reply::<NotificationsLocal>(
+                self.active().await?.local_notifications().await
+            )),
+            Request::NotificationsList(p) => op!(reply::<NotificationsList>(
+                self.active().await?.list_notifications(p).await?
+            )),
+            Request::NotificationsSetRules(p) => op!(reply::<NotificationsSetRules>(
+                self.set_unread_rules(p).await?
+            )),
+            Request::NotificationsMuteRoom(p) => op!(reply::<NotificationsMuteRoom>(
+                self.active().await?.mute_room(p).await?
+            )),
+            Request::AccountSetData(p) => op!(reply::<AccountSetData>(
+                self.active().await?.set_account_data(p).await?
+            )),
+            Request::CryptoRecover(p) => op!(reply::<CryptoRecover>(
+                self.active().await?.recover(p).await?
+            )),
+            Request::CryptoEnableRecovery(p) => op!(reply::<CryptoEnableRecovery>(
+                self.active().await?.enable_recovery(p).await?
+            )),
+            Request::CryptoResetIdentity(p) => op!(reply::<CryptoResetIdentity>(
+                self.active().await?.reset_identity(p, asker).await?
+            )),
+            Request::CryptoChangeRecoveryKey(p) => op!(reply::<CryptoChangeRecoveryKey>(
+                self.active().await?.change_recovery_key(p).await?
+            )),
+            Request::CryptoKeepRecoveryKey(p) => op!(reply::<CryptoKeepRecoveryKey>(
+                self.active().await?.keep_recovery_key(p).await?
+            )),
+            Request::CryptoDropRecoveryKey(p) => op!(reply::<CryptoDropRecoveryKey>(
+                self.active().await?.drop_recovery_key(p).await?
+            )),
+            Request::CryptoDisableRecovery(p) => op!(reply::<CryptoDisableRecovery>(
+                self.active().await?.disable_recovery(p).await?
+            )),
+            Request::CryptoDisableRecoveryPlan(_) => op!(reply::<CryptoDisableRecoveryPlan>(
                 self.active().await?.disable_recovery_plan().await?,
-            ),
-            Request::CryptoBackupInfo(_) => {
-                reply::<CryptoBackupInfo>(self.active().await?.backup_info().await?)
-            }
-            Request::CryptoRestoreBackup(_) => {
-                reply::<CryptoRestoreBackup>(self.active().await?.restore_backup().await?)
-            }
-            Request::CryptoExportKeys(p) => {
-                reply::<CryptoExportKeys>(self.active().await?.export_keys(p, &self.host).await?)
-            }
-            Request::CryptoImportKeys(p) => {
+            )),
+            Request::CryptoBackupInfo(_) => op!(reply::<CryptoBackupInfo>(
+                self.active().await?.backup_info().await?
+            )),
+            Request::CryptoRestoreBackup(_) => op!(reply::<CryptoRestoreBackup>(
+                self.active().await?.restore_backup().await?
+            )),
+            Request::CryptoExportKeys(p) => op!(reply::<CryptoExportKeys>(
+                self.active().await?.export_keys(p, &self.host).await?
+            )),
+            Request::CryptoImportKeys(p) => op!({
                 let file =
                     self.host.take_file(&p.file.id).await.ok_or_else(|| {
                         BackendError::not_found("the host does not have this file")
@@ -1118,121 +1193,123 @@ impl Inner {
                         .import_keys(p, file, &self.host)
                         .await?,
                 )
-            }
-            Request::VerificationRequest(p) => {
-                reply::<VerificationRequest>(self.active().await?.request_verification(p).await?)
-            }
-            Request::VerificationRequestUser(p) => reply::<VerificationRequestUser>(
+            }),
+            Request::VerificationRequest(p) => op!(reply::<VerificationRequest>(
+                self.active().await?.request_verification(p).await?
+            )),
+            Request::VerificationRequestUser(p) => op!(reply::<VerificationRequestUser>(
                 self.active().await?.request_user_verification(p).await?,
-            ),
-            Request::UserVerificationOf(p) => {
-                reply::<UserVerificationOf>(self.active().await?.user_verification(p).await?)
-            }
-            Request::VerificationAccept(p) => {
-                reply::<VerificationAccept>(self.active().await?.accept_verification(p).await?)
-            }
-            Request::VerificationStartSas(p) => {
-                reply::<VerificationStartSas>(self.active().await?.start_sas_verification(p).await?)
-            }
-            Request::VerificationScan(p) => {
-                reply::<VerificationScan>(self.active().await?.scan_verification(p).await?)
-            }
-            Request::VerificationConfirm(p) => {
-                reply::<VerificationConfirm>(self.active().await?.confirm_verification(p).await?)
-            }
-            Request::VerificationCancel(p) => {
-                reply::<VerificationCancel>(self.active().await?.cancel_verification(p).await?)
-            }
-            Request::DevicesRename(p) => {
-                reply::<DevicesRename>(self.active().await?.rename_device(p).await?)
-            }
-            Request::DevicesDelete(p) => {
-                reply::<DevicesDelete>(self.active().await?.delete_devices(p, asker).await?)
-            }
+            )),
+            Request::UserVerificationOf(p) => op!(reply::<UserVerificationOf>(
+                self.active().await?.user_verification(p).await?
+            )),
+            Request::VerificationAccept(p) => op!(reply::<VerificationAccept>(
+                self.active().await?.accept_verification(p).await?
+            )),
+            Request::VerificationStartSas(p) => op!(reply::<VerificationStartSas>(
+                self.active().await?.start_sas_verification(p).await?
+            )),
+            Request::VerificationScan(p) => op!(reply::<VerificationScan>(
+                self.active().await?.scan_verification(p).await?
+            )),
+            Request::VerificationConfirm(p) => op!(reply::<VerificationConfirm>(
+                self.active().await?.confirm_verification(p).await?
+            )),
+            Request::VerificationCancel(p) => op!(reply::<VerificationCancel>(
+                self.active().await?.cancel_verification(p).await?
+            )),
+            Request::DevicesRename(p) => op!(reply::<DevicesRename>(
+                self.active().await?.rename_device(p).await?
+            )),
+            Request::DevicesDelete(p) => op!(reply::<DevicesDelete>(
+                self.active().await?.delete_devices(p, asker).await?
+            )),
             // Goes through `Account::request`, which knows who asked.
             Request::MediaUpload(_) | Request::MediaCancelUpload(_) => {
-                Err(BackendError::internal("an upload went astray"))
+                op!(Err(BackendError::internal("an upload went astray")))
             }
-            Request::ProfileSetDisplayName(p) => {
+            Request::ProfileSetDisplayName(p) => op!({
                 let name = self.active().await?.set_display_name(p).await?;
                 self.update_summary(|s| s.display_name = name);
                 reply::<ProfileSetDisplayName>(())
-            }
-            Request::ProfileSetAvatar(p) => {
+            }),
+            Request::ProfileSetAvatar(p) => op!({
                 let url = self.active().await?.set_avatar(p).await?;
                 self.update_summary(|s| s.avatar_url = url);
                 reply::<ProfileSetAvatar>(())
-            }
-            Request::UserRoomsOf(p) => {
-                reply::<UserRoomsOf>(self.active().await?.user_rooms(p).await?)
-            }
-            Request::UserIgnore(p) => {
-                reply::<UserIgnore>(self.active().await?.ignore(p, true).await?)
-            }
-            Request::UserUnignore(p) => {
-                reply::<UserUnignore>(self.active().await?.ignore(p, false).await?)
-            }
-            Request::HomeserverFeaturesOf(_) => {
-                reply::<HomeserverFeaturesOf>(self.active().await?.homeserver_features().await?)
-            }
-            Request::RawRequest(p) => {
-                reply::<RawRequest>(self.active().await?.raw_request(p).await?)
-            }
-            Request::CallFromWidget(p) => reply::<CallFromWidget>(
+            }),
+            Request::UserRoomsOf(p) => op!(reply::<UserRoomsOf>(
+                self.active().await?.user_rooms(p).await?
+            )),
+            Request::UserIgnore(p) => op!(reply::<UserIgnore>(
+                self.active().await?.ignore(p, true).await?
+            )),
+            Request::UserUnignore(p) => op!(reply::<UserUnignore>(
+                self.active().await?.ignore(p, false).await?
+            )),
+            Request::HomeserverFeaturesOf(_) => op!(reply::<HomeserverFeaturesOf>(
+                self.active().await?.homeserver_features().await?
+            )),
+            Request::RawRequest(p) => op!(reply::<RawRequest>(
+                self.active().await?.raw_request(p).await?
+            )),
+            Request::CallFromWidget(p) => op!(reply::<CallFromWidget>(
                 self.active()
                     .await?
                     .call_from_widget(p, asker.connection())
                     .await?,
-            ),
-            Request::CallDecline(p) => {
-                reply::<CallDecline>(self.active().await?.call_decline(p).await?)
-            }
-            Request::CallTransports(_) => {
-                reply::<CallTransports>(self.active().await?.rtc_transports().await?)
-            }
+            )),
+            Request::CallDecline(p) => op!(reply::<CallDecline>(
+                self.active().await?.call_decline(p).await?
+            )),
+            Request::CallTransports(_) => op!(reply::<CallTransports>(
+                self.active().await?.rtc_transports().await?
+            )),
 
-            other => Err(BackendError::bad_request(format!(
+            other => op!(Err(BackendError::bad_request(format!(
                 "{} is not an account command",
                 other.name()
-            ))),
+            )))),
         }
     }
 
     async fn stream(self: &Arc<Self>, subscribe: Subscribe, emitter: &Emitter) -> Result<()> {
-        let active = self.active().await?;
-        let run = async {
-            match subscribe {
-                Subscribe::SessionStream(_) => active.session_stream(emitter).await,
-                Subscribe::KeyBackupStream(_) => active.key_backup_stream(emitter).await,
-                Subscribe::Rooms(_) => active.rooms_stream(emitter).await,
-                Subscribe::Spaces(_) => active.spaces_stream(emitter).await,
-                Subscribe::RoomStream(p) => active.room_stream(p, emitter).await,
-                Subscribe::Timeline(p) => active.timeline_stream(p, emitter).await,
-                Subscribe::Threads(p) => active.threads_stream(p, emitter).await,
-                Subscribe::Members(p) => active.members_stream(p, emitter).await,
-                Subscribe::RoomState(p) => active.room_state_stream(p, emitter).await,
-                Subscribe::Typing(p) => active.typing_stream(p, emitter).await,
-                Subscribe::SendQueueWaitStream(p) => {
-                    active.send_queue_wait_stream(p, emitter).await
-                }
-                Subscribe::EventChangesStream(p) => active.event_changes_stream(p, emitter).await,
-                Subscribe::Notifications(_) => active.notifications_stream(emitter).await,
-                Subscribe::Devices(_) => active.devices_stream(emitter).await,
-                Subscribe::SearchIndexStream(_) => active.search_index_stream(emitter).await,
-                Subscribe::VerificationStream(_) => active.verification_stream(emitter).await,
-                Subscribe::UserVerificationStream(p) => {
-                    active.user_verification_stream(p, emitter).await
-                }
-                Subscribe::ReadersStream(p) => active.readers_stream(p, emitter).await,
-                Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
-                Subscribe::PresenceStream(p) => active.presence_stream(p, emitter).await,
-                Subscribe::OwnPresenceStream(_) => active.own_presence_stream(emitter).await,
-                Subscribe::Call(p) => active.call_stream(p, emitter).await,
-                Subscribe::IncomingCalls(_) => active.incoming_calls_stream(emitter).await,
-                other => Err(BackendError::bad_request(format!(
+        let active = &self.active().await?;
+        let run: Boxed<'_, Result<()>> = match subscribe {
+            Subscribe::SessionStream(_) => work(move || active.session_stream(emitter)),
+            Subscribe::KeyBackupStream(_) => work(move || active.key_backup_stream(emitter)),
+            Subscribe::Rooms(_) => work(move || active.rooms_stream(emitter)),
+            Subscribe::Spaces(_) => work(move || active.spaces_stream(emitter)),
+            Subscribe::RoomStream(p) => work(move || active.room_stream(p, emitter)),
+            Subscribe::Timeline(p) => work(move || active.timeline_stream(p, emitter)),
+            Subscribe::Threads(p) => work(move || active.threads_stream(p, emitter)),
+            Subscribe::Members(p) => work(move || active.members_stream(p, emitter)),
+            Subscribe::RoomState(p) => work(move || active.room_state_stream(p, emitter)),
+            Subscribe::Typing(p) => work(move || active.typing_stream(p, emitter)),
+            Subscribe::SendQueueWaitStream(p) => {
+                work(move || active.send_queue_wait_stream(p, emitter))
+            }
+            Subscribe::EventChangesStream(p) => {
+                work(move || active.event_changes_stream(p, emitter))
+            }
+            Subscribe::Notifications(_) => work(move || active.notifications_stream(emitter)),
+            Subscribe::Devices(_) => work(move || active.devices_stream(emitter)),
+            Subscribe::SearchIndexStream(_) => work(move || active.search_index_stream(emitter)),
+            Subscribe::VerificationStream(_) => work(move || active.verification_stream(emitter)),
+            Subscribe::UserVerificationStream(p) => {
+                work(move || active.user_verification_stream(p, emitter))
+            }
+            Subscribe::ReadersStream(p) => work(move || active.readers_stream(p, emitter)),
+            Subscribe::AccountData(p) => work(move || active.account_data_stream(p, emitter)),
+            Subscribe::PresenceStream(p) => work(move || active.presence_stream(p, emitter)),
+            Subscribe::OwnPresenceStream(_) => work(move || active.own_presence_stream(emitter)),
+            Subscribe::Call(p) => work(move || active.call_stream(p, emitter)),
+            Subscribe::IncomingCalls(_) => work(move || active.incoming_calls_stream(emitter)),
+            other => {
+                return Err(BackendError::bad_request(format!(
                     "{} is not an account stream",
                     other.name()
-                ))),
+                )));
             }
         };
         // A stream ends when the account logs out, so nothing keeps the
@@ -1306,18 +1383,10 @@ mod tests {
             1,
             Request::AuthLogout(Empty {}),
         );
-        let dispatch = {
-            let asker = crate::conn::Asker::new(conn.clone(), 2);
-            std::mem::size_of_val(
-                &account
-                    .inner
-                    .dispatch(Request::AuthLogout(Empty {}), &asker),
-            )
-        };
         let spawned = std::mem::size_of_val(&task);
         assert!(
-            spawned <= 2048,
-            "a spawned command holds {spawned} bytes inline (a command's future is {dispatch})"
+            spawned <= super::SPAWNED_BUDGET,
+            "a spawned command holds {spawned} bytes inline"
         );
         drop(task);
         account.shutdown().await;

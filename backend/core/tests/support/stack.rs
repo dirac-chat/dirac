@@ -19,11 +19,11 @@ pub const BUDGETED: &[&str] = &[
     "the_search_index_keeps_what_the_rooms_say",
 ];
 
-/// The workers' stack in a test of [`BUDGETED`]: half of what the apps give
-/// them. The command router reserves 1 MB of it in a debug build each time
-/// a command runs, and counting unread messages over the history on Synapse
-/// went within 22 KB of Tokio's default of 2 MiB.
-pub const BUDGET: usize = 4 * 1024 * 1024;
+/// The workers' stack in a test of [`BUDGETED`]: Tokio's default, and a
+/// quarter of what the apps give them. Counting unread messages over the
+/// history on Synapse came within 22 KB of it while the command router
+/// still reserved 1 MB of it for every command.
+pub const BUDGET: usize = 2 * 1024 * 1024;
 
 /// The workers' stack, in a test run alone.
 const WORKER_STACK: &str = "DIRAC_TEST_WORKER_STACK";
