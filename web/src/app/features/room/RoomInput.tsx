@@ -635,8 +635,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // share) is inserted exactly once and the stager may append to a non-empty
     // atom without duplicating what already reached the editor.
     useEffect(() => {
-      // Shared text waits while an edit is being saved.
-      if (msgDraft.length === 0 || editSaving) return;
+      // Restore the normal editor in the layout phase before inserting shares.
+      if (msgDraft.length === 0 || editing) return;
       if (!editor.selection) Transforms.select(editor, Editor.end(editor, []));
       // Staged text landing at the caret of a non-empty composer (several
       // links shared in a row) must not fuse with its neighbors — pad with a
@@ -665,7 +665,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         }
       }
       setMsgDraft([]);
-    }, [editor, msgDraft, setMsgDraft, editSaving]);
+    }, [editor, msgDraft, setMsgDraft, editing]);
 
     // A phone edit temporarily replaces the editor contents. The underlying
     // draft still belongs to the view it was written in.
@@ -690,7 +690,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       [draftId, editor, jotaiStore, textDraftAtom]
     );
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       if (!composerEdit) return;
       const state = editStateRef.current;
       const activeEditId = editItem?.id;
@@ -711,7 +711,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             : JSON.parse(JSON.stringify(editor.children));
         }
         state.editId = activeEditId;
-        setReplyDraft(undefined);
         replaceEditorContent(getMessageEditInitialValue(editItem, isMarkdown));
       } else if (!activeEditId && state.editId !== undefined) {
         state.editId = undefined;
@@ -722,7 +721,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         }
         state.stashed = null;
       }
-    }, [composerEdit, editItem, editor, isMarkdown, setReplyDraft]);
+    }, [composerEdit, editItem, editor, isMarkdown]);
 
     const submit = useCallback(() => {
       // The desktop app is installing an update, which closes it: the
@@ -1050,6 +1049,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       label: string,
       image?: PackImageReader
     ) => {
+      if (editing) return;
       const content = buildStickerSend(
         { body: image?.body || label || shortcode, url: mxc, info: image?.info ?? {} },
         replyDraft,

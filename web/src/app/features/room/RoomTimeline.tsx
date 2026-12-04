@@ -54,6 +54,7 @@ import { useSetting } from '../../state/hooks/settings';
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../state/settings';
 import { Reactions, Message, Event } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
+import { mobileOrTablet } from '../../utils/user-agent';
 import { replyDraftOf } from './message/replyDraft';
 import { makeStateEventParser, humanizeEventType, StateEventLike } from './stateEventParser';
 import { parseMembership, parseProfileChange } from './memberEventParser';
@@ -1206,12 +1207,13 @@ export function RoomTimeline({
   // with `startThread` ("Reply in thread"), into the thread that starts at it.
   const handleReply = useCallback(
     (item: EventItem, startThread?: boolean) => {
+      if (editId && mobileOrTablet()) return;
       const reply = replyDraftOf(item, startThread);
       if (!reply) return;
       setReplyDraft(reply);
       setTimeout(() => ReactEditor.focus(editor), 100);
     },
-    [setReplyDraft, editor]
+    [setReplyDraft, editor, editId]
   );
 
   const handleReactionToggle = useCallback(

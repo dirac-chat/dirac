@@ -1014,11 +1014,33 @@ const run = async (page) => {
   // A sidebar view change within the same room also ends a phone edit and
   // keeps the text that was there before editing.
   await mobile.setViewportSize({ width: 1100, height: 800 });
+  const mobileQuote = mobile.getByRole('button', { name: 'Cancel reply' });
+  const mobileThreadRoot = mobileTimeline.locator(`[data-message-id="${asked}"]`);
+  await mobileThreadRoot.click({ button: 'right', ...PATIENCE });
+  await mobile.getByText('Reply in Thread', { exact: true }).click(PATIENCE);
+  await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
+  const shareOnPhone = (text) =>
+    mobile.evaluate(
+      async ({ account, room, share }) => {
+        const { shareText } = await import('/tests/support/composerFixtures.ts');
+        await shareText(account, room, share);
+      },
+      { account: me.userId, room: workshop, share: text }
+    );
   const mobileDraft = 'unfinished main draft';
   await mobileComposer.click();
   await mobile.keyboard.type(mobileDraft);
   // ArrowUp only starts an edit from an empty composer. Pick the message
   // from its touch actions instead when there is a draft.
+  await farRow.click({ button: 'right', ...PATIENCE });
+  await mobile.getByText('Edit Message', { exact: true }).click(PATIENCE);
+  await editingShown.waitFor(PATIENCE);
+  const queuedShare = 'https://example.org/cancelled-edit';
+  await shareOnPhone(queuedShare);
+  assert.ok(!(await mobileComposer.innerText()).includes(queuedShare));
+  await cancelEditing.click();
+  await eventually(async () => (await mobileComposer.innerText()).includes(queuedShare));
+  await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
   await farRow.click({ button: 'right', ...PATIENCE });
   await mobile.getByText('Edit Message', { exact: true }).click(PATIENCE);
   await editingShown.waitFor(PATIENCE);
@@ -1037,9 +1059,16 @@ const run = async (page) => {
   assert.ok(!(await mobileComposer.innerText()).includes('and polish'));
   await mobile.getByRole('button', { name: 'Back to the room' }).click();
   await eventually(async () => (await mobileComposer.innerText()).includes(mobileDraft));
-  await mobileComposer.click();
-  await mobile.keyboard.press('ControlOrMeta+A');
-  await mobile.keyboard.press('Backspace');
+  await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
+  const sentAfterEdit = await nextSent(async () => {
+    await mobileComposer.click();
+    await mobile.keyboard.press('Enter');
+  });
+  assertThreadReply(sentAfterEdit, asked);
+  assert.ok(sentAfterEdit.content.body.includes(mobileDraft));
+  assert.ok(sentAfterEdit.content.body.includes(queuedShare));
+  await mobile.getByTestId('thread-header').waitFor(PATIENCE);
+  await mobile.getByRole('button', { name: 'Back to the room' }).click();
   await mobile.getByText('Jump to Latest', { exact: true }).click(PATIENCE);
   await farRow.waitFor(PATIENCE);
   done.sidebarEndsPhoneEdit = true;
@@ -1050,7 +1079,9 @@ const run = async (page) => {
   // nothing until the homeserver has it; then the editor closes. The edit
   // keeps the reply's implicit mention, learned by the lookup.
   await mobileComposer.click();
-  await mobile.keyboard.press('ArrowUp');
+  await mobile.keyboard.type('draft under held edit');
+  await farRow.click({ button: 'right', ...PATIENCE });
+  await mobile.getByText('Edit Message', { exact: true }).click(PATIENCE);
   await editingShown.waitFor(PATIENCE);
   await mobile.evaluate(() => window.held.add('timeline.edit'));
   await mobile.keyboard.press('End');
@@ -1073,6 +1104,9 @@ const run = async (page) => {
     !(await mobileComposer.innerText()).includes(emoji),
     'an emoji went into an edit being saved'
   );
+  const heldShare = 'https://example.org/held-edit';
+  await shareOnPhone(heldShare);
+  assert.ok(!(await mobileComposer.innerText()).includes(heldShare));
   await mobile.evaluate(() => window.release('timeline.edit'));
   await savingShown.waitFor({ state: 'detached', ...PATIENCE });
   await editingShown.waitFor({ state: 'detached', ...PATIENCE });
@@ -1088,6 +1122,11 @@ const run = async (page) => {
     savedContent['m.mentions']?.user_ids?.includes(friend.userId),
     `the reply's mention is gone: ${JSON.stringify(saved.content)}`
   );
+  await eventually(async () => {
+    const restored = await mobileComposer.innerText();
+    return restored.includes('draft under held edit') && restored.includes(heldShare);
+  });
+  done.phoneSharesWaitForDraft = true;
   done.savingEditIsNotCancelled = true;
   done.nothingChangesAnEditBeingSaved = true;
   await phone.close();
