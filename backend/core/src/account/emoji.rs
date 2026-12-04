@@ -22,10 +22,16 @@
 //! device's journal stays as it is: a device that comes back under the same
 //! ID loses nothing it wrote meanwhile, and the copies count once.
 //!
-//! Journals are bounded: each drops its oldest changes, of any kind, when
-//! it is full, and moves its floor past them. Changes at or before the
-//! latest floor of all journals count no more, so that dropping a change in
-//! one journal cannot bring back, from another, what it took back.
+//! A journal is written in parts of at most 24 KiB each, the first under
+//! that type and the others as `chat.dirac.emoji_usage.part.<n>.<device
+//! ID>`; a change stays in its part, so that a new change rewrites one or
+//! two parts, not all of them. The journals of the account together are
+//! bounded, as v1.9.3's were: once they hold more than about 1.5 MB, the
+//! oldest changes, of any kind and in any journal, count no more, and each
+//! device moves its floor past them and drops its own. Changes at or before
+//! the latest floor of all journals count no more, so that dropping a
+//! change in one journal cannot bring back, from another, what it took
+//! back.
 //!
 //! v1.9.3 kept its journals as `chat.dirac.emoji_usage.v1.<writer>.<n>`,
 //! encrypted with the backup key, or with secret storage when it had none.
@@ -35,7 +41,7 @@
 
 use std::{
     cmp::Ordering,
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -73,8 +79,10 @@ use crate::{
 };
 
 /// A device's journal is the account data event of this type with the
-/// device's ID after it, up to about 33 KB once encrypted.
+/// device's ID after it, its first part.
 const JOURNAL: &str = "chat.dirac.emoji_usage.device.";
+/// Its other parts, `<n>.<device ID>` after this.
+const JOURNAL_PART: &str = "chat.dirac.emoji_usage.part.";
 /// v1.9.3's journals.
 const LEGACY: &str = "chat.dirac.emoji_usage.v1.";
 /// Where this device keeps its own journal, in the account's state store.
@@ -90,8 +98,12 @@ const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const HALF_LIFE_MS: f64 = (14 * DAY_MS) as f64;
 /// Uses older than this leave the journal; they count for nothing by then.
 const KEPT_MS: u64 = 365 * DAY_MS;
-/// The most a journal holds, as JSON, before its oldest uses leave it.
+/// The most a part of a journal holds, as JSON: up to about 33 KB once
+/// encrypted.
 const JOURNAL_BYTES: usize = 24 * 1024;
+/// The most the account's journals hold together, about, before their
+/// oldest changes count no more: v1.9.3's bound.
+const ACCOUNT_BYTES: usize = 1_500_000;
 /// How many emoji the stream lists, for each of reactions and messages.
 const LISTED: usize = 50;
 /// How long after a change the journal is written, so that a burst of
@@ -459,24 +471,81 @@ fn legacy_latest<'a>(floors: impl IntoIterator<Item = &'a Floor>) -> Floor {
     })
 }
 
-/// Drops from a journal what is at or before `floor` or too old to count,
-/// then, oldest first and of any kind, what does not fit, moving the floor
-/// past it. Returns the journal's floor.
-fn compact(ops: &mut Vec<Op>, floor: &Floor, now: u64) -> Floor {
+/// About how many bytes a change takes in a journal, as JSON.
+fn op_bytes(op: &Op) -> usize {
+    let emojis = |list: &[EmojiUse]| -> usize {
+        list.iter()
+            .map(|used| 12 + used.key.len() + used.shortcode.as_ref().map_or(0, |s| 15 + s.len()))
+            .sum()
+    };
+    let act = match &op.act {
+        Act::Add { emojis: used, .. } => 42 + emojis(used),
+        Act::Edit {
+            emojis: used,
+            baseline,
+        } => 40 + emojis(used) + emojis(baseline),
+        Act::Remove => 15,
+    };
+    40 + op.id.len() + op.source.len() + act
+}
+
+/// Drops from this device's journal what is at or before `floor` or too
+/// old to count; then, while the account's journals (this one and
+/// `others`, each change once) hold more than `ACCOUNT_BYTES`, moves the
+/// floor past their oldest changes, of any kind, and drops this journal's.
+/// Returns this journal's floor.
+fn compact<'a>(
+    ops: &mut Vec<Op>,
+    others: impl IntoIterator<Item = &'a Op>,
+    floor: &Floor,
+    now: u64,
+) -> Floor {
     let mut floor = floor.clone().max(Floor {
         at: now.saturating_sub(KEPT_MS),
         id: String::new(),
     });
     ops.retain(|op| op.above(&floor));
     ops.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
-    let size = |op: &Op| serde_json::to_vec(op).map_or(0, |json| json.len() + 1);
-    let mut total: usize = ops.iter().map(size).sum();
-    while total > JOURNAL_BYTES && !ops.is_empty() {
-        let op = ops.remove(0);
-        total -= size(&op);
-        floor = floor.max(op.position());
+    let cut = {
+        let mut seen = HashSet::new();
+        let mut all: Vec<&Op> = Vec::new();
+        for op in ops.iter() {
+            if op.above(&floor) && seen.insert(op.id.as_str()) {
+                all.push(op);
+            }
+        }
+        for op in others {
+            if op.above(&floor) && seen.insert(op.id.as_str()) {
+                all.push(op);
+            }
+        }
+        let mut total: usize = all.iter().map(|op| op_bytes(op)).sum();
+        let mut cut = None;
+        if total > ACCOUNT_BYTES {
+            all.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+            for op in all {
+                if total <= ACCOUNT_BYTES {
+                    break;
+                }
+                total -= op_bytes(op);
+                cut = Some(op.position());
+            }
+        }
+        cut
+    };
+    if let Some(cut) = cut {
+        floor = floor.max(cut);
+        ops.retain(|op| op.above(&floor));
     }
     floor
+}
+
+/// A short fingerprint of what a part of a journal says, to tell whether it
+/// changed since it was written: FNV-1a.
+fn fingerprint(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// What a source counts for once the changes so far are applied.
@@ -659,7 +728,13 @@ struct Stored {
     /// The backup key it was last written with, by its public half.
     #[serde(default)]
     written_with: Option<String>,
-    /// The devices whose journals the account's data holds.
+    /// The part each change is in, by its ID.
+    #[serde(default)]
+    placed: HashMap<String, u32>,
+    /// What each part says as last written, by fingerprint.
+    #[serde(default)]
+    written: BTreeMap<u32, u64>,
+    /// The types of the journals' parts the account's data holds.
     #[serde(default)]
     journals: BTreeSet<String>,
     /// Devices whose journal was seen while they were not among the
@@ -696,9 +771,15 @@ struct Legacy {
 struct State {
     own: Vec<Op>,
     floor: Floor,
-    /// Other devices' journals, by device, as last decrypted.
+    /// The part of this device's journal each change is in, by its ID.
+    placed: HashMap<String, u32>,
+    /// What each part says as last written, by fingerprint.
+    written: BTreeMap<u32, u64>,
+    /// Other devices' journals, by the type of each part, as last
+    /// decrypted.
     others: HashMap<String, Journal>,
-    /// The devices whose journals the account's data holds, readable or not.
+    /// The types of the journals' parts the account's data holds, readable
+    /// or not.
     journals: BTreeSet<String>,
     /// v1.9.3's journals by type: as the account's data has them, and those
     /// of them decrypted. They are only read.
@@ -784,7 +865,53 @@ impl State {
 
     fn compact(&mut self, now: u64) {
         let floor = self.effective_floor();
-        self.floor = compact(&mut self.own, &floor, now);
+        let others = self.others.values().flat_map(|journal| &journal.ops);
+        self.floor = compact(&mut self.own, others, &floor, now);
+    }
+
+    /// Puts each change of this device's journal that is in no part yet
+    /// into the first part with room for it, or a part of its own, and
+    /// forgets the parts of changes that left.
+    fn place(&mut self) {
+        let size = |op: &Op| serde_json::to_vec(op).map_or(0, |json| json.len() + 1);
+        let kept: HashSet<&str> = self.own.iter().map(|op| op.id.as_str()).collect();
+        self.placed.retain(|id, _| kept.contains(id.as_str()));
+        let mut used: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut new = Vec::new();
+        for op in &self.own {
+            match self.placed.get(&op.id) {
+                Some(part) => *used.entry(*part).or_default() += size(op),
+                None => new.push((op.id.clone(), size(op))),
+            }
+        }
+        for (id, bytes) in new {
+            let part = (0..)
+                .find(|part| used.get(part).is_none_or(|n| n + bytes <= JOURNAL_BYTES))
+                .unwrap_or_default();
+            *used.entry(part).or_default() += bytes;
+            self.placed.insert(id, part);
+        }
+    }
+
+    /// This device's journal as the parts it writes, by number, each as the
+    /// bytes to encrypt. The first carries the floor, and is there when
+    /// empty.
+    fn parts(&self, device: &str) -> BTreeMap<u32, Vec<u8>> {
+        let mut parts: BTreeMap<u32, Vec<&Op>> = BTreeMap::from([(0, Vec::new())]);
+        for op in &self.own {
+            let part = self.placed.get(&op.id).copied().unwrap_or_default();
+            parts.entry(part).or_default().push(op);
+        }
+        parts
+            .into_iter()
+            .map(|(part, ops)| {
+                let mut value = json!({ "device": device, "part": part, "ops": ops });
+                if part == 0 {
+                    value["floor"] = json!(self.floor);
+                }
+                (part, serde_json::to_vec(&value).unwrap_or_default())
+            })
+            .collect()
     }
 
     /// Whether any journal holds a use of a source: one a removal would
@@ -1072,15 +1199,19 @@ impl State {
         }
     }
 
-    /// Takes in what a device's journal in the account's data is now. Says
-    /// whether this device's own journal changed: what another copy of it
-    /// holds, or emptied by a device that took it for gone.
-    fn take_journal(&mut self, device: &str, read: Read, own: &str, now: u64) -> bool {
+    /// Takes in what a part of a device's journal in the account's data is
+    /// now. Says whether this device's own journal changed: what another
+    /// copy of it holds, or a part of it emptied by a device that took it
+    /// for gone.
+    fn take_journal(&mut self, event_type: &str, read: Read, own: &str, now: u64) -> bool {
+        let Some((device, part)) = journal_part(event_type) else {
+            return false;
+        };
         match read {
             Read::Empty => {
-                self.others.remove(device);
-                self.journals.remove(device);
-                if device == own && !self.own.is_empty() {
+                self.others.remove(event_type);
+                self.journals.remove(event_type);
+                if device == own && self.written.remove(&part).is_some() {
                     self.dirty = true;
                     self.generation += 1;
                     return true;
@@ -1089,17 +1220,17 @@ impl State {
             }
             // Kept as last read: the key may come.
             Read::Unreadable => {
-                self.journals.insert(device.to_owned());
+                self.journals.insert(event_type.to_owned());
                 false
             }
             Read::Journal(journal) => {
-                self.journals.insert(device.to_owned());
+                self.journals.insert(event_type.to_owned());
                 if device == own {
                     // What this device wrote and its stores do not hold: they
                     // were lost, or another process of it wrote meanwhile.
                     return self.adopt(&journal, now);
                 }
-                self.others.insert(device.to_owned(), journal);
+                self.others.insert(event_type.to_owned(), journal);
                 false
             }
         }
@@ -1119,11 +1250,15 @@ impl State {
     /// over. A device that just signed in may not be listed yet; a device
     /// only offline stays listed.
     fn gone(&mut self, devices: &HashSet<String>, now: u64) -> Vec<String> {
-        let others = &self.others;
+        let known: BTreeSet<&String> = self
+            .others
+            .values()
+            .map(|journal| &journal.device)
+            .collect();
         self.missing
-            .retain(|device, _| others.contains_key(device) && !devices.contains(device));
+            .retain(|device, _| known.contains(device) && !devices.contains(device));
         let mut gone = Vec::new();
-        for device in self.others.keys() {
+        for device in known {
             if !devices.contains(device) {
                 let first = *self.missing.entry(device.clone()).or_insert(now);
                 if now.saturating_sub(first) >= GONE_AFTER_MS {
@@ -1139,10 +1274,12 @@ impl State {
     /// learned goes into this device's journal. Theirs stay as they are.
     /// Says whether this device's journal changed.
     fn take_over(&mut self, devices: &HashSet<String>, now: u64) -> bool {
+        let gone = self.gone(devices, now);
         let gone: Vec<Journal> = self
-            .gone(devices, now)
-            .iter()
-            .filter_map(|device| self.others.get(device).cloned())
+            .others
+            .values()
+            .filter(|journal| gone.contains(&journal.device))
+            .cloned()
             .collect();
         let mut changed = false;
         for journal in &gone {
@@ -1400,38 +1537,48 @@ pub(super) fn shows_emoji(content: &Value) -> bool {
     is_written(shown) && !message_emojis(shown).is_empty()
 }
 
-/// The type of a device's journal in the account's data.
-fn journal_type(device: &str) -> String {
-    format!("{JOURNAL}{device}")
+/// The type of a part of a device's journal in the account's data.
+fn journal_type(device: &str, part: u32) -> String {
+    if part == 0 {
+        format!("{JOURNAL}{device}")
+    } else {
+        format!("{JOURNAL_PART}{part}.{device}")
+    }
 }
 
-/// The device whose journal an account data type is, if it is one.
-fn journal_device(event_type: &str) -> Option<&str> {
-    event_type
-        .strip_prefix(JOURNAL)
-        .filter(|device| !device.is_empty())
+/// The device and part whose journal an account data type is, if it is one.
+fn journal_part(event_type: &str) -> Option<(&str, u32)> {
+    if let Some(device) = event_type.strip_prefix(JOURNAL) {
+        return (!device.is_empty()).then_some((device, 0));
+    }
+    let (part, device) = event_type.strip_prefix(JOURNAL_PART)?.split_once('.')?;
+    let number: u32 = part.parse().ok()?;
+    (number > 0 && number.to_string() == part && !device.is_empty()).then_some((device, number))
 }
 
-/// What a device's journal in the account's data is, given its content and
-/// the backup key this device holds.
-fn read_journal(key: Option<&BackupDecryptionKey>, device: &str, content: &Value) -> Read {
+/// What a part of a device's journal in the account's data is, given its
+/// type, its content and the backup key this device holds.
+fn read_journal(key: Option<&BackupDecryptionKey>, event_type: &str, content: &Value) -> Read {
     let Some(data) = content.get("data") else {
         return Read::Empty;
     };
-    let Some(key) = key else {
+    let (Some(key), Some((device, part))) = (key, journal_part(event_type)) else {
         return Read::Unreadable;
     };
     let read = || -> Option<Journal> {
         let encrypted: AesHmacSha2EncryptedData = serde_json::from_value(data.clone()).ok()?;
-        let plaintext = key
-            .decrypt_app_data(&encrypted, &journal_type(device))
-            .ok()?;
+        let plaintext = key.decrypt_app_data(&encrypted, event_type).ok()?;
         let value: Value = serde_json::from_slice(&plaintext).ok()?;
-        // Encrypted for its type, which names the device, and naming it.
+        // Encrypted for its type, which names the device and the part, and
+        // naming them.
         (value.get("device")?.as_str()? == device).then_some(())?;
+        (value.get("part").map_or(Some(0), Value::as_u64)? == u64::from(part)).then_some(())?;
         Some(Journal {
             device: device.to_owned(),
-            floor: serde_json::from_value(value.get("floor")?.clone()).unwrap_or_default(),
+            floor: value
+                .get("floor")
+                .and_then(|floor| serde_json::from_value(floor.clone()).ok())
+                .unwrap_or_default(),
             ops: read_ops(&value),
         })
     };
@@ -1563,7 +1710,17 @@ impl Active {
         state.floor = stored.floor;
         state.dirty = stored.dirty;
         state.written_with = stored.written_with;
-        state.journals = stored.journals;
+        state.placed = stored.placed;
+        state.written = stored.written;
+        // Devices, as the journals were known by before they had parts.
+        state.journals = stored
+            .journals
+            .into_iter()
+            .map(|known| match journal_part(&known) {
+                Some(_) => known,
+                None => journal_type(&known, 0),
+            })
+            .collect();
         state.missing = stored.missing;
         state.restore_intents(stored.intents, now_ms());
         state.discovered = stored.discovered;
@@ -1586,6 +1743,8 @@ impl Active {
                 floor: state.floor.clone(),
                 dirty: state.dirty,
                 written_with: state.written_with.clone(),
+                placed: state.placed.clone(),
+                written: state.written.clone(),
                 journals: state.journals.clone(),
                 missing: state.missing.clone(),
                 intents: state.intents(),
@@ -1670,31 +1829,37 @@ impl Active {
             .flatten()
     }
 
-    /// Takes in a device's journal as the account's data has it.
-    fn journal_arrived(&self, key: Option<&BackupDecryptionKey>, device: &str, content: &Value) {
+    /// Takes in a part of a device's journal as the account's data has it.
+    fn journal_arrived(
+        &self,
+        key: Option<&BackupDecryptionKey>,
+        event_type: &str,
+        content: &Value,
+    ) {
         let own = self.device();
-        let read = read_journal(key, device, content);
+        let read = read_journal(key, event_type, content);
         self.emoji
             .state
             .lock()
             .unwrap()
-            .take_journal(device, read, &own, now_ms());
+            .take_journal(event_type, read, &own, now_ms());
     }
 
-    /// Reads the journals of the devices known to have one, and this
-    /// device's, as this device's stores have the account's data. One that
-    /// cannot be read keeps what was last read of it.
+    /// Reads the parts of journals known, and this device's first, as this
+    /// device's stores have the account's data. One that cannot be read
+    /// keeps what was last read of it.
     async fn read_journals(&self) {
         let key = self.backup_key().await;
-        let mut devices = self.emoji.state.lock().unwrap().journals.clone();
-        devices.insert(self.device());
-        for device in devices.iter().filter(|device| !device.is_empty()) {
+        let mut parts = self.emoji.state.lock().unwrap().journals.clone();
+        let device = self.device();
+        if !device.is_empty() {
+            parts.insert(journal_type(&device, 0));
+        }
+        for event_type in &parts {
             let content = match self
                 .client
                 .account()
-                .account_data_raw(GlobalAccountDataEventType::from(
-                    journal_type(device).as_str(),
-                ))
+                .account_data_raw(GlobalAccountDataEventType::from(event_type.as_str()))
                 .await
             {
                 Ok(raw) => raw.and_then(|raw| raw_value(&raw)),
@@ -1704,7 +1869,7 @@ impl Active {
                 }
             };
             if let Some(content) = content {
-                self.journal_arrived(key.as_ref(), device, &content);
+                self.journal_arrived(key.as_ref(), event_type, &content);
             }
         }
         self.emoji.state.lock().unwrap().compact(now_ms());
@@ -1773,11 +1938,13 @@ impl Active {
         (changed, failed)
     }
 
-    async fn put_journal(&self, device: &str, content: &Value) -> Result<()> {
+    /// Writes a part of this device's journal: the only account data this
+    /// module writes.
+    async fn put_journal(&self, device: &str, part: u32, content: &Value) -> Result<()> {
         self.client
             .account()
             .set_account_data_raw(
-                GlobalAccountDataEventType::from(journal_type(device).as_str()),
+                GlobalAccountDataEventType::from(journal_type(device, part).as_str()),
                 Raw::from_json(serde_json::value::to_raw_value(content).context("the journal")?),
             )
             .await
@@ -1805,24 +1972,48 @@ impl Active {
         if device.is_empty() {
             return Ok(false);
         }
-        let (ops, floor, generation) = {
-            let state = self.emoji.state.lock().unwrap();
-            (state.own.clone(), state.floor.clone(), state.generation)
+        let public = key.megolm_v1_public_key().to_base64();
+        let (parts, emptied, generation) = {
+            let mut state = self.emoji.state.lock().unwrap();
+            // Every part again under another key, and those no longer
+            // needed emptied.
+            if state.written_with.as_ref() != Some(&public) {
+                state.written.values_mut().for_each(|print| *print = 0);
+                state.written_with = Some(public);
+            }
+            state.place();
+            let parts = state.parts(&device);
+            let emptied: Vec<u32> = state
+                .written
+                .keys()
+                .filter(|part| !parts.contains_key(part))
+                .copied()
+                .collect();
+            (parts, emptied, state.generation)
         };
-        let plaintext = serde_json::to_vec(&json!({
-            "device": device,
-            "floor": floor,
-            "ops": ops,
-        }))
-        .context("the journal")?;
-        let data = key.encrypt_app_data(plaintext, &journal_type(&device));
-        self.put_journal(&device, &json!({ "data": data })).await?;
+        // Only the parts that changed.
+        for (part, plaintext) in parts {
+            let print = fingerprint(&plaintext);
+            if self.emoji.state.lock().unwrap().written.get(&part) == Some(&print) {
+                continue;
+            }
+            let data = key.encrypt_app_data(plaintext, &journal_type(&device, part));
+            self.put_journal(&device, part, &json!({ "data": data }))
+                .await?;
+            let mut state = self.emoji.state.lock().unwrap();
+            state.written.insert(part, print);
+            state.journals.insert(journal_type(&device, part));
+        }
+        for part in emptied {
+            self.put_journal(&device, part, &json!({})).await?;
+            let mut state = self.emoji.state.lock().unwrap();
+            state.written.remove(&part);
+            state.journals.remove(&journal_type(&device, part));
+        }
         let mut state = self.emoji.state.lock().unwrap();
         if state.generation == generation {
             state.dirty = false;
         }
-        state.journals.insert(device);
-        state.written_with = Some(key.megolm_v1_public_key().to_base64());
         Ok(true)
     }
 
@@ -1901,7 +2092,7 @@ async fn discover(active: &Active) -> Option<Vec<(String, Value)>> {
             .flatten()
             .filter_map(|event| {
                 let event_type = event.get("type")?.as_str()?;
-                (journal_device(event_type).is_some() || event_type.starts_with(LEGACY))
+                (journal_part(event_type).is_some() || event_type.starts_with(LEGACY))
                     .then(|| Some((event_type.to_owned(), event.get("content")?.clone())))
                     .flatten()
             })
@@ -1951,7 +2142,7 @@ pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<Se
                 let event = serde_json::from_str::<Value>(raw.get()).ok();
                 let arrival = event.and_then(|event| {
                     let event_type = event.get("type")?.as_str()?.to_owned();
-                    if journal_device(&event_type).is_none() && !event_type.starts_with(LEGACY) {
+                    if journal_part(&event_type).is_none() && !event_type.starts_with(LEGACY) {
                         return None;
                     }
                     Some(Arrival::Event(event_type, event.get("content")?.clone()))
@@ -2072,8 +2263,8 @@ pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<Se
                 let key = active.backup_key().await;
                 let mut legacy = false;
                 for (event_type, content) in events {
-                    if let Some(device) = journal_device(&event_type) {
-                        active.journal_arrived(key.as_ref(), device, &content);
+                    if journal_part(&event_type).is_some() {
+                        active.journal_arrived(key.as_ref(), &event_type, &content);
                     } else {
                         legacy |= active.emoji.state.lock().unwrap().legacy_arrived(&event_type, content);
                     }
@@ -2434,7 +2625,14 @@ mod tests {
     }
 
     fn insert(state: &mut State, journal: Journal) {
-        state.others.insert(journal.device.clone(), journal);
+        state
+            .others
+            .insert(journal_type(&journal.device, 0), journal);
+    }
+
+    /// The type of a device's first part, as the tests name them.
+    fn first(device: &str) -> String {
+        journal_type(device, 0)
     }
 
     fn message_keys(state: &State, now: u64) -> Vec<String> {
@@ -2449,10 +2647,11 @@ mod tests {
     fn removals_cannot_crowd_out_new_uses_wherever_their_uses_are() {
         let now = 800 * DAY_MS;
         let mut state = State::default();
-        // Another device learned hundreds of messages, which this device
-        // deletes: its removals refer to uses in the other journal.
-        let sources: Vec<String> = (0..300)
-            .map(|i| format!("$learned_elsewhere_message_with_a_long_event_id_{i:03}"))
+        // Another device learned thousands of messages, which this device
+        // deletes: its removals refer to uses in the other journal, and
+        // the two hold more than the account's journals may.
+        let sources: Vec<String> = (0..6000)
+            .map(|i| format!("$learned_elsewhere_message_with_a_long_event_id_{i:05}"))
             .collect();
         let uses = sources
             .iter()
@@ -2460,7 +2659,7 @@ mod tests {
             .map(|(i, source)| {
                 add(
                     source,
-                    now - 1000 + i as u64,
+                    now - 20_000 + i as u64,
                     source,
                     Kind::Message,
                     &["🙈"],
@@ -2468,17 +2667,92 @@ mod tests {
             })
             .collect();
         insert(&mut state, journal("OTHER", Floor::default(), uses));
-        for (i, source) in sources.iter().enumerate() {
-            state.push(
-                remove(&format!("$deletion{i:03}"), now - 600 + i as u64, source),
-                now,
-            );
-        }
+        state
+            .own
+            .extend(sources.iter().enumerate().map(|(i, source)| {
+                remove(&format!("$deletion{i:05}"), now - 10_000 + i as u64, source)
+            }));
         state.push(add("$new", now, "$new", Kind::Message, &["🎉"]), now);
         assert!(state.own.iter().any(|op| op.id == "$new"));
-        assert!(serde_json::to_vec(&state.own).unwrap().len() <= JOURNAL_BYTES + 2);
+        // The oldest uses count no more; the account's journals fit again.
+        assert!(state.floor.at > now - 20_000);
+        let counting: usize = state.counting().into_iter().map(op_bytes).sum();
+        assert!(counting <= ACCOUNT_BYTES, "{counting}");
         // What the dropped removals took back stays taken back.
         assert_eq!(message_keys(&state, now), ["🎉"]);
+    }
+
+    #[test]
+    fn a_journal_keeps_the_account_s_history_in_parts() {
+        let now = 800 * DAY_MS;
+        let mut state = State::default();
+        let op = |i: usize| {
+            add(
+                &format!("$a_message_with_an_event_id_as_long_as_most_{i:05}"),
+                now - 100_000 + i as u64,
+                &format!("$a_message_with_an_event_id_as_long_as_most_{i:05}"),
+                Kind::Message,
+                &["🦊", "🐙"],
+            )
+        };
+        // About 1 MB: more than one part holds, less than the account may.
+        state.own = (0..6000).map(op).collect();
+        state.compact(now);
+        assert_eq!(state.own.len(), 6000);
+        assert_eq!(state.floor.at, now - KEPT_MS);
+        state.place();
+        let parts = state.parts("MINE");
+        assert!(parts.len() > 40, "{}", parts.len());
+        for plaintext in parts.values() {
+            assert!(
+                plaintext.len() <= JOURNAL_BYTES + 200,
+                "{}",
+                plaintext.len()
+            );
+        }
+        // Each change is in one part, written once.
+        let ops: usize = parts
+            .values()
+            .map(|plaintext| read_ops(&serde_json::from_slice(plaintext).unwrap()).len())
+            .sum();
+        assert_eq!(ops, 6000);
+
+        // Another device holds as much: the oldest changes of the account
+        // count no more, wherever they are.
+        let theirs = (0..6000)
+            .map(|i| {
+                add(
+                    &format!("$another_device_learned_this_one_message_{i:05}"),
+                    now - 50_000 + i as u64,
+                    "$x",
+                    Kind::Message,
+                    &["🐝", "🦉"],
+                )
+            })
+            .collect();
+        insert(&mut state, journal("OTHER", Floor::default(), theirs));
+        state.push(op(6000), now);
+        assert!(state.own.len() < 6000);
+        assert!(state.floor.at > now - 100_000);
+        let counting: usize = state.counting().into_iter().map(op_bytes).sum();
+        assert!(counting <= ACCOUNT_BYTES, "{counting}");
+        assert!(counting > ACCOUNT_BYTES - 1000, "{counting}");
+
+        // A change and a compaction rewrite few parts, not all of them.
+        state.place();
+        let before = state.parts("MINE");
+        state.push(op(6001), now + 1);
+        state.place();
+        let after = state.parts("MINE");
+        let changed = after
+            .iter()
+            .filter(|(part, plaintext)| before.get(part) != Some(plaintext))
+            .count();
+        let gone = before
+            .keys()
+            .filter(|part| !after.contains_key(part))
+            .count();
+        assert!(changed + gone <= 3, "{changed} changed, {gone} gone");
     }
 
     #[test]
@@ -2521,10 +2795,10 @@ mod tests {
     fn every_device_writes_a_journal_of_its_own() {
         // As many devices as an account has: none waits for room.
         let devices: Vec<String> = (0..40).map(|i| format!("DEVICE{i:02}")).collect();
-        let types: HashSet<String> = devices.iter().map(|d| journal_type(d)).collect();
+        let types: HashSet<String> = devices.iter().map(|d| first(d)).collect();
         assert_eq!(types.len(), devices.len());
         for device in &devices {
-            assert_eq!(journal_device(&journal_type(device)), Some(device.as_str()));
+            assert_eq!(journal_part(&first(device)), Some((device.as_str(), 0)));
         }
         let now = 100 * DAY_MS;
         let mut state = State {
@@ -2540,22 +2814,30 @@ mod tests {
                 &["🐝"],
             )];
             let read = Read::Journal(journal(device, Floor::default(), ops));
-            assert!(!state.take_journal(device, read, "MINE", now));
+            assert!(!state.take_journal(&first(device), read, "MINE", now));
         }
         assert_eq!(state.others.len(), 40);
         assert_eq!(state.journals.len(), 40);
         // One it cannot read keeps what was last read of it.
-        assert!(!state.take_journal("DEVICE00", Read::Unreadable, "MINE", now));
-        assert!(state.others.contains_key("DEVICE00"));
-        // Emptied: taken over by another device.
-        assert!(!state.take_journal("DEVICE01", Read::Empty, "MINE", now));
-        assert!(!state.others.contains_key("DEVICE01"));
-        assert!(!state.journals.contains("DEVICE01"));
+        assert!(!state.take_journal(&first("DEVICE00"), Read::Unreadable, "MINE", now));
+        assert!(state.others.contains_key(&first("DEVICE00")));
+        // Emptied, by the device itself, or by an earlier version.
+        assert!(!state.take_journal(&first("DEVICE01"), Read::Empty, "MINE", now));
+        assert!(!state.others.contains_key(&first("DEVICE01")));
+        assert!(!state.journals.contains(&first("DEVICE01")));
+        // Another part of a device's journal is one more journal to read.
+        let part = journal_type("DEVICE02", 3);
+        let ops = vec![add("$part", now, "$part", Kind::Message, &["🦀"])];
+        let read = Read::Journal(journal("DEVICE02", Floor::default(), ops));
+        assert!(!state.take_journal(&part, read, "MINE", now));
+        assert!(state.counting().iter().any(|op| op.id == "$part"));
 
-        // This device's own, emptied by a device that took it for gone: it
-        // is written again.
-        assert!(state.take_journal("MINE", Read::Empty, "MINE", now));
+        // A part of this device's own that it wrote, emptied by an earlier
+        // version that took it for gone: it is written again.
+        state.written.insert(0, 1);
+        assert!(state.take_journal(&first("MINE"), Read::Empty, "MINE", now));
         assert!(state.dirty);
+        assert!(!state.take_journal(&first("MINE"), Read::Empty, "MINE", now));
         // A copy of it holding what this device's stores lost, or what
         // another process of this device wrote: taken in, not listed twice.
         state.dirty = false;
@@ -2567,10 +2849,10 @@ mod tests {
                 add("$lost", now, "$lost", Kind::Message, &["🦊"]),
             ],
         );
-        assert!(state.take_journal("MINE", Read::Journal(copy.clone()), "MINE", now));
+        assert!(state.take_journal(&first("MINE"), Read::Journal(copy.clone()), "MINE", now));
         assert!(state.dirty);
-        assert!(!state.others.contains_key("MINE"));
-        assert!(!state.take_journal("MINE", Read::Journal(copy), "MINE", now));
+        assert!(!state.others.contains_key(&first("MINE")));
+        assert!(!state.take_journal(&first("MINE"), Read::Journal(copy), "MINE", now));
         assert_eq!(state.own.len(), 2);
     }
 
@@ -2584,45 +2866,69 @@ mod tests {
                 "ops": [add("$1", 5, "$1", Kind::Message, &["🎉"])],
             }))
             .unwrap();
-            json!({ "data": key.encrypt_app_data(plaintext, &journal_type(device)) })
+            json!({ "data": key.encrypt_app_data(plaintext, &first(device)) })
         };
         let content = write("A", "A");
-        let Read::Journal(journal) = read_journal(Some(&key), "A", &content) else {
+        let Read::Journal(journal) = read_journal(Some(&key), &first("A"), &content) else {
             panic!("the journal opens");
         };
         assert_eq!(journal.ops.len(), 1);
-        // Moved to another device's type, read with another key or none,
-        // or naming another device inside: not a journal.
+        // Moved to another device's type or another part, read with another
+        // key or none, or naming another device inside: not a journal.
         assert!(matches!(
-            read_journal(Some(&key), "B", &content),
+            read_journal(Some(&key), &first("B"), &content),
+            Read::Unreadable
+        ));
+        assert!(matches!(
+            read_journal(Some(&key), &journal_type("A", 1), &content),
             Read::Unreadable
         ));
         let other = BackupDecryptionKey::new();
         assert!(matches!(
-            read_journal(Some(&other), "A", &content),
+            read_journal(Some(&other), &first("A"), &content),
             Read::Unreadable
         ));
         assert!(matches!(
-            read_journal(None, "A", &content),
+            read_journal(None, &first("A"), &content),
             Read::Unreadable
         ));
         assert!(matches!(
-            read_journal(Some(&key), "A", &write("A", "B")),
+            read_journal(Some(&key), &first("A"), &write("A", "B")),
             Read::Unreadable
         ));
         assert!(matches!(
-            read_journal(Some(&key), "A", &json!({})),
+            read_journal(Some(&key), &first("A"), &json!({})),
             Read::Empty
+        ));
+        // A part names its number inside too, and may have no floor.
+        let part = |named: u64| {
+            let plaintext = serde_json::to_vec(&json!({
+                "device": "A",
+                "part": named,
+                "ops": [add("$2", 6, "$2", Kind::Message, &["🦀"])],
+            }))
+            .unwrap();
+            json!({ "data": key.encrypt_app_data(plaintext, &journal_type("A", 2)) })
+        };
+        let Read::Journal(journal) = read_journal(Some(&key), &journal_type("A", 2), &part(2))
+        else {
+            panic!("the part opens");
+        };
+        assert_eq!(journal.floor, Floor::default());
+        assert!(matches!(
+            read_journal(Some(&key), &journal_type("A", 2), &part(3)),
+            Read::Unreadable
         ));
     }
 
     #[test]
     fn a_device_that_returns_keeps_its_journal() {
+        let first_part = |device: &str| journal_type(device, 0);
         let now = 100 * DAY_MS;
         let mut state = State::default();
         let first = vec![add("$g1", now - 5, "$g1", Kind::Message, &["🦉"])];
         assert!(!state.take_journal(
-            "BACK",
+            &first_part("BACK"),
             Read::Journal(journal("BACK", Floor::default(), first)),
             "MINE",
             now,
@@ -2633,8 +2939,8 @@ mod tests {
         assert!(!state.take_over(&devices, now));
         assert!(state.take_over(&devices, now + DAY_MS));
         assert!(state.own.iter().any(|op| op.id == "$g1"));
-        assert!(state.others.contains_key("BACK"));
-        assert!(state.journals.contains("BACK"));
+        assert!(state.others.contains_key(&first_part("BACK")));
+        assert!(state.journals.contains(&first_part("BACK")));
         // Back under the same ID, it wrote more: that is read, and nothing
         // counts twice.
         let later = vec![
@@ -2642,7 +2948,7 @@ mod tests {
             add("$g2", now + DAY_MS + 5, "$g2", Kind::Message, &["🐝"]),
         ];
         assert!(!state.take_journal(
-            "BACK",
+            &first_part("BACK"),
             Read::Journal(journal("BACK", Floor::default(), later)),
             "MINE",
             now + DAY_MS + 10,
@@ -2652,7 +2958,7 @@ mod tests {
         assert_eq!(keys, ["🐝", "🦉"]);
         let back: HashSet<String> = ["MINE".to_owned(), "BACK".to_owned()].into();
         assert!(!state.take_over(&back, now + 2 * DAY_MS));
-        assert_eq!(state.others["BACK"].ops.len(), 2);
+        assert_eq!(state.others[&first_part("BACK")].ops.len(), 2);
     }
 
     #[test]
@@ -2698,7 +3004,7 @@ mod tests {
         insert(&mut state, gone.clone());
         assert!(state.adopt(&gone, now));
         assert!(!state.adopt(&gone, now));
-        state.others.remove("GONE");
+        state.others.remove(&first("GONE"));
         assert_eq!(message_keys(&state, now), ["🦉"]);
     }
 
@@ -2807,15 +3113,31 @@ mod tests {
     }
 
     #[test]
-    fn journal_types_name_a_device() {
+    fn journal_types_name_a_device_and_a_part() {
         assert_eq!(
-            journal_device("chat.dirac.emoji_usage.device.ABCDEFGHIJ"),
-            Some("ABCDEFGHIJ")
+            journal_part("chat.dirac.emoji_usage.device.ABCDEFGHIJ"),
+            Some(("ABCDEFGHIJ", 0))
         );
-        assert_eq!(journal_device("chat.dirac.emoji_usage.device."), None);
-        assert_eq!(journal_device("chat.dirac.emoji_usage.0"), None);
-        assert_eq!(journal_device("chat.dirac.emoji_usage.v1.0f3c2a.0"), None);
-        assert_eq!(journal_device("chat.dirac.emoji_usage"), None);
+        assert_eq!(
+            journal_part("chat.dirac.emoji_usage.part.12.ABC.DEF"),
+            Some(("ABC.DEF", 12))
+        );
+        for device in ["ABCDEFGHIJ", "with.dots.1", "1.2"] {
+            for part in [0, 1, 61] {
+                assert_eq!(
+                    journal_part(&journal_type(device, part)),
+                    Some((device, part))
+                );
+            }
+        }
+        assert_eq!(journal_part("chat.dirac.emoji_usage.device."), None);
+        assert_eq!(journal_part("chat.dirac.emoji_usage.part.0.ABC"), None);
+        assert_eq!(journal_part("chat.dirac.emoji_usage.part.01.ABC"), None);
+        assert_eq!(journal_part("chat.dirac.emoji_usage.part.1."), None);
+        assert_eq!(journal_part("chat.dirac.emoji_usage.part.x.ABC"), None);
+        assert_eq!(journal_part("chat.dirac.emoji_usage.0"), None);
+        assert_eq!(journal_part("chat.dirac.emoji_usage.v1.0f3c2a.0"), None);
+        assert_eq!(journal_part("chat.dirac.emoji_usage"), None);
     }
 
     #[test]
