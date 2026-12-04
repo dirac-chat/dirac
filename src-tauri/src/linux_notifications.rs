@@ -661,15 +661,14 @@ impl LinuxNotifications {
         }
     }
 
-    /// A call to the server that ran out its deadline or failed: the next
-    /// call opens a new connection, after a rest if the server is stuck.
+    /// Reopen the bus after a transport failure. A stalled daemon gets a
+    /// cooldown, while the bus continues to receive actions on older items.
     async fn failed(&self, stuck: bool) {
         let mut slot = self.bus.lock().await;
-        if let Some(bus) = slot.bus.take() {
-            bus.listener.abort();
-        }
         if stuck {
             slot.resting_until = Some(Instant::now() + COOL_DOWN);
+        } else if let Some(bus) = slot.bus.take() {
+            bus.listener.abort();
         }
     }
 
@@ -691,7 +690,7 @@ impl LinuxNotifications {
             Ok(Err(error)) => {
                 // A server can refuse to replace one notification while
                 // still sending actions for the previous one.
-                if !matches!(error, zbus::Error::MethodError(..)) {
+                if !matches!(error, zbus::Error::MethodError(..) | zbus::Error::FDO(_)) {
                     self.failed(false).await;
                 }
                 Err(error.to_string())

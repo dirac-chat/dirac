@@ -1844,8 +1844,8 @@ const run = async () => {
     await waitFor(`[data-room-id="${talk}"]`);
     // The app of this run talks to the server first.
     before = daemon.notifications.length;
-    await mentionMe('after the restart');
-    await newNotification(before);
+    const currentEvent = await mentionMe('after the restart');
+    const beforeStall = await newNotification(before);
     daemon.stall(true);
     await mentionMe('to a server that never answers');
     await eventually(() => daemon.stalled.includes('Notify') || undefined, {
@@ -1865,11 +1865,17 @@ const run = async () => {
     const gaveUp = await invoke('show_notification', {
       account: me.userId,
       roomId: talk,
-      eventId: mention,
+      eventId: currentEvent,
     });
     assert.equal(gaveUp.ok, false, JSON.stringify(gaveUp));
+    assert.match(gaveUp.failure, /notification server does not answer/);
     assert.ok(Date.now() - askedAt < 8000, `the request took ${Date.now() - askedAt} ms`);
     daemon.stall(false);
+    daemon.click(beforeStall.id);
+    await eventually(() => js("return location.hash.includes('/inbox/notifications') || null"), {
+      ...PATIENCE,
+      what: 'the original notification to still open the inbox after the daemon recovers',
+    });
   }
 };
 
