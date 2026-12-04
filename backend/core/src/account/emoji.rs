@@ -18,7 +18,9 @@
 //! journals; the homeserver reads none of them. A device writes only with
 //! the key of the backup the account uses now, and keeps its journal to
 //! itself while it has none. A device that is gone has its journal taken
-//! over by another, which keeps what it learned and empties it.
+//! over by another, which keeps what it learned in its own. The gone
+//! device's journal stays as it is: a device that comes back under the same
+//! ID loses nothing it wrote meanwhile, and the copies count once.
 //!
 //! Journals are bounded: each drops its oldest changes, of any kind, when
 //! it is full, and moves its floor past them. Changes at or before the
@@ -562,9 +564,6 @@ struct Journal {
     device: String,
     floor: Floor,
     ops: Vec<Op>,
-    /// Its encrypted data as the account's data has it, to tell whether it
-    /// changed since.
-    data: Value,
 }
 
 /// What a device's journal in the account's data is to this device.
@@ -1085,6 +1084,22 @@ impl State {
         gone
     }
 
+    /// Takes over the journals of the devices that are gone: what they
+    /// learned goes into this device's journal. Theirs stay as they are.
+    /// Says whether this device's journal changed.
+    fn take_over(&mut self, devices: &HashSet<String>, now: u64) -> bool {
+        let gone: Vec<Journal> = self
+            .gone(devices, now)
+            .iter()
+            .filter_map(|device| self.others.get(device).cloned())
+            .collect();
+        let mut changed = false;
+        for journal in &gone {
+            changed |= self.adopt(journal, now);
+        }
+        changed
+    }
+
     /// Takes the changes of a journal into this device's own.
     fn adopt(&mut self, journal: &Journal, now: u64) -> bool {
         let known: HashSet<String> = self.own.iter().map(|op| op.id.clone()).collect();
@@ -1345,7 +1360,6 @@ fn read_journal(key: Option<&BackupDecryptionKey>, device: &str, content: &Value
             device: device.to_owned(),
             floor: serde_json::from_value(value.get("floor")?.clone()).unwrap_or_default(),
             ops: read_ops(&value),
-            data: data.clone(),
         })
     };
     read().map_or(Read::Unreadable, Read::Journal)
@@ -1651,19 +1665,6 @@ impl Active {
         changed
     }
 
-    /// A device's journal as the homeserver has it now.
-    async fn fetch_journal(&self, device: &str) -> Result<Option<Value>> {
-        Ok(self
-            .client
-            .account()
-            .fetch_account_data(GlobalAccountDataEventType::from(
-                journal_type(device).as_str(),
-            ))
-            .await
-            .context("reading the emoji usage")?
-            .and_then(|raw| raw_value(&raw)))
-    }
-
     async fn put_journal(&self, device: &str, content: &Value) -> Result<()> {
         self.client
             .account()
@@ -1708,10 +1709,11 @@ impl Active {
         Ok(true)
     }
 
-    /// Takes over the journals of devices that are gone, and empties them:
-    /// what those devices learned stays, in this device's journal, which is
-    /// written first. Asks for the account's devices at most every
-    /// `DEVICES_EVERY_MS`.
+    /// Takes over the journals of devices that are gone: what those devices
+    /// learned stays, in this device's journal, which is written as any
+    /// change of it. Their journals are never written: a device that comes
+    /// back under the same ID may be writing its own again. Asks for the
+    /// account's devices at most every `DEVICES_EVERY_MS`.
     async fn take_over_gone(&self) -> Result<()> {
         let now = now_ms();
         {
@@ -1720,10 +1722,6 @@ impl Active {
                 return Ok(());
             }
             state.devices_checked = Some(now);
-        }
-        // What is taken over must be written before theirs go.
-        if self.write_key().await.is_none() {
-            return Ok(());
         }
         let devices: HashSet<String> = self
             .client
@@ -1734,39 +1732,7 @@ impl Active {
             .iter()
             .map(|device| device.device_id.to_string())
             .collect();
-        let gone: Vec<Journal> = {
-            let mut state = self.emoji.state.lock().unwrap();
-            let gone = state.gone(&devices, now);
-            gone.iter()
-                .filter_map(|device| state.others.get(device).cloned())
-                .collect()
-        };
-        if gone.is_empty() {
-            self.store_journal().await;
-            return Ok(());
-        }
-        {
-            let mut state = self.emoji.state.lock().unwrap();
-            for journal in &gone {
-                state.adopt(journal, now);
-            }
-        }
-        self.store_journal().await;
-        if !self.write_journal().await? {
-            return Ok(());
-        }
-        for journal in gone {
-            // Only as it was read.
-            let now_there = self.fetch_journal(&journal.device).await?;
-            if !still_as_read(now_there.as_ref(), &journal) {
-                continue;
-            }
-            self.put_journal(&journal.device, &json!({})).await?;
-            let mut state = self.emoji.state.lock().unwrap();
-            state.others.remove(&journal.device);
-            state.journals.remove(&journal.device);
-            state.missing.remove(&journal.device);
-        }
+        self.emoji.state.lock().unwrap().take_over(&devices, now);
         self.store_journal().await;
         Ok(())
     }
@@ -1782,12 +1748,6 @@ impl Active {
         let state = self.emoji.state.lock().unwrap();
         state.dirty || (Some(&key) != state.written_with.as_ref() && !state.own.is_empty())
     }
-}
-
-/// Whether a journal is still in the account's data as it was read: the
-/// same encrypted data, vector and MAC included.
-fn still_as_read(now_there: Option<&Value>, journal: &Journal) -> bool {
-    now_there.and_then(|content| content.get("data")) == Some(&journal.data)
 }
 
 /// Searches the account's data for journals: a sync request of its own,
@@ -2324,7 +2284,6 @@ mod tests {
             device: device.to_owned(),
             floor,
             ops,
-            data: json!({ "ciphertext": format!("ciphertext of {device}") }),
         }
     }
 
@@ -2486,7 +2445,6 @@ mod tests {
             panic!("the journal opens");
         };
         assert_eq!(journal.ops.len(), 1);
-        assert_eq!(&journal.data, &content["data"]);
         // Moved to another device's type, read with another key or none,
         // or naming another device inside: not a journal.
         assert!(matches!(
@@ -2513,20 +2471,42 @@ mod tests {
     }
 
     #[test]
-    fn a_gone_journal_is_emptied_only_as_it_was_read() {
-        let gone = Journal {
-            device: "GONE".to_owned(),
-            floor: Floor::default(),
-            ops: vec![],
-            data: json!({ "iv": "AAAA", "ciphertext": "BBBB", "mac": "CCCC" }),
-        };
-        let there = json!({ "data": { "iv": "AAAA", "ciphertext": "BBBB", "mac": "CCCC" } });
-        assert!(still_as_read(Some(&there), &gone));
-        // Written again since, with the same ciphertext under another vector.
-        let rewritten = json!({ "data": { "iv": "DDDD", "ciphertext": "BBBB", "mac": "EEEE" } });
-        assert!(!still_as_read(Some(&rewritten), &gone));
-        assert!(!still_as_read(Some(&json!({})), &gone));
-        assert!(!still_as_read(None, &gone));
+    fn a_device_that_returns_keeps_its_journal() {
+        let now = 100 * DAY_MS;
+        let mut state = State::default();
+        let first = vec![add("$g1", now - 5, "$g1", Kind::Message, &["🦉"])];
+        assert!(!state.take_journal(
+            "BACK",
+            Read::Journal(journal("BACK", Floor::default(), first)),
+            "MINE",
+            now,
+        ));
+        // Away from the account's devices for a day: taken over, and its
+        // journal kept as it is.
+        let devices: HashSet<String> = ["MINE".to_owned()].into();
+        assert!(!state.take_over(&devices, now));
+        assert!(state.take_over(&devices, now + DAY_MS));
+        assert!(state.own.iter().any(|op| op.id == "$g1"));
+        assert!(state.others.contains_key("BACK"));
+        assert!(state.journals.contains("BACK"));
+        // Back under the same ID, it wrote more: that is read, and nothing
+        // counts twice.
+        let later = vec![
+            add("$g1", now - 5, "$g1", Kind::Message, &["🦉"]),
+            add("$g2", now + DAY_MS + 5, "$g2", Kind::Message, &["🐝"]),
+        ];
+        assert!(!state.take_journal(
+            "BACK",
+            Read::Journal(journal("BACK", Floor::default(), later)),
+            "MINE",
+            now + DAY_MS + 10,
+        ));
+        let mut keys = message_keys(&state, now + DAY_MS + 10);
+        keys.sort();
+        assert_eq!(keys, ["🐝", "🦉"]);
+        let back: HashSet<String> = ["MINE".to_owned(), "BACK".to_owned()].into();
+        assert!(!state.take_over(&back, now + 2 * DAY_MS));
+        assert_eq!(state.others["BACK"].ops.len(), 2);
     }
 
     #[test]
