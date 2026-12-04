@@ -2811,6 +2811,129 @@ async fn a_new_device_is_verified_by_another() {
     );
     second.unsubscribe(second_session);
 
+    // A device signs out while its confirmation of the emoji, the last
+    // step, is on its way to the first, which confirmed already: the first
+    // does not verify it, and the device that signs in next in the same app
+    // holds nothing of that verification: no verification shown, no trust,
+    // no secrets.
+    let gate = UploadGate::start(&homeserver).await;
+    let with_keys = first.replica(devices)
+        .keyed
+        .values()
+        .filter(|d| d["hasKeys"] == true)
+        .count();
+    let fifth_dir = data_dir("verify-fifth");
+    let fifth_backend = start(&fifth_dir).await;
+    let mut fifth = Ui::connect(&fifth_backend);
+    assert_eq!(login(&mut fifth, &gate.url, account).await, ivan);
+    let fifth_flow = fifth
+        .subscribe::<p::VerificationStream>(Some(&ivan), Empty {})
+        .await;
+    first
+        .wait(devices, "the first to list the device that signs out", |r| {
+            (r.keyed.values().filter(|d| d["hasKeys"] == true).count() > with_keys)
+                .then_some(())
+        })
+        .await;
+    let shown_before = first.replica(first_flow).value["flowId"].clone();
+    fifth
+        .request::<p::VerificationRequest>(Some(&ivan), RequestVerificationParams::default())
+        .await;
+    let leaving = first
+        .wait(first_flow, "the request of the device that signs out", |r| {
+            (r.value["phase"] == "requested"
+                && r.value["incoming"] == true
+                && r.value["flowId"] != shown_before)
+                .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+    let leaving_flow = || VerificationParams {
+        flow_id: leaving.clone(),
+    };
+    first
+        .request::<p::VerificationAccept>(
+            Some(&ivan),
+            AcceptVerificationParams {
+                flow_id: leaving.clone(),
+                can_scan: false,
+            },
+        )
+        .await;
+    first
+        .wait(first_flow, "emoji with the device that signs out", emojis)
+        .await;
+    fifth
+        .wait(fifth_flow, "emoji before signing out", emojis)
+        .await;
+    first
+        .request::<p::VerificationConfirm>(Some(&ivan), leaving_flow())
+        .await;
+    fifth.pump(std::time::Duration::from_secs(2)).await;
+    gate.hold_verification(true);
+    let confirming = fifth.start::<p::VerificationConfirm>(Some(&ivan), leaving_flow());
+    gate.wait_verification_held(1).await;
+    fifth.request::<p::AuthLogout>(Some(&ivan), Empty {}).await;
+    let _ = fifth.answer::<p::VerificationConfirm>(confirming).await;
+    gate.hold_verification(false);
+    assert_eq!(login(&mut fifth, &gate.url, account).await, ivan);
+    let fifth_session = fifth
+        .subscribe::<p::SessionStream>(Some(&ivan), Empty {})
+        .await;
+    fifth
+        .wait(fifth_session, "the new session to be unverified", |r| {
+            ready(r, "incomplete", false)
+        })
+        .await;
+    let fifth_flow = fifth
+        .subscribe::<p::VerificationStream>(Some(&ivan), Empty {})
+        .await;
+    let mut waited = std::time::Duration::ZERO;
+    while waited < std::time::Duration::from_secs(5) {
+        first.pump(std::time::Duration::from_millis(500)).await;
+        fifth.pump(std::time::Duration::from_millis(500)).await;
+        waited += std::time::Duration::from_secs(1);
+        assert_ne!(
+            first.replica(first_flow).value["phase"],
+            "done",
+            "the first verified the device that signed out"
+        );
+    }
+    let shown = &fifth.replica(fifth_flow).value;
+    assert!(
+        shown.is_null() || shown["flowId"] != leaving.as_str(),
+        "the new session shows the old verification: {shown}"
+    );
+    assert_eq!(fifth.replica(fifth_session).value["verified"], false);
+    let fifth_status = fifth
+        .request::<p::CryptoBackupInfo>(Some(&ivan), Empty {})
+        .await;
+    assert_ne!(
+        fifth_status.key_matches,
+        Some(true),
+        "the new session holds the backup's key"
+    );
+    // The first waits for an answer that never comes, until the user gives
+    // up on it.
+    first
+        .request::<p::VerificationCancel>(
+            Some(&ivan),
+            CancelVerificationParams {
+                flow_id: leaving.clone(),
+                mismatch: false,
+            },
+        )
+        .await;
+    first
+        .wait(first_flow, "the first to end the verification", |r| {
+            (r.value["flowId"] == leaving.as_str() && r.value["phase"] == "cancelled").then_some(())
+        })
+        .await;
+    fifth.request::<p::AuthLogout>(Some(&ivan), Empty {}).await;
+    drop(fifth);
+    fifth_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&fifth_dir);
+
     // A request still waiting for its answer when its device logs out goes
     // with the account: what follows it holds the client.
     second
@@ -10407,6 +10530,10 @@ struct UploadGate {
     /// Whether the backup key's secret is refused when a client saves it to
     /// recovery.
     backup_key_refused: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether verification messages to devices wait before they are
+    /// passed, and how many waited so far.
+    verification_held: tokio::sync::watch::Sender<bool>,
+    verification_waited: tokio::sync::watch::Sender<u32>,
 }
 
 impl UploadGate {
@@ -10432,6 +10559,8 @@ impl UploadGate {
             syncs_held: tokio::sync::watch::channel(false).0,
             sends_held: tokio::sync::watch::channel(false).0,
             backup_key_refused: Default::default(),
+            verification_held: tokio::sync::watch::channel(false).0,
+            verification_waited: tokio::sync::watch::channel(0).0,
         };
         let relay = gate.clone();
         tokio::spawn(async move {
@@ -10490,6 +10619,21 @@ impl UploadGate {
     /// the held ones through.
     fn hold_sends(&self, held: bool) {
         self.sends_held.send_replace(held);
+    }
+
+    /// Holds verification messages to devices back, or lets them and the
+    /// held ones through.
+    fn hold_verification(&self, held: bool) {
+        self.verification_held.send_replace(held);
+    }
+
+    /// Waits until `count` verification messages have been held in all.
+    async fn wait_verification_held(&self, count: u32) {
+        let mut waited = self.verification_waited.subscribe();
+        tokio::time::timeout(support::PATIENCE, waited.wait_for(|n| *n >= count))
+            .await
+            .expect("verification messages to be held")
+            .expect("the gate");
     }
 
     fn passed(&self) -> u32 {
@@ -10580,6 +10724,15 @@ impl UploadGate {
             let mut held = self.sends_held.subscribe();
             if held.wait_for(|held| !*held).await.is_err() {
                 return Ok(());
+            }
+        }
+        if line.starts_with(b"PUT ") && has(b"/sendToDevice/m.key.verification.") {
+            let mut held = self.verification_held.subscribe();
+            if *held.borrow_and_update() {
+                self.verification_waited.send_modify(|n| *n += 1);
+                if held.wait_for(|held| !*held).await.is_err() {
+                    return Ok(());
+                }
             }
         }
         let mut server = tokio::net::TcpStream::connect(upstream).await?;
