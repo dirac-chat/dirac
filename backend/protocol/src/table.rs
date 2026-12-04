@@ -263,10 +263,11 @@ commands! {
     "timeline.sendAttachment" => TimelineSendAttachment(SendAttachmentParams) -> Sent, Account;
     /// Sends an edit of a message past the room's send queue and answers
     /// with what the homeserver said: the edit's event ID, or its refusal or
-    /// a network failure as the error. The request is tried up to three
-    /// times, with one transaction ID; nothing is kept to try again after,
-    /// and the timeline shows the edit once it comes back from the
-    /// homeserver. A message still in the queue is changed there instead. An
+    /// a network failure as the error. On desktop and Android the request
+    /// is tried up to three times, with one transaction ID and the client's
+    /// request timeout; on the web it is sent once, with no timeout of its
+    /// own. Nothing is kept to try again after, and the timeline shows the
+    /// edit once it comes back from the homeserver. A message still in the queue is changed there instead. An
     /// edit of a message that is still being sent waits up to 30 s for it,
     /// and one made before this run's first sync waits for it as long. A
     /// deleted message is not edited (`bad_request`).
