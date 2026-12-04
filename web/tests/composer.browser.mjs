@@ -1229,6 +1229,13 @@ const run = async (page) => {
   await farRow.click({ button: 'right', ...PATIENCE });
   await mobile.getByText('Edit Message', { exact: true }).click(PATIENCE);
   await editingShown.waitFor(PATIENCE);
+  const stickerWhileEditing = await nextSent(async () => {
+    await mobile.getByRole('button', { name: 'Stickers', exact: true }).click();
+    await mobile.getByRole('button', { name: 'a plank emoji', exact: true }).click(PATIENCE);
+  });
+  assert.equal(stickerWhileEditing.type, 'm.sticker');
+  assert.equal(stickerWhileEditing.content['m.relates_to'], undefined);
+  assert.ok(await editingShown.isVisible());
   const queuedShare = 'https://example.org/cancelled-edit';
   await shareOnPhone(queuedShare);
   assert.ok(!(await mobileComposer.innerText()).includes(queuedShare));

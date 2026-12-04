@@ -325,7 +325,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         const threadId = threadFor(reply);
         const view = sendView.current;
         const navigate = () => {
-          if (sendView.current === view) onSent?.(threadId);
+          if (!editing && sendView.current === view) onSent?.(threadId);
         };
         // A submission already waiting behind another entry can open its
         // destination at once. A direct submission waits for queue acceptance.
@@ -346,7 +346,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         });
         if (waiting) queueMicrotask(navigate);
       },
-      [jotaiStore, roomId, threadRootId, threadFor, setOutbox, onSent]
+      [jotaiStore, roomId, threadRootId, threadFor, setOutbox, onSent, editing]
     );
     // Same limit (and same `>=` comparison) the upload card uses for its
     // `fileSizeExceeded` error and "Compress to send" rescue.
@@ -1093,17 +1093,17 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       label: string,
       image?: PackImageReader
     ): boolean => {
-      if (editing) return false;
+      const reply = editing ? undefined : replyDraft;
       const content = buildStickerSend(
         { body: image?.body || label || shortcode, url: mxc, info: image?.info ?? {} },
-        replyDraft,
+        reply,
         ownUserId
       );
       const send = () => {
-        sendMessage(content as Record<string, JsonValue>, replyDraft, 'm.sticker');
-        setReplyDraft(undefined);
+        sendMessage(content as Record<string, JsonValue>, reply, 'm.sticker');
+        if (!editing) setReplyDraft(undefined);
       };
-      const target = threadFor(replyDraft);
+      const target = threadFor(reply);
       if (inlineEmoji && target && target !== threadRootId) {
         const view = sendView.current;
         navigateAfterModalHistory(() => {
