@@ -3147,3 +3147,60 @@ async fn a_marker_on_a_reply_with_nothing_before_it_has_no_place() {
         None
     );
 }
+
+/// A timeline of a room is never built while a page of the room's history
+/// for the counts is under way, and one built before that page knows it
+/// came: the counts' pages of the room are counted, and building waits for
+/// the page to end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_timeline_is_built_between_the_counts_pages_and_knows_of_them() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    let room_id = lab.room_id.clone();
+    let pacer = lab.book.pacer().clone();
+    // Built before any page.
+    let (building, before) = pacer.building(&room_id).await;
+    drop(building);
+    assert_eq!(before, 0);
+    lab.slow_endless_history(Duration::from_secs(2)).await;
+    let two = lab.message("$two");
+    lab.sync_with(vec![two], (1, 0), Some("gap"), None).await;
+    assert!(lab.count().await.behind);
+    let (cache, _handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
+    let pagination = cache.pagination();
+    let mut status = pagination.status();
+    let paginating = tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(status.get(), PaginationStatus::Paginating) {
+            status.next().await;
+        }
+    })
+    .await;
+    assert!(paginating.is_ok(), "no page under way");
+    // A timeline built now waits for the page.
+    let started = std::time::Instant::now();
+    let (building, after) = pacer.building(&room_id).await;
+    assert!(
+        !matches!(status.get(), PaginationStatus::Paginating),
+        "built while a page was under way"
+    );
+    assert!(started.elapsed() > Duration::from_millis(500));
+    assert!(after > before, "the page was not counted");
+    // And no page starts while it is built.
+    let pages = pacer.pages_of(&room_id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(pacer.pages_of(&room_id), pages);
+    assert!(!matches!(status.get(), PaginationStatus::Paginating));
+    drop(building);
+    lab.book.stop();
+}

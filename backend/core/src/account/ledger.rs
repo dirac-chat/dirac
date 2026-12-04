@@ -750,6 +750,10 @@ pub(crate) struct Pacer {
     /// with how many views it has, and what wakes its worker when the last
     /// one ends.
     viewed: Mutex<HashMap<OwnedRoomId, (u32, Arc<tokio::sync::Notify>)>>,
+    /// Each room's turn to page its history for the counts or to build a
+    /// timeline of it, never both at once, with how many pages the counts
+    /// fetched of it (`Pacer::building`).
+    paging: Mutex<HashMap<OwnedRoomId, Paging>>,
     /// Where a room the user closed is announced, to be counted again.
     closed: broadcast::Sender<OwnedRoomId>,
 }
@@ -825,6 +829,7 @@ impl Pacer {
             at_once: CHASES_AT_ONCE,
             running: Mutex::default(),
             viewed: Mutex::default(),
+            paging: Mutex::default(),
             closed,
             open: watch::channel(true).0,
             settled: watch::channel(false).0,
@@ -894,6 +899,47 @@ impl Pacer {
             .or_insert_with(|| (0, Arc::default()))
             .0 += 1;
         Viewing(self.clone(), room_id.to_owned())
+    }
+
+    /// Waits until no page of the room's history for the counts is under
+    /// way, and keeps one from starting while the returned guard lives;
+    /// with how many the counts fetched so far. A timeline built before the
+    /// counts fetched a page of its room is built again (`Active::timeline`):
+    /// one that took in pages it did not ask for was seen to show the "New
+    /// messages" line in the middle of the new messages, and to open there.
+    pub async fn building(&self, room_id: &RoomId) -> (tokio::sync::OwnedMutexGuard<()>, u64) {
+        let lock = self.paging_lock(room_id);
+        let guard = lock.lock_owned().await;
+        (guard, self.pages_of(room_id))
+    }
+
+    /// How many pages of the room's history the counts fetched.
+    pub fn pages_of(&self, room_id: &RoomId) -> u64 {
+        self.paging
+            .lock()
+            .unwrap()
+            .get(room_id)
+            .map_or(0, |(_, pages)| *pages)
+    }
+
+    /// The room's turn to page its history for the counts, counted as a
+    /// page fetched.
+    async fn paging_turn(&self, room_id: &RoomId) -> tokio::sync::OwnedMutexGuard<()> {
+        let guard = self.paging_lock(room_id).lock_owned().await;
+        if let Some((_, pages)) = self.paging.lock().unwrap().get_mut(room_id) {
+            *pages += 1;
+        }
+        guard
+    }
+
+    fn paging_lock(&self, room_id: &RoomId) -> Arc<tokio::sync::Mutex<()>> {
+        self.paging
+            .lock()
+            .unwrap()
+            .entry(room_id.to_owned())
+            .or_default()
+            .0
+            .clone()
     }
 
     fn viewed(&self, room_id: &RoomId) -> bool {
@@ -1050,6 +1096,10 @@ impl Drop for Slot {
         self.0.changed.notify_one();
     }
 }
+
+/// A room's turn to page its history or build a timeline, with how many
+/// pages the counts fetched of it; see `Pacer::building`.
+type Paging = (Arc<tokio::sync::Mutex<()>>, u64);
 
 /// A room the user has open; see `Pacer::viewing`.
 pub(crate) struct Viewing(Arc<Pacer>, OwnedRoomId);
@@ -1352,6 +1402,11 @@ async fn work(ctx: WorkerCtx, mut wanted: watch::Receiver<Option<Want>>) {
         if wanted.has_changed().unwrap_or(true) || pacer.viewed(&room_id) {
             continue;
         }
+        // No timeline of the room is built while the page is under way.
+        let paging = pacer.paging_turn(&room_id).await;
+        if pacer.viewed(&room_id) {
+            continue;
+        }
         // The call counts before it can reach the homeserver. The SDK
         // fetches the page again by itself when a sync replaced the place
         // it was to go; each try that shows counts too.
@@ -1387,6 +1442,7 @@ async fn work(ctx: WorkerCtx, mut wanted: watch::Receiver<Option<Want>>) {
         budget.pages = budget.pages.saturating_add(retries);
         // The place for a page under way goes back now: not held through a
         // wait after a failure.
+        drop(paging);
         drop(slot);
         match page {
             // Read elsewhere meanwhile, up to what is held: the page, and
