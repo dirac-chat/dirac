@@ -10,8 +10,6 @@ import NotificationSound from '../../../../public/sound/notification.ogg';
 import InviteSound from '../../../../public/sound/invite.ogg';
 import { notificationPermission, setFavicon } from '../../utils/dom';
 import {
-  onShellNotificationClick,
-  setShellNotificationsEnabled,
   setUnreadBadge,
   shellNotifications,
   showShellInviteNotification,
@@ -140,29 +138,6 @@ const notificationFailed = (error: unknown) => {
   // eslint-disable-next-line no-console
   console.error('showing a notification failed:', error);
 };
-
-/**
- * The notifications the desktop app shows itself: it learns whether the user
- * wants them, and a click on one opens what a click on the page's own
- * notification opens, for the account the page shows.
- */
-function ShellNotifications() {
-  const navigate = useNavigate();
-  const account = useAccount();
-  const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
-  useEffect(() => {
-    if (!shellNotifications()) return;
-    setShellNotificationsEnabled(showNotifications).catch(notificationFailed);
-  }, [showNotifications]);
-  useEffect(() => {
-    if (!shellNotifications()) return undefined;
-    return onShellNotificationClick((click) => {
-      if (click.account !== account) return;
-      navigate(click.opens === 'invites' ? getInboxInvitesPath() : getInboxNotificationsPath());
-    });
-  }, [navigate, account]);
-  return null;
-}
 
 function InviteNotifications() {
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -384,7 +359,6 @@ export function ClientNonUIFeatures() {
       <FaviconUpdater />
       <InviteNotifications />
       <MessageNotifications />
-      <ShellNotifications />
     </>
   );
 }

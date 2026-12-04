@@ -346,6 +346,8 @@ const serve = async (socket, markup) => {
   let serial = 0;
   let lastId = 0;
   let stalled = false;
+  let clickNext = false;
+  let refuseNext = false;
   const calls = new Map();
   const notifications = [];
   const closed = [];
@@ -359,6 +361,28 @@ const serve = async (socket, markup) => {
   const send = (bytes) => socket.write(bytes);
   const signal = (member, signature, body) =>
     send(encode(SIGNAL, nextSerial(), { path: PATH, interface: NAME, member }, signature, body));
+
+  const click = (id) => {
+    signal('ActivationToken', 'us', [id, `dirac-test-token-${id}`]);
+    signal('ActionInvoked', 'us', [id, 'default']);
+    signal('NotificationClosed', 'uu', [id, 2]);
+  };
+  const errorReply = (call, name, message) => {
+    if (call.flags & NO_REPLY_EXPECTED) return;
+    send(
+      encode(
+        ERROR,
+        nextSerial(),
+        {
+          error: name,
+          replySerial: call.serial,
+          destination: call.sender,
+        },
+        's',
+        [message]
+      )
+    );
+  };
 
   const answer = (call) => {
     if (stalled) {
@@ -379,6 +403,11 @@ const serve = async (socket, markup) => {
     };
     switch (call.member) {
       case 'Notify': {
+        if (refuseNext) {
+          refuseNext = false;
+          errorReply(call, 'org.freedesktop.DBus.Error.Failed', 'refused by the test');
+          return;
+        }
         const [appName, replacesId, icon, summary, body, actions, hints, timeout] = call.body;
         lastId += 1;
         const id = replacesId || lastId;
@@ -394,6 +423,10 @@ const serve = async (socket, markup) => {
           timeout,
           sender: call.sender,
         });
+        if (clickNext) {
+          clickNext = false;
+          click(id);
+        }
         reply('u', [id]);
         return;
       }
@@ -412,20 +445,7 @@ const serve = async (socket, markup) => {
         reply();
         return;
       default:
-        if (call.flags & NO_REPLY_EXPECTED) return;
-        send(
-          encode(
-            ERROR,
-            nextSerial(),
-            {
-              error: 'org.freedesktop.DBus.Error.UnknownMethod',
-              replySerial: call.serial,
-              destination: call.sender,
-            },
-            's',
-            [`no method ${call.member}`]
-          )
-        );
+        errorReply(call, 'org.freedesktop.DBus.Error.UnknownMethod', `no method ${call.member}`);
     }
   };
 
@@ -494,11 +514,14 @@ const serve = async (socket, markup) => {
     closed,
     stalled: stalledCalls,
     /** Clicks the notification `id`, as its default action. */
-    click: (id) => {
-      // A server of version 1.2 hands over an activation token first.
-      signal('ActivationToken', 'us', [id, `dirac-test-token-${id}`]);
-      signal('ActionInvoked', 'us', [id, 'default']);
-      signal('NotificationClosed', 'uu', [id, 2]);
+    click,
+    /** Clicks the next notification before replying to Notify. */
+    clickOnNext: () => {
+      clickNext = true;
+    },
+    /** Refuses the next Notify without changing the existing notification. */
+    refuseOnNext: () => {
+      refuseNext = true;
     },
     /** Stops answering calls, or answers them again. */
     stall: (on) => {

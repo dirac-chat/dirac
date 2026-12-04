@@ -49,8 +49,16 @@ import { pickActiveAccount } from '../../state/backend';
 import { removeAccount } from '../../utils/accountRemoval';
 import { makeMediaClient } from '../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
-import { getHomePath, getLoginPath } from '../pathUtils';
+import { getHomePath, getInboxInvitesPath, getInboxNotificationsPath, getLoginPath } from '../pathUtils';
 import { getLastActivePath } from '../lastActivePath';
+import { useSetting } from '../../state/hooks/settings';
+import { settingsAtom } from '../../state/settings';
+import {
+  onShellNotificationClick,
+  setShellNotificationsEnabled,
+  shellNotifications,
+  type ShellNotificationClick,
+} from '../../utils/desktop';
 import { deleteAfterLoginRedirectPath } from '../afterLoginRedirectPath';
 import { isModalHistoryEntry } from '../../hooks/useModalHistoryClose';
 import { AccountSummary } from '../../../backend/protocol.gen';
@@ -295,6 +303,52 @@ function ClientSession({ children }: { children: ReactNode }) {
   );
 }
 
+function useShellNotifications(active: AccountSummary | undefined) {
+  const backend = useAppBackend();
+  const navigate = useNavigate();
+  const [enabled] = useSetting(settingsAtom, 'showNotifications');
+  const [clicked, setClicked] = useState<ShellNotificationClick>();
+  const account = active?.account;
+
+  useEffect(() => {
+    if (!shellNotifications()) return;
+    setShellNotificationsEnabled(enabled).catch(reportNotificationError);
+  }, [enabled]);
+
+  useEffect(() => {
+    if (!shellNotifications()) return undefined;
+    let latest = 0;
+    const unlisten = onShellNotificationClick((click) => {
+      latest += 1;
+      const attempt = latest;
+      const select =
+        account === click.account
+          ? Promise.resolve()
+          : backend.client.request('accounts.setActive', { account: click.account });
+      select.then(() => {
+        if (attempt !== latest) return;
+        backend.lastActive = click.account;
+        setClicked(click);
+      }, reportNotificationError);
+    });
+    return () => {
+      latest += 1;
+      unlisten();
+    };
+  }, [account, backend]);
+
+  useEffect(() => {
+    if (!clicked || clicked.account !== account) return;
+    navigate(clicked.opens === 'invites' ? getInboxInvitesPath() : getInboxNotificationsPath());
+    setClicked(undefined);
+  }, [account, clicked, navigate]);
+}
+
+function reportNotificationError(error: unknown) {
+  // eslint-disable-next-line no-console
+  console.error('could not use a system notification:', error);
+}
+
 type ClientRootProps = {
   children: ReactNode;
 };
@@ -357,6 +411,7 @@ export function ClientRoot({ children }: ClientRootProps) {
   const backend = useAppBackend();
   const accounts = useStreamItems('accounts', {}, undefined);
   const active = pickActiveAccount(accounts, backend.lastActive);
+  useShellNotifications(active);
   const account = active?.account;
   const { key: locationKey } = useLocation();
   const [accountRoute, setAccountRoute] = useState<{ account?: string; previousKey?: string }>({

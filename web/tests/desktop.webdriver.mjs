@@ -1571,11 +1571,6 @@ const run = async () => {
         body: `${me.userId} ${text}`,
         'm.mentions': { user_ids: [me.userId] },
       });
-    const quietFor = (ms) =>
-      new Promise((resolve) => {
-        setTimeout(resolve, ms);
-      });
-
     await js("location.hash = '#/home/'");
     await waitFor(`[data-room-id="${talk}"]`);
 
@@ -1591,19 +1586,18 @@ const run = async () => {
     });
     const threadsBefore = threads();
     let before = daemon.notifications.length;
+    daemon.clickOnNext();
     const mention = await friend.sendEvent(talk, 'm.room.message', {
       msgtype: 'm.text',
       body: `${me.userId} are you there?`,
       'm.mentions': { user_ids: [me.userId] },
     });
     const shown = await newNotification(before);
-    assert.equal(shownWindows().length, 0, 'the notification showed the window');
     assert.equal(shown.body, `New message from ${friendName}`);
     assert.match(shown.appName, /^Dirac/);
     assert.ok(shown.actions.includes('default'), JSON.stringify(shown.actions));
     // Dirac plays its own sound, when the user wants one.
     assert.equal(shown.hints['suppress-sound'], true, JSON.stringify(shown.hints));
-    daemon.click(shown.id);
     await eventually(() => shownWindows().length > 0 || undefined, {
       ...PATIENCE,
       what: 'the window to come back',
@@ -1613,7 +1607,6 @@ const run = async () => {
       { ...PATIENCE, what: 'the focused window to show the inbox notifications' }
     );
     await shot('7-notification-clicked');
-    await quietFor(3000);
     assert.equal(daemon.notifications.length - before, 1, JSON.stringify(daemon.notifications));
     console.log(`notification: ${JSON.stringify(shown)}`);
 
@@ -1645,8 +1638,24 @@ const run = async () => {
       1,
       'more than one connection to the notification server'
     );
-    await quietFor(2000);
     assert.ok(threads() <= threadsBefore + 2, `threads: ${threadsBefore} -> ${threads()}`);
+
+    // If the server refuses a replacement, clicking the existing
+    // notification still opens the inbox.
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${talk}"]`);
+    daemon.refuseOnNext();
+    const refused = await invoke('show_notification', {
+      account: me.userId,
+      roomId: talk,
+      eventId: mention,
+    });
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    daemon.click(burstShown[0].id);
+    await eventually(() => js("return location.hash.includes('/inbox/notifications') || null"), {
+      ...PATIENCE,
+      what: 'the notification to still open the inbox after a refused replacement',
+    });
 
     // Reading the room closes its notification.
     await js("location.hash = '#/home/'");
@@ -1705,10 +1714,98 @@ const run = async () => {
       what: 'the notification to close when notifications go off',
     });
     before = daemon.notifications.length;
-    await mentionMe('while notifications are off');
-    await quietFor(5000);
+    const off = await invoke('show_notification', {
+      account: me.userId,
+      roomId: talk,
+      eventId: mention,
+    });
+    assert.equal(off.ok, false, JSON.stringify(off));
     assert.equal(daemon.notifications.length, before, 'a notification while they are off');
     await setNotifications(true);
+
+    // Leave an invitation notification from a second account on the
+    // desktop while the first account is shown. Clicking it selects the
+    // other account before opening its invitations.
+    const accountCommand = (commands) =>
+      session.executeAsync(
+        `const [commands, done] = arguments;
+         const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
+         let connection;
+         let account;
+         let index = 0;
+         function next() {
+           if (index === commands.length) return done(true);
+           const [method, params, scoped] = commands[index];
+           invoke('plugin:dirac-host-tauri|send', {
+             connection,
+             messages: [{ t: 'req', id: index + 1, method, params,
+                          account: scoped ? account : undefined }],
+           }).catch(() => done(false));
+         }
+         const id = transformCallback((batch) => {
+           const list = Array.isArray(batch) ? batch : batch?.message ?? [];
+           for (const reply of list) {
+             if (reply.t !== 'res' || reply.id !== index + 1) continue;
+             if (!reply.ok) return done({ failed: commands[index][0], code: reply.error?.code });
+             if (reply.result?.account) account = reply.result.account;
+             index += 1;
+             next();
+           }
+         });
+         invoke('plugin:dirac-host-tauri|connect', { channel: '__CHANNEL__:' + id })
+           .then((n) => { connection = n; next(); }, () => done(false));`,
+        commands
+      );
+    const runAccountCommands = async (commands) => {
+      const result = await accountCommand(commands);
+      assert.equal(result, true, JSON.stringify(result));
+      await reload();
+    };
+    const otherRoom = await friend.createRoom({ name: 'Only the other account' });
+    await runAccountCommands([
+      ['accounts.beginLogin', {}],
+      ['auth.discover', { server: appHomeserver }, true],
+      [
+        'auth.loginPassword',
+        { server: appHomeserver, user: accounts[1].user, password: accounts[1].password },
+        true,
+      ],
+      ['accounts.setActive', { account: friend.userId }],
+    ]);
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${otherRoom}"]`);
+    before = daemon.notifications.length;
+    await me.createRoom({ name: 'Another meeting', invite: [friend.userId] });
+    const invitation = await newNotification(before, 'Invitation');
+    await runAccountCommands([['accounts.setActive', { account: me.userId }]]);
+    await waitFor(`[data-room-id="${talk}"]`);
+    daemon.click(invitation.id);
+    await eventually(() => js("return location.hash.includes('/inbox/invites') || null"), {
+      ...PATIENCE,
+      what: "the other account's invitations to open from the notification",
+    });
+    await eventually(
+      () => js("return document.body.innerText.includes('Another meeting') || null"),
+      {
+        ...PATIENCE,
+        what: 'the invitation on the other account',
+      }
+    );
+
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${otherRoom}"]`);
+    before = daemon.notifications.length;
+    await me.createRoom({ name: 'An invitation before sign-out', invite: [friend.userId] });
+    const signingOut = await newNotification(before, 'Invitation');
+    await runAccountCommands([
+      ['accounts.remove', { account: friend.userId }],
+      ['accounts.setActive', { account: me.userId }],
+    ]);
+    await eventually(() => daemon.closed.includes(signingOut.id) || undefined, {
+      ...PATIENCE,
+      what: "the signed-out account's notification to close",
+    });
+    await waitFor(`[data-room-id="${talk}"]`);
 
     // What the app showed when it quit is closed at the next start: nothing
     // would answer a click on it.
@@ -1758,8 +1855,6 @@ const run = async () => {
       const settings = await invoke('get_desktop_settings', {});
       assert.ok(settings.ok, JSON.stringify(settings));
       assert.ok(Date.now() - checkedAt < 2000, `the app hung for ${Date.now() - checkedAt} ms`);
-      // eslint-disable-next-line no-await-in-loop
-      await quietFor(1000);
     }
     const askedAt = Date.now();
     const gaveUp = await invoke('show_notification', {

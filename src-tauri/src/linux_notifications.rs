@@ -634,6 +634,8 @@ impl LinuxNotifications {
                 .deserialize()?;
             let rule = zbus::MatchRule::builder()
                 .msg_type(zbus::message::Type::Signal)
+                .sender(BUS_NAME)
+                .path(OBJECT_PATH)
                 .interface(INTERFACE)
                 .build()?;
             let signals = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
@@ -687,7 +689,11 @@ impl LinuxNotifications {
         {
             Ok(Ok(reply)) => Ok(reply),
             Ok(Err(error)) => {
-                self.failed(false).await;
+                // A server can refuse to replace one notification while
+                // still sending actions for the previous one.
+                if !matches!(error, zbus::Error::MethodError(..)) {
+                    self.failed(false).await;
+                }
                 Err(error.to_string())
             }
             Err(_) => {
@@ -699,6 +705,18 @@ impl LinuxNotifications {
 
     async fn show(&self, app: &AppHandle, key: Key, title: &str, body: &str) -> Result<(), String> {
         let _turn = self.showing.lock().await;
+        if !self.enabled.load(Ordering::SeqCst) {
+            return Err("notifications are off".to_owned());
+        }
+        if !self
+            .known
+            .lock()
+            .unwrap()
+            .accounts
+            .contains_key(key.account())
+        {
+            return Err("the account is signed out".to_owned());
+        }
         let markup = self.bus(app).await?.markup;
         let replaces = self.live.lock().unwrap().replaces(&key).unwrap_or(0);
         let mut hints: HashMap<&str, zbus::Variant> = HashMap::new();
@@ -734,6 +752,7 @@ impl LinuxNotifications {
 
     /// Closes the notifications `matches` picks.
     async fn close(&self, app: &AppHandle, matches: impl Fn(&Key) -> bool) {
+        let _turn = self.showing.lock().await;
         let ids = self.live.lock().unwrap().take(matches);
         if ids.is_empty() {
             return;
@@ -824,6 +843,8 @@ async fn listen(app: AppHandle, mut signals: zbus::MessageStream) {
             continue;
         };
         let this = app.state::<LinuxNotifications>();
+        // An immediate click can arrive before Notify's reply was applied.
+        let _turn = this.showing.lock().await;
         match member.as_str() {
             "ActivationToken" => {
                 if let Ok((id, token)) = message.body().deserialize::<(u32, String)>() {

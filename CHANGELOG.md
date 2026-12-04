@@ -154,15 +154,14 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In the desktop and Android apps, a link or page that would take Dirac's window to another site no longer shows that site inside Dirac, where nothing tells you which site it is: Dirac opens it in your browser instead, as it does a link you click, and on the desktop asks first while "Warn Before Opening Links" is on. An embedded video's site is shown only inside its message, never as Dirac's whole window.
 - In the desktop app on Windows, every file you save from a message is marked as downloaded from the internet, also when you choose where to save it, so Windows asks before it runs one. Your Recovery Key and exported keys are not marked.
 - In the desktop app, a link clicked with Ctrl, Shift or the middle mouse button opens in your browser as a plain click does, asking first while "Warn Before Opening Links" is on. On Windows it used to open in a window of its own, without asking and without an address bar.
-- On Android, Back on the room list leaves Dirac, as on the first screen of any other app, instead of returning to the login page and from there to the room list again. Dirac stays ready in the background, as after Home, so nothing you changed just before is lost and it opens again where you left it. In a browser, Back after signing in no longer returns to the login page either.
 - On Android, Back on the room list leaves Dirac with one press, as on the first screen of any other app, instead of returning to the login page and from there to the room list again. Dirac stays in the background, as after Home, and opens again where you left it unless Android has closed it meanwhile. In a browser, Back after signing in no longer returns to the login page either.
-- On Android in landscape, the status bar and the camera cutout no longer cover the edges of the app.
+- On Android, the room list, dialogs and bottom sheets keep clear of the status bar, navigation bar and camera cutout, including in landscape.
 - Back after opening a space from a room returns to that room again, instead of to the page before it.
 - On a phone, picking a homeserver from the list on the login page no longer leaves the list behind for Back to come back to, even after signing in.
 - Back on the login page after signing out leaves Dirac, instead of going through the pages your account had open.
 - After single sign-on in a browser, Back no longer returns to the login pages or the homeserver's sign-in pages.
-- On Android, Dirac stops syncing half a minute after it goes to the background, which saves battery and data, and catches up as soon as you open it again.
-- The Linux desktop app shows notifications for new messages and invitations, also while its window is hidden in the tray, and follows Dirac's notification setting and sound. Clicking one shows Dirac's window again and opens your notifications or invitations; whether the window also comes to the front is up to your desktop. A room's notification goes away once you read the room.
+- On Android, Dirac stops syncing half a minute after it goes to the background, and catches up as soon as you open it again.
+- The Linux desktop app shows notifications for new messages and invitations, also while its window is hidden in the tray, and follows Dirac's notification setting and sound. Clicking one shows Dirac's window again and opens notifications or invitations for the account that received it; whether the window also comes to the front is up to your desktop. A room's notification goes away once you read the room.
 
 ## [v1.9.3] - 2026-10-02
 
