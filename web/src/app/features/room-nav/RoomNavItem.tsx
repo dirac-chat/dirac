@@ -36,7 +36,8 @@ import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { nameInitials } from '../../utils/common';
 import { useRoomUnread } from '../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
-import { copyToClipboard, copyToClipboardWhenReady } from '../../utils/dom';
+import { copyToClipboard } from '../../utils/dom';
+import { copyRoomLinkWithVia } from '../../utils/copyRoomLink';
 import { usePushNotice } from '../../hooks/useNotice';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { LeaveRoomPrompt } from '../../components/leave-room-prompt';
@@ -157,11 +158,7 @@ const RoomNavItemMenu = forwardRef<HTMLDivElement, RoomNavItemMenuProps>(
       const roomIdOrAlias = aliasOrRoomId(rooms, room.roomId);
       const copied = isRoomAlias(roomIdOrAlias)
         ? copyToClipboard(getMatrixToRoom(roomIdOrAlias))
-        : copyToClipboardWhenReady(
-            command('room.via', { roomId: room.roomId }).then((servers) =>
-              getMatrixToRoom(roomIdOrAlias, servers)
-            )
-          );
+        : copyRoomLinkWithVia(roomIdOrAlias, command('room.via', { roomId: room.roomId }));
       copied.then((done) => {
         if (!done) pushNotice('Could not copy the link to the room.', 'error');
       });

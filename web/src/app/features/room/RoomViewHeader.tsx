@@ -37,7 +37,8 @@ import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { RoomTopicViewer } from '../../components/room-topic-viewer';
 import * as css from './RoomViewHeader.css';
-import { copyToClipboard, copyToClipboardWhenReady } from '../../utils/dom';
+import { copyToClipboard } from '../../utils/dom';
+import { copyRoomLinkWithVia } from '../../utils/copyRoomLink';
 import { usePushNotice } from '../../hooks/useNotice';
 import { LeaveRoomPrompt } from '../../components/leave-room-prompt';
 import { InviteUserPrompt } from '../../components/invite-user-prompt';
@@ -60,7 +61,6 @@ import { RoomMediaAutoLoadItem } from '../../components/RoomMediaAutoLoadItem';
 import { PopOut } from '../../components/popout';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { useCommand } from '../../../backend/hooks';
-import { useRoomDetails } from '../../hooks/useRoomDetails';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { aliasOrRoomId, isCallRoom, roomAvatarMxc } from '../../state/rooms';
@@ -116,13 +116,7 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
       if (room.canonicalAlias) {
         copyToClipboard(getMatrixToRoom(room.canonicalAlias)).then(told);
       } else {
-        const servers = via();
-        const { roomId } = room;
-        if (Array.isArray(servers)) copyToClipboard(getMatrixToRoom(roomId, servers)).then(told);
-        else
-          copyToClipboardWhenReady(servers.then((known) => getMatrixToRoom(roomId, known))).then(
-            told
-          );
+        copyRoomLinkWithVia(room.roomId, via()).then(told);
       }
       requestClose();
     };
@@ -318,16 +312,14 @@ export function RoomViewHeader({
     navigate(withSearchParam(path, searchParams));
   };
 
-  // The servers a link to the room routes through (`room.via`), ready
-  // before Copy Link is clicked: looked up when the room shows, again when
-  // its members or its details (power levels among them) change, and again
-  // when the menu opens, since a change of the room's server ACL is not told
-  // to the page. Until a lookup ends, Copy Link waits for it.
+  // Get the room's routing servers on entry and refresh when the menu
+  // opens. If a lookup is already running, both callers share its result.
   const command = useCommand();
-  const { roomId, canonicalAlias, joinedCount } = room;
-  const details = useRoomDetails(roomId);
+  const { roomId, canonicalAlias } = room;
   const viaRef = useRef<{ roomId: string; servers?: string[]; pending?: Promise<string[]> }>(undefined);
   const lookUpVia = useCallback((): Promise<string[]> => {
+    const current = viaRef.current;
+    if (current?.roomId === roomId && current.pending) return current.pending;
     const pending = command('room.via', { roomId });
     viaRef.current = { roomId, pending };
     pending.then(
@@ -342,7 +334,7 @@ export function RoomViewHeader({
   }, [command, roomId]);
   useEffect(() => {
     if (!canonicalAlias) lookUpVia().catch(() => undefined);
-  }, [lookUpVia, canonicalAlias, joinedCount, details]);
+  }, [lookUpVia, canonicalAlias]);
   const via = useCallback((): string[] | Promise<string[]> => {
     const known = viaRef.current?.roomId === roomId ? viaRef.current : undefined;
     return known?.pending ?? known?.servers ?? lookUpVia();

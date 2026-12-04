@@ -68,6 +68,7 @@ declare global {
     heldVia: any;
     hiddenListWrites: any;
     holdVia: any;
+    emptyVia: boolean;
     holdThumbnail: boolean;
     held: any;
     heldCount: any;

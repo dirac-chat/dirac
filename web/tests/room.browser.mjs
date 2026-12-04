@@ -1091,11 +1091,37 @@ const run = async (page) => {
   await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click();
   await message('yes, all green').waitFor(PATIENCE);
   await eventually(async () => (await page.evaluate(() => window.heldVia())) > 0);
+  const pendingLookups = await page.evaluate(() => window.heldVia());
   const early = await copiedLink();
   assert.equal(early.text, undefined, `copied ${early.text} before the servers were known`);
+  assert.equal(await page.evaluate(() => window.heldVia()), pendingLookups);
   await page.evaluate(() => window.releaseVia());
   const late = await copiedText();
   assert.ok(late.startsWith(viaLink), `copied ${late}`);
+
+  if (browserName === 'chromium') {
+    await eventually(async () => (await page.evaluate(() => navigator.clipboard.readText())) === late);
+  }
+
+  // An empty routing lookup must fail in both menus, even if a clipboard
+  // write has already been opened while waiting for the result.
+  await page.evaluate(() => {
+    window.emptyVia = true;
+    window.copies = [];
+  });
+  const failure = page.getByText('Could not copy the link to the room.');
+  const dismissFailure = async () => {
+    await failure.waitFor(PATIENCE);
+    assert.ok((await page.evaluate(() => window.copies)).every((copy) => copy.text === undefined));
+    await failure.locator('../..').getByRole('button', { name: 'Dismiss' }).click();
+  };
+  await page.getByRole('button', { name: 'More options' }).click();
+  await page.getByText('Copy Link', { exact: true }).click();
+  await dismissFailure();
+  await page.locator(`[data-room-id="${talk}"]`).click({ button: 'right' });
+  await page.getByText('Copy Link', { exact: true }).click();
+  await dismissFailure();
+  await page.evaluate(() => { window.emptyVia = false; });
 
   // Recent mentions lists what others wrote to the account, as the timeline
   // shows it, and opens it where it stands. Names count on request.
@@ -1145,6 +1171,7 @@ const run = async (page) => {
 
 try {
   const context = await browser.newContext();
+  if (browserName === 'chromium') await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   // The test homeserver is the app's only and default one, so that no step
   // of the suite looks up a public homeserver.
   await context.route('**/config.json', (route) =>
@@ -1164,7 +1191,8 @@ try {
   // write of an item that becomes its text later records the text when it
   // is there. While `window.holdVia` is set, the page's lookups of a room's
   // routing servers (`room.via`) wait for `window.releaseVia()`.
-  await context.addInitScript(() => {
+  await context.addInitScript((realClipboard) => {
+    window.emptyVia = false;
     window.refuseClipboard = false;
     window.copies = [];
     let clicking = false;
@@ -1183,9 +1211,11 @@ try {
       const writeText = clipboard.writeText.bind(clipboard);
       clipboard.writeText = (text) => {
         window.copies.push({ text, inClick: clicking });
-        return window.refuseClipboard
-          ? Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError'))
-          : writeText(text).catch(() => undefined);
+        if (window.refuseClipboard) {
+          return Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError'));
+        }
+        const attempt = writeText(text);
+        return realClipboard ? attempt : attempt.catch(() => undefined);
       };
     }
     if (clipboard?.write) {
@@ -1203,7 +1233,10 @@ try {
           },
           () => undefined
         );
-        return Promise.all([known, write(items).catch(() => undefined)]).then(() => undefined);
+        const attempt = write(items);
+        return Promise.all([known, realClipboard ? attempt : attempt.catch(() => undefined)]).then(
+          () => undefined
+        );
       };
     }
     const execCommand = document.execCommand.bind(document);
@@ -1242,14 +1275,22 @@ try {
       const { postMessage } = kind.prototype;
       // eslint-disable-next-line no-param-reassign
       kind.prototype.postMessage = function post(message, ...rest) {
-        if (window.holdVia && message?.t === 'req' && message.method === 'room.via') {
-          heldVia.push(() => postMessage.call(this, message, ...rest));
-          return undefined;
+        if (message?.t === 'req' && message.method === 'room.via') {
+          if (window.emptyVia) {
+            queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+              data: { t: 'res', id: message.id, ok: true, result: [] },
+            })));
+            return undefined;
+          }
+          if (window.holdVia) {
+            heldVia.push(() => postMessage.call(this, message, ...rest));
+            return undefined;
+          }
         }
         return postMessage.call(this, message, ...rest);
       };
     });
-  });
+  }, browserName === 'chromium');
   const page = await context.newPage();
   page.on('pageerror', (error) => {
     // WebKit reports a resize notification deferred to a later frame here.
