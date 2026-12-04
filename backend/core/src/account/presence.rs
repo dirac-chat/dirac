@@ -126,6 +126,11 @@ const KEPT: usize = 10_000;
 /// user's, doubling up to [`MOST_BACKOFF`].
 const FIRST_BACKOFF: Duration = Duration::from_secs(5);
 const MOST_BACKOFF: Duration = Duration::from_secs(5 * 60);
+/// A 404 about a user who had presence is asked again this soon, doubling,
+/// at most [`NOT_FOUND_RETRIES`] times before it counts as nothing known:
+/// Tuwunel answers 404 to a check that crosses the user's own change.
+const NOT_FOUND_RETRY: Duration = Duration::from_secs(2);
+const NOT_FOUND_RETRIES: u32 = 3;
 /// How long a 429 without a time pauses the schedule.
 const LIMITED: Duration = Duration::from_secs(30);
 /// How many of a room's latest events name the senders asked about first.
@@ -469,6 +474,19 @@ impl Schedule {
         }
         let entry = self.entries.entry(user.to_owned()).or_default();
         let before = entry.known.clone().map(|k| (k, entry.stale));
+        // A 404 means nothing is known, unless the user had presence: then
+        // it is likely Tuwunel's for a check that crossed their own change,
+        // and they are asked again soon, still shown as they were.
+        let had_presence = before
+            .as_ref()
+            .is_some_and(|(k, _)| k.presence != PresenceState::Unknown);
+        let outcome = match outcome {
+            Outcome::NotFound if had_presence && entry.failures < NOT_FOUND_RETRIES => {
+                Outcome::NotFound
+            }
+            Outcome::NotFound => Outcome::Known(nothing_known()),
+            other => other,
+        };
         match outcome {
             Outcome::Known(known) => {
                 entry.known = Some(known);
@@ -477,6 +495,13 @@ impl Schedule {
                 entry.failures = 0;
                 entry.retry = None;
                 entry.stale = false;
+                self.failures = 0;
+                self.unanswered_since = None;
+                self.outage = false;
+            }
+            Outcome::NotFound => {
+                entry.failures += 1;
+                entry.retry = Some(now + backoff(entry.failures, NOT_FOUND_RETRY));
                 self.failures = 0;
                 self.unanswered_since = None;
                 self.outage = false;
@@ -687,6 +712,10 @@ enum Outcome {
     Limited(Duration),
     /// The homeserver or the network failed: the schedule backs off.
     Failed,
+    /// The homeserver answered 404: nothing known about the user, as far as
+    /// the account may know, unless they had presence (see
+    /// [`NOT_FOUND_RETRY`]).
+    NotFound,
     /// The homeserver keeps no presence.
     Disabled,
 }
@@ -749,7 +778,8 @@ fn outcome_of_error(error: BackendError) -> Outcome {
         ),
         // Tuwunel and Continuwuity with presence off.
         (403, _) if error.message.contains("disabled") => Outcome::Disabled,
-        (404, _) | (403, _) => Outcome::Known(nothing_known()),
+        (404, _) => Outcome::NotFound,
+        (403, _) => Outcome::Known(nothing_known()),
         (400, _) => Outcome::UserFailed,
         _ => Outcome::Failed,
     }
@@ -2282,6 +2312,102 @@ mod tests {
         }
     }
 
+    /// Tuwunel's answer to a check that crosses the user's own change.
+    fn not_found() -> Outcome {
+        outcome_of_error(BackendError {
+            code: ErrorCode::Matrix,
+            message: "M_NOT_FOUND: Not found in database".to_owned(),
+            matrix: Some(dirac_protocol::MatrixErrorInfo {
+                errcode: "M_NOT_FOUND".to_owned(),
+                status: 404,
+                retry_after_ms: None,
+            }),
+        })
+    }
+
+    #[test]
+    fn a_404_about_someone_with_presence_is_asked_again_soon() {
+        let mut schedule = Schedule::default();
+        let start = Instant::now();
+        let alice = user(1);
+        demand(&mut schedule, vec![alice.clone()], vec![]);
+        schedule.sent(&alice, Kind::Fill, start);
+        schedule.answered(&alice, state(PresenceState::Online), start);
+
+        // The recheck crosses her change: she still shows as she was, and
+        // is asked again within seconds, not minutes.
+        let later = start + DUE_ACTIVE;
+        assert_eq!(
+            schedule.next(later, OwnView::default()),
+            Next::Check(alice.clone(), Kind::Recheck)
+        );
+        schedule.sent(&alice, Kind::Recheck, later);
+        assert!(schedule.answered(&alice, not_found(), later).is_none());
+        let again = match schedule.next(later, OwnView::default()) {
+            Next::Until(at) => at,
+            other => panic!("{other:?}"),
+        };
+        assert!(again >= later + NOT_FOUND_RETRY.mul_f64(0.79), "{again:?}");
+        assert!(again <= later + NOT_FOUND_RETRY.mul_f64(1.21), "{again:?}");
+        assert_eq!(
+            schedule.next(again, OwnView::default()),
+            Next::Check(alice.clone(), Kind::Recheck)
+        );
+        schedule.sent(&alice, Kind::Recheck, again);
+        let shown = schedule
+            .answered(&alice, state(PresenceState::Unavailable), again)
+            .unwrap();
+        assert_eq!(shown.presence, PresenceState::Unavailable);
+        assert!(!shown.stale);
+
+        // A 404 that persists is nothing known after a few tries, a
+        // bounded number, and she is then due as anyone unknown.
+        let mut now = again + DUE_ACTIVE;
+        let mut tries = 0;
+        let cleared = loop {
+            match schedule.next(now, OwnView::default()) {
+                Next::Check(user, kind) => {
+                    schedule.sent(&user, kind, now);
+                    tries += 1;
+                    if let Some(shown) = schedule.answered(&user, not_found(), now) {
+                        break shown;
+                    }
+                }
+                Next::Until(at) => now = at,
+                Next::Idle => panic!("idle"),
+                Next::Probe => unreachable!(),
+            }
+            assert!(tries <= NOT_FOUND_RETRIES + 1, "asked {tries} times");
+        };
+        assert_eq!(tries, NOT_FOUND_RETRIES + 1);
+        assert_eq!(cleared.presence, PresenceState::Unknown);
+        assert!(
+            now <= again + DUE_ACTIVE + Duration::from_secs(20),
+            "{:?}",
+            now - again
+        );
+        match schedule.next(now, OwnView::default()) {
+            Next::Until(at) => assert_eq!(at, now + DUE_UNKNOWN),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_404_about_someone_never_known_is_nothing_known_at_once() {
+        let mut schedule = Schedule::default();
+        let start = Instant::now();
+        let alice = user(1);
+        demand(&mut schedule, vec![alice.clone()], vec![user(2)]);
+        let sent = run(&mut schedule, start, Duration::from_secs(9 * 60), |_| {
+            not_found()
+        });
+        // Each asked once: a 404 for someone who never had presence is
+        // Continuwuity's answer for someone who never set any.
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        let shown = schedule.entries[&alice].known.clone().unwrap();
+        assert_eq!(shown.presence, PresenceState::Unknown);
+    }
+
     #[test]
     fn a_homeserver_found_without_presence_clears_what_was_shown() {
         let mut schedule = Schedule::default();
@@ -2526,6 +2652,10 @@ mod tests {
         ));
         assert!(matches!(
             outcome_of_error(error(404, "M_NOT_FOUND", "not found", None)),
+            Outcome::NotFound
+        ));
+        assert!(matches!(
+            outcome_of_error(error(403, "M_FORBIDDEN", "not in a room", None)),
             Outcome::Known(Known {
                 presence: PresenceState::Unknown,
                 ..
