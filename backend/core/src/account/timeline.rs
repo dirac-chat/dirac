@@ -1311,8 +1311,14 @@ impl Active {
         let _queueing = self.queue_gate.queueing().await?;
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let item = self.find(&timeline, &params.item_id).await?;
+        // MSC4027's name for a custom emoji, and its unstable one, which
+        // clients that know only the proposal read.
         let extra = params.shortcode.map(|shortcode| {
             let mut extra = serde_json::Map::new();
+            extra.insert(
+                "com.beeper.reaction.shortcode".to_owned(),
+                Value::String(shortcode.clone()),
+            );
             extra.insert("shortcode".to_owned(), Value::String(shortcode));
             extra
         });

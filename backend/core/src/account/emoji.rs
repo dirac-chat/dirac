@@ -163,12 +163,13 @@ fn emoji_use(key: &str, shortcode: Option<&str>) -> Option<EmojiUse> {
     })
 }
 
-/// The shortcode a reaction's content gives its key.
+/// The shortcode a reaction's content gives its key: the first field of
+/// the two that names one.
 fn reaction_shortcode(content: &Value) -> Option<&str> {
     ["shortcode", "com.beeper.reaction.shortcode"]
         .into_iter()
-        .find_map(|field| content.get(field).and_then(Value::as_str))
-        .filter(|s| !s.is_empty())
+        .filter_map(|field| content.get(field).and_then(Value::as_str))
+        .find(|s| !s.trim().is_empty())
 }
 
 /// Adds each emoji in a stretch of plain text, leaving out addresses.
