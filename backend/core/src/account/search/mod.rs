@@ -55,7 +55,7 @@ use tokio::sync::oneshot;
 use tokio::sync::{Notify, broadcast, watch};
 
 use self::extract::{ENCRYPTED, change_of, sealed_of};
-pub(crate) use self::targets::{MemoryTargets, Revision, TargetStore};
+pub(crate) use self::targets::{MemoryTargets, Pending, Revision, SdkTargets, TargetStore};
 use self::targets::{Target, What};
 use super::Active;
 use crate::{conn::Emitter, error::Result, host::Host, util::raw_value};
@@ -248,14 +248,14 @@ impl From<IndexError> for BackendError {
 }
 
 #[cfg(not(target_family = "wasm"))]
-type Pending = (Op, oneshot::Sender<std::result::Result<Reply, String>>);
+type Queued = (Op, oneshot::Sender<std::result::Result<Reply, String>>);
 
 /// Where requests to the index go.
 enum Transport {
     /// A thread of the backend's own that holds the database.
     #[cfg(not(target_family = "wasm"))]
     Thread {
-        requests: Mutex<Option<std::sync::mpsc::SyncSender<Pending>>>,
+        requests: Mutex<Option<std::sync::mpsc::SyncSender<Queued>>>,
         /// Told when the thread has closed the database.
         closed: Mutex<Option<oneshot::Receiver<()>>>,
         /// Set when the database could not be opened.
@@ -267,10 +267,13 @@ enum Transport {
     /// The host keeps the index.
     Host {
         host: Arc<dyn Host>,
-        slot: String,
+        /// The login's store location: the index is that login's, never
+        /// the slot's (see `Host::search_index`).
+        location: String,
         /// The account the index is for (see [`owner_of`]).
         owner: String,
-        /// A login's: whatever the slot holds is deleted before the claim.
+        /// A login's: whatever the location holds is deleted before the
+        /// claim.
         fresh: bool,
         /// Whether the index is known to be this account's (`Op::Claim`);
         /// nothing else is asked of it before.
@@ -329,8 +332,12 @@ fn index_thread(
     owner: String,
     fresh: bool,
     failed: Arc<Mutex<Option<String>>>,
-) -> std::io::Result<(std::sync::mpsc::SyncSender<Pending>, oneshot::Receiver<()>)> {
-    let (requests, received) = std::sync::mpsc::sync_channel::<Pending>(INDEX_QUEUE);
+) -> std::io::Result<(std::sync::mpsc::SyncSender<Queued>, oneshot::Receiver<()>)> {
+    #[cfg(test)]
+    if FAIL_SPAWN.lock().unwrap().as_ref() == Some(&path) {
+        return Err(std::io::Error::other("the thread could not be started"));
+    }
+    let (requests, received) = std::sync::mpsc::sync_channel::<Queued>(INDEX_QUEUE);
     let (closed_tx, closed) = oneshot::channel();
     std::thread::Builder::new()
         .name("search-index".to_owned())
@@ -371,6 +378,10 @@ fn index_thread(
 
 /// Why an index could not be opened, from the error its opening gave.
 #[cfg(not(target_family = "wasm"))]
+/// For tests: the index file whose thread cannot be started.
+#[cfg(all(test, not(target_family = "wasm")))]
+static FAIL_SPAWN: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
 fn unopenable(error: &str) -> IndexUnavailable {
     if error.contains(dirac_index::NEWER) {
         IndexUnavailable::Newer
@@ -468,6 +479,14 @@ pub(crate) struct SearchIndex {
     unseal_now: Notify,
     /// A batch of the live feed could not be written.
     missed: std::sync::atomic::AtomicBool,
+    /// For tests: the event whose look-up in the SDK's event store fails
+    /// (`Active::redacted_in_sdk`).
+    #[cfg(test)]
+    failing_lookup: Mutex<Option<String>>,
+    /// For tests: how many times the send queue's redactions were told
+    /// known (`Active::search_queue_known`).
+    #[cfg(test)]
+    queue_told: std::sync::atomic::AtomicUsize,
 }
 
 /// Who an index is for: the account's user ID and this device. A login
@@ -482,15 +501,14 @@ pub(crate) fn owner_of(client: &matrix_sdk::Client) -> String {
 }
 
 impl SearchIndex {
-    /// Opens the index of the account in `slot`, for `owner`: on its own
-    /// thread on a native host, in a file at `location`, the login's
-    /// stores; through the host where it keeps the index.
-    /// An index that is not `owner`'s, as a former account of the slot may
-    /// have left, is deleted before anything is read from it; for a `fresh`
-    /// login, whatever the slot holds is.
+    /// Opens the index of one login, for `owner`, at `location`, the
+    /// login's stores: in a file there, on its own thread, on a native
+    /// host; through the host where it keeps the index.
+    /// An index that is not `owner`'s, as an earlier account may have left,
+    /// is deleted before anything is read from it; for a `fresh` login,
+    /// whatever the location holds is.
     pub(crate) fn open(
         host: &Arc<dyn Host>,
-        slot: &str,
         location: &str,
         owner: String,
         fresh: bool,
@@ -499,7 +517,7 @@ impl SearchIndex {
         let transport = if host.keeps_search_index() {
             Transport::Host {
                 host: host.clone(),
-                slot: slot.to_owned(),
+                location: location.to_owned(),
                 owner,
                 fresh,
                 claimed: tokio::sync::Mutex::new(false),
@@ -513,7 +531,7 @@ impl SearchIndex {
     fn with_transport(transport: Transport, store: Option<matrix_sdk::Client>) -> Arc<Self> {
         let revision = Arc::new(Revision::new());
         let targets: Arc<dyn TargetStore> = match &store {
-            Some(client) => Arc::new(MemoryTargets::stored(revision.clone(), client.clone())),
+            Some(client) => Arc::new(SdkTargets::new(revision.clone(), client.clone())),
             None => Arc::new(MemoryTargets::new(revision.clone())),
         };
         Arc::new(Self {
@@ -536,6 +554,10 @@ impl SearchIndex {
             unseal_sessions: Mutex::default(),
             unseal_now: Notify::new(),
             missed: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            failing_lookup: Mutex::new(None),
+            #[cfg(test)]
+            queue_told: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -599,21 +621,53 @@ impl SearchIndex {
             }
             Transport::Host {
                 host,
-                slot,
+                location,
                 claimed,
                 ..
             } => {
                 let mut claimed = claimed.lock().await;
-                host.clear_search_index(slot).await.map_err(|e| match e {
-                    crate::host::IndexFailure::Unavailable(why) => IndexError::Unavailable(why),
-                    crate::host::IndexFailure::Failed(message) => IndexError::Failed(message),
-                })?;
+                host.clear_search_index(location)
+                    .await
+                    .map_err(|e| match e {
+                        crate::host::IndexFailure::Unavailable(why) => IndexError::Unavailable(why),
+                        crate::host::IndexFailure::Failed(message) => IndexError::Failed(message),
+                    })?;
                 *claimed = false;
             }
             Transport::None => return Err(IndexError::Unavailable(IndexUnavailable::NoStorage)),
         }
         self.changed.send_modify(|n| *n += 1);
         Ok(())
+    }
+
+    /// For tests: the index's thread ends, and another is started for the
+    /// same file, as at the next start of the app; one that cannot be
+    /// started leaves the index failed, as `own_transport` does.
+    #[cfg(all(test, not(target_family = "wasm")))]
+    async fn start_again_for_tests(&self) {
+        let Transport::Thread {
+            requests,
+            closed,
+            failed,
+            path,
+            owner,
+        } = &self.transport
+        else {
+            panic!("not an index of its own");
+        };
+        let _ = self.run(Op::Close).await;
+        requests.lock().unwrap().take();
+        let ended = closed.lock().unwrap().take();
+        if let Some(ended) = ended {
+            let _ = ended.await;
+        }
+        match index_thread(path.clone(), owner.clone(), false, failed.clone()) {
+            Ok((new_requests, new_closed)) => {
+                *requests.lock().unwrap() = Some(new_requests);
+                *closed.lock().unwrap() = Some(new_closed);
+            }
+            Err(error) => *failed.lock().unwrap() = Some(error.to_string()),
+        }
     }
 
     #[cfg(target_family = "wasm")]
@@ -659,7 +713,7 @@ impl SearchIndex {
             }
             Transport::Host {
                 host,
-                slot,
+                location,
                 owner,
                 fresh,
                 claimed,
@@ -672,7 +726,7 @@ impl SearchIndex {
                     let op = Op::Claim {
                         owner: owner.clone(),
                     };
-                    match host.search_index(slot, op).await.map_err(failure)? {
+                    match host.search_index(location, op).await.map_err(failure)? {
                         Reply::Owned(owned) => Ok(owned),
                         _ => Err(IndexError::Failed(
                             "the index answered something else".to_owned(),
@@ -684,7 +738,7 @@ impl SearchIndex {
                     if !*claimed {
                         if *fresh || !claim().await? {
                             tracing::info!("deleting what the slot's search index held");
-                            host.clear_search_index(slot).await.map_err(failure)?;
+                            host.clear_search_index(location).await.map_err(failure)?;
                             if !claim().await? {
                                 return Err(IndexError::Failed(
                                     "the index of another account could not be deleted".to_owned(),
@@ -694,7 +748,7 @@ impl SearchIndex {
                         *claimed = true;
                     }
                 }
-                host.search_index(slot, op).await.map_err(failure)
+                host.search_index(location, op).await.map_err(failure)
             }
             Transport::None => Err(IndexError::Unavailable(IndexUnavailable::NoStorage)),
         }
@@ -764,10 +818,25 @@ impl SearchIndex {
         }
     }
 
+    /// For tests elsewhere in the crate.
+    #[cfg(test)]
+    pub(crate) fn targets_for_tests(&self) -> &dyn TargetStore {
+        self.targets.as_ref()
+    }
+
+    /// For tests: waits until the send queue's redactions were told known
+    /// at the account's start.
+    #[cfg(test)]
+    pub(crate) async fn queue_told_for_tests(&self) {
+        while self.queue_told.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// What the drainer and the send queue do at the start: the targets
     /// kept are read and the queue's told, so reads are answered.
     #[cfg(test)]
-    async fn known_for_tests(&self) {
+    pub(crate) async fn known_for_tests(&self) {
         self.targets.load().await.unwrap();
         self.targets.queue_known().await.unwrap();
     }
@@ -977,6 +1046,15 @@ impl SearchIndex {
                 return true;
             };
             let (op, last) = match &first.what {
+                // The whole index is rebuilt, its picks, choice and what it
+                // knows redacted kept.
+                What::Everything => (
+                    Op::Repair {
+                        source: self.targets.source(),
+                        seq: first.seq,
+                    },
+                    first.seq,
+                ),
                 What::Room => (
                     Op::Invalidate {
                         room_id: first.room_id.clone(),
@@ -998,13 +1076,13 @@ impl SearchIndex {
                                 room_id: t.room_id.clone(),
                                 event_id: event_id.clone(),
                             }),
-                            What::Room => None,
+                            What::Room | What::Everything => None,
                         })
                         .collect();
                     (Op::Remove { changes }, last)
                 }
             };
-            let invalidates = matches!(op, Op::Invalidate { .. });
+            let invalidates = matches!(op, Op::Invalidate { .. } | Op::Repair { .. });
             match self.change(op).await {
                 Ok(reply) => {
                     if invalidates {
@@ -1095,9 +1173,9 @@ impl SearchIndex {
             }
             // The index's worker may be gone, or stuck: the account does
             // not wait on it for long.
-            Transport::Host { host, slot, .. } => {
+            Transport::Host { host, location, .. } => {
                 if matrix_sdk::timeout::timeout(
-                    host.search_index(slot, Op::Close),
+                    host.search_index(location, Op::Close),
                     Duration::from_secs(5),
                 )
                 .await
@@ -1242,6 +1320,10 @@ impl Active {
         };
         let store = &store;
         futures_util::future::join_all(events.iter().map(|(_, room_id, event_id)| async move {
+            #[cfg(test)]
+            if self.search.failing_lookup.lock().unwrap().as_deref() == Some(event_id.as_str()) {
+                return Err(());
+            }
             let (Ok(room_id), Ok(event_id)) = (
                 matrix_sdk::ruma::RoomId::parse(room_id.as_str()),
                 OwnedEventId::try_from(event_id.as_str()),
@@ -1468,11 +1550,21 @@ impl Active {
     /// This client queued a redaction of `event_id` as `key`, or is about
     /// to send it: its room is withheld while it waits, and that it waits
     /// is written down before this returns.
-    pub(crate) async fn search_redaction_queued(&self, key: &str, room_id: &str, event_id: &str) {
-        if let Err(error) = self.search.targets.queue(key, room_id, event_id).await {
+    /// A failure to write it down is an error: the redaction is not sent
+    /// (`Redactions::sending`), and it waits no more.
+    pub(crate) async fn search_redaction_queued(
+        &self,
+        key: &str,
+        room_id: &str,
+        event_id: &str,
+    ) -> std::result::Result<(), String> {
+        let queued = self.search.targets.queue(key, room_id, event_id).await;
+        if let Err(error) = &queued {
             tracing::error!(%error, "could not write down a redaction waiting for its answer");
+            let _ = self.search.targets.dropped(key).await;
         }
         self.search.changed.send_modify(|n| *n += 1);
+        queued
     }
 
     /// The homeserver accepted the redaction queued as `key`: it goes from
@@ -1497,6 +1589,10 @@ impl Active {
         if let Err(error) = self.search.targets.queue_known().await {
             tracing::error!(%error, "could not write down the redactions waiting at the start");
         }
+        #[cfg(test)]
+        self.search
+            .queue_told
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.search.changed.send_modify(|n| *n += 1);
     }
 
@@ -1692,6 +1788,11 @@ impl Active {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) async fn search_index_state_for_tests(&self) -> IndexState {
+        self.index_state().await
+    }
+
     /// The state the stream shows: the rooms a read may show, under the
     /// stamp of now.
     async fn index_state(&self) -> IndexState {
@@ -1710,7 +1811,7 @@ impl Active {
         let mut settled = self.search.settled.subscribe();
         let mut revision = self.search.revision.subscribe();
         let mut moved = match &self.search.transport {
-            Transport::Host { host, slot, .. } => host.search_index_events(slot),
+            Transport::Host { host, location, .. } => host.search_index_events(location),
             _ => None,
         };
         let mut last: Option<IndexState> = None;
@@ -1756,7 +1857,7 @@ impl Active {
 /// opening.
 fn shown_state(
     mut state: IndexState,
-    pending: Option<HashSet<String>>,
+    pending: Option<Pending>,
     is_joined: impl Fn(&str) -> bool,
 ) -> IndexState {
     let Some(pending) = pending else {
@@ -2014,12 +2115,19 @@ impl matrix_sdk::room::RedactionObserver for Redactions {
         room_id: &'a matrix_sdk::ruma::RoomId,
         event_id: &'a matrix_sdk::ruma::EventId,
         txn_id: &'a matrix_sdk::ruma::TransactionId,
-    ) -> matrix_sdk_base::BoxFuture<'a, ()> {
+    ) -> matrix_sdk_base::BoxFuture<'a, std::result::Result<(), String>> {
         Box::pin(async move {
-            if let Some(active) = self.active.upgrade() {
-                active
-                    .search_redaction_queued(txn_id.as_str(), room_id.as_str(), event_id.as_str())
-                    .await;
+            match self.active.upgrade() {
+                Some(active) => {
+                    active
+                        .search_redaction_queued(
+                            txn_id.as_str(),
+                            room_id.as_str(),
+                            event_id.as_str(),
+                        )
+                        .await
+                }
+                None => Ok(()),
             }
         })
     }
@@ -3227,7 +3335,6 @@ mod tests {
         // Without the record, the same owner reads what it finds.
         let search = SearchIndex::open(
             &host,
-            "slot",
             &host.store_location("slot", crate::host::Stores::Legacy),
             owner.clone(),
             false,
@@ -3244,7 +3351,6 @@ mod tests {
         assert!(is_fresh(&client).await);
         let search = SearchIndex::open(
             &host,
-            "slot",
             &host.store_location("slot", crate::host::Stores::Legacy),
             owner.clone(),
             is_fresh(&client).await,
@@ -3570,7 +3676,8 @@ mod tests {
         // No answer that says: withheld until the sync brings it.
         active
             .search_redaction_queued("lost", HALL, "$refused")
-            .await;
+            .await
+            .unwrap();
         assert!(!active.search.targets.pending_rooms().unwrap().is_empty());
         active
             .search
@@ -3897,6 +4004,96 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A hit whose text comes from an edit the SDK's event store cannot be
+    /// asked about is not shown: the search and the read of one message
+    /// answer busy, with no text at all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hit_the_sdk_cannot_check_is_busy_and_shows_nothing() {
+        use dirac_index::model::{Body, Edit};
+        use matrix_sdk::ruma::RoomId;
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            (received.method == "POST" && received.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": HALL })))
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        let text = "zqxbusy as edited".to_owned();
+        let edit = Change::Edit(Edit {
+            event_id: "$edit".to_owned(),
+            room_id: HALL.to_owned(),
+            target: "$said".to_owned(),
+            sender: "@other:example.org".to_owned(),
+            ts: 2,
+            body: Body {
+                content: json!({ "msgtype": "m.text", "body": text }),
+                text,
+                msgtype: Some("m.text".to_owned()),
+                ..Body::default()
+            },
+        });
+        let seen = active.search.seen();
+        assert!(
+            active
+                .search
+                .apply(
+                    vec![said("$said", HALL, "zqxbusy"), edit],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    seen,
+                    None,
+                )
+                .await
+        );
+        let search = || {
+            active.search_messages(SearchParams {
+                filter: SearchFilter {
+                    rooms: vec![HALL.to_owned()],
+                    terms: "zqxbusy".to_owned(),
+                    ..SearchFilter::default()
+                },
+                limit: 10,
+                ..SearchParams::default()
+            })
+        };
+        let message = || {
+            active.search_message(MessageParams {
+                room_id: HALL.to_owned(),
+                event_id: "$said".to_owned(),
+            })
+        };
+        // Checked, it is shown with the edit's text.
+        let page = search().await.unwrap();
+        assert_eq!(page.results.len(), 1);
+        assert_eq!(page.results[0].edited_by.as_deref(), Some("$edit"));
+        assert!(message().await.unwrap().hit.is_some());
+        // The edit cannot be looked up: busy, and nothing of it.
+        *active.search.failing_lookup.lock().unwrap() = Some("$edit".to_owned());
+        let busy = search().await.unwrap_err();
+        assert!(busy.message.contains("busy"), "{busy:?}");
+        let busy = message().await.unwrap_err();
+        assert!(busy.message.contains("busy"), "{busy:?}");
+        *active.search.failing_lookup.lock().unwrap() = None;
+        assert_eq!(search().await.unwrap().results.len(), 1);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The targets are applied in order: an event's redaction, then a
     /// room's invalidation, each once, and acknowledged; the rooms are
     /// withheld from reads until then.
@@ -3908,7 +4105,7 @@ mod tests {
         let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
         let search = SearchIndex::open(
             &host,
-            "slot",
+            &host.store_location("slot", crate::host::Stores::Legacy),
             "@me:example.org DEVICE".to_owned(),
             false,
             None,
@@ -4122,7 +4319,8 @@ mod tests {
         // moves on.
         active
             .search_redaction_queued("txn", HALL, "$elsewhere")
-            .await;
+            .await
+            .unwrap();
         let withheld = count().await;
         assert_eq!(withheld.count, 0);
         assert!(withheld.stamp.revision > first.stamp.revision);
@@ -4155,6 +4353,246 @@ mod tests {
             })
             .await;
         assert!(busy.unwrap_err().message.contains("busy"));
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The events core fetches itself bring their redaction targets into
+    /// the SDK's store before anything is answered: a single event that
+    /// comes redacted; and, for a time in a room, the event found, which
+    /// became redacted since it was first looked up, and, around it, an
+    /// event whose bundled edit was redacted, though the answer is the
+    /// next event and is found early. A later run reads them back from the
+    /// store, and no fetch leaves its intent behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_events_fetched_here_keep_their_targets_for_a_later_run() {
+        use dirac_protocol::{rooms::EventAtParams, timeline::EventParams};
+        use matrix_sdk::ruma::RoomId;
+        use matrix_sdk_base::store::redaction_targets::{
+            RedactionTargetKind, RedactionTargetsRequest,
+        };
+        use serde_json::{Value, json};
+
+        const HALL: &str = "!hall:example.org";
+        let redacted = |id: &str| {
+            json!({
+                "type": "m.room.message", "event_id": id, "room_id": HALL,
+                "sender": "@other:example.org", "origin_server_ts": 5, "content": {},
+                "unsigned": { "redacted_because": {
+                    "type": "m.room.redaction", "event_id": format!("{id}-redaction"),
+                    "sender": "@other:example.org", "origin_server_ts": 6,
+                    "redacts": id, "content": {},
+                } },
+            })
+        };
+        let said = |id: &str, extra: Value| {
+            let mut event = json!({
+                "type": "m.room.message", "event_id": id, "room_id": HALL,
+                "sender": "@other:example.org", "origin_server_ts": 4,
+                "content": { "msgtype": "m.text", "body": "words" },
+            });
+            if !extra.is_null() {
+                event["unsigned"] = extra;
+            }
+            event
+        };
+        let reaction = json!({
+            "type": "m.reaction", "event_id": "$found", "room_id": HALL,
+            "sender": "@other:example.org", "origin_server_ts": 5,
+            "content": { "m.relates_to": {
+                "rel_type": "m.annotation", "event_id": "$before", "key": "👍",
+            } },
+        });
+        let context = json!({
+            "event": redacted("$found"),
+            "events_before": [said("$before", json!({ "m.relations": {
+                "m.replace": redacted("$edit"),
+            } }))],
+            "events_after": [said("$next", Value::Null)],
+            "start": "s0", "end": "e0", "state": [],
+        });
+        let single = redacted("$single");
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if path.contains("timestamp_to_event") {
+                Some((200, json!({ "event_id": "$found", "origin_server_ts": 5 })))
+            } else if path.contains("/context/") {
+                Some((200, context.clone()))
+            } else if path.contains("/event/") && path.contains("single") {
+                Some((200, single.clone()))
+            } else if path.contains("/event/") {
+                Some((200, reaction.clone()))
+            } else {
+                None
+            }
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+
+        let raw = active
+            .event_raw(EventParams {
+                room_id: HALL.to_owned(),
+                event_id: "$single".to_owned(),
+            })
+            .await
+            .unwrap();
+        assert!(raw["unsigned"]["redacted_because"].is_object());
+        let at = active
+            .event_at(EventAtParams {
+                room_id: HALL.to_owned(),
+                ts: 5,
+                rows: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(at.event_id, "$next");
+
+        // As a later run reads the store: an intent left would invalidate
+        // the room, and only events are expected.
+        let store = active.client.state_store();
+        store
+            .redaction_targets(RedactionTargetsRequest::Load {
+                incarnation: "a later run".to_owned(),
+            })
+            .await
+            .unwrap();
+        let kept: HashSet<String> = active
+            .client
+            .redaction_targets()
+            .read(1_000)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|target| match target.kind {
+                RedactionTargetKind::Event(id) => id.to_string(),
+                other => panic!("an intent was left behind: {other:?}"),
+            })
+            .collect();
+        // Each is kept, or was applied already, which the drainer does only
+        // with what was kept.
+        for id in ["$single", "$found", "$edit"] {
+            let applied = active
+                .search_known_redacted(HALL, vec![id.to_owned()])
+                .await
+                .is_some_and(|known| known.contains(id));
+            assert!(kept.contains(id) || applied, "{id} was not kept: {kept:?}");
+        }
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A read under way when the session is lost for good is not shown:
+    /// the stamp of what is shown moves on at once, and the read, once it
+    /// ends, is answered busy or under the new stamp, never the old one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_read_under_way_when_the_session_is_lost_is_not_shown() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use matrix_sdk::ruma::RoomId;
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let lost = Arc::new(AtomicBool::new(false));
+        let losing = lost.clone();
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            if received.method == "POST" && received.path.contains("/join") {
+                return Some((200, json!({ "room_id": HALL })));
+            }
+            (received.path.ends_with("/account/whoami") && losing.load(Ordering::SeqCst)).then(
+                || {
+                    (
+                        401,
+                        json!({
+                            "errcode": "M_UNKNOWN_TOKEN",
+                            "error": "gone",
+                            "soft_logout": false,
+                        }),
+                    )
+                },
+            )
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        let seen = active.search.seen();
+        assert!(
+            active
+                .search
+                .apply(
+                    vec![said("$1", HALL, "zqxtoken")],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    seen,
+                    None,
+                )
+                .await
+        );
+        let rooms = vec![HALL.to_owned()];
+        let shown = active
+            .search_count(SearchFilter {
+                rooms: rooms.clone(),
+                terms: "zqxtoken".to_owned(),
+                ..SearchFilter::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(shown.count, 1);
+        // A read that waits until it is let go.
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let reading = {
+            let active = active.clone();
+            let release = release.clone();
+            let rooms = rooms.clone();
+            tokio::spawn(async move {
+                active
+                    .gate(&rooms, |scope| {
+                        let release = release.clone();
+                        async move {
+                            release.acquire().await.unwrap().forget();
+                            Ok(scope)
+                        }
+                    })
+                    .await
+            })
+        };
+        lost.store(true, Ordering::SeqCst);
+        assert!(active.client.whoami().await.is_err());
+        let mut state = active.search_index_state_for_tests().await;
+        for _ in 0..200 {
+            if state.stamp.revision > shown.stamp.revision {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+            state = active.search_index_state_for_tests().await;
+        }
+        assert!(
+            state.stamp.revision > shown.stamp.revision,
+            "what is shown was not told to go"
+        );
+        release.add_permits(GATE_TRIES);
+        match reading.await.unwrap() {
+            Ok((_, stamp)) => assert_ne!(stamp, shown.stamp, "the late read came back as shown"),
+            Err(error) => assert!(error.message.contains("busy"), "{error:?}"),
+        }
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4275,6 +4713,94 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An index whose thread could not be started is failed, not absent: a
+    /// forget of a room the account left is refused before the homeserver
+    /// is asked, and the index's file, which may hold the room's text, is
+    /// left as it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_forget_is_refused_while_the_index_thread_cannot_start() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use dirac_protocol::rooms::RoomParams;
+        use matrix_sdk::ruma::RoomId;
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let forgets = Arc::new(AtomicUsize::new(0));
+        let asked = forgets.clone();
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            if received.method != "POST" {
+                return None;
+            }
+            if path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if path.ends_with("/leave") {
+                Some((200, json!({})))
+            } else if path.ends_with("/forget") {
+                asked.fetch_add(1, Ordering::SeqCst);
+                Some((200, json!({})))
+            } else {
+                None
+            }
+        })
+        .await;
+        let room = active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        let seen = active.search.seen();
+        assert!(
+            active
+                .search
+                .apply(
+                    vec![said("$1", HALL, "zqxthread")],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    seen,
+                    None,
+                )
+                .await
+        );
+        room.leave().await.expect("left");
+        let Transport::Thread { path, .. } = &active.search.transport else {
+            panic!("not an index of its own");
+        };
+        let path = path.clone();
+        *FAIL_SPAWN.lock().unwrap() = Some(path.clone());
+        active.search.start_again_for_tests().await;
+        *FAIL_SPAWN.lock().unwrap() = None;
+        let before = std::fs::read(&path).expect("the index's file");
+        assert!(matches!(
+            active.search.run(Op::State).await,
+            Err(IndexError::Unavailable(IndexUnavailable::Failed))
+        ));
+        let refused = active
+            .forget(RoomParams {
+                room_id: HALL.to_owned(),
+            })
+            .await;
+        assert!(refused.is_err(), "a forget went on without the index");
+        assert_eq!(
+            forgets.load(Ordering::SeqCst),
+            0,
+            "the homeserver was asked"
+        );
+        assert_eq!(std::fs::read(&path).expect("the index's file"), before);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Until the redactions waiting are known, the index's state names no
     /// room, and says it is opening; then it names the rooms joined and not
     /// withheld.
@@ -4303,7 +4829,14 @@ mod tests {
         let unknown = shown_state(state(), None, joined);
         assert!(unknown.rooms.is_empty());
         assert_eq!(unknown.unavailable, Some(IndexUnavailable::Opening));
-        let known = shown_state(state(), Some(HashSet::from(["!b:x".to_owned()])), joined);
+        let known = shown_state(
+            state(),
+            Some(Pending {
+                rooms: HashSet::from(["!b:x".to_owned()]),
+                everything: false,
+            }),
+            joined,
+        );
         assert_eq!(known.unavailable, None);
         assert_eq!(known.withheld, 1);
         assert_eq!(
@@ -4335,7 +4868,7 @@ mod tests {
         let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
         let search = SearchIndex::open(
             &host,
-            "slot",
+            &host.store_location("slot", crate::host::Stores::Legacy),
             "@me:example.org DEVICE".to_owned(),
             false,
             Some(client.clone()),
@@ -4400,7 +4933,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let client = stored_client(&dir.join("state")).await;
         let ids = |list: &[&str]| list.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
-        let first = MemoryTargets::stored(Arc::new(Revision::new()), client.clone());
+        let first = SdkTargets::new(Arc::new(Revision::new()), client.clone());
         // Counted before the store was read: kept, after what it holds.
         first.record("!a:x", &ids(&["$early"])).await.unwrap();
         assert!(first.pending_rooms().is_none());
@@ -4415,12 +4948,12 @@ mod tests {
         let source = first.source();
         drop(first);
 
-        let second = MemoryTargets::stored(Arc::new(Revision::new()), client.clone());
+        let second = SdkTargets::new(Arc::new(Revision::new()), client.clone());
         second.load().await.unwrap();
         assert!(second.pending_rooms().is_none());
         second.queue_known().await.unwrap();
         assert_eq!(
-            second.pending_rooms().unwrap(),
+            second.pending_rooms().unwrap().rooms,
             HashSet::from(["!b:x".to_owned()])
         );
         assert_eq!(second.source(), source);
@@ -4433,10 +4966,182 @@ mod tests {
         assert!(second.pending_rooms().unwrap().is_empty());
         drop(second);
 
-        let third = MemoryTargets::stored(Arc::new(Revision::new()), client);
+        let third = SdkTargets::new(Arc::new(Revision::new()), client);
         third.load().await.unwrap();
         third.queue_known().await.unwrap();
         assert!(third.read(10).await.unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A target record that could not be read leaves an invalidation: of
+    /// its room where the room can be read, of the whole index otherwise
+    /// (the stores' `Read`, tested in the SDK). Applied, and the app
+    /// stopped before it was acknowledged: at the next start the scope it
+    /// names is still withheld, the replay finishes the scrub without
+    /// deleting what was indexed again since, and the picks and what the
+    /// index knows redacted are kept throughout.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn an_unreadable_target_is_repaired_once_even_across_a_stop() {
+        for anonymous in [false, true] {
+            repaired_across_a_stop(anonymous).await;
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    async fn repaired_across_a_stop(anonymous: bool) {
+        use std::collections::BTreeSet;
+
+        use matrix_sdk::ruma::OwnedRoomId;
+        use matrix_sdk_base::store::redaction_targets::RedactionTargetsWrite;
+
+        let dir =
+            std::env::temp_dir().join(format!("dirac-repair-{anonymous}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+        let location = host.store_location("slot", crate::host::Stores::Legacy);
+        let owner = "@me:example.org DEVICE".to_owned();
+        let (a, b) = ("!a:x", "!b:x");
+        let open = |client| SearchIndex::open(&host, &location, owner.clone(), false, Some(client));
+
+        let client = stored_client(&dir.join("state")).await;
+        let search = open(client.clone());
+        search.known_for_tests().await;
+        search.change(Op::SetEnabled(true)).await.unwrap();
+        for room_id in [a, b] {
+            search
+                .change(Op::Pick {
+                    room_id: room_id.to_owned(),
+                    picked: true,
+                })
+                .await
+                .unwrap();
+        }
+        assert!(
+            search
+                .apply(
+                    vec![
+                        said("$a1", a, "zqxbefore"),
+                        said("$b1", b, "zqxbefore"),
+                        said("$gone", a, "zqxgone"),
+                    ],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    search.seen(),
+                    None,
+                )
+                .await
+        );
+        assert_eq!(count_of(&search, &[b], "zqxbefore").await, 1, "indexed");
+        // What the index knows redacted.
+        search
+            .change(Op::Remove {
+                changes: vec![Change::Redaction {
+                    room_id: a.to_owned(),
+                    event_id: "$gone".to_owned(),
+                }],
+            })
+            .await
+            .unwrap();
+        // What a record that cannot be read leaves.
+        let mut write = RedactionTargetsWrite::default();
+        if anonymous {
+            write.everything = true;
+        } else {
+            write.rooms = BTreeSet::from([OwnedRoomId::try_from(a).unwrap()]);
+        }
+        client.redaction_targets().record(write).await.unwrap();
+        // Applied, and the app stops before it is acknowledged.
+        let first = search.targets.read(10).await.unwrap();
+        let marker = first.last().expect("the invalidation").clone();
+        let op = if anonymous {
+            assert_eq!(marker.what, What::Everything);
+            Op::Repair {
+                source: search.targets.source(),
+                seq: marker.seq,
+            }
+        } else {
+            assert_eq!(marker.what, What::Room);
+            Op::Invalidate {
+                room_id: a.to_owned(),
+                source: search.targets.source(),
+                seq: marker.seq,
+            }
+        };
+        search.change(op).await.unwrap();
+        assert_eq!(
+            count_of(&search, &[b], "zqxbefore").await,
+            u64::from(!anonymous),
+            "applied"
+        );
+        search.close().await;
+        drop((search, client));
+
+        // The next start.
+        let client = stored_client(&dir.join("state")).await;
+        let search = open(client.clone());
+        search.known_for_tests().await;
+        search.load().await;
+        let pending = search.targets.pending_rooms().expect("known");
+        assert_eq!(
+            count_of(&search, &[b], "zqxbefore").await,
+            u64::from(!anonymous),
+            "started again"
+        );
+        assert!(pending.contains(a), "the room was shown before its repair");
+        assert_eq!(pending.contains(b), anonymous, "{pending:?}");
+        // Indexed again since: kept by the replay.
+        assert!(
+            search
+                .apply(
+                    vec![said("$a2", a, "zqxagain")],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    search.seen(),
+                    None,
+                )
+                .await
+        );
+        assert_eq!(
+            count_of(&search, &[a], "zqxagain").await,
+            1,
+            "indexed again"
+        );
+        assert!(search.drain_targets().await);
+        assert!(search.targets.pending_rooms().unwrap().is_empty());
+        assert_eq!(count_of(&search, &[a], "zqxbefore").await, 0);
+        assert_eq!(
+            count_of(&search, &[b], "zqxbefore").await,
+            u64::from(!anonymous)
+        );
+        assert_eq!(count_of(&search, &[a], "zqxagain").await, 1);
+        match search
+            .run(Op::Redacted {
+                room_id: a.to_owned(),
+                event_ids: vec!["$gone".to_owned()],
+            })
+            .await
+        {
+            Ok(Reply::Strings(known)) => assert_eq!(known, ["$gone"]),
+            other => panic!("{other:?}"),
+        }
+        match search.run(Op::State).await {
+            Ok(Reply::State(state)) => {
+                for room_id in [a, b] {
+                    assert!(
+                        state
+                            .rooms
+                            .iter()
+                            .any(|room| room.room_id == room_id && room.picked),
+                        "{room_id} lost its pick"
+                    );
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+        search.close().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4530,8 +5235,7 @@ mod tests {
 
         for (slot, path) in [("corrupt", &corrupt), ("newer", &newer)] {
             let before = std::fs::read(path).unwrap();
-            let search =
-                SearchIndex::open(&host, slot, &location(slot), owner.clone(), false, None);
+            let search = SearchIndex::open(&host, &location(slot), owner.clone(), false, None);
             for _ in 0..3 {
                 let state = search.run(Op::State).await;
                 assert!(state.is_err(), "{slot}: an index that cannot open answered");
@@ -4577,7 +5281,7 @@ mod tests {
         let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
         let search = SearchIndex::open(
             &host,
-            "busy",
+            &host.store_location("busy", crate::host::Stores::Legacy),
             "@me:example.org DEVICE".to_owned(),
             false,
             None,
@@ -4589,7 +5293,7 @@ mod tests {
             panic!("not an index of its own");
         };
         // A queue that takes nothing more, with nobody behind it.
-        let (full, held) = std::sync::mpsc::sync_channel::<Pending>(0);
+        let (full, held) = std::sync::mpsc::sync_channel::<Queued>(0);
         let working = requests.lock().unwrap().replace(full);
         assert!(matches!(
             search.run(Op::State).await,

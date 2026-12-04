@@ -384,10 +384,16 @@ export function SearchResultGroup({
     } catch {
       // Preserve the rest of the debug payload if the index cannot answer.
     }
-    // What a result of the device's index showed is copied only while the
-    // index still has it: a message deleted, or a room withheld, since
-    // leaves only its IDs.
-    const shown = !item.indexed || !!indexed;
+    // A result of the device's index is copied as the index has it now,
+    // checked: a message deleted, or a room withheld, since leaves only its
+    // IDs, and one edited since (or whose edit was deleted) is copied as it
+    // reads now. What the result showed goes with it only while that is
+    // still what it says.
+    const content: unknown = item.indexed
+      ? (indexed?.event as { content?: unknown } | undefined)?.content ?? null
+      : event.content;
+    const shown =
+      !item.indexed || (!!indexed && JSON.stringify(content) === JSON.stringify(event.content));
 
     copyToClipboard(
       JSON.stringify(
@@ -408,7 +414,7 @@ export function SearchResultGroup({
             sender: event.sender,
             origin_server_ts: event.origin_server_ts,
             type: event.type,
-            content: shown ? event.content : null,
+            content,
           },
           searchTerm: searchTerm ?? null,
           indexed: indexed ?? null,

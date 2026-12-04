@@ -169,25 +169,39 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         false
     }
 
-    /// Answers a request to the search index of the account in `slot`, on a
-    /// host that `keeps_search_index`. The index goes with the account's
-    /// stores (`delete_stores`).
-    async fn search_index(&self, _slot: &str, _op: Op) -> Result<Reply, IndexFailure> {
+    /// Answers a request to the search index at `location`, one login's
+    /// (`store_location`), on a host that `keeps_search_index`. The index
+    /// goes with the login's stores (`delete_stores`, `delete_login_stores`).
+    async fn search_index(&self, _location: &str, _op: Op) -> Result<Reply, IndexFailure> {
         Err(IndexFailure::Unavailable(IndexUnavailable::NoStorage))
     }
 
-    /// Deletes whatever search index the account in `slot` may have left,
-    /// on a host that `keeps_search_index`: a login runs this before its
-    /// index opens, in case the slot's last account could not delete its
-    /// own. Fails while the host cannot tell whether one is left.
-    async fn clear_search_index(&self, _slot: &str) -> Result<(), IndexFailure> {
+    /// Deletes whatever search index may be left at `location`, on a host
+    /// that `keeps_search_index`: a login runs this before its index opens,
+    /// in case an earlier one could not delete its own. Fails while the
+    /// host cannot tell whether one is left, and answers busy while another
+    /// still holds it.
+    async fn clear_search_index(&self, _location: &str) -> Result<(), IndexFailure> {
         Ok(())
     }
 
-    /// Changes each time the search index of the account in `slot` comes
-    /// or goes, on a host that `keeps_search_index`: the index's state is
-    /// read again then. `None` where nothing tells.
-    fn search_index_events(&self, _slot: &str) -> Option<tokio::sync::watch::Receiver<u64>> {
+    /// Writes down, before the session of the account in `slot` is
+    /// removed, that the search index of its login `stores` (every one of
+    /// the slot's, when `None`) is to be deleted, on a host that
+    /// `keeps_search_index`: until the deletion settles, nothing opens it
+    /// again, a request queued before included.
+    async fn search_index_deleting(
+        &self,
+        _slot: &str,
+        _stores: Option<Stores<'_>>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Changes each time the search index at `location` comes or goes, on
+    /// a host that `keeps_search_index`: the index's state is read again
+    /// then. `None` where nothing tells.
+    fn search_index_events(&self, _location: &str) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
     }
 

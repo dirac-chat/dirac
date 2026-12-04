@@ -182,6 +182,9 @@ CREATE INDEX gaps_room ON gaps (room_id);
 /// only by the account's own join (`Op::Reopen`), never by a sync.
 const CLOSED_SQL: &str = "CREATE TABLE closed (room_id TEXT PRIMARY KEY, \
      forgotten INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;";
+/// The key in `invalidated` of the latest repair of the whole index
+/// (`Op::Repair`): never a room ID, which starts with `!`.
+const REPAIRED: &str = "*";
 /// The latest invalidation of each room applied (`Op::Invalidate`).
 const INVALIDATED_SQL: &str = "CREATE TABLE invalidated (room_id TEXT PRIMARY KEY, \
      source TEXT NOT NULL, seq INTEGER NOT NULL) WITHOUT ROWID;";
@@ -436,6 +439,7 @@ impl Index {
                 source,
                 seq,
             } => Reply::Count(self.invalidate(&room_id, &source, seq)?),
+            Op::Repair { source, seq } => Reply::Count(self.repair(&source, seq)?),
             Op::Apply {
                 changes,
                 heads,
@@ -964,6 +968,58 @@ impl Index {
         )?;
         let cut = cut_in(&tx, Some(room_id))?;
         // The history jobs handed out before it are stale with it.
+        set_meta_in(&tx, "epoch", &next_in(&tx, "epoch")?.to_string())?;
+        tx.commit()?;
+        self.finish_removal(true)?;
+        Ok(cut)
+    }
+
+    /// See [`Op::Repair`]: every room's text goes in one transaction with
+    /// the cut, the picks are made again from their newest events, and the
+    /// tombstones (`redacted`), the choice and the forgotten rooms stay. A
+    /// replay only writes what was deleted out of the files.
+    fn repair(&mut self, source: &str, seq: u64) -> Result<u64> {
+        let tx = self.conn.transaction()?;
+        let applied: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT source, seq FROM invalidated WHERE room_id = ?1",
+                [REPAIRED],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if applied.is_some_and(|(s, q)| s == source && q as u64 >= seq) {
+            drop(tx);
+            self.finish_removal(false)?;
+            return self.meta_number("cut_seq");
+        }
+        let picks: Vec<String> = {
+            let mut picked = tx.prepare("SELECT room_id FROM rooms WHERE picked = 1")?;
+            picked.query_map([], |r| r.get(0))?.collect::<Result<_>>()?
+        };
+        for table in [
+            "messages",
+            "mentions",
+            "domains",
+            "reactions",
+            "emoji",
+            "edits",
+            "sealed",
+            "gaps",
+            "rooms",
+        ] {
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        tx.execute("INSERT INTO fts (fts) VALUES ('delete-all')", [])?;
+        for room in &picks {
+            ensure_room(&tx, room)?;
+            tx.execute("UPDATE rooms SET picked = 1 WHERE room_id = ?1", [room])?;
+        }
+        tx.execute(
+            "INSERT INTO invalidated (room_id, source, seq) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (room_id) DO UPDATE SET source = excluded.source, seq = excluded.seq",
+            params![REPAIRED, source, seq as i64],
+        )?;
+        let cut = cut_in(&tx, None)?;
         set_meta_in(&tx, "epoch", &next_in(&tx, "epoch")?.to_string())?;
         tx.commit()?;
         self.finish_removal(true)?;

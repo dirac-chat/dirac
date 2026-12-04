@@ -29,7 +29,7 @@ use std::{
 };
 
 use dirac_protocol::{
-    BackendError,
+    BackendError, ErrorCode,
     notifications::KeywordMatch,
     rooms::RoomParams,
     timeline::{
@@ -196,6 +196,13 @@ impl Active {
     }
 
     pub(super) async fn mentions(&self, params: MentionsParams) -> Result<Mentions> {
+        // Like a card (`mention`), a scan says nothing of a room a deletion
+        // waiting for the search index withholds: not even where its
+        // mentions are, nor when they were sent.
+        let (shown_here, stamp) = self.mention_stamp(&params.room_id);
+        if !shown_here {
+            return Err(withheld_scan());
+        }
         let room = self.room(&params.room_id)?;
         // One look at a room's history at a time, whoever asks: a menu opened
         // again, the other tab of it, another window.
@@ -209,6 +216,14 @@ impl Active {
             .await
             .context("loading the room's history")?;
         let names = self.mention_names(&room, params.names).await;
+        // The whole page may be the first to say what was redacted, past
+        // `until` too.
+        let all: Vec<Value> = messages
+            .chunk
+            .iter()
+            .filter_map(|event| raw_value(event.raw()))
+            .collect();
+        self.search_saw_all(room.room_id().as_str(), &all).await;
 
         // The events of the page short of `until`, newest first.
         let mut page: Vec<(Value, TimelineEvent)> = Vec::new();
@@ -244,6 +259,9 @@ impl Active {
         let end = next_page(params.from.as_deref(), messages.end, reached || at_start)?;
 
         let (found, changed) = self.look_through(&room, page, &names).await;
+        if !self.mention_still(&params.room_id, &stamp) {
+            return Err(withheld_scan());
+        }
 
         Ok(Mentions {
             found,
@@ -425,6 +443,10 @@ impl Active {
     /// the homeserver is asked. They say nothing of how far the history was
     /// looked through.
     pub(super) async fn mentions_loaded(&self, params: MentionsParams) -> Result<Mentions> {
+        let (shown_here, stamp) = self.mention_stamp(&params.room_id);
+        if !shown_here {
+            return Err(withheld_scan());
+        }
         let room = self.room(&params.room_id)?;
         let names = self.mention_names(&room, params.names).await;
         let events = match crate::util::room_event_cache(&room).await {
@@ -442,6 +464,9 @@ impl Active {
             .filter_map(|event| Some((raw_value(event.raw())?, event)))
             .collect();
         let (found, _) = self.look_through(&room, page, &names).await;
+        if !self.mention_still(&params.room_id, &stamp) {
+            return Err(withheld_scan());
+        }
         Ok(Mentions {
             found,
             scanned: 0,
@@ -581,6 +606,15 @@ impl Active {
             withheld: false,
         })
     }
+}
+
+/// The answer to a scan of a room that may not be shown now; the menu
+/// scans again when what may be shown changes.
+fn withheld_scan() -> BackendError {
+    BackendError::new(
+        ErrorCode::Storage,
+        "a deletion in this room is still being applied; try again in a moment",
+    )
 }
 
 /// Where the next page goes on from. The homeserver's `end` is it, unless

@@ -140,25 +140,31 @@ type MentionCardProps = {
 /**
  * A mention as it reads now: loading until read, failed when it cannot be.
  * Read again when `readMention` changes, which it does when its message may
- * read differently; what it showed stays until then.
+ * read differently; from that moment it shows the placeholder until the new
+ * read answers, never what the earlier read said.
  */
 function MentionCard({ eventId, readMention, renderer, onOpen }: MentionCardProps) {
-  const [read, setRead] = useState<{ eventId: string; item: EventItem | null | undefined }>();
+  const [read, setRead] = useState<{
+    eventId: string;
+    source: MentionCardProps['readMention'];
+    item: EventItem | null | undefined;
+  }>();
   useEffect(() => {
     let current = true;
     // Nothing to show now (withheld, or no mention any more) replaces what
     // was shown with the placeholder: a card never keeps text it may no
     // longer show.
     readMention(eventId).then(
-      (item) => current && setRead({ eventId, item: item ?? undefined }),
-      () => current && setRead({ eventId, item: null })
+      (item) => current && setRead({ eventId, source: readMention, item: item ?? undefined }),
+      () => current && setRead({ eventId, source: readMention, item: null })
     );
     return () => {
       current = false;
     };
   }, [eventId, readMention]);
-  // What was read for another event is never shown for this one.
-  const item = read?.eventId === eventId ? read.item : undefined;
+  // What was read for another event, or before the card was to read again,
+  // is never shown.
+  const item = read?.eventId === eventId && read.source === readMention ? read.item : undefined;
   return <RoomEventSummaryCard item={item} renderer={renderer} onOpen={onOpen} />;
 }
 

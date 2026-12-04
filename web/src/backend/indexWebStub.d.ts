@@ -4,7 +4,7 @@
 // generates.
 
 export class IndexDb {
-  static open(slot: string): Promise<IndexDb>;
+  static open(directory: string): Promise<IndexDb>;
 
   handle(op: string): string;
 
@@ -15,6 +15,8 @@ export class IndexDb {
   free(): void;
 }
 
-export function indexDirectory(slot: string): string;
+export function indexDirectory(location: string): string;
+
+export function indexLock(directory: string): string;
 
 export default function init(input?: unknown): Promise<unknown>;

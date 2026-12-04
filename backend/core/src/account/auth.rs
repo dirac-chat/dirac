@@ -336,6 +336,20 @@ async fn forget_unended(host: &dyn Host, slot: &str, session: &StoredSession) ->
     .context("recording the sessions to end")
 }
 
+/// Writes down, before a session is removed, that the search index of the
+/// stores `delete_own_stores` deletes goes with them
+/// (`Host::search_index_deleting`): nothing opens it again meanwhile.
+async fn index_deleting(host: &dyn Host, slot: &str, own: Option<Stores<'_>>) -> Result<()> {
+    let marked = if host.runs_slots_alone() {
+        host.search_index_deleting(slot, None).await
+    } else if let Some(own) = own {
+        host.search_index_deleting(slot, Some(own)).await
+    } else {
+        Ok(())
+    };
+    marked.context("recording that the search index is deleted")
+}
+
 /// Deletes the stores of a slot this backend may delete: all of them where
 /// it provably runs the slot alone, otherwise only `own`'s, those of a login
 /// of the slot that it knows of (none when None). Stores it cannot name may
@@ -394,6 +408,7 @@ pub async fn wipe_stored(host: &dyn Host, slot: &str) -> Result<bool> {
     if let Err(error) = host.set_media_session(slot, None).await {
         tracing::warn!(%error, "could not withdraw the media session from the host");
     }
+    index_deleting(host, slot, stored.as_ref().map(StoredSession::stores)).await?;
     host.remove(&session_key)
         .await
         .context("removing the stored session")?;
@@ -1305,6 +1320,8 @@ impl Inner {
             // go now are deleted before the slot is used again, and keep it
             // from being offered to a login until then.
             let cleared = async {
+                index_deleting(self.host.as_ref(), &self.slot, Some(Stores::Login(&stores)))
+                    .await?;
                 self.host
                     .remove(&self.session_key())
                     .await
@@ -1482,7 +1499,6 @@ impl Inner {
             rings: Default::default(),
             search: super::search::SearchIndex::open(
                 &self.host,
-                &self.slot,
                 &self
                     .host
                     .store_location(&self.slot, Stores::named(stores.as_deref())),
@@ -1794,6 +1810,12 @@ impl Inner {
             Ok(Some(json)) => serde_json::from_str::<StoredSession>(&json).ok(),
             _ => None,
         };
+        index_deleting(
+            self.host.as_ref(),
+            &self.slot,
+            stored.as_ref().map(StoredSession::stores),
+        )
+        .await?;
         self.host
             .remove(&self.session_key())
             .await

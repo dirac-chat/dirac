@@ -152,20 +152,33 @@ const searchUntil = async (page, account, rooms, terms, what, check) => {
   }
 };
 
-/** Whether the account's search index still has a directory in the tab's origin. */
-const indexKept = (page, slot) =>
-  page.evaluate(async (s) => {
-    try {
-      const root = await navigator.storage.getDirectory();
-      const all = await root.getDirectoryHandle('.dirac-search');
-      await all.getDirectoryHandle(s);
-      return true;
-    } catch {
-      return false;
-    }
-  }, slot);
+/** How a name is written in an index directory's name: its bytes in hexadecimal. */
+const hex = (text) =>
+  Array.from(new TextEncoder().encode(text), (byte) => byte.toString(16).padStart(2, '0')).join('');
 
-/** Waits for the search index of an account's slot to be deleted. */
+/**
+ * Whether a search index of the slot still has a directory in the tab's
+ * origin: a login's (`~<slot>.<name>`, both in hexadecimal) or one from
+ * before each login had stores of its own (`<slot>`).
+ */
+const indexKept = (page, slot) =>
+  page.evaluate(
+    async ([s, prefix]) => {
+      try {
+        const root = await navigator.storage.getDirectory();
+        const all = await root.getDirectoryHandle('.dirac-search');
+        for await (const name of all.keys()) {
+          if (name === s || name.startsWith(prefix)) return true;
+        }
+        return false;
+      } catch {
+        return false;
+      }
+    },
+    [slot, `~${hex(slot)}.`]
+  );
+
+/** Waits for every search index of an account's slot to be deleted. */
 const indexGone = async (page, slot) => {
   const deadline = Date.now() + 5_000;
   while (await indexKept(page, slot)) {
@@ -174,34 +187,37 @@ const indexGone = async (page, slot) => {
   }
 };
 
+/** The directory `plantIndex` leaves: that of a login the slot no longer has. */
+const plantedDirectory = (slot) => `~${hex(slot)}.${hex('left-by-the-suite')}`;
+
 /**
- * Leaves a file in the search index directory of a slot, as an index that
- * could not be deleted would have left one.
+ * Leaves a file in the search index directory of a login of the slot, as an
+ * index that could not be deleted would have left one.
  */
 const plantIndex = (page, slot) =>
-  page.evaluate(async (s) => {
+  page.evaluate(async (d) => {
     const root = await navigator.storage.getDirectory();
     const all = await root.getDirectoryHandle('.dirac-search', { create: true });
-    const dir = await all.getDirectoryHandle(s, { create: true });
+    const dir = await all.getDirectoryHandle(d, { create: true });
     const file = await dir.getFileHandle('planted-by-the-suite', { create: true });
     const writable = await file.createWritable();
     await writable.write('zqxplantedmark');
     await writable.close();
-  }, slot);
+  }, plantedDirectory(slot));
 
 /** Whether the file `plantIndex` left is still there. */
 const plantedKept = (page, slot) =>
-  page.evaluate(async (s) => {
+  page.evaluate(async (d) => {
     try {
       const root = await navigator.storage.getDirectory();
       const all = await root.getDirectoryHandle('.dirac-search');
-      const dir = await all.getDirectoryHandle(s);
+      const dir = await all.getDirectoryHandle(d);
       await dir.getFileHandle('planted-by-the-suite');
       return true;
     } catch {
       return false;
     }
-  }, slot);
+  }, plantedDirectory(slot));
 
 const send = (page, roomId, body, account) =>
   request(
@@ -814,6 +830,17 @@ try {
     found.every((body) => !String(body).startsWith('error'))
   );
   assert.equal(await plantedKept(second, aliceSlot), false, 'a left index was opened');
+  // The new login's index has a directory of its own, and the only one the
+  // slot has left: the deletion took the old login's and nothing else.
+  const loginDirectories = await second.evaluate(async (prefix) => {
+    const root = await navigator.storage.getDirectory();
+    const all = await root.getDirectoryHandle('.dirac-search');
+    const names = [];
+    for await (const name of all.keys()) if (name.startsWith(prefix)) names.push(name);
+    return names;
+  }, `~${hex(aliceSlot)}.`);
+  assert.equal(loginDirectories.length, 1, JSON.stringify(loginDirectories));
+  assert.notEqual(loginDirectories[0], plantedDirectory(aliceSlot));
 
   // Just after a login the SDK still has work under way on the account,
   // which keeps its stores open for up to half a minute. Signing out and in
@@ -1102,13 +1129,13 @@ try {
   // runs there to do it. While it cannot, the login is not forgotten, and
   // the next start tries again: forgotten, nothing would delete it later.
   await plantIndex(holder, unfinishedSlot);
-  await holder.evaluate(async (s) => {
+  await holder.evaluate(async (d) => {
     const root = await navigator.storage.getDirectory();
     const all = await root.getDirectoryHandle('.dirac-search');
-    const dir = await all.getDirectoryHandle(s);
+    const dir = await all.getDirectoryHandle(d);
     const file = await dir.getFileHandle('planted-by-the-suite');
     window.heldIndexFile = await file.createWritable({ keepExistingData: true });
-  }, unfinishedSlot);
+  }, plantedDirectory(unfinishedSlot));
   const blocked = await openTab(context, errors);
   await until(
     blocked,

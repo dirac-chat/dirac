@@ -21,7 +21,7 @@ use matrix_sdk::{
     room::{MessagesOptions, RoomMember},
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomOrAliasId, OwnedServerName,
-        OwnedUserId, RoomId, UInt, UserId,
+        OwnedUserId, RoomAliasId, RoomId, RoomOrAliasId, UInt, UserId,
         api::client::{
             membership::invite_user::{self, v3::InviteUserId},
             room::{get_event_by_timestamp, get_room_event},
@@ -37,6 +37,7 @@ use matrix_sdk::{
     },
     sync::RoomUpdate,
 };
+use matrix_sdk_base::store::redaction_targets::targets_of_json;
 use matrix_sdk_ui::timeline::default_event_filter;
 use serde_json::Value;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
@@ -907,37 +908,42 @@ impl Active {
             .map(|s| OwnedServerName::try_from(s.as_str()))
             .collect::<std::result::Result<_, _>>()
             .map_err(|e| BackendError::bad_request(format!("via: {e}")))?;
-        // A join by room ID waits for a forget of the room under way, and
-        // the forget for it: the homeserver never has the two at once. One
-        // by alias learns the room only from the answer (a window).
-        let by_id = <&RoomId>::try_from(target.as_str())
-            .ok()
-            .map(ToOwned::to_owned);
-        let lock = by_id
-            .as_ref()
-            .map(|room_id| membership_lock(&self.user_id, room_id));
-        let held = match &lock {
-            Some(lock) => Some(lock.lock().await),
-            None => None,
+        // A join waits for a forget of the room under way, and the forget
+        // for it: the homeserver never has the two at once. An alias is
+        // resolved first, and the room it names is joined by its ID under
+        // that room's lock.
+        let (room_id, via) = match <&RoomId>::try_from(target.as_str()) {
+            Ok(room_id) => (room_id.to_owned(), via),
+            Err(_) => {
+                let alias = <&RoomAliasId>::try_from(target.as_str())
+                    .map_err(|e| BackendError::bad_request(format!("room alias: {e}")))?;
+                let resolved = self
+                    .client
+                    .resolve_room_alias(alias)
+                    .await
+                    .context("looking up the room's address")?;
+                // The servers asked for first, then those the alias's
+                // homeserver names.
+                let mut servers = via;
+                for server in resolved.servers {
+                    if !servers.contains(&server) {
+                        servers.push(server);
+                    }
+                }
+                (resolved.room_id, servers)
+            }
         };
-        if let Some(room_id) = &by_id {
-            self.note_membership_action(room_id);
-        }
-        let joined = self.client.join_room_by_id_or_alias(&target, &via).await;
-        if let Some(room_id) = &by_id {
-            self.note_membership_action(room_id);
-        }
+        let lock = membership_lock(&self.user_id, &room_id);
+        let _held = lock.lock().await;
+        self.note_membership_action(&room_id);
+        let joined = self
+            .client
+            .join_room_by_id_or_alias(<&RoomOrAliasId>::from(&*room_id), &via)
+            .await;
+        self.note_membership_action(&room_id);
         let room = joined.context("joining")?;
-        self.note_membership_action(room.room_id());
         // The room takes text again from here, under a new cut.
-        if held.is_some() {
-            self.search_joined_here(room.room_id().as_str()).await;
-        } else {
-            let lock = membership_lock(&self.user_id, room.room_id());
-            let _held = lock.lock().await;
-            self.search_joined_here(room.room_id().as_str()).await;
-        }
-        drop(held);
+        self.search_joined_here(room.room_id().as_str()).await;
         Ok(RoomIdResult {
             room_id: room.room_id().to_string(),
         })
@@ -1141,7 +1147,17 @@ impl Active {
         // The event as the homeserver has it now: a copy held here may not
         // know yet that it was deleted.
         let request = get_room_event::v3::Request::new(room.room_id().to_owned(), found.clone());
-        let raw = match self.client.send(request).await {
+        // Written down as the SDK's own fetches are: a deletion the copy
+        // fetched now is the first to tell is not lost if the app stops.
+        let fetched = room
+            .capture_redaction_targets(
+                "event",
+                std::future::IntoFuture::into_future(self.client.send(request)),
+                |response, rules, out| targets_of_json(response.event.json(), rules, out),
+            )
+            .await
+            .map_err(IntoBackendError::into_backend_error)?;
+        let raw = match fetched {
             Ok(response) => raw_value(&response.event),
             Err(_) => room
                 .load_or_fetch_event(&found, None)
@@ -1178,6 +1194,7 @@ impl Active {
         let seen: Vec<Value> = context
             .events_before
             .iter()
+            .chain(&context.event)
             .chain(&context.events_after)
             .filter_map(|event| raw_value(event.raw()))
             .collect();

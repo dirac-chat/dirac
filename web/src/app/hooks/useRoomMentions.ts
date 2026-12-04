@@ -406,13 +406,19 @@ export function useRoomMentions(
   // index's session), or it is no longer known: every card is read again,
   // under the new stamp (`stampKey`). So are they when a withheld room is
   // released, which shows its cards again.
+  // A scan the backend refused while the room was withheld goes on then
+  // too: a withheld room's scan says nothing, not even where its mentions
+  // are.
   const stamp = `${stampKey(indexState)}/${indexState?.withheld}`;
   const stampSeenRef = useRef(stamp);
+  const failedRef = useRef(false);
+  failedRef.current = state.error !== undefined;
   useEffect(() => {
     if (stampSeenRef.current === stamp) return;
     stampSeenRef.current = stamp;
     readAgain('all');
-  }, [stamp, readAgain]);
+    if (failedRef.current && useIndexRef.current === false) loadMore(HISTORY_BATCH_SIZE, false);
+  }, [stamp, readAgain, loadMore]);
 
   const stopAutoScan = useCallback(() => {
     autoScanRef.current = false;

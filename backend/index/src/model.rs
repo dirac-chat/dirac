@@ -278,6 +278,17 @@ pub enum Op {
         source: String,
         seq: u64,
     },
+    /// A record of what was redacted could not be read, and the rooms it
+    /// named are not known, or redactions came in too many rooms to keep:
+    /// every room's text goes, the picks, the choice to index and what the
+    /// index knows redacted stay, and picked rooms' history is fetched again.
+    /// Applied once for each `(source, seq)`, like [`Op::Invalidate`].
+    /// Answers the new cut.
+    Repair {
+        /// The store the repair comes from, and its place there.
+        source: String,
+        seq: u64,
+    },
     /// The latest cut: `Reply::Count`. Every forget, deletion of a room and
     /// reset is one, and answers with its number. A room left is not: what
     /// a later sync says of it, that the account is in it again, counts.
