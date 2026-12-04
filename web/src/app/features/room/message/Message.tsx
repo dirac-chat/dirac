@@ -823,9 +823,9 @@ export const Message = as<'div', MessageProps>(
       !!edit && !!onEditId && !(screenSize === ScreenSize.Mobile || mobileOrTablet());
 
     const autoRevealToolbar = useMediaQuery(css.MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY);
-    // One-way latch: has the hover toolbar ever been revealed for this row?
-    // Once true, MessageOptionsBase (below) stays mounted for the rest of
-    // the row's lifetime and CSS alone (hover/keyboard-focus rules in
+    // Latch the toolbar on the first hover, keyboard focus, or link jump.
+    // MessageOptionsBase then stays mounted for the row's lifetime and
+    // CSS alone (hover/keyboard-focus rules in
     // styles.css.ts, gated by the same media query as `autoRevealToolbar`)
     // drives showing/hiding it. That keeps the common pointerenter/leave
     // case from re-rendering this component on every hover.
@@ -842,8 +842,9 @@ export const Message = as<'div', MessageProps>(
     const { hoverProps } = useHover({ onHoverChange: handleAutoRevealChange });
     const { focusProps, isFocusVisible } = useFocusRing({ within: true });
     useEffect(() => {
-      handleAutoRevealChange(isFocusVisible);
-    }, [handleAutoRevealChange, isFocusVisible]);
+      // A linked message can land under a resting pointer without an enter event.
+      handleAutoRevealChange(isFocusVisible || highlight);
+    }, [handleAutoRevealChange, highlight, isFocusVisible]);
     const [menuAnchor, setMenuAnchor] = useState<RectCords>();
     const [emojiBoardAnchor, setEmojiBoardAnchor] = useState<RectCords>();
 

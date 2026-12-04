@@ -38,8 +38,8 @@ export const MessageOptionsBase = style([
     top: toRem(-30),
     right: 0,
     zIndex: 1,
-    // Mounted lazily (once, on first hover/focus — see Message.tsx's
-    // `everInteracted`) and then kept mounted for the row's lifetime; from
+    // Mounted lazily (see Message.tsx's `everInteracted`) and then kept
+    // mounted for the row's lifetime; from
     // then on CSS alone drives show/hide so an ordinary pointerenter/leave
     // costs no React re-render. `visibility` (not `display`) so hidden
     // buttons drop out of tab order/AT the same as when unmounted.

@@ -393,16 +393,50 @@ const run = async (page) => {
   await me.join(far);
   await other.join(far);
   await reader.join(far);
+  // Leave enough history on both sides to center the linked message.
+  for (let index = 1; index <= 24; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await friend.send(far, `earlier filler ${index}`);
+  }
   const old = await friend.send(far, 'long ago');
   let farLatest;
-  for (let index = 1; index <= 5; index += 1) {
+  for (let index = 1; index <= 24; index += 1) {
     // eslint-disable-next-line no-await-in-loop
     farLatest = await friend.send(far, `far filler ${index}`);
   }
   await reader.readUpTo(far, farLatest);
+  const viewport = await timeline.boundingBox();
+  assert.ok(viewport);
+  const pointer = { x: viewport.x + viewport.width / 2, y: viewport.y + viewport.height / 2 };
+  await page.mouse.move(pointer.x, pointer.y);
+  // Reproduce a browser that updates CSS hover after scrolling without
+  // delivering a pointer enter to React. Keep the pointer still as we jump.
+  const suppressEnter = await page.evaluateHandle((eventId) => {
+    const controller = new AbortController();
+    // React can synthesize an enter from both sides of a pointer transition.
+    const suppress = (event) => {
+      const entered = event.type.endsWith('over') ? event.target : event.relatedTarget;
+      if (
+        entered instanceof Element &&
+        entered.closest('[data-message-id]')?.getAttribute('data-message-id') === eventId
+      ) {
+        event.stopPropagation();
+      }
+    };
+    for (const type of ['pointerover', 'pointerout', 'mouseover', 'mouseout']) {
+      document.addEventListener(type, suppress, { capture: true, signal: controller.signal });
+    }
+    return controller;
+  }, old);
   await page.goto(linkTo(old, far));
-  await message('long ago').waitFor(PATIENCE);
-  await openMenu(message('long ago'), 'Read Receipts', seenBy);
+  const linked = message('long ago');
+  await timeline
+    .locator('[data-message-id]:hover')
+    .filter({ hasText: 'long ago' })
+    .waitFor(PATIENCE);
+  await linked.getByRole('button', { name: 'Message options' }).waitFor({ timeout: 10_000 });
+  await suppressEnter.evaluate((controller) => controller.abort());
+  await openMenu(linked, 'Read Receipts', seenBy);
   await Promise.all([friend, reader].map((account) => inList(account).waitFor(PATIENCE)));
   assert.equal(await inList(me).count(), 0);
   await me.readUpTo(far, farLatest);
