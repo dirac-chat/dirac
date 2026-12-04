@@ -138,7 +138,12 @@ keyMatches: boolean | null,
  * Whether the backup is signed by the account's identity or a verified
  * device of the account; `null` when there is no backup.
  */
-trusted: boolean | null, };
+trusted: boolean | null,
+/**
+ * Whether Set Up Message Backup made this backup and stopped before its
+ * key was saved to recovery: setting it up again finishes that.
+ */
+setupUnfinished: boolean, };
 
 /**
  * A key backup on the homeserver, as `crypto.backupDeletionPlan` read it

@@ -1814,7 +1814,9 @@ async fn a_new_device_recovers_the_encrypted_history() {
     let second_dir = data_dir("recovery-second");
     let second_backend = start(&second_dir).await;
     let mut second = Ui::connect(&second_backend);
-    let erin_again = login(&mut second, &homeserver, account).await;
+    // Through a gate, which refuses to save a backup key further on.
+    let gate = UploadGate::start(&homeserver).await;
+    let erin_again = login(&mut second, &gate.url, account).await;
     stored_index_choice(&mut second, &erin_again, true).await;
     assert_eq!(erin_again, erin);
     let session = second
@@ -1853,7 +1855,8 @@ async fn a_new_device_recovers_the_encrypted_history() {
         .await;
 
     read_diary(&mut second, &erin, &room_id).await;
-    recovery_and_backup_are_managed(&mut second, &erin, session, &room_id, &recovery_key).await;
+    recovery_and_backup_are_managed(&mut second, &gate, &erin, session, &room_id, &recovery_key)
+        .await;
 
     // With the member list open, the room says when the list is complete.
     let vault = RoomParams {
@@ -2025,6 +2028,7 @@ async fn a_new_device_recovers_the_encrypted_history() {
 /// turned off once more.
 async fn recovery_and_backup_are_managed(
     ui: &mut Ui,
+    gate: &UploadGate,
     account: &str,
     session: u32,
     room_id: &str,
@@ -2307,12 +2311,33 @@ async fn recovery_and_backup_are_managed(
         .expect("the changed key");
 
     // A backup set up again is in use and stored with recovery; there is
-    // only ever one.
+    // only ever one. Its key could not be saved to recovery at first: the
+    // backup is made, and Settings offers to finish setting it up, also
+    // after the dialog closed, which saves the key with the same backup.
     let key = RecoverParams {
         key: new_key.recovery_key.clone(),
     };
+    let backup_key_path =
+        format!("/_matrix/client/v3/user/{account}/account_data/m.megolm_backup.v1");
+    gate.refuse_backup_key(true);
+    ui.try_request::<p::CryptoSetUpBackup>(Some(account), key.clone())
+        .await
+        .expect_err("the backup key is not saved");
+    let info = ui
+        .request::<p::CryptoBackupInfo>(Some(account), Empty {})
+        .await;
+    assert!(info.setup_unfinished, "Settings offers to finish: {info:?}");
+    let made = info.version.clone().expect("the backup was made");
+    gate.refuse_backup_key(false);
     ui.request::<p::CryptoSetUpBackup>(Some(account), key.clone())
         .await;
+    let info = ui
+        .request::<p::CryptoBackupInfo>(Some(account), Empty {})
+        .await;
+    assert!(!info.setup_unfinished, "finished: {info:?}");
+    assert_eq!(info.version.as_deref(), Some(made.as_str()), "the same backup");
+    let saved = raw_get(ui, account, backup_key_path).await;
+    assert!(saved["encrypted"].is_object(), "the key is in recovery: {saved}");
     ui.wait(backup, "the device to back keys up again", |r| {
         (r.value["state"] == "enabled").then_some(())
     })
@@ -10379,6 +10404,9 @@ struct UploadGate {
     /// Whether requests that send an event to a room wait before they are
     /// passed.
     sends_held: tokio::sync::watch::Sender<bool>,
+    /// Whether the backup key's secret is refused when a client saves it to
+    /// recovery.
+    backup_key_refused: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl UploadGate {
@@ -10403,6 +10431,7 @@ impl UploadGate {
             passed: Default::default(),
             syncs_held: tokio::sync::watch::channel(false).0,
             sends_held: tokio::sync::watch::channel(false).0,
+            backup_key_refused: Default::default(),
         };
         let relay = gate.clone();
         tokio::spawn(async move {
@@ -10417,6 +10446,13 @@ impl UploadGate {
 
     fn set(&self, mode: Uploads) {
         *self.mode.lock().unwrap() = mode;
+    }
+
+    /// Refuses the backup key's secret when a client saves it to recovery,
+    /// or passes it again.
+    fn refuse_backup_key(&self, refused: bool) {
+        self.backup_key_refused
+            .store(refused, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Waits until `count` uploads have been held in all.
@@ -10485,6 +10521,15 @@ impl UploadGate {
             return answer(&mut client, "404 Not Found", r#"{"errcode":"M_NOT_FOUND"}"#).await;
         }
         let has = |part: &[u8]| line.windows(part.len()).any(|w| w == part);
+        if self
+            .backup_key_refused
+            .load(std::sync::atomic::Ordering::SeqCst)
+            && line.starts_with(b"PUT ")
+            && has(b"/account_data/m.megolm_backup.v1")
+        {
+            let body = r#"{"errcode":"M_UNKNOWN","error":"refused by the test gate"}"#;
+            return answer(&mut client, "500 Internal Server Error", body).await;
+        }
         let upload = line.starts_with(b"POST ") && has(b"/media/") && has(b"/upload");
         if upload {
             let mode = *self.mode.lock().unwrap();

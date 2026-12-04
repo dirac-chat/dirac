@@ -212,6 +212,9 @@ pub struct BackupInfo {
     /// Whether the backup is signed by the account's identity or a verified
     /// device of the account; `null` when there is no backup.
     pub trusted: Option<bool>,
+    /// Whether Set Up Message Backup made this backup and stopped before its
+    /// key was saved to recovery: setting it up again finishes that.
+    pub setup_unfinished: bool,
 }
 
 /// What `crypto.restoreBackup` did, counted in room keys.

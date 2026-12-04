@@ -25,6 +25,10 @@ use matrix_sdk::{
     },
 };
 
+/// The custom value of the state store that holds the version of the backup
+/// Set Up Message Backup made and has not saved the key of to recovery yet.
+const BACKUP_SETUP: &[u8] = b"dirac.backup_setup";
+
 use super::{
     Active,
     crypto::{BackupMark, key_change_error, recovery_error},
@@ -165,14 +169,29 @@ impl Active {
             .current_backup()
             .await
             .map_err(IntoBackendError::into_backend_error)?;
+        let unfinished = self.unfinished_backup_setup().await?;
         Ok(
             current.map_or_else(BackupInfo::default, |current| BackupInfo {
+                setup_unfinished: current.key_matches == Some(true)
+                    && unfinished.as_deref() == Some(current.version.as_str()),
                 version: Some(current.version),
                 count: Some(current.count),
                 key_matches: current.key_matches,
                 trusted: Some(current.trusted),
             }),
         )
+    }
+
+    /// The backup version Set Up Message Backup made and had not saved the
+    /// key of to recovery yet, see `BACKUP_SETUP`.
+    async fn unfinished_backup_setup(&self) -> Result<Option<String>> {
+        let value = self
+            .client
+            .state_store()
+            .get_custom_value(BACKUP_SETUP)
+            .await
+            .context("reading the unfinished backup setup")?;
+        Ok(value.and_then(|value| String::from_utf8(value).ok()))
     }
 
     /// Whether this device uses the homeserver's current key backup, and
@@ -385,10 +404,31 @@ impl Active {
                 .await
                 .map_err(recovery_error)?;
         }
+        // Until its key is saved to recovery, the backup's version is
+        // recorded, so Settings offers to finish this also after the dialog
+        // closed or Dirac restarted.
+        let state_store = self.client.state_store();
+        let version = encryption
+            .backups()
+            .current_backup()
+            .await
+            .map_err(IntoBackendError::into_backend_error)?
+            .map(|current| current.version);
+        if let Some(version) = &version {
+            state_store
+                .set_custom_value(BACKUP_SETUP, version.clone().into_bytes())
+                .await
+                .context("recording the backup setup")?;
+        }
         store
             .export_secrets()
             .await
-            .map_err(|error| recovery_error(error.into()))
+            .map_err(|error| recovery_error(error.into()))?;
+        state_store
+            .remove_custom_value(BACKUP_SETUP)
+            .await
+            .context("ending the backup setup")?;
+        Ok(())
     }
 }
 

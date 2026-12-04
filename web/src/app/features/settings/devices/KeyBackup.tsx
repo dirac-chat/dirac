@@ -323,6 +323,25 @@ export function KeyBackupTile() {
           )}
         </Box>
       )}
+      {current?.setupUnfinished && (
+        <Box direction="Column" gap="200" alignItems="Start" data-testid="backup-setup-unfinished">
+          <Text size="T200" style={{ color: color.Warning.Main }}>
+            <b>
+              Setting up this message backup stopped before its key was saved to your recovery: a
+              new device could not open it yet.
+            </b>
+          </Text>
+          <Button
+            size="300"
+            variant="Secondary"
+            fill="Soft"
+            radii="300"
+            onClick={() => setDialog('setUp')}
+          >
+            <Text size="B300">Finish Setting Up Message Backup</Text>
+          </Button>
+        </Box>
+      )}
       {!backup?.uploadFailed && !enabled && current?.version && <BackupTrustInfo info={current} />}
       {current?.version && current.keyMatches === null && (
         <Text size="T200" style={{ color: color.Warning.Main }}>
