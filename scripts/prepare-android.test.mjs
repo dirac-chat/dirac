@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { lockedVersion, prepareAndroid, revocationHosts } from './prepare-android.mjs';
+import { CAPTURE_QUEUE, CAPTURE_QUEUE_TEST, lockedVersion, prepareAndroid, revocationHosts } from './prepare-android.mjs';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
 
 function fixture(t, identity = 'chat.dirac.dev') {
@@ -73,16 +73,36 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
   assert.match(activity, /showInsets\(insets.getInsets\(insetTypes\), ime\)/);
   assert.match(activity, /bars.bottom - ime/);
   assert.match(activity, /--android-cutout-bottom-scale/);
-    // A capture request is asked of the app again after Android's prompt.
-    assert.match(activity, /class RecheckingChromeClient/);
-    assert.match(activity, /webView.webChromeClient = RecheckingChromeClient\(inner\)/);
-    // Put again marked first and last, which the app's handler
-    // (src-tauri/src/media_permission.rs) knows it by, and the marker never granted.
-    assert.match(activity, /const val RECHECK = "chat\.dirac\.recheck"/);
-    assert.match(activity, /arrayOf\(RECHECK\) \+ resources \+ arrayOf\(RECHECK\)/);
-    assert.match(activity, /request\.grant\(again\.filter \{ it != RECHECK \}\.toTypedArray\(\)\)/);
+    // A capture request is asked of the app when it comes, and again with
+    // that request's own token right before either grant of the webview's
+    // client; cancelled or denied, its token is dropped.
+    assert.match(activity, /class GatedChromeClient/);
+    assert.match(activity, /webView.webChromeClient = GatedChromeClient\(inner, webView\.context\)/);
+    assert.match(activity, /queue\.request\(request, request\.origin\.toString\(\), request\.resources\)/);
+    assert.match(activity, /override fun onPermissionRequestCanceled\(request: PermissionRequest\) = queue\.canceled\(request\)/);
+    assert.match(activity, /RESOURCE_VIDEO_CAPTURE -> has\(Manifest\.permission\.CAMERA\)/);
+    assert.match(activity, /RESOURCE_AUDIO_CAPTURE -> has\(Manifest\.permission\.RECORD_AUDIO\)/);
+    // The only grant in the activity is the queue's, and the app's answers
+    // are its native methods.
+    assert.equal(activity.split('request.grant(').length, 2);
+    assert.match(activity, /override fun grant\(request: PermissionRequest, resources: Array<String>\) = request\.grant\(resources\)/);
+    for (const method of ['ask', 'live', 'forget']) assert.match(activity, new RegExp(`= CaptureGate\\.${method}\\(`));
+    assert.ok(!activity.includes('RECHECK'));
+    // The queue, and its test (run with Gradle on the build machine), as
+    // this script has them.
+    const capture = join(f.root, 'app/src/main/java/chat/dirac/capture');
+    assert.equal(readFileSync(join(capture, 'CaptureQueue.kt'), 'utf8'), CAPTURE_QUEUE);
+    assert.equal(
+      readFileSync(join(f.root, 'app/src/test/java/chat/dirac/capture/CaptureQueueTest.kt'), 'utf8'),
+      CAPTURE_QUEUE_TEST
+    );
+    // The gate's native methods are the app's, by their JNI names.
+    const gate = readFileSync(join(f.root, 'app/src/main/java/chat/dirac/capture/CaptureGate.kt'), 'utf8');
     const handler = readFileSync(new URL('../src-tauri/src/media_permission.rs', import.meta.url), 'utf8');
-    assert.match(handler, /PermissionKind::Other => None/);
+    for (const method of ['ask', 'live', 'forget']) {
+      assert.match(gate, new RegExp(`@JvmStatic external fun ${method}\\(`));
+      assert.match(handler, new RegExp(`fn Java_chat_dirac_capture_CaptureGate_${method}<`));
+    }
     const security = readFileSync(join(f.main, 'res/xml/network_security_config.xml'), 'utf8');
     assert.match(security, />localhost<\/domain>/);
     assert.match(security, />127\.0\.0\.1<\/domain>/);
