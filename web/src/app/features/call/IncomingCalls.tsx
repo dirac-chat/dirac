@@ -19,14 +19,16 @@ import { claimNotification } from '../../notifications/backend';
 import { notificationPermission } from '../../utils/dom';
 import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
-import { ringToneSwitch } from './ringtone';
+import { ringToneSwitch, startRingtone } from './ringtone';
+import { ringRef, ringRevision, ringTag, ringing, watchRingEnds } from './rings';
 import { answerBlocked } from './answer';
 import * as css from './IncomingCalls.css';
 
 /**
  * Rings on this tab: the tone (while notification sounds are on) and a
  * system notification, in the one tab that claims the ring. Every tab shows
- * the ring itself.
+ * the ring itself. All of it is of one revision of the ring (its card is
+ * keyed by it) and ends at the ring's end at the latest.
  */
 function useRinging(ring: Ring, title: string) {
   const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
@@ -37,17 +39,21 @@ function useRinging(ring: Ring, title: string) {
 
   // The tone follows the setting while it plays: off at once when sounds are
   // turned off, on again when they are turned back on during the ring.
-  const [tone] = useState(() => ringToneSwitch());
+  const [tone] = useState(() => ringToneSwitch(startRingtone, ring.expiresTs));
   useEffect(() => {
     tone.set(claimed && sounds);
   }, [tone, claimed, sounds]);
   useEffect(() => () => tone.set(false), [tone]);
 
+  const revision = ringRevision(ring);
+  const tag = ringTag(ring);
+  const ends = ring.expiresTs;
   useEffect(() => {
     let notification: Notification | undefined;
     let over = false;
-    claimNotification(`ring:${ring.eventId}`).then((mine) => {
-      if (!mine || over) return;
+    claimNotification(revision).then((mine) => {
+      // The ring may have ended while the claim was asked for.
+      if (!mine || over || Date.now() >= ends) return;
       setClaimed(true);
       if (
         settings.current.showNotifications &&
@@ -56,7 +62,7 @@ function useRinging(ring: Ring, title: string) {
       ) {
         notification = new window.Notification(settings.current.title, {
           body: 'Incoming call',
-          tag: `ring:${ring.eventId}`,
+          tag,
           silent: true,
         });
         notification.onclick = () => {
@@ -69,7 +75,7 @@ function useRinging(ring: Ring, title: string) {
       over = true;
       notification?.close();
     };
-  }, [ring.eventId]);
+  }, [revision, tag, ends]);
 }
 
 function IncomingCallCard({ ring }: { ring: Ring }) {
@@ -95,8 +101,10 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
   const title = direct || !room ? name : `${name} in ${room.name}`;
   useRinging(ring, title);
 
+  // The answer names the ring: the backend refuses it once that call is
+  // over, rather than joining whatever call the room has then.
   const join = (video: boolean) => {
-    startCall(roomId, true, { microphone, video, sound: true });
+    startCall(roomId, true, { microphone, video, sound: true }, ringRef(ring));
     navigateRoom(roomId);
   };
   // The ring stays until the decline reached the homeserver: until then the
@@ -106,7 +114,7 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
   const decline = () => {
     setDeclining(true);
     setDeclineError(undefined);
-    command('call.decline', { roomId, eventId: ring.eventId }).catch((error: unknown) => {
+    command('call.decline', ringRef(ring)).catch((error: unknown) => {
       setDeclining(false);
       setDeclineError(error instanceof Error ? error.message : String(error));
     });
@@ -195,14 +203,28 @@ export function IncomingCalls() {
   const account = useAccount();
   const rings = useStreamValue('incomingCalls', {}, account) ?? [];
   const callEmbed = useCallEmbed();
+  // A ring ends at its end by the page's own clock, with no new snapshot,
+  // and is looked at again when the page comes back from the background.
+  const [looked, setLooked] = useState(0);
+  // Each end is waited for in turn: the next once the one before came.
+  useEffect(() => watchRingEnds(rings, () => setLooked((n) => n + 1)), [rings, looked]);
+  useEffect(() => {
+    const look = () => setLooked((n) => n + 1);
+    window.addEventListener('focus', look);
+    document.addEventListener('visibilitychange', look);
+    return () => {
+      window.removeEventListener('focus', look);
+      document.removeEventListener('visibilitychange', look);
+    };
+  }, []);
   // A ring for the call being joined here stops at once, before the
   // homeserver tells the backend.
-  const shown = rings.filter((ring) => ring.roomId !== callEmbed?.roomId);
+  const shown = ringing(rings, Date.now()).filter((ring) => ring.roomId !== callEmbed?.roomId);
   if (shown.length === 0) return null;
   return (
     <div className={css.IncomingCalls} data-testid="incoming-calls">
       {shown.map((ring) => (
-        <IncomingCallCard key={ring.eventId} ring={ring} />
+        <IncomingCallCard key={ringRevision(ring)} ring={ring} />
       ))}
     </div>
   );

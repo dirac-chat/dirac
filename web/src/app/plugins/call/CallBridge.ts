@@ -1,5 +1,5 @@
 import type { BackendClient, BackendError } from '../../../backend/client';
-import type { CallUpdate } from '../../../backend/protocol.gen';
+import type { CallUpdate, RingRef } from '../../../backend/protocol.gen';
 
 /**
  * The message bridge between Element Call's iframe and the backend's widget
@@ -92,6 +92,8 @@ export type CallBridgeOptions = {
   roomId: string;
   widgetId: string;
   url: string;
+  /** The ring the call answers, if it answers one. */
+  answering?: RingRef;
   iframe: HTMLIFrameElement;
   /** Called once the call joined: Matrix took the widget's membership. */
   onConnected?: () => void;
@@ -143,7 +145,12 @@ export class CallBridge extends EventTarget {
     window.addEventListener('message', this.onWindowMessage);
     this.unsubscribe = options.client.subscribe(
       'call',
-      { roomId: options.roomId, widgetId: options.widgetId, url: options.url },
+      {
+        roomId: options.roomId,
+        widgetId: options.widgetId,
+        url: options.url,
+        ...(options.answering ? { answering: options.answering } : {}),
+      },
       options.account,
       {
         snapshot: (update) => this.fromDriver(update),

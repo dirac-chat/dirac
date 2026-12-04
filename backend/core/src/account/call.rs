@@ -354,6 +354,13 @@ impl Active {
         }
         // Before anything is waited for: no leave clears the room from now.
         let reservation = self.memberships.reserve(room.room_id());
+        // An answer, also a retry of one, only while the ring it answers is
+        // that caller's call: never a plain join of whatever call is there.
+        if let Some(ring) = &params.answering
+            && !self.may_answer(&room, ring).await
+        {
+            return Err(BackendError::bad_request(super::rings::RING_ENDED));
+        }
         let settings = WidgetSettings::new(params.widget_id.clone(), true, &params.url)
             .map_err(|e| BackendError::bad_request(format!("the widget's address: {e}")))?;
         let conn = emitter.connection();

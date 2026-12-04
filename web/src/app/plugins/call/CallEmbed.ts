@@ -1,6 +1,7 @@
 import { trimTrailingSlash } from '../../utils/common';
 import { CallCapture, callCapture } from '../../utils/captureGrant';
 import type { BackendClient } from '../../../backend/client';
+import type { RingRef } from '../../../backend/protocol.gen';
 import {
   ElementCallIntent,
   ElementCallThemeKind,
@@ -33,6 +34,8 @@ export type CallEmbedOptions = {
   theme: ElementCallThemeKind;
   container: HTMLElement;
   initialControlState?: CallControlState;
+  /** The ring the call answers, if it answers one. */
+  answering?: RingRef;
 };
 
 /** Whether this browser can share the screen (Android's WebView cannot). */
@@ -175,6 +178,7 @@ export class CallEmbed {
     theme,
     container,
     initialControlState,
+    answering,
   }: CallEmbedOptions) {
     const url = CallEmbed.getWidgetUrl(identity, roomId, intent, theme);
     const iframe = CallEmbed.getIframe(url);
@@ -190,6 +194,7 @@ export class CallEmbed {
       widgetId: WIDGET_ID,
       url,
       iframe,
+      answering,
       onConnected: () => this.onConnected(),
     });
     container.append(iframe);

@@ -15,8 +15,18 @@ const VOLUME = 0.18;
 
 type AudioContextClass = typeof AudioContext;
 
-/** Starts ringing; the result stops it. Silent where Web Audio is missing. */
-export const startRingtone = (): (() => void) => {
+/**
+ * The tones of a round that end within `left` seconds: none is scheduled to
+ * sound past the ring's end.
+ */
+export const tonesWithin = (left: number) =>
+  TONES.filter(({ start, length }) => start + length <= left);
+
+/**
+ * Starts ringing until `until` (milliseconds since the epoch) at most; the
+ * result stops it sooner. Silent where Web Audio is missing.
+ */
+export const startRingtone = (until = Infinity): (() => void) => {
   const Context: AudioContextClass | undefined =
     typeof window === 'undefined'
       ? undefined
@@ -33,7 +43,7 @@ export const startRingtone = (): (() => void) => {
 
   const round = () => {
     const now = context.currentTime;
-    TONES.forEach(({ frequency, start, length }) => {
+    tonesWithin((until - Date.now()) / 1000).forEach(({ frequency, start, length }) => {
       const oscillator = context.createOscillator();
       const gain = context.createGain();
       oscillator.type = 'sine';
@@ -68,19 +78,32 @@ export const startRingtone = (): (() => void) => {
 };
 
 /**
- * The tone of one ring, on while `on` says so: started when it turns on,
- * stopped at once when it turns off (notification sounds turned off while it
- * plays), and started again if it turns on again while the ring lasts.
+ * The tone of one ring, on while `on` says so and the ring lasts: started
+ * when it turns on, stopped at once when it turns off (notification sounds
+ * turned off while it plays) and at `until` (milliseconds since the epoch)
+ * by its own timer, and started again if it turns on again before then.
  */
-export const ringToneSwitch = (start: () => () => void = startRingtone) => {
+export const ringToneSwitch = (
+  start: (until: number) => () => void = startRingtone,
+  until = Infinity
+) => {
   let stop: (() => void) | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const off = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    stop?.();
+    stop = undefined;
+  };
   return {
     set(on: boolean) {
-      if (on && !stop) stop = start();
-      if (!on && stop) {
-        stop();
-        stop = undefined;
+      if (!on) {
+        off();
+        return;
       }
+      if (stop || Date.now() >= until) return;
+      stop = start(until);
+      if (Number.isFinite(until)) timer = setTimeout(off, until - Date.now());
     },
   };
 };
