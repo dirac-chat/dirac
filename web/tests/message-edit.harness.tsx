@@ -33,7 +33,10 @@ const echo = eventItem({
   isOwn: true,
   editable: true,
   sendState: { t: 'pending' },
-  body: textBody('Original message'),
+  body: textBody(
+    'Original message',
+    scenario.has('unloaded-reply') ? { 'm.mentions': { user_ids: [quotedAuthor] } } : {}
+  ),
   inReplyTo: scenario.has('unloaded-reply')
     ? { eventId: '$quoted', event: { t: 'unavailable' } }
     : undefined,

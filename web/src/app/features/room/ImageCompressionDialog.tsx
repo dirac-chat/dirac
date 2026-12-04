@@ -406,9 +406,11 @@ export function ImageCompressionDialog({
                     Transparent strategy
                   </Text>
                   <Box gap="100" wrap="Wrap">
-                    {((preserve
-                      ? ['png', 'quantize']
-                      : ['png', 'quantize', 'webp']) as TransparentMode[]).map((mode) => (
+                    {(
+                      (preserve
+                        ? ['png', 'quantize']
+                        : ['png', 'quantize', 'webp']) as TransparentMode[]
+                    ).map((mode) => (
                       <Chip
                         key={mode}
                         variant={transparentMode === mode ? 'Primary' : 'SurfaceVariant'}

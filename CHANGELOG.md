@@ -74,10 +74,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When another copy of the desktop or Android app is already using the same data, Dirac waits up to 10 seconds for it to close, and then says so instead of signing your accounts in beside it. Retry starts it once the other copy has closed.
 - On a phone, a message deleted while you edit it ends the edit and says so.
 - An edit is saved as it was when you pressed Save. Until it is handed over for sending, Cancel, Escape or leaving the message stops it and nothing is sent; once it is on its way, Cancel waits until it is saved, on the phone and on the desktop. On the phone nothing changes the text while it is being saved, the emoji board included.
-- Editing a reply whose original message is not loaded asks the homeserver for that message, so that the reply keeps mentioning its author.
-- The composer offers to create a poll, from its button, the add menu and /poll, only in rooms that let you start one, and the poll's Create button turns off when that right is taken away while you write it.
-- While you type, however slowly, the others are told again every 3.5 seconds, for 4 seconds each time (earlier versions announced 5 seconds, every 5 seconds). When you stop they are told so, also where the homeserver would keep showing you as typing, and a stop that fails during a short outage is sent again.
-- The room and each of its threads keep their own drafts, including replies and staged files. Reply in Thread marks the reply in the current composer and opens the thread when you send. Canceling a queued message returns its text and reply to the composer where you wrote it if there is room.
+- Editing a reply keeps its existing mention of the original author. If Dirac needs to look up that author and the request fails, the edit stays open for another try.
+- The composer offers to create a poll, from its button, the add menu and /poll, only in rooms that let you start one, and the poll's Create button turns off when that right is taken away while you write it. In encrypted rooms, permission follows what the room allows you to send encrypted.
+- While you type, however slowly, the others are told again every 3.5 seconds, for 4 seconds each time (earlier versions announced 5 seconds, every 5 seconds). When you stop they are told so, also where the homeserver would keep showing you as typing, and a stop that fails during a short outage is sent again. Turning on Hide Activity ends a typing notice and its scheduled renewals.
+- Each account keeps its own drafts for the room and each thread, including replies and staged files. Reply in Thread marks the destination in the current composer, including for polls. A text or sticker send the engine refuses stays in the outbox for retry. Canceling a queued message restores its text, formatting and reply together when its original composer is empty.
+- On a phone, editing a message keeps the underlying draft and its thread reply intact. Shared text goes into that draft after the edit ends. Back after a sticker sent to a thread returns to the room in one step.
+- An image keeps compressing when you switch timelines. If Dirac needs your choice, the prompt is there when you return to its draft.
 
 ### Fixed
 
@@ -174,7 +176,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Android, Dirac stops syncing half a minute after it goes to the background. It catches up when you open it again, even if it is still finishing the stop.
 - The Linux desktop app shows notifications for new messages and invitations, also while its window is hidden in the tray, and follows Dirac's notification setting and sound. Clicking one shows Dirac's window again and opens the corresponding Inbox filter, switching to the account that received it if needed. Whether the window also comes to the front is up to your desktop. A room's notification goes away once you read the room. When the system notification service restarts, Dirac leaves notifications from other apps alone.
 - Copying a room's link from its menu tries the browser's older way of copying when the newer one is refused, and says so if neither works, instead of failing silently.
-- A copied link to a room without an address always carries the servers it is reached through, also when Copy Link is pressed right after the room opens or from the room list, which could copy a link without them that others could not open.
+- A copied link to a room without an address includes its routing servers, even when Copy Link is pressed right after the room opens. Both room menus say when those servers could not be found.
 - A thread reply sent to someone whose app has no threads answers the thread's last message also when that message cannot be decrypted, instead of an older one.
 - When the homeserver refuses to upgrade a room or space, the dialog stays open and screen readers announce the error.
 

@@ -286,10 +286,15 @@ test('a failed sender lookup leaves an edit unsent so it can be retried', async 
     signal: new AbortController().signal,
     ...backend,
   };
-  await assert.rejects(saveMessageEdit({
-    ...options,
-    fetchEvent: async () => { throw new Error('not found'); },
-  }), /not found/);
+  await assert.rejects(
+    saveMessageEdit({
+      ...options,
+      fetchEvent: async () => {
+        throw new Error('not found');
+      },
+    }),
+    /not found/
+  );
   assert.deepEqual(backend.sent, []);
   assert.deepEqual(backend.handedOver, []);
   backend.answer();
@@ -304,15 +309,18 @@ test('a reply with no previous user mention can be edited without a lookup', asy
     { eventId: '$gone', event: { t: 'unavailable' } }
   );
   const backend = slowLookup();
-  assert.equal(await saveMessageEdit({
-    ownUserId: sender,
-    item,
-    children,
-    isMarkdown: false,
-    signal: new AbortController().signal,
-    ...backend,
-    fetchEvent: async () => assert.fail('sender looked up'),
-  }), true);
+  assert.equal(
+    await saveMessageEdit({
+      ownUserId: sender,
+      item,
+      children,
+      isMarkdown: false,
+      signal: new AbortController().signal,
+      ...backend,
+      fetchEvent: async () => assert.fail('sender looked up'),
+    }),
+    true
+  );
   assert.deepEqual(backend.sent[0].content['m.mentions'], {});
 });
 

@@ -9,8 +9,10 @@ export const copyRoomLinkWithVia = (
   if (Array.isArray(via)) {
     return via.length ? copyToClipboard(getMatrixToRoom(roomId, via)) : Promise.resolve(false);
   }
-  return copyToClipboardWhenReady(via.then((servers) => {
-    if (servers.length === 0) throw new Error('No routing servers are available');
-    return getMatrixToRoom(roomId, servers);
-  }));
+  return copyToClipboardWhenReady(
+    via.then((servers) => {
+      if (servers.length === 0) throw new Error('No routing servers are available');
+      return getMatrixToRoom(roomId, servers);
+    })
+  );
 };

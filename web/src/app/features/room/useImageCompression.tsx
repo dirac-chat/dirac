@@ -200,139 +200,116 @@ export const useImageCompression = ({
     });
   }, [selectedFiles, settings, findItem, runTrial, activateVariant, resolveItem]);
 
-  const buildItems = useCallback(
-    async (files: File[]): Promise<TUploadItem[]> => {
-      const items = await Promise.all(
-        files.map(async (raw): Promise<TUploadItem> => {
-          const file = safeFile(raw);
-          const baseId = window.crypto.randomUUID();
+  const buildItems = useCallback(async (files: File[]): Promise<TUploadItem[]> => {
+    const items = await Promise.all(
+      files.map(async (raw): Promise<TUploadItem> => {
+        const file = safeFile(raw);
+        const baseId = window.crypto.randomUUID();
 
-          // HEIC/HEIF must be caught before the image-type gate: safeFile has
-          // rewritten its MIME to application/octet-stream (it's not a
-          // browser-safe type), so `startsWith('image')` is false. Detect by
-          // bytes and always convert it to JPEG — the webview can't display
-          // HEIC on most platforms. This runs regardless of the compression
-          // master toggle: conversion is a compatibility fix, not compression.
-          if (await sniffIsHeicFile(file)) {
-            let classification: ImageClassification;
-            try {
-              classification = await classifyImage(file);
-            } catch {
-              classification = {
-                category: 'lossy',
-                excluded: false,
-                mimeType: file.type,
-                format: 'heic',
-                size: file.size,
-                animated: false,
-                hasAlpha: false,
-                hasPayloadChunk: false,
-              };
-            }
-            // Geo-strip the original HEIC in place (reusing the EXIF scrubber),
-            // so even the "send original as file" escape hatch honors the
-            // unconditional location-strip rule. The conversion path drops all
-            // metadata anyway via the canvas re-encode.
-            const strippedOriginal = await stripGeoMetadata(file, 'heic');
-            const compression: TUploadCompression = {
-              classification: { ...classification, format: 'heic', category: 'lossy' },
-              category: 'lossy',
-              zone: 'auto',
-              status: 'pending',
-              held: true,
-              variant: 'original',
-              originalBlob: strippedOriginal,
-              originalSize: strippedOriginal.size,
-              undoable: false,
-            };
-            return {
-              id: baseId,
-              file: strippedOriginal,
-              originalFile: strippedOriginal,
-              encInfo: undefined,
-              metadata: { markedAsSpoiler: false },
-              animatedThumbnail: idleAnimatedThumbnail(),
-              compression,
-            };
-          }
-
-          // Non-image files: unchanged fast path.
-          if (!file.type.startsWith('image')) {
-            return {
-              id: baseId,
-              file,
-              originalFile: file,
-              encInfo: undefined,
-              metadata: { markedAsSpoiler: false },
-              animatedThumbnail: idleAnimatedThumbnail(),
-            };
-          }
-
+        // HEIC/HEIF must be caught before the image-type gate: safeFile has
+        // rewritten its MIME to application/octet-stream (it's not a
+        // browser-safe type), so `startsWith('image')` is false. Detect by
+        // bytes and always convert it to JPEG — the webview can't display
+        // HEIC on most platforms. This runs regardless of the compression
+        // master toggle: conversion is a compatibility fix, not compression.
+        if (await sniffIsHeicFile(file)) {
           let classification: ImageClassification;
           try {
             classification = await classifyImage(file);
           } catch {
             classification = {
-              category: null,
+              category: 'lossy',
               excluded: false,
               mimeType: file.type,
-              format: 'unknown',
+              format: 'heic',
               size: file.size,
               animated: false,
               hasAlpha: false,
               hasPayloadChunk: false,
             };
           }
-
-          // Unconditional, lossless geo-strip (every image, every zone).
-          const stripped = await stripGeoMetadata(file, classification.format);
-
-          const decision = evaluateCompression(classification, settingsRef.current);
-
-          const catSetting =
-            classification.category && settingsRef.current.categories[classification.category];
-          // eslint-disable-next-line no-console
-          console.info('[image-compression] decision', {
-            name: file.name,
-            format: classification.format,
-            category: classification.category,
-            excluded: classification.excluded,
-            excludedReason: classification.excludedReason,
-            hasAlpha: classification.hasAlpha,
-            sizeMiB: +(classification.size / (1024 * 1024)).toFixed(2),
-            zone: decision.zone,
-            redFlag: decision.redFlag,
-            enabled: settingsRef.current.enabled,
-            categoryEnabled: catSetting ? catSetting.enabled : null,
-            askAboveMiB: catSetting ? catSetting.askAboveMib : null,
-            autoAboveMiB: catSetting ? catSetting.autoAboveMib : null,
-          });
-
-          // Skip-zone / excluded / non-category: stage the geo-stripped original
-          // through the normal fast path.
-          if (decision.zone === 'skip' || decision.category === null) {
-            return {
-              id: baseId,
-              file: stripped,
-              originalFile: stripped,
-              encInfo: undefined,
-              metadata: { markedAsSpoiler: false },
-              animatedThumbnail: idleAnimatedThumbnail(),
-            };
-          }
-
-          // Ask / Auto: hold and route through the trial + (maybe) dialog.
+          // Geo-strip the original HEIC in place (reusing the EXIF scrubber),
+          // so even the "send original as file" escape hatch honors the
+          // unconditional location-strip rule. The conversion path drops all
+          // metadata anyway via the canvas re-encode.
+          const strippedOriginal = await stripGeoMetadata(file, 'heic');
           const compression: TUploadCompression = {
-            classification,
-            category: decision.category,
-            zone: decision.zone === 'auto' ? 'auto' : 'ask',
+            classification: { ...classification, format: 'heic', category: 'lossy' },
+            category: 'lossy',
+            zone: 'auto',
             status: 'pending',
             held: true,
             variant: 'original',
-            originalBlob: stripped,
-            originalSize: stripped.size,
+            originalBlob: strippedOriginal,
+            originalSize: strippedOriginal.size,
             undoable: false,
           };
+          return {
+            id: baseId,
+            file: strippedOriginal,
+            originalFile: strippedOriginal,
+            encInfo: undefined,
+            metadata: { markedAsSpoiler: false },
+            animatedThumbnail: idleAnimatedThumbnail(),
+            compression,
+          };
+        }
+
+        // Non-image files: unchanged fast path.
+        if (!file.type.startsWith('image')) {
+          return {
+            id: baseId,
+            file,
+            originalFile: file,
+            encInfo: undefined,
+            metadata: { markedAsSpoiler: false },
+            animatedThumbnail: idleAnimatedThumbnail(),
+          };
+        }
+
+        let classification: ImageClassification;
+        try {
+          classification = await classifyImage(file);
+        } catch {
+          classification = {
+            category: null,
+            excluded: false,
+            mimeType: file.type,
+            format: 'unknown',
+            size: file.size,
+            animated: false,
+            hasAlpha: false,
+            hasPayloadChunk: false,
+          };
+        }
+
+        // Unconditional, lossless geo-strip (every image, every zone).
+        const stripped = await stripGeoMetadata(file, classification.format);
+
+        const decision = evaluateCompression(classification, settingsRef.current);
+
+        const catSetting =
+          classification.category && settingsRef.current.categories[classification.category];
+        // eslint-disable-next-line no-console
+        console.info('[image-compression] decision', {
+          name: file.name,
+          format: classification.format,
+          category: classification.category,
+          excluded: classification.excluded,
+          excludedReason: classification.excludedReason,
+          hasAlpha: classification.hasAlpha,
+          sizeMiB: +(classification.size / (1024 * 1024)).toFixed(2),
+          zone: decision.zone,
+          redFlag: decision.redFlag,
+          enabled: settingsRef.current.enabled,
+          categoryEnabled: catSetting ? catSetting.enabled : null,
+          askAboveMiB: catSetting ? catSetting.askAboveMib : null,
+          autoAboveMiB: catSetting ? catSetting.autoAboveMib : null,
+        });
+
+        // Skip-zone / excluded / non-category: stage the geo-stripped original
+        // through the normal fast path.
+        if (decision.zone === 'skip' || decision.category === null) {
           return {
             id: baseId,
             file: stripped,
@@ -340,15 +317,35 @@ export const useImageCompression = ({
             encInfo: undefined,
             metadata: { markedAsSpoiler: false },
             animatedThumbnail: idleAnimatedThumbnail(),
-            compression,
           };
-        })
-      );
+        }
 
-      return items;
-    },
-    []
-  );
+        // Ask / Auto: hold and route through the trial + (maybe) dialog.
+        const compression: TUploadCompression = {
+          classification,
+          category: decision.category,
+          zone: decision.zone === 'auto' ? 'auto' : 'ask',
+          status: 'pending',
+          held: true,
+          variant: 'original',
+          originalBlob: stripped,
+          originalSize: stripped.size,
+          undoable: false,
+        };
+        return {
+          id: baseId,
+          file: stripped,
+          originalFile: stripped,
+          encInfo: undefined,
+          metadata: { markedAsSpoiler: false },
+          animatedThumbnail: idleAnimatedThumbnail(),
+          compression,
+        };
+      })
+    );
+
+    return items;
+  }, []);
 
   const toggleVariant = useCallback(
     (id: string) => {
@@ -433,11 +430,12 @@ export const useImageCompression = ({
     [runTrial]
   );
 
-  const askQueue = selectedFiles.filter(({ id, compression }) =>
-    compression?.held &&
-    compression.classification.format !== 'heic' &&
-    (acceptOnReadyRef.current.has(id) ||
-      evaluateCompression(compression.classification, settings).zone === 'ask')
+  const askQueue = selectedFiles.filter(
+    ({ id, compression }) =>
+      compression?.held &&
+      compression.classification.format !== 'heic' &&
+      (acceptOnReadyRef.current.has(id) ||
+        evaluateCompression(compression.classification, settings).zone === 'ask')
   );
   const [dialogItem] = askQueue;
 

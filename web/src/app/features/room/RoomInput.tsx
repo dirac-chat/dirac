@@ -622,7 +622,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           (event) => {
             if (jotaiStore.get(replyAtom) !== legacyReply) return;
             const preview = previewOfRawEvent(event);
-            jotaiStore.set(replyAtom, { ...legacyReply, userId: preview.sender, body: preview.body });
+            jotaiStore.set(replyAtom, {
+              ...legacyReply,
+              userId: preview.sender,
+              body: preview.body,
+            });
           },
           () => undefined
         );

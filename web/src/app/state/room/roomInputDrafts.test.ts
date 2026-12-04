@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { textToDraft, stageShareToRoom } from '../../features/share/stageShare';
 import {
-clearRoomInputDrafts,
-draftKey,
-roomIdToMsgDraftAtomFamily,
-roomIdToReplyDraftAtomFamily,
-roomIdToUploadItemsAtomFamily,
-TUploadItem,
+  clearRoomInputDrafts,
+  draftKey,
+  roomIdToMsgDraftAtomFamily,
+  roomIdToReplyDraftAtomFamily,
+  roomIdToUploadItemsAtomFamily,
+  TUploadItem,
 } from './roomInputDrafts';
 
 test('isolates text, replies, files, and incoming shares across accounts and views', async () => {

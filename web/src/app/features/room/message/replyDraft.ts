@@ -13,8 +13,7 @@ export const replyDraftOf = (item: EventItem, startThread?: boolean): IReplyDraf
     userId: item.sender,
     eventId,
     body: displayBody,
-    formattedBody:
-      typeof content.formatted_body === 'string' ? content.formatted_body : undefined,
+    formattedBody: typeof content.formatted_body === 'string' ? content.formatted_body : undefined,
     threadRoot: startThread ? eventId : item.threadRoot,
   };
 };

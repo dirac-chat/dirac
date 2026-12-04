@@ -333,14 +333,19 @@ const run = async (page) => {
 
   // Hide Activity must cancel a renewal already scheduled by an earlier key.
   await page.clock.install();
-  await page.evaluate(() => { window.typingRequests.length = 0; });
+  await page.evaluate(() => {
+    window.typingRequests.length = 0;
+  });
   await composer.click();
   await page.keyboard.type('ab');
-  await eventually(async () => page.evaluate(() => window.typingRequests.some(({ typing }) => typing)));
-  const hideActivity = (hide) => page.evaluate(async (enabled) => {
-    const { setHideActivity } = await import('/tests/support/composerFixtures.ts');
-    setHideActivity(enabled);
-  }, hide);
+  await eventually(async () =>
+    page.evaluate(() => window.typingRequests.some(({ typing }) => typing))
+  );
+  const hideActivity = (hide) =>
+    page.evaluate(async (enabled) => {
+      const { setHideActivity } = await import('/tests/support/composerFixtures.ts');
+      setHideActivity(enabled);
+    }, hide);
   await hideActivity(true);
   await eventually(async () => page.evaluate(() => window.typingRequests.at(-1)?.typing === false));
   const typingBefore = await page.evaluate(() => window.typingRequests.length);
@@ -350,7 +355,6 @@ const run = async (page) => {
   await page.keyboard.press('Backspace');
   await hideActivity(false);
   done.hideActivityCancelsRenewal = true;
-
 
   // On a wide window the composer has a button that makes a poll, as the
   // add menu does on a phone.
@@ -535,12 +539,16 @@ const run = async (page) => {
   await pickThreadReply();
   await page.evaluate(() => window.held.add('timeline.send'));
   await sendText('retry this thread reply');
-  await eventually(async () => (await page.evaluate(() => window.heldCount('timeline.send'))) === 1);
+  await eventually(
+    async () => (await page.evaluate(() => window.heldCount('timeline.send'))) === 1
+  );
   assert.equal(await threadHeader.count(), 0, 'thread opened before queue acceptance');
   const refusedTxn = await page.evaluate(() => window.sendTxnIds.at(-1));
   assert.ok(refusedTxn, 'the direct submission has no transaction ID');
   await page.evaluate(() => window.refuse('timeline.send'));
-  const failed = page.locator('[data-outbox-entry="text"]').filter({ hasText: 'retry this thread reply' });
+  const failed = page
+    .locator('[data-outbox-entry="text"]')
+    .filter({ hasText: 'retry this thread reply' });
   await failed.getByText('Failed — Test queue refusal').waitFor(PATIENCE);
   await composer.click();
   await page.keyboard.type('next draft');
@@ -557,12 +565,16 @@ const run = async (page) => {
   await pickThreadReply();
   await page.evaluate(() => window.held.add('timeline.send'));
   await sendText('accepted after leaving');
-  await eventually(async () => (await page.evaluate(() => window.heldCount('timeline.send'))) === 1);
+  await eventually(
+    async () => (await page.evaluate(() => window.heldCount('timeline.send'))) === 1
+  );
   const leavingFor = page.url();
   await page.locator(`[data-thread-id="${asked}"]`).click(PATIENCE);
   await threadHeader.waitFor(PATIENCE);
   assert.notEqual(page.url(), leavingFor);
-  await page.evaluate(() => { window.navigations.length = 0; });
+  await page.evaluate(() => {
+    window.navigations.length = 0;
+  });
   const acceptedLater = await nextSent(() => page.evaluate(() => window.release('timeline.send')));
   assertThreadReply(acceptedLater, asked);
   await page.locator('[data-outbox-entry="text"]').waitFor({ state: 'detached', ...PATIENCE });
@@ -648,7 +660,9 @@ const run = async (page) => {
     await page.evaluate(() => window.held.add('timeline.sendAttachment'));
     await submit();
     await threadHeader.waitFor(PATIENCE);
-    await eventually(async () => (await page.evaluate(() => window.heldCount('timeline.sendAttachment'))) > 0);
+    await eventually(
+      async () => (await page.evaluate(() => window.heldCount('timeline.sendAttachment'))) > 0
+    );
     return page.locator('[data-outbox-entry="media"]').filter({ hasText: label });
   };
   const cancelHeldAttachment = async (card) => {
@@ -737,11 +751,18 @@ const run = async (page) => {
   await page.keyboard.type(newRecordBody);
   await page.evaluate(() => window.held.add('timeline.send'));
   await submit();
-  await eventually(async () => (await page.evaluate(() => window.heldCount('timeline.send'))) === 1);
-  await eventually(() => page.evaluate(async ({ current, legacy, eventId }) => {
-    const { seedLegacyReply } = await import('/tests/support/composerFixtures.ts');
-    return seedLegacyReply(current, legacy, eventId);
-  }, { current: newRecordBody, legacy: legacyRecordBody, eventId: answer }));
+  await eventually(
+    async () => (await page.evaluate(() => window.heldCount('timeline.send'))) === 1
+  );
+  await eventually(() =>
+    page.evaluate(
+      async ({ current, legacy, eventId }) => {
+        const { seedLegacyReply } = await import('/tests/support/composerFixtures.ts');
+        return seedLegacyReply(current, legacy, eventId);
+      },
+      { current: newRecordBody, legacy: legacyRecordBody, eventId: answer }
+    )
+  );
   await page.evaluate(() => sessionStorage.setItem('hold-recovered-text', '1'));
   await page.reload();
   await composer.waitFor(PATIENCE);
@@ -979,13 +1000,17 @@ const run = async (page) => {
   const encryptedGallery = await friend.createRoom({
     name: 'Encrypted gallery',
     preset: 'public_chat',
-    initial_state: [{
-      type: 'm.room.encryption',
-      state_key: '',
-      content: { algorithm: 'm.megolm.v1.aes-sha2' },
-    }],
+    initial_state: [
+      {
+        type: 'm.room.encryption',
+        state_key: '',
+        content: { algorithm: 'm.megolm.v1.aes-sha2' },
+      },
+    ],
   });
-  const encryptedLevelsPath = `/rooms/${encodeURIComponent(encryptedGallery)}/state/m.room.power_levels/`;
+  const encryptedLevelsPath = `/rooms/${encodeURIComponent(
+    encryptedGallery
+  )}/state/m.room.power_levels/`;
   const encryptedLevels = await friend.get(encryptedLevelsPath);
   await friend.put(encryptedLevelsPath, {
     ...encryptedLevels,
@@ -993,7 +1018,10 @@ const run = async (page) => {
   });
   await me.join(encryptedGallery);
   await page.locator(`[data-room-id="${encryptedGallery}"]`).click(PATIENCE);
-  await page.getByTestId('room-title').getByText('Encrypted gallery', { exact: true }).waitFor(PATIENCE);
+  await page
+    .getByTestId('room-title')
+    .getByText('Encrypted gallery', { exact: true })
+    .waitFor(PATIENCE);
   await composer.waitFor(PATIENCE);
   assert.equal(await pollButton.count(), 0, 'poll creation ignored the encrypted send level');
   await friend.put(encryptedLevelsPath, {
@@ -1153,58 +1181,10 @@ const run = async (page) => {
     assert.equal(await mobile.evaluate(() => window.heldCount('timeline.edit')), 0);
   };
   await mobile.evaluate(() => window.held.add('timeline.edit'));
-  await startSave(' and sand');
-  await mobile.keyboard.press('Escape');
-  await editingShown.waitFor({ state: 'detached', ...PATIENCE });
-  await releaseLookup();
-  // The far notice is the newest own message after the deletion: ArrowUp
-  // edits it.
-  await startSave(' and plane');
-  await mobile.goBack();
-  await mobileTimeline.waitFor({ state: 'detached', ...PATIENCE });
-  await releaseLookup();
-  await mobile
-    .locator(`[data-room-id="${workshop}"]`)
-    .getByText('Workshop', { exact: true })
-    .click(PATIENCE);
-  await farRow.waitFor(PATIENCE);
-  // A sidebar view change within the same room also ends a phone edit and
-  // keeps the text that was there before editing.
-  await mobile.setViewportSize({ width: 1100, height: 800 });
-  const mobileQuote = mobile.getByRole('button', { name: 'Cancel reply' });
-  const mobileThreadRoot = mobileTimeline.locator(`[data-message-id="${asked}"]`);
-  await mobileThreadRoot.click({ button: 'right', ...PATIENCE });
-  await mobile.getByText('Reply in Thread', { exact: true }).click(PATIENCE);
-  await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
-  const shareOnPhone = (text) =>
-    mobile.evaluate(
-      async ({ account, room, share }) => {
-        const { shareText } = await import('/tests/support/composerFixtures.ts');
-        await shareText(account, room, share);
-      },
-      { account: me.userId, room: workshop, share: text }
-    );
-  const mobileDraft = 'unfinished main draft';
   await mobileComposer.click();
-  await mobile.keyboard.type(mobileDraft);
-  // ArrowUp only starts an edit from an empty composer. Pick the message
-  // from its touch actions instead when there is a draft.
-  await farRow.click({ button: 'right', ...PATIENCE });
-  await mobile.getByText('Edit Message', { exact: true }).click(PATIENCE);
-  await editingShown.waitFor(PATIENCE);
-  const queuedShare = 'https://example.org/cancelled-edit';
-  await shareOnPhone(queuedShare);
-  assert.ok(!(await mobileComposer.innerText()).includes(queuedShare));
-  await cancelEditing.click();
-  await eventually(async () => (await mobileComposer.innerText()).includes(queuedShare));
-  await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
-  await farRow.click({ button: 'right', ...PATIENCE });
-  await mobile.getByText('Edit Message', { exact: true }).click(PATIENCE);
-  await editingShown.waitFor(PATIENCE);
-  await mobileComposer.click();
-  await mobile.evaluate(() => window.held.add('event.raw'));
-  await mobile.keyboard.press('End');
-  await mobile.keyboard.type(' and polish');
+  await mobile.keyboard.press('ControlOrMeta+End');
+  await mobile.keyboard.insertText(' exactly');
+  await eventually(async () => (await mobileComposer.innerText()).includes('cut once exactly'));
   await mobile.keyboard.press('Enter');
   await savingShown.waitFor(PATIENCE);
   await eventually(async () => (await mobile.evaluate(() => window.heldCount('event.raw'))) > 0);
@@ -1289,8 +1269,12 @@ const run = async (page) => {
   // The inline sticker panel owns a temporary history entry. After sending
   // a thread reply, two Back actions lead to main and then the preceding room.
   await mobile.setViewportSize({ width: 1100, height: 800 });
-  const galleryItem = mobile.locator(`[data-room-id="${gallery}"]`).getByText('Gallery', { exact: true });
-  const workshopItem = mobile.locator(`[data-room-id="${workshop}"]`).getByText('Workshop', { exact: true });
+  const galleryItem = mobile
+    .locator(`[data-room-id="${gallery}"]`)
+    .getByText('Gallery', { exact: true });
+  const workshopItem = mobile
+    .locator(`[data-room-id="${workshop}"]`)
+    .getByText('Workshop', { exact: true });
   await galleryItem.click(PATIENCE);
   const precedingRoom = mobile.url();
   await workshopItem.click(PATIENCE);

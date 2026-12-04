@@ -1100,7 +1100,9 @@ const run = async (page) => {
   assert.ok(late.startsWith(viaLink), `copied ${late}`);
 
   if (browserName === 'chromium') {
-    await eventually(async () => (await page.evaluate(() => navigator.clipboard.readText())) === late);
+    await eventually(
+      async () => (await page.evaluate(() => navigator.clipboard.readText())) === late
+    );
   }
 
   // An empty routing lookup must fail in both menus, even if a clipboard
@@ -1121,7 +1123,9 @@ const run = async (page) => {
   await page.locator(`[data-room-id="${talk}"]`).click({ button: 'right' });
   await page.getByText('Copy Link', { exact: true }).click();
   await dismissFailure();
-  await page.evaluate(() => { window.emptyVia = false; });
+  await page.evaluate(() => {
+    window.emptyVia = false;
+  });
 
   // Recent mentions lists what others wrote to the account, as the timeline
   // shows it, and opens it where it stands. Names count on request.
@@ -1171,7 +1175,8 @@ const run = async (page) => {
 
 try {
   const context = await browser.newContext();
-  if (browserName === 'chromium') await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  if (browserName === 'chromium')
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   // The test homeserver is the app's only and default one, so that no step
   // of the suite looks up a public homeserver.
   await context.route('**/config.json', (route) =>
@@ -1277,9 +1282,13 @@ try {
       kind.prototype.postMessage = function post(message, ...rest) {
         if (message?.t === 'req' && message.method === 'room.via') {
           if (window.emptyVia) {
-            queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
-              data: { t: 'res', id: message.id, ok: true, result: [] },
-            })));
+            queueMicrotask(() =>
+              this.dispatchEvent(
+                new MessageEvent('message', {
+                  data: { t: 'res', id: message.id, ok: true, result: [] },
+                })
+              )
+            );
             return undefined;
           }
           if (window.holdVia) {

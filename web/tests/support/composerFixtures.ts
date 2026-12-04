@@ -10,7 +10,6 @@ import {
 export const shareText = (account: string, roomId: string, text: string) =>
   stageShareToRoom(getDefaultStore(), account, roomId, { files: [], text });
 
-
 export const setLosslessCompression = (mode: 'off' | 'ask' | 'auto') => {
   getDefaultStore().set(settingsAtom, (settings) => ({
     ...settings,
@@ -43,17 +42,19 @@ export const seedLegacyReply = async (
   }).finally(() => db.close());
   const current = entries.find((entry) => entry.text?.content.body === newBody);
   if (!current) return false;
-  await putJournalRecord(newJournalRecord(current.account, current.deviceId, crypto.randomUUID(), {
-    kind: 'text',
-    roomId: current.roomId,
-    threadId: current.threadId,
-    createdAt: current.createdAt + 1,
-    txnIds: [crypto.randomUUID().replace(/-/g, '')],
-    issued: 0,
-    caption: { body },
-    files: [],
-    text: { content: { msgtype: 'm.text', body }, replyTo },
-  }));
+  await putJournalRecord(
+    newJournalRecord(current.account, current.deviceId, crypto.randomUUID(), {
+      kind: 'text',
+      roomId: current.roomId,
+      threadId: current.threadId,
+      createdAt: current.createdAt + 1,
+      txnIds: [crypto.randomUUID().replace(/-/g, '')],
+      issued: 0,
+      caption: { body },
+      files: [],
+      text: { content: { msgtype: 'm.text', body }, replyTo },
+    })
+  );
   return true;
 };
 

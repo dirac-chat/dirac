@@ -16,7 +16,8 @@
     "lib": ["ES2023", "DOM"],
     "paths": {
       "dirac-host-web": ["./backend-pkg/dirac_host_web", "./src/backend/hostWebStub"],
-      "/src/*": ["./src/*"]
+      "/src/*": ["./src/*"],
+      "/tests/*": ["./tests/*"]
     }
   },
   "include": ["src/**/*.d.ts", "tests/suites-globals.ts", "tests/**/*.mjs"],

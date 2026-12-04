@@ -316,7 +316,9 @@ export function RoomViewHeader({
   // opens. If a lookup is already running, both callers share its result.
   const command = useCommand();
   const { roomId, canonicalAlias } = room;
-  const viaRef = useRef<{ roomId: string; servers?: string[]; pending?: Promise<string[]> }>(undefined);
+  const viaRef = useRef<{ roomId: string; servers?: string[]; pending?: Promise<string[]> }>(
+    undefined
+  );
   const lookUpVia = useCallback((): Promise<string[]> => {
     const current = viaRef.current;
     if (current?.roomId === roomId && current.pending) return current.pending;
