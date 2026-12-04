@@ -163,7 +163,7 @@ export function RoomView({
   const handleSent = useCallback(
     (targetThreadId?: string) => {
       if (targetThreadId && targetThreadId !== threadRootId) {
-          handleOpenThread(targetThreadId);
+        handleOpenThread(targetThreadId);
       } else if (!threadRootId && (aroundEventId || eventId)) {
         handleJump(undefined);
       }
@@ -254,6 +254,7 @@ export function RoomView({
                     direct={direct}
                     editItem={editItem}
                     editFocus={focus}
+                    editScope={editScope}
                     sendFocus={threadRootId ? focus : undefined}
                     onEdit={setEditItem}
                     onSent={handleSent}

@@ -160,6 +160,8 @@ interface RoomInputProps {
   editItem?: EventItem;
   /** The timeline the message being edited was picked from; the live one when absent. */
   editFocus?: Focus;
+  /** The room view and route the edit belongs to. */
+  editScope: string;
   /** The timeline what is written goes to: the live one, or a thread. */
   sendFocus?: Focus;
   onEdit?: (item?: EventItem) => void;
@@ -182,6 +184,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       direct,
       editItem,
       editFocus = LIVE,
+      editScope,
       sendFocus = LIVE,
       onEdit,
       onSent,
@@ -308,11 +311,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     );
 
     const sendView = useRef(0);
+    // Queue acceptance must not interrupt a newer edit or an event jump
+    // that kept the same timeline loaded.
     useLayoutEffect(
       () => () => {
         sendView.current += 1;
       },
-      [draftId, editFocus]
+      [draftId, editScope, editItem?.id]
     );
 
     const sendMessage = useCallback(

@@ -1261,20 +1261,65 @@ const run = async (page) => {
   await mobile.getByRole('button', { name: 'Back to the room' }).click();
   await eventually(async () => (await mobileComposer.innerText()).includes(mobileDraft));
   await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
-  const sentAfterEdit = await nextSent(async () => {
+  const mobileThreadHeader = mobile.getByTestId('thread-header');
+  const holdPhoneSend = async () => {
+    await mobile.evaluate(() => {
+      window.navigations.length = 0;
+      window.held.add('timeline.send');
+    });
     await mobileComposer.click();
     await mobile.keyboard.press('Enter');
-  });
+    await eventually(
+      async () => (await mobile.evaluate(() => window.heldCount('timeline.send'))) === 1
+    );
+    assert.equal(await mobileThreadHeader.count(), 0, 'thread opened before queue acceptance');
+  };
+  const releasePhoneSend = () =>
+    nextSent(() => mobile.evaluate(() => window.release('timeline.send')));
+  await holdPhoneSend();
+  const sentAfterEdit = await releasePhoneSend();
   assertThreadReply(sentAfterEdit, asked);
   assert.ok(sentAfterEdit.content.body.includes(mobileDraft));
   assert.ok(sentAfterEdit.content.body.includes(queuedShare));
-  await mobile.getByTestId('thread-header').waitFor(PATIENCE);
+  await mobileThreadHeader.waitFor(PATIENCE);
+  assert.deepEqual(await mobile.evaluate(() => window.navigations), [new URL(mobile.url()).hash]);
   await mobile.getByRole('button', { name: 'Back to the room' }).click();
   await mobile.getByText('Jump to Latest', { exact: true }).click(PATIENCE);
   await farRow.waitFor(PATIENCE);
   done.sidebarEndsPhoneEdit = true;
   assert.deepEqual(await replacements(), [], 'an aborted save was sent');
   assert.ok(!(await mobileComposer.innerText()).includes('and plane'));
+
+  // A delayed handoff must leave a newer edit and its route in place.
+  await mobileThreadRoot.click({ button: 'right', ...PATIENCE });
+  await mobile.getByText('Reply in Thread', { exact: true }).click(PATIENCE);
+  await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
+  await mobileComposer.click();
+  await mobile.keyboard.type('reply before editing');
+  const editRoute = mobile.url();
+  await holdPhoneSend();
+  await farRow.click({ button: 'right', ...PATIENCE });
+  await mobile.getByText('Edit Message', { exact: true }).click(PATIENCE);
+  await editingShown.waitFor(PATIENCE);
+  await mobileComposer.click();
+  await mobile.keyboard.press('ControlOrMeta+End');
+  await mobile.keyboard.insertText(' and finish');
+  await eventually(async () => (await mobileComposer.innerText()).includes('cut once and finish'));
+
+  await mobile.evaluate(() => {
+    window.navigations.length = 0;
+  });
+  const acceptedDuringEdit = await releasePhoneSend();
+  assertThreadReply(acceptedDuringEdit, asked);
+  assert.equal(acceptedDuringEdit.content.body, 'reply before editing');
+  await mobile.locator('[data-outbox-entry="text"]').waitFor({ state: 'detached', ...PATIENCE });
+  assert.deepEqual(await mobile.evaluate(() => window.navigations), []);
+  assert.equal(mobile.url(), editRoute);
+  assert.ok(await editingShown.isVisible());
+  assert.equal(await mobileComposer.innerText(), 'cut once and finish');
+  await cancelEditing.click();
+  await editingShown.waitFor({ state: 'detached', ...PATIENCE });
+  done.directAcceptanceRespectsPhoneEdit = true;
 
   // Once handed over the save cannot be taken back, so Cancel and Escape do
   // nothing until the homeserver has it; then the editor closes. The edit
