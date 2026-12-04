@@ -88,25 +88,35 @@ try {
 
   await clean('saving and retrying');
 
-  // Cancel while a save runs closes the editor; a failure that arrives
-  // afterwards shows nothing and opens nothing.
-  await page.reload();
+  // Cancel remains available while a save is still looking up the reply.
+  await page.goto(`${base}/tests/message-edit.html?unloaded-reply`);
+  const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
   await editor.fill('Canceled edit');
   await page.getByText('Save', { exact: true }).click();
-  await page.waitForFunction(() => window.messageEditTests.snapshot().sends.length === 1);
-  await page.getByText('Cancel', { exact: true }).click();
+  await page.waitForFunction(() => window.messageEditTests.lookups() === 1);
+  await cancel.click();
   await editor.waitFor({ state: 'detached' });
   const answered = await page.evaluate(() => window.mockBackend.answered());
-  await page.evaluate(() => window.messageEditTests.fail());
+  await page.evaluate(() => window.messageEditTests.releaseLookup());
   await page.waitForFunction((count) => window.mockBackend.answered() > count, answered);
-  // Let the page handle the answer before reading what it shows.
-  await page.evaluate(
-    () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)))
-  );
-  assert.equal(await page.getByText('Failed to save edit', { exact: true }).count(), 0);
-  assert.equal(await editor.count(), 0);
-  assert.equal(await page.evaluate(() => window.messageEditTests.snapshot().sends.length), 1);
-  await clean('canceling a save');
+  assert.equal(await page.evaluate(() => window.messageEditTests.snapshot().sends.length), 0);
+  await clean('canceling before handoff');
+
+  // Once handed to the backend the save stays open until it has an answer.
+  await page.goto(`${base}/tests/message-edit.html`);
+  await editor.fill('Edit in flight');
+  await page.getByText('Save', { exact: true }).click();
+  await page.waitForFunction(() => window.messageEditTests.snapshot().sends.length === 1);
+  assert.ok(await cancel.isDisabled());
+  await editor.click();
+  await page.keyboard.press('Escape');
+  assert.ok(await editor.isVisible());
+  await page.evaluate(() => window.messageEditTests.fail());
+  await page.getByText('Failed to save edit', { exact: true }).waitFor();
+  assert.equal(await editor.innerText(), 'Edit in flight');
+  await cancel.click();
+  await editor.waitFor({ state: 'detached' });
+  await clean('canceling after a refusal');
 
   // Toolbar actions mutate Slate directly, even when Editable is read-only.
   await page.reload();

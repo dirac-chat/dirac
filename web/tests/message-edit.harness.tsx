@@ -8,7 +8,7 @@ import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { MessageEditor } from '../src/app/features/room/message/MessageEditor';
 import { CustomEditor, useEditor } from '../src/app/components/editor/Editor';
 import { useAccount, useStreamList } from '../src/backend/hooks';
-import type { Focus, TimelineItem } from '../src/backend/protocol.gen';
+import type { Focus, JsonValue, TimelineItem } from '../src/backend/protocol.gen';
 import {
   Deferred,
   MockBackend,
@@ -22,6 +22,8 @@ import { eventItem, textBody } from './support/fixtures';
 const roomId = '!edits:example.org';
 const focus: Focus = { t: 'live' };
 const backend = new MockBackend();
+const scenario = new URLSearchParams(window.location.search);
+const quotedAuthor = '@reader:example.org';
 
 // The message being edited, still a local echo: its send is pending.
 const echo = eventItem({
@@ -32,6 +34,9 @@ const echo = eventItem({
   editable: true,
   sendState: { t: 'pending' },
   body: textBody('Original message'),
+  inReplyTo: scenario.has('unloaded-reply')
+    ? { eventId: '$quoted', event: { t: 'unavailable' } }
+    : undefined,
 });
 const timelineParams = { roomId, focus, showHidden: false };
 const timeline = backend.list('timeline', timelineParams, [echo]);
@@ -43,6 +48,9 @@ const isEvent = (item: TimelineItem): item is EventTimelineItem => item.kind ===
 // committed: a suite waits for a change to reach the editor before it
 // checks that the change left the draft alone.
 const committed: { item?: EventTimelineItem; objects: number } = { objects: 0 };
+
+const lookup = deferred<JsonValue>();
+backend.handle('event.raw', () => lookup.promise);
 
 const saves: Deferred<null>[] = [];
 // The event ID of the committed item when each save was sent.
@@ -56,7 +64,7 @@ backend.handle('timeline.edit', () => {
 
 // `?composer` mounts an empty room composer after the inline editor, as the
 // timeline and RoomInput sit in RoomView. Opening an edit re-renders both.
-const withComposer = new URLSearchParams(window.location.search).has('composer');
+const withComposer = scenario.has('composer');
 
 function RoomComposer({ editing }: { editing: boolean }) {
   const editor = useEditor();
@@ -96,6 +104,8 @@ function Harness() {
           const current = timeline.items().find(isEvent);
           if (current) timeline.replace(current.id, { ...current });
         },
+        lookups: () => backend.callsOf('event.raw').length,
+        releaseLookup: () => lookup.resolve({ sender: quotedAuthor }),
         fail: () => saves.shift()?.reject(backendError('matrix', 'Synthetic send failure')),
         succeed: () => saves.shift()?.resolve(null),
         open: () => setOpen(true),
