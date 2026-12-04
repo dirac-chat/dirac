@@ -475,7 +475,10 @@ commands! {
     /// after `crypto.deleteBackup`: the recovery key or passphrase opens
     /// recovery, a backup is made, its key is stored with recovery, and the
     /// account's backup setting is turned on. Fails `bad_request` for a key
-    /// that opens nothing, or when the homeserver has a backup already.
+    /// that opens nothing, or when the homeserver has a backup already,
+    /// unless it is one this device uses and holds the key of, as after a
+    /// call that failed once the backup was made: its key is then stored
+    /// with recovery.
     "crypto.setUpBackup" => CryptoSetUpBackup(RecoverParams) -> (), Account;
     /// The homeserver's latest key backup, and whether this device's key
     /// opens it and it is trusted.

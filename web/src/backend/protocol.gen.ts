@@ -115,7 +115,7 @@ export type BackupDeletion = { "kind": "deleted" } | { "kind": "changed", now: B
 /**
  * What `crypto.backupDeletionPlan` read on the homeserver.
  */
-export type BackupDeletionPlan = { "kind": "delete" } & BackupToDelete | { "kind": "none" };
+export type BackupDeletionPlan = { "kind": "delete" } & BackupToDelete | { "kind": "unreadable", version: string, } | { "kind": "none" };
 
 /**
  * The homeserver's latest key backup.
@@ -147,8 +147,8 @@ trusted: boolean | null, };
  */
 export type BackupToDelete = { version: string,
 /**
- * Its public key, unpadded base64; none for an algorithm the backend
- * does not know.
+ * Its public key, unpadded base64. A plan always has it; one sent
+ * without it deletes nothing (`changed`, to an `unreadable` plan).
  */
 publicKey?: string, };
 

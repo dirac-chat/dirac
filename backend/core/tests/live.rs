@@ -2320,11 +2320,14 @@ async fn recovery_and_backup_are_managed(
         (r.value["recovery"] == "enabled").then_some(())
     })
     .await;
-    let refused = ui
-        .try_request::<p::CryptoSetUpBackup>(Some(account), key)
-        .await
-        .expect_err("one backup at a time");
-    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    // Setting it up again on this device, as after a setup whose end was
+    // lost, finishes it: still one backup.
+    ui.request::<p::CryptoSetUpBackup>(Some(account), key).await;
+    assert_eq!(
+        backup_and_recovery(ui, account).await.0,
+        new_backup,
+        "one backup at a time"
+    );
 }
 
 /// The public key of a key backup another client makes in the tests.

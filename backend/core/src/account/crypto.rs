@@ -608,7 +608,19 @@ impl Active {
         {
             tracing::warn!(error = %error.message, "could not delete the old key backup");
         }
-        if let Err(error) = self.client.encryption().retire_replaced_identities().await {
+        // The reset's own identity: the one in use, which `reset_follow_up`
+        // found to be the reset's when it did not record it yet.
+        let master = match &reset.new {
+            Some(new) => Some(new.clone()),
+            None => self.own_master_key().await?,
+        };
+        if let Some(master) = master
+            && let Err(error) = self
+                .client
+                .encryption()
+                .retire_replaced_identities(&master)
+                .await
+        {
             tracing::warn!(%error, "could not erase the identities the reset replaced");
         }
         self.record_identity_reset(None).await?;

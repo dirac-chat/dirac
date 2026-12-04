@@ -52,8 +52,8 @@ pub struct StagedRecoveryKey {
 #[serde(rename_all = "camelCase")]
 pub struct BackupToDelete {
     pub version: String,
-    /// Its public key, unpadded base64; none for an algorithm the backend
-    /// does not know.
+    /// Its public key, unpadded base64. A plan always has it; one sent
+    /// without it deletes nothing (`changed`, to an `unreadable` plan).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub public_key: Option<String>,
@@ -65,6 +65,10 @@ pub struct BackupToDelete {
 pub enum BackupDeletionPlan {
     /// This backup is there, to delete once the user confirms it.
     Delete(BackupToDelete),
+    /// This backup is there, but its key is of a kind the backend cannot
+    /// read, or malformed: it could not be told apart from another backup of
+    /// the same version, so it is not deleted here.
+    Unreadable { version: String },
     /// The homeserver has no key backup.
     None,
 }

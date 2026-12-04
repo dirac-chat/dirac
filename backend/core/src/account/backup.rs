@@ -175,6 +175,24 @@ impl Active {
         )
     }
 
+    /// Whether this device uses the homeserver's current key backup, and
+    /// holds the key that opens it.
+    async fn holds_current_backup(&self) -> Result<bool> {
+        let backups = self.client.encryption().backups();
+        backups
+            .follow_server()
+            .await
+            .map_err(IntoBackendError::into_backend_error)?;
+        if !backups.are_enabled().await {
+            return Ok(false);
+        }
+        let current = backups
+            .current_backup()
+            .await
+            .map_err(IntoBackendError::into_backend_error)?;
+        Ok(current.is_some_and(|current| current.key_matches == Some(true)))
+    }
+
     /// Fetches every room key of the homeserver's current backup, once the
     /// key this device holds is found to open it. One restore runs at a
     /// time; a second call waits for it and fetches again.
@@ -314,6 +332,7 @@ impl Active {
     /// `crypto.deleteBackup`.
     pub(super) async fn delete_backup(&self, confirmed: BackupToDelete) -> Result<BackupDeletion> {
         let _resetting = self.resetting.lock().await;
+        let version = confirmed.version.clone();
         let confirmed = SdkBackup {
             version: confirmed.version,
             public_key: confirmed.public_key,
@@ -330,11 +349,16 @@ impl Active {
             SdkDeletion::Changed(now) => BackupDeletion::Changed {
                 now: deletion_plan(now),
             },
+            SdkDeletion::KeyUnreadable => BackupDeletion::Changed {
+                now: BackupDeletionPlan::Unreadable { version },
+            },
         })
     }
 
     /// Sets up a new key backup with recovery as it is, see
-    /// `crypto.setUpBackup`.
+    /// `crypto.setUpBackup`. A backup this device made already, whose key
+    /// did not reach recovery because the last call stopped after making it,
+    /// is the one set up: its key is stored with recovery now.
     pub(super) async fn set_up_backup(&self, params: RecoverParams) -> Result<()> {
         let _resetting = self.resetting.lock().await;
         let encryption = self.client.encryption();
@@ -343,11 +367,13 @@ impl Active {
             .open_secret_store(&params.key)
             .await
             .map_err(|error| recovery_error(error.into()))?;
-        encryption
-            .recovery()
-            .enable_backup()
-            .await
-            .map_err(recovery_error)?;
+        if !self.holds_current_backup().await? {
+            encryption
+                .recovery()
+                .enable_backup()
+                .await
+                .map_err(recovery_error)?;
+        }
         store
             .export_secrets()
             .await
@@ -358,10 +384,17 @@ impl Active {
 /// The protocol's plan for the SDK's read of the homeserver's backup.
 fn deletion_plan(backup: Option<SdkBackup>) -> BackupDeletionPlan {
     match backup {
-        Some(backup) => BackupDeletionPlan::Delete(BackupToDelete {
-            version: backup.version,
-            public_key: backup.public_key,
+        Some(SdkBackup {
+            version,
+            public_key: Some(public_key),
+        }) => BackupDeletionPlan::Delete(BackupToDelete {
+            version,
+            public_key: Some(public_key),
         }),
+        Some(SdkBackup {
+            version,
+            public_key: None,
+        }) => BackupDeletionPlan::Unreadable { version },
         None => BackupDeletionPlan::None,
     }
 }

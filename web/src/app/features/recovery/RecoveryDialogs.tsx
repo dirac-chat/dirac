@@ -868,6 +868,7 @@ export function DeleteMessageBackup({ onClose }: DeleteMessageBackupProps) {
   if (deleted) phase = 'deleted';
   else if (read.status === AsyncStatus.Error) phase = 'read-failed';
   else if (plan?.kind === 'none') phase = 'none';
+  else if (plan?.kind === 'unreadable') phase = 'unreadable';
   else if (confirmed) phase = changed ? 'changed' : 'confirm';
 
   return (
@@ -908,7 +909,15 @@ export function DeleteMessageBackup({ onClose }: DeleteMessageBackupProps) {
             No message backup to delete.
           </Text>
         )}
-        {!deleted && confirmed && (
+        {!deleted && plan?.kind === 'unreadable' && phase === 'unreadable' && (
+          <Text size="T300" data-testid="backup-unreadable">
+            {changed && 'The message backup changed since you confirmed, and nothing was deleted. '}
+            The message backup (version <b>{plan.version}</b>) has a key Dirac cannot read, so it
+            cannot make sure it deletes this backup and no other. Nothing was deleted. Delete it in
+            another Matrix app, or leave it.
+          </Text>
+        )}
+        {!deleted && confirmed && (phase === 'confirm' || phase === 'changed') && (
           <>
             {changed && (
               <Text size="T300" style={{ color: color.Warning.Main }}>
@@ -920,8 +929,8 @@ export function DeleteMessageBackup({ onClose }: DeleteMessageBackupProps) {
             )}
             <Text size="T300">
               Delete this message backup (version <b>{confirmed.version}</b>)? A new device may lose
-              access to messages whose keys exist only in this backup. Your <b>Recovery Key</b> will
-              still unlock your identity keys and any saved copy of this backup. If someone else may
+              access to messages whose keys exist only in this backup: your <b>Recovery Key</b>{' '}
+              keeps unlocking your identity, but not the keys this backup held. If someone else may
               have your Recovery Key, reset your identity. A device may create another backup
               automatically. Closing this dialog lets deletion continue.
             </Text>
@@ -940,7 +949,7 @@ export function DeleteMessageBackup({ onClose }: DeleteMessageBackupProps) {
             <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
           </Text>
         )}
-        {(deleted || phase === 'none') && (
+        {(deleted || phase === 'none' || phase === 'unreadable') && (
           <Button variant="Secondary" fill="Soft" onClick={onClose}>
             <Text size="B400">Close</Text>
           </Button>
@@ -977,11 +986,7 @@ export function SetUpMessageBackup({ onClose }: SetUpMessageBackupProps) {
   };
 
   return (
-    <RecoveryDialog
-      title="Set Up Message Backup"
-      onClose={loading ? undefined : onClose}
-      testId="set-up-message-backup"
-    >
+    <RecoveryDialog title="Set Up Message Backup" onClose={onClose} testId="set-up-message-backup">
       <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
         <Text size="T300">
           Back up the keys of your encrypted messages on the server again. Enter your{' '}
