@@ -529,6 +529,23 @@ const run = async () => {
   await page.reload();
   console.log(`http: refused off the device, used on it (${homeserver})`);
 
+  // The packaged test config allows only the rig's homeservers. Add the
+  // ephemeral proxy to that list for this WebView session.
+  await page.addInitScript((address) => {
+    const fetchResource = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+      const response = await fetchResource(input, init);
+      if (url.origin !== location.origin || url.pathname !== '/config.json') return response;
+      const config = await response.json();
+      return Response.json({
+        ...config,
+        homeserverList: [...(config.homeserverList ?? []), address],
+      });
+    };
+  }, appHomeserver);
+  await page.reload();
+
   // The form must be the one of the homeserver under test before anything
   // is typed: the app opens on the default homeserver's page.
   await page.evaluate((hash) => {
@@ -554,6 +571,10 @@ const run = async () => {
   await prompt.waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Always', exact: true }).click();
   await prompt.waitFor({ ...PATIENCE, state: 'hidden' });
+
+  await phone.shell('settings put system accelerometer_rotation 0');
+  await phone.shell('settings put system user_rotation 0');
+  await page.waitForFunction(() => window.innerWidth < window.innerHeight, undefined, PATIENCE);
 
   // Back goes back in the app while there is somewhere to go back to, as
   // from a room to the room list. On the room list it leaves the app, which
