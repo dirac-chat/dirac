@@ -23,6 +23,7 @@ use matrix_sdk::{
     Client, SessionChange, SessionMeta, SessionTokens, ThreadingSupport,
     authentication::matrix::MatrixSession,
     config::RequestConfig,
+    cross_process_lock::CrossProcessLockConfig,
     encryption::{BackupDownloadStrategy, EncryptionSettings},
     executor::spawn,
     ruma::api::client::{
@@ -491,6 +492,22 @@ impl Discovered {
     }
 }
 
+/// Says whether no client of this run of the app was built on the stores at
+/// `location` before, and records that one is now. A client built as the
+/// only user of its stores must be the first on them: one that went before
+/// may still have store work under way (a write that runs on after the
+/// command that started it, the answer to a request still in flight), and
+/// the SDK gives no way to wait for all of it. No location is opened twice
+/// in a run: a login opens stores of its own (`Stores::new_name`), and a
+/// stored session is restored once, when its account starts; deleting the
+/// stores of a client that is gone needs no such wait, since nothing opens
+/// them again.
+fn first_client_on(location: &str) -> bool {
+    static OPENED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::LazyLock::new(Default::default);
+    OPENED.lock().unwrap().insert(location.to_owned())
+}
+
 impl Inner {
     fn session_key(&self) -> String {
         format!("session/{}", self.slot)
@@ -499,6 +516,17 @@ impl Inner {
     /// The client on the stores of one login of the account.
     async fn build_client(&self, homeserver: &str, stores: Stores<'_>) -> Result<Client> {
         let location = self.host.store_location(&self.slot, stores);
+        let exclusive = self.host.opens_stores_alone();
+        if exclusive && !first_client_on(&location) {
+            // Never in this backend: a login opens stores of its own, and a
+            // session is restored once, when its account starts. Should it
+            // come to pass, the account stays closed until the app starts
+            // again rather than build a client that trusts it is alone while
+            // the other's store work may go on.
+            return Err(BackendError::internal(
+                "these stores were opened before in this run of the app; start it again to use them",
+            ));
+        }
         let builder = Client::builder()
             .homeserver_url(homeserver)
             // The backend requires simplified sliding sync; asking for it
@@ -517,7 +545,21 @@ impl Inner {
                 auto_enable_cross_signing: true,
                 backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
                 auto_enable_backups: true,
-            });
+            })
+            // Each client holds the stores' cross-process locks under a name
+            // of its own. Under a shared name, a client would take another's
+            // lease as its own: one still letting go of the stores while the
+            // next one opens them, or any second process on them, would write
+            // at the same time.
+            .cross_process_store_config(CrossProcessLockConfig::multi_process(format!(
+                "dirac-{}",
+                random_id()
+            )))
+            // Where the host proves that this backend alone opens the stores,
+            // the client takes no cross-process lock and skips the reads that
+            // only another backend's writes would need: about a third less
+            // reading and writing while the rooms come in after a login.
+            .exclusive_store_access(exclusive);
         #[cfg(not(target_family = "wasm"))]
         let builder = {
             crate::transport::check(homeserver)?;
@@ -2105,6 +2147,90 @@ pub(super) mod tests {
             logouts_answered,
             events,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_client_on_the_stores_holds_their_locks_under_its_own_name() {
+        let homeserver = fake::homeserver(|received| {
+            fake::basics(received)
+                .unwrap_or_else(|| (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })))
+        })
+        .await;
+        let (account, _claims, dir) = test_account(&homeserver).await;
+
+        let holder = |client: &Client| match client.cross_process_lock_config() {
+            CrossProcessLockConfig::MultiProcess { holder_name } => holder_name.clone(),
+            CrossProcessLockConfig::SingleProcess => panic!("the stores are shared"),
+        };
+        let first = account
+            .inner
+            .build_client(&homeserver, Stores::Legacy)
+            .await
+            .unwrap();
+        let second = account
+            .inner
+            .build_client(&homeserver, Stores::Legacy)
+            .await
+            .unwrap();
+
+        assert_ne!(holder(&first), holder(&second));
+        assert!(holder(&first).starts_with("dirac-"), "{}", holder(&first));
+        drop((first, second));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A backend whose host proves it alone opens the stores builds its
+    /// clients as their only users, once per location: a second client on
+    /// the same stores in one run is refused. Any other backend builds them
+    /// as upstream does, with a lock of their own, as often as asked.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_backend_proven_alone_builds_clients_as_the_stores_only_users() {
+        let homeserver = fake::homeserver(|received| {
+            fake::basics(received)
+                .unwrap_or_else(|| (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })))
+        })
+        .await;
+        let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
+        let host = DirHost::new(&dir, "Dirac test");
+        host.take_root_lock(std::time::Duration::ZERO).unwrap();
+        let (alone, _claims) = account_on(&homeserver, Arc::new(host)).await;
+        let client = alone
+            .inner
+            .build_client(&homeserver, Stores::Login("login-a"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            client.cross_process_lock_config(),
+            CrossProcessLockConfig::SingleProcess
+        ));
+        let again = alone
+            .inner
+            .build_client(&homeserver, Stores::Login("login-a"))
+            .await;
+        assert!(again.is_err(), "a second client on the same stores");
+        // Stores of another login are a first.
+        alone
+            .inner
+            .build_client(&homeserver, Stores::Login("login-b"))
+            .await
+            .unwrap();
+
+        // The same directory without the lock: as upstream, every time.
+        let (shared, _claims) =
+            account_on(&homeserver, Arc::new(DirHost::new(&dir, "Dirac test"))).await;
+        for _ in 0..2 {
+            let client = shared
+                .inner
+                .build_client(&homeserver, Stores::Login("login-a"))
+                .await
+                .unwrap();
+            assert!(matches!(
+                client.cross_process_lock_config(),
+                CrossProcessLockConfig::MultiProcess { .. }
+            ));
+        }
+        drop((client, alone, shared));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     async fn test_account(homeserver: &str) -> (AccountBackend, Arc<Recorded>, std::path::PathBuf) {

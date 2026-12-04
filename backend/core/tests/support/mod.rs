@@ -585,6 +585,8 @@ pub enum Verdict {
     /// gets the status and the body and returns them as the client sees
     /// them.
     Edit(Box<dyn FnOnce(u16, Value) -> (u16, Value) + Send>),
+    /// Never answers, as a homeserver that hangs.
+    Hang,
 }
 
 /// A request as a [`Proxy`]'s rule sees it.
@@ -751,6 +753,7 @@ async fn relay(
             None
         }
         Verdict::Edit(edit) => Some(edit),
+        Verdict::Hang => return std::future::pending().await,
     };
 
     // The homeserver closes the connection after its answer, so that every
@@ -776,8 +779,40 @@ async fn relay(
         .nth(1)
         .and_then(|status| status.parse().ok())
         .unwrap_or(500);
-    // Small JSON answers only, never chunked ones.
-    let body = serde_json::from_slice(&answer[split..]).unwrap_or(Value::Null);
+    let head = String::from_utf8_lossy(&answer[..split]).to_ascii_lowercase();
+    let raw = if head.contains("transfer-encoding: chunked") {
+        dechunked(&answer[split..])
+    } else {
+        answer[split..].to_vec()
+    };
+    // What is not JSON goes to the client as the homeserver sent it.
+    let Ok(body) = serde_json::from_slice::<Value>(&raw) else {
+        return client.write_all(&answer).await;
+    };
     let (status, body) = edit(status, body);
     client.write_all(&response(status, &body)).await
+}
+
+/// The body of an answer sent in chunks, put back together.
+fn dechunked(mut rest: &[u8]) -> Vec<u8> {
+    let mut body = Vec::new();
+    loop {
+        let Some(line_end) = rest.windows(2).position(|w| w == b"\r\n") else {
+            return body;
+        };
+        let size = String::from_utf8_lossy(&rest[..line_end]);
+        let size = size.split(';').next().unwrap_or_default().trim();
+        let Ok(size) = usize::from_str_radix(size, 16) else {
+            return body;
+        };
+        if size == 0 {
+            return body;
+        }
+        let start = line_end + 2;
+        let Some(chunk) = rest.get(start..start + size) else {
+            return body;
+        };
+        body.extend_from_slice(chunk);
+        rest = rest.get(start + size + 2..).unwrap_or_default();
+    }
 }

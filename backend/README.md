@@ -13,6 +13,8 @@ The Matrix side of Dirac: [matrix-rust-sdk](https://github.com/matrix-org/matrix
 
 Every account has a *slot*, a random name that is fixed before login. It names the account's stores and, on the web, its worker. The UI names accounts by MXID.
 
+In the apps, the process that runs the backend holds an OS lock on `stores.lock` in its data directory before it opens or deletes any store there, and the backend does not start while another process holds it. Holding it, the backend builds the accounts' clients as the only users of their stores (the SDK's `exclusive_store_access`), which skips store reads that only another writer would need. That is sound only while every program that opens those stores takes the same lock first: no released build opens them without it, and anything added later that does, such as an Android service or a second process, must take it too. On the web the clients are built without the option.
+
 ## Commands
 
 | Task | Command |

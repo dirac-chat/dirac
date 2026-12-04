@@ -66,6 +66,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In a room that was replaced by a new one, a long message from the upgrade shows its first three lines; point at it to read it all.
 - On a homeserver that does not tell Dirac when you are removed from a room, such as Continuwuity, Dirac now asks the homeserver. While Dirac is in front, it checks the room you have open half a minute after the last check was answered, and also when the homeserver refuses something you do there, at most once per half minute; your other rooms are checked 20 seconds after your room list loads and then every five minutes. A room shows that you are no longer in it after a successful check that reads your kick or ban, or after two successful checks at least half a minute apart that both find you out of it, which is all Continuwuity allows. Each check is one or two small requests, none are made while you are offline, and when the homeserver asks Dirac to slow down, it waits as long as asked.
 - When someone leaves a room, the timeline names them by the display name they had, instead of the first part of their user ID.
+- In the desktop app, the room list can show sooner after you sign in, because Dirac now skips reads on this device that only matter when another program shares its data. With about a hundred rooms on a Tuwunel homeserver it showed in 0.9 seconds instead of 1.3; on Synapse and Continuwuity it shows as fast as before.
+- When another copy of the desktop or Android app is already using the same data, Dirac waits up to 10 seconds for it to close, and then says so instead of signing your accounts in beside it. Retry starts it once the other copy has closed.
 
 ### Fixed
 

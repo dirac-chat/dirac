@@ -1347,6 +1347,31 @@ impl Active {
                     .await
                     .context("marking as read")?;
             }
+            (Focus::Thread { root_id }, _) => {
+                // A thread is read up to its newest reply that still says it
+                // is one: the homeserver refuses a thread's receipt on the
+                // message the thread starts at, which is in the room's own
+                // timeline, and on a removed reply, which no longer says
+                // where it belongs.
+                let newest = timeline
+                    .items()
+                    .await
+                    .iter()
+                    .rev()
+                    .filter_map(|item| item.as_event())
+                    .filter(|event| !event.content().is_redacted())
+                    .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+                    .find(|event_id| event_id.as_str() != root_id);
+                if let Some(event_id) = newest {
+                    timeline
+                        .send_single_receipt(receipt_type, event_id)
+                        .await
+                        .context("marking as read")?;
+                }
+                // Reading a thread leaves the room's unread mark alone: the
+                // mark is about the room.
+                return Ok(());
+            }
             _ => {
                 timeline
                     .mark_as_read(receipt_type)

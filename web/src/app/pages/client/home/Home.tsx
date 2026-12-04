@@ -20,6 +20,8 @@ import {
   useHomeSearchSelected,
 } from '../../../hooks/router/useHomeSelected';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
+import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
+import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
 import { useHomeRooms } from './useHomeRooms';
 import { useRooms } from '../../../hooks/useRooms';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
@@ -31,6 +33,7 @@ import {
   PinnedRoomsCategory,
   RoomNavCategoryButton,
   RoomNavItem,
+  RoomThreadsCategory,
   useJoinAddressPrompt,
 } from '../../../features/room-nav';
 import { makeNavCategoryId } from '../../../state/closedNavCategories';
@@ -166,6 +169,7 @@ function HomeEmpty() {
 const DEFAULT_CATEGORY_ID = makeNavCategoryId('home', 'room');
 const PINNED_CATEGORY_ID = makeNavCategoryId('home', 'pinned');
 const MUTED_CATEGORY_ID = makeNavCategoryId('home', 'muted');
+const THREAD_CATEGORY_ID = makeNavCategoryId('home', 'threads');
 export function Home() {
   const roomLookup = useRooms();
   const navigate = useNavigate();
@@ -178,6 +182,7 @@ export function Home() {
   const roomToUnread = useAtomValue(roomToUnreadAtom);
 
   const selectedRoomId = useSelectedRoom();
+  const selectedThreadId = useSelectedThread();
   const pinnedRoomIds = usePinnedRoomIds();
   const pinnedRooms = usePinnedRooms();
   const noRoomToDisplay = rooms.length === 0;
@@ -257,6 +262,9 @@ export function Home() {
   const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
     closedCategories.has(categoryId)
   );
+  const { openThread } = useRoomThreadNavigation();
+  const threadRoomId =
+    selectedRoomId && rooms.includes(selectedRoomId) ? selectedRoomId : undefined;
 
   return (
     <PageNav>
@@ -374,6 +382,14 @@ export function Home() {
                 </div>
               </NavCategory>
             )}
+            <RoomThreadsCategory
+              roomId={threadRoomId}
+              selectedThreadId={selectedThreadId}
+              categoryId={THREAD_CATEGORY_ID}
+              closed={closedCategories.has(THREAD_CATEGORY_ID)}
+              onCategoryClick={handleCategoryClick}
+              onThreadClick={openThread}
+            />
           </Box>
         </PageNavContent>
       )}

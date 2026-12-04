@@ -20,12 +20,15 @@ import {
 import { getDirectCreatePath, getDirectRoomPath } from '../../pathUtils';
 import { useDirectCreateSelected } from '../../../hooks/router/useDirectSelected';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
+import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
+import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
 import { VirtualTile } from '../../../components/virtualizer';
 import {
   ActionNavItem,
   PinnedRoomsCategory,
   RoomNavCategoryButton,
   RoomNavItem,
+  RoomThreadsCategory,
 } from '../../../features/room-nav';
 import { makeNavCategoryId } from '../../../state/closedNavCategories';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
@@ -152,6 +155,7 @@ function DirectEmpty() {
 const DEFAULT_CATEGORY_ID = makeNavCategoryId('direct', 'direct');
 const PINNED_CATEGORY_ID = makeNavCategoryId('direct', 'pinned');
 const MUTED_CATEGORY_ID = makeNavCategoryId('direct', 'muted');
+const THREAD_CATEGORY_ID = makeNavCategoryId('direct', 'threads');
 export function Direct() {
   const roomLookup = useRooms();
   const navigate = useNavigate();
@@ -166,6 +170,7 @@ export function Direct() {
   const pinnedRooms = usePinnedRooms();
 
   const selectedRoomId = useSelectedRoom();
+  const selectedThreadId = useSelectedThread();
   const noRoomToDisplay = directs.length === 0;
   const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
 
@@ -241,6 +246,9 @@ export function Direct() {
   const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
     closedCategories.has(categoryId)
   );
+  const { openThread } = useRoomThreadNavigation();
+  const threadRoomId =
+    selectedRoomId && directs.includes(selectedRoomId) ? selectedRoomId : undefined;
 
   return (
     <PageNav>
@@ -357,6 +365,14 @@ export function Direct() {
                 </div>
               </NavCategory>
             )}
+            <RoomThreadsCategory
+              roomId={threadRoomId}
+              selectedThreadId={selectedThreadId}
+              categoryId={THREAD_CATEGORY_ID}
+              closed={closedCategories.has(THREAD_CATEGORY_ID)}
+              onCategoryClick={handleCategoryClick}
+              onThreadClick={openThread}
+            />
           </Box>
         </PageNavContent>
       )}
