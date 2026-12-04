@@ -856,8 +856,12 @@ impl Active {
             // Nothing goes out in plaintext to it until the homeserver says
             // it is encrypted.
             let id = Self::room_id(room_id)?;
-            if let Some(creating) = creating {
-                creating.created(&id).await;
+            if let Some(creating) = creating
+                && let Err(error) = creating.created(&id).await
+            {
+                // Held in memory; until the store keeps it, nothing goes out
+                // in plaintext to any room (the SDK fails closed).
+                tracing::warn!(room = %id, %error, "could not store that the new room is expected to be encrypted");
             }
             self.settle_encryption(&id).await;
         }
@@ -989,8 +993,17 @@ impl Active {
         // Encryption turned on here counts at once: nothing goes out in
         // plaintext until the homeserver confirms it, and a write that fails
         // without a refusal from the homeserver may have been taken.
-        let writing = (params.event_type == "m.room.encryption")
-            .then(|| self.client.begin_encryption_write(room.room_id()));
+        // The write starts only once the store keeps that it is on its way.
+        let writing = if params.event_type == "m.room.encryption" {
+            Some(
+                self.client
+                    .begin_encryption_write(room.room_id())
+                    .await
+                    .context("recording the encryption write")?,
+            )
+        } else {
+            None
+        };
         let response = match room
             .send_state_event_raw(
                 &params.event_type,
@@ -1001,13 +1014,13 @@ impl Active {
         {
             Ok(response) => {
                 if let Some(writing) = writing {
-                    writing.succeeded().await;
+                    writing.succeeded();
                 }
                 response
             }
             Err(error) => {
                 if let Some(writing) = writing {
-                    writing.failed(&error);
+                    writing.failed(&error).await;
                 }
                 return Err(error).context("sending the state event");
             }
