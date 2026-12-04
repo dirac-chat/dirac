@@ -420,9 +420,12 @@ const run = async () => {
     await letGo(5);
     await cameraMode('pass');
     await scan.waitFor(PATIENCE);
-    await fifth.keyboard.press('Escape');
+    await dialogOf(fifth).getByRole('button', { name: 'Cancel', exact: true }).click();
+    await inPhase(fifth, 'cancelled').getByText('was canceled').waitFor(PATIENCE);
+    await letGo(5);
+    await dialogOf(fifth).getByText('Close', { exact: true }).click();
     await dialogOf(fifth).waitFor({ state: 'detached', ...PATIENCE });
-    await inPhase(fourth, 'cancelled').getByText('was cancelled').waitFor(PATIENCE);
+    await inPhase(fourth, 'cancelled').getByText('was canceled').waitFor(PATIENCE);
     await dialogOf(fourth).getByText('Close', { exact: true }).click();
     scannerLetGo = 'after a close, a refusal and a close while opening';
   }
