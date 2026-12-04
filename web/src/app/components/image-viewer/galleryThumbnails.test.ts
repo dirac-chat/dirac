@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { GALLERY_KEEP_MARGIN, oneAtATime, tilesToRelease } from './galleryThumbnails';
+import {
+  GALLERY_KEEP_MARGIN,
+  galleryItemBlurred,
+  oneAtATime,
+  tilesToRelease,
+} from './galleryThumbnails';
 
 const later = () => {
   let resolve: () => void = () => undefined;
@@ -69,4 +74,15 @@ test('the strip lets go of pictures of tiles scrolled away, and of tiles that le
   const many = Array.from({ length: 500 }, (_, index): [string, number] => [`${index}`, index]);
   const kept = 500 - tilesToRelease(many, 200, 210).length;
   assert.equal(kept, 11 + 2 * GALLERY_KEEP_MARGIN);
+});
+
+test('a filter that comes while the viewer is open blurs a picture revealed before, where the host records reveals', () => {
+  const revealed = new Set(['$opened']);
+  // The timeline records reveals: what it says holds, as it changes.
+  assert.equal(galleryItemBlurred({ id: '$opened', spoiler: true }, revealed, true), true);
+  assert.equal(galleryItemBlurred({ id: '$opened', spoiler: false }, revealed, true), false);
+  // A gallery that keeps its own reveals keeps them.
+  assert.equal(galleryItemBlurred({ id: '$opened', spoiler: true }, revealed, false), false);
+  assert.equal(galleryItemBlurred({ id: '$other', spoiler: true }, revealed, false), true);
+  assert.equal(galleryItemBlurred(undefined, revealed, true), false);
 });

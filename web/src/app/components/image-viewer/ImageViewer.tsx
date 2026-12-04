@@ -28,7 +28,7 @@ import { ImageViewerMetadataPanelTab, settingsAtom } from '../../state/settings'
 import type { GenerationMetadataSummary } from './generationMetadata';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
-import { tilesToRelease } from './galleryThumbnails';
+import { galleryItemBlurred, tilesToRelease } from './galleryThumbnails';
 
 const GALLERY_ITEM_WIDTH = 96;
 const GALLERY_ITEM_HEIGHT = 64;
@@ -575,8 +575,9 @@ export const ImageViewer = as<'div', ImageViewerProps>(
     );
     const currentGalleryItem =
       galleryCurrentIndex >= 0 ? galleryList[galleryCurrentIndex] : undefined;
-    const currentSpoilered =
-      !!currentGalleryItem?.spoiler && !revealedIds.has(currentGalleryItem.id);
+    // A host that records reveals decides alone (see `galleryItemBlurred`).
+    const hostReveals = !!onGalleryItemReveal;
+    const currentSpoilered = galleryItemBlurred(currentGalleryItem, revealedIds, hostReveals);
     const revealCurrentSpoiler = useCallback(() => {
       const id = galleryCurrentId;
       if (!id) return;
@@ -1985,7 +1986,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                   const thumbnailState = thumbnailStateMap[item.id];
                   const thumbnailSrc = thumbnailState?.src ?? item.thumbnailSrc;
                   const active = item.id === galleryCurrentId;
-                  const thumbSpoilered = !!item.spoiler && !revealedIds.has(item.id);
+                  const thumbSpoilered = galleryItemBlurred(item, revealedIds, hostReveals);
                   return (
                     <button
                       key={item.id}

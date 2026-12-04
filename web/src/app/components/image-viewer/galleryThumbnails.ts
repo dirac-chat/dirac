@@ -36,3 +36,15 @@ export const tilesToRelease = (
   });
   return release;
 };
+
+/**
+ * Whether a picture of the gallery shows blurred. Where the host records
+ * reveals (`hostReveals`), its `spoiler` alone decides, so that a filter
+ * or a hide that comes while the viewer is open blurs a picture revealed
+ * before; elsewhere a picture revealed in this viewer (`revealed`) stays so.
+ */
+export const galleryItemBlurred = (
+  item: { id: string; spoiler?: boolean } | undefined,
+  revealed: ReadonlySet<string>,
+  hostReveals: boolean
+): boolean => !!item?.spoiler && (hostReveals || !revealed.has(item.id));
