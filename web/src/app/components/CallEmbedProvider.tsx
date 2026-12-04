@@ -6,6 +6,7 @@ import {
   CallRetryContextProvider,
   CallStartParams,
   createCallEmbed,
+  reconnectParams,
   useCallTeardown,
   useCallConnected,
   useCallError,
@@ -125,6 +126,11 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   useEffect(() => {
     if (callEmbed && connected) callRetry.connected(callEmbed.roomId);
   }, [callEmbed, connected, callRetry]);
+  // EC's Reconnect, from its error page, is a new embed: the old frame goes with its capture.
+  useEffect(
+    () => callEmbed?.onReconnect(() => callRetry.retry(reconnectParams(callEmbed))),
+    [callEmbed, callRetry]
+  );
   useEffect(() => {
     if (!callEmbed || !callError) return;
     const title = callEmbed.errorTitle ?? (callError === 'timeout' ? 'Timed out' : undefined);

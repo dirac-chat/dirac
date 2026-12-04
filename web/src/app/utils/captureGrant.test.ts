@@ -15,7 +15,7 @@ const shell = () => {
     }
     next += 1;
     const grant = next;
-    said.push(`begin ${grant} ${args.purpose}${args.video ? ' video' : ''}`);
+    said.push(`begin ${grant} ${args.purpose}${'video' in args ? ' with video' : ''}`);
     return new Promise((resolve) => {
       waiting.push(() => resolve(grant));
     });
@@ -32,9 +32,9 @@ const shell = () => {
   return { said, invoke, answer };
 };
 
-test('a grant ended before the shell answered is given back once it does', async () => {
+test('an entry ended before the shell answered is given back once it does', async () => {
   const { said, invoke, answer } = shell();
-  const grant = captureGrant('scan', false, invoke);
+  const grant = captureGrant('scan', invoke);
   await new Promise((resolve) => {
     setTimeout(resolve);
   });
@@ -44,56 +44,49 @@ test('a grant ended before the shell answered is given back once it does', async
   assert.deepEqual(said, ['begin 1 scan', 'end 1']);
   grant.end();
   assert.deepEqual(said, ['begin 1 scan', 'end 1'], 'once');
-  // Ended before it was asked for: nothing is taken.
-  const early = shell();
-  captureGrant('scan', false, early.invoke).end();
-  await early.answer();
-  assert.deepEqual(early.said, []);
 });
 
-test('a voice call takes the camera only when asked, and ends with the newest grant', async () => {
-  const { said, invoke, answer } = shell();
-  const grant = captureGrant('call', false, invoke);
+test('what captures waits for the shell to hold its entry', async () => {
+  const { invoke, answer } = shell();
+  const grant = captureGrant('call', invoke);
+  let ready = false;
+  grant.ready.then(() => {
+    ready = true;
+  });
+  await new Promise((resolve) => {
+    setTimeout(resolve);
+  });
+  assert.equal(ready, false);
   await answer();
-  const camera = grant.setVideo(true);
-  await answer();
-  await camera;
-  assert.deepEqual(said, ['begin 1 call', 'begin 2 call video']);
-  await grant.setVideo(true);
-  assert.equal(said.length, 2, 'nothing new to take');
-  grant.end();
-  assert.equal(said[said.length - 1], 'end 2');
-  await grant.setVideo(false);
-  assert.equal(said.length, 3, 'nothing after the end');
+  assert.equal(ready, true);
+  // A refusal (calls disabled) lets the frame load, to be refused capture.
+  const refused = captureGrant('call', (() => Promise.reject(new Error('no'))) as Invoke);
+  await refused.ready;
 });
 
 test('in a browser there is nothing to take', async () => {
-  const grant = captureGrant('call', true, null);
+  const grant = captureGrant('call', null);
   await grant.ready;
-  await grant.setVideo(false);
   grant.end();
 });
 
-test('a call gives capture back at once when hung up, and takes it again only on a Reconnect', async () => {
+test('a call frame takes one entry, with no camera of its own, and gives it back once', async () => {
   const { said, invoke, answer } = shell();
-  const capture = callCapture(false, invoke);
+  const capture = callCapture(invoke);
   await answer();
   assert.deepEqual(said, ['begin 1 call']);
-  // The error page gives it back; a Reconnect takes it again.
-  capture.onError(true);
-  capture.onError(false);
-  await answer();
-  assert.deepEqual(said, ['begin 1 call', 'end 1', 'begin 2 call']);
-  // Hanging up gives it back before the call is torn down, and nothing,
-  // not an error page going away, takes it again.
+  // Hanging up gives it back before the frame goes; nothing takes it again.
   capture.hangUp();
-  assert.deepEqual(said.slice(-1), ['end 2']);
-  capture.onError(true);
-  capture.onError(false);
-  await capture.setVideo(true);
+  capture.onError();
   capture.dispose();
   await answer();
-  assert.deepEqual(said, ['begin 1 call', 'end 1', 'begin 2 call', 'end 2']);
+  assert.deepEqual(said, ['begin 1 call', 'end 1']);
+  // The error page gives it back too.
+  const failed = shell();
+  const other = callCapture(failed.invoke);
+  await failed.answer();
+  other.onError();
+  assert.deepEqual(failed.said, ['begin 1 call', 'end 1']);
   // The call view hangs up through it, the user's Hang Up and Element Call's.
   const embed = readFileSync(new URL('../plugins/call/CallEmbed.ts', import.meta.url), 'utf8');
   assert.match(embed, /public async hangup\(\) \{[^}]*?this\.capture\.hangUp\(\);/);

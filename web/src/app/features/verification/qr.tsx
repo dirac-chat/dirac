@@ -89,7 +89,7 @@ export function QrScanner({ onScan }: QrScannerProps) {
   useEffect(() => {
     // The shell's grant of the camera, for as long as the scanner is open and
     // has not failed.
-    const grant = captureGrant('scan', true);
+    const grant = captureGrant('scan');
     const hold = new CameraHold(grant);
     let timer: number | undefined;
     const canvas = document.createElement('canvas');

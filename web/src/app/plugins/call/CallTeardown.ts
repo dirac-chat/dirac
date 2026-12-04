@@ -1,6 +1,7 @@
-// How long after a hangup to wait for Element Call's `io.element.close` before tearing the
-// embed down anyway.
-export const HANGUP_TEARDOWN_FALLBACK_MS = 10_000;
+// How long after the user's Hang Up the frame is removed at the latest, whatever Element
+// Call does meanwhile: answers, shows its error page, or nothing. A renderer timer: it can
+// run late while the page is suspended.
+export const HANGUP_DEADLINE_MS = 4_000;
 
 // How long after EC hangs up, or gives up being kept on screen, it may take to ask to be
 // closed. On a normal leave EC first plays its leave sound (at most 1.13 s in EC 0.26), then
@@ -39,6 +40,9 @@ export class CallTeardown {
 
   private leaving = false;
 
+  // The user hung up: the deadline runs, and nothing EC does afterwards is an error.
+  private hungUp = false;
+
   private done = false;
 
   private readonly teardown: () => void;
@@ -67,17 +71,21 @@ export class CallTeardown {
     this.joinTimer = undefined;
   }
 
-  /** We asked the widget to hang up: expect it to leave and close, or give up after a while. */
+  /**
+   * The user hung up: the frame goes when the widget asks to be closed or at the deadline,
+   * whichever comes first. A later error neither stops the deadline nor shows.
+   */
   public onHangupRequested(): void {
     this.leaving = true;
-    if (this.done || this.errorReason || this.fallbackTimer !== undefined) return;
-    this.fallbackTimer = setTimeout(() => this.fire(), HANGUP_TEARDOWN_FALLBACK_MS);
+    this.hungUp = true;
+    if (this.done || this.fallbackTimer !== undefined) return;
+    this.fallbackTimer = setTimeout(() => this.fire(), HANGUP_DEADLINE_MS);
   }
 
   /** The widget left the call: it should ask to be closed soon, unless it failed. */
   public onHangup(): void {
     if (this.done || this.errorReason) return;
-    this.onHangupRequested();
+    this.leaving = true;
     this.expectClose();
   }
 
@@ -98,11 +106,10 @@ export class CallTeardown {
    * or flag it as failed. The connect timeout keeps running until it actually connects.
    */
   public onJoin(): void {
+    // The user's Hang Up stands.
+    if (this.hungUp) return;
     this.leaving = false;
-    [this.fallbackTimer, this.graceTimer].forEach((timer) => {
-      if (timer !== undefined) clearTimeout(timer);
-    });
-    this.fallbackTimer = undefined;
+    if (this.graceTimer !== undefined) clearTimeout(this.graceTimer);
     this.graceTimer = undefined;
     this.setError(undefined);
   }
@@ -124,7 +131,7 @@ export class CallTeardown {
   }
 
   private setError(reason: CallErrorReason | undefined): void {
-    if (this.done) return;
+    if (this.done || (reason && this.hungUp)) return;
     // Keep the failed embed alive for its error page.
     if (reason) this.clearTimers();
     if (this.errorReason === reason) return;

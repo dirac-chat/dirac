@@ -82,9 +82,12 @@ export class CallRetry<P extends CallStartParams> {
     });
   }
 
-  /** The user asks to try the last call again after it failed. */
-  public retry(): void {
-    if (this.params) this.start(this.params);
+  /**
+   * The user asks to try the last call again after it failed, or to reconnect it: in a new
+   * embed, with the parameters `update` gives (the user's media choices by then).
+   */
+  public retry(update: (params: P) => P = (params) => params): void {
+    if (this.params) this.start(update(this.params));
   }
 
   public connected(roomId: string): void {

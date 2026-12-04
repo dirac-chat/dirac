@@ -108,6 +108,18 @@ export const createCallEmbed = (
   });
 };
 
+/**
+ * The parameters of a new embed for the call `embed` runs: the call going on, with the
+ * user's media choices by now.
+ */
+export const reconnectParams =
+  (embed: CallEmbed | undefined) =>
+  (params: CallStartParams): CallStartParams => ({
+    ...params,
+    ongoing: true,
+    pref: embed ? embed.mediaChoices() : params.pref,
+  });
+
 /** Starts a call in a room, or joins the one going on there. */
 export const useCallStart = (dm = false) => {
   const callRetry = useCallRetry();

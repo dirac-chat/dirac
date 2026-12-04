@@ -12,6 +12,8 @@ mod media_permission;
 mod menu;
 #[cfg(desktop)]
 mod update;
+#[cfg(windows)]
+mod webview2_capture;
 
 #[cfg(all(desktop, not(debug_assertions)))]
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};

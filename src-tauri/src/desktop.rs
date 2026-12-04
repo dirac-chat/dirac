@@ -440,7 +440,42 @@ fn enable_media(window: &tauri::WebviewWindow) {
     }) {
         eprintln!("failed to enable media capture: {err}");
     }
-    #[cfg(not(target_os = "linux"))]
+    // WebView2 stores no answer, and starts no screen capture the app has not
+    // allowed (see webview2_capture).
+    #[cfg(windows)]
+    {
+        let page = window.as_ref().clone();
+        if let Err(err) = window.with_webview(move |webview| {
+            let screen = move || {
+                let calls_disabled = page
+                    .try_state::<DesktopState>()
+                    .map(|state| {
+                        state
+                            .settings
+                            .lock()
+                            .map(|s| s.calls_disabled)
+                            .unwrap_or(true)
+                    })
+                    .unwrap_or(true);
+                matches!(
+                    crate::media_permission::answer(
+                        &page,
+                        tauri::webview::PermissionKind::DisplayCapture,
+                        calls_disabled,
+                    ),
+                    tauri::webview::PermissionResponse::Allow
+                )
+            };
+            let guarded = unsafe { webview.controller().CoreWebView2() }
+                .and_then(|core| crate::webview2_capture::guard(&core, screen));
+            if let Err(err) = guarded {
+                eprintln!("failed to guard media capture: {err}");
+            }
+        }) {
+            eprintln!("failed to guard media capture: {err}");
+        }
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     let _ = window;
 }
 
@@ -476,10 +511,8 @@ pub fn page_load<R: tauri::Runtime>(
     webview: &tauri::Webview<R>,
     payload: &tauri::webview::PageLoadPayload<'_>,
 ) {
-    if webview.label() == MAIN_WINDOW_LABEL
-        && payload.event() == tauri::webview::PageLoadEvent::Started
-    {
-        crate::media_permission::page_started();
+    if payload.event() == tauri::webview::PageLoadEvent::Started {
+        crate::media_permission::page_started(webview.label());
     }
 }
 
@@ -487,9 +520,7 @@ pub fn page_load<R: tauri::Runtime>(
 /// grants end with it.
 #[cfg(target_os = "macos")]
 pub fn web_content_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
-    if webview.label() == MAIN_WINDOW_LABEL {
-        crate::media_permission::page_started();
-    }
+    crate::media_permission::page_started(webview.label());
 }
 
 /// Whether the main window's page would be given `kind` (`microphone`,

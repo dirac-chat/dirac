@@ -96,17 +96,8 @@ export class CallControl extends EventEmitter implements CallControlState {
     return gridButton ?? undefined;
   }
 
-  /** Gives the call the camera, or takes it away, before EC is told to use it. */
-  private allowCamera: (video: boolean) => Promise<void>;
-
-  constructor(
-    state: CallControlState,
-    call: Pick<CallBridge, 'send'>,
-    iframe: HTMLIFrameElement,
-    allowCamera: (video: boolean) => Promise<void> = async () => undefined
-  ) {
+  constructor(state: CallControlState, call: Pick<CallBridge, 'send'>, iframe: HTMLIFrameElement) {
     super();
-    this.allowCamera = allowCamera;
 
     this.state = state;
     this.desiredMedia = { audio: state.microphone, video: state.video };
@@ -193,14 +184,7 @@ export class CallControl extends EventEmitter implements CallControlState {
       audio: state.audio_enabled ?? this.desiredMedia.audio,
       video: state.video_enabled ?? this.desiredMedia.video,
     };
-    // The camera is the call's only while it is wanted: given before EC turns it on.
-    if (state.video_enabled === true) await this.allowCamera(true);
-    try {
-      return await this.call.send(ElementWidgetActions.DeviceMute, state);
-    } finally {
-      // Taken back even when EC did not answer in time: the user turned it off.
-      if (state.video_enabled === false) await this.allowCamera(false);
-    }
+    return this.call.send(ElementWidgetActions.DeviceMute, state);
   }
 
   private setSound(sound: boolean): void {

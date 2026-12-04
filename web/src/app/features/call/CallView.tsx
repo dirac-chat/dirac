@@ -8,6 +8,7 @@ import {
   useCallEmbedPlacementSync,
   useCallErrorMessage,
   useCallRetry,
+  reconnectParams,
 } from '../../hooks/useCallEmbed';
 import { callEmbedAtom, callRefusedAtom } from '../../state/callEmbed';
 import { ContainerColor } from '../../styles/ContainerColor.css';
@@ -193,6 +194,7 @@ function CallPrescreen({ details, direct }: CallViewProps) {
 // when EC is stuck, or the call status bar is hidden (mobile).
 function CallErrorBar({ message, canRetry }: { message: string; canRetry?: boolean }) {
   const setCallEmbed = useSetAtom(callEmbedAtom);
+  const callEmbed = useCallEmbed();
   const callRetry = useCallRetry();
 
   return (
@@ -206,7 +208,7 @@ function CallErrorBar({ message, canRetry }: { message: string; canRetry?: boole
           fill="Soft"
           size="300"
           radii="Pill"
-          onClick={() => callRetry.retry()}
+          onClick={() => callRetry.retry(reconnectParams(callEmbed))}
         >
           <Text size="B300">Retry</Text>
         </Button>

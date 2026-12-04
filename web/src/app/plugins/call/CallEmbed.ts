@@ -98,9 +98,14 @@ export class CallEmbed {
 
   private readonly stateListeners = new Set<() => void>();
 
-  // The shell's grant of the microphone, the screen and, while the camera is wanted, the
-  // camera: held while the call runs, not while EC shows its error page.
+  // The shell's entry for this frame (microphone, camera and screen): taken before the
+  // frame loads, given back on Hang Up, on EC's error page and when the frame goes.
   private capture: CallCapture;
+
+  // EC showed its error page: a Reconnect from it is the host's, in a new frame.
+  private failed = false;
+
+  private readonly reconnectListeners = new Set<() => void>();
 
   /**
    * EC turns the camera on by default once it has found one, unless the intent is a voice
@@ -151,7 +156,8 @@ export class CallEmbed {
     return widgetUrl.href;
   }
 
-  static getIframe(url: string): HTMLIFrameElement {
+  /** The call's frame; it loads `url`, when given, at once. */
+  static getIframe(url?: string): HTMLIFrameElement {
     // allow-same-origin on a frame of the app's own origin: Element Call can
     // reach the app's page and storage, as in v1.9.3; it is the app's own
     // copy, never another site's.
@@ -161,7 +167,7 @@ export class CallEmbed {
     iframe.sandbox =
       'allow-forms allow-scripts allow-same-origin allow-popups allow-modals allow-downloads';
     iframe.allow = 'microphone; camera; display-capture; autoplay; clipboard-write;';
-    iframe.src = url;
+    if (url !== undefined) iframe.src = url;
 
     iframe.style.width = '100%';
     iframe.style.height = '100%';
@@ -181,7 +187,8 @@ export class CallEmbed {
     answering,
   }: CallEmbedOptions) {
     const url = CallEmbed.getWidgetUrl(identity, roomId, intent, theme);
-    const iframe = CallEmbed.getIframe(url);
+    // Loaded once the shell holds the frame's capture entry (below).
+    const iframe = CallEmbed.getIframe();
 
     this.roomId = roomId;
     this.iframe = iframe;
@@ -200,10 +207,11 @@ export class CallEmbed {
     container.append(iframe);
 
     const controlState = initialControlState ?? new CallControlState(true, false, true);
-    this.capture = callCapture(controlState.video);
-    this.control = new CallControl(controlState, this.call, iframe, (video) =>
-      this.capture.setVideo(video)
-    );
+    this.capture = callCapture();
+    this.capture.ready.then(() => {
+      if (!this.disposed) iframe.src = url;
+    });
+    this.control = new CallControl(controlState, this.call, iframe);
 
     let initialMediaEvent = true;
     this.disposables.push(
@@ -287,9 +295,10 @@ export class CallEmbed {
   }
 
   private onErrorChange(): void {
-    // EC's error page captures nothing; a Reconnect from it takes the grant again.
-    this.capture.onError(!!this.error);
+    // EC's error page captures nothing, and a Reconnect from it is a new frame.
     if (this.error) {
+      this.failed = true;
+      this.capture.onError();
       this.leavingState = false;
       // EC's error page (ErrorView) titles the error with its only `h1`.
       try {
@@ -310,6 +319,23 @@ export class CallEmbed {
     return () => {
       this.teardownListeners.delete(callback);
     };
+  }
+
+  /**
+   * Called when the user asks EC's error page to reconnect: the host disposes of this frame
+   * and starts the call again in a new one, with the user's media choices.
+   */
+  public onReconnect(callback: () => void): () => void {
+    this.reconnectListeners.add(callback);
+    return () => {
+      this.reconnectListeners.delete(callback);
+    };
+  }
+
+  /** What the user chose for the call's media, for a new frame to start with. */
+  public mediaChoices(): { microphone: boolean; video: boolean; sound: boolean } {
+    const state = this.control.getState();
+    return { microphone: state.microphone, video: state.video, sound: state.sound };
   }
 
   /** The driver could not start the call (the stream ended before the widget was ready). */
@@ -365,6 +391,11 @@ export class CallEmbed {
   }
 
   private onCallJoined(): void {
+    // EC's Reconnect, from its error page: never a rejoin inside this frame.
+    if (this.failed) {
+      this.reconnectListeners.forEach((listener) => listener());
+      return;
+    }
     this.joined = true;
     this.teardown.onJoin();
     this.setLeaving(false);

@@ -1374,8 +1374,8 @@ const run = async () => {
     old.close();
   }
   // The shell gives the page the microphone, the camera and the screen only
-  // while it has a call open, and the camera alone while the QR scanner is
-  // open, as the app tells it. WebKitGTK gives its fake devices without
+  // while a call frame's entry is live, and the camera alone while the QR
+  // scanner's is, as the app tells it. WebKitGTK gives its fake devices without
   // asking the app, so the debug build says what its handler would answer.
   if (process.env.DIRAC_TEST_MOCK_MEDIA) {
     const invoke = (command, args) =>
@@ -1395,8 +1395,8 @@ const run = async () => {
       }
       return out;
     };
-    const begin = async (purpose, video = false) => {
-      const { value, error } = await invoke('capture_begin', { purpose, video });
+    const begin = async (purpose) => {
+      const { value, error } = await invoke('capture_begin', { purpose });
       assert.equal(error, undefined, error);
       return value;
     };
@@ -1406,28 +1406,32 @@ const run = async () => {
     };
     const none = { microphone: false, camera: false, screen: false };
     assert.deepEqual(await given(), none, 'media given with no call running');
-    const call = await begin('call', true);
+    const call = await begin('call');
     assert.deepEqual(await given(), { microphone: true, camera: true, screen: true }, 'in a call');
     const inCall = await probe();
     assert.deepEqual([...(inCall.tracks ?? [])].sort(), ['audio', 'video'], inCall.refused);
     await end(call);
     assert.deepEqual(await given(), none, 'media given after the call ended');
-    const voice = await begin('call', false);
-    assert.deepEqual(await given(), { ...none, microphone: true, screen: true }, 'a voice call');
-    await end(voice);
+    // Two frames: one going leaves the other's entry.
+    const first = await begin('call');
+    const second = await begin('call');
+    await end(first);
+    assert.deepEqual(await given(), { microphone: true, camera: true, screen: true }, 'one left');
+    await end(second);
+    assert.deepEqual(await given(), none, 'both gone');
     const scan = await begin('scan');
     assert.deepEqual(await given(), { ...none, camera: true }, 'the QR scanner');
     await end(scan);
     assert.deepEqual(await given(), none, 'the camera given after the scanner closed');
-    // A grant ends with its page.
-    await begin('call', true);
+    // An entry ends with its page.
+    await begin('call');
     await session.execute('window.location.reload()');
     await eventually(
       async () => {
         const { value } = await invoke('capture_answer', { kind: 'microphone' });
         return value === false ? true : undefined;
       },
-      { ...PATIENCE, what: 'the grant gone with the page' }
+      { ...PATIENCE, what: 'the entry gone with the page' }
     );
     await eventually(
       () => js(`return document.querySelector('[data-testid="room-call"]') ? true : null`),
