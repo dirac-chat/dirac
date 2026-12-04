@@ -442,13 +442,27 @@ fn enable_media(window: &tauri::WebviewWindow) {
     }
     // WebView2 stores no answer, gives nothing to a frame of another origin,
     // and starts no screen capture the app has not allowed (see
-    // webview2_capture).
+    // webview2_capture). The window opens the app once that is set up; if
+    // any of it could not be, nothing is ever captured.
     #[cfg(windows)]
     {
         let page = window.as_ref().clone();
         let app = page.clone();
+        let opener = window.clone();
+        let open = move |ok: bool| {
+            if !ok {
+                eprintln!("capture is off: its rules could not be set up in WebView2");
+                crate::media_permission::make_unavailable();
+            }
+            let address = crate::media_permission::app_origin(opener.as_ref());
+            if let Err(err) = opener.navigate(address) {
+                eprintln!("failed to open the app: {err}");
+            }
+        };
+        let fallback = open.clone();
         if let Err(err) = window.with_webview(move |webview| {
-            let is_app = move |address: &str| crate::media_permission::is_app_address(&app, address);
+            let is_app =
+                move |address: &str| crate::media_permission::is_app_address(&app, address);
             let screen = move || {
                 let calls_disabled = page
                     .try_state::<DesktopState>()
@@ -470,11 +484,15 @@ fn enable_media(window: &tauri::WebviewWindow) {
                 )
             };
             match unsafe { webview.controller().CoreWebView2() } {
-                Ok(core) => crate::webview2_capture::guard(&core, is_app, screen),
-                Err(err) => eprintln!("failed to guard media capture: {err}"),
+                Ok(core) => crate::webview2_capture::guard(&core, is_app, screen, open),
+                Err(err) => {
+                    eprintln!("failed to guard media capture: {err}");
+                    open(false);
+                }
             }
         }) {
             eprintln!("failed to guard media capture: {err}");
+            fallback(false);
         }
     }
     #[cfg(not(any(target_os = "linux", windows)))]

@@ -49,6 +49,16 @@ fn main() {
         }
     }
 
+    // On Windows the main window opens on a blank page, and goes to the app
+    // once what keeps capture to the app's rules is set up
+    // (`desktop::enable_media`): until then WebView2 may still hold an
+    // answer an earlier build let it store.
+    #[cfg(windows)]
+    {
+        context.config_mut().app.windows[0].url =
+            tauri::WebviewUrl::External("about:blank".parse().expect("an address"));
+    }
+
     let builder = tauri::Builder::default();
 
     // Must be the first plugin registered. When a second launch is attempted,

@@ -215,7 +215,7 @@ fn grants() -> std::sync::MutexGuard<'static, Grants> {
 /// label. A request comes on Android's main thread, where asking the webview
 /// for its address waits for that same thread and times out.
 #[cfg(mobile)]
-static PAGE: Mutex<Option<(String, tauri::Url)>> = Mutex::new(None);
+static PAGE: Mutex<Option<(String, tauri::Url, tauri::Url)>> = Mutex::new(None);
 
 /// A webview starts to load a page: whatever the page before had open, it
 /// captures no more.
@@ -234,7 +234,11 @@ pub fn page_loaded<R: tauri::Runtime>(
         page_started(webview.label());
     }
     if let Ok(mut page) = PAGE.lock() {
-        *page = Some((webview.label().to_owned(), payload.url().clone()));
+        *page = Some((
+            webview.label().to_owned(),
+            payload.url().clone(),
+            app_origin(webview),
+        ));
     }
 }
 
@@ -243,7 +247,7 @@ fn page_url<R: tauri::Runtime>(webview: &tauri::Webview<R>) -> Option<tauri::Url
     #[cfg(mobile)]
     {
         let _ = webview;
-        PAGE.lock().ok()?.as_ref().map(|(_, url)| url.clone())
+        PAGE.lock().ok()?.as_ref().map(|(_, url, _)| url.clone())
     }
     #[cfg(not(mobile))]
     {
@@ -274,54 +278,87 @@ pub fn capture_end<R: tauri::Runtime>(webview: tauri::Webview<R>, grant: u64) {
     grants().end(webview.label(), grant);
 }
 
-/// Whether `url` is the app's own page: Tauri's protocol, or the dev server
-/// in a debug build.
-fn is_app_url(url: &tauri::Url, dev: impl IntoIterator<Item = tauri::Url>) -> bool {
-    let own = match url.scheme() {
-        "tauri" => url.host_str() == Some("localhost"),
-        "http" | "https" => url.host_str() == Some("tauri.localhost"),
-        _ => false,
-    };
-    // A debug build's page comes from the dev server: the desktop's, or the
-    // one an Android dev build is pointed at.
-    #[cfg(debug_assertions)]
-    {
-        let dev = dev.into_iter().chain(
-            [
-                option_env!("DIRAC_DEV_URL"),
-                Some("http://localhost:9080"),
-                Some("http://127.0.0.1:9080"),
-            ]
-            .into_iter()
-            .flatten()
-            .filter_map(|url| url.parse().ok()),
-        );
-        if dev
-            .into_iter()
-            .any(|dev: tauri::Url| dev.origin() == url.origin())
-        {
-            return true;
-        }
+/// The one origin of the app's own page: in a debug Android build the
+/// address its window is set to open (the dev server, see `lib.rs`), while
+/// Tauri runs a dev server that server's, and otherwise Tauri's own,
+/// `http://tauri.localhost` on Windows and Android (`https` when the window
+/// is set to use it) and `tauri://localhost` elsewhere.
+fn own_origin(
+    configured: Option<&tauri::Url>,
+    dev: Option<&tauri::Url>,
+    https: bool,
+) -> tauri::Url {
+    #[cfg(all(debug_assertions, mobile))]
+    if let Some(url) = configured {
+        return url.clone();
     }
-    #[cfg(not(debug_assertions))]
-    let _ = dev;
-    own
+    #[cfg(not(all(debug_assertions, mobile)))]
+    let _ = configured;
+    if let Some(dev) = dev.filter(|_| tauri::is_dev()) {
+        return dev.clone();
+    }
+    let own = if cfg!(any(windows, target_os = "android")) {
+        if https {
+            "https://tauri.localhost/"
+        } else {
+            "http://tauri.localhost/"
+        }
+    } else {
+        "tauri://localhost/"
+    };
+    own.parse().expect("Tauri's own address")
 }
 
-/// Whether `address` (an address or an origin) is the app's own page's.
+/// Whether two addresses are of one origin: scheme, host and port. (An
+/// address of the `tauri` scheme has none `Url::origin` compares.)
+fn same_origin(a: &tauri::Url, b: &tauri::Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+/// The app's own origin in `webview`, as its window is set up.
+pub fn app_origin<R: tauri::Runtime>(webview: &tauri::Webview<R>) -> tauri::Url {
+    use tauri::Manager;
+    let config = webview.config();
+    let window = config
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == webview.label());
+    let configured = window.and_then(|window| match &window.url {
+        tauri::WebviewUrl::External(url) => Some(url),
+        _ => None,
+    });
+    own_origin(
+        configured,
+        config.build.dev_url.as_ref(),
+        window.is_some_and(|window| window.use_https_scheme),
+    )
+}
+
+/// Whether `address` (an address or an origin) is of the app's own origin
+/// in `webview`.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn is_app_address<R: tauri::Runtime>(webview: &tauri::Webview<R>, address: &str) -> bool {
-    use tauri::Manager;
     address
         .parse::<tauri::Url>()
-        .is_ok_and(|url| is_app_url(&url, webview.config().build.dev_url.iter().cloned()))
+        .is_ok_and(|url| same_origin(&url, &app_origin(webview)))
 }
 
 /// Whether the webview shows the app's own page.
 fn is_app_page<R: tauri::Runtime>(webview: &tauri::Webview<R>) -> bool {
-    use tauri::Manager;
-    page_url(webview)
-        .is_some_and(|url| is_app_url(&url, webview.config().build.dev_url.iter().cloned()))
+    page_url(webview).is_some_and(|url| same_origin(&url, &app_origin(webview)))
+}
+
+/// Set when the shell could not set up what keeps capture to the app's
+/// rules (Windows, see `webview2_capture`): every capture is refused.
+static UNAVAILABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Refuses every capture from now on.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn make_unavailable() {
+    UNAVAILABLE.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 fn capture_of(kind: PermissionKind) -> Option<Capture> {
@@ -343,6 +380,9 @@ pub fn answer<R: tauri::Runtime>(
     let Some(capture) = capture_of(kind) else {
         return PermissionResponse::Default;
     };
+    if UNAVAILABLE.load(std::sync::atomic::Ordering::SeqCst) {
+        return PermissionResponse::Deny;
+    }
     grants().decide(
         webview.label(),
         capture,
@@ -375,7 +415,7 @@ mod gate {
         JNIEnv,
     };
 
-    use super::{grants, is_app_url, Capture, PAGE};
+    use super::{grants, same_origin, Capture, PAGE};
 
     /// The captures among a request's resources; `None` for a request that
     /// asks for none, which is not the gate's.
@@ -398,8 +438,8 @@ mod gate {
     fn app_label(env: &mut JNIEnv, origin: &JString) -> Option<String> {
         let origin: String = env.get_string(origin).ok()?.into();
         let origin: tauri::Url = origin.parse().ok()?;
-        let (label, page) = PAGE.lock().ok()?.clone()?;
-        (page.origin() == origin.origin() && is_app_url(&page, None)).then_some(label)
+        let (label, page, app) = PAGE.lock().ok()?.clone()?;
+        (same_origin(&page, &app) && same_origin(&origin, &app)).then_some(label)
     }
 
     /// A request comes: a token for it (never 0) when what it asks for is
@@ -557,17 +597,39 @@ mod tests {
     }
 
     #[test]
-    fn the_app_page_is_tauris_own_or_the_dev_servers() {
+    fn the_app_page_is_of_one_origin() {
         let url = |text: &str| text.parse::<tauri::Url>().unwrap();
-        assert!(is_app_url(&url("tauri://localhost/"), None));
-        assert!(is_app_url(&url("https://tauri.localhost/x"), None));
-        // WebView2 names an origin without a path.
-        assert!(is_app_url(&url("http://tauri.localhost"), None));
-        assert!(!is_app_url(&url("https://tauri.localhost.example.org"), None));
-        assert!(!is_app_url(&url("https://example.org/"), None));
+        let own = own_origin(None, None, false);
+        if cfg!(windows) {
+            assert!(same_origin(&url("http://tauri.localhost/x"), &own));
+            // WebView2 names an origin without a path.
+            assert!(same_origin(&url("http://tauri.localhost"), &own));
+            assert!(!same_origin(&url("https://tauri.localhost/"), &own));
+            assert!(!same_origin(&url("http://tauri.localhost:8080/"), &own));
+            assert!(same_origin(
+                &url("https://tauri.localhost/"),
+                &own_origin(None, None, true)
+            ));
+        } else {
+            assert!(same_origin(&url("tauri://localhost/x"), &own));
+            assert!(!same_origin(&url("tauri://localhost.example.org/"), &own));
+        }
+        assert!(!same_origin(
+            &url("https://tauri.localhost.example.org"),
+            &own
+        ));
+        assert!(!same_origin(&url("https://example.org/"), &own));
+        // A dev server only while Tauri runs one, and then only it.
+        let dev = url("http://localhost:8080/");
+        let with_dev = own_origin(None, Some(&dev), false);
+        assert_eq!(same_origin(&dev, &with_dev), tauri::is_dev());
+        assert!(!same_origin(&url("http://localhost:9080/"), &with_dev));
+        assert!(!same_origin(&url("http://127.0.0.1:8080/"), &with_dev));
+        // A window set to open an address of its own: a debug Android build.
+        let configured = url("http://localhost:9080/");
         assert_eq!(
-            is_app_url(&url("http://localhost:9080/"), None),
-            cfg!(debug_assertions)
+            same_origin(&configured, &own_origin(Some(&configured), None, false)),
+            cfg!(all(debug_assertions, mobile))
         );
     }
 }
