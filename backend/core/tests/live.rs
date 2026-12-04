@@ -5956,11 +5956,12 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
     // room of its own.
     assert!(accounts.len() >= 3, "this test needs a third account");
     let refuse_edits = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    // The edits that reached the proxy, by what they say, and the message
-    // the proxy holds back while it is set, once it holds it.
+    // The edits that reached the proxy, by what they say, and the messages
+    // it holds back for a while, once it holds them.
     let edits_seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    const HELD: &str = "the slides are in the shared folder";
+    let held = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    const HELD: &str = "(held) the slides are in the shared folder";
+    const HELD_THEN_DELETED: &str = "(held) the slides are attached";
     let proxy = {
         let refuse_edits = refuse_edits.clone();
         let edits_seen = edits_seen.clone();
@@ -5980,8 +5981,11 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
                         json!({ "errcode": "M_FORBIDDEN", "error": "refused by the test" }),
                     );
                 }
-            } else if seen.body["body"] == HELD {
-                held.store(true, std::sync::atomic::Ordering::SeqCst);
+            } else if let Some(body) = seen.body["body"]
+                .as_str()
+                .filter(|body| body.starts_with("(held) "))
+            {
+                held.lock().unwrap().push(body.to_owned());
                 return Verdict::Hold(std::time::Duration::from_secs(8));
             }
             Verdict::Forward
@@ -6087,36 +6091,56 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
     })
     .await;
 
-    // Cancelled while it waits for the message it edits to be sent: it is
-    // answered as cancelled, and never sent, also once that message is.
-    ui.request::<p::TimelineSend>(Some(&kim), send(HELD)).await;
-    ui.until("the message to be on its way", |_| {
-        held.load(std::sync::atomic::Ordering::SeqCst).then_some(())
-    })
-    .await;
-    let on_its_way = ui
-        .wait(timeline, "the message's local echo", |r| {
+    // An edit of a message whose request is on its way waits for its event
+    // ID, past the send queue, which leaves the message alone: held there,
+    // and cancelled, it is answered as cancelled, and never sent, also once
+    // that message is.
+    let room = matrix_sdk::ruma::OwnedRoomId::try_from(room_id.as_str()).unwrap();
+    let on_its_way = |body: &'static str| {
+        move |r: &support::Replica| {
             messages(&r.list)
                 .iter()
-                .find(|(item, text)| *text == HELD && !item["eventId"].is_string())
+                .find(|(item, text)| *text == body && !item["eventId"].is_string())
                 .map(|(item, _)| item["id"].as_str().unwrap().to_owned())
-        })
+        }
+    };
+    let reached = async |held: dirac_core::test_hooks::Held| {
+        tokio::time::timeout(std::time::Duration::from_secs(60), held.reached)
+            .await
+            .expect("the edit to be left to wait by the send queue")
+            .unwrap();
+        held.go_on
+    };
+    ui.request::<p::TimelineSend>(Some(&kim), send(HELD)).await;
+    ui.until("the message to be on its way", |_| {
+        held.lock()
+            .unwrap()
+            .iter()
+            .any(|body| body == HELD)
+            .then_some(())
+    })
+    .await;
+    let waiting = ui
+        .wait(timeline, "the message's local echo", on_its_way(HELD))
         .await;
+    let hold = dirac_core::test_hooks::hold_edit_left_to_wait(&room);
     let id = ui.start::<p::TimelineEdit>(
         Some(&kim),
         EditParams {
-            item_id: on_its_way,
-            edit_id: Some("cancelled-at-once".to_owned()),
-            ..edit("the slides are on the wiki")
+            item_id: waiting,
+            edit_id: Some("cancelled-while-waiting".to_owned()),
+            ..edit("(edit) the slides are on the wiki")
         },
     );
+    let go_on = reached(hold).await;
     ui.request::<p::TimelineCancelEdit>(
         Some(&kim),
         CancelEditParams {
-            edit_id: "cancelled-at-once".to_owned(),
+            edit_id: "cancelled-while-waiting".to_owned(),
         },
     )
     .await;
+    let _ = go_on.send(());
     let cancelled = ui.answer::<p::TimelineEdit>(id).await;
     assert!(
         matches!(&cancelled, Err(error) if error.code == ErrorCode::Cancelled),
@@ -6131,10 +6155,81 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
             .lock()
             .unwrap()
             .iter()
-            .any(|body| body == "the slides are on the wiki"),
+            .any(|body| body == "(edit) the slides are on the wiki"),
         "the cancelled edit was sent"
     );
-    assert!(!says(ui.replica(timeline), "the slides are on the wiki"));
+    assert!(!says(
+        ui.replica(timeline),
+        "(edit) the slides are on the wiki"
+    ));
+
+    // Held there while its message is sent and then deleted, it is refused
+    // once it goes on, and nothing is sent.
+    ui.request::<p::TimelineSend>(Some(&kim), send(HELD_THEN_DELETED))
+        .await;
+    ui.until("the second message to be on its way", |_| {
+        held.lock()
+            .unwrap()
+            .iter()
+            .any(|body| body == HELD_THEN_DELETED)
+            .then_some(())
+    })
+    .await;
+    let waiting = ui
+        .wait(
+            timeline,
+            "the second message's local echo",
+            on_its_way(HELD_THEN_DELETED),
+        )
+        .await;
+    let hold = dirac_core::test_hooks::hold_edit_left_to_wait(&room);
+    let id = ui.start::<p::TimelineEdit>(
+        Some(&kim),
+        EditParams {
+            item_id: waiting,
+            ..edit("(edit) the slides are attached now")
+        },
+    );
+    let go_on = reached(hold).await;
+    let sent_id = ui
+        .wait(
+            timeline,
+            "the second message to be sent",
+            sent(HELD_THEN_DELETED),
+        )
+        .await;
+    ui.request::<p::TimelineRedact>(
+        Some(&kim),
+        RedactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: sent_id.clone(),
+            reason: None,
+        },
+    )
+    .await;
+    ui.wait(timeline, "the second message deleted", |r| {
+        r.list
+            .iter()
+            .any(|item| item["id"] == sent_id.as_str() && item["body"]["t"] == "redacted")
+            .then_some(())
+    })
+    .await;
+    let _ = go_on.send(());
+    let refused = ui.answer::<p::TimelineEdit>(id).await;
+    assert!(
+        matches!(&refused, Err(error) if error.code == ErrorCode::BadRequest),
+        "{refused:?}"
+    );
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert!(
+        !edits_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|body| body == "(edit) the slides are attached now"),
+        "the edit of a message deleted while it waited was sent"
+    );
 
     // A deleted message is not edited: refused, and nothing is sent.
     ui.request::<p::TimelineSend>(Some(&kim), send("wrong room, sorry"))

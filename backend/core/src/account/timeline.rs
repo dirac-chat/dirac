@@ -1542,12 +1542,15 @@ impl Active {
                 .context("the content")
         };
 
-        // A message still in the send queue is changed there.
+        // A message still in the send queue is changed there. One whose
+        // request is on its way is left alone there, and edited below once
+        // the homeserver has it, so that this edit can still be cancelled or
+        // refused, and answers with what the homeserver said.
         if let Some(handle) = item.local_echo_send_handle() {
             let _queueing = self.queue_gate.queueing().await?;
             cancel.check()?;
             let edited = handle
-                .edit_raw(to_raw(&params.content)?, event_type.clone())
+                .edit_raw_unless_being_sent(to_raw(&params.content)?, event_type.clone())
                 .await
                 .map_err(|e| BackendError::internal(format!("editing the queued event: {e}")))?;
             if edited {
@@ -1556,6 +1559,8 @@ impl Active {
                 }
                 return Ok(Edited { event_id: None });
             }
+            #[cfg(feature = "test-hooks")]
+            crate::test_hooks::edit_left_to_wait(timeline.room().room_id()).await;
         }
 
         // One on its way is edited once the homeserver has it.

@@ -17,29 +17,54 @@ pub struct Held {
 
 type Waiting = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
-static VERSIONS_READ: Mutex<Option<HashMap<OwnedRoomId, Waiting>>> = Mutex::new(None);
+/// The pause points, by name and room.
+type Points = HashMap<(&'static str, OwnedRoomId), Waiting>;
 
-/// Holds the next timeline stream of `room_id` right after it first read the
-/// earlier versions of its edited messages.
-pub fn hold_after_versions_read(room_id: &RoomId) -> Held {
+static POINTS: Mutex<Option<Points>> = Mutex::new(None);
+
+const VERSIONS_READ: &str = "versions read";
+const EDIT_LEFT_TO_WAIT: &str = "edit left to wait";
+
+fn hold(point: &'static str, room_id: &RoomId) -> Held {
     let (reached_tx, reached) = oneshot::channel();
     let (go_on, go_on_rx) = oneshot::channel();
-    VERSIONS_READ
+    POINTS
         .lock()
         .unwrap()
         .get_or_insert_with(HashMap::new)
-        .insert(room_id.to_owned(), (reached_tx, go_on_rx));
+        .insert((point, room_id.to_owned()), (reached_tx, go_on_rx));
     Held { reached, go_on }
 }
 
-pub(crate) async fn versions_read(room_id: &RoomId) {
-    let waiting = VERSIONS_READ
+async fn reached(point: &'static str, room_id: &RoomId) {
+    let waiting = POINTS
         .lock()
         .unwrap()
         .as_mut()
-        .and_then(|held| held.remove(room_id));
+        .and_then(|held| held.remove(&(point, room_id.to_owned())));
     if let Some((reached, go_on)) = waiting {
         let _ = reached.send(());
         let _ = go_on.await;
     }
+}
+
+/// Holds the next timeline stream of `room_id` right after it first read the
+/// earlier versions of its edited messages.
+pub fn hold_after_versions_read(room_id: &RoomId) -> Held {
+    hold(VERSIONS_READ, room_id)
+}
+
+pub(crate) async fn versions_read(room_id: &RoomId) {
+    reached(VERSIONS_READ, room_id).await
+}
+
+/// Holds the next edit in `room_id` of a message whose request is on its
+/// way, right after the send queue left that message alone: from there the
+/// edit waits for the message's event ID.
+pub fn hold_edit_left_to_wait(room_id: &RoomId) -> Held {
+    hold(EDIT_LEFT_TO_WAIT, room_id)
+}
+
+pub(crate) async fn edit_left_to_wait(room_id: &RoomId) {
+    reached(EDIT_LEFT_TO_WAIT, room_id).await
 }
