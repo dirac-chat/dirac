@@ -10,8 +10,11 @@
  * credential is hidden whatever its shape, and any JWT wherever it stands.
  * Last, every unbroken run of 20 or more URL-safe characters is hidden,
  * whatever stands around it: a credential the rules above miss (a bare one,
- * one with an escaped quote inside, one under a percent-encoded key) is such
- * a run.
+ * one under a percent-encoded key) is such a run.
+ *
+ * `report(scrub, results)` gives what a suite measured beside that text:
+ * its own labels, and its numbers and yes-or-no answers as they are, which
+ * the long-run rule would hide or which name nothing.
  */
 
 /**
@@ -26,19 +29,15 @@ const HIDDEN = '<secret>';
 
 /**
  * The end of the JSON value that starts at `from` in `text`: a string (its
- * closing quote, with `\"` escapes, also inside JSON written as a string),
- * an object or array (its matching bracket), or anything else up to the next
- * separator.
+ * closing quote; an escaped one, `\"`, is part of the value), an object or
+ * array (its matching bracket), or anything else up to the next separator.
  */
 const valueEnd = (text, from) => {
   const first = text[from];
   if (first === '"' || first === "'") {
     for (let at = from + 1; at < text.length; at += 1) {
-      if (text[at] === '\\') {
-        // An escaped quote inside JSON written as a string closes it too.
-        if (text[at + 1] === first) return at + 2;
-        at += 1;
-      } else if (text[at] === first) return at + 1;
+      if (text[at] === '\\') at += 1;
+      else if (text[at] === first) return at + 1;
     }
     return text.length;
   }
@@ -148,3 +147,26 @@ export const scrubber = (homeserver) => {
   };
   return { scrub, learn };
 };
+
+/** A value of a suite's results as the report shows it. */
+const shown = (scrub, value) => {
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
+    return String(value);
+  }
+  if (Array.isArray(value)) return `[${value.map((each) => shown(scrub, each)).join(', ')}]`;
+  if (typeof value === 'object') {
+    const fields = Object.entries(value).map(([key, each]) => `${key}: ${shown(scrub, each)}`);
+    return `{ ${fields.join(', ')} }`;
+  }
+  return scrub(String(value));
+};
+
+/**
+ * What a suite measured, one line per result: the suite's own keys as they
+ * are, numbers (counts, status codes, times) and yes-or-no answers as they
+ * are, and any text scrubbed. Keys come from the suite's code alone.
+ */
+export const report = (scrub, results) =>
+  Object.entries(results)
+    .map(([key, value]) => `${key}: ${shown(scrub, value)}`)
+    .join('\n');
