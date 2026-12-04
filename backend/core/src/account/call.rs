@@ -47,7 +47,8 @@ use matrix_sdk::{
         serde::{Base64, base64::Standard},
     },
     widget::{
-        Capabilities, CapabilitiesProvider, WidgetDriver, WidgetDriverHandle, WidgetSettings,
+        ActionCheck, Capabilities, CapabilitiesProvider, WidgetDriver, WidgetDriverHandle,
+        WidgetSettings, request::WidgetAction,
     },
 };
 use serde_json::{Value, json};
@@ -247,38 +248,71 @@ fn in_call_now(room: matrix_sdk::Room) -> matrix_sdk::widget::RecipientCheck {
         let room = room.clone();
         Box::pin(async move {
             let devices = call_scope::Room::of(&call_members::devices_in(&room).await).devices;
-            listed
+            Ok(listed
                 .into_iter()
                 .filter(|(user, device): &(OwnedUserId, OwnedDeviceId)| {
                     devices.contains(&(user.to_string(), device.to_string()))
                 })
-                .collect()
+                .collect())
         })
     })
 }
 
-/// The widget's answer to `get_rtc_transports` from what the homeserver
-/// offers now. That offer, nothing included, is all a token may be asked
-/// from.
-fn transports_answer(scope: &mut Scope, transports: &[Value], own: &str) -> Value {
-    scope.offered(transports, own);
-    if transports.is_empty() {
+/// Every action of the widget checked again right before the driver runs
+/// it, against the call's record and the room as they are then: what was
+/// admitted when the widget asked may no longer be the call's.
+fn checked_when_run(
+    active: Weak<Active>,
+    room: matrix_sdk::Room,
+    scope: Arc<Mutex<Scope>>,
+) -> ActionCheck {
+    Arc::new(move |action| {
+        let (active, room, scope) = (active.clone(), room.clone(), scope.clone());
+        Box::pin(async move {
+            let Some(active) = active.upgrade() else {
+                return Err("the call is over".to_owned());
+            };
+            active
+                .in_scope(room.room_id(), &scope, &action)
+                .await
+                .map_err(str::to_owned)
+        })
+    })
+}
+
+/// The widget's answer to the `get_rtc_transports` it asked as discovery
+/// `asked`, from what the homeserver offers now. That offer, nothing
+/// included, is all a token may be asked from. An answer to a discovery that
+/// a later one overtook is an error, and changes nothing.
+fn transports_answer(scope: &mut Scope, asked: u64, transports: &[Value], own: &str) -> Value {
+    if !scope.discovered(asked, transports, own) {
+        error_response("a later discovery of the transports was asked")
+    } else if transports.is_empty() {
         error_response("the homeserver offers no RTC transport")
     } else {
         json!({ "rtc_transports": transports })
     }
 }
 
-/// The widget actions answered here.
+/// The widget actions the tests name.
+#[cfg(test)]
 pub(crate) const GET_RTC_TRANSPORTS: &str = "org.matrix.msc4515.get_rtc_transports";
+#[cfg(test)]
 pub(crate) const DOWNLOAD_FILE: &str = "org.matrix.msc4039.download_file";
+#[cfg(test)]
 pub(crate) const LIVEKIT_GET_TOKEN: &str = "org.matrix.msc4533.rtc_livekit_get_token";
+#[cfg(test)]
 pub(crate) const LIVEKIT_DELEGATE_LEAVE: &str =
     "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave";
 /// The answer to a request of the widget when too many wait.
 const TOO_MANY: &str = "too many requests at once";
 /// The request IDs of the to-device sends tried again here.
 const RETRY: &str = "dirac-retry-";
+/// The request IDs of the state updates made here, when the widget's view of
+/// the call changes without a state update of the driver's.
+const RESTATED: &str = "dirac-state-";
+/// The widget's request to read events.
+const READ_EVENTS: &str = "org.matrix.msc2876.read_events";
 /// When a to-device send is tried again for the devices it did not reach.
 const RETRY_AFTER: [std::time::Duration; 3] = [
     std::time::Duration::from_secs(2),
@@ -312,10 +346,16 @@ impl Active {
         // The call's keys go only to the devices in the call as the room
         // has it when they are sent, the SDK's own attempts included, and
         // never in the clear.
-        let driver = driver.with_recipient_check(in_call_now(room.clone()));
+        let scope: Arc<Mutex<Scope>> = Arc::default();
+        let driver = driver
+            .with_recipient_check(in_call_now(room.clone()))
+            .with_action_check(checked_when_run(
+                Arc::downgrade(self),
+                room.clone(),
+                scope.clone(),
+            ));
         let handle = Arc::new(handle);
         let ready = Arc::new(tokio::sync::Notify::new());
-        let scope: Arc<Mutex<Scope>> = Arc::default();
         let work = Work::new();
         {
             let mut current = self.calls.current.lock().unwrap();
@@ -375,12 +415,17 @@ impl Active {
                 None,
             )
             .await?;
+        // Who is joined decides who is in the call: once the member list is
+        // in, the widget's view of the call is decided again.
+        let (members_in, mut members_arrived) = mpsc::unbounded_channel::<()>();
         if !room.are_members_synced() {
             let fetching = room.clone();
+            let arrived = members_in.clone();
             let fetch = spawn(async move {
                 if let Err(error) = fetching.sync_members().await {
                     tracing::warn!(room = %fetching.room_id(), %error, "could not fetch the member list for a call");
                 }
+                let _ = arrived.send(());
             });
             // A large room on a slow homeserver: the call starts without
             // waiting longer, and the list comes in meanwhile.
@@ -392,21 +437,35 @@ impl Active {
         });
 
         loop {
-            let (message, from_driver) = {
+            let next = {
                 let from_driver = std::pin::pin!(handle.recv());
                 let from_here = std::pin::pin!(answered.recv());
-                match select(from_driver, from_here).await {
-                    Either::Left((message, _)) => (message, true),
-                    Either::Right((message, _)) => (message, false),
+                // Never ends: `members_in` is held here.
+                let arrived = std::pin::pin!(members_arrived.recv());
+                match select(from_driver, select(from_here, arrived)).await {
+                    Either::Left((message, _)) => Some((message, true)),
+                    Either::Right((Either::Left((message, _)), _)) => Some((message, false)),
+                    Either::Right((Either::Right(_), _)) => None,
                 }
             };
-            let Some(message) = message else {
-                return Err(BackendError::internal("the call's widget driver stopped"));
+            let given = match next {
+                Some((Some(message), from_driver)) => {
+                    self.passes(
+                        &room,
+                        &handle,
+                        &scope,
+                        &params.widget_id,
+                        message,
+                        from_driver,
+                    )
+                    .await
+                }
+                Some((None, _)) => {
+                    return Err(BackendError::internal("the call's widget driver stopped"));
+                }
+                None => self.restate(&room, &scope, &params.widget_id).await,
             };
-            if self
-                .passes(&room, &handle, &scope, &message, from_driver)
-                .await
-            {
+            for message in given {
                 emitter.snap(&CallUpdate::ToWidget { message });
             }
         }
@@ -442,12 +501,33 @@ impl Active {
         // the driver would serve.
         let message = widget_message(&params.message)
             .map_err(|reason| BackendError::bad_request(reason.to_owned()))?;
+        // The widget's answers to the state updates made here are not the
+        // driver's to read.
+        if message.get("api").and_then(Value::as_str) == Some("toWidget")
+            && message
+                .get("requestId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with(RESTATED))
+        {
+            return Ok(());
+        }
         // Every `fromWidget` message is a request to the driver; the others
-        // answer the driver's own requests.
+        // answer the driver's own requests. A request is read once, as the
+        // driver reads it, and checked on what was read.
         let request = (message.get("api").and_then(Value::as_str) == Some("fromWidget"))
             .then(|| message.clone());
-        if let Some(request) = &request
-            && let Err(reason) = self.in_scope(&room_id, &scope, request).await
+        let action = match &request {
+            Some(request) => match call_scope::read(request) {
+                Ok(action) => Some(action),
+                Err(reason) => {
+                    let _ = answers.send(answer(request.clone(), error_response(&reason)));
+                    return Ok(());
+                }
+            },
+            None => None,
+        };
+        if let (Some(request), Some(action)) = (&request, &action)
+            && let Err(reason) = self.in_scope(&room_id, &scope, action).await
         {
             let _ = answers.send(answer(request.clone(), error_response(reason)));
             return Ok(());
@@ -470,18 +550,16 @@ impl Active {
             }
             return Ok(());
         }
-        let action = request
-            .as_ref()
-            .and_then(|r| r.get("action"))
-            .and_then(Value::as_str);
         match (action, request.clone()) {
-            (Some(GET_RTC_TRANSPORTS), Some(request)) => {
+            (Some(WidgetAction::GetRtcTransports), Some(request)) => {
                 let active = self.clone();
                 let refused = (answers.clone(), request.clone());
+                let asked = scope.lock().unwrap().discovery_asked();
                 let job = async move {
                     let response = match active.rtc_transports().await {
                         Ok(found) => transports_answer(
                             &mut scope.lock().unwrap(),
+                            asked,
                             &found.transports,
                             active.user_id.as_str(),
                         ),
@@ -494,21 +572,14 @@ impl Active {
                     let _ = answers.send(answer(request, error_response(TOO_MANY)));
                 }
             }
-            (Some(DOWNLOAD_FILE), Some(request)) => {
+            (Some(WidgetAction::DownloadFile { content_uri }), Some(request)) => {
                 let active = self.clone();
                 let room_id = room_id.clone();
                 let refused = (answers.clone(), request.clone());
                 let job = async move {
-                    let uri = request
-                        .pointer("/data/content_uri")
-                        .and_then(Value::as_str)
-                        .map(OwnedMxcUri::from);
-                    let response = match uri {
-                        Some(uri) => match active.avatar(&room_id, uri).await {
-                            Ok(file) => json!({ "file": file }),
-                            Err(error) => error_response(&error.message),
-                        },
-                        None => error_response("no content_uri"),
+                    let response = match active.avatar(&room_id, content_uri).await {
+                        Ok(file) => json!({ "file": file }),
+                        Err(error) => error_response(&error.message),
                     };
                     let _ = answers.send(answer(request, response));
                 };
@@ -526,12 +597,13 @@ impl Active {
         Ok(())
     }
 
-    /// Checks a widget request against what the call may do (`call_scope`).
+    /// Checks an action of the widget against what the call may do
+    /// (`call_scope`), when the widget asks and when the driver runs it.
     async fn in_scope(
         &self,
         room_id: &matrix_sdk::ruma::RoomId,
         scope: &Mutex<Scope>,
-        request: &Value,
+        action: &WidgetAction,
     ) -> std::result::Result<(), &'static str> {
         let device_id = self.device_id();
         let own_key = self
@@ -545,17 +617,17 @@ impl Active {
             device_id: &device_id,
             own_key: &own_key,
         };
-        let room = match Scope::needs(request) {
+        let room = match Scope::needs(action) {
             call_scope::Needs::Nothing => call_scope::Room::default(),
             call_scope::Needs::Room => match self.client.get_room(room_id) {
                 Some(room) => call_scope::Room::of(&call_members::devices_in(&room).await),
                 None => call_scope::Room::default(),
             },
         };
-        scope.lock().unwrap().check(&call, &room, request)?;
+        scope.lock().unwrap().check(&call, &room, action)?;
         // A membership is written, now or later, only over what this device
         // may replace: read from the homeserver right before.
-        if Scope::writes_membership(request) {
+        if matches!(action, WidgetAction::SendEvent(sent) if sent.event_type == MEMBERSHIP) {
             let held = membership::Homeserver::held(self, room_id, &own_key)
                 .await
                 .map_err(|_| "the membership under this device's key could not be read")?;
@@ -566,23 +638,32 @@ impl Active {
         Ok(())
     }
 
-    /// Whether a message for the widget reaches it: one of the driver's, or
-    /// an answer made here. Takes in what the call did from the driver's
-    /// answers, sends a key again to the devices it did not reach, and keeps
-    /// to-device messages of other rooms and strangers from the widget.
+    /// What reaches the widget of a message for it, one of the driver's or
+    /// an answer made here: nothing, the message, or the message with the
+    /// room's call memberships in it as the call has them
+    /// (`call_members::projected`), and what that changes. Takes in what the
+    /// call did from the driver's answers, sends a key again to the devices
+    /// it did not reach, and keeps to-device messages of other rooms and
+    /// strangers from the widget.
     async fn passes(
         &self,
         room: &matrix_sdk::Room,
         driver: &Arc<WidgetDriverHandle>,
         scope: &Mutex<Scope>,
-        message: &str,
+        widget_id: &str,
+        message: String,
         from_driver: bool,
-    ) -> bool {
+    ) -> Vec<String> {
         // Nothing the widget cannot be checked for reaches it.
-        let Ok(parsed) = serde_json::from_str::<Value>(message) else {
-            return false;
+        let Ok(mut parsed) = serde_json::from_str::<Value>(&message) else {
+            return Vec::new();
         };
         scope.lock().unwrap().told(&parsed);
+        let action = parsed
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
         if parsed.get("api").and_then(Value::as_str) == Some("fromWidget")
             && parsed.get("response").is_some()
         {
@@ -612,13 +693,142 @@ impl Active {
                 });
             }
             // The answers to the sends tried again here are not the widget's.
-            return attempt_of(&parsed).is_none();
+            if attempt_of(&parsed).is_some() {
+                return Vec::new();
+            }
+            if action == READ_EVENTS
+                && let Some(Value::Array(events)) = parsed.pointer_mut("/response/events")
+            {
+                self.project(room, scope, events).await;
+                return vec![parsed.to_string()];
+            }
+            return vec![message];
         }
-        if !call_scope::is_incoming_to_device(&parsed) {
-            return true;
+        if parsed.get("api").and_then(Value::as_str) != Some("toWidget") {
+            return vec![message];
         }
-        let devices = call_scope::Room::of(&call_members::devices_in(room).await);
-        call_scope::incoming_allowed(&parsed, room.room_id().as_str(), &devices.devices)
+        match action.as_str() {
+            "update_state" => {
+                if let Some(Value::Array(events)) = parsed.pointer_mut("/data/state") {
+                    self.project(room, scope, events).await;
+                }
+                // A member that joined or left changes who is in the call.
+                let mut given = vec![parsed.to_string()];
+                given.extend(self.restate(room, scope, widget_id).await);
+                given
+            }
+            "send_event" => {
+                let kind = parsed.pointer("/data/type").and_then(Value::as_str);
+                let changes_who = matches!(kind, Some(MEMBERSHIP | "m.room.member"));
+                if kind == Some(MEMBERSHIP)
+                    && let Some(event) = parsed.get_mut("data")
+                {
+                    self.project(room, scope, std::slice::from_mut(event)).await;
+                }
+                let mut given = vec![parsed.to_string()];
+                if changes_who {
+                    given.extend(self.restate(room, scope, widget_id).await);
+                }
+                given
+            }
+            "send_to_device" => {
+                let devices = call_members::devices_in(room).await;
+                match call_scope::incoming(&parsed, room.room_id().as_str(), &devices) {
+                    call_scope::Incoming::Pass => vec![message],
+                    call_scope::Incoming::Wait => {
+                        scope.lock().unwrap().early.hold(now_ms(), parsed);
+                        Vec::new()
+                    }
+                    call_scope::Incoming::Drop => Vec::new(),
+                }
+            }
+            _ => vec![message],
+        }
+    }
+
+    /// Gives `events` as the widget is given the room's call memberships:
+    /// decided on the stored ones with these in place of those under the
+    /// same keys, and remembered as given.
+    async fn project(&self, room: &matrix_sdk::Room, scope: &Mutex<Scope>, events: &mut [Value]) {
+        if !events
+            .iter()
+            .any(|event| event.get("type").and_then(Value::as_str) == Some(MEMBERSHIP))
+        {
+            return;
+        }
+        let stored = call_members::call_state(room).await;
+        let all = call_members::with_delivered(&stored.events, events);
+        let joined = call_members::joined(room, &all).await;
+        let devices = call_members::call_devices(&all, |user| joined.contains(user));
+        let mut scope = scope.lock().unwrap();
+        for event in events.iter_mut() {
+            if event.get("type").and_then(Value::as_str) != Some(MEMBERSHIP) {
+                continue;
+            }
+            *event = call_members::projected(event.take(), &devices, |user| joined.contains(user));
+            if let Some(key) = event.get("state_key").and_then(Value::as_str) {
+                let counts = event
+                    .get("content")
+                    .and_then(Value::as_object)
+                    .is_some_and(|content| !content.is_empty());
+                scope.given.insert(key.to_owned(), counts);
+            }
+        }
+    }
+
+    /// What the widget is given when who is in the call changed without the
+    /// driver saying so (a member joined or left, the member list came in):
+    /// a state update of the memberships it was given that count otherwise
+    /// now, and the keys that waited for a device now in the call.
+    async fn restate(
+        &self,
+        room: &matrix_sdk::Room,
+        scope: &Mutex<Scope>,
+        widget_id: &str,
+    ) -> Vec<String> {
+        let stored = call_members::call_state(room).await;
+        let devices = stored.devices();
+        let joined = |user: &str| stored.joined.contains(user);
+        let (changed, released) = {
+            let mut scope = scope.lock().unwrap();
+            let mut changed = Vec::new();
+            for event in &stored.events {
+                let Some(key) = event.get("state_key").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(&was) = scope.given.get(key) else {
+                    continue;
+                };
+                let now = call_members::projected(event.clone(), &devices, joined);
+                let counts = now
+                    .get("content")
+                    .and_then(Value::as_object)
+                    .is_some_and(|content| !content.is_empty());
+                if counts != was {
+                    scope.given.insert(key.to_owned(), counts);
+                    changed.push(now);
+                }
+            }
+            let released = scope
+                .early
+                .release(now_ms(), room.room_id().as_str(), &devices);
+            (changed, released)
+        };
+        let mut given = Vec::new();
+        if !changed.is_empty() {
+            given.push(
+                json!({
+                    "api": "toWidget",
+                    "widgetId": widget_id,
+                    "requestId": format!("{RESTATED}{}", crate::util::random_id()),
+                    "action": "update_state",
+                    "data": { "state": changed },
+                })
+                .to_string(),
+            );
+        }
+        given.extend(released.iter().map(Value::to_string));
+        given
     }
 
     /// `call.transports`: the homeserver's RTC transports (MSC4143), or the
@@ -971,6 +1181,11 @@ fn answer(mut request: Value, response: Value) -> String {
 
 fn error_response(message: &str) -> Value {
     json!({ "error": { "message": message } })
+}
+
+/// Now, in milliseconds since the epoch.
+fn now_ms() -> u64 {
+    u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().0)
 }
 
 /// Which attempt the answer of a send tried again here is to.
@@ -1544,14 +1759,30 @@ mod tests {
         let mut scope = Scope::default();
         let own = "@me:example.org";
         let offer = [json!({ "type": "livekit", "url": "https://sfu.example.org" })];
+        let asked = scope.discovery_asked();
         assert_eq!(
-            transports_answer(&mut scope, &offer, own)["rtc_transports"],
+            transports_answer(&mut scope, asked, &offer, own)["rtc_transports"],
             json!(offer)
         );
         assert_eq!(scope.offered_count(), 1);
-        let answer = transports_answer(&mut scope, &[], own);
+        let asked = scope.discovery_asked();
+        let answer = transports_answer(&mut scope, asked, &[], own);
         assert!(answer.get("rtc_transports").is_none());
         assert_eq!(scope.offered_count(), 0);
+    }
+
+    #[test]
+    fn an_overtaken_discovery_is_answered_an_error_and_changes_nothing() {
+        let mut scope = Scope::default();
+        let own = "@me:example.org";
+        let offer = [json!({ "type": "livekit", "url": "https://sfu.example.org" })];
+        let first = scope.discovery_asked();
+        let second = scope.discovery_asked();
+        let late = transports_answer(&mut scope, first, &offer, own);
+        assert!(late.pointer("/error/message").is_some(), "{late}");
+        assert_eq!(scope.offered_count(), 0);
+        assert!(transports_answer(&mut scope, second, &offer, own)["rtc_transports"].is_array());
+        assert_eq!(scope.offered_count(), 1);
     }
 
     #[test]

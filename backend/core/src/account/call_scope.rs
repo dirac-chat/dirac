@@ -23,6 +23,10 @@
 
 use std::collections::{HashSet, VecDeque};
 
+use matrix_sdk::{
+    ruma::to_device::DeviceIdOrAllDevices,
+    widget::request::{self, Livekit, SendEvent, SendToDevice, WidgetAction},
+};
 use serde_json::Value;
 
 use super::{
@@ -51,8 +55,15 @@ pub(crate) struct Scope {
     /// The capabilities the widget was given, once they are agreed.
     capabilities: Option<HashSet<String>>,
     /// The LiveKit transports the homeserver offered for the call, as
-    /// (address, server name): the latest offer only.
+    /// (SFU address, server name): the latest offer only.
     transports: Vec<(String, String)>,
+    /// How many discoveries of the transports were asked.
+    discoveries: u64,
+    /// Keys from devices not in the call yet.
+    pub(crate) early: EarlyKeys,
+    /// The call memberships the widget was given, by state key: whether each
+    /// was given as a device in the call.
+    pub(crate) given: std::collections::HashMap<String, bool>,
 }
 
 #[derive(Default)]
@@ -118,12 +129,19 @@ pub(crate) enum Needs {
     Room,
 }
 
-fn data(request: &Value) -> Option<&Value> {
-    request.get("data")
-}
-
 fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value.pointer(pointer).and_then(Value::as_str)
+}
+
+/// A widget request, read once as the driver reads it: what every check here
+/// decides on.
+pub(crate) fn read(request: &Value) -> Result<WidgetAction, String> {
+    // Every request names its fields in an object: the driver would read a
+    // list as the fields in order, which no check here reads.
+    if !request.get("data").is_some_and(Value::is_object) {
+        return Err("the request's data is not an object".to_owned());
+    }
+    request::decode(&request.to_string()).map(|decoded| decoded.action)
 }
 
 impl Scope {
@@ -138,44 +156,49 @@ impl Scope {
             .collect();
     }
 
+    /// Numbers a discovery of the transports as it is asked: only the answer
+    /// to the latest one asked is taken in ([`Self::discovered`]).
+    pub(crate) fn discovery_asked(&mut self) -> u64 {
+        self.discoveries += 1;
+        self.discoveries
+    }
+
+    /// Takes in the transports discovery `asked` found, if no later one was
+    /// asked meanwhile: `false` when one was, and the offer stays as it is.
+    pub(crate) fn discovered(&mut self, asked: u64, transports: &[Value], own: &str) -> bool {
+        if asked != self.discoveries {
+            return false;
+        }
+        self.offered(transports, own);
+        true
+    }
+
     /// How many transports a token may be asked from now.
     #[cfg(test)]
     pub(crate) fn offered_count(&self) -> usize {
         self.transports.len()
     }
 
-    /// Whether the request writes this device's call membership, at once or
-    /// later.
-    pub(crate) fn writes_membership(request: &Value) -> bool {
-        request.get("action").and_then(Value::as_str) == Some("send_event")
-            && request.pointer("/data/type").and_then(Value::as_str) == Some(MEMBERSHIP)
-    }
-
-    /// Whether checking the request needs the room's call memberships.
-    pub(crate) fn needs(request: &Value) -> Needs {
-        match request.get("action").and_then(Value::as_str) {
-            Some(
-                "send_to_device"
-                | super::call::LIVEKIT_GET_TOKEN
-                | super::call::LIVEKIT_DELEGATE_LEAVE,
-            ) => Needs::Room,
+    /// Whether checking the action needs the room's call memberships.
+    pub(crate) fn needs(action: &WidgetAction) -> Needs {
+        match action {
+            WidgetAction::LivekitToken(_) | WidgetAction::LivekitHandover(_) => Needs::Room,
             _ => Needs::Nothing,
         }
     }
 
-    /// Checks a request of the widget: `Err` says why it is refused.
+    /// Checks an action of the widget: `Err` says why it is refused. Asked
+    /// when the widget sends the request and again right before the driver
+    /// runs it.
     pub(crate) fn check(
         &self,
         call: &Call,
         room: &Room,
-        request: &Value,
+        action: &WidgetAction,
     ) -> Result<(), &'static str> {
-        let Some(action) = request.get("action").and_then(Value::as_str) else {
-            return Ok(());
-        };
         let needed = match action {
-            super::call::GET_RTC_TRANSPORTS => Some(RTC_TRANSPORTS),
-            super::call::DOWNLOAD_FILE => Some(DOWNLOAD_FILE),
+            WidgetAction::GetRtcTransports => Some(RTC_TRANSPORTS),
+            WidgetAction::DownloadFile { .. } => Some(DOWNLOAD_FILE),
             _ => None,
         };
         if let Some(needed) = needed
@@ -186,25 +209,19 @@ impl Scope {
         {
             return Err("the widget does not have the capability for that");
         }
-        // Every request names its fields in an object: what the driver would
-        // read another way, the checks here could not see.
-        let Some(data) = data(request).filter(|data| data.is_object()) else {
-            return Err("the request's data is not an object");
-        };
         match action {
-            "send_event" => self.check_send(call, data),
-            "org.matrix.msc4157.update_delayed_event" => match text(data, "/delay_id") {
-                Some(id) if self.delays.contains(id) => Ok(()),
-                _ => Err("only the call's own delayed events can be changed"),
-            },
-            "send_to_device" => check_to_device(call, room, data),
-            super::call::LIVEKIT_GET_TOKEN => {
-                self.check_livekit(call, room, data)?;
+            WidgetAction::SendEvent(sent) => self.check_send(call, sent),
+            WidgetAction::UpdateDelayedEvent(update) if self.delays.contains(&update.delay_id) => {
                 Ok(())
             }
-            super::call::LIVEKIT_DELEGATE_LEAVE => {
-                self.check_livekit(call, room, data)?;
-                match text(data, "/delay_id") {
+            WidgetAction::UpdateDelayedEvent(_) => {
+                Err("only the call's own delayed events can be changed")
+            }
+            WidgetAction::SendToDevice(sent) => check_to_device(call, sent),
+            WidgetAction::LivekitToken(token) => self.check_livekit(call, room, token),
+            WidgetAction::LivekitHandover(handover) => {
+                self.check_livekit(call, room, handover)?;
+                match &handover.delay_id {
                     Some(id) if self.delays.contains(id) => Ok(()),
                     _ => Err("only the call's own delayed leave can be handed over"),
                 }
@@ -213,38 +230,33 @@ impl Scope {
         }
     }
 
-    fn check_send(&self, call: &Call, data: &Value) -> Result<(), &'static str> {
-        let kind = text(data, "/type").unwrap_or_default();
-        if kind == "m.room.redaction" {
-            // Sent at once, of the event its content names: the driver
-            // sends a redaction of `content.redacts`, and a delayed one as a
-            // plain event.
-            if data.get("delay").is_some() || data.get("parent_delay_id").is_some() {
+    fn check_send(&self, call: &Call, sent: &SendEvent) -> Result<(), &'static str> {
+        let content: Value =
+            serde_json::from_str(sent.content.get()).map_err(|_| "the content is not JSON")?;
+        let delayed = sent.delay.is_some();
+        if sent.event_type == "m.room.redaction" {
+            // Sent at once, of the event its content names: the driver sends a
+            // redaction of `content.redacts`, and a delayed one as a plain
+            // event.
+            if delayed {
                 return Err("a redaction is never delayed");
             }
-            let target = text(data, "/content/redacts");
-            if data
-                .get("redacts")
-                .is_some_and(|top| top.as_str() != target)
-            {
-                return Err("a redaction names one event");
-            }
-            return match target {
+            return match content.get("redacts").and_then(Value::as_str) {
                 Some(id) if self.sent.contains(id) => Ok(()),
                 _ => Err("only an event the call sent can be redacted"),
             };
         }
-        let delayed = data.get("delay").is_some() || data.get("parent_delay_id").is_some();
-        if kind == MEMBERSHIP && data.get("state_key").is_some() {
-            if text(data, "/state_key") != Some(call.own_key) {
+        if sent.event_type == MEMBERSHIP
+            && let Some(key) = &sent.state_key
+        {
+            if key != call.own_key {
                 return Err("a call writes only this device's membership");
             }
-            let content = data.get("content").unwrap_or(&Value::Null);
             let empty = content.as_object().is_some_and(serde_json::Map::is_empty);
             if delayed && !empty {
                 return Err("a delayed event can only be this device's leave");
             }
-            if !writable(content, call.user_id, call.device_id, call.own_key) {
+            if !writable(&content, call.user_id, call.device_id, call.own_key) {
                 return Err("a call writes only this device's own membership in the room's call");
             }
             return Ok(());
@@ -256,34 +268,34 @@ impl Scope {
     }
 
     /// A LiveKit token request, or the hand-over of a delayed leave: for
-    /// this device in the room's call, at a transport the homeserver offered
-    /// or a device in the call advertises, from the server that transport
-    /// belongs to.
-    fn check_livekit(&self, call: &Call, room: &Room, data: &Value) -> Result<(), &'static str> {
-        if text(data, "/room_id") != Some(call.room_id) {
+    /// this device in the room's call, at an SFU the homeserver offered or a
+    /// device in the call advertises. A token is asked from the server that
+    /// transport belongs to; a hand-over names no server and goes to the
+    /// account's own homeserver, so it is matched by the address alone.
+    fn check_livekit(&self, call: &Call, room: &Room, asked: &Livekit) -> Result<(), &'static str> {
+        if asked.room_id.as_str() != call.room_id {
             return Err("the call is in another room");
         }
         let own = format!("{}:{}", call.user_id, call.device_id);
-        if text(data, "/member_id") != Some(own.as_str()) {
+        if asked.member_id != own {
             return Err("a token is only asked for this device");
         }
-        if text(data, "/slot_id") != Some(super::call_members::ROOM_CALL_SLOT) {
+        if asked.slot_id != super::call_members::ROOM_CALL_SLOT {
             return Err("a token is only asked for the room's call");
         }
-        let Some(url) = text(data, "/url") else {
-            return Err("the transport is not one of the call's");
-        };
+        let handover = asked.delay_id.is_some();
         // A request that names no server is asked from the account's own
         // homeserver, by its name.
         let own_server = matrix_sdk::ruma::UserId::parse(call.user_id)
             .map(|user| user.server_name().to_string())
             .map_err(|_| "the account has no server name")?;
-        let server = match data.get("server_name") {
-            None | Some(Value::Null) => own_server.as_str(),
-            Some(Value::String(server)) => server.as_str(),
-            Some(_) => return Err("the server name is not one"),
+        let server = asked
+            .server_name
+            .as_ref()
+            .map_or(own_server.as_str(), |server| server.as_str());
+        let matches = |(address, name): &(String, String)| {
+            *address == asked.url && (handover || server == name)
         };
-        let matches = |(address, name): &(String, String)| address == url && server == name;
         if self.transports.iter().any(matches) || room.transports.iter().any(matches) {
             Ok(())
         } else {
@@ -324,31 +336,25 @@ impl Scope {
     }
 }
 
-fn check_to_device(call: &Call, room: &Room, data: &Value) -> Result<(), &'static str> {
-    let kind = text(data, "/type").unwrap_or_default();
-    if !TO_DEVICE_TYPES.contains(&kind) {
+/// A key send: encrypted, in this call's room, to named devices. Who of them
+/// gets it is decided as it is sent: the devices in the call then
+/// (`call::in_call_now`).
+fn check_to_device(call: &Call, sent: &SendToDevice) -> Result<(), &'static str> {
+    if !TO_DEVICE_TYPES.contains(&sent.event_type.as_str()) {
         return Err("a call sends only its keys to devices");
     }
     // In every room, encrypted or not: a key in the clear is the
     // homeserver's to read.
-    if data.get("encrypted") != Some(&Value::Bool(true)) {
+    if !sent.encrypted {
         return Err("a call's keys are sent encrypted");
     }
-    let Some(messages) = data.get("messages").and_then(Value::as_object) else {
-        return Err("no messages");
-    };
-    for (user, devices) in messages {
-        let Some(devices) = devices.as_object() else {
-            return Err("no messages");
-        };
+    for devices in sent.messages.values() {
         for (device, content) in devices {
-            if device == "*" {
+            if !matches!(device, DeviceIdOrAllDevices::DeviceId(_)) {
                 return Err("keys go to the devices in the call, not to every device of someone");
             }
-            if !room.devices.contains(&(user.clone(), device.clone())) {
-                return Err("keys go only to the devices in the call");
-            }
-            if text(content, "/room_id") != Some(call.room_id) {
+            let room = content.get_field::<String>("room_id").ok().flatten();
+            if room.as_deref() != Some(call.room_id) {
                 return Err("a key names the call's room");
             }
         }
@@ -356,23 +362,111 @@ fn check_to_device(call: &Call, room: &Room, data: &Value) -> Result<(), &'stati
     Ok(())
 }
 
-/// Whether a to-device message the driver passes on may reach the widget:
-/// one that names the call's room, from a device in the call, as Olm
+/// What becomes of a to-device message the driver passes on.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Incoming {
+    /// It reaches the widget.
+    Pass,
+    /// It comes from a device that is not in the call yet: it waits for the
+    /// device's membership ([`EarlyKeys`]).
+    Wait,
+    /// It never reaches the widget.
+    Drop,
+}
+
+/// Whether a to-device message the driver passes on may reach the widget: a
+/// key that names the call's room, from a device in the call as Olm
 /// decryption established the device (a message that came in the clear
-/// names none, and never reaches it).
-pub(crate) fn incoming_allowed(
-    message: &Value,
-    room_id: &str,
-    devices: &HashSet<(String, String)>,
-) -> bool {
+/// names none), and that names that device as Element Call reads it: its
+/// `claimed_device_id` is the device, and its member ID (`member_id`, else
+/// `member.id`, else `{user}:{device}`) is the one that device's membership
+/// gives. A key from a device not in the call yet waits.
+pub(crate) fn incoming(message: &Value, room_id: &str, devices: &[CallDevice]) -> Incoming {
     if !is_incoming_to_device(message) {
-        return true;
+        return Incoming::Pass;
     }
-    let names_room = text(message, "/data/content/room_id") == Some(room_id);
-    let from = text(message, "/data/sender").zip(text(message, "/data/sender_device"));
-    names_room
-        && from
-            .is_some_and(|(user, device)| devices.contains(&(user.to_owned(), device.to_owned())))
+    let (Some(sender), Some(device)) = (
+        text(message, "/data/sender"),
+        text(message, "/data/sender_device"),
+    ) else {
+        return Incoming::Drop;
+    };
+    if text(message, "/data/content/room_id") != Some(room_id)
+        || text(message, "/data/content/member/claimed_device_id") != Some(device)
+    {
+        return Incoming::Drop;
+    }
+    let named = ["/data/content/member_id", "/data/content/member/id"]
+        .iter()
+        .find_map(|pointer| message.pointer(pointer));
+    let member_id = match named {
+        None => format!("{sender}:{device}"),
+        Some(Value::String(id)) => id.clone(),
+        Some(_) => return Incoming::Drop,
+    };
+    match devices
+        .iter()
+        .find(|known| known.user_id == sender && known.device_id == device)
+    {
+        Some(known) if known.member_id == member_id => Incoming::Pass,
+        Some(_) => Incoming::Drop,
+        None => Incoming::Wait,
+    }
+}
+
+/// The most keys that wait for their device to join the call, and how long
+/// one waits.
+const EARLY_KEYS: usize = 64;
+const EARLY_KEY_WAIT_MS: u64 = 60_000;
+
+/// The keys that came from a device before the call had its membership
+/// (they travel faster than room state): held, in the order they came, until
+/// the device is in the call, for at most [`EARLY_KEY_WAIT_MS`] and
+/// [`EARLY_KEYS`] of them, the oldest given up first.
+#[derive(Default)]
+pub(crate) struct EarlyKeys {
+    waiting: VecDeque<(u64, Value)>,
+}
+
+impl EarlyKeys {
+    /// Holds a key that came at `now`.
+    pub(crate) fn hold(&mut self, now: u64, message: Value) {
+        self.waiting.push_back((now, message));
+        while self.waiting.len() > EARLY_KEYS {
+            self.waiting.pop_front();
+        }
+    }
+
+    /// The keys whose devices are in the call now, in the order they came;
+    /// those that waited too long, or turned out not to be the device's, are
+    /// given up.
+    pub(crate) fn release(
+        &mut self,
+        now: u64,
+        room_id: &str,
+        devices: &[CallDevice],
+    ) -> Vec<Value> {
+        let mut released = Vec::new();
+        self.waiting.retain(|(came, message)| {
+            if now.saturating_sub(*came) > EARLY_KEY_WAIT_MS {
+                return false;
+            }
+            match incoming(message, room_id, devices) {
+                Incoming::Pass => {
+                    released.push(message.clone());
+                    false
+                }
+                Incoming::Wait => true,
+                Incoming::Drop => false,
+            }
+        });
+        released
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.waiting.len()
+    }
 }
 
 /// Whether a message of the driver is a to-device message for the widget.
@@ -463,7 +557,9 @@ mod tests {
         super::super::membership::own_key(ME, DEVICE, "11")
     }
 
-    fn check(scope: &Scope, room: &Room, action: &str, data: Value) -> Result<(), &'static str> {
+    /// A request as the widget sends it, read and checked as the call reads
+    /// and checks it.
+    fn check(scope: &Scope, room: &Room, action: &str, data: Value) -> Result<(), String> {
         let key = key();
         let call = Call {
             room_id: ROOM,
@@ -471,11 +567,11 @@ mod tests {
             device_id: DEVICE,
             own_key: &key,
         };
-        scope.check(
-            &call,
-            room,
-            &json!({ "api": "fromWidget", "action": action, "data": data }),
-        )
+        let action = read(
+            &json!({ "api": "fromWidget", "widgetId": "w", "requestId": "r",
+            "action": action, "data": data }),
+        )?;
+        scope.check(&call, room, &action).map_err(str::to_owned)
     }
 
     /// A device's call membership, as Element Call writes it.
@@ -489,7 +585,7 @@ mod tests {
                 "application": "m.call", "call_id": "", "scope": "m.room",
                 "device_id": device, "expires": 14_400_000,
                 "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
-                "foci_preferred": [{ "type": "livekit", "livekit_service_url": transport }],
+                "foci_preferred": [{ "type": "livekit", "url": transport }],
             },
         })
     }
@@ -549,10 +645,13 @@ mod tests {
             .is_err()
         );
         assert!(send(json!({ "@bob:example.org": { "*": { "room_id": ROOM } } })).is_err());
-        assert!(send(json!({ "@bob:example.org": { "OTHER": { "room_id": ROOM } } })).is_err());
-        assert!(send(json!({ "@carol:example.org": { "GONE": { "room_id": ROOM } } })).is_err());
+        // A device outside the call does not refuse the batch: who gets it is
+        // decided as it is sent (`call::in_call_now`).
+        assert!(send(json!({ "@bob:example.org": { "OTHER": { "room_id": ROOM } } })).is_ok());
         assert!(
-            send(json!({ "@dave:example.org": { "DAVEDEVICE": { "room_id": ROOM } } })).is_err()
+            send(json!({ "@carol:example.org": { "GONE": { "room_id": ROOM },
+                                                     "*": { "room_id": ROOM } } }))
+            .is_err()
         );
         assert!(
             send(
@@ -572,47 +671,105 @@ mod tests {
         );
     }
 
+    /// A key as the driver hands it to the widget, from `sender`'s
+    /// `device` as decryption established it, naming `claimed` of itself.
+    fn key_from(room: &str, sender: &str, device: Option<&str>, claimed: &str) -> Value {
+        let mut message = json!({ "api": "toWidget", "action": "send_to_device",
+            "data": { "type": "io.element.call.encryption_keys", "sender": sender,
+                      "encrypted": true,
+                      "content": { "room_id": room,
+                                   "member": { "claimed_device_id": claimed } } } });
+        if let Some(device) = device {
+            message["data"]["sender_device"] = json!(device);
+        }
+        message
+    }
+
+    fn devices() -> Vec<CallDevice> {
+        super::super::call_members::call_devices(
+            &[membership(
+                "@bob:example.org",
+                "BOBDEVICE",
+                "https://jwt.bob.example",
+            )],
+            |_| true,
+        )
+    }
+
     #[test]
-    fn incoming_keys_reach_the_widget_only_for_its_room_from_a_device_in_the_call() {
-        let message = |room: &str, sender: &str, device: Option<&str>| {
-            let mut message = json!({ "api": "toWidget", "action": "send_to_device",
-                "data": { "type": "io.element.call.encryption_keys", "sender": sender,
-                          "encrypted": true, "content": { "room_id": room } } });
-            if let Some(device) = device {
-                message["data"]["sender_device"] = json!(device);
-            }
-            message
-        };
-        let devices = room().devices;
+    fn incoming_keys_reach_the_widget_only_for_its_room_from_the_device_they_name() {
+        let devices = devices();
         let bob = "@bob:example.org";
-        assert!(incoming_allowed(
-            &message(ROOM, bob, Some("BOBDEVICE")),
-            ROOM,
-            &devices
-        ));
-        assert!(!incoming_allowed(
-            &message("!other:example.org", bob, Some("BOBDEVICE")),
-            ROOM,
-            &devices
-        ));
-        // Another device of a member who is in the call: not in it itself.
-        assert!(!incoming_allowed(
-            &message(ROOM, bob, Some("BOBPHONE")),
-            ROOM,
-            &devices
-        ));
+        let key = |room: &str, device: Option<&str>, claimed: &str| {
+            incoming(&key_from(room, bob, device, claimed), ROOM, &devices)
+        };
+        assert_eq!(key(ROOM, Some("BOBDEVICE"), "BOBDEVICE"), Incoming::Pass);
+        assert_eq!(
+            key("!other:example.org", Some("BOBDEVICE"), "BOBDEVICE"),
+            Incoming::Drop
+        );
+        // A key that names another device of its account than the one it
+        // came from: Element Call would take it as that device's.
+        assert_eq!(key(ROOM, Some("BOBDEVICE"), "BOBPHONE"), Incoming::Drop);
         // No device established by decryption.
-        assert!(!incoming_allowed(&message(ROOM, bob, None), ROOM, &devices));
-        assert!(!incoming_allowed(
-            &message(ROOM, "@dave:example.org", Some("DAVEDEVICE")),
-            ROOM,
-            &devices
-        ));
-        assert!(incoming_allowed(
-            &json!({ "api": "toWidget", "action": "update_state" }),
-            ROOM,
-            &devices
-        ));
+        assert_eq!(key(ROOM, None, "BOBDEVICE"), Incoming::Drop);
+        // A device not in the call yet: its key waits.
+        assert_eq!(key(ROOM, Some("BOBPHONE"), "BOBPHONE"), Incoming::Wait);
+        // The member ID it names is the one Bob's membership gives, read as
+        // Element Call reads it.
+        let mut named = key_from(ROOM, bob, Some("BOBDEVICE"), "BOBDEVICE");
+        named["data"]["content"]["member"]["id"] = json!(format!("{bob}:BOBDEVICE"));
+        assert_eq!(incoming(&named, ROOM, &devices), Incoming::Pass);
+        named["data"]["content"]["member_id"] = json!("@bob:example.org:OTHER");
+        assert_eq!(incoming(&named, ROOM, &devices), Incoming::Drop);
+        named["data"]["content"]["member_id"] = json!(7);
+        assert_eq!(incoming(&named, ROOM, &devices), Incoming::Drop);
+        assert_eq!(
+            incoming(
+                &json!({ "api": "toWidget", "action": "update_state" }),
+                ROOM,
+                &devices
+            ),
+            Incoming::Pass
+        );
+    }
+
+    #[test]
+    fn an_early_key_waits_for_its_device_in_order_and_within_bounds() {
+        let bob = "@bob:example.org";
+        let mut early = EarlyKeys::default();
+        let mut first = key_from(ROOM, bob, Some("BOBDEVICE"), "BOBDEVICE");
+        first["data"]["content"]["n"] = json!(1);
+        let mut second = first.clone();
+        second["data"]["content"]["n"] = json!(2);
+        early.hold(1_000, first.clone());
+        early.hold(2_000, second.clone());
+        // Not in the call yet: both wait.
+        assert!(early.release(3_000, ROOM, &[]).is_empty());
+        assert_eq!(early.len(), 2);
+        // In the call: both reach the widget, in the order they came.
+        assert_eq!(
+            early.release(4_000, ROOM, &devices()),
+            [first.clone(), second]
+        );
+        assert_eq!(early.len(), 0);
+        // One that waited past the bound is given up.
+        early.hold(10_000, first.clone());
+        assert!(
+            early
+                .release(10_000 + EARLY_KEY_WAIT_MS + 1, ROOM, &devices())
+                .is_empty()
+        );
+        assert_eq!(early.len(), 0);
+        // No more than the bound wait, the oldest given up first.
+        for n in 0..(EARLY_KEYS + 5) {
+            let mut key = first.clone();
+            key["data"]["content"]["n"] = json!(n);
+            early.hold(20_000, key);
+        }
+        assert_eq!(early.len(), EARLY_KEYS);
+        let released = early.release(20_000, ROOM, &devices());
+        assert_eq!(released[0]["data"]["content"]["n"], 5);
     }
 
     #[test]
@@ -735,7 +892,7 @@ mod tests {
         let mut scope = Scope::default();
         scope.answered(&json!({ "action": "send_event", "response": { "delay_id": "mine" } }));
         scope.offered(
-            &[json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org" })],
+            &[json!({ "type": "livekit", "url": "https://sfu.example.org" })],
             ME,
         );
         let update = |id: &str| {
@@ -753,7 +910,7 @@ mod tests {
                 &scope,
                 &Room::default(),
                 super::super::call::LIVEKIT_DELEGATE_LEAVE,
-                json!({ "room_id": ROOM, "member_id": format!("{ME}:{DEVICE}"), "url": "https://jwt.example.org", "slot_id": "m.call#ROOM", "delay_id": id }),
+                json!({ "room_id": ROOM, "member_id": format!("{ME}:{DEVICE}"), "url": "https://sfu.example.org", "slot_id": "m.call#ROOM", "delay_id": id }),
             )
         };
         assert!(hand("mine").is_ok());
@@ -825,11 +982,86 @@ mod tests {
         assert!(ask(&scope, token(&me, "https://sfu.example.org", ROOM)).is_err());
         // A later offer replaces the earlier one.
         scope.offered(
-            &[json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org" })],
+            &[json!({ "type": "livekit", "url": "wss://sfu2.example.org" })],
             ME,
         );
         assert!(ask(&scope, token(&me, "https://sfu.example.org", ROOM)).is_err());
-        assert!(ask(&scope, token(&me, "https://jwt.example.org", ROOM)).is_ok());
+        assert!(ask(&scope, token(&me, "wss://sfu2.example.org", ROOM)).is_ok());
+        // A focus with only a JWT service offers no SFU to ask a token for
+        // through the homeserver; one with both offers its SFU.
+        scope.offered(
+            &[json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org" })],
+            ME,
+        );
+        assert!(ask(&scope, token(&me, "https://jwt.example.org", ROOM)).is_err());
+        scope.offered(
+            &[
+                json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org",
+                      "url": "wss://sfu.example.org" }),
+            ],
+            ME,
+        );
+        assert!(ask(&scope, token(&me, "wss://sfu.example.org", ROOM)).is_ok());
+        assert!(ask(&scope, token(&me, "https://jwt.example.org", ROOM)).is_err());
+    }
+
+    #[test]
+    fn a_handover_is_matched_by_address_whatever_server_it_names() {
+        let mut scope = Scope::default();
+        scope.answered(&json!({ "action": "send_event", "response": { "delay_id": "mine" } }));
+        let hand = |url: &str, server: Value| {
+            check(
+                &scope,
+                &room(),
+                super::super::call::LIVEKIT_DELEGATE_LEAVE,
+                json!({ "room_id": ROOM, "member_id": format!("{ME}:{DEVICE}"), "url": url,
+                        "slot_id": "m.call#ROOM", "delay_id": "mine", "server_name": server }),
+            )
+        };
+        // Bob's SFU, which his server serves: the hand-over goes to the
+        // account's own homeserver whatever the widget wrote, as the driver
+        // sends it.
+        assert!(hand("https://jwt.bob.example", json!("elsewhere.example")).is_ok());
+        assert!(hand("https://jwt.bob.example", Value::Null).is_ok());
+        assert!(hand("https://elsewhere.example", json!("example.org")).is_err());
+    }
+
+    #[test]
+    fn only_the_latest_discovery_asked_is_taken_in() {
+        let mut scope = Scope::default();
+        let first = scope.discovery_asked();
+        let second = scope.discovery_asked();
+        // The later one answers first, with nothing; the earlier one then
+        // answers with a service: it is not taken in.
+        assert!(scope.discovered(second, &[], ME));
+        assert!(!scope.discovered(
+            first,
+            &[json!({ "type": "livekit", "url": "wss://sfu.example.org" })],
+            ME
+        ));
+        assert_eq!(scope.offered_count(), 0);
+    }
+
+    #[test]
+    fn a_send_under_a_parent_delayed_event_is_refused_whatever_its_content() {
+        let scope = Scope::default();
+        let own = json!({
+            "application": "m.call", "call_id": "", "scope": "m.room",
+            "device_id": DEVICE, "expires": 14_400_000,
+            "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+            "foci_preferred": [],
+        });
+        for content in [own, json!({})] {
+            let refused = check(
+                &scope,
+                &Room::default(),
+                "send_event",
+                json!({ "type": MEMBERSHIP, "state_key": key(), "content": content,
+                        "parent_delay_id": "d1" }),
+            )
+            .unwrap_err();
+            assert!(refused.contains("not supported"), "{refused}");
+        }
     }
 
     #[test]
@@ -900,18 +1132,11 @@ mod tests {
                 );
             }
             assert!(
-                scope
-                    .check(
-                        &Call {
-                            room_id: ROOM,
-                            user_id: ME,
-                            device_id: DEVICE,
-                            own_key: &key(),
-                        },
-                        &Room::default(),
-                        &json!({ "api": "fromWidget", "action": action }),
-                    )
-                    .is_err(),
+                read(
+                    &json!({ "api": "fromWidget", "widgetId": "w", "requestId": "r",
+                              "action": action })
+                )
+                .is_err(),
                 "{action} without data"
             );
         }
