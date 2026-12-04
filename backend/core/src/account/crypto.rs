@@ -240,6 +240,24 @@ impl IdentityReset {
 /// this device's verification changes, and when a command asks. While a reset
 /// is `checking`, the homeserver is asked for the account's identity every
 /// half minute: its answer is what settles the reset.
+/// A new reset's ID, which no earlier reset had: the time in microseconds,
+/// as far as the clock tells, and above every ID made before in this run, as
+/// one window may start a reset in the millisecond another one ended. Below
+/// 2^53, so the page reads it exactly.
+fn new_reset_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = u64::from(MilliSecondsSinceUnixEpoch::now().get()) * 1000;
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        let id = now.max(last + 1);
+        match LAST.compare_exchange_weak(last, id, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return id,
+            Err(seen) => last = seen,
+        }
+    }
+}
+
 pub(super) async fn reset_progress_task(active: Arc<Active>) {
     const CHECK_EVERY: Duration = Duration::from_secs(30);
     let encryption = active.client.encryption();
@@ -263,7 +281,7 @@ pub(super) async fn reset_progress_task(active: Arc<Active>) {
     let mut verification: BoxStream<()> = boxed(encryption.verification_state().map(|_| ()));
     loop {
         active.refresh_reset_progress().await;
-        let checking = active.reset_progress.get() == Some(ResetProgress::Checking);
+        let checking = active.reset_progress() == Some(ResetProgress::Checking);
         let tick = async {
             if checking {
                 sleep(CHECK_EVERY).await;
@@ -504,13 +522,17 @@ impl Active {
         Ok((Some((progress, reset.id)), archive.replaced))
     }
 
+    /// Where the recorded identity reset stands, as last read.
+    pub(super) fn reset_progress(&self) -> Option<ResetProgress> {
+        self.reset.get().map(|(progress, _)| progress)
+    }
+
     /// Reads the reset progress again, for the `session` stream.
     pub(super) async fn refresh_reset_progress(&self) {
         match self.read_reset_progress().await {
             Ok((reset, replaced)) => {
                 let progress = reset.map(|(progress, _)| progress);
-                self.reset_progress.set_if_not_eq(progress);
-                self.reset_id.set_if_not_eq(reset.map(|(_, id)| id));
+                self.reset.set_if_not_eq(reset);
                 self.identity_replaced.set_if_not_eq(replaced);
                 self.reset_unfinished
                     .set_if_not_eq(progress == Some(ResetProgress::FinishRecovery));
@@ -876,7 +898,7 @@ impl Active {
                     replaced: self.own_master_key().await?,
                     old_backup: self.latest_backup_version().await?,
                     attempts_before: Some(attempts_before),
-                    id: u64::from(MilliSecondsSinceUnixEpoch::now().get()),
+                    id: new_reset_id(),
                     ..IdentityReset::default()
                 };
                 self.record_identity_reset(Some(&reset)).await?;
@@ -1006,7 +1028,7 @@ impl Active {
             // archived, and puts them in use once an answer serves them;
             // `resetProgress` follows that.
             self.refresh_reset_progress().await;
-            return Err(match self.reset_progress.get() {
+            return Err(match self.reset_progress() {
                 Some(ResetProgress::ChangedElsewhere) => BackendError::new(
                     ErrorCode::Conflict,
                     "your identity was changed on another device meanwhile; verify this \
@@ -1236,7 +1258,17 @@ mod tests {
     use dirac_protocol::{BackendError, ErrorCode, MatrixErrorInfo};
     use matrix_sdk::encryption::identity_archive::{ArchiveState, AttemptState};
 
-    use super::{BackupMark, IdentityReset, refused};
+    use super::{BackupMark, IdentityReset, new_reset_id, refused};
+
+    /// Resets started in the same millisecond, in two windows, have two IDs,
+    /// so a command for one never names the other; and the page reads each
+    /// exactly.
+    #[test]
+    fn no_two_resets_have_one_id() {
+        let ids: Vec<u64> = (0..1000).map(|_| new_reset_id()).collect();
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "each ID is new");
+        assert!(ids.iter().all(|id| *id < 1 << 53));
+    }
 
     fn archive(generation: u64, attempt_master: Option<&str>) -> ArchiveState {
         ArchiveState {

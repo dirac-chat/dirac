@@ -184,10 +184,10 @@ pub(crate) struct Active {
     /// True while a reset's new identity is in place and its recovery is not
     /// set up yet: recovery reads as not set up then.
     pub reset_unfinished: SharedObservable<bool>,
-    /// Where the recorded identity reset stands, see `Session::reset_progress`.
-    pub reset_progress: SharedObservable<Option<dirac_protocol::session::ResetProgress>>,
-    /// See `Session::reset_id`.
-    pub reset_id: SharedObservable<Option<u64>>,
+    /// Where the recorded identity reset stands, and which reset it is, see
+    /// `Session::reset_progress` and `Session::reset_id`: one value, so that
+    /// a snapshot never pairs one reset's progress with another's ID.
+    pub reset: SharedObservable<Option<(dirac_protocol::session::ResetProgress, u64)>>,
     /// See `Session::identity_replaced`.
     pub identity_replaced: SharedObservable<bool>,
     /// The new recovery key of a reset, while it waits to be kept, for
