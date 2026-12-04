@@ -41,9 +41,8 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
 };
 
 use dirac_core::{Backend, Connection, host::native::DirHost, protocol::Down};
@@ -61,7 +60,8 @@ pub const NAME: &str = "dirac-host-tauri";
 /// How long the app may be in the background before its accounts stop
 /// syncing: long enough for a look at another app, a file picker or a
 /// permission prompt.
-const BACKGROUND_GRACE: Duration = Duration::from_secs(30);
+#[cfg(target_os = "android")]
+const BACKGROUND_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The URI scheme media loads from.
 pub const MEDIA_SCHEME: &str = "dirac-media";
@@ -158,11 +158,16 @@ struct HostState {
     /// Why the backend must not start in this process, when it must not:
     /// what the page says instead of starting.
     unusable: Option<String>,
-    /// Whether the app has been in the background for longer than the
-    /// grace period.
-    away: AtomicBool,
-    /// Counts down the grace period while the app is in the background.
-    grace: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    #[cfg(target_os = "android")]
+    background: Mutex<Background>,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Default)]
+struct Background {
+    generation: u64,
+    timer: Option<tauri::async_runtime::JoinHandle<()>>,
+    paused: bool,
 }
 
 impl HostState {
@@ -179,49 +184,56 @@ impl HostState {
         if self.backend.get().is_none() {
             self.host.take_root_lock(std::time::Duration::ZERO)?;
         }
-        self.backend
+        let backend = self
+            .backend
             .get_or_try_init(|| async {
                 Backend::start(self.host.clone())
                     .await
                     .map_err(|error| error.message)
             })
             .await
-            .cloned()
-            .inspect(|backend| {
-                if self.away.load(Ordering::SeqCst) {
-                    backend.set_background(true);
-                }
-            })
+            .cloned()?;
+        #[cfg(target_os = "android")]
+        if self.background.lock().unwrap().paused {
+            backend.set_background(true);
+        }
+        Ok(backend)
     }
 
-    /// The app went to the background (on Android, the activity paused): the
-    /// accounts stop syncing once the grace period is over. Only the mobile
-    /// apps go to the background this way.
-    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    /// The activity paused: allow a short visit to a picker or another app.
+    #[cfg(target_os = "android")]
     fn went_away<R: Runtime>(&self, app: &tauri::AppHandle<R>) {
-        let mut grace = self.grace.lock().unwrap();
-        if grace.is_some() {
+        let mut background = self.background.lock().unwrap();
+        if background.timer.is_some() {
             return;
         }
         let app = app.clone();
-        *grace = Some(tauri::async_runtime::spawn(async move {
+        let generation = background.generation;
+        background.timer = Some(tauri::async_runtime::spawn(async move {
             tokio::time::sleep(BACKGROUND_GRACE).await;
             let state = app.state::<HostState>();
-            state.away.store(true, Ordering::SeqCst);
+            let mut background = state.background.lock().unwrap();
+            if background.generation != generation {
+                return;
+            }
+            background.paused = true;
             if let Some(backend) = state.backend.get() {
                 backend.set_background(true);
             }
         }));
     }
 
-    /// The app is back in the foreground: the accounts sync again at once.
-    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    /// The activity resumed: cancel the grace period and restart sync now.
+    #[cfg(target_os = "android")]
     fn came_back(&self) {
-        if let Some(grace) = self.grace.lock().unwrap().take() {
-            grace.abort();
+        let mut background = self.background.lock().unwrap();
+        background.generation += 1;
+        if let Some(timer) = background.timer.take() {
+            timer.abort();
         }
-        self.away.store(false, Ordering::SeqCst);
-        if let Some(backend) = self.backend.get() {
+        if std::mem::take(&mut background.paused)
+            && let Some(backend) = self.backend.get()
+        {
             backend.set_background(false);
         }
     }
@@ -414,8 +426,8 @@ impl HostState {
             saves: save::Saves::new(downloads),
             shares,
             unusable: None,
-            away: AtomicBool::new(false),
-            grace: Mutex::new(None),
+            #[cfg(target_os = "android")]
+            background: Mutex::default(),
         }
     }
 
@@ -954,11 +966,14 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                     Some(backend) => backend.set_in_background(background),
                     None => dirac_core::set_in_background(background),
                 }
-                let state = app.state::<HostState>();
-                if background {
-                    state.went_away(app);
-                } else {
-                    state.came_back();
+                #[cfg(target_os = "android")]
+                {
+                    let state = app.state::<HostState>();
+                    if background {
+                        state.went_away(app);
+                    } else {
+                        state.came_back();
+                    }
                 }
             }
             RunEvent::Exit => {

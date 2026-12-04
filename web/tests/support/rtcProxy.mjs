@@ -12,20 +12,26 @@ import http from 'node:http';
  * on, so that `refuseTokens(n)` can turn down the next `n` token requests as
  * a flaky JWT service does, and `jwtRequests` lists the POSTs it passed on,
  * in order, as `{ path, device }` (the device the body names, as
- * `device_id` or `member.claimed_device_id`).
+ * `device_id` or `member.claimed_device_id`). `holdSync(true)` keeps new
+ * sync requests open without forwarding them. The Android suite observes
+ * their cancellation via `heldSyncCount()` and restart via `syncCount()`.
  */
 export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
   new Promise((resolve, reject) => {
     const upstream = new URL(homeserver);
-    const jwt = new URL(focus);
-    const transports = [
+    const jwt = focus ? new URL(focus) : undefined;
+    let boundPort = port;
+    const transports = () => [
       {
         type: 'livekit',
-        livekit_service_url: frontJwt ? `http://127.0.0.1:${port}/jwt` : focus,
+        livekit_service_url: frontJwt ? `http://127.0.0.1:${boundPort}/jwt` : focus,
       },
     ];
     let refusals = 0;
     const jwtRequests = [];
+    let holdSync = false;
+    const heldSync = new Set();
+    let syncRequests = 0;
     const server = http.createServer(async (request, response) => {
       const path = request.url ?? '/';
       const cors = {
@@ -41,16 +47,16 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
       // proxy's, and the old way of finding a JWT service finds ours too.
       if (path.startsWith('/.well-known/matrix/client')) {
         answer({
-          'm.homeserver': { base_url: `http://127.0.0.1:${port}` },
-          'org.matrix.msc4143.rtc_foci': transports,
+          'm.homeserver': { base_url: `http://127.0.0.1:${boundPort}` },
+          ...(focus ? { 'org.matrix.msc4143.rtc_foci': transports() } : {}),
         });
         return;
       }
-      if (path.startsWith('/_matrix/client/v1/rtc/transports')) {
-        answer({ rtc_transports: transports });
+      if (focus && path.startsWith('/_matrix/client/v1/rtc/transports')) {
+        answer({ rtc_transports: transports() });
         return;
       }
-      if (frontJwt && (path === '/jwt' || path.startsWith('/jwt/'))) {
+      if (jwt && frontJwt && (path === '/jwt' || path.startsWith('/jwt/'))) {
         if (request.method === 'POST' && refusals > 0) {
           refusals -= 1;
           response.writeHead(401, { ...cors, 'Content-Type': 'application/json' });
@@ -94,9 +100,18 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
         passed.end(body);
         return;
       }
-      if (path.startsWith('/_matrix/client/unstable/org.matrix.msc4143/rtc/transports')) {
-        answer({ rtc_transports: transports });
+      if (focus && path.startsWith('/_matrix/client/unstable/org.matrix.msc4143/rtc/transports')) {
+        answer({ rtc_transports: transports() });
         return;
+      }
+      if (request.method === 'POST' && path.split('?')[0].endsWith('/sync')) {
+        syncRequests += 1;
+        if (holdSync) {
+          request.resume();
+          heldSync.add(response);
+          response.once('close', () => heldSync.delete(response));
+          return;
+        }
       }
       const forward = http.request(
         {
@@ -129,7 +144,19 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
     };
     /** How many of the refusals asked for are still to come. */
     const refusalsLeft = () => refusals;
-    server.listen(port, '127.0.0.1', () =>
-      resolve({ close, refuseTokens, refusalsLeft, jwtRequests })
-    );
+    server.listen(port, '127.0.0.1', () => {
+      boundPort = server.address().port;
+      resolve({
+        port: boundPort,
+        close,
+        refuseTokens,
+        refusalsLeft,
+        jwtRequests,
+        holdSync: (hold) => {
+          holdSync = hold;
+        },
+        heldSyncCount: () => heldSync.size,
+        syncCount: () => syncRequests,
+      });
+    });
   });

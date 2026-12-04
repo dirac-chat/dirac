@@ -21,7 +21,7 @@
 // CALL_TEST_WEB_URL in a headless Chromium, and must hear the phone.
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -53,10 +53,13 @@ const focus = process.env.DIRAC_TEST_RTC_FOCUS;
 // Failure output names no homeserver, call transport, account, room or token.
 const { scrub, learn } = scrubber(homeserver);
 if (focus) learn(focus);
-const proxyPort = Number(process.env.CALL_TEST_PROXY_PORT ?? 8301);
-const proxy = focus ? await startRtcProxy({ homeserver, focus, port: proxyPort }) : undefined;
+const proxy = await startRtcProxy({
+  homeserver,
+  focus,
+  port: Number(process.env.CALL_TEST_PROXY_PORT ?? 0),
+});
 // The address the app signs in to.
-const appHomeserver = proxy ? `http://127.0.0.1:${proxyPort}` : homeserver;
+const appHomeserver = `http://127.0.0.1:${proxy.port}`;
 const MEMBER = 'org.matrix.msc3401.call.member';
 const PATIENCE = { timeout: 90_000 };
 
@@ -276,9 +279,10 @@ const { phone, page } = await (async () => {
 })();
 // The app signs in through the proxy, and calls reach the JWT service and
 // LiveKit's signaling and media over TCP (LiveKit announces 127.0.0.1).
+execFileSync('adb', ['-s', phone.serial(), 'reverse', `tcp:${proxy.port}`, `tcp:${proxy.port}`]);
 if (focus) {
   const livekit = (process.env.CALL_TEST_LIVEKIT_PORTS ?? '17880,17881').split(',');
-  [String(proxyPort), new URL(focus).port, ...livekit].forEach((port) => {
+  [new URL(focus).port, ...livekit].forEach((port) => {
     execFileSync('adb', ['-s', phone.serial(), 'reverse', `tcp:${port}`, `tcp:${port}`]);
   });
 }
@@ -572,7 +576,6 @@ const run = async () => {
     async () => !/mInputShown=true/.test((await phone.shell('dumpsys input_method')).toString()),
     { timeout: 15_000 }
   );
-  await page.waitForTimeout(500);
   // Back by the edge swipe where the emulator navigates by gestures, which
   // goes through the predictive back callbacks; by the Back key otherwise.
   const gestures =
@@ -598,46 +601,23 @@ const run = async () => {
   // router sent it straight back to the room list, and it took a second
   // Back to leave.
   await page.evaluate(() => window.history.pushState(null, '', window.location.href));
-  const history = () =>
-    page.evaluate(
-      () =>
-        `${window.history.length} ${window.location.hash} ${JSON.stringify(window.history.state)}`
-    );
-  await page.waitForTimeout(500);
+  const leftAt = Date.now();
   await back();
-  await page.waitForTimeout(1000);
-  if (await inFront()) console.log(`history after Back: ${await history()}`);
   await eventually(async () => !(await inFront()), { timeout: 5_000 });
   assert.equal(await running(), appProcess, 'leaving the app ended it');
 
-  // In the background the app keeps syncing for half a minute, then stops
-  // until it is opened again, when what came meanwhile arrives at once.
-  const leftAt = Date.now();
-  const unread = () =>
-    page.evaluate(
-      (id) =>
-        Number(
-          document
-            .querySelector(`[data-room-id="${id}"] [data-testid="unread-badge"]`)
-            ?.getAttribute('data-count') ?? 0
-        ),
-      talk
-    );
-  const mentionMe = (text) =>
-    friend.sendEvent(talk, 'm.room.message', {
-      msgtype: 'm.text',
-      body: `${me.userId} ${text}`,
-      'm.mentions': { user_ids: [me.userId] },
-    });
-  const before = await unread();
-  await mentionMe('still there?');
-  await eventually(async () => (await unread()) > before || undefined, { timeout: 20_000 });
-  const whileSyncing = await unread();
-  // The grace period is a timer of the app's; nothing shows its end.
-  await page.waitForTimeout(Math.max(0, leftAt + 35_000 - Date.now()));
-  await mentionMe('and now?');
-  await page.waitForTimeout(10_000);
-  assert.equal(await unread(), whileSyncing, 'the app went on syncing in the background');
+  // Watch the native backend's requests. The page can be frozen in the
+  // background and therefore cannot be used to tell if the backend synced.
+  // Leave the next poll open deliberately and watch the app cancel it.
+  proxy.holdSync(true);
+  await friend.send(talk, 'wake the background sync');
+  await eventually(() => proxy.heldSyncCount() > 0, { timeout: 20_000 });
+  await eventually(() => proxy.heldSyncCount() === 0, { timeout: 40_000 });
+  assert.ok(Date.now() - leftAt >= 27_000, 'the app stopped syncing before the grace period');
+  proxy.holdSync(false);
+  const polls = proxy.syncCount();
+  const backgroundText = 'received when the app returns to the foreground';
+  await friend.send(talk, backgroundText);
 
   await phone.shell(
     `am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${pkg}/.MainActivity`
@@ -645,7 +625,12 @@ const run = async () => {
   await eventually(inFront, { timeout: 15_000 });
   assert.equal(await running(), appProcess);
   await row.waitFor(PATIENCE);
-  await eventually(async () => (await unread()) > whileSyncing || undefined, PATIENCE);
+  await eventually(() => proxy.syncCount() > polls, PATIENCE);
+  await row.click();
+  await page.getByTestId('timeline').getByText(backgroundText).waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Back' }).first().click();
+  await page.getByTestId('timeline').waitFor({ ...PATIENCE, state: 'detached' });
+  await row.waitFor(PATIENCE);
   await shot('1-room-list-again');
 
   // In both orientations the app keeps clear of the status bar, the
@@ -1929,6 +1914,7 @@ try {
     }),
   ]);
   await cleanDevice();
-  proxy?.close();
+  spawnSync('adb', ['-s', phone.serial(), 'reverse', '--remove', `tcp:${proxy.port}`]);
+  proxy.close();
 }
 process.exit(process.exitCode ?? 0);
