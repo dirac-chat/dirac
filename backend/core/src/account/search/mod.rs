@@ -71,6 +71,11 @@ const PAGE_LIMIT: u32 = 100;
 /// back-off, so that one room's trouble does not hold up the others.
 const PAGE_DEADLINE: Duration = Duration::from_secs(60);
 const PAGE_PAUSE: Duration = Duration::from_millis(250);
+/// How long a Recent Mentions scan waits for a deletion in its room to be
+/// applied (`Active::mention_shown`), and how often it looks.
+const MENTION_SCAN_WAIT: Duration = Duration::from_secs(10);
+const MENTION_SCAN_PAUSE: Duration = Duration::from_millis(50);
+
 /// How long the history fetcher sleeps when it has nothing to do, at most.
 const IDLE: Duration = Duration::from_secs(60);
 /// How long a key that was asked of the backup is given to arrive.
@@ -1448,6 +1453,26 @@ impl Active {
         (shown, self.search.stamp(revision))
     }
 
+    /// Waits until `room_id` may be shown, as a deletion in it is applied,
+    /// for `MENTION_SCAN_WAIT` at most: the session it is shown under, or
+    /// `None` if it may not be shown by then, or the account's run ended.
+    /// A Recent Mentions scan lists nothing of a withheld room, and a page
+    /// of history that brings a redaction withholds its own room for a
+    /// moment.
+    pub(crate) async fn mention_shown(&self, room_id: &str) -> Option<String> {
+        for _ in 0..MENTION_SCAN_WAIT.as_millis() / MENTION_SCAN_PAUSE.as_millis() {
+            if self.ended.get() {
+                return None;
+            }
+            let (shown, stamp) = self.mention_stamp(room_id);
+            if shown {
+                return Some(stamp.session);
+            }
+            sleep(MENTION_SCAN_PAUSE).await;
+        }
+        None
+    }
+
     /// Whether a `room.mention` card read under `stamp` still holds now.
     pub(crate) fn mention_still(&self, room_id: &str, stamp: &SearchStamp) -> bool {
         let (shown, now) = self.mention_stamp(room_id);
@@ -2339,7 +2364,9 @@ async fn drain(
         match updates.recv().await {
             Ok(updates) => {
                 let (seen, choice) = seen();
-                search.record_targets(&redactions_of(&updates, me)).await;
+                if !search.targets.sync_kept() {
+                    search.record_targets(&redactions_of(&updates, me)).await;
+                }
                 let mut queue = feed.queue.lock().unwrap();
                 // Past the limit a sync keeps only the rooms left, read as
                 // the index takes them.

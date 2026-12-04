@@ -198,11 +198,11 @@ impl Active {
     pub(super) async fn mentions(&self, params: MentionsParams) -> Result<Mentions> {
         // Like a card (`mention`), a scan says nothing of a room a deletion
         // waiting for the search index withholds: not even where its
-        // mentions are, nor when they were sent.
-        let (shown_here, stamp) = self.mention_stamp(&params.room_id);
-        if !shown_here {
+        // mentions are, nor when they were sent. It waits a moment for the
+        // deletion, its own page's included, to be applied.
+        let Some(session) = self.mention_shown(&params.room_id).await else {
             return Err(withheld_scan());
-        }
+        };
         let room = self.room(&params.room_id)?;
         // One look at a room's history at a time, whoever asks: a menu opened
         // again, the other tab of it, another window.
@@ -259,7 +259,7 @@ impl Active {
         let end = next_page(params.from.as_deref(), messages.end, reached || at_start)?;
 
         let (found, changed) = self.look_through(&room, page, &names).await;
-        if !self.mention_still(&params.room_id, &stamp) {
+        if self.mention_shown(&params.room_id).await != Some(session) {
             return Err(withheld_scan());
         }
 
@@ -443,10 +443,9 @@ impl Active {
     /// the homeserver is asked. They say nothing of how far the history was
     /// looked through.
     pub(super) async fn mentions_loaded(&self, params: MentionsParams) -> Result<Mentions> {
-        let (shown_here, stamp) = self.mention_stamp(&params.room_id);
-        if !shown_here {
+        let Some(session) = self.mention_shown(&params.room_id).await else {
             return Err(withheld_scan());
-        }
+        };
         let room = self.room(&params.room_id)?;
         let names = self.mention_names(&room, params.names).await;
         let events = match crate::util::room_event_cache(&room).await {
@@ -464,7 +463,7 @@ impl Active {
             .filter_map(|event| Some((raw_value(event.raw())?, event)))
             .collect();
         let (found, _) = self.look_through(&room, page, &names).await;
-        if !self.mention_still(&params.room_id, &stamp) {
+        if self.mention_shown(&params.room_id).await != Some(session) {
             return Err(withheld_scan());
         }
         Ok(Mentions {

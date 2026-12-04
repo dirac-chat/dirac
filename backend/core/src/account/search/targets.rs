@@ -152,6 +152,13 @@ pub(crate) trait TargetStore: SendOutsideWasm + SyncOutsideWasm {
     /// changes nothing.
     async fn record_many(&self, batch: &[(String, Vec<String>)]) -> Result<(), String>;
 
+    /// Whether the SDK writes a sync's targets itself, with the sync: the
+    /// live feed then records none of its own. Recorded again once the index
+    /// applied them, they would withhold their rooms a second time.
+    fn sync_kept(&self) -> bool {
+        false
+    }
+
     /// Records that `event_ids` of `room_id` were redacted.
     #[cfg(test)]
     async fn record(&self, room_id: &str, event_ids: &[String]) -> Result<(), String> {
@@ -484,12 +491,17 @@ impl SdkTargets {
         let sdk = client.redaction_targets();
         let _ = revision.sdk.set(sdk.clone());
         // What the SDK withholds or releases wakes the readers of the state
-        // and the drainer.
+        // and the drainer. The revision holds the SDK's targets, whose
+        // sender keeps this going: held weakly, the account's end ends it,
+        // and lets the client's stores close.
         let mut changes = sdk.subscribe();
-        let woken = revision.clone();
+        let woken = std::sync::Arc::downgrade(&revision);
         matrix_sdk::executor::spawn(async move {
             while changes.changed().await.is_ok() {
-                woken.widen();
+                let Some(revision) = woken.upgrade() else {
+                    return;
+                };
+                revision.widen();
             }
         });
         Self {
@@ -637,6 +649,10 @@ impl SdkTargets {
 impl TargetStore for SdkTargets {
     fn source(&self) -> String {
         self.source.lock().unwrap().clone()
+    }
+
+    fn sync_kept(&self) -> bool {
+        true
     }
 
     async fn record_many(&self, batch: &[(String, Vec<String>)]) -> Result<(), String> {

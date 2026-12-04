@@ -523,6 +523,13 @@ export function MessageSearch({
   const slot = useStreamItem('accounts', {}, undefined, account)?.slot;
   const indexState = useSearchIndexState();
   const stamp = searchMode === 'encrypted' ? stampKey(indexState) : '0';
+  // A room released again does not move the stamp: what was read while it
+  // was withheld left it out, so the search runs again when fewer rooms
+  // are withheld.
+  const searchStamp =
+    searchMode === 'encrypted' && stamp !== undefined
+      ? `${stamp}:${indexState?.withheld ?? 0}`
+      : stamp;
   const searchEnabled =
     slot !== undefined &&
     stamp !== undefined &&
@@ -547,7 +554,7 @@ export function MessageSearch({
     queryKey: searchKey(
       account,
       slot,
-      stamp,
+      searchStamp,
       msgSearchParams.kind,
       msgSearchParams.term,
       msgSearchParams.order,
@@ -576,7 +583,7 @@ export function MessageSearch({
     queryKey: searchCountKey(
       account,
       slot,
-      stamp,
+      searchStamp,
       msgSearchParams.kind,
       msgSearchParams.term,
       msgSearchParams.rooms,
