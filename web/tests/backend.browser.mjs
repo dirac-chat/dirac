@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { readFileSync } from 'node:fs';
+import { syncGate } from './support/syncGate.mjs';
 import { uploadGate } from './support/uploadGate.mjs';
 
 // The version the app's own code greets the backend with, read from the
@@ -35,7 +36,10 @@ const PATIENCE = 60_000;
 // The upload steps run on an account that reaches the homeserver through a
 // gate that can hold uploads; the others reach it directly, discovery and
 // all.
-const uploads = await uploadGate(upstream);
+// Behind it, a gate that can fail that account's encryption sync at one
+// position.
+const stalls = await syncGate(upstream);
+const uploads = await uploadGate(stalls.url);
 
 // A stalled Playwright operation has no rejection stack. Log the operation
 // and ask the still-live page what the backend is waiting for, before cleanup.
@@ -374,13 +378,59 @@ try {
   }
   const searchMs = Date.now() - started;
 
-  // Carol signs in through the gate, for the upload steps.
+  // Carol signs in through the gates, for the upload steps.
   const carol = await login(first, accounts[2], uploads.url);
   await request(first, 'room.join', { idOrAlias: roomId, via: [] }, carol);
   const carolTimeline = await open(first, 'timeline', timelineParams, carol);
   const carolSlot = (
     await until(first, accountsSub, 'the slots', (s) => s.items.length === 3)
   ).items.find((a) => a.account === carol).slot;
+
+  // The homeserver fails Carol's encryption sync at its position for good,
+  // as Continuwuity does at times right after a join, while Alice's first
+  // message in a room Carol just joined goes out: the room key waits at the
+  // homeserver behind that position. The backend leaves the position after a
+  // few failures, without a request after each, and the message is readable
+  // and in Carol's index with nothing sent again.
+  const { roomId: stalledId } = await request(
+    first,
+    'room.create',
+    {
+      request: {
+        name: 'Stalled',
+        invite: [carol],
+        preset: 'private_chat',
+        initial_state: [
+          {
+            type: 'm.room.encryption',
+            state_key: '',
+            content: { algorithm: 'm.megolm.v1.aes-sha2' },
+          },
+        ],
+      },
+    },
+    alice
+  );
+  await until(first, aliceRooms, 'the stalled room', (s) =>
+    s.items.some((r) => r.name === 'Stalled' && r.membership === 'joined')
+  );
+  await request(first, 'room.join', { idOrAlias: stalledId, via: [] }, carol);
+  const carolRooms = await open(first, 'rooms', {}, carol);
+  await until(first, carolRooms, "the stalled room joined in Carol's list", (s) =>
+    s.items.some((r) => r.name === 'Stalled' && r.membership === 'joined')
+  );
+  stalls.stall();
+  await send(first, stalledId, 'beacons along the jetty', alice);
+  await searchUntil(first, carol, [stalledId], 'beacons', "the message in Carol's index", (found) =>
+    found.includes('beacons along the jetty')
+  ).catch((error) => {
+    throw new Error(`${error.message}; ${stalls.refused} requests at the failing position`);
+  });
+  assert.ok(stalls.fresh > 0, 'the encryption sync left the failing position');
+  // Three failed syncs, each one request in a browser, and the one on its
+  // way when the position started to fail.
+  assert.ok(stalls.refused <= 5, `${stalls.refused} requests at the failing position`);
+  stalls.release();
 
   // An attachment is in the timeline at once, its file served from the
   // account's worker while the upload is under way (held here).
@@ -1208,4 +1258,5 @@ try {
 } finally {
   await browser.close();
   uploads.close();
+  stalls.close();
 }
