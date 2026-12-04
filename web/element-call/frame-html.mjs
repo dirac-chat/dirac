@@ -14,13 +14,17 @@ export const LEGACY_JWT_SRC = './legacy-jwt.js';
 /** Element Call's module entry. */
 const ENTRY_SRC = /^\.\/assets\/index-[\w-]+\.js$/;
 
+const HTML = 'http://www.w3.org/1999/xhtml';
 const SVG = 'http://www.w3.org/2000/svg';
 
 /**
  * The page's script elements in document order: `{ start, end, attributes,
- * text }`, with `start` and `end` around the whole element in the source,
- * and attributes by lower-case name (the first of a name counts, as the
- * parser keeps it). An SVG script's `href` counts as its `src`.
+ * text, html, closed }`, with `start` and `end` around the whole element in
+ * the source, and attributes by lower-case name (the first of a name counts,
+ * as the parser keeps it). An SVG script's `href` counts as its `src`.
+ * `html` is whether it is an HTML script element (not SVG or MathML), and
+ * `closed` whether the source ends it with its own end tag (not the end of
+ * the file).
  */
 export const scriptElements = (html) => {
   const scripts = [];
@@ -43,6 +47,8 @@ export const scriptElements = (html) => {
         end: location.endOffset,
         attributes,
         text: node.childNodes.map((child) => child.value ?? '').join(''),
+        html: node.namespaceURI === HTML,
+        closed: location.endTag !== undefined,
       });
     }
     // A template's content is not among its children: it is inert.
@@ -80,6 +86,13 @@ export const frameScriptProblem = (html, withScript) => {
   if (entries.length !== 1) {
     return `Element Call's index.html has ${entries.length} module entries where one was expected`;
   }
+  // The two scripts the frame needs must be HTML scripts the source ends:
+  // an SVG script does not load a `src`, and one cut off by the end of the
+  // file may be a page cut short.
+  const complete = (script) => script.html && script.closed;
+  if (!complete(entries[0])) {
+    return "Element Call's index.html has its module entry other than as a complete HTML script";
+  }
   const entry = scripts.indexOf(entries[0]);
   if (entry !== scripts.length - 1)
     return "Element Call's index.html has scripts after its module entry";
@@ -91,6 +104,9 @@ export const frameScriptProblem = (html, withScript) => {
     return `Element Call's index.html loads legacy-jwt.js ${legacy.length} times where once was expected`;
   }
   const ours = legacy[0];
+  if (!complete(ours)) {
+    return "Element Call's index.html loads legacy-jwt.js other than as a plain script";
+  }
   if (scripts.indexOf(ours) !== entry - 1 || html.slice(ours.end, entries[0].start).trim() !== '') {
     return "Element Call's index.html does not load legacy-jwt.js right before its module entry";
   }
