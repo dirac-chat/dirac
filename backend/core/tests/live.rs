@@ -3053,25 +3053,25 @@ async fn a_recent_room_is_ready_before_it_is_opened() {
 /// The account's own name and picture follow a change made on another
 /// device, without a restart.
 ///
-/// The account is the one `a_recent_room_is_ready_before_it_is_opened`
-/// uses, which counts only its own messages: a profile change sends a member
-/// event into every room of the account.
+/// Use a dedicated account because a profile change sends a member event
+/// into every room the account has joined.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_profile_follows_a_change_made_elsewhere() {
     let Some((homeserver, accounts)) = live() else {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 10, "this test needs a tenth account");
-    let account = &accounts[9];
+    let account = accounts
+        .get(15)
+        .expect("this test needs a dedicated sixteenth account");
     let here_dir = data_dir("profile-here");
     let there_dir = data_dir("profile-there");
     let here_backend = start(&here_dir).await;
     let (there_backend, there_host) = start_with_host(&there_dir).await;
     let mut here = Ui::connect(&here_backend);
     let mut there = Ui::connect(&there_backend);
-    let judy = login(&mut here, &homeserver, account).await;
-    assert_eq!(login(&mut there, &homeserver, account).await, judy);
+    let me = login(&mut here, &homeserver, account).await;
+    assert_eq!(login(&mut there, &homeserver, account).await, me);
 
     // This device starts again on its stores, as after a restart.
     drop(here);
@@ -3084,7 +3084,7 @@ async fn the_profile_follows_a_change_made_elsewhere() {
     let summaries = here.subscribe::<p::Accounts>(None, Empty {}).await;
     there
         .request::<p::RoomCreate>(
-            Some(&judy),
+            Some(&me),
             CreateRoomParams {
                 request: json!({ "name": "Masthead" }),
             },
@@ -3092,17 +3092,17 @@ async fn the_profile_follows_a_change_made_elsewhere() {
         .await;
 
     // A new name on the other device.
-    let name = format!("Judy {}", dirac_core::util::random_id());
+    let name = format!("Profile {}", dirac_core::util::random_id());
     there
         .request::<p::ProfileSetDisplayName>(
-            Some(&judy),
+            Some(&me),
             SetDisplayNameParams {
                 display_name: name.clone(),
             },
         )
         .await;
     here.wait(summaries, "the name set elsewhere", |r| {
-        (r.keyed.get(&judy)?["displayName"] == name.as_str()).then_some(())
+        (r.keyed.get(&me)?["displayName"] == name.as_str()).then_some(())
     })
     .await;
 
@@ -3110,7 +3110,7 @@ async fn the_profile_follows_a_change_made_elsewhere() {
     there_host.put_file("face", b"not really a face".to_vec());
     let picture = there
         .request::<p::MediaUpload>(
-            Some(&judy),
+            Some(&me),
             UploadParams {
                 file: FileRef {
                     id: "face".to_owned(),
@@ -3122,14 +3122,14 @@ async fn the_profile_follows_a_change_made_elsewhere() {
         .await;
     there
         .request::<p::ProfileSetAvatar>(
-            Some(&judy),
+            Some(&me),
             SetAvatarParams {
                 url: Some(picture.url.clone()),
             },
         )
         .await;
     here.wait(summaries, "the picture set elsewhere", |r| {
-        let summary = r.keyed.get(&judy)?;
+        let summary = r.keyed.get(&me)?;
         (summary["avatarUrl"] == picture.url.as_str() && summary["displayName"] == name.as_str())
             .then_some(())
     })
@@ -11904,15 +11904,15 @@ fn not_tuwunel() -> Verdict {
     )
 }
 
-/// The accounts only the presence tests use, one test each (the others
-/// share accounts 0 to 9), and the test of a removed account, which takes
+/// The accounts only the presence tests use, one test each, and the test
+/// of a removed account, which takes
 /// turns with the first: another test's sessions and rooms would change
 /// what they count, and theirs what the others see.
 const PRESENCE_ACCOUNTS: std::ops::Range<usize> = 10..15;
 
 /// Held by each test that uses the first two presence accounts: the first
-/// presence test, and the test of a removed account (live accounts stop at
-/// fifteen). Each leaves nothing behind for the other.
+/// presence test, and the test of a removed account. Each leaves nothing
+/// behind for the other.
 static FIRST_PRESENCE_ACCOUNTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Leaves nothing of a test on its accounts and disk, however the test
