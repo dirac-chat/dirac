@@ -21,6 +21,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Changed
 
+- A message in a room whose encryption Dirac cannot confirm yet, such as the first message in a room you just created encrypted, waits with Retry instead of being sent, and goes by itself, encrypted, once the homeserver has answered. It is never sent unencrypted into a room that is, or that you just made, encrypted.
 - Presence in the member list and on profiles is asked of your homeserver only while one of them shows in a window that is not hidden, a few people at a time, so in a large room it can take a minute or more to fill in. Members it has not answered for yet, and members of a homeserver that keeps no presence, show as offline.
 - Dirac talks to Matrix through a new engine built on the Matrix Rust SDK. On the web it runs once for all open tabs, so a second tab opens at once and stays in step with the first.
 - Your homeserver must support simplified sliding sync. Current versions of Synapse, Tuwunel and Continuwuity do.
