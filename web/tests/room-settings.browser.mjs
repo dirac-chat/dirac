@@ -162,6 +162,12 @@ const run = async (page) => {
   await button('Open Old Room').click(PATIENCE);
   await oldRow.waitFor({ state: 'attached', ...PATIENCE });
   assert.equal(await timeline.evaluate((scroll) => scroll.getBoundingClientRect().height), 0);
+  // Simulate scroll restoration to the newest messages while the named
+  // row is mounted but the timeline is still laid out at zero height.
+  await timeline.evaluate((scroll) => {
+    scroll.scrollTo(0, scroll.scrollHeight);
+    scroll.dispatchEvent(new Event('scroll'));
+  });
   await collapsed.evaluate((style) => style.remove());
   await openedOld();
 

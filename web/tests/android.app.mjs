@@ -902,6 +902,9 @@ const run = async () => {
       setTimeout(resolve, 500);
     });
   }
+  // The next send bounds the interval we inspect on the receiving account.
+  assert.equal((await sharedEvents(editedText)).length, 1);
+  assert.deepEqual(await sharedEvents(sharedText), []);
 
   // The account is online for as long as the app is in front. In the
   // background it tells nothing and its sync says offline, so the homeserver
