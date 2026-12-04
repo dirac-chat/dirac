@@ -358,10 +358,16 @@ export const useLoginComplete = (
         }
       );
     } else {
-      waitForAccount(backend, account).then(() => {
-        backend.client.request('accounts.setActive', { account }).catch(() => undefined);
-        open();
-      });
+      waitForAccount(backend, account).then(
+        () => {
+          backend.client.request('accounts.setActive', { account }).catch(() => undefined);
+          open();
+        },
+        (error: unknown) => {
+          if (!alive) return;
+          setSwitchFailure(error instanceof Error ? error.message : String(error));
+        }
+      );
     }
     return () => {
       alive = false;

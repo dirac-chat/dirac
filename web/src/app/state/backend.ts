@@ -263,21 +263,36 @@ export const startBackend = (): Promise<AppBackend> => {
 
 /**
  * Resolves once the account is logged in and known to the registry, which
- * is a moment after its login command returns.
+ * is a moment after its login command returns, or once it failed to start
+ * (the client then says why). Rejects when the account goes away after it
+ * was listed, or the backend is lost: a fresh login never waits forever.
  */
 export const waitForAccount = (backend: AppBackend, account: string): Promise<void> =>
-  new Promise((resolve) => {
-    const ready = () => {
-      const summary = backend.accounts.get(account);
-      return summary !== undefined && summary.phase === 'ready';
-    };
-    if (ready()) {
-      resolve();
-      return;
-    }
-    const stop = backend.accounts.subscribe(() => {
-      if (!ready()) return;
+  new Promise((resolve, reject) => {
+    let seen = false;
+    let stopLost = () => {};
+    let stop = () => {};
+    const settle = (error?: Error) => {
       stop();
-      resolve();
+      stopLost();
+      if (error) reject(error);
+      else resolve();
+    };
+    const check = (): boolean => {
+      const summary = backend.accounts.get(account);
+      if (summary === undefined) {
+        if (!seen) return false;
+        settle(new Error(`${account} was removed from this device as it started.`));
+        return true;
+      }
+      seen = true;
+      if (summary.phase !== 'ready' && summary.phase !== 'failed') return false;
+      settle();
+      return true;
+    };
+    if (check()) return;
+    stop = backend.accounts.subscribe(() => {
+      check();
     });
+    stopLost = backend.onLost((error) => settle(error));
   });
