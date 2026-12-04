@@ -486,6 +486,11 @@ impl Index {
                 }
                 Reply::Strings(redacted)
             }
+            Op::Invalidated { room_id } => Reply::Count(self.conn.query_row(
+                "SELECT COUNT(*) FROM invalidated WHERE room_id IN (?1, ?2)",
+                [room_id.as_str(), REPAIRED],
+                |r| r.get::<_, i64>(0),
+            )? as u64),
             Op::Reopen { room_id } => Reply::Count(self.reopen(&room_id)?),
             Op::Picked => Reply::Rooms(self.picked()?),
             Op::Pick { room_id, picked } => {

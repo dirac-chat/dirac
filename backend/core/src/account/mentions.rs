@@ -284,7 +284,7 @@ impl Active {
         names: &[String],
     ) -> Option<FoundMention> {
         let id = OwnedEventId::try_from(event_id.as_str()).ok()?;
-        let (_, raw, shown) = self.with_latest_edit(room, &id).await.ok()?;
+        let (_, raw, shown, _) = self.with_latest_edit(room, &id, false).await.ok()?;
         self.still_mentions(&raw, shown.as_ref(), names)
             .await
             .then(|| FoundMention {
@@ -568,7 +568,17 @@ impl Active {
         }
         let room = self.room(&params.room_id)?;
         let id = super::timeline::event_id(&params.event_id)?;
-        let (event, raw, shown) = self.with_latest_edit(&room, &id).await?;
+        // Where the index applied an invalidation, it may not know what was
+        // redacted there one by one: the card is read from the homeserver,
+        // not from this device's copies. While it cannot say, and while an
+        // edit could not be checked, the card is not shown.
+        let Some(fresh) = self.search_repaired(room.room_id().as_str()).await else {
+            return Ok(withheld(stamp));
+        };
+        let (event, raw, shown, checked) = self.with_latest_edit(&room, &id, fresh).await?;
+        if !checked {
+            return Ok(withheld(stamp));
+        }
         // The search index may know it redacted before the SDK's copy does:
         // then it is no mention; and while the index cannot say, it is not
         // shown.

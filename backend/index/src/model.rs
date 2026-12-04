@@ -302,6 +302,12 @@ pub enum Op {
         room_id: String,
         event_ids: Vec<String>,
     },
+    /// Whether the index applied an invalidation of `room_id`, or of
+    /// everything, since it was made: `Reply::Count`, 0 when not. What was
+    /// redacted there may not be known one by one.
+    Invalidated {
+        room_id: String,
+    },
     /// The rooms picked for their history.
     Picked,
     Pick {

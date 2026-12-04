@@ -1420,13 +1420,20 @@ impl Active {
 
     /// One event of a room, and what it reads after its latest edit when it
     /// has one: an edit this device has, else the one the homeserver bundles
-    /// with it. A deleted edit is not one.
+    /// with it. A deleted edit is not one. `fresh` reads the event from the
+    /// homeserver, never this device's copies. The last value says whether
+    /// every edit was checked against what the search index knows redacted.
     pub(super) async fn with_latest_edit(
         &self,
         room: &matrix_sdk::Room,
         id: &EventId,
-    ) -> Result<(TimelineEvent, Value, Option<Value>)> {
-        let cache = crate::util::room_event_cache(room).await;
+        fresh: bool,
+    ) -> Result<(TimelineEvent, Value, Option<Value>, bool)> {
+        let cache = if fresh {
+            None
+        } else {
+            crate::util::room_event_cache(room).await
+        };
         let cached = match &cache {
             Some((cache, _handles)) => cache
                 .find_event_with_relations(id, Some(vec![RelationType::Replacement]))
@@ -1437,6 +1444,10 @@ impl Active {
         };
         let (event, edits) = match cached {
             Some(found) => found,
+            None if fresh => (
+                room.event(id, None).await.context("loading the event")?,
+                Vec::new(),
+            ),
             None => (
                 room.load_or_fetch_event(id, None)
                     .await
@@ -1476,26 +1487,29 @@ impl Active {
             .iter()
             .filter_map(|copy| copy["event_id"].as_str().map(str::to_owned))
             .collect();
-        if let Some(redacted) = self
+        let checked = match self
             .search_known_redacted(room.room_id().as_str(), edit_ids)
             .await
-            && !redacted.is_empty()
         {
-            copies.retain(|copy| {
-                copy["event_id"]
-                    .as_str()
-                    .is_none_or(|id| !redacted.contains(id))
-            });
-        }
+            Some(redacted) => {
+                copies.retain(|copy| {
+                    copy["event_id"]
+                        .as_str()
+                        .is_none_or(|id| !redacted.contains(id))
+                });
+                true
+            }
+            None => false,
+        };
         let shown = super::mentions::latest_content(&raw, &copies);
-        Ok((event, raw, shown))
+        Ok((event, raw, shown, checked))
     }
 
     /// One event as a timeline shows it, as it reads after its latest edit.
     pub(super) async fn one_event_item(&self, params: EventParams) -> Result<EventItem> {
         let room = self.room(&params.room_id)?;
         let id = event_id(&params.event_id)?;
-        let (event, _, shown) = self.with_latest_edit(&room, &id).await?;
+        let (event, _, shown, _) = self.with_latest_edit(&room, &id, false).await?;
         let edited = shown.is_some();
         self.loose_item(&room, event, shown, edited)
             .await

@@ -1543,14 +1543,20 @@ impl Active {
             room_id: room_id.to_owned(),
             event_ids,
         };
+        tombstones(self.search.run(op).await)
+    }
+
+    /// Whether what the index knows redacted in `room_id` may be short of
+    /// what was: it applied an invalidation of the room, or of everything,
+    /// whose targets were not known one by one. `None` while it cannot say.
+    pub(crate) async fn search_repaired(&self, room_id: &str) -> Option<bool> {
+        let op = Op::Invalidated {
+            room_id: room_id.to_owned(),
+        };
         match self.search.run(op).await {
-            Ok(Reply::Strings(list)) => Some(list.into_iter().collect()),
-            // Not yet, or not now.
-            Err(IndexError::Unavailable(IndexUnavailable::Opening | IndexUnavailable::Busy))
-            | Err(IndexError::Failed(_))
-            | Ok(_) => None,
-            // No index that can be read here: none knows anything more.
-            Err(IndexError::Unavailable(_)) => Some(HashSet::new()),
+            Ok(Reply::Count(count)) => Some(count > 0),
+            Err(IndexError::Unavailable(IndexUnavailable::NoStorage)) => Some(false),
+            _ => None,
         }
     }
 
@@ -1979,6 +1985,17 @@ impl SearchIndex {
         {
             tracing::warn!(%error, "could not record that the search index was cleared");
         }
+    }
+}
+
+/// What the index knows redacted, from its answer: `None` while it cannot
+/// say, whatever the reason, as an index that exists may know more than
+/// the SDK's copies. Only where no index can be kept does none know more.
+fn tombstones(answer: std::result::Result<Reply, IndexError>) -> Option<HashSet<String>> {
+    match answer {
+        Ok(Reply::Strings(list)) => Some(list.into_iter().collect()),
+        Err(IndexError::Unavailable(IndexUnavailable::NoStorage)) => Some(HashSet::new()),
+        _ => None,
     }
 }
 
@@ -4031,6 +4048,263 @@ mod tests {
             }
         })
         .await;
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An index that exists but cannot answer now may know an event
+    /// redacted that the SDK's copies do not: it knows no less than they
+    /// do only where no index can be kept.
+    #[test]
+    fn an_index_that_cannot_answer_knows_no_tombstones_less() {
+        for why in [
+            IndexUnavailable::Opening,
+            IndexUnavailable::Busy,
+            IndexUnavailable::Failed,
+            IndexUnavailable::Newer,
+        ] {
+            assert_eq!(tombstones(Err(IndexError::Unavailable(why))), None);
+        }
+        assert_eq!(tombstones(Err(IndexError::Failed("gone".to_owned()))), None);
+        assert_eq!(
+            tombstones(Err(IndexError::Unavailable(IndexUnavailable::NoStorage))),
+            Some(HashSet::new())
+        );
+        assert_eq!(
+            tombstones(Ok(Reply::Strings(vec!["$a".to_owned()]))),
+            Some(HashSet::from(["$a".to_owned()]))
+        );
+    }
+
+    /// The SDK's copy of an event and of its edit, with the edit already
+    /// deleted as far as the search index knows: while the index is busy,
+    /// the edit is not passed as checked, and once it answers, it is
+    /// dropped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_edit_the_index_cannot_check_is_not_passed_as_checked() {
+        use matrix_sdk::ruma::{RoomId, event_id};
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.method == "GET" && path.contains("/event/") {
+                Some((
+                    200,
+                    json!({
+                        "type": "m.room.message", "event_id": "$m", "room_id": HALL,
+                        "sender": "@other:example.org", "origin_server_ts": 1,
+                        "content": { "msgtype": "m.text", "body": "hello @me:example.org" },
+                        "unsigned": { "m.relations": { "m.replace": {
+                            "type": "m.room.message", "event_id": "$e", "room_id": HALL,
+                            "sender": "@other:example.org", "origin_server_ts": 2,
+                            "content": {
+                                "msgtype": "m.text", "body": "* the secret",
+                                "m.new_content": { "msgtype": "m.text", "body": "the secret" },
+                                "m.relates_to": { "rel_type": "m.replace", "event_id": "$m" },
+                            },
+                        } } },
+                    }),
+                ))
+            } else {
+                None
+            }
+        })
+        .await;
+        let room = active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        // The index knows the edit deleted.
+        let seen = active.search.seen();
+        assert!(
+            active
+                .search
+                .apply(
+                    vec![Change::Redaction {
+                        room_id: HALL.to_owned(),
+                        event_id: "$e".to_owned(),
+                    }],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    seen,
+                    None
+                )
+                .await
+        );
+        assert!(matches!(
+            active.search.run(Op::Redacted { room_id: HALL.to_owned(), event_ids: vec!["$e".to_owned()] }).await,
+            Ok(Reply::Strings(known)) if known == ["$e"]
+        ));
+
+        let Transport::Thread { requests, .. } = &active.search.transport else {
+            panic!("not an index of its own");
+        };
+        let (full, held) = std::sync::mpsc::sync_channel::<Queued>(0);
+        let working = requests.lock().unwrap().replace(full);
+        let (_, _, shown, checked) = active
+            .with_latest_edit(&room, event_id!("$m"), false)
+            .await
+            .unwrap();
+        assert!(
+            !checked,
+            "an edit the busy index could not check: {shown:?}"
+        );
+
+        *requests.lock().unwrap() = working;
+        drop(held);
+        let (_, _, shown, checked) = active
+            .with_latest_edit(&room, event_id!("$m"), false)
+            .await
+            .unwrap();
+        assert!(checked);
+        assert_eq!(shown, None, "the deleted edit is not what it reads as");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where the index applied an invalidation of a room, a Recent Mentions
+    /// card is read from the homeserver: this device's copy, from before
+    /// the message was deleted, is not shown.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_mention_card_of_an_invalidated_room_is_read_from_the_homeserver() {
+        use dirac_protocol::timeline::MentionParams;
+        use matrix_sdk::{
+            deserialized_responses::TimelineEvent,
+            ruma::{OwnedRoomId, RoomId, room_id},
+        };
+        use matrix_sdk_base::{
+            event_cache::store::EventCacheStoreLockState,
+            store::redaction_targets::RedactionTargetsWrite,
+        };
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.method == "GET" && path.contains("/event/") {
+                // The homeserver's copy says it was deleted.
+                Some((
+                    200,
+                    json!({
+                        "type": "m.room.message", "event_id": "$m", "room_id": HALL,
+                        "sender": "@other:example.org", "origin_server_ts": 1,
+                        "content": {},
+                        "unsigned": { "redacted_because": {
+                            "type": "m.room.redaction", "event_id": "$r",
+                            "sender": "@other:example.org", "origin_server_ts": 2,
+                            "redacts": "$m", "content": { "redacts": "$m" },
+                        } },
+                    }),
+                ))
+            } else {
+                None
+            }
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        // This device's copy, from before.
+        let copy = json!({
+            "type": "m.room.message", "event_id": "$m", "room_id": HALL,
+            "sender": "@other:example.org", "origin_server_ts": 1,
+            "content": {
+                "msgtype": "m.text", "body": "@me:example.org the secret",
+                "m.mentions": { "user_ids": ["@me:example.org"] },
+            },
+        });
+        {
+            let store = match active.client.event_cache_store().lock().await.unwrap() {
+                EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => {
+                    store
+                }
+            };
+            store
+                .save_event(
+                    room_id!("!hall:example.org"),
+                    TimelineEvent::from_plaintext(Raw::from_json_string(copy.to_string()).unwrap()),
+                )
+                .await
+                .unwrap();
+        }
+        let card = || async {
+            active
+                .mention(MentionParams {
+                    room_id: HALL.to_owned(),
+                    event_id: "$m".to_owned(),
+                    names: false,
+                })
+                .await
+                .unwrap()
+        };
+        let fetched = || {
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|line| line.contains("/event/"))
+                .count()
+        };
+        let before = card().await;
+        assert!(
+            before.item.is_some(),
+            "this device's copy: {before:?}, {} fetched",
+            fetched()
+        );
+        assert_eq!(fetched(), 0);
+
+        // An invalidation of the room, as a repair writes, applied.
+        let hall: OwnedRoomId = HALL.try_into().unwrap();
+        active
+            .client
+            .redaction_targets()
+            .record(RedactionTargetsWrite {
+                rooms: [hall].into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let mut applied = false;
+        for _ in 0..400 {
+            if active
+                .search
+                .targets
+                .pending_rooms()
+                .is_some_and(|pending| pending.is_empty())
+            {
+                applied = true;
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        assert!(applied, "the invalidation was not applied");
+        let after = card().await;
+        assert!(after.item.is_none() && !after.withheld, "{after:?}");
+        assert!(fetched() > 0, "the card was not read from the homeserver");
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
