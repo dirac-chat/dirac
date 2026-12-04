@@ -634,6 +634,15 @@ mod tests {
         assert!(bridge.step(None, t).is_empty());
         assert!(bridge.wants_tick(), "looked at again");
 
+        // Bob counts as joined, but his member event could not be read:
+        // the membership waits for it, and is not counted as given.
+        let unread = Roster::new(CallState {
+            events: vec![joined.clone()],
+            joined: [BOB.to_owned()].into_iter().collect(),
+            members: HashMap::new(),
+        });
+        assert!(widget(&bridge.step(Some(&unread), t)).is_empty());
+
         let warm = roster(vec![joined.clone()], &[BOB]);
         let out = bridge.step(Some(&warm), t);
         let given = widget(&out);
@@ -926,6 +935,9 @@ mod tests {
                 .driver_said(key_from(BOB, BOB_DEVICE), None, t)
                 .is_empty()
         );
+        assert!(bridge.wants_tick());
+        // A look while the device is still not in the call keeps them.
+        assert!(widget(&bridge.step(Some(&empty), t + 500)).is_empty());
         assert!(bridge.wants_tick());
 
         let bob_in = roster(
