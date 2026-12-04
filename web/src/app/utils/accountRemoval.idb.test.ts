@@ -75,3 +75,44 @@ test('a sign-out of a sign-in that already ended removes nothing', async () => {
   );
   assert.deepEqual(removed, []);
 });
+
+const retiredInJournal = async (): Promise<IDBValidKey[]> => {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open('dirac-submissions');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = db.transaction('retired').objectStore('retired').getAllKeys();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  } finally {
+    db.close();
+  }
+};
+
+test('a sign-out the backend refuses leaves the sign-in working, and one it takes retires it', async () => {
+  const { removeAccount } = await import('./accountRemoval');
+  const { isSignInRetired } = await import('../state/signIns');
+  const accounts = [summary('s1', '@a:example.org', 'sign-in-4')];
+  const refusing = {
+    accounts: { all: () => accounts },
+    client: {
+      request: async () => {
+        throw new Error('the account registry did not answer');
+      },
+    },
+  } as never;
+  await assert.rejects(
+    removeAccount(refusing, '@a:example.org', { signIn: 'sign-in-4' }),
+    /did not answer/
+  );
+  assert.ok(!isSignInRetired('sign-in-4'));
+  assert.ok(!(await retiredInJournal()).includes('sign-in-4'));
+
+  await removeAccount(fakeBackend(accounts, []), '@a:example.org', { signIn: 'sign-in-4' });
+  assert.ok(isSignInRetired('sign-in-4'));
+  assert.ok((await retiredInJournal()).includes('sign-in-4'));
+});

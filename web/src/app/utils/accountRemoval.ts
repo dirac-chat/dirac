@@ -8,7 +8,7 @@ import {
 import { clearAvatarMediaStore } from './avatar-media-store';
 import { clearMediaCache } from './media-cache';
 import { clearPackMediaStore } from './pack-media-store';
-import { purgeSignIn } from '../state/outbox/journal';
+import { purgeJournal, purgeSignIn } from '../state/outbox/journal';
 import { forgetMentionScans } from '../hooks/useRoomMentions';
 import { queryClient } from '../state/queryClient';
 import { dropSearchCache } from '../features/message-search/searchKeys';
@@ -23,11 +23,11 @@ export type { SessionLeft } from './sessionLeft';
 export { onSessionLeft } from './sessionLeft';
 
 /**
- * Signs an account out of this device and deletes what it stored here. What
- * the page keeps of the sign-in (messages written down to send, with their
- * files, and the media it saved) goes first, and a failure to delete it
- * stops the sign-out, to try again; then the backend ends the session and
- * deletes its own stores. `signIn`, the sign-in the caller shows, is the one
+ * Signs an account out of this device and deletes what it stored here. The
+ * messages the page wrote down to send, with their files, go first, and a
+ * failure to delete them stops the sign-out, to try again; then the backend
+ * ends the session and deletes its own stores, and the page what else it
+ * kept. `signIn`, the sign-in the caller shows, is the one
  * signed out: one that ended meanwhile is not mistaken for a later one. A
  * removal that fails leaves the account listed, to try again.
  */
@@ -43,10 +43,9 @@ export const removeAccount = async (
   if (options.signIn !== undefined && summary.signIn !== options.signIn) {
     throw new Error('This sign-in has already ended.');
   }
-  // From here nothing of the sign-in is kept in this view, and the journal
-  // records in its own transaction that it ended, for every view.
-  retireSignIn(signIn);
-  await purgeSignIn(account, signIn);
+  // What the journal holds goes first, and a failure stops the sign-out.
+  // The sign-in is not retired yet: a sign-out that fails leaves it working.
+  await purgeJournal(account);
   // No tab keeps texts for it from here on, whether or not it has heard of
   // the removal yet.
   markAccountRemoving(account);
@@ -58,6 +57,12 @@ export const removeAccount = async (
       throw error;
     });
   deleteLastActivePath(account);
+  // From here nothing of the sign-in is kept in this view, and the journal
+  // records in its own transaction that it ended, for every view; what a
+  // view wrote meanwhile goes with it. Every view does the same once the
+  // list drops the sign-in, and a start sweeps what is left.
+  retireSignIn(signIn);
+  await purgeSignIn(account, signIn).catch(() => undefined);
   // Decrypted text the Recent Mentions menu kept for it.
   forgetMentionScans(account, signIn);
   // What its searches found must not show to the next account.
