@@ -380,12 +380,10 @@ async fn details(room: &Room, rules: &Arc<Rules>, book: &Book) -> RoomDetails {
         Ok(Some(raw)) => raw.deserialize().ok().map(|event| event.content.event_id),
         _ => None,
     };
-    let fully_read_event_id = match fully_read {
-        Some(marker) => match crate::util::room_event_cache(room).await {
-            Some((cache, _handles)) => unread::marker_in_main(&cache, marker).await,
-            None => Some(marker),
-        },
-        None => None,
+    // Without a marker, the read receipt (`unread::jump_target`).
+    let fully_read_event_id = match crate::util::room_event_cache(room).await {
+        Some((cache, _handles)) => unread::jump_target(room, &cache, fully_read).await,
+        None => fully_read.or_else(|| room.read_receipts().latest_active.map(|r| r.event_id)),
     }
     .map(|marker| marker.to_string());
     RoomDetails {

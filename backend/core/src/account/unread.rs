@@ -1115,6 +1115,22 @@ async fn reads_of(
     reads
 }
 
+/// Where Jump to Unread goes when a room opens: the fully-read marker as the
+/// room's own timeline places it (`marker_in_main`), else, for a room with
+/// no marker, the account's effective read receipt for the room's own
+/// timeline (the SDK's read position), as v1.9.3 went by the receipt. Either
+/// way whatever the room's notification setting is.
+pub(crate) async fn jump_target(
+    room: &Room,
+    cache: &RoomEventCache,
+    fully_read: Option<OwnedEventId>,
+) -> Option<OwnedEventId> {
+    match fully_read {
+        Some(marker) => marker_in_main(cache, marker).await,
+        None => room.read_receipts().latest_active.map(|read| read.event_id),
+    }
+}
+
 /// The fully-read marker as the room's own timeline places it: a marker on
 /// a thread reply (v1.9.3's Mark as Read puts it on the newest unread one)
 /// stands for the latest event of the room's own timeline before that

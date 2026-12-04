@@ -3166,6 +3166,28 @@ async fn a_message_after_a_read_reply_counts_whatever_its_time() {
     lab.assert_never_back();
 }
 
+/// Jump to Unread in a room with no fully-read marker goes to the read
+/// receipt, as v1.9.3's did, muted or not.
+#[tokio::test]
+async fn a_room_without_a_marker_jumps_to_its_receipt() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    let two = lab.message("$two");
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![one, two], (1, 0), None, Some(receipt))
+        .await;
+    let (cache, _handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
+    assert_eq!(
+        unread::jump_target(&lab.room(), &cache, None).await,
+        Some("$one".try_into().unwrap())
+    );
+    // A marker goes first.
+    assert_eq!(
+        unread::jump_target(&lab.room(), &cache, Some("$two".try_into().unwrap())).await,
+        Some("$two".try_into().unwrap())
+    );
+}
+
 /// A marker on a thread reply with nothing of the room's own timeline held
 /// before it (its root is beyond a gap): the room's details give no place
 /// to jump to.
