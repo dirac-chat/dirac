@@ -7,6 +7,7 @@ import { purgeJournal } from '../state/outbox/journal';
 import { forgetMentionScans } from '../hooks/useRoomMentions';
 import { queryClient } from '../state/queryClient';
 import { dropSearchCache } from '../features/message-search/searchKeys';
+import { deleteLastActivePath } from '../pages/lastActivePath';
 import { announceSessionLeft } from './sessionLeft';
 
 export type { SessionLeft } from './sessionLeft';
@@ -21,6 +22,7 @@ export { onSessionLeft } from './sessionLeft';
 export const removeAccount = async (backend: AppBackend, account: string): Promise<void> => {
   const userId = backend.accounts.all().find((a) => a.account === account)?.userId ?? undefined;
   const removed = await backend.client.request('accounts.remove', { account });
+  deleteLastActivePath(account);
   // Decrypted text the Recent Mentions menu kept for it.
   forgetMentionScans(account);
   // Messages it had not handed to the backend yet, files included.

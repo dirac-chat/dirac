@@ -68,7 +68,7 @@ export const clearCacheAndReload = async (mx: MatrixClient) => {
   stopEmojiUsageTracking(mx);
   stopThreadLocalEcho(mx);
   clearNavToActivePathStore(mx.getSafeUserId());
-  deleteLastActivePath();
+  deleteLastActivePath(mx.getSafeUserId());
   await mx.store.deleteAllData();
   window.location.reload();
 };

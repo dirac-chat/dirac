@@ -76,7 +76,7 @@ import { MobileFriendlyPageNav, MobileFriendlyClientNav } from './MobileFriendly
 import { ClientInitStorageAtom } from './client/ClientInitStorageAtom';
 import { AuthRouteThemeManager, UnAuthRouteThemeManager } from './ThemeManager';
 import { ClientRoomsNotificationPreferences } from './client/ClientRoomsNotificationPreferences';
-import { AppBackend, loggedInAccounts } from '../state/backend';
+import { AppBackend, pickActiveAccount } from '../state/backend';
 import { Room } from '../features/room';
 import { ServerInfoLoader } from './auth/ServerInfoLoader';
 import { MediaAutoLoadPrompt } from '../features/media-auto-load/MediaAutoLoadPrompt';
@@ -96,14 +96,16 @@ export const createRouter = (
   const mobile = screenSize === ScreenSize.Mobile;
   // The backend is running and its account list has arrived before the
   // router exists, so the guards can read it synchronously.
-  const hasSession = () => loggedInAccounts(backend.accounts.all()).length > 0;
+  const activeAccount = () => pickActiveAccount(backend.accounts.all(), backend.lastActive);
+  const hasSession = () => activeAccount() !== undefined;
 
   const routes = createRoutesFromElements(
     <Route errorElement={<RouteErrorScreen />}>
       <Route
         index
         loader={() => {
-          if (hasSession()) return redirect(getLastActivePath() ?? getHomePath());
+          const active = activeAccount();
+          if (active) return redirect(getLastActivePath(active.account) ?? getHomePath());
           const afterLoginPath = getAppPathFromHref(getOriginBaseUrl(), window.location.href);
           if (afterLoginPath) setAfterLoginRedirectPath(afterLoginPath);
           return redirect(getLoginPath());
@@ -263,7 +265,7 @@ export const createRouter = (
           {mobile ? null : <Route index element={<WelcomePage />} />}
           <Route path={_CREATE_PATH} element={<HomeCreateRoom />} />
           <Route path={_SEARCH_PATH} element={<HomeSearch />} />
-          <Route path={_ROOM_PATH} element={<Room />} />
+          <Route path={_ROOM_PATH} element={<Room scope="home" />} />
         </Route>
         <Route
           path={DIRECT_PATH}
@@ -281,7 +283,7 @@ export const createRouter = (
         >
           {mobile ? null : <Route index element={<WelcomePage />} />}
           <Route path={_CREATE_PATH} element={<DirectCreate />} />
-          <Route path={_ROOM_PATH} element={<Room />} />
+          <Route path={_ROOM_PATH} element={<Room scope="direct" />} />
         </Route>
         <Route
           path={SPACE_PATH}
@@ -314,7 +316,7 @@ export const createRouter = (
           )}
           <Route path={_LOBBY_PATH} element={<Lobby />} />
           <Route path={_SEARCH_PATH} element={<SpaceSearch />} />
-          <Route path={_ROOM_PATH} element={<Room />} />
+          <Route path={_ROOM_PATH} element={<Room scope="space" />} />
         </Route>
         <Route path={CREATE_PATH} element={<Create />} />
         <Route
