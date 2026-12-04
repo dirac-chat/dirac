@@ -223,7 +223,20 @@ export class WebTransport implements Transport {
     ) {
       this.logins.set(up.id, worker.slice(ACCOUNT_PREFIX.length));
     }
-    this.port(worker).postMessage(up);
+    try {
+      this.port(worker).postMessage(up);
+    } catch (error) {
+      // Never went out: nothing comes back for it.
+      if (up.t === 'sub') this.subWorkers.delete(up.id);
+      if (up.t === 'req') this.forget(up.id);
+      this.fail(up, `could not reach the backend: ${String(error)}`, 'internal');
+    }
+  }
+
+  forget(id: number): void {
+    this.waiting = this.waiting.filter((up) => up.t !== 'req' || up.id !== id);
+    this.requests.delete(id);
+    this.logins.delete(id);
   }
 
   private fail(up: Up, message: string, code: 'not_found' | 'internal' = 'not_found') {
@@ -422,6 +435,8 @@ export class WebTransport implements Transport {
     // build.
     this.hold(false);
     [HUB, ...this.ports.keys()].forEach((each) => this.lose(each, 'the backend stopped'));
+    // What waited for the accounts to be known never went out.
+    this.waiting.splice(0).forEach((up) => this.fail(up, 'the backend stopped', 'internal'));
     this.closed = true;
     this.closers.splice(0).forEach((closePort) => closePort());
   }

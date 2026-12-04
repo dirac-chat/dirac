@@ -49,6 +49,39 @@ const ports = new Set<TabPort>();
 const tellTabs = (control: WorkerControl) => ports.forEach((port) => port.postMessage(control));
 
 /**
+ * Faults the browser suites put in the way of a room key export, to see it
+ * given up (`crypto.browser.mjs`, `backend.browser.mjs`): its key
+ * derivation never ends, or its answer never reaches the tab. Each happens
+ * once. Never in a production build.
+ */
+const faults = { stallDerive: false, dropExportAnswer: false };
+if (
+  import.meta.env.DEV &&
+  typeof BroadcastChannel !== 'undefined' &&
+  scope.name.startsWith('dirac-account-')
+) {
+  const control = new BroadcastChannel('dirac-test-faults');
+  control.onmessage = (event) => {
+    const what = (event.data as { t?: string })?.t;
+    if (what === 'stall-derive') faults.stallDerive = true;
+    else if (what === 'drop-export-answer') faults.dropExportAnswer = true;
+    else if (what === 'disarm')
+      Object.assign(faults, { stallDerive: false, dropExportAnswer: false });
+    else return;
+    control.postMessage({ t: 'armed', what, worker: scope.name });
+  };
+  const { subtle } = globalThis.crypto;
+  const deriveBits = subtle.deriveBits.bind(subtle);
+  subtle.deriveBits = ((...args: Parameters<SubtleCrypto['deriveBits']>) => {
+    if (!faults.stallDerive) return deriveBits(...args);
+    faults.stallDerive = false;
+    return new Promise<ArrayBuffer>(() => {
+      // Never settles.
+    });
+  }) as SubtleCrypto['deriveBits'];
+}
+
+/**
  * The backend broke, or could not start: every tab hears why, and the
  * worker ends. A shared worker another tab keeps open would otherwise
  * answer every later connection with the same error, so that Retry could
@@ -144,12 +177,23 @@ const attach = (port: TabPort) => {
   // A tab that comes while this worker waits hears why.
   if (toldBlocked) port.postMessage({ t: 'blocked', call: olderInCall });
   let connected = false;
+  /** The tab's key exports under way, for `faults`. */
+  const exports = new Set<number>();
   const connect = () => {
     if (failure !== undefined) {
       port.postMessage(failure);
       return;
     }
-    backend?.connect(id, (down: unknown) => port.postMessage(down));
+    backend?.connect(id, (down: unknown) => {
+      const answer = down as { t?: string; id?: number };
+      if (import.meta.env.DEV && answer?.t === 'res' && exports.delete(answer.id ?? -1)) {
+        if (faults.dropExportAnswer) {
+          faults.dropExportAnswer = false;
+          return;
+        }
+      }
+      port.postMessage(down);
+    });
     connected = true;
   };
   const queued: unknown[] = [];
@@ -163,6 +207,9 @@ const attach = (port: TabPort) => {
       // production build.
       if (import.meta.env.DEV && file?.t === 'req' && file.method === 'dirac.test.break') {
         throw new Error('broken on purpose by a test');
+      }
+      if (import.meta.env.DEV && file?.t === 'req' && file.method === 'crypto.exportKeys') {
+        exports.add((message as { id: number }).id);
       }
       if (file?.t === 'file' && typeof file.id === 'string' && file.data) {
         backend?.putFile(file.id, new Uint8Array(file.data));
@@ -297,7 +344,9 @@ const takeOver = () => {
   if (!locks) {
     // Without Web Locks nothing tells two builds apart; the old way. Nor
     // two tabs' dedicated workers of the same account.
-    run('onconnect' in scope).then(started, failed).finally(started);
+    run('onconnect' in scope)
+      .then(started, failed)
+      .finally(started);
     return;
   }
   const blocked = setTimeout(() => {

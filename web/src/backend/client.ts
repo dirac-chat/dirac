@@ -30,6 +30,11 @@ export interface Transport {
    */
   close?(): void;
   /**
+   * Forgets a request the page gave up on: one still waiting to go out is
+   * never sent, and nothing is kept for its answer.
+   */
+  forget?(id: number): void;
+  /**
    * Keeps the backend running while this window is in a call, or lets it go
    * again: a newer version of the app, opened meanwhile, waits for the call
    * to end instead of stopping it.
@@ -96,12 +101,49 @@ export type AskHandler = (ask: Ask, signal: AbortSignal) => Promise<AskAnswer | 
 export type RequestOptions = {
   /** Answers the command's questions. Without it, each is given up on. */
   onAsk?: AskHandler;
+  /** The command's bound on silence, in place of `silenceOf` (tests). */
+  silenceMs?: number;
 };
 
+/**
+ * How long a command may go without a word from the backend (its answer, a
+ * question, or `working`) before the page gives up on it. A command that
+ * gets on says `working` every few seconds (`WORKING_EVERY` in the
+ * backend's `conn.rs`); one silent this long is stuck, or its worker or
+ * the way back from it is. Longer than any one request to a homeserver
+ * takes (30 s at most, then retried).
+ */
+export const COMMAND_SILENCE_MS = 60_000;
+
+/** Commands that wait, by design, on something that does not wake them. */
+const LONG_SILENCES: Partial<Record<CommandName, number>> = {
+  // Waits up to five minutes for the user to sign in in the system's browser.
+  'auth.loginSso': 6 * 60_000,
+};
+
+/** The bound on silence of a command. */
+export const silenceOf = (method: CommandName): number =>
+  LONG_SILENCES[method] ?? COMMAND_SILENCE_MS;
+
+/**
+ * The browser suites shorten every bound in a development build, to see a
+ * stalled command given up in the app (`crypto.browser.mjs`).
+ */
+const testSilence = (): number | undefined =>
+  import.meta.env?.DEV
+    ? (globalThis as { diracTestSilenceMs?: number }).diracTestSilenceMs
+    : undefined;
+
 type Pending = {
+  method: CommandName;
   resolve: (result: unknown) => void;
   reject: (error: BackendError) => void;
   onAsk?: AskHandler;
+  silenceMs: number;
+  /** Gives up on the command once it ran out; none while the user is asked. */
+  timer?: ReturnType<typeof setTimeout>;
+  /** Questions of the command the user has yet to answer. */
+  asking: number;
 };
 
 /**
@@ -143,12 +185,64 @@ export class BackendClient {
     this.nextId += 1;
     return new Promise((resolve, reject) => {
       this.pending.set(id, {
+        method,
         resolve: resolve as (result: unknown) => void,
         reject,
         onAsk: options.onAsk,
+        silenceMs: options.silenceMs ?? testSilence() ?? silenceOf(method),
+        asking: 0,
       });
-      this.transport.send({ t: 'req', id, account, method, params });
+      this.wait(id);
+      try {
+        this.transport.send({ t: 'req', id, account, method, params });
+      } catch (error) {
+        this.giveUp(id, { code: 'internal', message: `could not send: ${String(error)}` });
+      }
     });
+  }
+
+  /** Waits for a word about the command anew, unless the user is asked. */
+  private wait(id: number) {
+    const pending = this.pending.get(id);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pending.timer = undefined;
+    if (pending.asking > 0) return;
+    pending.timer = setTimeout(
+      () =>
+        this.giveUp(id, {
+          code: 'timeout',
+          message:
+            'Dirac got no answer in time and stopped waiting. It may or may not have been done.',
+        }),
+      pending.silenceMs
+    );
+    // Under Node (tests, tools) a command waited for keeps nothing running.
+    (pending.timer as unknown as { unref?: () => void }).unref?.();
+  }
+
+  /**
+   * Settles a command that is not over for the backend: its answer, should
+   * it come later, is dropped, and so are its questions.
+   */
+  private giveUp(id: number, error: BackendErrorData) {
+    const pending = this.settle(id);
+    if (!pending) return;
+    this.transport.forget?.(id);
+    pending.reject(new BackendError(error));
+  }
+
+  /** Takes a command out of what is waited for. */
+  private settle(id: number): Pending | undefined {
+    const pending = this.pending.get(id);
+    if (!pending) return undefined;
+    this.pending.delete(id);
+    clearTimeout(pending.timer);
+    // Whatever the command asked no longer matters once it is over.
+    this.asks.forEach((ask, askId) => {
+      if (ask.req === id) this.dropAsk(askId);
+    });
+    return pending;
   }
 
   /** Hands a file to the backend of an account, for one command to use. */
@@ -206,17 +300,15 @@ export class BackendClient {
   private receive(down: Down) {
     switch (down.t) {
       case 'res': {
-        const pending = this.pending.get(down.id);
+        const pending = this.settle(down.id);
         if (!pending) break;
-        this.pending.delete(down.id);
-        // Whatever the command asked no longer matters once it is over.
-        this.asks.forEach((ask, id) => {
-          if (ask.req === down.id) this.dropAsk(id);
-        });
         if (down.ok) pending.resolve(down.result);
         else pending.reject(new BackendError(down.error));
         break;
       }
+      case 'working':
+        this.wait(down.id);
+        break;
       case 'snap':
       case 'diff': {
         const open = this.streams.get(down.sub);
@@ -265,25 +357,35 @@ export class BackendClient {
   }
 
   private ask(id: number, req: number, ask: Ask) {
-    const onAsk = this.pending.get(req)?.onAsk;
-    if (!onAsk) {
+    const pending = this.pending.get(req);
+    const onAsk = pending?.onAsk;
+    if (!pending || !onAsk) {
       this.transport.send({ t: 'answer', id, result: null });
       return;
     }
     const abort = new AbortController();
     this.asks.set(id, { req, abort });
+    // The user takes the time they need: the command waits on them.
+    pending.asking += 1;
+    this.wait(req);
     const answer = (result: AskAnswer | null) => {
       if (abort.signal.aborted) return;
-      this.asks.delete(id);
+      this.dropAsk(id, false);
       this.transport.send({ t: 'answer', id, result });
     };
     onAsk(ask, abort.signal).then(answer, () => answer(null));
   }
 
-  private dropAsk(id: number) {
+  /** The question is answered, or no longer needs to be (`abort`). */
+  private dropAsk(id: number, abort = true) {
     const ask = this.asks.get(id);
     if (!ask) return;
     this.asks.delete(id);
-    ask.abort.abort();
+    if (abort) ask.abort.abort();
+    const pending = this.pending.get(ask.req);
+    if (!pending) return;
+    pending.asking -= 1;
+    // The backend goes on from here: its silence counts again.
+    this.wait(ask.req);
   }
 }

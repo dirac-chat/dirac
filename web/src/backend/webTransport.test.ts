@@ -90,3 +90,28 @@ test('a tab that lets go of the workers during a call releases its hold', () => 
     .filter((t) => t === 'hold' || t === 'release');
   assert.deepEqual(holds, ['hold', 'release']);
 });
+
+test('a request given up before the accounts are known is never sent', () => {
+  FakeSharedWorker.made.clear();
+  const transport = new WebTransport();
+  const heard: Down[] = [];
+  transport.onMessage = (down) => heard.push(down);
+  transport.send(logout);
+  transport.forget(logout.id);
+  hubSays({ t: 'snap', sub: 0, data: [retained] } as Down);
+  assert.deepEqual(sentTo('dirac-account-one'), []);
+  assert.deepEqual(heard, []);
+});
+
+test('a tab that lets go settles what waited for the accounts to be known', () => {
+  FakeSharedWorker.made.clear();
+  const transport = new WebTransport();
+  const heard: Down[] = [];
+  transport.onMessage = (down) => heard.push(down);
+  transport.send(logout);
+  transport.close();
+  assert.deepEqual(
+    heard.map((down) => (down.t === 'res' ? [down.id, down.ok] : down.t)),
+    [[logout.id, false]]
+  );
+});

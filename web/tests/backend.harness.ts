@@ -75,6 +75,13 @@ const api = {
   versions,
   request: <M extends keyof Commands>(method: M, params: Commands[M]['params'], account?: string) =>
     harness().client.request(method, params, account),
+  /** A request given up after `silenceMs` without a word from the backend. */
+  requestWithin: <M extends keyof Commands>(
+    silenceMs: number,
+    method: M,
+    params: Commands[M]['params'],
+    account?: string
+  ) => harness().client.request(method, params, account, { silenceMs }),
   open: <S extends keyof Streams>(stream: S, params: Streams[S]['params'], account?: string) => {
     const { replica } = harness();
     const store: StreamStore = replica.store(stream, params, account);

@@ -816,6 +816,73 @@ try {
     );
   });
 
+  // An export that never answers is given up, and says so: once its key
+  // derivation never ends, once its answer never reaches the tab (faults
+  // the account's worker puts in its way, in a development build). A
+  // request sent meanwhile is answered, and the next export goes through.
+  console.log('backend browser: room key exports that never answer');
+  const SILENCE_MS = 3_000;
+  const exportSlot = slotOf(
+    await second.evaluate((h) => window.backendHarness.read(h), reloaded),
+    alice
+  );
+  const givenUp = await waitForOperation(
+    'room key exports that never answer',
+    second.evaluate(
+      async ([account, silenceMs, worker]) => {
+        const h = window.backendHarness;
+        // The account's worker hears of the fault before the export.
+        const arm = (t) =>
+          new Promise((resolve) => {
+            const channel = new BroadcastChannel('dirac-test-faults');
+            channel.onmessage = (event) => {
+              const { t: said, what, worker: from } = event.data ?? {};
+              if (said !== 'armed' || what !== t || from !== worker) return;
+              channel.close();
+              resolve();
+            };
+            channel.postMessage({ t });
+          });
+        const whoami = { method: 'GET', path: '/_matrix/client/v3/account/whoami' };
+        const results = [];
+        for (const fault of ['stall-derive', 'drop-export-answer']) {
+          // eslint-disable-next-line no-await-in-loop
+          await arm(fault);
+          const sentAt = performance.now();
+          const exported = h
+            .requestWithin(silenceMs, 'crypto.exportKeys', { passphrase: 'tide tables' }, account)
+            .then(
+              () => 'answered',
+              (error) => error.code
+            );
+          const meanwhile = h
+            .request('raw.request', whoami, account)
+            .then(() => performance.now() - sentAt);
+          // eslint-disable-next-line no-await-in-loop
+          const [code, answeredAfter] = await Promise.all([exported, meanwhile]);
+          results.push({ fault, code, after: performance.now() - sentAt, answeredAfter });
+          // eslint-disable-next-line no-await-in-loop
+          await arm('disarm');
+        }
+        const again = await h.request('crypto.exportKeys', { passphrase: 'tide tables' }, account);
+        return { results, header: again.data.split('\n')[0] };
+      },
+      [alice, SILENCE_MS, `dirac-account-${exportSlot}`]
+    )
+  );
+  givenUp.results.forEach(({ fault, code, after, answeredAfter }) => {
+    assert.equal(code, 'timeout', `${fault}: the export was not given up`);
+    assert.ok(
+      after >= SILENCE_MS && after < 3 * SILENCE_MS,
+      `${fault}: given up after ${after} ms`
+    );
+    assert.ok(
+      answeredAfter < SILENCE_MS,
+      `${fault}: a request meanwhile waited ${answeredAfter} ms`
+    );
+  });
+  assert.equal(givenUp.header, '-----BEGIN MEGOLM SESSION DATA-----');
+
   // Removing an account takes it out of every tab's list, and its stores
   // with it.
   const bobSlot = slotOf(await until(second, reloaded, 'the slots', () => true), bob);

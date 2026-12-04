@@ -85,6 +85,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Finish Setting Up Recovery can be closed while it reads the new key again.
 - The sidebar shows the shield with a count again when other devices of your account are not verified, and it opens Settings > Devices, as in 1.9.3.
 
+- Exporting encryption keys in Settings > Devices no longer stays busy for good. An export that stops getting anywhere is stopped after a minute with "This took too long and was stopped. Try again.", and any other request that gets no answer from Dirac's engine for a minute (longer while you sign in through your browser) fails with a message instead of waiting forever. Two causes of the export never finishing are gone: after a reload, the encryption engine could restart while the key backup or the cross-signing setup was using it, and then wait for them while they waited for it.
 - After you sign in, the room list no longer waits while the latest messages of your most recently active rooms load. On some homeservers this held the list back by several seconds, about one sign-in in three.
 - Find Rooms updates its results when you switch between room (`#`), space (`*`), and direct chat (`@`) search. Pressing Enter opens a result only when it matches the current search.
 - Links to messages, including older thread replies and messages in an upgraded room's predecessor, scroll the message into view. Back and Forward restore the selected message within a room.
