@@ -12,7 +12,9 @@ export const shareText = (account: string, roomId: string, text: string) =>
   stageShareToRoom(getDefaultStore(), account, roomId, { files: [], text });
 
 export const setLosslessCompression = (mode: 'off' | 'ask' | 'auto') => {
-  getDefaultStore().set(settingsAtom, (settings) => ({
+  const store = getDefaultStore();
+  const settings = store.get(settingsAtom);
+  store.set(settingsAtom, {
     ...settings,
     imageCompression: {
       ...settings.imageCompression,
@@ -22,7 +24,7 @@ export const setLosslessCompression = (mode: 'off' | 'ask' | 'auto') => {
         lossless: { enabled: true, askAboveMib: 0, autoAboveMib: mode === 'auto' ? 0 : null },
       },
     },
-  }));
+  });
 };
 
 /** When the new submission is durable, seed a submission with the old text shape. */
@@ -60,7 +62,8 @@ export const seedLegacyReply = async (
 };
 
 export const setHideActivity = (hideActivity: boolean) => {
-  getDefaultStore().set(settingsAtom, (settings) => ({ ...settings, hideActivity }));
+  const store = getDefaultStore();
+  store.set(settingsAtom, { ...store.get(settingsAtom), hideActivity });
 };
 
 export const stagedCompressionReleased = (account: string, roomId: string, filename: string) => {
