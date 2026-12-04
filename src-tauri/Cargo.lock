@@ -1279,6 +1279,7 @@ dependencies = [
  "gtk",
  "jni 0.21.1",
  "notify-rust",
+ "objc2",
  "regex",
  "serde",
  "serde_json",

@@ -495,8 +495,27 @@ fn enable_media(window: &tauri::WebviewWindow) {
             fallback(false);
         }
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    screen_capture_off(window);
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     let _ = window;
+}
+
+/// Turns screen capture off in a window's WKWebView (see
+/// `wkwebview_capture`).
+#[cfg(target_os = "macos")]
+fn screen_capture_off(window: &tauri::WebviewWindow) {
+    let label = window.label().to_owned();
+    let attached = window.with_webview(move |webview| {
+        // SAFETY: Wry's WKWebView, on the main thread, where `with_webview`
+        // runs.
+        if let Err(why) = unsafe { crate::wkwebview_capture::screen_capture_off(webview.inner()) } {
+            eprintln!("screen capture stays to WebKit in the {label} window: {why}");
+        }
+    });
+    if let Err(err) = attached {
+        eprintln!("failed to turn screen capture off: {err}");
+    }
 }
 
 /// Answers the main window's requests for the microphone, the camera and the
@@ -1250,7 +1269,7 @@ fn open_private_window(
 
 /// WebView2 puts no screen capture to the permission handler: the private
 /// window's are cancelled by one of their own, and a window that cannot
-/// have it closes.
+/// have it closes. On macOS screen capture is turned off in it.
 fn deny_screen(window: &tauri::WebviewWindow) {
     #[cfg(windows)]
     {
@@ -1268,7 +1287,9 @@ fn deny_screen(window: &tauri::WebviewWindow) {
             let _ = window.destroy();
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    screen_capture_off(window);
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = window;
 }
 

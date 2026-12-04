@@ -13,6 +13,8 @@ import { CallControlState } from './CallControlState';
 import { CallErrorReason, CallTeardown } from './CallTeardown';
 import { CallBridge, WidgetActionEvent, WidgetMessage } from './CallBridge';
 import { FrameJoins } from './FrameJoins';
+import { isDesktopApp } from '../../utils/desktop';
+import { isMacOS } from '../../utils/user-agent';
 
 /** The widget's ID; the bridge and the driver only take messages that carry it. */
 const WIDGET_ID = 'call-embed';
@@ -41,9 +43,21 @@ export type CallEmbedOptions = {
   launch?: string;
 };
 
-/** Whether this browser can share the screen (Android's WebView cannot). */
+/**
+ * Whether a call offers to share the screen: where the engine can (Android's
+ * WebView cannot), but not in the macOS app, whose shell turns WKWebView's
+ * screen capture off, or cannot say it keeps it to a call
+ * (`src-tauri/src/wkwebview_capture.rs`).
+ */
+export const offersScreenSharing = (engineCan: boolean, macApp: boolean): boolean =>
+  engineCan && !macApp;
+
 const canShareScreen = (): boolean =>
-  typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+  offersScreenSharing(
+    typeof navigator !== 'undefined' &&
+      typeof navigator.mediaDevices?.getDisplayMedia === 'function',
+    isDesktopApp() && isMacOS()
+  );
 
 /**
  * Element Call's own log store. It starts at load, whatever its URL says, and

@@ -14,6 +14,8 @@ mod menu;
 mod update;
 #[cfg(windows)]
 mod webview2_capture;
+#[cfg(target_os = "macos")]
+mod wkwebview_capture;
 
 #[cfg(all(desktop, not(debug_assertions)))]
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};

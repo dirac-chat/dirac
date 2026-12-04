@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CallEmbed } from './CallEmbed';
+import { CallEmbed, offersScreenSharing } from './CallEmbed';
 import { FrameJoins, joinMeaning } from './FrameJoins';
 import { ElementCallIntent } from './types';
 
@@ -50,4 +50,10 @@ test('a join the frame ignored or passed on never counts as joined', () => {
   failed.failed = true;
   assert.equal(failed.join(), 'reconnect');
   assert.equal(failed.joined, false);
+});
+
+test('the macOS app offers no screen sharing, whatever its engine has', () => {
+  assert.equal(offersScreenSharing(true, false), true);
+  assert.equal(offersScreenSharing(false, false), false);
+  assert.equal(offersScreenSharing(true, true), false);
 });
