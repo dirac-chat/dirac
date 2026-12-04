@@ -1580,20 +1580,25 @@ impl Inner {
                 )));
             }
         };
-        // A stream ends when the account logs out, so nothing keeps the
-        // client and its stores open after that.
+        // A stream ends when the session it runs on does, so nothing keeps
+        // the client and its stores open after that: when the account logs
+        // out, and when another sign-in took its place, also one the phase
+        // shows straight after this one.
         let mut phase = self.phase.subscribe();
         let logged_out = async {
-            while matches!(*phase.borrow_and_update(), Phase::Active(_)) {
+            while matches!(&*phase.borrow_and_update(), Phase::Active(now) if Arc::ptr_eq(now, active))
+            {
                 if phase.changed().await.is_err() {
                     break;
                 }
             }
         };
         pin_mut!(run, logged_out);
-        match select(run, logged_out).await {
-            Either::Left((result, _)) => result,
-            Either::Right(_) => Err(BackendError::new(ErrorCode::Cancelled, "logged out")),
+        // The end is looked at first: a stream whose session is over sends
+        // nothing more, even what it has ready.
+        match select(logged_out, run).await {
+            Either::Left(_) => Err(BackendError::new(ErrorCode::Cancelled, "logged out")),
+            Either::Right((result, _)) => result,
         }
     }
 }

@@ -4048,6 +4048,44 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A stream runs on the session it was opened on, and ends once that
+    /// session does: also when the account shows another sign-in straight
+    /// after it, without a phase between them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stream_ends_with_its_session_even_when_another_follows_at_once() {
+        let (account, _active, dir, _log) = signed_in(|_| None).await;
+        let (_other, next, other_dir, _other_log) = signed_in(|_| None).await;
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let conn = Connection::new(Arc::new(move |down| {
+            let _ = sent.send(down);
+        }));
+        account.subscribe(
+            &conn,
+            7,
+            dirac_protocol::Subscribe::SessionStream(Default::default()),
+        );
+        // Open: its first value arrived.
+        let first = tokio::time::timeout(WAIT, received.recv())
+            .await
+            .expect("the stream sends its value");
+        assert!(!matches!(first, Some(Down::End { .. })), "{first:?}");
+
+        account.inner.phase.send_replace(Phase::Active(next));
+        let ended = tokio::time::timeout(WAIT, async {
+            loop {
+                if let Some(Down::End { sub, error }) = received.recv().await {
+                    break (sub, error);
+                }
+            }
+        })
+        .await
+        .expect("the stream ends with its session");
+        assert_eq!(ended.0, 7);
+        assert_eq!(ended.1.code, ErrorCode::Cancelled);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other_dir);
+    }
+
     /// A cleanup deletes what its own sign-in stored, and nothing of a
     /// later one, nor anything a damaged record names.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
