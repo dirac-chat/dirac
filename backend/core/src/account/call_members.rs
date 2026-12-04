@@ -462,6 +462,44 @@ mod tests {
     }
 
     #[test]
+    fn the_widget_is_given_a_membership_only_as_the_call_has_it() {
+        let key = format!("_{ALICE}_PHONE_m.call");
+        let current = session(ALICE, &key, "PHONE");
+        let devices = call_devices(std::slice::from_ref(&current), everyone);
+        // The membership in the call, as it is.
+        assert_eq!(projected(current.clone(), &devices, everyone), current);
+        // An earlier event under the same key, as a read of history gives
+        // it, is not the call's.
+        let mut earlier = current.clone();
+        earlier["event_id"] = json!("$earlier");
+        assert_eq!(projected(earlier, &devices, everyone)["content"], json!({}));
+        // Nor is a device's that is not in the call.
+        let stranger = session(BOB, &format!("_{BOB}_DESK_m.call"), "DESK");
+        assert_eq!(
+            projected(stranger, &devices, everyone)["content"],
+            json!({})
+        );
+        // Previous content is given only when it would count.
+        let mut kept = current.clone();
+        kept["unsigned"] = json!({ "prev_content": current["content"].clone() });
+        assert_eq!(
+            projected(kept, &devices, everyone)["unsigned"]["prev_content"],
+            current["content"]
+        );
+        let mut dropped = current.clone();
+        let mut other_device = current["content"].clone();
+        other_device["device_id"] = json!("OTHER");
+        dropped["unsigned"] = json!({ "prev_content": other_device });
+        assert_eq!(
+            projected(dropped, &devices, everyone)["unsigned"]["prev_content"],
+            json!({})
+        );
+        // Any other event as it is.
+        let topic = json!({ "type": "m.room.topic", "state_key": "", "content": { "topic": "x" } });
+        assert_eq!(projected(topic.clone(), &devices, everyone), topic);
+    }
+
+    #[test]
     fn a_device_whose_service_address_takes_no_endpoint_is_not_in_the_call() {
         let with = |key: &str, address: &str| {
             let mut event = session(ALICE, &format!("_{ALICE}_PHONE_m.call"), "PHONE");
