@@ -141,8 +141,9 @@ export const restoreRoomInputDraftAtom = atom(
 /** Discard an account's drafts when its session is removed. */
 export const clearRoomInputDrafts = (store: ReturnType<typeof createStore>, account: string) => {
   const prefix = accountDraftPrefix(account);
-  for (const key of roomIdToUploadItemsAtomFamily.getParams()) {
-    if (!key.startsWith(prefix)) continue;
+  const owned = (keys: Iterable<string>) =>
+    Array.from(keys).filter((key) => key.startsWith(prefix));
+  owned(roomIdToUploadItemsAtomFamily.getParams()).forEach((key) => {
     const itemsAtom = roomIdToUploadItemsAtomFamily(key);
     const items = store.get(itemsAtom);
     items.forEach(({ file }) => {
@@ -152,17 +153,13 @@ export const clearRoomInputDrafts = (store: ReturnType<typeof createStore>, acco
     });
     store.set(itemsAtom, { type: 'DELETE', item: items });
     roomIdToUploadItemsAtomFamily.remove(key);
-  }
-  for (const key of roomIdToMsgDraftAtomFamily.getParams()) {
-    if (key.startsWith(prefix)) {
-      store.set(roomIdToMsgDraftAtomFamily(key), []);
-      roomIdToMsgDraftAtomFamily.remove(key);
-    }
-  }
-  for (const key of roomIdToReplyDraftAtomFamily.getParams()) {
-    if (key.startsWith(prefix)) {
-      store.set(roomIdToReplyDraftAtomFamily(key), undefined);
-      roomIdToReplyDraftAtomFamily.remove(key);
-    }
-  }
+  });
+  owned(roomIdToMsgDraftAtomFamily.getParams()).forEach((key) => {
+    store.set(roomIdToMsgDraftAtomFamily(key), []);
+    roomIdToMsgDraftAtomFamily.remove(key);
+  });
+  owned(roomIdToReplyDraftAtomFamily.getParams()).forEach((key) => {
+    store.set(roomIdToReplyDraftAtomFamily(key), undefined);
+    roomIdToReplyDraftAtomFamily.remove(key);
+  });
 };
