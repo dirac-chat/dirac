@@ -5323,20 +5323,23 @@ async fn the_member_list_follows_moderation() {
         }
     };
     if !listed.notifications.is_empty() || listed.next_token.is_some() {
-        let bodies: Vec<&str> = listed
+        // Only this test's two rooms: the accounts are shared with other
+        // tests, whose rooms may be listed too.
+        let ours: Vec<_> = listed
             .notifications
+            .iter()
+            .filter(|n| n.room_id == room_id || n.room_id == vault_id)
+            .collect();
+        let bodies: Vec<&str> = ours
             .iter()
             .filter_map(|n| n.event["content"]["body"].as_str())
             .collect();
         assert!(bodies.contains(&"anyone at the gate?"), "{bodies:?}");
         assert!(bodies.contains(&"the code is 4-2"), "{bodies:?}");
         assert!(
-            listed
-                .notifications
-                .iter()
+            ours.iter()
                 .all(|n| n.event["sender"] == grace.as_str() && n.sender_name.is_some()),
-            "{:?}",
-            listed.notifications
+            "{ours:?}"
         );
     }
 
