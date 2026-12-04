@@ -16,6 +16,9 @@ import { inAppUnavailable, ssoInApp } from '../../../utils/desktop';
 import { tellAlreadySignedIn } from '../../../utils/alreadySignedIn';
 import { finishSsoDeparture, leaveAuthHistory } from '../authHistory';
 import { accountSignedIn } from '../../../plugins/message-cache';
+import { pendingAccount, pendingAccountUsed, usableForLogin } from './pendingAccount';
+
+export { pendingAccount, pendingAccountUsed };
 
 export enum LoginError {
   ServerNotAllowed = 'ServerNotAllowed',
@@ -123,30 +126,6 @@ const toLoginFailure = (error: unknown): LoginFailure => {
   return new LoginFailure(LoginError.Unknown, undefined, error.message || undefined);
 };
 
-let pending: Promise<string> | undefined;
-
-/**
- * The pending account that logins run on. One is enough at a time: a login
- * that was started and abandoned is picked up again instead of piling up.
- */
-export const pendingAccount = (backend: AppBackend): Promise<string> => {
-  if (!pending) {
-    const existing = backend.accounts.all().find((account) => account.phase === 'pending');
-    pending = existing
-      ? Promise.resolve(existing.account)
-      : backend.client.request('accounts.beginLogin', {}).then((result) => result.account);
-    pending.catch(() => {
-      pending = undefined;
-    });
-  }
-  return pending;
-};
-
-/** The pending account became a signed-in one, by registering: the next login needs another. */
-export const pendingAccountUsed = () => {
-  pending = undefined;
-};
-
 /**
  * The pending account a login or registration runs on: the page's, unless
  * a login in another tab has used it up since. Then a fresh one, pointed at
@@ -158,8 +137,8 @@ export const usablePendingAccount = async (
   account: string,
   server: string
 ): Promise<string> => {
-  if (backend.accounts.get(account)?.phase === 'pending') return account;
-  pending = undefined;
+  if (usableForLogin(backend, account)) return account;
+  pendingAccountUsed();
   const fresh = await pendingAccount(backend);
   await backend.client.request('auth.discover', { server }, fresh);
   return fresh;
@@ -172,7 +151,7 @@ export const usablePendingAccount = async (
  */
 const loggedIn = (result: LoggedIn): LoggedIn => {
   if (!result.switched) {
-    pending = undefined;
+    pendingAccountUsed();
     // A new session: the texts of an account removed before are kept again.
     accountSignedIn(result.account);
   }
