@@ -20,6 +20,7 @@ use dirac_core::{
     AccountBackend, AppBackend, Connection, Emitter, Host, MediaSession,
     account::{Claim, Claims, wipe_stored},
     app::pending_key,
+    conn::{Beat, watched},
     host::{IndexFailure, Stores},
 };
 use dirac_index::model::{Op, Reply};
@@ -884,7 +885,10 @@ impl Worker {
                     (Role::Hub(hub), Scope::App) => {
                         let hub = hub.clone();
                         spawn(async move {
-                            let result = hub.request(request).await;
+                            let beat = Beat::new(conn.clone(), id);
+                            let result = watched(beat, None, hub.request(request))
+                                .await
+                                .unwrap_or_else(|| Err(BackendError::internal("given up")));
                             conn.respond(id, result);
                         });
                     }

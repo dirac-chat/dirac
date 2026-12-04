@@ -160,7 +160,11 @@ impl Backend {
                         let inner = self.inner.clone();
                         let conn = conn.clone();
                         spawn(async move {
-                            let result = inner.app_request(request).await;
+                            let beat = crate::conn::Beat::new(conn.clone(), id);
+                            let result =
+                                crate::conn::watched(beat, None, inner.app_request(request))
+                                    .await
+                                    .unwrap_or_else(|| Err(BackendError::internal("given up")));
                             conn.respond(id, result);
                         });
                     }

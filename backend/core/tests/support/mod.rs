@@ -373,6 +373,8 @@ impl Ui {
                 self.asks.retain(|ask| ask.0 != id);
                 self.unasked.push(id);
             }
+            // A command still at work: the tests wait by their own bounds.
+            Down::Working { .. } => {}
         }
     }
 

@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 16;
+export const PROTOCOL_VERSION = 17;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -18,6 +18,7 @@ export type Down =
   | { t: 'end'; sub: number; error: BackendError }
   | { t: 'ask'; id: number; req: number; kind: AskKind; data: unknown }
   | { t: 'unask'; id: number }
+  | { t: 'working'; id: number }
   | { t: 'event'; account?: string; kind: string; data: unknown };
 
 export type AskKind = keyof Asks;
@@ -382,7 +383,7 @@ export type EncryptionHold = "storage" | "finishing" | "notOn" | "refused";
  */
 export type EndedElsewhere = "answered" | "canceled" | "verified";
 
-export type ErrorCode = "matrix" | "network" | "certificate" | "insecure" | "redirected" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "storage" | "internal";
+export type ErrorCode = "matrix" | "network" | "certificate" | "insecure" | "redirected" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "storage" | "timeout" | "internal";
 
 export type EventAtParams = { roomId: string,
 /**

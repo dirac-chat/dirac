@@ -4,17 +4,28 @@
 
 use std::{
     collections::HashMap,
+    future::Future,
+    pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
+    task::{Context, Poll, Waker},
+    time::Duration,
 };
 
 use dirac_protocol::{BackendError, Down, ErrorCode, ask::AskDef};
+use futures_util::task::{ArcWake, AtomicWaker};
 use matrix_sdk::executor::JoinHandle;
+// The clock `matrix_sdk::sleep` keeps: Tokio's natively, which tests can
+// pause.
+#[cfg(target_family = "wasm")]
+use matrix_sdk::ruma::time::Instant;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::oneshot;
+#[cfg(not(target_family = "wasm"))]
+use tokio::time::Instant;
 
 /// Delivers a message to the UI. Must not block.
 #[cfg(not(target_family = "wasm"))]
@@ -242,6 +253,135 @@ impl Emitter {
     }
 }
 
+/// How often a command that gets on says so, at most (`Down::Working`).
+/// The UI's shortest bound on silence is many times this.
+pub const WORKING_EVERY: Duration = Duration::from_secs(5);
+
+/// Tells the UI that one command is still at work (`Down::Working`): each
+/// time it got on, if the last word about it is [`WORKING_EVERY`] old.
+pub struct Beat {
+    conn: Arc<Connection>,
+    id: u32,
+    /// When the command last got on, and when the UI last heard of it.
+    times: Mutex<(Instant, Instant)>,
+}
+
+impl Beat {
+    pub fn new(conn: Arc<Connection>, id: u32) -> Arc<Self> {
+        let now = Instant::now();
+        Arc::new(Self {
+            conn,
+            id,
+            times: Mutex::new((now, now)),
+        })
+    }
+
+    /// The command got on: woken by what it waited for, or by progress it
+    /// reports itself (an upload's).
+    pub fn got_on(&self) {
+        let now = Instant::now();
+        let tell = {
+            let mut times = self.times.lock().unwrap();
+            times.0 = now;
+            let tell = now.duration_since(times.1) >= WORKING_EVERY;
+            if tell {
+                times.1 = now;
+            }
+            tell
+        };
+        if tell {
+            self.conn.send(Down::Working { id: self.id });
+        }
+    }
+
+    /// How long ago the command last got on.
+    fn idle_for(&self) -> Duration {
+        Instant::now().duration_since(self.times.lock().unwrap().0)
+    }
+}
+
+/// Wakes a watched command, noting that what it waited for moved.
+struct Woken {
+    woken: AtomicBool,
+    outer: AtomicWaker,
+}
+
+impl ArcWake for Woken {
+    fn wake_by_ref(woken: &Arc<Self>) {
+        woken.woken.store(true, Ordering::Release);
+        woken.outer.wake();
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+type Timer = Pin<Box<dyn Future<Output = ()> + Send>>;
+#[cfg(target_family = "wasm")]
+type Timer = Pin<Box<dyn Future<Output = ()>>>;
+
+/// A command's future, watched ([`watched`]).
+pub struct Watched<F: Future> {
+    future: Pin<Box<F>>,
+    beat: Arc<Beat>,
+    woken: Arc<Woken>,
+    waker: Waker,
+    idle: Option<Duration>,
+    timer: Option<Timer>,
+}
+
+/// Runs a command's future, telling the UI it is still at work each time
+/// the future got on ([`Beat`]): only a future that was woken counts, not
+/// one that waits on something that never moves. With `idle`, a command
+/// that got nowhere for that long is given up: its future is dropped, with
+/// whatever it holds, and `None` is the outcome.
+pub fn watched<F: Future>(beat: Arc<Beat>, idle: Option<Duration>, future: F) -> Watched<F> {
+    let woken = Arc::new(Woken {
+        // Polled first, as a start.
+        woken: AtomicBool::new(true),
+        outer: AtomicWaker::new(),
+    });
+    Watched {
+        future: Box::pin(future),
+        beat,
+        waker: futures_util::task::waker(woken.clone()),
+        woken,
+        idle,
+        timer: None,
+    }
+}
+
+impl<F: Future> Future for Watched<F> {
+    type Output = Option<F::Output>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        this.woken.outer.register(cx.waker());
+        if this.woken.woken.swap(false, Ordering::AcqRel) {
+            let mut inner = Context::from_waker(&this.waker);
+            if let Poll::Ready(output) = this.future.as_mut().poll(&mut inner) {
+                return Poll::Ready(Some(output));
+            }
+            this.beat.got_on();
+        }
+        let Some(idle) = this.idle else {
+            return Poll::Pending;
+        };
+        loop {
+            let idle_for = this.beat.idle_for();
+            if idle_for >= idle {
+                return Poll::Ready(None);
+            }
+            let timer = this
+                .timer
+                .get_or_insert_with(|| Box::pin(matrix_sdk::sleep::sleep(idle - idle_for)));
+            match timer.as_mut().poll(cx) {
+                Poll::Pending => return Poll::Pending,
+                // Looked at again: the command may have got on meanwhile.
+                Poll::Ready(()) => this.timer = None,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -310,5 +450,70 @@ mod tests {
         };
         let (asked, ()) = tokio::join!(asking, answering);
         assert_eq!(asked.unwrap(), UiaAnswer::Dummy);
+    }
+
+    /// Drops itself into a flag, to tell that a future was let go of.
+    struct Dropped(Arc<AtomicBool>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_command_that_gets_on_says_so_every_few_seconds() {
+        let (conn, mut received) = connection();
+        let beat = Beat::new(conn.clone(), 9);
+        // Woken every second for twelve seconds.
+        let work = async {
+            for _ in 0..12 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            "done"
+        };
+        let outcome = watched(beat, Some(Duration::from_secs(3)), work).await;
+        assert_eq!(outcome, Some("done"));
+        let mut working = 0;
+        while let Ok(down) = received.try_recv() {
+            assert!(matches!(down, Down::Working { id: 9 }));
+            working += 1;
+        }
+        // At 5 s and at 10 s, and the idle bound never ran out.
+        assert_eq!(working, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_command_that_gets_nowhere_is_given_up_and_let_go_of() {
+        let (conn, mut received) = connection();
+        let beat = Beat::new(conn.clone(), 4);
+        let dropped = Arc::new(AtomicBool::new(false));
+        let holds = Dropped(dropped.clone());
+        let stuck = async move {
+            let _holds = holds;
+            std::future::pending::<()>().await;
+        };
+        let started = tokio::time::Instant::now();
+        let outcome = watched(beat, Some(Duration::from_secs(50)), stuck).await;
+        assert_eq!(outcome, None);
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_secs(50) && waited < Duration::from_secs(51));
+        assert!(dropped.load(Ordering::Acquire), "the stuck future was kept");
+        // A stuck command never says it is at work.
+        assert!(received.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_command_that_got_on_lately_is_not_given_up() {
+        let (conn, _received) = connection();
+        let beat = Beat::new(conn.clone(), 4);
+        // Silent for 40 s, then for 40 s again: never 50 s in a row.
+        let slow = async {
+            tokio::time::sleep(Duration::from_secs(40)).await;
+            tokio::time::sleep(Duration::from_secs(40)).await;
+            "done"
+        };
+        let outcome = watched(beat, Some(Duration::from_secs(50)), slow).await;
+        assert_eq!(outcome, Some("done"));
     }
 }
