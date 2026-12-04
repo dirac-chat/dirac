@@ -8,7 +8,7 @@ use matrix_sdk::{
     Room, RoomState,
     deserialized_responses::RawAnySyncOrStrippedState,
     room::Receipts,
-    ruma::{OwnedRoomId, events::StateEventType},
+    ruma::{OwnedEventId, OwnedRoomId, events::StateEventType},
 };
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
@@ -157,7 +157,18 @@ impl Active {
 
     pub(super) async fn mark_room_read(&self, params: MarkRoomReadParams) -> Result<()> {
         let room = self.room(&params.room_id)?;
-        mark_read(&room, params.private, params.main_only).await?;
+        // The threads with something unread that notifies, as the room's
+        // count found them: v1.9.3 marked those too from a room's own menu.
+        let notifying = match params.main_only {
+            true => None,
+            false => Some(self.book.get(&room, &self.rules()).await.notifying),
+        };
+        mark_read(
+            &room,
+            params.private,
+            notifying.as_deref().map(Vec::as_slice),
+        )
+        .await?;
         if room.is_marked_unread() {
             room.set_unread_flag(false)
                 .await
@@ -169,18 +180,23 @@ impl Active {
 
 /// Marks the room as read as v1.9.3 did: its read receipt (private or
 /// public) and its fully-read marker together on one event
-/// (`unread::read_target_of`; `main_only`: the room's own timeline only, as
-/// v1.9.3 marked a whole list of rooms), whatever the room's count says,
+/// (`unread::read_target_of`; `threads`: the threads considered, none when
+/// only the room's own timeline is, as v1.9.3 marked a whole list of
+/// rooms), whatever the room's count says,
 /// with nothing fetched first. A receipt for the room as a whole on a
 /// thread reply reads the threads up to it too; threaded receipts are not
 /// sent, since Continuwuity keeps one receipt per user and would let the
 /// last of them replace this one. A room of which this device has no event
 /// at all is left as it is, as v1.9.3 left it.
-pub(crate) async fn mark_read(room: &Room, private: bool, main_only: bool) -> Result<()> {
+pub(crate) async fn mark_read(
+    room: &Room,
+    private: bool,
+    threads: Option<&[OwnedEventId]>,
+) -> Result<()> {
     let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
         return Ok(());
     };
-    let Some(target) = unread::read_target_of(room, &cache, !main_only).await else {
+    let Some(target) = unread::read_target_of(room, &cache, threads).await else {
         return Ok(());
     };
     let receipts = Receipts::new().fully_read_marker(target.clone());

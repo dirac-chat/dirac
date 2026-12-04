@@ -320,7 +320,9 @@ async fn the_counts_stay_cheap_in_a_large_account() {
     );
 
     // A thousand unread messages that name the keyword, sent while the
-    // reader is away: it comes back to one gap, paged back once.
+    // reader is away: it comes back to one gap, and counts the messages it
+    // holds, with no history fetched (what the homeserver counted beyond
+    // them shows as the room's level says).
     let room_id = room_ids[1].clone();
     drop(ui);
     backend.shutdown().await;
@@ -344,7 +346,7 @@ async fn the_counts_stay_cheap_in_a_large_account() {
     .await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
     ui.wait(rooms, "the messages to count", |r| {
-        (unread(r, &room_id)?.2 as usize >= UNREAD).then_some(())
+        (unread(r, &room_id)?.0 > 0).then_some(())
     })
     .await;
     let mut times = Vec::new();

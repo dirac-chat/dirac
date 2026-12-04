@@ -66,10 +66,10 @@ use dirac_protocol::{
     RoomCreate, RoomEventAt, RoomFinishEncryption, RoomForget, RoomGetState, RoomGetStates,
     RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames,
     RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping, RoomShareHistory,
-    RoomStopMentions, RoomUnban, RoomVia, RoomWarm, RoomsListShown, SearchCount, SearchEmoji,
-    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
-    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit, TimelineEdit,
-    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    RoomStopMentions, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji, SearchForgetRoom,
+    SearchMessage, SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest,
+    Subscribe, TimelineCancel, TimelineCancelEdit, TimelineEdit, TimelineMarkRead,
+    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
     TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
     VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
     VerificationRequestUser, VerificationScan, VerificationStartSas,
@@ -274,18 +274,6 @@ impl Tasks {
             task.abort();
         }
     }
-
-    /// Tests: what can watch each task still kept.
-    #[cfg(test)]
-    pub(crate) fn watched(&self) -> Vec<tokio::task::AbortHandle> {
-        self.0
-            .lock()
-            .unwrap()
-            .running
-            .iter()
-            .map(JoinHandle::abort_handle)
-            .collect()
-    }
 }
 
 impl Active {
@@ -310,7 +298,6 @@ impl Active {
 
     fn stop_tasks(&self) {
         self.tasks.stop();
-        self.book.stop();
     }
 }
 
@@ -1204,10 +1191,6 @@ impl Inner {
             Request::RoomMarkRead(p) => op!(reply::<RoomMarkRead>(
                 self.active().await?.mark_room_read(p).await?
             )),
-            Request::RoomsListShown(_) => op!({
-                self.active().await?.book.pacer().list_shown();
-                reply::<RoomsListShown>(())
-            }),
             Request::RoomWarm(p) => op!(reply::<RoomWarm>(self.active().await?.warm(p).await?)),
             Request::RoomMentions(p) => op!(reply::<RoomMentions>(
                 self.active().await?.mentions(p).await?

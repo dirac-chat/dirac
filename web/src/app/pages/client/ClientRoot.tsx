@@ -23,7 +23,6 @@ import React, {
   useState,
 } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
-import { ListShownContext } from '../../hooks/useListShown';
 import { cancelPendingNavigation } from '../../hooks/useRoomNavigate';
 import {
   drawerAwareAllowOutsideClick,
@@ -38,7 +37,6 @@ import { useAppBackend } from '../../components/BackendLoader';
 import {
   AccountProvider,
   useAccount,
-  useCommand,
   useStreamItem,
   useStreamItems,
   useStreamSize,
@@ -213,48 +211,8 @@ function SessionEnded({ summary }: { summary: AccountSummary }) {
   );
 }
 
-/**
- * Tells the backend a room list is on screen, once per account, after a
- * list has painted a room (`useListShown`): not merely once the backend
- * reported the list loaded, which a page that shows no list (the inbox, the
- * settings) would say as well. Until a page says so, the backend keeps what
- * competes with the first list waiting: reading the stores for the unread
- * counts, readying rooms, fetching history.
- */
-function useListShownNotice(): () => void {
-  const command = useCommand();
-  // Another account's client remounts this: it says so again.
-  const said = useRef(false);
-  const pending = useRef<() => void>(undefined);
-  useEffect(
-    () => () => {
-      pending.current?.();
-    },
-    []
-  );
-  return useCallback(() => {
-    if (said.current) return;
-    said.current = true;
-    // After the next paint: the frame that shows the row, then a task.
-    let timer: number | undefined;
-    const frame = window.requestAnimationFrame(() => {
-      timer = window.setTimeout(() => {
-        pending.current = undefined;
-        command('rooms.listShown', {}).catch((error) => {
-          console.warn('[ClientRoot] Could not say the room list is shown:', error);
-        });
-      }, 0);
-    });
-    pending.current = () => {
-      window.cancelAnimationFrame(frame);
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
-  }, [command]);
-}
-
 function ClientSession({ children }: { children: ReactNode }) {
   const account = useAccount();
-  const listShown = useListShownNotice();
   // Another account's client remounts this, at the same address or not.
   useEffect(() => cancelPendingNavigation, []);
   // The text of deleted messages is kept again after the last account signed
@@ -292,10 +250,8 @@ function ClientSession({ children }: { children: ReactNode }) {
   }
   return (
     <MediaClientProvider value={mediaClient}>
-      <ListShownContext.Provider value={listShown}>
-        <SyncStatus />
-        {children}
-      </ListShownContext.Provider>
+      <SyncStatus />
+      {children}
     </MediaClientProvider>
   );
 }

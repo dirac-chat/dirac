@@ -16,7 +16,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     executor::spawn,
     ruma::{
-        OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
+        EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
         api::client::push::{delete_pushrule, set_pushrule, set_pushrule_enabled},
         events::{AnySyncTimelineEvent, GlobalAccountDataEventType},
         push::{
@@ -520,6 +520,25 @@ impl Active {
 
         let rules = self.rules();
         let mut notifications = Vec::new();
+        // What the homeserver says was read is read here too, whatever this
+        // device makes of the message (v1.9.3 remembered it): taken in first,
+        // before anything is left out of the page.
+        for item in response["notifications"].as_array().into_iter().flatten() {
+            if item["read"].as_bool() != Some(true) {
+                continue;
+            }
+            let room_id = item["room_id"]
+                .as_str()
+                .and_then(|id| RoomId::parse(id).ok());
+            let event_id = item["event"]["event_id"]
+                .as_str()
+                .and_then(|id| OwnedEventId::try_from(id).ok());
+            if let (Some(room_id), Some(event_id)) = (room_id, event_id)
+                && self.client.get_room(&room_id).is_some()
+            {
+                self.book.remember_read(&room_id, &event_id);
+            }
+        }
         for item in response["notifications"].as_array().into_iter().flatten() {
             let Some(room_id) = item["room_id"].as_str() else {
                 continue;
@@ -548,7 +567,26 @@ impl Active {
                 encrypted: room.encryption_state().is_encrypted(),
             };
             let ts = item["ts"].as_u64().unwrap_or(0);
-            let read = item["read"].as_bool().unwrap_or(false);
+            let read = item["read"].as_bool().unwrap_or(false) || {
+                // The homeserver says unread: so it is, unless the room's
+                // count says otherwise for this message.
+                let source = event["event_id"]
+                    .as_str()
+                    .and_then(|id| OwnedEventId::try_from(id).ok());
+                let relation = &event["content"]["m.relates_to"];
+                let root = (relation["rel_type"] == "m.thread")
+                    .then(|| relation["event_id"].as_str())
+                    .flatten()
+                    .and_then(|id| OwnedEventId::try_from(id).ok());
+                match source {
+                    Some(source) => {
+                        !self
+                            .may_be_unread(&room, &rules, &source, root.as_deref())
+                            .await
+                    }
+                    None => false,
+                }
+            };
             if event["type"] == ENCRYPTED && !read {
                 // Still sealed: nothing tells what it is, and v1.9.3 listed
                 // it only once it could be read. A read one is kept, so that
@@ -613,6 +651,28 @@ impl Active {
             notifications,
             next_token: response["next_token"].as_str().map(str::to_owned),
         })
+    }
+
+    /// Whether a message the homeserver's list says is unread (`source`, as
+    /// the list has it: `event`) may be: the room's count has it unread, or
+    /// it is not held here and no receipt held reads it. A room not counted
+    /// yet says nothing against the list.
+    async fn may_be_unread(
+        &self,
+        room: &Room,
+        rules: &std::sync::Arc<super::unread::Rules>,
+        source: &OwnedEventId,
+        root: Option<&EventId>,
+    ) -> bool {
+        let counting = self.book.get(room, rules).await;
+        if self.book.published(room.room_id()).is_none() {
+            return true;
+        }
+        let held = match crate::util::room_event_cache(room).await {
+            Some((cache, _handles)) => super::unread::holds(&cache, source).await,
+            None => false,
+        };
+        counting.may_be_unread(source, root, held)
     }
 
     /// An event of the homeserver's list as its message reads now: the
