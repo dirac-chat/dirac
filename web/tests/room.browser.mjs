@@ -255,6 +255,38 @@ const run = async (page) => {
     return leads;
   });
 
+  // A reaction with a custom emoji shows what the emoji is called, and joining
+  // it names the emoji the same way.
+  const partyEmoji = await friend.upload(png(32, [250, 200, 0]));
+  await friend.sendEvent(talk, 'm.reaction', {
+    'm.relates_to': { rel_type: 'm.annotation', event_id: morning, key: partyEmoji },
+    shortcode: 'party',
+  });
+  const party = message('morning').locator(`[data-reaction-key="${partyEmoji}"]`);
+  await party.waitFor(PATIENCE);
+  await eventually(() =>
+    party.evaluate(
+      (element) =>
+        element.querySelector('img[alt="party"]') !== null ||
+        element.textContent.includes(':party:')
+    )
+  );
+  await party.click();
+  await message('morning')
+    .locator(`[data-reaction-key="${partyEmoji}"][aria-pressed="true"]`)
+    .waitFor(PATIENCE);
+  await eventually(async () =>
+    (
+      await friend.latest(talk, 40)
+    ).some(
+      (event) =>
+        event.type === 'm.reaction' &&
+        event.sender === me.userId &&
+        event.content['m.relates_to']?.key === partyEmoji &&
+        event.content.shortcode === 'party'
+    )
+  );
+
   // Deleting a message removes it for everyone.
   await composer.click();
   await page.keyboard.type('ignore this one');
