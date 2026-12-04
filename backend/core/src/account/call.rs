@@ -260,6 +260,29 @@ async fn own_place(room: &matrix_sdk::Room) -> Option<String> {
     raw.get_field::<String>("event_id").ok().flatten()
 }
 
+/// The account's place in a call's room: the one it had when the call
+/// started. Some homeservers leave the account's own member event out of the
+/// sync, and it is fetched later (`reconcile::own_membership_task`): a call
+/// that started without it takes the first place read after.
+#[derive(Clone, Debug)]
+struct Place(Arc<Mutex<Option<String>>>);
+
+impl Place {
+    fn new(at_start: Option<String>) -> Self {
+        Self(Arc::new(Mutex::new(at_start)))
+    }
+
+    /// Whether `now` is still the call's place.
+    fn is(&self, now: Option<String>) -> bool {
+        let mut known = self.0.lock().unwrap();
+        if known.is_none() && now.is_some() {
+            *known = now;
+            return true;
+        }
+        *known == now
+    }
+}
+
 /// Whether the call `id` is the one this account runs, in a room it is
 /// still joined to with the member event it had when the call started
 /// (`place`): what every action of the call is checked for last, right
@@ -269,14 +292,14 @@ async fn still_running(
     calls: &Mutex<Option<Running>>,
     id: &str,
     room: &matrix_sdk::Room,
-    place: &Option<String>,
+    place: &Place,
 ) -> bool {
     let this_call = calls
         .lock()
         .unwrap()
         .as_ref()
         .is_some_and(|running| running.id == id);
-    this_call && room.state() == matrix_sdk::RoomState::Joined && own_place(room).await == *place
+    this_call && room.state() == matrix_sdk::RoomState::Joined && place.is(own_place(room).await)
 }
 
 /// Of the devices listed, those in the room's call now (`call_members`),
@@ -285,7 +308,7 @@ fn in_call_now(
     room: matrix_sdk::Room,
     calls: Arc<Mutex<Option<Running>>>,
     id: String,
-    place: Option<String>,
+    place: Place,
 ) -> matrix_sdk::widget::RecipientCheck {
     Arc::new(move |listed| {
         let (room, calls, id, place) = (room.clone(), calls.clone(), id.clone(), place.clone());
@@ -314,7 +337,7 @@ fn checked_when_run(
     room: matrix_sdk::Room,
     scope: Arc<Mutex<Scope>>,
     id: String,
-    place: Option<String>,
+    place: Place,
 ) -> ActionCheck {
     Arc::new(move |action| {
         let (active, room, scope, id, place) = (
@@ -406,7 +429,7 @@ impl Active {
             .map_err(|e| BackendError::bad_request(format!("the widget's address: {e}")))?;
 
         // The account's place in the room the call is bound to.
-        let place = own_place(&room).await;
+        let place = Place::new(own_place(&room).await);
         // Taken before anything is waited for, so that two connections that
         // start at once cannot both get it.
         let id = new_call_id();
@@ -1213,6 +1236,23 @@ impl CapabilitiesProvider for Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_not_known_at_the_start_is_the_first_read_after() {
+        let late = Place::new(None);
+        assert!(late.is(None));
+        // The account's own member event came in after the call started.
+        assert!(late.is(Some("$join".to_owned())));
+        assert!(late.is(Some("$join".to_owned())));
+        // A leave and a join again since.
+        assert!(!late.is(Some("$again".to_owned())));
+        assert!(!late.is(None));
+
+        let known = Place::new(Some("$join".to_owned()));
+        assert!(known.is(Some("$join".to_owned())));
+        assert!(!known.is(Some("$again".to_owned())));
+        assert!(!known.is(None));
+    }
 
     #[tokio::test]
     async fn a_call_runs_few_requests_at_once_and_ends_them_with_it() {

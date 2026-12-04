@@ -14371,6 +14371,17 @@ async fn a_call_ends_with_the_accounts_place_in_its_room() {
         (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
     })
     .await;
+    // Someone else stays in the room: a homeserver whose last member left
+    // a room cannot join it again.
+    let bob = login(&mut ui, &homeserver, &accounts[1]).await;
+    ui.request::<p::RoomJoin>(
+        Some(&bob),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
     let raw = |method: &str, path: String, body: Value| RawRequestParams {
         method: method.to_owned(),
         path,
@@ -14432,11 +14443,28 @@ async fn a_call_ends_with_the_accounts_place_in_its_room() {
             ui.request::<p::RawRequest>(Some(&alice), raw("POST", join.clone(), json!({})))
                 .await;
         }
-        let ended = ui
-            .until("the call to end with its place", |ui| {
-                ui.replica(call).ended.clone()
-            })
+        // Checked as the UI checks the room on screen, half a minute after
+        // each answer: some homeservers never sync a leave.
+        let what = format!("the call to end with its place (joined again: {rejoin})");
+        let mut found = None;
+        for _ in 0..4 {
+            let next = std::time::Duration::from_secs(31);
+            if let Ok(ended) =
+                tokio::time::timeout(next, ui.until(&what, |ui| ui.replica(call).ended.clone()))
+                    .await
+            {
+                found = Some(ended);
+                break;
+            }
+            ui.request::<p::RoomCheckMembership>(
+                Some(&alice),
+                RoomParams {
+                    room_id: room_id.clone(),
+                },
+            )
             .await;
+        }
+        let ended = found.unwrap_or_else(|| panic!("timed out waiting for {what}"));
         assert!(
             ended.message.contains("no longer in the call's room"),
             "{ended:?}"
