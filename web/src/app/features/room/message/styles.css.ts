@@ -1,11 +1,9 @@
-import { style } from '@vanilla-extract/css';
+import { keyframes, style } from '@vanilla-extract/css';
 import { DefaultReset, FocusOutline, color, config, toRem } from 'folds';
 
 // Gate for the hover-revealed message toolbar: desktop viewport with a real
-// (non-touch) pointer that supports hover. Shared between this file's CSS
-// hover/keyboard-focus reveal rules and the `useMediaQuery` check in
-// Message.tsx that decides whether a hover/focus event is allowed to mount
-// the toolbar in the first place — both must agree on the same breakpoint.
+// (non-touch) pointer that supports hover. The CSS reveal rules and the
+// mount check in Message.tsx share this breakpoint.
 export const MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY =
   '(min-width: 751px) and (hover: hover) and (pointer: fine)';
 
@@ -29,6 +27,28 @@ export const MessageBase = style({
 });
 export const MessageBaseBubbleCollapsed = style({
   paddingTop: 0,
+});
+
+// Signal the first CSS hover even if layout changes under a stationary pointer
+// and no pointerenter reaches React. The invisible pseudo-element lets the
+// message's own highlight animation run independently.
+export const MessageToolbarHover = keyframes({
+  from: { opacity: 0 },
+  to: { opacity: 0 },
+});
+export const MessageToolbarPending = style({
+  '@media': {
+    [MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY]: {
+      selectors: {
+        '&:hover::after': {
+          content: '""',
+          position: 'absolute',
+          pointerEvents: 'none',
+          animation: `${MessageToolbarHover} 1ms`,
+        },
+      },
+    },
+  },
 });
 
 export const MessageOptionsBase = style([

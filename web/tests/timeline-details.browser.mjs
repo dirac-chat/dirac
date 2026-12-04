@@ -399,8 +399,9 @@ const run = async (page) => {
     await friend.send(far, `earlier filler ${index}`);
   }
   const old = await friend.send(far, 'long ago');
+  const belowOld = await friend.send(far, 'below the linked message');
   let farLatest;
-  for (let index = 1; index <= 24; index += 1) {
+  for (let index = 2; index <= 24; index += 1) {
     // eslint-disable-next-line no-await-in-loop
     farLatest = await friend.send(far, `far filler ${index}`);
   }
@@ -411,23 +412,26 @@ const run = async (page) => {
   await page.mouse.move(pointer.x, pointer.y);
   // Reproduce a browser that updates CSS hover after scrolling without
   // delivering a pointer enter to React. Keep the pointer still as we jump.
-  const suppressEnter = await page.evaluateHandle((eventId) => {
-    const controller = new AbortController();
-    // React can synthesize an enter from both sides of a pointer transition.
-    const suppress = (event) => {
-      const entered = event.type.endsWith('over') ? event.target : event.relatedTarget;
-      if (
-        entered instanceof Element &&
-        entered.closest('[data-message-id]')?.getAttribute('data-message-id') === eventId
-      ) {
-        event.stopPropagation();
+  const suppressEnter = await page.evaluateHandle(
+    (eventIds) => {
+      const controller = new AbortController();
+      // React can synthesize an enter from both sides of a pointer transition.
+      const suppress = (event) => {
+        const entered = event.type.endsWith('over') ? event.target : event.relatedTarget;
+        if (
+          entered instanceof Element &&
+          eventIds.includes(entered.closest('[data-message-id]')?.getAttribute('data-message-id'))
+        ) {
+          event.stopPropagation();
+        }
+      };
+      for (const type of ['pointerover', 'pointerout', 'mouseover', 'mouseout']) {
+        document.addEventListener(type, suppress, { capture: true, signal: controller.signal });
       }
-    };
-    for (const type of ['pointerover', 'pointerout', 'mouseover', 'mouseout']) {
-      document.addEventListener(type, suppress, { capture: true, signal: controller.signal });
-    }
-    return controller;
-  }, old);
+      return controller;
+    },
+    [old, belowOld]
+  );
   await page.goto(linkTo(old, far));
   const linked = message('long ago');
   await timeline
@@ -435,6 +439,18 @@ const run = async (page) => {
     .filter({ hasText: 'long ago' })
     .waitFor(PATIENCE);
   await linked.getByRole('button', { name: 'Message options' }).waitFor({ timeout: 10_000 });
+
+  // Scroll a regular, untouched message under that same stationary pointer.
+  const below = timeline.locator(`[data-message-id="${belowOld}"]`);
+  const belowBox = await below.boundingBox();
+  assert.ok(belowBox);
+  assert.equal(await below.locator('button[aria-label="Message options"]').count(), 0);
+  await timeline.evaluate((scroll, distance) => {
+    scroll.scrollBy({ top: distance, behavior: 'instant' });
+  }, belowBox.y + belowBox.height / 2 - pointer.y);
+  await timeline.locator(`[data-message-id="${belowOld}"]:hover`).waitFor(PATIENCE);
+  await below.getByRole('button', { name: 'Message options' }).waitFor({ timeout: 10_000 });
+
   await suppressEnter.evaluate((controller) => controller.abort());
   await openMenu(linked, 'Read Receipts', seenBy);
   await Promise.all([friend, reader].map((account) => inList(account).waitFor(PATIENCE)));

@@ -99,7 +99,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - After you sign in, the room list no longer waits while the latest messages of your most recently active rooms load. On some homeservers this held the list back by several seconds, about one sign-in in three.
 - Find Rooms updates its results when you switch between room (`#`), space (`*`), and direct chat (`@`) search. Pressing Enter opens a result only when it matches the current search.
 - Links to messages, including older thread replies and messages in an upgraded room's predecessor, scroll the message into view. Back and Forward restore the selected message within a room.
-- Message options appear when a link places its message under the pointer.
+- Message options appear when a message moves under the pointer, including after scrolling or opening a link.
 - On phones, opening the old or replacement room from Settings closes Settings before going to that room.
 - The Members page in room and space settings shows the room or space members again.
 - Dirac restores each account's last room or event when it starts or when you sign out of another account. Switching accounts keeps unsent drafts and Android shares separate.

@@ -899,7 +899,7 @@ export const Message = as<'div', MessageProps>(
       !!edit && !!onEditId && !(screenSize === ScreenSize.Mobile || mobileOrTablet());
 
     const autoRevealToolbar = useMediaQuery(css.MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY);
-    // Latch the toolbar on the first hover, keyboard focus, or link jump.
+    // Latch the toolbar on the first CSS hover or keyboard focus.
     // MessageOptionsBase then stays mounted for the row's lifetime and
     // CSS alone (hover/keyboard-focus rules in
     // styles.css.ts, gated by the same media query as `autoRevealToolbar`)
@@ -908,28 +908,18 @@ export const Message = as<'div', MessageProps>(
     const [everInteracted, setEverInteracted] = useState(false);
     const touchAutoRevealBlockRef = useRef(false);
     const touchAutoRevealTimeoutRef = useRef<number>(undefined);
-    const handleAutoRevealChange = useCallback(
-      (nextHover: boolean) => {
-        if (touchAutoRevealBlockRef.current) return;
-        if (nextHover && autoRevealToolbar) setEverInteracted(true);
-      },
-      [autoRevealToolbar]
-    );
+    const revealToolbar = useCallback(() => {
+      if (autoRevealToolbar && !touchAutoRevealBlockRef.current) setEverInteracted(true);
+    }, [autoRevealToolbar]);
     // Whether the pointer is on the message, for the toolbar's reactions
     // alone: kept out of this component's state, so that moving over rows
     // re-renders none of them.
     const pointerOn = useMemo(createFlag, []);
-    const { hoverProps } = useHover({
-      onHoverChange: (hovered) => {
-        pointerOn.set(hovered);
-        handleAutoRevealChange(hovered);
-      },
-    });
+    const { hoverProps } = useHover({ onHoverChange: pointerOn.set });
     const { focusProps, isFocusVisible } = useFocusRing({ within: true });
     useEffect(() => {
-      // A linked message can land under a resting pointer without an enter event.
-      handleAutoRevealChange(isFocusVisible || highlight);
-    }, [handleAutoRevealChange, highlight, isFocusVisible]);
+      if (isFocusVisible) revealToolbar();
+    }, [isFocusVisible, revealToolbar]);
     const [menuAnchor, setMenuAnchor] = useState<RectCords>();
     const [emojiBoardAnchor, setEmojiBoardAnchor] = useState<RectCords>();
 
@@ -1141,6 +1131,7 @@ export const Message = as<'div', MessageProps>(
       <MessageBase
         className={classNames(css.MessageBase, className, {
           [css.MessageBaseBubbleCollapsed]: messageLayout === MessageLayout.Bubble && collapse,
+          [css.MessageToolbarPending]: !everInteracted,
         })}
         tabIndex={0}
         space={messageSpacing}
@@ -1153,6 +1144,15 @@ export const Message = as<'div', MessageProps>(
         {...props}
         {...hoverProps}
         {...focusProps}
+        onAnimationStart={(event) => {
+          props.onAnimationStart?.(event);
+          if (
+            event.target === event.currentTarget &&
+            event.animationName === css.MessageToolbarHover
+          ) {
+            revealToolbar();
+          }
+        }}
         data-keyboard-focus={isFocusVisible}
         onTouchStart={handleTouchStart}
         onDoubleClick={handleDoubleClick}
