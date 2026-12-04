@@ -5680,15 +5680,19 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
                 // The question about one room's membership. The search of
                 // the account's data for emoji journals is a sync request
                 // too, about no room, and may come before a case names one.
-                let about = {
+                let asked_about = {
                     let room = rule.room.lock().unwrap();
-                    !room.is_empty() && seen.query.contains(localpart(&room))
+                    (!room.is_empty() && seen.query.contains(localpart(&room)))
+                        .then(|| room.clone())
                 };
                 let (asks, answered, rule) = (asks.clone(), answered.clone(), rule.clone());
                 return Verdict::Later(Box::new(move |status, body| {
                     Box::pin(async move {
+                        // A late answer about the room an earlier case looked
+                        // for is not one about the room this case looks for.
+                        let room = rule.room.lock().unwrap().clone();
+                        let about = asked_about.is_some_and(|asked| asked == room);
                         if about {
-                            let room = rule.room.lock().unwrap().clone();
                             let place = ["join", "invite", "knock", "leave"]
                                 .into_iter()
                                 .find(|place| body["rooms"][place].get(&room).is_some())
