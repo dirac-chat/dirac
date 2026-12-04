@@ -996,8 +996,10 @@ pub(crate) async fn check_new_edit(
 /// notifications or highlights was positive. A thread was read up to the
 /// later of the account's receipt for the room as a whole, its own, and the
 /// account's own latest reply in it; a reply is after a receipt in the
-/// timeline's order where both are held, by time where one is not. Nothing
-/// is fetched.
+/// timeline's order where both are held, by time where one is not. Of the
+/// room's own latest event and the threads' latest ones, the target is the
+/// one with the latest time, the room's own on a tie, as v1.9.3 compared
+/// them. Nothing is fetched.
 pub(crate) async fn read_target_of(
     room: &Room,
     cache: &RoomEventCache,
@@ -1077,17 +1079,11 @@ pub(crate) async fn read_target_of(
             candidates.push((event_id.clone(), *ts));
         }
     }
-    // The newer by the timeline's order where both are held, by time where
-    // one is not (a local echo).
+    // Across timelines by time, as v1.9.3 did: the latest event of each
+    // timeline is found in its own order above.
     let mut latest = main;
     for (event_id, ts) in candidates {
-        let newer = match &latest {
-            None => true,
-            Some((newest, newest_ts)) => match (place.get(&event_id), place.get(newest)) {
-                (Some(candidate), Some(newest)) => candidate < newest,
-                _ => ts > *newest_ts,
-            },
-        };
+        let newer = latest.as_ref().is_none_or(|(_, newest_ts)| ts > *newest_ts);
         if newer {
             latest = Some((event_id, ts));
         }

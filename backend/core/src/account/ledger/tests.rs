@@ -3087,9 +3087,10 @@ async fn a_thread_read_before_the_homeserver_counts_it_shows_nothing_in_its_plac
 }
 
 /// Mark as Read, as v1.9.3 chose its target: a thread whose newest reply
-/// is the account's own was read with it, and gives no target; a reply
-/// after the room's own newest message in the timeline is the target even
-/// when its clock says it is older.
+/// is the account's own was read with it, and gives no target; between the
+/// room's own newest message and a thread's newest reply, the later by time
+/// is the target, the reply ordered after the message but stamped earlier
+/// not.
 #[tokio::test]
 async fn mark_room_read_goes_by_own_replies_and_by_the_timelines_order() {
     let mut lab = Lab::new().await;
@@ -3129,8 +3130,40 @@ async fn mark_room_read_goes_by_own_replies_and_by_the_timelines_order() {
         .unwrap();
     assert_eq!(
         lab.read_markers().await[1..],
-        [(json!("$late"), json!("$late"))]
+        [(json!("$main"), json!("$main"))]
     );
+    // And one stamped later: the target.
+    let next = lab.reply("$next", "$b");
+    lab.sync(vec![next], (1, 0)).await;
+    lab.count().await;
+    crate::account::spaces::mark_read(&lab.room(), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        lab.read_markers().await[2..],
+        [(json!("$next"), json!("$next"))]
+    );
+}
+
+/// A message of the room's own timeline after a reply the room was read up
+/// to counts, whatever its time says: the receipt is placed by the
+/// timeline's order, and a sender's clock behind the reply's hides nothing.
+#[tokio::test]
+async fn a_message_after_a_read_reply_counts_whatever_its_time() {
+    let mut lab = Lab::new().await;
+    let root = lab.message("$root");
+    let reply = lab.reply("$reply", "$root");
+    let receipt = lab.receipt("$reply", None);
+    lab.sync_with(vec![root, reply], (0, 0), None, Some(receipt))
+        .await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.why = Why::Nothing;
+    let mut late = lab.message("$late");
+    late["origin_server_ts"] = json!(1);
+    lab.sync_given(vec![late], json!({}), None, None).await;
+    assert_eq!(lab.count().await.counts, counts(1, 0));
+    lab.assert_never_back();
 }
 
 /// A marker on a thread reply with nothing of the room's own timeline held

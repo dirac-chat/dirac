@@ -2149,12 +2149,9 @@ impl Book {
         // The room's own timeline after the position.
         let mut found: Vec<Counted> = Vec::new();
         let mut edits: Vec<Edit> = Vec::new();
+        // The look ended at the first receipt it met, in the timeline's
+        // order: everything it holds is after that, whatever its time says.
         for entry in look.main {
-            if let Some(read) = on_reply
-                && entry.ts.is_none_or(|ts| ts <= read)
-            {
-                continue;
-            }
             match entry.tallied {
                 Tallied::Counts(counts) => {
                     if let Some(id) = entry.id {
