@@ -4,10 +4,20 @@ import { Box, Button, color, Icon, Icons, Spinner, Text } from 'folds';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useAlive } from '../../hooks/useAlive';
-import { allowCallsForMembers, listInSpace, NotListedError, Repairs } from './utils';
+import {
+  allowCallsForMembers,
+  CallsNotAllowedError,
+  listInSpace,
+  NotListedError,
+  Repairs,
+  Unresolved,
+} from './utils';
 
-/** Rooms created after their form was closed that their space did not take. */
-export const unlistedRoomsAtom = atom<NotListedError[]>([]);
+/**
+ * Rooms whose form was closed with a repair left: their space did not take
+ * them, or their members could not be let into their calls.
+ */
+export const unlistedRoomsAtom = atom<Unresolved[]>([]);
 
 /**
  * Says that a room was created but is not in its space, and lists it there
@@ -31,7 +41,7 @@ export function NotListedNotice({
   busy = false,
   onBusy,
 }: {
-  error: NotListedError;
+  error: Unresolved;
   onListed: (roomId: string) => void;
   withCalls?: boolean;
   repairs?: Repairs;
@@ -41,12 +51,18 @@ export function NotListedNotice({
   const command = useCommand();
   const userId = useAccount();
   const alive = useAlive();
+  const unlisted = error instanceof NotListedError;
   const own = useMemo(
-    () => new Repairs({ listing: true, calls: withCalls && error.callsError !== undefined }),
+    () =>
+      new Repairs({
+        listing: error instanceof NotListedError,
+        calls:
+          error instanceof CallsNotAllowedError || (withCalls && error.callsError !== undefined),
+      }),
     [error, withCalls]
   );
   const repairs = shared ?? own;
-  const [listed, setListed] = useState(false);
+  const [listed, setListed] = useState(!unlisted);
   const [callsDone, setCallsDone] = useState(!repairs.needs('calls') || !withCalls);
   const [running, setRunning] = useState(false);
   const run = useCallback(
@@ -55,11 +71,15 @@ export function NotListedNotice({
       setRunning(true);
       onBusy?.(true);
       let succeeded = false;
+      let failure: unknown;
       try {
         await work();
         succeeded = true;
+      } catch (thrown) {
+        failure = thrown;
+        throw thrown;
       } finally {
-        const open = repairs.end(repair, succeeded);
+        const open = repairs.end(repair, succeeded, failure);
         onBusy?.(false);
         if (alive()) {
           setRunning(false);
@@ -73,7 +93,12 @@ export function NotListedNotice({
   );
   const [state, list] = useAsyncCallback(
     useCallback(
-      () => run('listing', () => listInSpace(command, error.parentId, error.roomId, userId)),
+      () =>
+        run('listing', async () => {
+          if (error instanceof NotListedError) {
+            await listInSpace(command, error.parentId, error.roomId, userId);
+          }
+        }),
       [run, command, error, userId]
     )
   );

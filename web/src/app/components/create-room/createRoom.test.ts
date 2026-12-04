@@ -4,7 +4,15 @@ import { readFileSync } from 'node:fs';
 import { BackendError } from '../../../backend/client';
 import type { RunCommand } from '../../../backend/hooks';
 import { CreateRoomAccess } from './types';
-import { createRoom, keepUnlisted, listInSpace, NotListedError, Repairs } from './utils';
+import {
+  CallsNotAllowedError,
+  createRoom,
+  keepUnlisted,
+  listInSpace,
+  NotListedError,
+  Repairs,
+  Unresolved,
+} from './utils';
 
 type Call = { method: string; params: Record<string, unknown> };
 
@@ -86,7 +94,7 @@ test('listing it again leaves a link someone already made as it is', async () =>
 
 test('a room left out of its space after its form was closed is kept for the lobby', () => {
   const failure = new NotListedError('!new', '!guild', new Error('M_FORBIDDEN'));
-  const kept: NotListedError[] = [];
+  const kept: Unresolved[] = [];
   keepUnlisted(failure, true, (error) => kept.push(error));
   keepUnlisted(new Error('M_FORBIDDEN'), false, (error) => kept.push(error));
   assert.equal(kept.length, 0);
@@ -129,4 +137,114 @@ test('a created room s repairs run one at a time, and a failed one stays to do',
   assert.equal(notice.match(/disabled=\{running \|\| busy\}/g)?.length, 2);
   const lobby = readFileSync(new URL('../../features/lobby/Lobby.tsx', import.meta.url), 'utf8');
   assert.match(lobby, /onListed=\{dropUnlisted\}\s*withCalls/);
+});
+
+test('a closed form hands the lobby only what is left, with its latest failure', () => {
+  const room = {
+    roomId: '!new',
+    parentId: '!guild',
+    listingError: new Error('M_FORBIDDEN'),
+    callsError: new Error('M_FORBIDDEN calls'),
+  };
+  // Closed with both left: one notice for both, as the form last showed them.
+  const kept: Unresolved[] = [];
+  const both = new Repairs({ listing: true, calls: true }, room);
+  both.begin('calls');
+  both.end('calls', false, new Error('M_LIMIT_EXCEEDED'));
+  both.close((left) => kept.push(left));
+  assert.equal(kept.length, 1);
+  assert.ok(kept[0] instanceof NotListedError);
+  assert.equal(kept[0].callsError?.message, 'M_LIMIT_EXCEEDED');
+  both.close((left) => kept.push(left));
+  assert.equal(kept.length, 1, 'once');
+
+  // Listed again, then closed: the calls repair alone.
+  const calls: Unresolved[] = [];
+  const listed = new Repairs({ listing: true, calls: true }, room);
+  listed.begin('listing');
+  listed.end('listing', true);
+  listed.close((left) => calls.push(left));
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0] instanceof CallsNotAllowedError);
+  assert.equal(calls[0].parentId, '!guild');
+  assert.equal(calls[0].callsError.message, 'M_FORBIDDEN calls');
+
+  // Nothing left: nothing handed on.
+  const none: Unresolved[] = [];
+  const done = new Repairs({ listing: false, calls: true }, room);
+  done.begin('calls');
+  done.end('calls', true);
+  done.close((left) => none.push(left));
+  assert.deepEqual(none, []);
+});
+
+test('a repair that runs when the form closes is handed on with its result, in either order', async () => {
+  const room = { roomId: '!new', parentId: '!guild', callsError: new Error('first') };
+  const held = () => {
+    let settle!: (ok: boolean) => void;
+    const result = new Promise<boolean>((resolve) => {
+      settle = resolve;
+    });
+    return { result, settle };
+  };
+  // The calls repair runs, the form closes, and the repair fails after: the
+  // lobby gets that failure.
+  const failsAfter = async (order: 'close first' | 'result first') => {
+    const kept: Unresolved[] = [];
+    const repairs = new Repairs({ listing: false, calls: true }, room);
+    assert.ok(repairs.begin('calls'));
+    const { result, settle } = held();
+    const running = result.then((ok) =>
+      repairs.end('calls', ok, ok ? undefined : new Error('after close'))
+    );
+    if (order === 'close first') {
+      repairs.close((left) => kept.push(left));
+      assert.deepEqual(kept, [], 'nothing while it runs');
+      settle(false);
+      await running;
+    } else {
+      settle(false);
+      await running;
+      repairs.close((left) => kept.push(left));
+    }
+    assert.equal(kept.length, 1, order);
+    assert.ok(kept[0] instanceof CallsNotAllowedError);
+    assert.equal(kept[0].callsError.message, 'after close');
+  };
+  await failsAfter('close first');
+  await failsAfter('result first');
+  // One that succeeds after the close leaves nothing.
+  const kept: Unresolved[] = [];
+  const repairs = new Repairs({ listing: false, calls: true }, room);
+  repairs.begin('calls');
+  const { result, settle } = held();
+  const running = result.then((ok) => repairs.end('calls', ok));
+  repairs.close((left) => kept.push(left));
+  settle(true);
+  await running;
+  assert.deepEqual(kept, []);
+  // Both buttons: the listing runs, calls cannot start, the form closes and
+  // the listing succeeds: the calls repair goes on in the lobby.
+  const both: Unresolved[] = [];
+  const two = new Repairs({ listing: true, calls: true }, { ...room, listingError: 'x' });
+  assert.ok(two.begin('listing'));
+  assert.equal(two.begin('calls'), false);
+  two.close((left) => both.push(left));
+  two.end('listing', true);
+  assert.equal(both.length, 1);
+  assert.ok(both[0] instanceof CallsNotAllowedError);
+  // The form closes its repairs when it goes, and a room created after it
+  // closed with only its calls left is kept too.
+  const form = readFileSync(
+    new URL('../../features/create-room/CreateRoom.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.match(
+    form,
+    /useEffect\(\(\) => \(\) => repairsRef\.current\?\.close\(keepForLobby\), \[keepForLobby\]\)/
+  );
+  assert.match(
+    form,
+    /if \(callsError\) keepForLobby\(new CallsNotAllowedError\(roomId, space, callsError\)\)/
+  );
 });

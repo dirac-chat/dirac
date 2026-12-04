@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { FormEventHandler, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -30,11 +30,13 @@ import { useCapabilities } from '../../hooks/useCapabilities';
 import { useAlive } from '../../hooks/useAlive';
 import { ErrorCode } from '../../cs-errorcode';
 import {
+  CallsNotAllowedError,
   keepUnlisted,
   NotListedError,
   NotListedNotice,
   Repairs,
   unlistedRoomsAtom,
+  Unresolved,
   AdditionalCreatorInput,
   allowCallsForMembers,
   createRoom,
@@ -84,7 +86,7 @@ export function CreateRoomForm({
   const alive = useAlive();
   const setUnlisted = useSetAtom(unlistedRoomsAtom);
   const keepForLobby = useCallback(
-    (failure: NotListedError) => setUnlisted((kept) => [...kept, failure]),
+    (failure: Unresolved) => setUnlisted((kept) => [...kept, failure]),
     [setUnlisted]
   );
 
@@ -144,10 +146,23 @@ export function CreateRoomForm({
   const repairs = useMemo(
     () =>
       error instanceof NotListedError
-        ? new Repairs({ listing: true, calls: error.callsError !== undefined })
+        ? new Repairs(
+            { listing: true, calls: error.callsError !== undefined },
+            {
+              roomId: error.roomId,
+              parentId: error.parentId,
+              listingError: error,
+              callsError: error.callsError,
+            }
+          )
         : callsOnly,
     [error, callsOnly]
   );
+  // Closing the form hands the lobby what is still left to repair, with its
+  // latest failure: at once, or when the repair running then ends.
+  const repairsRef = useRef(repairs);
+  repairsRef.current = repairs;
+  useEffect(() => () => repairsRef.current?.close(keepForLobby), [keepForLobby]);
   const disabled =
     createState.status === AsyncStatus.Loading ||
     error instanceof NotListedError ||
@@ -170,7 +185,7 @@ export function CreateRoomForm({
         }
       },
       (retryError: unknown) => {
-        room.end('calls', false);
+        room.end('calls', false, retryError);
         if (!alive()) return;
         setCallsRetrying(false);
         setCallsFailed({
@@ -221,9 +236,15 @@ export function CreateRoomForm({
       additionalCreators: allowAdditionalCreators ? additionalCreators : undefined,
     })
       .then(({ roomId, callsError }) => {
-        if (!alive()) return;
+        if (!alive()) {
+          // Created after the form closed: the lobby offers the calls repair.
+          if (callsError) keepForLobby(new CallsNotAllowedError(roomId, space, callsError));
+          return;
+        }
         if (callsError) {
-          setCallsOnly(new Repairs({ listing: false, calls: true }));
+          setCallsOnly(
+            new Repairs({ listing: false, calls: true }, { roomId, parentId: space, callsError })
+          );
           setCallsFailed({ roomId, message: callsError.message });
         } else onCreate?.(roomId);
       })
