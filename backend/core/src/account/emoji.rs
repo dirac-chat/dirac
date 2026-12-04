@@ -1560,8 +1560,9 @@ impl Active {
             .flatten()
     }
 
-    /// The key of the backup the account uses now, to write with: never one
-    /// that was turned off or replaced.
+    /// The key of the backup the account uses now, as far as this device
+    /// knows, to decide whether to write: never one that was turned off or
+    /// replaced.
     async fn write_key(&self) -> Option<BackupDecryptionKey> {
         self.client
             .encryption()
@@ -1679,9 +1680,18 @@ impl Active {
 
     /// Writes this device's journal to the account's data, under a type of
     /// its own, which no other device writes. `Ok(false)` when the account
-    /// has no backup whose key this device holds to encrypt it with.
+    /// has no backup whose key this device holds to encrypt it with: the
+    /// homeserver is asked first, since another device may have turned the
+    /// backup off or replaced it before this device learned it.
     async fn write_journal(&self) -> Result<bool> {
-        let Some(key) = self.write_key().await else {
+        let Some(key) = self
+            .client
+            .encryption()
+            .backups()
+            .confirmed_decryption_key()
+            .await
+            .context("asking for the current key backup")?
+        else {
             return Ok(false);
         };
         let device = self.device();
@@ -1963,13 +1973,22 @@ pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<Se
                     active.store_legacy().await;
                 }
                 active.emoji.publish();
-                write_at.get_or_insert(now_ms() + WRITE_DELAY_MS);
+                // Soon, also when a write waits for the backup to settle.
+                let soon = now_ms() + WRITE_DELAY_MS;
+                write_at = Some(write_at.map_or(soon, |at| at.min(soon)));
             }
             () = timer => {
                 let mut retry = None;
                 if active.should_write().await {
                     match active.write_journal().await {
-                        Ok(_) => failures = 0,
+                        Ok(true) => failures = 0,
+                        // The homeserver has another backup, or none, which
+                        // this device has not learned yet: not written, and
+                        // asked again later.
+                        Ok(false) => {
+                            failures += 1;
+                            retry = Some(now_ms() + retry_delay_ms(failures));
+                        }
                         Err(error) => {
                             tracing::warn!(%error, "could not write the emoji usage");
                             failures += 1;

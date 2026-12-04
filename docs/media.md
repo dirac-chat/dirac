@@ -341,7 +341,7 @@ Only the user's own successfully sent events teach the system. Picker selections
 Sync:
 
 - Each device writes its journal of uses to account data under `chat.dirac.emoji_usage.device.<device ID>`, a type no other device writes, encrypted with a key derived from the key backup's for that type. There is no plaintext fallback and no extra unlock prompt.
-- A device writes only with the key of the backup the account uses now. While it has none, or offline, learning continues in its local journal and syncs later. Writes are sent 2 s after a change and retried after 30 s, then less often, up to every 15 minutes.
+- A device writes only with the key of the backup the account uses now, which it checks with the homeserver before each write, since another device may have turned the backup off or replaced it. While it has none, or offline, learning continues in its local journal and syncs later. Writes are sent 2 s after a change and retried after 30 s, then less often, up to every 15 minutes.
 - The journals that 1.9 wrote, `chat.dirac.emoji_usage.v1.<writer>.<chunk>`, are read and never written: those encrypted with the backup key once this device has it, those encrypted with secret storage once the user opens recovery on it.
 - A device that has been missing from the account's devices for a day, on two readings, has its journal taken over by another device, which writes what it learned into its own journal. The old journal stays as it is: no device writes another's, so a device that comes back under the same ID loses nothing. A journal no device can read any more, after a new backup, stays as it is too.
 - A new device needs the existing recovery key to read synced history. Resetting recovery can make older history unreadable there.
