@@ -1,6 +1,6 @@
 /* eslint-disable no-console */
 import type { TUploadCaption, TUploadMetadata, IReplyDraft } from '../room/roomInputDrafts';
-import type { OutboxText } from './outbox';
+import type { MediaOutboxEntry, OutboxText } from './outbox';
 
 /**
  * Where a submission waits, on this device, until the backend's send queue has
@@ -74,6 +74,7 @@ export type JournalRecord = {
   /** How many events the backend has. */
   issued: number;
   caption?: TUploadCaption;
+  draftFragment?: MediaOutboxEntry['draftFragment'];
   replyTo?: IReplyDraft;
   files: JournalFile[];
   /** A text message waiting behind an earlier submission. */

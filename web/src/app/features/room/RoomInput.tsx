@@ -73,6 +73,7 @@ import {
   TUploadItem,
   TUploadMetadata,
   draftKey,
+  restoreRoomInputDraftAtom,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
   roomIdToUploadItemsAtomFamily,
@@ -101,6 +102,7 @@ import { composerSent } from '../../state/room/movedTexts';
 import { buildStickerSend } from '../../state/outbox/sends';
 import { RoomOutboxTray } from '../outbox';
 import { textToDraft } from '../share/stageShare';
+import { previewOfRawEvent } from '../../components/message/eventPreviewText';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { RoomInputAddButton } from './RoomInputAddButton';
 import { CommandAutocomplete } from './CommandAutocomplete';
@@ -314,16 +316,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         content: Record<string, JsonValue>,
         reply?: IReplyDraft,
         eventType?: string,
-        afterClose?: Promise<void>
+        draftFragment?: Descendant[]
       ) => {
         const threadId = threadFor(reply);
         const view = sendView.current;
         const navigate = () => {
           if (sendView.current === view) onSent?.(threadId);
-        };
-        const finish = () => {
-          if (afterClose) afterClose.then(navigate);
-          else navigate();
         };
         // A submission already waiting behind another entry can open its
         // destination at once. A direct submission waits for queue acceptance.
@@ -335,13 +333,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             threadId,
             draftThreadId: threadRootId ?? null,
             replyDraft: reply,
+            draftFragment,
             content,
             replyTo: reply?.eventId,
             eventType,
-            onAccepted: waiting ? undefined : finish,
+            onAccepted: waiting ? undefined : navigate,
           }),
         });
-        if (waiting) finish();
+        if (waiting) navigate();
       },
       [jotaiStore, roomId, threadRootId, threadFor, setOutbox, onSent]
     );
@@ -598,13 +597,32 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         if (key === draftId && (editing || !isEmptyEditor(editor) || isEditorLocked(editor))) {
           return;
         }
-        const textAtom = roomIdToMsgDraftAtomFamily(key);
-        if (jotaiStore.get(textAtom).length > 0) return;
+        const legacyId = entry.replyTo ? undefined : entry.text?.replyTo;
+        const legacyReply: IReplyDraft | undefined = legacyId
+          ? { eventId: legacyId, body: 'Message unavailable', threadRoot: entry.threadId }
+          : undefined;
+        const fragment =
+          entry.draftFragment ?? (entry.caption?.body ? textToDraft(entry.caption.body) : []);
+        const restored = jotaiStore.set(
+          restoreRoomInputDraftAtom,
+          key,
+          fragment,
+          entry.replyTo ?? legacyReply
+        );
+        if (!restored || !legacyReply) return;
+
+        // Keep the explicit relation even if the original event is unavailable.
         const replyAtom = roomIdToReplyDraftAtomFamily(key);
-        if (entry.replyTo && !jotaiStore.get(replyAtom)) jotaiStore.set(replyAtom, entry.replyTo);
-        if (entry.caption?.body) jotaiStore.set(textAtom, textToDraft(entry.caption.body));
+        command('event.raw', { roomId: entry.roomId, eventId: legacyReply.eventId }).then(
+          (event) => {
+            if (jotaiStore.get(replyAtom) !== legacyReply) return;
+            const preview = previewOfRawEvent(event);
+            jotaiStore.set(replyAtom, { ...legacyReply, userId: preview.sender, body: preview.body });
+          },
+          () => undefined
+        );
       },
-      [ownUserId, draftId, editing, editor, jotaiStore]
+      [ownUserId, draftId, editing, editor, jotaiStore, command]
     );
 
     useElementSizeObserver(
@@ -809,6 +827,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           draftThreadId: threadRootId ?? null,
           items,
           caption,
+          draftFragment: caption ? editor.children : undefined,
           replyTo: replyDraft,
         });
         registerOutboxThumbnailClient(entry.id, animatedThumbnailClientRef.current);
@@ -888,7 +907,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         let caption: TUploadCaption | undefined;
         if (plainText !== '') {
           const captionMentions = collectMentions(ownUserId, editor);
-          if (replyDraft && replyDraft.userId !== ownUserId) {
+          if (replyDraft?.userId && replyDraft.userId !== ownUserId) {
             captionMentions.users.add(replyDraft.userId);
           }
           caption = {
@@ -923,7 +942,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         body,
       };
 
-      if (replyDraft && replyDraft.userId !== ownUserId) {
+      if (replyDraft?.userId && replyDraft.userId !== ownUserId) {
         mentionData.users.add(replyDraft.userId);
       }
 
@@ -936,7 +955,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         content.format = 'org.matrix.custom.html';
         content.formatted_body = formattedBody;
       }
-      sendMessage(content, replyDraft);
+      sendMessage(content, replyDraft, undefined, editor.children);
       composerSent(ownUserId, movedTextsRoom);
       resetEditor(editor);
       resetEditorHistory(editor);
@@ -1426,7 +1445,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                           userColor={replyUsernameColor}
                           username={
                             <Text size="T300" truncate>
-                              <b>{memberName(replyMember, replyDraft.userId)}</b>
+                              <b>{replyUserID ? memberName(replyMember, replyUserID) : 'Reply'}</b>
                             </Text>
                           }
                         >

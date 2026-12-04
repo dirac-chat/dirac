@@ -605,6 +605,46 @@ const run = async (page) => {
   await starter.waitFor(PATIENCE);
   done.outboxRestoresOrigin = true;
 
+  // A reply-only or files-only draft is occupied too. Cancel once while
+  // viewing the origin and once after parking its newly staged file.
+  const submitHeldAttachment = async (label) => {
+    await pickThreadReply();
+    await composer.click();
+    await page.keyboard.type(label);
+    await attach('held.png');
+    await page.evaluate(() => window.held.add('timeline.sendAttachment'));
+    await submit();
+    await threadHeader.waitFor(PATIENCE);
+    await eventually(async () => (await page.evaluate(() => window.heldCount('timeline.sendAttachment'))) > 0);
+    return page.locator('[data-outbox-entry="media"]').filter({ hasText: label });
+  };
+  const cancelHeldAttachment = async (card) => {
+    await card.getByRole('button', { name: 'Cancel message' }).click();
+    await card.waitFor({ state: 'detached', ...PATIENCE });
+    await page.evaluate(() => window.refuse('timeline.sendAttachment'));
+  };
+  const heldForReply = await submitHeldAttachment('old caption for a different thread');
+  await openMain();
+  const nextRoot = timeline.locator(`[data-message-id="${openingQuestion}"]`);
+  await nextRoot.hover();
+  await nextRoot.getByRole('button', { name: 'Reply in thread' }).click();
+  await cancelHeldAttachment(heldForReply);
+  await quote.locator('..').getByText('what are you making?').waitFor(PATIENCE);
+  assert.ok(!(await composer.innerText()).includes('old caption'));
+  await quote.click();
+
+  const heldForFiles = await submitHeldAttachment('old caption for another file');
+  await openMain();
+  await attach('new-selection.png');
+  await openAsked();
+  await cancelHeldAttachment(heldForFiles);
+  await openMain();
+  await board.getByText('new-selection.png').waitFor(PATIENCE);
+  assert.ok(!(await composer.innerText()).includes('old caption'));
+  assert.equal(await quote.count(), 0);
+  await board.getByRole('button', { name: 'Remove', exact: true }).click();
+  done.outboxUndoKeepsNewDraft = true;
+
   // From the live timeline, text, stickers and attachments each open
   // the thread once. Repeat from an event-focused timeline far back in history.
   const senders = [() => sendText('sanded and ready'), sendSticker, sendFile];

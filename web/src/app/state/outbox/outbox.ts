@@ -1,5 +1,6 @@
 import { Atom, atom, createStore } from 'jotai';
 import { atomFamily } from 'jotai-family';
+import type { Descendant } from 'slate';
 
 import { IReplyDraft, TUploadCaption, TUploadItem } from '../room/roomInputDrafts';
 import { MsgContent, outboxSendCount } from './sends';
@@ -89,6 +90,8 @@ export type MediaOutboxEntry = {
    * entry, what the card shows.
    */
   caption?: TUploadCaption;
+  /** Editor fragment as composed, for undo. */
+  draftFragment?: Descendant[];
   /** Reply draft snapshot; the relation rides the event carrying the text (else the first file). */
   replyTo?: IReplyDraft;
   /** Frozen copy of the staged upload items; none on a text entry. */
@@ -177,7 +180,7 @@ export const roomHasOutboxEntries = (store: JotaiStore, roomId: string): boolean
 
 export type OutboxEntryInput = Pick<
   MediaOutboxEntry,
-  'roomId' | 'threadId' | 'draftThreadId' | 'caption' | 'replyTo' | 'items'
+  'roomId' | 'threadId' | 'draftThreadId' | 'caption' | 'draftFragment' | 'replyTo' | 'items'
 >;
 
 const newTxnId = () => window.crypto.randomUUID().replace(/-/g, '');
@@ -200,6 +203,7 @@ export const createTextOutboxEntry = (
     threadId?: string;
     draftThreadId?: string | null;
     replyDraft?: IReplyDraft;
+    draftFragment?: Descendant[];
     onAccepted?: () => void;
   } & OutboxText
 ): MediaOutboxEntry => ({
@@ -209,6 +213,7 @@ export const createTextOutboxEntry = (
   threadId: input.threadId,
   draftThreadId: input.draftThreadId,
   replyTo: input.replyDraft,
+  draftFragment: input.draftFragment,
   onAccepted: input.onAccepted,
   createdAt: Date.now(),
   status: 'preparing',

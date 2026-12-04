@@ -105,7 +105,8 @@ export const roomIdToMsgDraftAtomFamily = atomFamily<string, TMsgDraftAtom>(() =
 );
 
 export type IReplyDraft = {
-  userId: string;
+  /** Older outbox records can supply the target before its sender is loaded. */
+  userId?: string;
   eventId: string;
   body: string;
   formattedBody?: string | undefined;
@@ -122,6 +123,21 @@ export const roomIdToReplyDraftAtomFamily = atomFamily<string, TReplyDraftAtom>(
   createReplyDraftAtom()
 );
 
+
+/** Restore a cancelled submission only to a completely empty parked draft. */
+export const restoreRoomInputDraftAtom = atom(
+  null,
+  (get, set, key: string, text: Descendant[], reply?: IReplyDraft): boolean => {
+    const textAtom = roomIdToMsgDraftAtomFamily(key);
+    const replyAtom = roomIdToReplyDraftAtomFamily(key);
+    if (get(textAtom).length || get(replyAtom) || get(roomIdToUploadItemsAtomFamily(key)).length) {
+      return false;
+    }
+    set(replyAtom, reply);
+    set(textAtom, text);
+    return true;
+  }
+);
 
 /** Discard an account's drafts when its session is removed. */
 export const clearRoomInputDrafts = (store: ReturnType<typeof createStore>, account: string) => {

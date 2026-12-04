@@ -71,7 +71,7 @@ export const buildOutboxSendContents = (
           event_id: replyTo.eventId,
         },
       };
-      if (!caption && replyTo.userId !== ownUserId) {
+      if (!caption && replyTo.userId && replyTo.userId !== ownUserId) {
         content['m.mentions'] = getMentionContent([replyTo.userId], false);
       }
     }
@@ -97,7 +97,7 @@ export const buildStickerSend = (
     url: sticker.url,
     info: sticker.info,
     'm.mentions': getMentionContent(
-      replyDraft && replyDraft.userId !== ownUserId ? [replyDraft.userId] : [],
+      replyDraft?.userId && replyDraft.userId !== ownUserId ? [replyDraft.userId] : [],
       false
     ),
   };

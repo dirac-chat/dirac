@@ -105,6 +105,7 @@ const recordOf = (account: string, deviceId: string, entry: MediaOutboxEntry): J
     txnIds: entry.txnIds,
     issued: entry.issued,
     caption: entry.caption,
+    draftFragment: entry.draftFragment,
     replyTo: entry.replyTo,
     files: entry.items.map((item, index) => ({
       id: item.id,
@@ -129,6 +130,7 @@ const entryOf = (record: JournalRecord): MediaOutboxEntry => ({
   txnIds: record.txnIds,
   journal: 'written',
   caption: record.caption,
+  draftFragment: record.draftFragment,
   replyTo: record.replyTo,
   text: record.text,
   items: record.files.map((file): TUploadItem => {
