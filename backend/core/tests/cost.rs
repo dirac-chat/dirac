@@ -188,6 +188,7 @@ async fn the_counts_stay_cheap_in_a_large_account() {
             MarkRoomReadParams {
                 room_id: room_id.clone(),
                 private: false,
+                main_only: false,
             },
         )
         .await;
@@ -274,6 +275,7 @@ async fn the_counts_stay_cheap_in_a_large_account() {
         MarkRoomReadParams {
             room_id: room_id.clone(),
             private: false,
+            main_only: false,
         },
     )
     .await;

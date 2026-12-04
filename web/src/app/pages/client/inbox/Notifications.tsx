@@ -148,13 +148,16 @@ export function Notifications() {
       .flatMap((page) => page.notifications)
       .filter(
         (notification) =>
-          !notification.read &&
           // Messages only: an invitation, say, is a notification too, and
           // the invites have a page of their own.
           !isStateEvent(notification) &&
           rooms.get(notification.roomId) !== undefined &&
           // The backend applies this device's mutes.
-          rooms.get(notification.roomId)?.unread.muted !== true
+          rooms.get(notification.roomId)?.unread.muted !== true &&
+          // A room read since the list was fetched, here or elsewhere, has
+          // nothing left to list (v1.9.3 listed only what was still unread
+          // here). One the homeserver says was read stays, to say so.
+          (notification.read || (rooms.get(notification.roomId)?.unread.notifications ?? 0) > 0)
       );
     const own = (local.data ?? []).filter(
       (notification) =>

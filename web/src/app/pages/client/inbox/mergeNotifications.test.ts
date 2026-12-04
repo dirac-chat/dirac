@@ -53,3 +53,12 @@ test('the homeserver naming one message twice gives one row, its newest', () => 
   assert.deepEqual(merged, [edit]);
   assert.equal(mergeNotifications([original, original], [], false).length, 1);
 });
+
+test('a message the homeserver says was read is listed from neither list', () => {
+  const read = { ...row('$a', 10), read: true };
+  const merged = mergeNotifications([read, row('$b', 20)], [row('$a', 10), row('$c', 5)], false);
+  assert.deepEqual(
+    merged.map((n) => (n.event as { event_id: string }).event_id),
+    ['$b', '$c']
+  );
+});

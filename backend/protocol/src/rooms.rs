@@ -149,10 +149,15 @@ pub struct Unread {
     /// is unread shows in the room's own row only, not in its spaces, the
     /// tabs, collapsed sections or the tab icon.
     pub local: bool,
-    /// As the homeserver counted them. Blind to encrypted content.
+    /// As the homeserver counted them. Blind to encrypted content, and
+    /// blind to whether this device counts a message.
     pub server: ServerUnread,
     /// The user marked the room as unread.
     pub marked_unread: bool,
+    /// The room shows as unread (v1.9.3's predicate): something counted,
+    /// something unread by the rules, or the newest message of the room's
+    /// own timeline unread. False in a muted room.
+    pub dot: bool,
     /// Changes whenever the messages this device counts as unread in the
     /// room change, or how they read: a list of them is fetched again then.
     pub listed: u32,
@@ -161,8 +166,15 @@ pub struct Unread {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerUnread {
-    pub notifications: u32,
-    pub highlights: u32,
+    /// Absent until the homeserver gives the count: a homeserver that gives
+    /// none (Synapse over sliding sync) never counted anything, which is
+    /// not the same as counting nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub notifications: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub highlights: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -295,6 +307,11 @@ pub struct MarkRoomReadParams {
     /// Send a private read receipt instead of a public one.
     #[serde(default)]
     pub private: bool,
+    /// Mark the room's own timeline read, up to its latest event, whatever
+    /// its threads hold: what marking a whole list of rooms read does. A
+    /// single room is marked read with its threads too.
+    #[serde(default)]
+    pub main_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]

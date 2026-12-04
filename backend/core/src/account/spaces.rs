@@ -3,10 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use dirac_protocol::{
-    BackendError, ErrorCode,
-    rooms::{MarkRoomReadParams, SpaceChild, SpaceNode},
-};
+use dirac_protocol::rooms::{MarkRoomReadParams, SpaceChild, SpaceNode};
 use matrix_sdk::{
     Room, RoomState,
     deserialized_responses::RawAnySyncOrStrippedState,
@@ -160,7 +157,7 @@ impl Active {
 
     pub(super) async fn mark_room_read(&self, params: MarkRoomReadParams) -> Result<()> {
         let room = self.room(&params.room_id)?;
-        mark_read(&room, params.private).await?;
+        mark_read(&room, params.private, params.main_only).await?;
         if room.is_marked_unread() {
             room.set_unread_flag(false)
                 .await
@@ -170,48 +167,29 @@ impl Active {
     }
 }
 
-/// Sends the marks that make the room read: the receipt on the newest event
-/// that can carry one, whatever the room's count says (a count can lag
-/// behind the events held, or stand for an older position), as v1.9.3 did.
-/// Success is never reported without a receipt while such an event exists.
-pub(crate) async fn mark_read(room: &Room, private: bool) -> Result<()> {
-    let marks = match crate::util::room_event_cache(room).await {
-        Some((cache, _handles)) => {
-            let events = unread::HeldEvents {
-                room,
-                cache: &cache,
-            };
-            unread::mark_read(&events).await
-        }
-        None => unread::MarkRead::NoTarget,
+/// Marks the room as read as v1.9.3 did: its read receipt (private or
+/// public) and its fully-read marker together on one event
+/// (`unread::read_target_of`; `main_only`: the room's own timeline only, as
+/// v1.9.3 marked a whole list of rooms), whatever the room's count says,
+/// with nothing fetched first. A receipt for the room as a whole on a
+/// thread reply reads the threads up to it too; threaded receipts are not
+/// sent, since Continuwuity keeps one receipt per user and would let the
+/// last of them replace this one. A room of which this device has no event
+/// at all is left as it is, as v1.9.3 left it.
+pub(crate) async fn mark_read(room: &Room, private: bool, main_only: bool) -> Result<()> {
+    let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+        return Ok(());
     };
-    match marks {
-        // A threaded receipt for each thread is not sent: Continuwuity
-        // keeps one receipt per user and would let the last of them
-        // replace this one.
-        unread::MarkRead::Marks(unread::ReadMarks {
-            receipt,
-            fully_read,
-        }) => {
-            let receipts = match fully_read {
-                Some(event_id) => Receipts::new().fully_read_marker(event_id),
-                None => Receipts::new(),
-            };
-            // `mark_read` hands out marks with a receipt only.
-            let receipts = match (receipt, private) {
-                (Some(receipt), true) => receipts.private_read_receipt(receipt),
-                (Some(receipt), false) => receipts.public_read_receipt(receipt),
-                (None, _) => receipts,
-            };
-            room.send_multiple_receipts(receipts)
-                .await
-                .context("marking the room as read")?;
-            Ok(())
-        }
-        // Never reported as done without a receipt.
-        unread::MarkRead::NoTarget => Err(BackendError::new(
-            ErrorCode::NotFound,
-            "no event of the room was found to mark as read",
-        )),
-    }
+    let Some(target) = unread::read_target_of(room, &cache, !main_only).await else {
+        return Ok(());
+    };
+    let receipts = Receipts::new().fully_read_marker(target.clone());
+    let receipts = if private {
+        receipts.private_read_receipt(target)
+    } else {
+        receipts.public_read_receipt(target)
+    };
+    room.send_multiple_receipts(receipts)
+        .await
+        .context("marking the room as read")
 }

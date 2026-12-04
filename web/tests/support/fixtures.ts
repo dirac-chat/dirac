@@ -84,6 +84,7 @@ export const noUnread = (): Unread => ({
   server: { notifications: 0, highlights: 0 },
   markedUnread: false,
   listed: 0,
+  dot: false,
 });
 
 /** A joined room as the room list carries it. */

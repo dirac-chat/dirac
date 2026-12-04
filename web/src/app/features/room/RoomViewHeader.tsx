@@ -81,9 +81,9 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
     const notificationPreferences = useRoomsNotificationPreferencesContext();
     const notificationMode = getRoomNotificationMode(notificationPreferences, room.roomId);
     const markAsRead = useMarkAsRead();
-    const { unread } = room;
-    const hasUnread =
-      unread.messages > 0 || unread.notifications > 0 || unread.mentions > 0 || unread.markedUnread;
+    // As the room list shows it (v1.9.3 offered this for a room with an
+    // unread entry): nothing in a muted room.
+    const hasUnread = room.unread.dot;
 
     const handleMarkAsRead = () => {
       markAsRead(room.roomId);

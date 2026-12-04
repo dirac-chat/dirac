@@ -62,6 +62,7 @@ import { useWarmRoom } from '../../hooks/useWarmRoom';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { useRoomSummary, useRooms } from '../../hooks/useRooms';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
+import { useListShown } from '../../hooks/useListShown';
 import { aliasOrRoomId, isCallRoom, roomAvatarMxc } from '../../state/rooms';
 import { RoomSettingsPage } from '../../state/roomSettings';
 import { useEncryptedSearchAvailability } from '../message-search/searchIndex';
@@ -375,6 +376,8 @@ function RoomNavRow({
   itemOptions,
   dragHandleRef,
 }: Omit<RoomNavItemProps, 'roomId'> & { room: RoomSummary }) {
+  // A room list shows a room: the backend's first-list wait can end.
+  useListShown();
   const screenSize = useScreenSizeContext();
   const selectedRoomId = useSelectedRoom();
   // On mobile the room list is reached two ways: navigating to an index route

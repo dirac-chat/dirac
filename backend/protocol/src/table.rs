@@ -300,6 +300,11 @@ commands! {
     "room.eventAt" => RoomEventAt(EventAtParams) -> EventIdResult, Account;
     /// Marks a room as read up to its latest event, without opening it.
     "room.markRead" => RoomMarkRead(MarkRoomReadParams) -> (), Account;
+    /// The page shows the room list: sent once the list the backend reported
+    /// loaded is on screen. Until a page says so, the backend keeps the work
+    /// that competes with the first list (store reads for the unread counts,
+    /// readying rooms, fetching history) waiting.
+    "rooms.listShown" => RoomsListShown(Empty) -> (), Account;
     /// A page of the events the homeserver notified about, newest first, in
     /// rooms the account is in. The homeserver keeps this record by its push
     /// rules alone; encrypted events are decrypted here. Fails `unsupported`

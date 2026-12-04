@@ -844,7 +844,13 @@ export type MarkRoomReadParams = { roomId: string,
 /**
  * Send a private read receipt instead of a public one.
  */
-private: boolean, };
+private: boolean,
+/**
+ * Mark the room's own timeline read, up to its latest event, whatever
+ * its threads hold: what marking a whole list of rooms read does. A
+ * single room is marked read with its threads too.
+ */
+mainOnly: boolean, };
 
 /**
  * A kind of message that names the user.
@@ -1866,7 +1872,13 @@ slidingSync: boolean, passwordLogin: boolean, sso?: SsoInfo,
  */
 oauth: boolean, };
 
-export type ServerUnread = { notifications: number, highlights: number, };
+export type ServerUnread = {
+/**
+ * Absent until the homeserver gives the count: a homeserver that gives
+ * none (Synapse over sliding sync) never counted anything, which is
+ * not the same as counting nothing.
+ */
+notifications?: number, highlights?: number, };
 
 export type Session = { userId: string, deviceId: string,
 /**
@@ -2151,13 +2163,20 @@ muted: boolean,
  */
 local: boolean,
 /**
- * As the homeserver counted them. Blind to encrypted content.
+ * As the homeserver counted them. Blind to encrypted content, and
+ * blind to whether this device counts a message.
  */
 server: ServerUnread,
 /**
  * The user marked the room as unread.
  */
 markedUnread: boolean,
+/**
+ * The room shows as unread (v1.9.3's predicate): something counted,
+ * something unread by the rules, or the newest message of the room's
+ * own timeline unread. False in a muted room.
+ */
+dot: boolean,
 /**
  * Changes whenever the messages this device counts as unread in the
  * room change, or how they read: a list of them is fetched again then.
@@ -2439,6 +2458,7 @@ export interface Commands {
   'room.via': { params: RoomParams; result: Array<string> };
   'room.eventAt': { params: EventAtParams; result: EventIdResult };
   'room.markRead': { params: MarkRoomReadParams; result: null };
+  'rooms.listShown': { params: Empty; result: null };
   'notifications.list': { params: ListNotificationsParams; result: NotificationsPage };
   'notifications.local': { params: Empty; result: Array<ListedNotification> };
   'notifications.setRules': { params: UnreadRules; result: null };
@@ -2578,6 +2598,7 @@ export const COMMANDS = {
   'room.via': { scope: 'account' },
   'room.eventAt': { scope: 'account' },
   'room.markRead': { scope: 'account' },
+  'rooms.listShown': { scope: 'account' },
   'notifications.list': { scope: 'account' },
   'notifications.local': { scope: 'account' },
   'notifications.setRules': { scope: 'account' },

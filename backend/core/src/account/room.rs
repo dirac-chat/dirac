@@ -45,7 +45,7 @@ use super::{
     Active,
     ledger::Book,
     rooms::summarize,
-    unread::{Rules, Touch},
+    unread::{self, Rules, Touch},
 };
 use crate::{
     conn::Emitter,
@@ -373,15 +373,19 @@ async fn details(room: &Room, rules: &Arc<Rules>, book: &Book) -> RoomDetails {
         Ok(level) => power_level(level),
         Err(_) => Some(0),
     };
-    // The `m.fully_read` marker, from the room's account data in the store.
-    // A change to it comes with a sync, which touches the room.
-    let fully_read_event_id = match room.account_data_static::<FullyReadEventContent>().await {
-        Ok(Some(raw)) => raw
-            .deserialize()
-            .ok()
-            .map(|event| event.content.event_id.to_string()),
+    // The `m.fully_read` marker, from the room's account data in the store,
+    // as the room's own timeline places it (`unread::marker_in_main`). A
+    // change to it comes with a sync, which touches the room.
+    let fully_read = match room.account_data_static::<FullyReadEventContent>().await {
+        Ok(Some(raw)) => raw.deserialize().ok().map(|event| event.content.event_id),
         _ => None,
     };
+    // Without a marker, the read receipt (`unread::jump_target`).
+    let fully_read_event_id = match crate::util::room_event_cache(room).await {
+        Some((cache, _handles)) => unread::jump_target(room, &cache, fully_read).await,
+        None => fully_read.or_else(|| room.read_receipts().latest_active.map(|r| r.event_id)),
+    }
+    .map(|marker| marker.to_string());
     RoomDetails {
         summary: summarize(room, rules, book).await,
         alt_aliases: room.alt_aliases().iter().map(|a| a.to_string()).collect(),

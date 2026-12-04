@@ -547,6 +547,13 @@ impl Active {
                 encrypted: room.encryption_state().is_encrypted(),
             };
             let ts = item["ts"].as_u64().unwrap_or(0);
+            let read = item["read"].as_bool().unwrap_or(false);
+            if event["type"] == ENCRYPTED && !read {
+                // Still sealed: nothing tells what it is, and v1.9.3 listed
+                // it only once it could be read. A read one is kept, so that
+                // the page knows it read (`mergeNotifications`).
+                continue;
+            }
             let counts = if event["type"] == ENCRYPTED {
                 // Sealed: only the homeserver's push rules know what it is.
                 let highlight = item["actions"]
@@ -589,7 +596,7 @@ impl Active {
             };
             notifications.push(ListedNotification {
                 room_id: room_id.to_owned(),
-                read: item["read"].as_bool().unwrap_or(false),
+                read,
                 ts,
                 highlight: shows.mentions > 0,
                 event,
@@ -639,6 +646,7 @@ impl Active {
                     event["content"].clone(),
                 )
             }),
+            unknown_author: false,
             encrypted: event["type"] == "m.room.encrypted",
             pushed: super::unread::Counts::default(),
         };

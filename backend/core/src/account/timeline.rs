@@ -45,7 +45,7 @@ use matrix_sdk_ui::timeline::{
 };
 use serde_json::{Value, json};
 
-use super::{Active, ledger::Viewing};
+use super::Active;
 use crate::{
     conn::Emitter,
     error::{Context, Result},
@@ -66,17 +66,23 @@ struct Key {
     room_id: OwnedRoomId,
     focus: Focus,
     show_hidden: bool,
+    /// For a live timeline, how many pages of the room's history the
+    /// unread counts had fetched when it was built (`Pacer::building`).
+    paged: u64,
 }
 
 /// A built timeline, by what it was built for.
-type Built = (Key, Arc<SdkTimeline>, Option<Viewing>);
+type Built = (Key, Arc<SdkTimeline>);
 
 #[derive(Default)]
 pub(crate) struct Timelines {
-    /// The timelines built, with what keeps the unread counts from paging a
-    /// room back while it has a live timeline: the timeline pages it back
-    /// itself, and two of them paging one room back at once were seen to
-    /// leave the timeline without its newest events.
+    /// The timelines built. The unread counts page a room back only while
+    /// no timeline of it pages it back too (two of them paging one room back
+    /// at once were seen to leave the timeline without its newest events):
+    /// not while the room is open (`timeline_stream`), nor while a timeline
+    /// is readied (`warm`) or built. A built timeline nobody shows pages
+    /// nothing, so it does not hold the counts' history back; once they
+    /// fetched a page of its room it is built again when it is next used.
     built: tokio::sync::Mutex<VecDeque<Built>>,
     /// The JSON of events this device sent, by transaction ID, for showing
     /// their local echoes exactly as sent.
@@ -161,8 +167,8 @@ impl Timelines {
             .lock()
             .await
             .iter()
-            .find(|(key, _, _)| key.room_id.as_str() == room_id && &key.focus == focus)
-            .map(|(_, timeline, _)| timeline.clone())
+            .find(|(key, _)| key.room_id.as_str() == room_id && &key.focus == focus)
+            .map(|(_, timeline)| timeline.clone())
     }
 
     /// The rooms that have a built live timeline.
@@ -703,6 +709,13 @@ impl Active {
         show_hidden: Option<bool>,
     ) -> Result<Arc<SdkTimeline>> {
         let room_id = Self::room_id(room_id)?;
+        // A live timeline is built while the counts fetch none of the room's
+        // history, and found only if they fetched none since.
+        let paging = match focus {
+            Focus::Live => Some(self.book.pacer().building(&room_id).await),
+            _ => None,
+        };
+        let paged = paging.as_ref().map_or(0, |(_, paged)| *paged);
         let mut built = self.timelines.built.lock().await;
         let found = built.iter().position(|(key, ..)| {
             key.room_id == room_id
@@ -712,9 +725,13 @@ impl Active {
         if let Some(index) = found {
             // Most recently used last.
             let entry = built.remove(index).expect("index was just found");
-            let timeline = entry.1.clone();
-            built.push_back(entry);
-            return Ok(timeline);
+            // Taken in pages it did not ask for, and held by nothing: built
+            // again. One something holds is in use as it is.
+            if entry.0.paged == paged || Arc::strong_count(&entry.1) > 1 {
+                let timeline = entry.1.clone();
+                built.push_back(entry);
+                return Ok(timeline);
+            }
         }
 
         let room = self
@@ -746,15 +763,14 @@ impl Active {
         }
         let timeline = Arc::new(builder.build().await.context("opening the timeline")?);
 
-        let viewing = matches!(focus, Focus::Live).then(|| self.book.pacer().viewing(&room_id));
         built.push_back((
             Key {
                 room_id,
                 focus: focus.clone(),
                 show_hidden,
+                paged,
             },
             timeline.clone(),
-            viewing,
         ));
         // Drop the least recently used timelines nothing holds any more.
         let mut excess = built.len().saturating_sub(KEPT);
@@ -800,15 +816,16 @@ impl Active {
         params: TimelineParams,
         emitter: &Emitter,
     ) -> Result<()> {
+        let room = self.room(&params.room_id)?;
+        // While the room is open, the unread counts fetch none of its
+        // history: the timeline does, as the user scrolls. From before the
+        // timeline is found or built, so that it stays as built.
+        let _viewing = self.book.pacer().viewing(room.room_id());
         let acting = self.book.pacer().acting();
         let timeline = self
             .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
             .await?;
         drop(acting);
-        let room = self.room(&params.room_id)?;
-        // While the room is open, the unread counts fetch none of its
-        // history: the timeline does, as the user scrolls.
-        let _viewing = self.book.pacer().viewing(room.room_id());
         let mut rules = self.unread_rules.subscribe();
         let mut renamed = self.book.matcher.renamed();
         let mut refreshed = self.book.matcher.refreshed();
