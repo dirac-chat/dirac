@@ -22,8 +22,8 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { Navigate, useLocation } from 'react-router-dom';
 import { ListShownContext } from '../../hooks/useListShown';
-import { Navigate } from 'react-router-dom';
 import { cancelPendingNavigation } from '../../hooks/useRoomNavigate';
 import {
   drawerAwareAllowOutsideClick,
@@ -49,7 +49,8 @@ import { pickActiveAccount } from '../../state/backend';
 import { removeAccount } from '../../utils/accountRemoval';
 import { makeMediaClient } from '../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
-import { getLoginPath } from '../pathUtils';
+import { getHomePath, getLoginPath } from '../pathUtils';
+import { getLastActivePath } from '../lastActivePath';
 import { AccountSummary } from '../../../backend/protocol.gen';
 
 function ClientRootLoading() {
@@ -303,6 +304,25 @@ export function ClientRoot({ children }: ClientRootProps) {
   const backend = useAppBackend();
   const accounts = useStreamItems('accounts', {}, undefined);
   const active = pickActiveAccount(accounts, backend.lastActive);
+  const account = active?.account;
+  const { key: locationKey } = useLocation();
+  const [accountRoute, setAccountRoute] = useState<{ account?: string; previousKey?: string }>({
+    account,
+  });
+
+  // On an account change, wait for the router to replace the old address
+  // before the new account's section can save it. A fresh mount uses its URL.
+  if (accountRoute.account !== account) {
+    setAccountRoute({
+      account,
+      previousKey: accountRoute.account && account ? locationKey : undefined,
+    });
+  } else if (account && accountRoute.previousKey !== undefined) {
+    if (accountRoute.previousKey === locationKey) {
+      return <Navigate to={getLastActivePath(account) ?? getHomePath()} replace />;
+    }
+    setAccountRoute({ account });
+  }
 
   if (!active) return <Navigate to={getLoginPath()} replace />;
   if (active.attention === 'teardownUnfinished') {

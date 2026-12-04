@@ -72,7 +72,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Links to messages, including older thread replies and messages in an upgraded room's predecessor, scroll the message into view. Back and Forward restore the selected message within a room.
 - On phones, opening the old or replacement room from Settings closes Settings before going to that room.
 - The Members page in room and space settings shows the room or space members again.
-- The last room is restored for the account that opened it. Switching accounts keeps unsent drafts and Android shares separate.
+- Dirac restores each account's last room or event when it starts or when you sign out of another account. Switching accounts keeps unsent drafts and Android shares separate.
 - Room links that name the wrong space or tab open in the room's own section.
 - Find Rooms updates its results when you switch between room (`#`), space (`*`), and direct chat (`@`) search. Pressing Enter opens a result only when it matches the current search, and an open list updates when a room is renamed.
 - If refreshing your display name or avatar fails after a change, Dirac retries automatically.
