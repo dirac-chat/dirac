@@ -1190,10 +1190,58 @@ const run = async (page) => {
     assert.equal(await mobile.evaluate(() => window.heldCount('timeline.edit')), 0);
   };
   await mobile.evaluate(() => window.held.add('timeline.edit'));
+  await startSave(' and sand');
+  await mobile.keyboard.press('Escape');
+  await editingShown.waitFor({ state: 'detached', ...PATIENCE });
+  await releaseLookup();
+  // The far notice is the newest own message after the deletion: ArrowUp
+  // edits it.
+  await startSave(' and plane');
+  await mobile.goBack();
+  await mobileTimeline.waitFor({ state: 'detached', ...PATIENCE });
+  await releaseLookup();
+  await mobile
+    .locator(`[data-room-id="${workshop}"]`)
+    .getByText('Workshop', { exact: true })
+    .click(PATIENCE);
+  await farRow.waitFor(PATIENCE);
+  // A sidebar view change within the same room also ends a phone edit and
+  // keeps the text that was there before editing.
+  await mobile.setViewportSize({ width: 1100, height: 800 });
+  const mobileQuote = mobile.getByRole('button', { name: 'Cancel reply' });
+  const mobileThreadRoot = mobileTimeline.locator(`[data-message-id="${asked}"]`);
+  await mobileThreadRoot.click({ button: 'right', ...PATIENCE });
+  await mobile.getByText('Reply in Thread', { exact: true }).click(PATIENCE);
+  await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
+  const shareOnPhone = (text) =>
+    mobile.evaluate(
+      async ({ account, room, share }) => {
+        const { shareText } = await import('/tests/support/composerFixtures.ts');
+        await shareText(account, room, share);
+      },
+      { account: me.userId, room: workshop, share: text }
+    );
+  const mobileDraft = 'unfinished main draft';
   await mobileComposer.click();
-  await mobile.keyboard.press('ControlOrMeta+End');
-  await mobile.keyboard.insertText(' exactly');
-  await eventually(async () => (await mobileComposer.innerText()).includes('cut once exactly'));
+  await mobile.keyboard.type(mobileDraft);
+  // ArrowUp only starts an edit from an empty composer. Pick the message
+  // from its touch actions instead when there is a draft.
+  await farRow.click({ button: 'right', ...PATIENCE });
+  await mobile.getByText('Edit Message', { exact: true }).click(PATIENCE);
+  await editingShown.waitFor(PATIENCE);
+  const queuedShare = 'https://example.org/cancelled-edit';
+  await shareOnPhone(queuedShare);
+  assert.ok(!(await mobileComposer.innerText()).includes(queuedShare));
+  await cancelEditing.click();
+  await eventually(async () => (await mobileComposer.innerText()).includes(queuedShare));
+  await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
+  await farRow.click({ button: 'right', ...PATIENCE });
+  await mobile.getByText('Edit Message', { exact: true }).click(PATIENCE);
+  await editingShown.waitFor(PATIENCE);
+  await mobileComposer.click();
+  await mobile.evaluate(() => window.held.add('event.raw'));
+  await mobile.keyboard.press('End');
+  await mobile.keyboard.type(' and polish');
   await mobile.keyboard.press('Enter');
   await savingShown.waitFor(PATIENCE);
   await eventually(async () => (await mobile.evaluate(() => window.heldCount('event.raw'))) > 0);
@@ -1230,8 +1278,10 @@ const run = async (page) => {
   await mobile.getByText('Edit Message', { exact: true }).click(PATIENCE);
   await editingShown.waitFor(PATIENCE);
   await mobile.evaluate(() => window.held.add('timeline.edit'));
-  await mobile.keyboard.press('End');
-  await mobile.keyboard.type(' exactly');
+  await mobileComposer.click();
+  await mobile.keyboard.press('ControlOrMeta+End');
+  await mobile.keyboard.insertText(' exactly');
+  await eventually(async () => (await mobileComposer.innerText()).includes('cut once exactly'));
   await mobile.keyboard.press('Enter');
   await savingShown.waitFor(PATIENCE);
   await eventually(async () => mobile.evaluate(() => window.heldCount('timeline.edit') > 0));
