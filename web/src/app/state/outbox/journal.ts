@@ -1,5 +1,6 @@
 /* eslint-disable no-console */
 import type { TUploadCaption, TUploadMetadata, IReplyDraft } from '../room/roomInputDrafts';
+import { onSignInsChanged } from '../signIns';
 import type { MediaOutboxEntry, OutboxText } from './outbox';
 
 /**
@@ -474,7 +475,37 @@ export const purgeJournal = async (account: string): Promise<void> => {
   });
 };
 
+/**
+ * Deletes every record of an account `listed` does not name, with its
+ * files: one whose sign-in ended while no page ran, or as a page wrote it.
+ */
+export const purgeJournalExcept = async (listed: ReadonlySet<string>): Promise<void> => {
+  await transact('readwrite', (records, files) => {
+    const request = records.openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const record = cursor.value as StoredRecord;
+      if (!listed.has(record.account)) {
+        purgedAt.set(record.account, Date.now());
+        cursor.delete();
+        files.delete(recordFiles(record.account, record.entryId));
+      }
+      cursor.continue();
+    };
+  });
+};
+
 /** The journal is a safety net: failing to write it never stops a send. */
 export const journalError = (error: unknown) => {
   console.warn('[Outbox] Could not write the submission down:', error);
 };
+
+// The plaintext of a sign-in that ended goes in every view, and what a view
+// finds of sign-ins that ended while none ran goes as it starts.
+onSignInsChanged(({ ended, listed, initial }) => {
+  ended.forEach(({ account }) => {
+    purgeJournal(account).catch(journalError);
+  });
+  if (initial) purgeJournalExcept(listed).catch(journalError);
+});

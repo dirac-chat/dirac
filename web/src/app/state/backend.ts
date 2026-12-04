@@ -8,6 +8,7 @@ import { announceSessionLeft } from '../utils/sessionLeft';
 import { queryClient } from './queryClient';
 import { dropSearchesOfLoginsGone } from '../features/message-search/searchKeys';
 import { importEmojiUsageOfAccounts } from '../plugins/emoji-usage-import';
+import { onSignInsChanged, watchSignIns } from './signIns';
 
 /**
  * `otherTab`: this browser cannot share the backend between tabs, and
@@ -202,6 +203,14 @@ const start = async (forget: () => void): Promise<AppBackend> => {
   importEmojiUsageOfAccounts(
     () => window.localStorage,
     (entries, account) => client.request('emoji.importUsage', { entries }, account),
+    () => accounts.all(),
+    (listener) => accounts.subscribe(listener)
+  );
+  // What this view keeps of a sign-in that ended goes with it, whichever
+  // view ended it: a new sign-in of the same user starts afresh.
+  const signIns = replica;
+  onSignInsChanged(({ ended }) => ended.forEach(({ account }) => signIns.forgetAccount(account)));
+  watchSignIns(
     () => accounts.all(),
     (listener) => accounts.subscribe(listener)
   );

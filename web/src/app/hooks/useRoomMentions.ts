@@ -26,6 +26,7 @@ import {
 } from './indexedMentions';
 import { matchesRecentMention } from '../notifications/mentions';
 import { useIgnoredUsers } from './useIgnoredUsers';
+import { onSignInsChanged } from '../state/signIns';
 
 const HISTORY_BATCH_SIZE = 100;
 // Adaptive auto-scan bounds: the batch grows through empty stretches but never
@@ -80,6 +81,9 @@ export const forgetMentionScans = (account: string): void => {
     .filter((key) => (JSON.parse(key) as unknown[])[0] === account)
     .forEach((key) => liveScanCache.delete(key));
 };
+
+// What was found for a sign-in that ended goes in every view.
+onSignInsChanged(({ ended }) => ended.forEach(({ account }) => forgetMentionScans(account)));
 
 type RoomMentionsControls = {
   loadMore: (count?: number, extend?: boolean) => Promise<ScanStep>;

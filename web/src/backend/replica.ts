@@ -408,10 +408,25 @@ export class Replica {
       if (store.refs > 0) return;
       store.dispose();
       this.dirty.delete(store);
-      this.stores.delete(store.key);
+      // Not a newer store under the same key (see `forgetAccount`).
+      if (this.stores.get(store.key) === store) this.stores.delete(store.key);
     };
     if (linger > 0) store.lingerFor(linger, close);
     else close();
+  }
+
+  /**
+   * Closes every stream of `account`, whose sign-in ended, and forgets what
+   * they held: a new sign-in under the same account key starts from fresh
+   * stores, never from the old session's.
+   */
+  forgetAccount(account: string): void {
+    this.stores.forEach((store, key) => {
+      if (store.account !== account) return;
+      store.dispose();
+      this.dirty.delete(store);
+      this.stores.delete(key);
+    });
   }
 
   /**

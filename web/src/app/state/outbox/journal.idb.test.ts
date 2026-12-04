@@ -4,6 +4,7 @@
 import 'fake-indexeddb/auto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { AccountSummary } from '../../../backend/protocol.gen';
 
 type Journal = typeof import('./journal');
 
@@ -326,4 +327,46 @@ test("a stale submission's files go with it", async () => {
   assert.deepEqual(await keysIn('files'), [[account, 'stale', 0]]);
   assert.deepEqual(await tab.takeJournalRecords(account, DEVICE), []);
   assert.deepEqual(await keysIn('files'), []);
+});
+
+// Last: once a view has looked at the account list, every tab opened later
+// hears what it holds.
+test('a sign-in that ended takes its records along in every tab, and one that ended while no tab ran goes at the next start', async () => {
+  const { watchSignIns } = await import('../signIns');
+  const [gone, kept, ended] = [newAccount(), newAccount(), newAccount()];
+  const first = await openTab();
+  const second = await openTab();
+  await write(first, gone, 'gone');
+  await write(first, kept, 'kept');
+  await write(second, ended, 'ended');
+  const summary = (slot: string, account: string) =>
+    ({ slot, account, phase: 'ready' } as AccountSummary);
+  let listedNow = [summary('s1', kept), summary('s2', ended)];
+  let notify = () => {};
+  const stop = watchSignIns(
+    () => listedNow,
+    (listener) => {
+      notify = listener;
+      return () => {};
+    }
+  );
+  const owners = async () =>
+    new Set((await keysIn('submissions')).map((key) => String(key).split(' ')[0]));
+  // The purges run on their own; looked at until done.
+  const until = async (done: (left: Set<string>) => boolean, tries = 100): Promise<Set<string>> => {
+    const left = await owners();
+    if (done(left) || tries === 0) return left;
+    await new Promise((resolve) => {
+      setTimeout(resolve, 10);
+    });
+    return until(done, tries - 1);
+  };
+  assert.ok(!(await until((left) => !left.has(gone))).has(gone), 'gone before the start');
+
+  listedNow = [summary('s1', kept)];
+  notify();
+  const left = await until((now) => !now.has(ended));
+  assert.ok(!left.has(ended), 'ended in another tab');
+  assert.ok(left.has(kept));
+  stop();
 });

@@ -268,6 +268,33 @@ test('an ended stream reports its error', () => {
   replica.release(store);
 });
 
+test('a sign-in under an account key that ended starts from fresh stores', () => {
+  const { transport, replica } = setup();
+  const old = replica.store('session', {}, '@a:b');
+  const other = replica.store('session', {}, '@c:d');
+  replica.retain(old);
+  replica.retain(other);
+  // The account was signed out: its stream ended, and a view still holds it.
+  transport.onMessage({
+    t: 'end',
+    sub: transport.sent.filter((up) => up.t === 'sub')[0].id,
+    error: { code: 'cancelled', message: 'logged out' },
+  });
+  replica.flush();
+  replica.forgetAccount('@a:b');
+
+  // Signed in again as the same user: a new stream, not the ended one.
+  const fresh = replica.store('session', {}, '@a:b');
+  assert.notEqual(fresh, old);
+  replica.retain(fresh);
+  assert.equal(fresh.status, 'loading');
+  assert.equal(transport.sent.filter((up) => up.t === 'sub').length, 3);
+  // The old view letting go leaves the new store in place.
+  replica.release(old);
+  assert.equal(replica.store('session', {}, '@a:b'), fresh);
+  assert.equal(replica.store('session', {}, '@c:d'), other, 'other accounts keep theirs');
+});
+
 test('parameter keys ignore property order and undefined values', () => {
   assert.equal(
     stableKey({ b: 1, a: [1, { d: 2, c: 3 }] }),

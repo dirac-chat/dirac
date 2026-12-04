@@ -434,7 +434,8 @@ export function ClientRoot({ children }: ClientRootProps) {
   }
   if (stale) return <Navigate replace to={getHomePath()} />;
   return (
-    <AccountProvider key={active.account} account={active.account}>
+    // Mounted afresh for each sign-in, also one of the same user.
+    <AccountProvider key={`${active.slot} ${active.account}`} account={active.account}>
       <ClientSession>{children}</ClientSession>
     </AccountProvider>
   );
