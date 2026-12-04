@@ -1,15 +1,17 @@
 // Uses the real composer with synthetic IME events, not a Samsung keyboard emulator.
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 
-const browser = await chromium.launch({
-  channel: process.env.EDITOR_TEST_BROWSER ?? 'msedge',
-  headless: true,
-});
-const base = process.env.EDITOR_TEST_URL ?? 'http://127.0.0.1:8082';
+const browserName = process.env.EDITOR_TEST_BROWSER ?? process.env.BACKEND_TEST_BROWSER ?? 'msedge';
+const browser =
+  browserName === 'webkit'
+    ? await webkit.launch({ headless: true })
+    : await chromium.launch({ channel: browserName, headless: true });
+const base = process.env.EDITOR_TEST_URL ?? process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8082';
 const errors = [];
 try {
-  for (const android of [false, true]) {
+  // The Android input path uses Chromium's DevTools protocol for composition.
+  for (const android of browserName === 'webkit' ? [false] : [false, true]) {
     const context = await browser.newContext(
       android
         ? {

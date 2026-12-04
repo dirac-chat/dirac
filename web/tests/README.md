@@ -38,6 +38,8 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 - **Browser.** Playwright launches an installed browser by channel and does not download one. The default channel is `msedge`. Scripts with a `*_TEST_BROWSER` variable accept another channel, for example `chrome`. The live suites also take `chromium`, `firefox` or `webkit` for Playwright's own builds of those browsers, which must be installed. The other scripts are fixed to `msedge`.
 - **Screenshots.** `pack-management` and `pack-media-latency` write screenshots to `tmp/`, which git ignores. A `*_SCREENSHOT` variable takes a file path and is optional.
 - **First run.** Vite can reload the page when it first discovers the dependencies of a worker. If a suite fails with a destroyed execution context right after the server starts, run it again.
+- **WebKit storage.** On WebKit, `app`, `crypto`, `room`, `search` and `search-encrypted` give each device a temporary persistent profile so the backend can use the origin private file system. Playwright's nonpersistent WebKit contexts refuse access to it.
+- **WebKit composer.** Use `EDITOR_TEST_BROWSER=webkit` for the desktop path of `editor`. The Android input path uses Chromium’s DevTools protocol. The suite also accepts `BACKEND_TEST_BROWSER` and `BACKEND_TEST_URL` from the live-suite runner.
 
 ## Suites
 
