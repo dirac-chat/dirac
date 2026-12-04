@@ -9,7 +9,9 @@
 // encrypted in its settings after a message went out unencrypted; in one the
 // homeserver fails to answer whether it is encrypted, and the message must
 // stay with Retry until it can; in one turning encryption on is cut off, and
-// the message must wait until it is on. Needs a homeserver and an account; see the
+// the message must wait until it is on; in one more, the held message still
+// offers its ways out after a reload, and moves to an encrypted room's
+// composer, where a reload keeps it. Needs a homeserver and an account; see the
 // README. ROUNDS sets how many rooms of the first two kinds (2 by default).
 
 /* eslint-disable no-await-in-loop, no-restricted-syntax -- one room after another, as a user makes them */
@@ -191,6 +193,8 @@ const run = async (context, page) => {
     assert.equal(await encryption.getAttribute('aria-checked'), String(encrypted));
   };
   const openedRoom = () => decodeURIComponent(page.url().match(/(![^/]+)/)[1]);
+  // The first room made encrypted in the app, where a held message moves.
+  let sealed;
 
   for (let round = 0; round < rounds; round += 1) {
     // Made in the app: it opens, and the first words go as soon as there is
@@ -201,6 +205,7 @@ const run = async (context, page) => {
     await title.getByText(name, { exact: true }).waitFor(PATIENCE);
     await composer.waitFor(PATIENCE);
     await write(openedRoom(), `first words ${round}`);
+    sealed ??= { roomId: openedRoom(), name };
 
     // Made by another client of the account: opened from the list as soon
     // as it shows.
@@ -389,6 +394,89 @@ const run = async (context, page) => {
       PATIENCE
     );
     await button('Finish enabling encryption').waitFor({ state: 'hidden', ...PATIENCE });
+  }
+
+  // Held the same way, and the page is reloaded: the message still offers
+  // Finish enabling encryption and Move to an encrypted room. It moves to the
+  // composer of an encrypted room, and the page is reloaded again before it
+  // is sent: the text is still there, never in the room it was held in, and
+  // goes encrypted from the composer.
+  {
+    const name = `Sealed moved ${Date.now().toString(36)}`;
+    await createForm(name, false);
+    await button('Create').click();
+    await title.getByText(name, { exact: true }).waitFor(PATIENCE);
+    await composer.waitFor(PATIENCE);
+    const roomId = openedRoom();
+    writes.set(roomId, 'lose');
+    await button('More options').click();
+    await button('Room Settings').click();
+    await tile('Room Encryption').getByRole('button', { name: 'Enable' }).click();
+    await button('Enable E2E Encryption').click();
+    await tile('Room Encryption')
+      .getByText(/sending the state event/)
+      .waitFor(PATIENCE);
+    await page.keyboard.press('Escape');
+    await tile('Room Encryption').waitFor({ state: 'hidden', ...PATIENCE });
+    writes.set(roomId, 'refuse');
+    await say(page, 'moved words');
+    const refusedText = page.getByText(
+      'Not sent: only a room administrator can turn on encryption in this room',
+      { exact: true }
+    );
+    await refusedText.waitFor(PATIENCE);
+
+    await page.reload();
+    await title.getByText(name, { exact: true }).waitFor(PATIENCE);
+    await refusedText.waitFor(PATIENCE);
+    await button('Finish enabling encryption').waitFor(PATIENCE);
+    await button('Move to an encrypted room').click();
+    await page.getByPlaceholder('Move to an encrypted room…').fill(sealed.name);
+    await page.locator(`button[data-focus-index][data-room-id="${sealed.roomId}"]`).click(PATIENCE);
+    await title.getByText(sealed.name, { exact: true }).waitFor(PATIENCE);
+    await composer.getByText('moved words', { exact: true }).waitFor(PATIENCE);
+
+    await page.reload();
+    await title.getByText(sealed.name, { exact: true }).waitFor(PATIENCE);
+    await composer.getByText('moved words', { exact: true }).waitFor(PATIENCE);
+    const before = sends.length;
+    written.push({ roomId: sealed.roomId, words: 'moved words', after: before });
+    await composer.click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await eventually(
+      () =>
+        sends
+          .slice(before)
+          .some(
+            (sent) =>
+              sent.roomId === sealed.roomId && sent.type === 'm.room.encrypted' && sent.eventId
+          ),
+      PATIENCE
+    );
+    // Gone from the composer, and not put back by a reload.
+    await page.reload();
+    await title.getByText(sealed.name, { exact: true }).waitFor(PATIENCE);
+    await composer.waitFor(PATIENCE);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 2000);
+    });
+    assert.ok(
+      !(await composer.innerText()).includes('moved words'),
+      'the moved text came back after it was sent'
+    );
+    writes.delete(roomId);
+    assert.ok(
+      !sends.some((sent) => sent.roomId === roomId && sent.body.includes('moved words')),
+      'a moved message went out in the room it was held in'
+    );
+    await page
+      .locator(`[data-room-id="${roomId}"]`)
+      .getByText(name, { exact: true })
+      .click(PATIENCE);
+    await title.getByText(name, { exact: true }).waitFor(PATIENCE);
+    await refusedText.waitFor({ state: 'hidden', ...PATIENCE });
+    await me.post(`/rooms/${encodeURIComponent(roomId)}/leave`, {});
   }
 
   // What went over the wire and what the homeserver holds of each message.
