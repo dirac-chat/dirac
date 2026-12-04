@@ -220,6 +220,37 @@ test('a Hang Up while EC shows its error page starts the deadline too', () =>
     assert.equal(counts.torn, 1);
   }));
 
+test('after a Hang Up an error that comes before the deadline neither shows nor stops it', () =>
+  withTimers(() => {
+    const { teardown, counts } = setup();
+    teardown.start();
+    mock.timers.tick(CONNECT_TIMEOUT_MS - 1);
+    teardown.onHangupRequested();
+    // The connect timeout runs out right after the Hang Up.
+    mock.timers.tick(1);
+    assert.equal(teardown.error, undefined);
+    assert.equal(counts.errorChanges, 0);
+    mock.timers.tick(HANGUP_DEADLINE_MS - 1);
+    assert.equal(counts.torn, 1, 'the deadline still holds');
+  }));
+
+test('a join after a Hang Up on the error page changes nothing', () =>
+  withTimers(() => {
+    const { teardown, counts } = setup();
+    teardown.start();
+    teardown.onJoin();
+    teardown.onHangup();
+    mock.timers.tick(CLOSE_GRACE_MS);
+    assert.equal(teardown.error, 'failed');
+    const changes = counts.errorChanges;
+    teardown.onHangupRequested();
+    teardown.onJoin();
+    assert.equal(teardown.error, 'failed', 'the join did not clear it');
+    assert.equal(counts.errorChanges, changes);
+    mock.timers.tick(HANGUP_DEADLINE_MS);
+    assert.equal(counts.torn, 1);
+  }));
+
 test('close without a hangup (error screen) tears down', () =>
   withTimers(() => {
     const { teardown, counts } = setup();
