@@ -235,6 +235,22 @@ test("Element Call's frame loads Dirac's script for older call services before i
         ),
         /before legacy-jwt\.js that loads code or names fetch/,
       ],
+      // Where the browser reads both as text, they are not scripts.
+      [
+        FRAME_HTML.replace(entry, `<noscript>${tag}${entry}</noscript>`),
+        /0 module entries/,
+      ],
+      [
+        FRAME_HTML.replace(entry, `<iframe>${tag}${entry}</iframe>`),
+        /0 module entries/,
+      ],
+      [
+        FRAME_HTML.replace(
+          entry,
+          `<script>a<!--<script>${tag}${entry}</script>--></script>`
+        ),
+        /0 module entries/,
+      ],
       // A second one, with other attributes.
       [
         withLegacyJwt(FRAME_HTML).replace(

@@ -1,10 +1,12 @@
 // Reads Element Call's index.html as HTML, for the checks on where Dirac's
 // script (legacy-jwt.js) stands: inject.mjs when it copies the page, and
-// scripts/check-web-dist.mjs on the built one. Comments are skipped, a tag
-// ends at the first `>` outside a quoted attribute value, a script's (or
-// another raw-text element's) content ends at its first closing tag (its
-// name followed by white space, `/` or `>`), and scripts inside a
-// `<template>` are not the page's, as an HTML parser reads them.
+// scripts/check-web-dist.mjs on the built one. The page is parsed as a
+// browser with scripting parses it (parse5): a script counts only where the
+// browser makes it a script element of the page, not inside a comment, a
+// template, a `noscript`, an `iframe`, another raw-text element or another
+// script's escaped text.
+
+import { parse } from 'parse5';
 
 /** Dirac's script as the frame loads it, beside index.html. */
 export const LEGACY_JWT_SRC = './legacy-jwt.js';
@@ -12,85 +14,42 @@ export const LEGACY_JWT_SRC = './legacy-jwt.js';
 /** Element Call's module entry. */
 const ENTRY_SRC = /^\.\/assets\/index-[\w-]+\.js$/;
 
-const RAW_TEXT = /^<(script|style|textarea|title)(?=[\s/>])/i;
-const TEMPLATE = /^<(\/?)template(?=[\s/>])/i;
-
-/** Where the closing tag of raw-text element `name` starts, from `from`. */
-const closingTag = (html, name, from) => {
-  const close = new RegExp(`</${name}(?=[\\s/>])`, 'gi');
-  close.lastIndex = from;
-  return close.exec(html)?.index ?? -1;
-};
-const ATTRIBUTE = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-
-/** Where the tag that starts at `at` (a `<`) ends: past its `>`. */
-const endOfTag = (html, at) => {
-  let quote;
-  for (let i = at + 1; i < html.length; i += 1) {
-    const c = html[i];
-    if (quote) {
-      if (c === quote) quote = undefined;
-    } else if (c === '"' || c === "'") {
-      quote = c;
-    } else if (c === '>') {
-      return i + 1;
-    }
-  }
-  throw new Error('a tag without its end');
-};
-
-/** A start tag's attributes, by lower-case name; the first of a name counts. */
-const attributesOf = (text) => {
-  const attributes = {};
-  for (const [, name, double, single, bare] of text.matchAll(ATTRIBUTE)) {
-    const key = name.toLowerCase();
-    if (!(key in attributes)) attributes[key] = double ?? single ?? bare ?? '';
-  }
-  return attributes;
-};
+const SVG = 'http://www.w3.org/2000/svg';
 
 /**
  * The page's script elements in document order: `{ start, end, attributes,
- * text }`, with `start` and `end` around the whole element.
+ * text }`, with `start` and `end` around the whole element in the source,
+ * and attributes by lower-case name (the first of a name counts, as the
+ * parser keeps it). An SVG script's `href` counts as its `src`.
  */
 export const scriptElements = (html) => {
   const scripts = [];
-  // How many templates the parser is in: what they hold is inert.
-  let templates = 0;
-  let at = 0;
-  for (;;) {
-    const open = html.indexOf('<', at);
-    if (open < 0) return scripts;
-    if (html.startsWith('<!--', open)) {
-      const end = html.indexOf('-->', open + 4);
-      if (end < 0) throw new Error('a comment without its end');
-      at = end + 3;
-    } else if (/^<[!/?a-zA-Z]/.test(html.slice(open, open + 2))) {
-      const tagEnd = endOfTag(html, open);
-      const raw = RAW_TEXT.exec(html.slice(open, open + 12));
-      const template = TEMPLATE.exec(html.slice(open, open + 12));
-      if (template) templates = template[1] ? Math.max(0, templates - 1) : templates + 1;
-      if (raw) {
-        const name = raw[1].toLowerCase();
-        const close = closingTag(html, name, tagEnd);
-        if (close < 0) throw new Error(`a ${name} without its end`);
-        const end = endOfTag(html, close);
-        if (name === 'script' && templates === 0) {
-          scripts.push({
-            start: open,
-            end,
-            attributes: attributesOf(html.slice(open + 1 + name.length, tagEnd - 1)),
-            text: html.slice(tagEnd, close),
-          });
-        }
-        at = end;
-      } else {
-        at = tagEnd;
+  const visit = (node) => {
+    if (node.nodeName === 'script') {
+      const attributes = {};
+      node.attrs.forEach(({ name, value }) => {
+        if (!(name in attributes)) attributes[name] = value;
+      });
+      if (node.namespaceURI === SVG) {
+        const href = attributes.href ?? attributes['xlink:href'];
+        if (href !== undefined && !('src' in attributes)) attributes.src = href;
       }
-    } else {
-      at = open + 1;
+      const location = node.sourceCodeLocation;
+      if (!location || location.endOffset === undefined) {
+        throw new Error('a script without its end');
+      }
+      scripts.push({
+        start: location.startOffset,
+        end: location.endOffset,
+        attributes,
+        text: node.childNodes.map((child) => child.value ?? '').join(''),
+      });
     }
-  }
+    // A template's content is not among its children: it is inert.
+    (node.childNodes ?? []).forEach(visit);
+  };
+  visit(parse(html, { scriptingEnabled: true, sourceCodeLocationInfo: true }));
+  return scripts;
 };
 
 const isLegacy = (script) =>
