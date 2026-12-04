@@ -295,7 +295,7 @@ test('a failed sender lookup leaves an edit unsent so it can be retried', async 
     }),
     /not found/
   );
-  assert.deepEqual(backend.sent, []);
+  assert.equal(backend.sent.length, 0);
   assert.deepEqual(backend.handedOver, []);
   backend.answer();
   assert.equal(await saveMessageEdit(options), true);

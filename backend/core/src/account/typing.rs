@@ -17,8 +17,7 @@
 //! composer emptied) or when no renewal came for 5 seconds. A room's notices
 //! go out one at a time, in the order they were asked for, and a stop is
 //! dropped when a start was asked for after it (or, for the stop that follows
-//! a start, after that start): it never ends a newer notice, from the same
-//! page or from another tab. A stop the web client asked for that fails is
+//! a start, after that start). A stop the web client asked for that fails is
 //! tried again a few times, and does not cancel the stop that follows the
 //! start, so a short outage does not leave the user shown as typing.
 

@@ -160,24 +160,6 @@ export const roomOutboxAtomFamily = atomFamily<string, Atom<OutboxEntry[]>>((roo
   atom((get) => get(baseOutboxAtom).filter((entry) => entry.roomId === roomId))
 );
 
-/**
- * Whether the outbox has taken up what an earlier run of the session left on
- * its way. Until it has, nothing is sent, so that nothing overtakes those.
- */
-export const outboxRecoveredAtom = atom(false);
-
-/**
- * The rooms where another open tab of this device is still handing a
- * message over: a message sent here waits behind it.
- */
-export const otherTabsRoomsAtom = atom<ReadonlySet<string>>(new Set<string>());
-
-/** Whether something of the room is still on its way to the send queue. */
-export const roomHasOutboxEntries = (store: JotaiStore, roomId: string): boolean =>
-  !store.get(outboxRecoveredAtom) ||
-  store.get(otherTabsRoomsAtom).has(roomId) ||
-  store.get(outboxAtom).some((entry) => entry.roomId === roomId);
-
 export type OutboxEntryInput = Pick<
   MediaOutboxEntry,
   'roomId' | 'threadId' | 'draftThreadId' | 'caption' | 'draftFragment' | 'replyTo' | 'items'

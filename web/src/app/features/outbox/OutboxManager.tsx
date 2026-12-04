@@ -17,9 +17,7 @@ import {
   OutboxFailure,
   dropOutboxThumbnailClient,
   getOutboxThumbnailClient,
-  otherTabsRoomsAtom,
   outboxAtom,
-  outboxRecoveredAtom,
 } from '../../state/outbox';
 import {
   JournalRecord,
@@ -507,21 +505,11 @@ export function OutboxManager() {
     // waiting behind it; at most once per recheck period.
     let tookUpLeftAt = 0;
 
-    /** What other open tabs still hand over; keeps the composer's view of it. */
-    const lookAtOtherTabs = async (): Promise<OtherTabSubmission[]> => {
-      const others = await otherTabsSubmissions(account).catch((error) => {
+    const lookAtOtherTabs = (): Promise<OtherTabSubmission[]> =>
+      otherTabsSubmissions(account).catch((error) => {
         journalError(error);
         return [];
       });
-      if (!disposed) {
-        const rooms = new Set(others.map((other) => other.roomId));
-        const shown = store.get(otherTabsRoomsAtom);
-        if (rooms.size !== shown.size || Array.from(rooms).some((room) => !shown.has(room))) {
-          store.set(otherTabsRoomsAtom, rooms);
-        }
-      }
-      return others;
-    };
 
     /** Looks again at every waiting entry. */
     const recheck = () => {
@@ -531,7 +519,6 @@ export function OutboxManager() {
         clearInterval(recheckTimer);
         recheckTimer = undefined;
       }
-      lookAtOtherTabs();
       // eslint-disable-next-line no-use-before-define
       tick();
     };
@@ -628,7 +615,6 @@ export function OutboxManager() {
         .finally(() => {
           if (disposed || recovered) return;
           recovered = true;
-          store.set(outboxRecoveredAtom, true);
           tick();
         });
     takeUp();
@@ -650,8 +636,6 @@ export function OutboxManager() {
         });
     };
     const stopHearing = onSubmissionsAnnounced(account, recheck);
-    // The composer's view of the rooms where another tab sends.
-    lookAtOtherTabs();
     // A tab that closed meanwhile left its messages to the others.
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return;
@@ -674,7 +658,6 @@ export function OutboxManager() {
       stopHearing();
       watched.forEach((controller) => controller.abort());
       if (recheckTimer !== undefined) clearInterval(recheckTimer);
-      store.set(otherTabsRoomsAtom, new Set<string>());
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('beforeunload', onBeforeUnload);
       if (reported) setSendsInHand(false);
@@ -687,7 +670,6 @@ export function OutboxManager() {
         command('media.cancelUpload', { progress }).catch(() => undefined);
       });
       store.set(outboxAtom, { type: 'CLEAR' });
-      store.set(outboxRecoveredAtom, false);
       // Another tab showing the account takes up what is left, unless this
       // one shows it again; once the last journal writes are done.
       working.set(account, (working.get(account) ?? 1) - 1);

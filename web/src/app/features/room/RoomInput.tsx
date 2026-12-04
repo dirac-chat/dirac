@@ -94,7 +94,7 @@ import {
   MediaOutboxEntry,
   createOutboxEntry,
   createTextOutboxEntry,
-  roomHasOutboxEntries,
+  roomOutboxAtomFamily,
   outboxAtom,
   registerOutboxThumbnailClient,
 } from '../../state/outbox';
@@ -329,7 +329,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         };
         // A submission already waiting behind another entry can open its
         // destination at once. A direct submission waits for queue acceptance.
-        const waiting = roomHasOutboxEntries(jotaiStore, roomId);
+        const waiting = jotaiStore.get(roomOutboxAtomFamily(roomId)).length > 0;
         setOutbox({
           type: 'ADD',
           entry: createTextOutboxEntry({
