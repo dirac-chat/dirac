@@ -718,6 +718,15 @@ const run = async (page) => {
   await eventually(async () => page.evaluate(() => !!window.releaseImageTrial));
   await openAsked();
   await page.evaluate(() => window.releaseImageTrial?.());
+  await eventually(() =>
+    page.evaluate(
+      async ({ account, room }) => {
+        const { stagedCompressionReleased } = await import('/tests/support/composerFixtures.ts');
+        return stagedCompressionReleased(account, room, 'compression-switch.png');
+      },
+      { account: me.userId, room: workshop }
+    )
+  );
   await openMain();
   const afterCompression = await nextSent(submit);
   assert.equal(afterCompression.content.body, 'compression-switch.png');

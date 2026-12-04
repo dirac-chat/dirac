@@ -1,5 +1,6 @@
 import { getDefaultStore } from 'jotai';
 import { stageShareToRoom } from '../../src/app/features/share/stageShare';
+import { draftKey, roomIdToUploadItemsAtomFamily } from '../../src/app/state/room/roomInputDrafts';
 import { settingsAtom } from '../../src/app/state/settings';
 import {
   type JournalRecord,
@@ -60,4 +61,12 @@ export const seedLegacyReply = async (
 
 export const setHideActivity = (hideActivity: boolean) => {
   getDefaultStore().set(settingsAtom, (settings) => ({ ...settings, hideActivity }));
+};
+
+export const stagedCompressionReleased = (account: string, roomId: string, filename: string) => {
+  const items = getDefaultStore().get(roomIdToUploadItemsAtomFamily(draftKey(account, roomId)));
+  const item = items.find(
+    ({ originalFile }) => 'name' in originalFile && originalFile.name === filename
+  );
+  return item?.compression?.held === false;
 };
