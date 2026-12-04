@@ -10915,8 +10915,9 @@ impl UploadGate {
             && line.starts_with(b"PUT ")
             && has(b"/account_data/m.megolm_backup.v1")
         {
-            let body = r#"{"errcode":"M_UNKNOWN","error":"refused by the test gate"}"#;
-            return answer(&mut client, "500 Internal Server Error", body).await;
+            // A refusal the client does not try again, as it would a 500.
+            let body = r#"{"errcode":"M_FORBIDDEN","error":"refused by the test gate"}"#;
+            return answer(&mut client, "403 Forbidden", body).await;
         }
         let upload = line.starts_with(b"POST ") && has(b"/media/") && has(b"/upload");
         if upload {
