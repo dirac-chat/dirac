@@ -108,6 +108,7 @@ import { settingsAtom } from '../../state/settings';
 import { getMentionContent, trimReplyFromBody } from '../../utils/room';
 import { scaleSystemEmojiWithSpoilers } from '../../plugins/react-custom-html-parser';
 import { getMessageEdit, getMessageEditInitialValue } from './message/messageEdit';
+import { isCancelledEdit, useEditSave } from './message/useEditSave';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { isInstallingUpdate } from '../../utils/desktop';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
@@ -218,9 +219,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const editing = composerEdit && !!editItem;
     const [editSaving, setEditSaving] = useState(false);
     const editSavingRef = useRef(false);
+    // The edit on its way, if any: Cancel and leaving the composer stop it,
+    // so it is not sent later, once its message is, as the inline editor
+    // does.
+    const { save: saveEdit, cancel: cancelEditSave } = useEditSave();
     const cancelEdit = useCallback(() => {
+      cancelEditSave();
       onEdit?.(undefined);
-    }, [onEdit]);
+    }, [cancelEditSave, onEdit]);
 
     // The same color the timeline gives the name.
     const senderLook = useSenderLook(roomId, useRoomDetails(roomId), legacyUsernameColor || direct);
@@ -647,7 +653,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         }
         editSavingRef.current = true;
         setEditSaving(true);
-        command('timeline.edit', {
+        saveEdit({
           roomId,
           focus: editFocus,
           itemId: editItem.id,
@@ -662,6 +668,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             }
           })
           .catch((error) => {
+            // A save stopped by Cancel failed on purpose.
+            if (isCancelledEdit(error)) return;
             logSendError(error);
             pushNotice('Failed to send edit', 'error');
           })
@@ -833,7 +841,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       setReplyDraft(undefined);
       sendTypingStatus(false);
     }, [
-      command,
       ownUserId,
       roomId,
       movedTextsRoom,
@@ -848,6 +855,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       editing,
       editItem,
       cancelEdit,
+      saveEdit,
       commands,
       pushNotice,
       setSelectedFiles,

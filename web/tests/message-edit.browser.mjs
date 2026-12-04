@@ -139,8 +139,44 @@ try {
   await page.evaluate(() => window.messageEditTests.succeed());
   await editor.waitFor({ state: 'detached' });
   await clean('formatting during a save');
+
+  // On a phone the message is edited in the room composer. Cancel while its
+  // save runs asks the backend to stop that save, by its ID, as the inline
+  // editor's does; the save then ends as stopped, which shows nothing.
+  const phone = await browser.newContext({
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 14; SM-S911U) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+    viewport: { width: 412, height: 860 },
+  });
+  const touchPage = await phone.newPage();
+  const touchErrors = [];
+  touchPage.on('pageerror', (error) => touchErrors.push(error.message));
+  await touchPage.goto(`${base}/tests/message-edit.html?touch`);
+  const touchComposer = touchPage.locator('[data-editable-name="RoomInput"]');
+  await touchPage.getByText('Editing Message', { exact: true }).waitFor();
+  assert.equal(await touchComposer.innerText(), 'Original message');
+  await touchComposer.fill('Canceled on a phone');
+  await touchPage.getByLabel('Send', { exact: true }).click();
+  await touchPage.waitForFunction(() => window.messageEditTests.snapshot().sends.length === 1);
+  await touchPage.getByText('Saving edit…', { exact: true }).waitFor();
+  await touchPage.getByLabel('Cancel editing', { exact: true }).click();
+  await touchPage.waitForFunction(() => window.messageEditTests.snapshot().cancels.length === 1);
+  const touchCanceled = await touchPage.evaluate(() => window.messageEditTests.snapshot());
+  assert.equal(typeof touchCanceled.sends[0].editId, 'string');
+  assert.deepEqual(touchCanceled.cancels, [{ editId: touchCanceled.sends[0].editId }]);
+  const touchAnswered = await touchPage.evaluate(() => window.mockBackend.answered());
+  await touchPage.evaluate(() => window.messageEditTests.stop());
+  await touchPage.waitForFunction((count) => window.mockBackend.answered() > count, touchAnswered);
+  await touchPage.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)))
+  );
+  assert.equal(await touchPage.getByText('Failed to send edit', { exact: true }).count(), 0);
+  assert.equal(await touchPage.getByText('Editing Message', { exact: true }).count(), 0);
+  assert.deepEqual(touchErrors, []);
+  assert.deepEqual(await touchPage.evaluate(() => window.mockBackend.unhandled()), []);
+  await phone.close();
   console.log(
-    'Message edit: beside the room composer, saving a pending echo, failed save, draft retention, retry, cancel that stops the save, and formatting during a save passed.'
+    'Message edit: beside the room composer, saving a pending echo, failed save, draft retention, retry, cancel that stops the save, formatting during a save, and cancel on a phone passed.'
   );
 } finally {
   await browser.close();
