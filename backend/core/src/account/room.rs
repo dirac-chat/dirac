@@ -275,6 +275,14 @@ fn merge_state(stored: Vec<Value>, fetched: &[Value]) -> Vec<Value> {
     merged
 }
 
+/// Whether a state event of this type and state key turns the room's
+/// encryption on: only `m.room.encryption` with the empty state key does (a
+/// missing key counts as empty). Any other is an ordinary state event, which
+/// this client does not wait on.
+fn turns_encryption_on(event_type: Option<&str>, state_key: Option<&str>) -> bool {
+    event_type == Some("m.room.encryption") && state_key.unwrap_or_default().is_empty()
+}
+
 fn state_key_of(event: &Value) -> Option<&str> {
     event.get("state_key").and_then(Value::as_str)
 }
@@ -834,7 +842,10 @@ impl Active {
             .and_then(Value::as_array)
             .is_some_and(|state| {
                 state.iter().any(|event| {
-                    event.get("type").and_then(Value::as_str) == Some("m.room.encryption")
+                    turns_encryption_on(
+                        event.get("type").and_then(Value::as_str),
+                        event.get("state_key").and_then(Value::as_str),
+                    )
                 })
             });
         // A send into the room while it is being made waits until it is
@@ -993,8 +1004,9 @@ impl Active {
         // Encryption turned on here counts at once: nothing goes out in
         // plaintext until the homeserver confirms it, and a write that fails
         // without a refusal from the homeserver may have been taken.
-        // The write starts only once the store keeps that it is on its way.
-        let writing = if params.event_type == "m.room.encryption" {
+        // Only the event with the empty state key is the room's encryption;
+        // the write starts only once the store keeps that it is on its way.
+        let writing = if turns_encryption_on(Some(&params.event_type), Some(&params.state_key)) {
             Some(
                 self.client
                     .begin_encryption_write(room.room_id())
@@ -1312,7 +1324,24 @@ mod tests {
     use matrix_sdk::ruma::RoomVersionId;
     use serde_json::{Value, json};
 
-    use super::{Echoes, RowRule, redact_state, route_unknown, row_shown, shown_in_timeline};
+    use super::{
+        Echoes, RowRule, redact_state, route_unknown, row_shown, shown_in_timeline,
+        turns_encryption_on,
+    };
+
+    #[test]
+    fn only_the_encryption_event_with_the_empty_state_key_turns_encryption_on() {
+        assert!(turns_encryption_on(Some("m.room.encryption"), Some("")));
+        assert!(turns_encryption_on(Some("m.room.encryption"), None));
+        // Another state key is not the room's encryption: recording it as
+        // expected would hold every message of an unencrypted room.
+        assert!(!turns_encryption_on(
+            Some("m.room.encryption"),
+            Some("other")
+        ));
+        assert!(!turns_encryption_on(Some("m.room.name"), Some("")));
+        assert!(!turns_encryption_on(None, Some("")));
+    }
 
     #[test]
     fn only_what_has_a_place_of_its_own_is_shown() {
