@@ -139,9 +139,12 @@ function takeLock(dir: string): Promise<() => void> {
             resolve(release);
           })
       )
-      .catch((error: unknown) =>
-        reject((error as DOMException)?.name === 'AbortError' ? new Refused('locked') : error)
-      );
+      .catch((error: unknown) => {
+        // The timer aborts with a TimeoutError; an index another holds is
+        // busy, not failed.
+        const name = (error as DOMException)?.name;
+        reject(name === 'AbortError' || name === 'TimeoutError' ? new Refused('locked') : error);
+      });
   });
 }
 
@@ -166,6 +169,47 @@ function stored(key: string): Promise<unknown> {
   });
 }
 
+/** Removes a value the account's worker keeps (`stored`). */
+function unstore(key: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('dirac-app', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('values');
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const database = request.result;
+      const transaction = database.transaction('values', 'readwrite');
+      transaction.objectStore('values').delete(key);
+      transaction.oncomplete = () => {
+        database.close();
+        resolve();
+      };
+      transaction.onerror = () => {
+        database.close();
+        reject(transaction.error);
+      };
+    };
+  });
+}
+
+/** Removes the directory `dir`, once nothing holds its files. */
+async function removeDirectory(dir: string) {
+  if (import.meta.env.DEV && hangDeletion) await new Promise(() => {});
+  const root = await navigator.storage.getDirectory();
+  const [parent, name] = dir.split('/');
+  try {
+    const directory = await root.getDirectoryHandle(parent);
+    await directory.removeEntry(name, { recursive: true });
+  } catch (error) {
+    if ((error as DOMException)?.name !== 'NotFoundError') throw error;
+  }
+}
+
+/** `refusal` when all that keeps the index from opening is its own deletion. */
+const DELETION_WAITS = 'its deletion waits';
+
+/** The indexes this worker opened. */
+const openedHere = new Set<string>();
+
 /**
  * Why the index of the login at `location`, in `dir`, may not be opened now,
  * read under its lock: its deletion, or that of every index of the account,
@@ -176,7 +220,6 @@ function stored(key: string): Promise<unknown> {
  * never opens, nor makes again, what it no longer may.
  */
 async function refusal(dir: string, location: string): Promise<string | undefined> {
-  if ((await stored(`search-deleting/${dir}`)) !== undefined) return 'its deletion waits';
   if ((await stored(`search-deleting-slot/${slot}`)) !== undefined) return 'the account goes';
   const session = await stored(`session/${slot}`);
   if (typeof session !== 'string') return 'the account has no session';
@@ -188,6 +231,7 @@ async function refusal(dir: string, location: string): Promise<string | undefine
   }
   const own = typeof stores === 'string' ? `dirac-${slot}:${stores}` : `dirac-${slot}`;
   if (own !== location || indexDirectory(location) !== dir) return 'another login runs';
+  if ((await stored(`search-deleting/${dir}`)) !== undefined) return DELETION_WAITS;
   return undefined;
 }
 
@@ -201,30 +245,28 @@ async function bind(dir: string, location: string) {
   openingSince ??= Date.now();
   try {
     if (!held) held = { dir, release: await takeLock(dir) };
-    const why = await refusal(dir, location);
+    let why = await refusal(dir, location);
+    // The running login's own index was being made again (the settings'
+    // reset) when the app stopped: before this worker first opens it, the
+    // deletion is finished here, under its lock, and the index is made
+    // anew. A worker that opened it already leaves the deletion under way
+    // to the one deleting it.
+    if (why === DELETION_WAITS && !openedHere.has(dir)) {
+      await removeDirectory(dir);
+      await unstore(`search-deleting/${dir}`);
+      why = await refusal(dir, location);
+    }
     if (why !== undefined) {
       letGo();
       throw new Refused(why);
     }
     db = await openTrying(dir);
+    openedHere.add(dir);
   } catch (error) {
     if (!db) letGo();
     throw error;
   } finally {
     openingSince = undefined;
-  }
-}
-
-/** Removes the directory `dir`, once nothing holds its files. */
-async function removeDirectory(dir: string) {
-  if (import.meta.env.DEV && hangDeletion) await new Promise(() => {});
-  const root = await navigator.storage.getDirectory();
-  const [parent, name] = dir.split('/');
-  try {
-    const directory = await root.getDirectoryHandle(parent);
-    await directory.removeEntry(name, { recursive: true });
-  } catch (error) {
-    if ((error as DOMException)?.name !== 'NotFoundError') throw error;
   }
 }
 

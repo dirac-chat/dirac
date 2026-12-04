@@ -266,6 +266,10 @@ let indexRestarting = false;
 // The tab gave the index up (`indexFail`): no worker is taken until it is
 // made again.
 let indexGivenUp = false;
+// The directory of the index whose worker the tab let go of because its
+// deletion could not wait for it (`indexDestroy`). A request for another
+// directory is a new sign-in of the account, which wants a worker again.
+let indexLetGoOf = null;
 
 // Whether a request only reads the index (JSON of an `Op`).
 const isRead = (op) =>
@@ -381,6 +385,10 @@ export function indexFail() {
 // session is that login's and nothing waits to delete it
 // (`web/src/backend/indexWorker.ts`).
 export function indexRequest(location, dir, op) {
+  if (indexLetGoOf !== null && dir !== indexLetGoOf) {
+    indexLetGoOf = null;
+    if (!indexPort) globalThis.dispatchEvent(new CustomEvent('dirac-index-wanted'));
+  }
   if (indexRestarting && isRead(op)) return Promise.reject(new Error('unavailable:opening'));
   return indexAsk({ t: 'op', op, dir, location });
 }
@@ -536,6 +544,7 @@ export async function indexDestroy(dir, lock, reopen) {
     indexPort = null;
   }
   if (unanswered && !(broken && reopen)) {
+    if (!reopen) indexLetGoOf = dir;
     globalThis.dispatchEvent(new CustomEvent(reopen ? 'dirac-index-wanted' : 'dirac-index-let-go'));
   }
   await underLock(lock, INDEX_LOCK_PATIENCE_MS, async () => {

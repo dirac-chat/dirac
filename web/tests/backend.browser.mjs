@@ -219,6 +219,49 @@ const plantedKept = (page, slot) =>
     }
   }, plantedDirectory(slot));
 
+/** The names of the search index directories of the slot's logins. */
+const loginDirectories = (page, slot) =>
+  page.evaluate(async (prefix) => {
+    try {
+      const root = await navigator.storage.getDirectory();
+      const all = await root.getDirectoryHandle('.dirac-search');
+      const names = [];
+      for await (const name of all.keys()) if (name.startsWith(prefix)) names.push(name);
+      return names.sort();
+    } catch {
+      return [];
+    }
+  }, `~${hex(slot)}.`);
+
+/**
+ * Reads a value the app keeps in its own database, where the index worker
+ * reads whether an index is to be deleted; or, given `value`, writes it.
+ */
+const appValue = (page, key, value = null) =>
+  page.evaluate(
+    ([k, v]) =>
+      new Promise((resolve, reject) => {
+        const opening = indexedDB.open('dirac-app', 1);
+        opening.onupgradeneeded = () => opening.result.createObjectStore('values');
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const database = opening.result;
+          const transaction = database.transaction('values', v === null ? 'readonly' : 'readwrite');
+          const values = transaction.objectStore('values');
+          const asked = v === null ? values.get(k) : values.put(v, k);
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(v === null ? asked.result ?? null : null);
+          };
+          transaction.onerror = () => {
+            database.close();
+            reject(transaction.error);
+          };
+        };
+      }),
+    [key, value]
+  );
+
 const send = (page, roomId, body, account) =>
   request(
     page,
@@ -672,7 +715,7 @@ try {
   // A reload restores both sessions from storage.
   await second.reload();
   await second.waitForFunction(() => window.backendHarness !== undefined);
-  const reloaded = await open(second, 'accounts', {});
+  let reloaded = await open(second, 'accounts', {});
   await until(
     second,
     reloaded,
@@ -789,11 +832,198 @@ try {
   );
 
   // A logout deletes the account's stores as well, and the same account
-  // signs in again on the slot it leaves, on new stores.
+  // signs in again on the slot it leaves, on new stores. The search index
+  // of a login is in a directory of its own, under a Web Lock that its
+  // index worker holds while it has it open: nothing else opens or deletes
+  // it meanwhile, in any tab. A page that runs no backend takes that lock
+  // here, as another tab whose index worker hangs would hold it.
   const aliceSlot = slotOf(await until(second, reloaded, 'the slots', () => true), alice);
+  const aliceDirectories = await loginDirectories(second, aliceSlot);
+  assert.equal(aliceDirectories.length, 1, JSON.stringify(aliceDirectories));
+  const aliceIndex = `.dirac-search/${aliceDirectories[0]}`;
+  const aliceLock = `dirac-search-index:${aliceIndex}`;
+  const lockHolder = await context.newPage();
+  await lockHolder.goto(`${base}/manifest.json`);
+  const holderClient = await lockHolder.evaluate(async (name) => {
+    window.indexLockGranted = undefined;
+    navigator.locks.request(
+      name,
+      () =>
+        new Promise((release) => {
+          window.indexLockGranted = Date.now();
+          window.releaseIndexLock = release;
+        })
+    );
+    const { pending } = await navigator.locks.query();
+    return pending.find((l) => l.name === name)?.clientId;
+  }, aliceLock);
+  assert.ok(holderClient, 'the page did not queue for the lock behind the open index');
+  // Who else waits for the lock, by client: the index worker, or a deletion.
+  const lockWaiters = () =>
+    lockHolder.evaluate(
+      async ([name, own]) =>
+        (await navigator.locks.query()).pending
+          .filter((l) => l.name === name && l.clientId !== own)
+          .map((l) => l.clientId),
+      [aliceLock, holderClient]
+    );
+  const pollUntil = async (what, check) => {
+    const giveUp = Date.now() + PATIENCE;
+    for (;;) {
+      const value = await check();
+      if (value) return value;
+      if (Date.now() > giveUp) throw new Error(`timed out waiting for ${what}`);
+      await second.waitForTimeout(100);
+    }
+  };
+  // The tab reloads, and the page takes the lock its index worker let go.
+  // The new index worker waits its own patience for it (20 s), and finds
+  // the index busy: not failed, and not a worker that hangs, which the tab
+  // would replace. Once the lock is let go, the same worker opens the index.
+  const sameWorker = (worker) =>
+    second.evaluate(
+      ([slot, w]) => globalThis.diracIndexWorkers.get(slot) === w,
+      [aliceSlot, worker]
+    );
+  const busyIndex = async (what) => {
+    await second.reload();
+    const reloadedAt = Date.now();
+    await second.waitForFunction(() => window.backendHarness !== undefined);
+    await pollUntil('the lock let go by the closed tab', () =>
+      lockHolder.evaluate(() => window.indexLockGranted)
+    );
+    reloaded = await open(second, 'accounts', {});
+    await until(
+      second,
+      reloaded,
+      `the account after a reload (${what})`,
+      (s) => s.status === 'ready' && s.items.length === 1 && s.items[0].phase === 'ready'
+    );
+    const state = await open(second, 'searchIndex', {}, alice);
+    // What the index's state said, and whether its worker was replaced, as
+    // it went: searches meanwhile may also say the index is starting.
+    const went = [];
+    let worker;
+    const giveUp = Date.now() + PATIENCE;
+    for (;;) {
+      const now = await second.evaluate(
+        ([h, slot]) => ({
+          unavailable:
+            /** @type {any} */ (window.backendHarness.read(h))?.value?.unavailable ?? null,
+          running: globalThis.diracIndexWorkers?.has(slot) ?? false,
+        }),
+        [state, aliceSlot]
+      );
+      if (now.running && !worker) {
+        worker = await second.evaluateHandle(
+          (slot) => globalThis.diracIndexWorkers.get(slot),
+          aliceSlot
+        );
+      }
+      const replaced = worker && !(await sameWorker(worker));
+      const last = went[went.length - 1];
+      if (!last || last.unavailable !== now.unavailable || replaced) {
+        went.push({ ms: Date.now() - reloadedAt, unavailable: now.unavailable, replaced });
+      }
+      if (now.unavailable === 'busy' || now.unavailable === 'failed' || replaced) break;
+      if (Date.now() > giveUp) break;
+      await second.waitForTimeout(250);
+    }
+    const busyMs = Date.now() - reloadedAt;
+    const story = `${what}: ${JSON.stringify(went)}`;
+    assert.equal(went[went.length - 1].unavailable, 'busy', story);
+    assert.ok(!went.some((step) => step.replaced), story);
+    assert.ok(busyMs >= 15_000 && busyMs < 60_000, story);
+    return { state, worker };
+  };
+  const contended = await busyIndex('an open behind another tab');
+  await second.waitForTimeout(5_000);
+  assert.equal(await sameWorker(contended.worker), true, 'a busy index worker was replaced');
+  assert.notEqual(
+    (await until(second, contended.state, 'the index state', () => true)).value?.unavailable,
+    'failed'
+  );
+  await lockHolder.evaluate(() => window.releaseIndexLock());
+  await searchUntil(second, alice, [sealedId], 'gulls', 'the index once let go', (found) =>
+    found.includes('gulls along the pier')
+  );
+  assert.equal(await sameWorker(contended.worker), true, 'the index opened in another worker');
+
+  // The same again, and the account signs out meanwhile. Its index is to
+  // be deleted, and it is written down first; the deletion waits for the
+  // lock for 10 s and fails as busy. The account is shown signed out
+  // with its teardown unfinished; the index, its directory and that it is
+  // to be deleted all stay. Signing out again fails the same way while the
+  // lock is held: nothing deletes or opens the index under the other tab.
+  await lockHolder.evaluate(async (name) => {
+    window.indexLockGranted = undefined;
+    navigator.locks.request(
+      name,
+      () =>
+        new Promise((release) => {
+          window.indexLockGranted = Date.now();
+          window.releaseIndexLock = release;
+        })
+    );
+  }, aliceLock);
+  const held = await busyIndex('a sign-out behind another tab');
+  // The index worker waits for the lock as well, again and again; the
+  // deletion is the waiter that is not that worker.
+  const [indexWorkerClient] = await pollUntil('the index worker waiting for the lock', async () => {
+    const waiting = await lockWaiters();
+    return waiting.length > 0 ? waiting : undefined;
+  });
+  const marker = `search-deleting/${aliceIndex}`;
+  const refusedSignOut = async (what) => {
+    const asked = Date.now();
+    let deletionWaits;
+    const signingOut = request(second, 'auth.logout', {}, alice).then(
+      () => 'it signed out',
+      (error) => error.message
+    );
+    let outcome;
+    signingOut.then((message) => {
+      outcome = message;
+    });
+    while (outcome === undefined) {
+      if (
+        deletionWaits === undefined &&
+        (await lockWaiters()).some((client) => client !== indexWorkerClient)
+      ) {
+        deletionWaits = Date.now();
+      }
+      await second.waitForTimeout(100);
+    }
+    const ended = Date.now();
+    assert.match(outcome, /busy/, what);
+    assert.ok(deletionWaits, `the deletion never waited for the lock (${what})`);
+    // The deletion's own wait for the lock, apart from what it waited for
+    // the index worker's answer before.
+    const lockWaitMs = ended - deletionWaits;
+    assert.ok(
+      lockWaitMs >= 8_000 && lockWaitMs < 15_000,
+      `the deletion waited ${lockWaitMs} ms for the lock (${what})`
+    );
+    assert.ok(ended - asked < 40_000, `signing out took ${ended - asked} ms (${what})`);
+    await until(second, reloaded, `the teardown unfinished (${what})`, (s) =>
+      s.items.some((a) => a.attention === 'teardownUnfinished')
+    );
+    assert.equal(await appValue(second, marker), '1', `the deletion not written down (${what})`);
+    assert.deepEqual(await loginDirectories(second, aliceSlot), aliceDirectories, what);
+  };
+  await refusedSignOut('the first sign-out');
+  await refusedSignOut('a sign-out again while the lock is held');
+  assert.equal(await sameWorker(held.worker), true, 'the index worker gave no answer in time');
+
+  // Once the lock is let go, signing out again deletes the index, and what
+  // said it was to be deleted with it.
+  await lockHolder.evaluate(() => window.releaseIndexLock());
+  await lockHolder.close();
   await request(second, 'auth.logout', {}, alice);
   await storesGone(second, aliceSlot);
   await indexGone(second, aliceSlot);
+  assert.equal(await appValue(second, marker), null, 'the deletion still written down');
+  assert.equal(await appValue(second, `search-deleting-slot/${aliceSlot}`), null);
   // Only this slot is left, so the checks, which run in the page, need no
   // names from here.
   const blank = `pending:${aliceSlot}`;
@@ -826,21 +1056,71 @@ try {
     (s) => s.items.length === 1 && s.items[0].phase === 'ready' && s.items[0].sync === 'running'
   );
   assert.equal(syncing.items[0].account, alice);
+  // The app's stored choice to index, handed to the new login once its
+  // index has opened.
+  await pollUntil('the choice to index taken', () =>
+    request(second, 'search.setIndexing', { enabled: true, onlyIfUnset: true }, alice).then(
+      () => true,
+      (error) => {
+        if (/starting again/.test(error.message)) return false;
+        throw error;
+      }
+    )
+  );
   await searchUntil(second, alice, [sealedId], 'zqxplantedmark', 'the new index', (found) =>
     found.every((body) => !String(body).startsWith('error'))
   );
   assert.equal(await plantedKept(second, aliceSlot), false, 'a left index was opened');
   // The new login's index has a directory of its own, and the only one the
   // slot has left: the deletion took the old login's and nothing else.
-  const loginDirectories = await second.evaluate(async (prefix) => {
-    const root = await navigator.storage.getDirectory();
-    const all = await root.getDirectoryHandle('.dirac-search');
-    const names = [];
-    for await (const name of all.keys()) if (name.startsWith(prefix)) names.push(name);
-    return names;
-  }, `~${hex(aliceSlot)}.`);
-  assert.equal(loginDirectories.length, 1, JSON.stringify(loginDirectories));
-  assert.notEqual(loginDirectories[0], plantedDirectory(aliceSlot));
+  const newDirectories = await loginDirectories(second, aliceSlot);
+  assert.equal(newDirectories.length, 1, JSON.stringify(newDirectories));
+  assert.notEqual(newDirectories[0], plantedDirectory(aliceSlot));
+  assert.notEqual(newDirectories[0], aliceDirectories[0]);
+  await send(second, sealedId, 'herons on the breakwater', alice);
+  await searchUntil(second, alice, [sealedId], 'herons', 'the new login indexing', (found) =>
+    found.includes('herons on the breakwater')
+  );
+
+  // What an old login left beside the running one's index is deleted when
+  // the account starts again, and the running one's is kept.
+  await plantIndex(second, aliceSlot);
+  await second.reload();
+  await second.waitForFunction(() => window.backendHarness !== undefined);
+  reloaded = await open(second, 'accounts', {});
+  await until(
+    second,
+    reloaded,
+    'the account after a reload with a left index',
+    (s) => s.status === 'ready' && s.items.length === 1 && s.items[0].phase === 'ready'
+  );
+  await searchUntil(second, alice, [sealedId], 'herons', 'the index kept', (found) =>
+    found.includes('herons on the breakwater')
+  );
+  await pollUntil('the left index deleted', async () => !(await plantedKept(second, aliceSlot)));
+  assert.deepEqual(await loginDirectories(second, aliceSlot), newDirectories);
+
+  // The running login's index was being made again (the settings' reset)
+  // when the app stopped: as it starts again, the deletion is finished and
+  // the index made anew, instead of the index staying busy for good.
+  const newMarker = `search-deleting/.dirac-search/${newDirectories[0]}`;
+  await appValue(second, newMarker, '1');
+  await second.reload();
+  await second.waitForFunction(() => window.backendHarness !== undefined);
+  reloaded = await open(second, 'accounts', {});
+  await until(
+    second,
+    reloaded,
+    'the account after a reload during a reset',
+    (s) => s.status === 'ready' && s.items.length === 1 && s.items[0].phase === 'ready'
+  );
+  const remade = await open(second, 'searchIndex', {}, alice);
+  await searchUntil(second, alice, [sealedId], 'herons', 'the index made anew', (found) =>
+    found.every((body) => !String(body).startsWith('error'))
+  );
+  await until(second, remade, 'the index made anew', (s) => s.value && !s.value.unavailable);
+  assert.equal(await appValue(second, newMarker), null, 'the reset still written down');
+  assert.deepEqual(await loginDirectories(second, aliceSlot), newDirectories);
 
   // Just after a login the SDK still has work under way on the account,
   // which keeps its stores open for up to half a minute. Signing out and in
