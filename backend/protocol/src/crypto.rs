@@ -36,17 +36,52 @@ pub struct RecoveryKey {
     pub change: Option<String>,
 }
 
-/// What `crypto.disableRecovery` deletes, as `crypto.disableRecoveryPlan`
-/// reads it and the user is told, and as `crypto.disableRecovery` takes it
-/// back.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// What `crypto.stagedRecoveryKey` returns.
+#[derive(Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub struct DisableRecoveryPlan {
-    /// The version of the key backup deleted from the homeserver, none when
-    /// none is.
+pub struct StagedRecoveryKey {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub backup: Option<String>,
+    pub key: Option<RecoveryKey>,
+}
+
+/// A key backup on the homeserver, as `crypto.backupDeletionPlan` read it
+/// for the user to confirm deleting, and as `crypto.deleteBackup` takes it
+/// back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupToDelete {
+    pub version: String,
+    /// Its public key, unpadded base64. A plan always has it; one sent
+    /// without it deletes nothing (`changed`, to an `unreadable` plan).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub public_key: Option<String>,
+}
+
+/// What `crypto.backupDeletionPlan` read on the homeserver.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BackupDeletionPlan {
+    /// This backup is there, to delete once the user confirms it.
+    Delete(BackupToDelete),
+    /// This backup is there, but its key is of a kind the backend cannot
+    /// read, or malformed: it could not be told apart from another backup of
+    /// the same version, so it is not deleted here.
+    Unreadable { version: String },
+    /// The homeserver has no key backup.
+    None,
+}
+
+/// What `crypto.deleteBackup` did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BackupDeletion {
+    /// The confirmed backup is deleted, or was gone already.
+    Deleted,
+    /// The homeserver's backup is no longer the one confirmed: nothing was
+    /// deleted. `now` is what is there now, to confirm again.
+    Changed { now: BackupDeletionPlan },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -54,6 +89,13 @@ pub struct DisableRecoveryPlan {
 pub struct KeyChangeParams {
     /// The `change` of the `RecoveryKey` the user was shown.
     pub change: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelResetParams {
+    /// The `resetId` of the `session` stream the user saw.
+    pub reset_id: u64,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, TS)]
@@ -170,6 +212,9 @@ pub struct BackupInfo {
     /// Whether the backup is signed by the account's identity or a verified
     /// device of the account; `null` when there is no backup.
     pub trusted: Option<bool>,
+    /// Whether Set Up Message Backup made this backup and stopped before its
+    /// key was saved to recovery: setting it up again finishes that.
+    pub setup_unfinished: bool,
 }
 
 /// What `crypto.restoreBackup` did, counted in room keys.

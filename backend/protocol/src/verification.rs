@@ -134,7 +134,8 @@ pub struct Verification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub decimals: Option<Vec<u16>>,
-    /// Why it was cancelled, in English.
+    /// Why it was cancelled, in English, said from its code; none when the
+    /// code adds nothing to the phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cancel_reason: Option<String>,
@@ -159,6 +160,17 @@ pub struct Verification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub ended_elsewhere: Option<EndedElsewhere>,
+    /// In the `cancelled` phase of a request this device sent: the answers
+    /// crossed, as when two of the other side's devices answered at once,
+    /// and another device may have answered first. Asking again starts over.
+    #[serde(default)]
+    pub crossed: bool,
+    /// For a request this device sent to one device of the account, with
+    /// `crypto.requestDeviceVerification`: that device, which asking again
+    /// asks again, and no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub asked_device: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -174,6 +186,12 @@ pub struct RequestVerificationParams {
     /// Whether the UI can scan a QR code with a camera.
     #[serde(default)]
     pub can_scan: bool,
+    /// The verification the UI shows, which the new request replaces: it is
+    /// cancelled if it is still under way, and no other is. Fails
+    /// `not_found`, asking nothing, when another one is under way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub replaces: Option<String>,
 }
 
 /// Asking another user to verify the account with theirs.
@@ -184,6 +202,24 @@ pub struct RequestUserVerificationParams {
     /// Whether the UI can scan a QR code with a camera.
     #[serde(default)]
     pub can_scan: bool,
+    /// See `RequestVerificationParams::replaces`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub replaces: Option<String>,
+}
+
+/// Asking one other device of the account to verify with this one.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestDeviceVerificationParams {
+    pub device_id: String,
+    /// Whether the UI can scan a QR code with a camera.
+    #[serde(default)]
+    pub can_scan: bool,
+    /// See `RequestVerificationParams::replaces`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub replaces: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

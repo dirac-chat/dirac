@@ -50,14 +50,16 @@ import { Device } from '../../../../backend/protocol.gen';
 import { recoveryNeed } from '../../recovery/recoveryNeed';
 import {
   ChangeRecoveryKey,
-  DisableRecovery,
+  FinishReset,
   ResetIdentity,
+  ResetProgressNotice,
   SetUpRecovery,
   UnverifiedNotice,
   VerifyWithRecovery,
 } from '../../recovery/RecoveryDialogs';
 import { LocalBackup } from './LocalBackup';
 import { KeyBackupTile } from './KeyBackup';
+import { useCanScan } from '../../verification/qr';
 
 function DeviceTilePlaceholder() {
   return (
@@ -168,11 +170,22 @@ type DeviceTileProps = {
   /** Whether the tile is picked for signing out. */
   picked?: boolean;
   onPick?: (deviceId: string) => void;
+  /** Whether this device can verify the tile's device: it is verified itself. */
+  canVerify?: boolean;
 };
-function DeviceTile({ device, picked, onPick }: DeviceTileProps) {
+function DeviceTile({ device, picked, onPick, canVerify }: DeviceTileProps) {
   const [details, setDetails] = useState(false);
   const [edit, setEdit] = useState(false);
   const closeEdit = useCallback(() => setEdit(false), []);
+  const command = useCommand();
+  const canScan = useCanScan();
+  // The verification itself shows in its own dialog, from the stream.
+  const [verifyState, verify] = useAsyncCallback<void, unknown, []>(
+    useCallback(async () => {
+      await command('crypto.requestDeviceVerification', { deviceId: device.deviceId, canScan });
+    }, [command, device.deviceId, canScan])
+  );
+  const asking = verifyState.status === AsyncStatus.Loading;
 
   return (
     <SequenceCard
@@ -207,6 +220,18 @@ function DeviceTile({ device, picked, onPick }: DeviceTileProps) {
                 <Badge variant="Critical" fill="Soft" radii="Pill" outlined>
                   <Text size="L400">Unverified</Text>
                 </Badge>
+              )}
+              {canVerify && !device.current && !device.verified && device.hasKeys && (
+                <Chip
+                  variant="Primary"
+                  radii="Pill"
+                  disabled={asking}
+                  before={asking && <Spinner size="50" variant="Primary" fill="Solid" />}
+                  onClick={() => verify().catch(() => undefined)}
+                  data-testid="verify-device"
+                >
+                  <Text size="B300">Verify</Text>
+                </Chip>
               )}
               {/* A device that takes no part in encryption has nothing to verify. */}
               {!device.hasKeys && (
@@ -249,6 +274,11 @@ function DeviceTile({ device, picked, onPick }: DeviceTileProps) {
         </Box>
       </SettingTile>
       {edit && <DeviceRename device={device} onDone={closeEdit} />}
+      {verifyState.status === AsyncStatus.Error && (
+        <Text size="T200" style={{ color: color.Critical.Main }}>
+          {(verifyState.error instanceof Error && verifyState.error.message) || 'Unexpected Error!'}
+        </Text>
+      )}
     </SequenceCard>
   );
 }
@@ -356,7 +386,7 @@ function SignOutBar({ deviceIds, onDone, onCancel }: SignOutBarProps) {
   );
 }
 
-type RecoveryDialog = 'verify' | 'setup' | 'unverified' | 'reset' | 'changeKey' | 'disable';
+type RecoveryDialog = 'verify' | 'setup' | 'unverified' | 'reset' | 'changeKey' | 'finishReset';
 
 type VerificationOptionsProps = {
   /** Recovery is set up and this device holds what it keeps. */
@@ -411,24 +441,11 @@ function VerificationOptions({ recoveryOpen, onPick }: VerificationOptionsProps)
             <Menu>
               <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
                 {recoveryOpen && (
-                  <>
-                    <MenuItem onClick={pick('changeKey')} size="300" radii="300" fill="None">
-                      <Text as="span" size="T300" truncate>
-                        Change Recovery Key
-                      </Text>
-                    </MenuItem>
-                    <MenuItem
-                      variant="Critical"
-                      onClick={pick('disable')}
-                      size="300"
-                      radii="300"
-                      fill="None"
-                    >
-                      <Text as="span" size="T300" truncate>
-                        Turn Off Recovery
-                      </Text>
-                    </MenuItem>
-                  </>
+                  <MenuItem onClick={pick('changeKey')} size="300" radii="300" fill="None">
+                    <Text as="span" size="T300" truncate>
+                      Change Recovery Key
+                    </Text>
+                  </MenuItem>
                 )}
                 <MenuItem
                   variant="Critical"
@@ -520,9 +537,10 @@ export function Devices({ requestClose }: DevicesProps) {
                   <SettingTile
                     title="Device Verification"
                     description={
-                      verified
-                        ? 'This device is verified and reads your encrypted messages.'
-                        : 'Verify this device to read your encrypted messages on it.'
+                      (verified && 'This device is verified and reads your encrypted messages.') ||
+                      (session?.identityReplaced &&
+                        'Your identity was reset on another device. Verify this device again.') ||
+                      'Verify this device to read your encrypted messages on it.'
                     }
                     after={
                       <Box gap="200" alignItems="Center">
@@ -554,6 +572,14 @@ export function Devices({ requestClose }: DevicesProps) {
                       </Box>
                     }
                   />
+                  {session?.resetProgress && (
+                    <ResetProgressNotice
+                      progress={session.resetProgress}
+                      resetId={session.resetId}
+                      onFinish={() => setDialog('finishReset')}
+                      onReset={() => setDialog('reset')}
+                    />
+                  )}
                 </SequenceCard>
               </Box>
               <Box direction="Column" gap="100" data-testid="current-device">
@@ -583,6 +609,7 @@ export function Devices({ requestClose }: DevicesProps) {
                       device={device}
                       picked={pickedIds.includes(device.deviceId)}
                       onPick={togglePick}
+                      canVerify={verified}
                     />
                   ))}
                   {pickedIds.length > 0 && (
@@ -600,7 +627,7 @@ export function Devices({ requestClose }: DevicesProps) {
       {dialog === 'unverified' && <UnverifiedNotice onClose={() => setDialog(undefined)} />}
       {dialog === 'reset' && <ResetIdentity onClose={() => setDialog(undefined)} />}
       {dialog === 'changeKey' && <ChangeRecoveryKey onClose={() => setDialog(undefined)} />}
-      {dialog === 'disable' && <DisableRecovery onClose={() => setDialog(undefined)} />}
+      {dialog === 'finishReset' && <FinishReset onClose={() => setDialog(undefined)} />}
     </Page>
   );
 }

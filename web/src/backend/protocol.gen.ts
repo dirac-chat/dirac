@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 12;
+export const PROTOCOL_VERSION = 13;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -108,6 +108,16 @@ export type Attention = "verify" | "recover" | "softLogout" | "loggedOut" | "tea
 export type BackendError = { code: ErrorCode, message: string, matrix?: MatrixErrorInfo, };
 
 /**
+ * What `crypto.deleteBackup` did.
+ */
+export type BackupDeletion = { "kind": "deleted" } | { "kind": "changed", now: BackupDeletionPlan, };
+
+/**
+ * What `crypto.backupDeletionPlan` read on the homeserver.
+ */
+export type BackupDeletionPlan = { "kind": "delete" } & BackupToDelete | { "kind": "unreadable", version: string, } | { "kind": "none" };
+
+/**
  * The homeserver's latest key backup.
  */
 export type BackupInfo = {
@@ -128,7 +138,24 @@ keyMatches: boolean | null,
  * Whether the backup is signed by the account's identity or a verified
  * device of the account; `null` when there is no backup.
  */
-trusted: boolean | null, };
+trusted: boolean | null,
+/**
+ * Whether Set Up Message Backup made this backup and stopped before its
+ * key was saved to recovery: setting it up again finishes that.
+ */
+setupUnfinished: boolean, };
+
+/**
+ * A key backup on the homeserver, as `crypto.backupDeletionPlan` read it
+ * for the user to confirm deleting, and as `crypto.deleteBackup` takes it
+ * back.
+ */
+export type BackupToDelete = { version: string,
+/**
+ * Its public key, unpadded base64. A plan always has it; one sent
+ * without it deletes nothing (`changed`, to an `unreadable` plan).
+ */
+publicKey?: string, };
 
 export type BeginLogin = {
 /**
@@ -166,6 +193,12 @@ url: string, };
  * state: none may be skipped.
  */
 export type CallUpdate = { "t": "started", callId: string, } | { "t": "toWidget", message: string, };
+
+export type CancelResetParams = {
+/**
+ * The `resetId` of the `session` stream the user saw.
+ */
+resetId: number, };
 
 export type CancelUploadParams = {
 /**
@@ -251,18 +284,6 @@ verified: boolean, };
 export type DeviceOnly = "noUserSigningKey" | "notSigned";
 
 export type Direction = "back" | "forward";
-
-/**
- * What `crypto.disableRecovery` deletes, as `crypto.disableRecoveryPlan`
- * reads it and the user is told, and as `crypto.disableRecovery` takes it
- * back.
- */
-export type DisableRecoveryPlan = {
-/**
- * The version of the key backup deleted from the homeserver, none when
- * none is.
- */
-backup?: string, };
 
 export type DiscoverParams = {
 /**
@@ -1286,13 +1307,30 @@ export type ReorderParams = {
 accounts: Array<string>, };
 
 /**
+ * Asking one other device of the account to verify with this one.
+ */
+export type RequestDeviceVerificationParams = { deviceId: string,
+/**
+ * Whether the UI can scan a QR code with a camera.
+ */
+canScan: boolean,
+/**
+ * See `RequestVerificationParams::replaces`.
+ */
+replaces?: string, };
+
+/**
  * Asking another user to verify the account with theirs.
  */
 export type RequestUserVerificationParams = { userId: string,
 /**
  * Whether the UI can scan a QR code with a camera.
  */
-canScan: boolean, };
+canScan: boolean,
+/**
+ * See `RequestVerificationParams::replaces`.
+ */
+replaces?: string, };
 
 /**
  * Asking the account's other devices to verify this one.
@@ -1301,7 +1339,13 @@ export type RequestVerificationParams = {
 /**
  * Whether the UI can scan a QR code with a camera.
  */
-canScan: boolean, };
+canScan: boolean,
+/**
+ * The verification the UI shows, which the new request replaces: it is
+ * cancelled if it is still under way, and no other is. Fails
+ * `not_found`, asking nothing, when another one is under way.
+ */
+replaces?: string, };
 
 export type ResetIdentityParams = {
 /**
@@ -1328,6 +1372,13 @@ server: string,
  * An address the account has, where the homeserver mails its link.
  */
 email: string, newPassword: string, };
+
+/**
+ * Where an identity reset stands, as the homeserver's answers show it.
+ * Never decided by one answer that serves the replaced identity: a
+ * homeserver may serve that one for a while after it took the new one.
+ */
+export type ResetProgress = "checking" | "finishRecovery" | "changedElsewhere" | "refused" | "unconfirmed";
 
 export type RestoreProgress = {
 /**
@@ -1866,7 +1917,23 @@ roomCount?: number, recovery: RecoveryState,
 /**
  * Whether this device is verified by the account's own identity.
  */
-verified: boolean, };
+verified: boolean,
+/**
+ * Where an identity reset this device started stands, from before its
+ * keys go out until the user kept its new recovery key; none otherwise.
+ */
+resetProgress?: ResetProgress,
+/**
+ * Which reset `resetProgress` is about, for `crypto.cancelReset` to
+ * name: a window that shows an older one cancels nothing.
+ */
+resetId?: number,
+/**
+ * True when an identity this device did not make replaced the one it
+ * had in use, as when the identity was reset on another device: this
+ * device has to be verified again.
+ */
+identityReplaced: boolean, };
 
 /**
  * A removed account whose session the homeserver was not told had ended,
@@ -1969,6 +2036,11 @@ redirectUrl: string, idpId?: string,
  * when absent.
  */
 action?: SsoAction, };
+
+/**
+ * What `crypto.stagedRecoveryKey` returns.
+ */
+export type StagedRecoveryKey = { key?: RecoveryKey, };
 
 export type StopMentionsParams = { scan: string, };
 
@@ -2286,7 +2358,8 @@ emojis?: Array<VerificationEmoji>,
  */
 decimals?: Array<number>,
 /**
- * Why it was cancelled, in English.
+ * Why it was cancelled, in English, said from its code; none when the
+ * code adds nothing to the phase.
  */
 cancelReason?: string,
 /**
@@ -2312,7 +2385,19 @@ deviceVerified: boolean,
  * In the `cancelled` phase: another device of the account took up or
  * ended the request, which this device had not answered.
  */
-endedElsewhere?: EndedElsewhere, };
+endedElsewhere?: EndedElsewhere,
+/**
+ * In the `cancelled` phase of a request this device sent: the answers
+ * crossed, as when two of the other side's devices answered at once,
+ * and another device may have answered first. Asking again starts over.
+ */
+crossed: boolean,
+/**
+ * For a request this device sent to one device of the account, with
+ * `crypto.requestDeviceVerification`: that device, which asking again
+ * asks again, and no other.
+ */
+askedDevice?: string, };
 
 /**
  * One of the seven emoji both devices show.
@@ -2407,11 +2492,14 @@ export interface Commands {
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.resetIdentity': { params: ResetIdentityParams; result: RecoveryKey };
+  'crypto.cancelReset': { params: CancelResetParams; result: null };
+  'crypto.stagedRecoveryKey': { params: Empty; result: StagedRecoveryKey };
   'crypto.changeRecoveryKey': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.keepRecoveryKey': { params: KeyChangeParams; result: null };
   'crypto.dropRecoveryKey': { params: KeyChangeParams; result: null };
-  'crypto.disableRecovery': { params: DisableRecoveryPlan; result: null };
-  'crypto.disableRecoveryPlan': { params: Empty; result: DisableRecoveryPlan };
+  'crypto.backupDeletionPlan': { params: Empty; result: BackupDeletionPlan };
+  'crypto.deleteBackup': { params: BackupToDelete; result: BackupDeletion };
+  'crypto.setUpBackup': { params: RecoverParams; result: null };
   'crypto.backupInfo': { params: Empty; result: BackupInfo };
   'crypto.restoreBackup': { params: Empty; result: RestoredBackup };
   'crypto.exportKeys': { params: ExportKeysParams; result: ExportedKeys };
@@ -2420,6 +2508,7 @@ export interface Commands {
   'devices.delete': { params: DeleteDevicesParams; result: null };
   'verification.request': { params: RequestVerificationParams; result: null };
   'verification.requestUser': { params: RequestUserVerificationParams; result: null };
+  'crypto.requestDeviceVerification': { params: RequestDeviceVerificationParams; result: null };
   'user.verification': { params: UserParams; result: UserVerification };
   'verification.accept': { params: AcceptVerificationParams; result: null };
   'verification.startSas': { params: VerificationParams; result: null };
@@ -2543,11 +2632,14 @@ export const COMMANDS = {
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },
   'crypto.resetIdentity': { scope: 'account' },
+  'crypto.cancelReset': { scope: 'account' },
+  'crypto.stagedRecoveryKey': { scope: 'account' },
   'crypto.changeRecoveryKey': { scope: 'account' },
   'crypto.keepRecoveryKey': { scope: 'account' },
   'crypto.dropRecoveryKey': { scope: 'account' },
-  'crypto.disableRecovery': { scope: 'account' },
-  'crypto.disableRecoveryPlan': { scope: 'account' },
+  'crypto.backupDeletionPlan': { scope: 'account' },
+  'crypto.deleteBackup': { scope: 'account' },
+  'crypto.setUpBackup': { scope: 'account' },
   'crypto.backupInfo': { scope: 'account' },
   'crypto.restoreBackup': { scope: 'account' },
   'crypto.exportKeys': { scope: 'account' },
@@ -2556,6 +2648,7 @@ export const COMMANDS = {
   'devices.delete': { scope: 'account' },
   'verification.request': { scope: 'account' },
   'verification.requestUser': { scope: 'account' },
+  'crypto.requestDeviceVerification': { scope: 'account' },
   'user.verification': { scope: 'account' },
   'verification.accept': { scope: 'account' },
   'verification.startSas': { scope: 'account' },

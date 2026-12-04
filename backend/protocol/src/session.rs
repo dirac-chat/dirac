@@ -32,6 +32,45 @@ pub struct Session {
     pub recovery: RecoveryState,
     /// Whether this device is verified by the account's own identity.
     pub verified: bool,
+    /// Where an identity reset this device started stands, from before its
+    /// keys go out until the user kept its new recovery key; none otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reset_progress: Option<ResetProgress>,
+    /// Which reset `resetProgress` is about, for `crypto.cancelReset` to
+    /// name: a window that shows an older one cancels nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reset_id: Option<u64>,
+    /// True when an identity this device did not make replaced the one it
+    /// had in use, as when the identity was reset on another device: this
+    /// device has to be verified again.
+    #[serde(default)]
+    pub identity_replaced: bool,
+}
+
+/// Where an identity reset stands, as the homeserver's answers show it.
+/// Never decided by one answer that serves the replaced identity: a
+/// homeserver may serve that one for a while after it took the new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ResetProgress {
+    /// The new identity's keys went out, or are about to, and no answer has
+    /// served them yet. The backend keeps asking.
+    Checking,
+    /// This device holds the new identity; its recovery is to be set up,
+    /// or its new recovery key kept.
+    FinishRecovery,
+    /// The homeserver serves an identity this device did not make: this
+    /// device has to be verified to go on.
+    ChangedElsewhere,
+    /// The homeserver refused the new identity, or the reset was cancelled
+    /// before it took it.
+    Refused,
+    /// No answer served the new identity, nor another one, for as long as
+    /// the device waits for one: the homeserver may never have taken it. The
+    /// reset can be cancelled, or made again.
+    Unconfirmed,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]

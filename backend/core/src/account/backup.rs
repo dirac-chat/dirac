@@ -1,18 +1,22 @@
 //! The account's backup of room keys on the homeserver: what this device
-//! does with it, fetching every key it holds, and turning recovery off or
-//! giving it a new key.
+//! does with it, fetching every key it holds, deleting it, and giving
+//! recovery a new key.
 
 use dirac_protocol::{
-    BackendError,
+    BackendError, ErrorCode,
     crypto::{
-        BackupInfo, DisableRecoveryPlan, EnableRecoveryParams, KeyBackup, KeyBackupState,
-        KeyChangeParams, RecoveryKey, RestoreProgress, RestoredBackup,
+        BackupDeletion, BackupDeletionPlan, BackupInfo, BackupToDelete, EnableRecoveryParams,
+        KeyBackup, KeyBackupState, KeyChangeParams, RecoverParams, RecoveryKey, RestoreProgress,
+        RestoredBackup,
     },
 };
 use futures_util::{StreamExt, stream::select_all};
 use matrix_sdk::{
     encryption::{
-        backups::{BackupState, RestoreError, UploadState},
+        backups::{
+            BackupDeletion as SdkDeletion, BackupState, BackupToDelete as SdkBackup, RestoreError,
+            UploadState,
+        },
         recovery::RecoveryState,
     },
     ruma::api::{
@@ -20,6 +24,10 @@ use matrix_sdk::{
         error::ErrorKind,
     },
 };
+
+/// The custom value of the state store that holds the version of the backup
+/// Set Up Message Backup made and has not saved the key of to recovery yet.
+const BACKUP_SETUP: &[u8] = b"dirac.backup_setup";
 
 use super::{
     Active,
@@ -161,14 +169,47 @@ impl Active {
             .current_backup()
             .await
             .map_err(IntoBackendError::into_backend_error)?;
+        let unfinished = self.unfinished_backup_setup().await?;
         Ok(
             current.map_or_else(BackupInfo::default, |current| BackupInfo {
+                setup_unfinished: current.key_matches == Some(true)
+                    && unfinished.as_deref() == Some(current.version.as_str()),
                 version: Some(current.version),
                 count: Some(current.count),
                 key_matches: current.key_matches,
                 trusted: Some(current.trusted),
             }),
         )
+    }
+
+    /// The backup version Set Up Message Backup made and had not saved the
+    /// key of to recovery yet, see `BACKUP_SETUP`.
+    async fn unfinished_backup_setup(&self) -> Result<Option<String>> {
+        let value = self
+            .client
+            .state_store()
+            .get_custom_value(BACKUP_SETUP)
+            .await
+            .context("reading the unfinished backup setup")?;
+        Ok(value.and_then(|value| String::from_utf8(value).ok()))
+    }
+
+    /// Whether this device uses the homeserver's current key backup, and
+    /// holds the key that opens it.
+    async fn holds_current_backup(&self) -> Result<bool> {
+        let backups = self.client.encryption().backups();
+        backups
+            .follow_server()
+            .await
+            .map_err(IntoBackendError::into_backend_error)?;
+        if !backups.are_enabled().await {
+            return Ok(false);
+        }
+        let current = backups
+            .current_backup()
+            .await
+            .map_err(IntoBackendError::into_backend_error)?;
+        Ok(current.is_some_and(|current| current.key_matches == Some(true)))
     }
 
     /// Fetches every room key of the homeserver's current backup, once the
@@ -258,6 +299,10 @@ impl Active {
         if let Some(reset) = self.reset_waiting_for(&params.change).await? {
             return self.acknowledge_reset(reset, &params.change).await;
         }
+        // Kept already, in another window.
+        if self.default_recovery_key().await?.as_deref() == Some(params.change.as_str()) {
+            return Ok(());
+        }
         self.client
             .encryption()
             .recovery()
@@ -266,109 +311,141 @@ impl Active {
             .map_err(key_change_error)
     }
 
-    /// Drops the key of the given change.
+    /// Drops the key of the given change. A reset's new key goes, and the
+    /// reset stays recorded: its recovery is still to be set up.
     pub(super) async fn drop_recovery_key(&self, params: KeyChangeParams) -> Result<()> {
         let _resetting = self.resetting.lock().await;
+        if self.default_recovery_key().await?.as_deref() == Some(params.change.as_str()) {
+            return Err(BackendError::new(
+                ErrorCode::Conflict,
+                "This Recovery Key was saved in another window, and is the one in use now: keep \
+                 the copy you saved.",
+            ));
+        }
+        let reset = self.reset_waiting_for(&params.change).await?;
         self.client
             .encryption()
             .recovery()
             .abandon_key(&params.change)
             .await
-            .map_err(key_change_error)
-    }
-
-    /// Whether this device holds every key of the account's identity while
-    /// the homeserver has no key backup.
-    async fn identity_held_without_backup(&self) -> Result<bool> {
-        let encryption = self.client.encryption();
-        let identity_held = encryption
-            .cross_signing_status()
-            .await
-            .is_some_and(|status| status.is_complete());
-        Ok(identity_held
-            && !encryption
-                .backups()
-                .fetch_exists_on_server()
-                .await
-                .map_err(IntoBackendError::into_backend_error)?)
+            .map_err(key_change_error)?;
+        if let Some(reset) = reset {
+            self.drop_reset_key(reset).await?;
+        }
+        Ok(())
     }
 
     /// Finishes or drops a change of recovery key the last run left half
-    /// done, see `crypto.changeRecoveryKey`, and finishes turning recovery
-    /// off.
+    /// done, see `crypto.changeRecoveryKey`.
     pub(super) async fn settle_recovery_key_change(&self) {
         let _resetting = self.resetting.lock().await;
         let recovery = self.client.encryption().recovery();
         if let Err(error) = recovery.resume_key_change().await {
             tracing::warn!(%error, "could not settle an interrupted change of recovery key");
         }
-        if let Err(error) = recovery.resume_disable().await {
-            tracing::warn!(%error, "could not finish turning recovery off");
-        }
     }
 
-    /// What `disable_recovery` would delete now, read from the homeserver
-    /// once: the backup it has, unless recovery is turned off already, in
-    /// which case nothing is done. A turn off that stopped half way deletes
-    /// the backup too, whether the one it recorded or one another client made
-    /// since, which is turned off as any other. Where the turn off would
-    /// fail, naming the backup says too much, never too little.
-    pub(super) async fn disable_recovery_plan(&self) -> Result<DisableRecoveryPlan> {
+    /// The homeserver's key backup, read once, for the user to confirm
+    /// deleting it, see `crypto.backupDeletionPlan`.
+    pub(super) async fn backup_deletion_plan(&self) -> Result<BackupDeletionPlan> {
+        let plan = self
+            .client
+            .encryption()
+            .backups()
+            .deletion_plan()
+            .await
+            .context("could not read the key backup")?;
+        Ok(deletion_plan(plan))
+    }
+
+    /// Deletes the key backup the user confirmed, and nothing else, see
+    /// `crypto.deleteBackup`.
+    pub(super) async fn delete_backup(&self, confirmed: BackupToDelete) -> Result<BackupDeletion> {
+        let _resetting = self.resetting.lock().await;
+        let version = confirmed.version.clone();
+        let confirmed = SdkBackup {
+            version: confirmed.version,
+            public_key: confirmed.public_key,
+        };
+        let deletion = self
+            .client
+            .encryption()
+            .backups()
+            .delete_as_planned(&confirmed)
+            .await
+            .context("could not delete the key backup")?;
+        Ok(match deletion {
+            SdkDeletion::Deleted => BackupDeletion::Deleted,
+            SdkDeletion::Changed(now) => BackupDeletion::Changed {
+                now: deletion_plan(now),
+            },
+            SdkDeletion::KeyUnreadable => BackupDeletion::Changed {
+                now: BackupDeletionPlan::Unreadable { version },
+            },
+        })
+    }
+
+    /// Sets up a new key backup with recovery as it is, see
+    /// `crypto.setUpBackup`. A backup this device made already, whose key
+    /// did not reach recovery because the last call stopped after making it,
+    /// is the one set up: its key is stored with recovery now.
+    pub(super) async fn set_up_backup(&self, params: RecoverParams) -> Result<()> {
+        let _resetting = self.resetting.lock().await;
         let encryption = self.client.encryption();
-        let Some(current) = encryption
+        let store = encryption
+            .secret_storage()
+            .open_secret_store(&params.key)
+            .await
+            .map_err(|error| recovery_error(error.into()))?;
+        if !self.holds_current_backup().await? {
+            encryption
+                .recovery()
+                .enable_backup()
+                .await
+                .map_err(recovery_error)?;
+        }
+        // Until its key is saved to recovery, the backup's version is
+        // recorded, so Settings offers to finish this also after the dialog
+        // closed or Dirac restarted.
+        let state_store = self.client.state_store();
+        let version = encryption
             .backups()
             .current_backup()
             .await
             .map_err(IntoBackendError::into_backend_error)?
-        else {
-            return Ok(DisableRecoveryPlan::default());
-        };
-        let recovery = encryption.recovery();
-        let deleted = recovery.disabling().await.map_err(recovery_error)?
-            || !matches!(recovery.state(), RecoveryState::Disabled);
-        Ok(DisableRecoveryPlan {
-            backup: deleted.then_some(current.version),
-        })
+            .map(|current| current.version);
+        if let Some(version) = &version {
+            state_store
+                .set_custom_value(BACKUP_SETUP, version.clone().into_bytes())
+                .await
+                .context("recording the backup setup")?;
+        }
+        store
+            .export_secrets()
+            .await
+            .map_err(|error| recovery_error(error.into()))?;
+        state_store
+            .remove_custom_value(BACKUP_SETUP)
+            .await
+            .context("ending the backup setup")?;
+        Ok(())
     }
+}
 
-    /// Turns recovery and the key backup off for the account, deleting the
-    /// backup `plan` names, or none: when the homeserver has another one by
-    /// then, nothing is turned off.
-    pub(super) async fn disable_recovery(&self, plan: DisableRecoveryPlan) -> Result<()> {
-        let _resetting = self.resetting.lock().await;
-        let recovery = self.client.encryption().recovery();
-        // A turn off that stopped half way is finished, whatever state it
-        // left recovery in, unless another client set recovery up since: that
-        // is turned off as any other.
-        // Only once the homeserver's backup is checked to be the one the plan
-        // names, or none: the dialog the user confirmed said that one is
-        // deleted, or that none is. It deletes only that backup, and only
-        // while it is still the homeserver's.
-        if recovery
-            .resume_disable_expecting(plan.backup.as_deref())
-            .await
-            .map_err(recovery_error)?
-        {
-            return Ok(());
-        }
-        match recovery.state() {
-            RecoveryState::Disabled => return Ok(()),
-            RecoveryState::Enabled => {}
-            // Without a backup on the server, a device that holds the
-            // account's identity leaves nothing behind: its recovery is
-            // incomplete only for want of a backup key.
-            RecoveryState::Incomplete if self.identity_held_without_backup().await? => {}
-            // A device without every secret would leave a backup behind that
-            // only another device could still open.
-            RecoveryState::Incomplete | RecoveryState::Unknown => {
-                return Err(BackendError::bad_request(
-                    "this device has not opened recovery",
-                ));
-            }
-        }
-        recovery
-            .disable_expecting(plan.backup.as_deref())
-            .await
-            .map_err(recovery_error)
+/// The protocol's plan for the SDK's read of the homeserver's backup.
+fn deletion_plan(backup: Option<SdkBackup>) -> BackupDeletionPlan {
+    match backup {
+        Some(SdkBackup {
+            version,
+            public_key: Some(public_key),
+        }) => BackupDeletionPlan::Delete(BackupToDelete {
+            version,
+            public_key: Some(public_key),
+        }),
+        Some(SdkBackup {
+            version,
+            public_key: None,
+        }) => BackupDeletionPlan::Unreadable { version },
+        None => BackupDeletionPlan::None,
     }
 }

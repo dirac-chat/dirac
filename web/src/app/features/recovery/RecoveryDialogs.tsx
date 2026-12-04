@@ -33,7 +33,7 @@ import { saveFile } from '../../utils/desktop';
 import { stopPropagation } from '../../utils/keyboard';
 import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
-import type { RecoveryKey } from '../../../backend/protocol.gen';
+import type { BackupDeletionPlan, RecoveryKey, ResetProgress } from '../../../backend/protocol.gen';
 import { hasCamera } from '../verification/qr';
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT, backupChoice } from './backupChoice';
 import { keyChangeReplaced } from './keyChange';
@@ -41,10 +41,11 @@ import { KEY_NOT_KEPT, KeyAttempt, KeyKept, keyKeptAfter } from './keyKept';
 import { chosenPassphrase } from './passphrase';
 
 /**
- * Whether the user turned the key backup off, here or in another client.
- * Recovery then holds the account's identity only: a Recovery Key verifies
- * a device, but does not bring back encrypted messages. `undefined` while
- * the setting is read: what is said then holds either way.
+ * Whether the account is set not to use a key backup, here or in another
+ * client. It is a setting, not what the homeserver holds: a backup made
+ * before, or by a client that ignores it, may still be there, so what is
+ * said from it never claims there is none. `undefined` while the setting is
+ * read: what is said then holds either way.
  */
 function useBackupTurnedOff(): boolean | undefined {
   const account = useAccount();
@@ -73,11 +74,25 @@ export function RecoveryDialog({
   // goes through phases changes whether and how it can be closed.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  // Only Escape or a click outside closes the dialog: the trap deactivates
+  // too when the dialog goes, as another takes its place, which is not the
+  // user closing it.
+  const dismissed = useRef(false);
   const [focusTrapOptions] = useState(() => ({
     initialFocus: false as const,
-    onDeactivate: () => onCloseRef.current?.(),
-    clickOutsideDeactivates: () => !!onCloseRef.current,
-    escapeDeactivates: (evt: KeyboardEvent) => !!onCloseRef.current && stopPropagation(evt),
+    onDeactivate: () => {
+      if (!dismissed.current) return;
+      dismissed.current = false;
+      onCloseRef.current?.();
+    },
+    clickOutsideDeactivates: () => {
+      dismissed.current = !!onCloseRef.current;
+      return dismissed.current;
+    },
+    escapeDeactivates: (evt: KeyboardEvent) => {
+      dismissed.current = !!onCloseRef.current && stopPropagation(evt);
+      return dismissed.current;
+    },
   }));
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
@@ -166,6 +181,8 @@ type VerifyWithRecoveryProps = {
 export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
   const command = useCommand();
   const backupOff = useBackupTurnedOff();
+  const account = useAccount();
+  const replaced = useStreamValue('session', {}, account)?.identityReplaced === true;
   const [state, recover] = useAsyncCallback<void, unknown, [string]>(
     useCallback(
       async (key) => {
@@ -191,6 +208,11 @@ export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
   return (
     <RecoveryDialog title="Verify This Device" onClose={loading ? undefined : onClose}>
       <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
+        {replaced && (
+          <Text size="T300" data-testid="identity-replaced">
+            <b>Your identity was reset on another device. Verify this device again.</b>
+          </Text>
+        )}
         <Text size="T300">
           {backupOff === undefined && (
             <>
@@ -200,9 +222,9 @@ export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
           {backupOff === true && (
             <>
               Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
-              Your key backup is turned off, so encrypted messages from before this login can be
-              read here only with keys from your other devices: one that is online shares them, or
-              you import the keys you exported on one.
+              Your account is set not to use a key backup, so this device may need the keys of your
+              other devices to read encrypted messages from before this login: one of them can share
+              its keys, or you import the keys you exported on one.
             </>
           )}
           {backupOff === false && (
@@ -238,6 +260,10 @@ export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
   );
 }
 
+/** Said before a reset, and again before its new key is put in place. */
+export const RESET_KEY_NOTICE =
+  'Your old Recovery Key stops working once you save the new one. Messages whose keys could not be carried over to the new backup may be unreadable on new devices.';
+
 type RecoveryKeyDisplayProps = {
   recoveryKey: string;
   onDone: () => void;
@@ -247,6 +273,12 @@ type RecoveryKeyDisplayProps = {
   error?: string;
   /** Offers to keep the key in use instead. */
   onCancel?: () => void;
+  /** The label of the button that calls `onCancel`. */
+  cancelLabel?: string;
+  /** Said above the key. */
+  notice?: string;
+  /** Closes without putting the key in place: it waits, and is shown again. */
+  onLater?: () => void;
 };
 function RecoveryKeyDisplay({
   recoveryKey,
@@ -254,6 +286,9 @@ function RecoveryKeyDisplay({
   saving,
   error,
   onCancel,
+  cancelLabel,
+  notice,
+  onLater,
 }: RecoveryKeyDisplayProps) {
   const [show, setShow] = useState(false);
   const backupOff = useBackupTurnedOff();
@@ -286,14 +321,21 @@ function RecoveryKeyDisplay({
 
   return (
     <Box direction="Column" gap="400">
+      {notice && (
+        <Text size="T300" data-testid="recovery-key-reset-notice">
+          <b>{notice}</b>
+        </Text>
+      )}
       <Text size="T300">
         Store the Recovery Key in a safe place.{' '}
         {backupOff === undefined && 'You will need it to verify a new device.'}
         {backupOff === true &&
-          'You will need it to verify a new device. Your key backup is turned off, so the key does not bring back encrypted messages there.'}
+          'You will need it to verify a new device. Your account is set not to use a key backup, so the key may not bring back encrypted messages there.'}
         {backupOff === false &&
           'You will need it to verify a new device and to read there the encrypted messages whose keys are in your key backup.'}{' '}
-        It is not shown again.
+        {onLater
+          ? 'Until you save it, Settings shows it again while Dirac stays open.'
+          : 'It is not shown again.'}
       </Text>
       <Box direction="Column" gap="100">
         <Text size="L400">Recovery Key</Text>
@@ -360,9 +402,14 @@ function RecoveryKeyDisplay({
         >
           <Text size="B400">I Have Saved It</Text>
         </Button>
+        {onLater && (
+          <Button onClick={onLater} variant="Secondary" fill="None" disabled={saving}>
+            <Text size="B400">Not Now</Text>
+          </Button>
+        )}
         {onCancel && (
           <Button onClick={onCancel} variant="Secondary" fill="None" disabled={saving}>
-            <Text size="B400">Keep My Old Key</Text>
+            <Text size="B400">{cancelLabel ?? 'Keep My Old Key'}</Text>
           </Button>
         )}
       </Box>
@@ -383,8 +430,15 @@ type NewKeyDialogProps = {
   onClose: () => void;
   /** Offers to keep the key in use instead. */
   offerDrop?: boolean;
+  /**
+   * The new key of an identity reset: said what saving it ends, and offers
+   * "Not Now" and to discard it.
+   */
+  reset?: boolean;
   /** Said after a failure that leaves the new key waiting. */
   retry: string;
+  /** The key was shown before, in another window or earlier here. */
+  shownBefore?: boolean;
 };
 /**
  * Shows a new Recovery Key. A key that waits beside the one in use, with a
@@ -398,10 +452,13 @@ function NewKeyDialog({
   recoveryKey,
   onClose,
   offerDrop,
+  reset,
   retry,
+  shownBefore,
 }: NewKeyDialogProps) {
   const command = useCommand();
   const { change } = recoveryKey;
+  const [discarding, setDiscarding] = useState(false);
   const [keepState, keep] = useAsyncCallback(
     useCallback(async () => {
       if (change) await command('crypto.keepRecoveryKey', { change });
@@ -424,6 +481,21 @@ function NewKeyDialog({
   const failed =
     (keepState.status === AsyncStatus.Error && keepState.error) ||
     (dropState.status === AsyncStatus.Error && dropState.error);
+  // Another window saved this key, which is the one in use now.
+  if (failed && failed instanceof BackendError && failed.code === 'conflict') {
+    return (
+      <RecoveryDialog title={title} onClose={onClose} testId={testId} phase={phase}>
+        <Box direction="Column" gap="400">
+          <Text size="T300" data-testid="recovery-key-kept-elsewhere">
+            {failed.message}
+          </Text>
+          <Button onClick={onClose} variant="Secondary" fill="Soft">
+            <Text size="B400">Close</Text>
+          </Button>
+        </Box>
+      </RecoveryDialog>
+    );
+  }
   if (failed && keyChangeReplaced(failed)) {
     return (
       <RecoveryDialog title={title} onClose={onClose} testId={testId} phase={phase}>
@@ -439,13 +511,68 @@ function NewKeyDialog({
       </RecoveryDialog>
     );
   }
-  // The key is gone once the dialog closes, so only the buttons close it.
+  if (discarding && change && !failed) {
+    return (
+      // While the key is discarded, closing leaves it to finish: the key
+      // waits, or is gone, as the backend decides.
+      <RecoveryDialog
+        title={title}
+        testId={testId}
+        phase="discard"
+        onClose={finishing ? onClose : undefined}
+      >
+        <Box direction="Column" gap="400">
+          <Text size="T300">
+            Discard the new <b>Recovery Key</b>? Your old Recovery Key then keeps working for your
+            old key backup only: it no longer verifies devices, as your identity was reset. Settings
+            offers to finish setting up recovery with a new key later.
+          </Text>
+          <Button
+            variant="Critical"
+            onClick={() => drop().catch(() => undefined)}
+            disabled={finishing}
+            before={finishing && <Spinner size="200" variant="Critical" fill="Solid" />}
+          >
+            <Text size="B400">Discard the New Key</Text>
+          </Button>
+          <Button
+            variant="Secondary"
+            fill="Soft"
+            onClick={() => setDiscarding(false)}
+            disabled={finishing}
+          >
+            <Text size="B400">Back</Text>
+          </Button>
+        </Box>
+      </RecoveryDialog>
+    );
+  }
+  let cancel: (() => void) | undefined;
+  if (change && reset) cancel = () => setDiscarding(true);
+  else if (change && offerDrop) cancel = () => drop().catch(() => undefined);
+  // The key is gone once the dialog closes, so only the buttons close it,
+  // until the user said it is saved: what follows goes on when it closes. A
+  // reset's key waits, and Settings shows it again.
+  let notice: string | undefined;
+  if (reset && change) {
+    notice = shownBefore
+      ? `This key was shown before, in another window or before a restart: save it if you have not. ${RESET_KEY_NOTICE}`
+      : RESET_KEY_NOTICE;
+  }
   return (
-    <RecoveryDialog title={title} testId={testId} phase={phase}>
+    <RecoveryDialog
+      title={title}
+      testId={testId}
+      phase={phase}
+      onClose={finishing ? onClose : undefined}
+    >
       <RecoveryKeyDisplay
         recoveryKey={recoveryKey.recoveryKey}
         onDone={() => keep().catch(() => undefined)}
-        onCancel={offerDrop && change ? () => drop().catch(() => undefined) : undefined}
+        onCancel={cancel}
+        cancelLabel={reset ? 'Discard the New Key' : undefined}
+        notice={notice}
+        onLater={reset && change ? onClose : undefined}
         saving={finishing}
         error={
           failed
@@ -487,6 +614,7 @@ export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
         title="Set Up Recovery"
         recoveryKey={state.data}
         onClose={onClose}
+        reset={!!state.data.change}
         retry="The new key is not in place yet; try again."
       />
     );
@@ -505,9 +633,9 @@ export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
           {backupOff === true && (
             <>
               Generate a <b>Recovery Key</b> to verify a new device when you log in on it or lose
-              this one. Your key backup is turned off, so a new device can read encrypted messages
-              from before its login only with keys from your other devices: one that is online
-              shares them, or you import the keys you exported on one.
+              this one. Your account is set not to use a key backup, so a new device may need the
+              keys of your other devices to read encrypted messages from before its login: one of
+              them can share its keys, or you import the keys you exported on one.
             </>
           )}
           {backupOff === false && (
@@ -537,6 +665,215 @@ export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
         )}
       </Box>
     </RecoveryDialog>
+  );
+}
+
+type FinishResetProps = {
+  onClose: () => void;
+};
+/**
+ * Finishes an identity reset this device holds the new identity of: shows
+ * the new key another window was shown, while the backend still holds it,
+ * or sets recovery up for the new identity.
+ */
+export function FinishReset({ onClose }: FinishResetProps) {
+  const command = useCommand();
+  const [state, load] = useAsyncCallback(
+    useCallback(() => command('crypto.stagedRecoveryKey', {}), [command])
+  );
+  useEffect(() => {
+    load().catch(() => undefined);
+  }, [load]);
+  // Once a read failed, its dialog stays while the key is read again, and
+  // can be closed meanwhile.
+  const [failedOnce, setFailedOnce] = useState(false);
+  useEffect(() => {
+    if (state.status === AsyncStatus.Error) setFailedOnce(true);
+  }, [state]);
+  const reading = state.status === AsyncStatus.Loading;
+
+  if (state.status === AsyncStatus.Success && state.data.key) {
+    return (
+      <NewKeyDialog
+        title="Finish Setting Up Recovery"
+        testId="finish-reset"
+        phase="key"
+        recoveryKey={state.data.key}
+        onClose={onClose}
+        reset
+        shownBefore
+        retry="The new key is not in place yet; try again."
+      />
+    );
+  }
+  // A key that could not be read may still be waiting: none is made
+  // until it is read.
+  if (state.status === AsyncStatus.Error || (failedOnce && reading)) {
+    return (
+      <RecoveryDialog title="Finish Setting Up Recovery" onClose={onClose} testId="finish-reset">
+        <Box direction="Column" gap="400">
+          {state.status === AsyncStatus.Error && (
+            <Text size="T200" style={{ color: color.Critical.Main }}>
+              <b>
+                {state.error instanceof Error ? state.error.message : 'Unexpected Error!'} Try
+                again.
+              </b>
+            </Text>
+          )}
+          <Button
+            variant="Secondary"
+            fill="Soft"
+            disabled={reading}
+            before={reading && <Spinner size="200" variant="Secondary" fill="Soft" />}
+            onClick={() => load().catch(() => undefined)}
+          >
+            <Text size="B400">Try Again</Text>
+          </Button>
+        </Box>
+      </RecoveryDialog>
+    );
+  }
+  if (state.status === AsyncStatus.Success) {
+    return <SetUpRecovery onClose={onClose} />;
+  }
+  return null;
+}
+
+/** How long a reset is checked before the page offers to give up on it. */
+const CHECKING_PATIENCE_MS = 60_000;
+
+type ResetProgressNoticeProps = {
+  progress: ResetProgress;
+  /** Names the reset for `crypto.cancelReset`. */
+  resetId?: number;
+  /** Opens the dialog that finishes the reset, see `FinishReset`. */
+  onFinish: () => void;
+  /** Opens the reset dialog, for a new reset. */
+  onReset: () => void;
+};
+/** Where an identity reset this device started stands, and what is left. */
+export function ResetProgressNotice({
+  progress,
+  resetId,
+  onFinish,
+  onReset,
+}: ResetProgressNoticeProps) {
+  const command = useCommand();
+  // Only the reset shown is cancelled: one another window started since
+  // is not.
+  const [cancelState, cancel] = useAsyncCallback(
+    useCallback(async () => {
+      if (resetId === undefined) return;
+      await command('crypto.cancelReset', { resetId });
+    }, [command, resetId])
+  );
+  // A new reset waits until the one under way is given up.
+  const startOver = () =>
+    cancel()
+      .then(onReset)
+      .catch(() => undefined);
+  const cancelling = cancelState.status === AsyncStatus.Loading;
+  const [patient, setPatient] = useState(true);
+  useEffect(() => {
+    setPatient(true);
+    if (progress !== 'checking') return undefined;
+    const timer = window.setTimeout(() => setPatient(false), CHECKING_PATIENCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [progress]);
+
+  const dismiss = (label: string) => (
+    <Button
+      size="300"
+      radii="300"
+      variant="Secondary"
+      fill="Soft"
+      disabled={cancelling}
+      before={cancelling && <Spinner size="100" variant="Secondary" fill="Soft" />}
+      onClick={() => cancel().catch(() => undefined)}
+    >
+      <Text size="B300">{label}</Text>
+    </Button>
+  );
+
+  return (
+    <Box direction="Column" gap="200" data-testid="reset-progress" data-progress={progress}>
+      {progress === 'checking' && (
+        <Box gap="200" alignItems="Center">
+          <Spinner size="100" variant="Secondary" />
+          <Text size="T300">
+            Checking the reset with your homeserver. Your identity changes only once it confirms the
+            new one.
+          </Text>
+        </Box>
+      )}
+      {progress === 'checking' && !patient && (
+        <Box gap="200" wrap="Wrap">
+          <Button
+            size="300"
+            radii="300"
+            variant="Critical"
+            fill="Soft"
+            disabled={cancelling}
+            onClick={startOver}
+          >
+            <Text size="B300">Try Again</Text>
+          </Button>
+          {dismiss('Cancel the Reset')}
+        </Box>
+      )}
+      {progress === 'unconfirmed' && (
+        <Box direction="Column" gap="200">
+          <Text size="T300">
+            Your homeserver never confirmed the new identity, so it may not have taken it. Try
+            again, or cancel the reset.
+          </Text>
+          <Box gap="200" wrap="Wrap">
+            <Button
+              size="300"
+              radii="300"
+              variant="Critical"
+              fill="Soft"
+              disabled={cancelling}
+              onClick={startOver}
+            >
+              <Text size="B300">Try Again</Text>
+            </Button>
+            {dismiss('Cancel the Reset')}
+          </Box>
+        </Box>
+      )}
+      {progress === 'finishRecovery' && (
+        <Box gap="200" alignItems="Center" wrap="Wrap">
+          <Text size="T300">This device holds your new identity. Finish setting up recovery.</Text>
+          <Button size="300" radii="300" variant="Primary" fill="Soft" onClick={onFinish}>
+            <Text size="B300">Finish Setting Up Recovery</Text>
+          </Button>
+        </Box>
+      )}
+      {progress === 'changedElsewhere' && (
+        <Box gap="200" alignItems="Center" wrap="Wrap">
+          <Text size="T300">
+            Your identity was changed on another device. Verify this device to continue.
+          </Text>
+          {dismiss('Dismiss')}
+        </Box>
+      )}
+      {progress === 'refused' && (
+        <Box gap="200" alignItems="Center" wrap="Wrap">
+          <Text size="T300">
+            Your homeserver did not take the new identity, so your identity was not changed.
+          </Text>
+          {dismiss('Dismiss')}
+        </Box>
+      )}
+      {cancelState.status === AsyncStatus.Error && (
+        <Text size="T200" style={{ color: color.Critical.Main }}>
+          <b>
+            {cancelState.error instanceof Error ? cancelState.error.message : 'Unexpected Error!'}
+          </b>
+        </Text>
+      )}
+    </Box>
   );
 }
 
@@ -609,90 +946,192 @@ export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
   );
 }
 
-type DisableRecoveryProps = {
+type DeleteMessageBackupProps = {
   onClose: () => void;
 };
 /**
- * Turns recovery and the key backup off, after saying what that costs: what
- * the backend says the turn off will do, read from the homeserver when the
- * dialog opens, not what the account's settings suggest. The turn off is
- * handed back what the user was told, and the backend turns nothing off when
- * the homeserver has another backup by then.
+ * Deletes the account's message backup on the homeserver, and nothing else:
+ * recovery, the recovery key and the account's backup setting stay. What is
+ * deleted is what the backend read when the dialog opened, and the delete is
+ * handed back that read: the backend deletes nothing unless the homeserver's
+ * backup still has that version and key, and otherwise says what is there
+ * now, to confirm again. It can always be closed: a deletion under way goes
+ * on.
  */
-export function DisableRecovery({ onClose }: DisableRecoveryProps) {
+export function DeleteMessageBackup({ onClose }: DeleteMessageBackupProps) {
   const command = useCommand();
-  const [plan, readPlan] = useAsyncCallback(
-    useCallback(() => command('crypto.disableRecoveryPlan', {}), [command])
+  const backupOff = useBackupTurnedOff();
+  const [plan, setPlan] = useState<BackupDeletionPlan>();
+  const [changed, setChanged] = useState(false);
+  const [read, readPlan] = useAsyncCallback(
+    useCallback(async () => {
+      const now = await command('crypto.backupDeletionPlan', {});
+      setPlan(now);
+      return now;
+    }, [command])
   );
   useEffect(() => {
     readPlan().catch(() => undefined);
   }, [readPlan]);
-  const told = plan.status === AsyncStatus.Success ? plan.data : undefined;
-  const deletesBackup = told === undefined ? undefined : told.backup !== undefined;
-  const [state, disable] = useAsyncCallback(
+  const confirmed = plan?.kind === 'delete' ? plan : undefined;
+  const [state, deleteBackup] = useAsyncCallback(
     useCallback(async () => {
-      if (told === undefined) throw new Error('What turning recovery off deletes is not read yet.');
-      return command('crypto.disableRecovery', told);
-    }, [command, told])
+      if (!confirmed) throw new Error('The message backup is not read yet.');
+      const { version, publicKey } = confirmed;
+      const deletion = await command('crypto.deleteBackup', { version, publicKey });
+      if (deletion.kind === 'changed') {
+        setChanged(true);
+        setPlan(deletion.now);
+      }
+      return deletion;
+    }, [command, confirmed])
+  );
+  const loading = state.status === AsyncStatus.Loading;
+  const deleted = state.status === AsyncStatus.Success && state.data.kind === 'deleted';
+  const reading = read.status === AsyncStatus.Loading || read.status === AsyncStatus.Idle;
+
+  useEffect(() => {
+    // An unclear answer: what is there now is read again.
+    if (state.status === AsyncStatus.Error) readPlan().catch(() => undefined);
+  }, [state, readPlan]);
+
+  let phase = 'reading';
+  if (deleted) phase = 'deleted';
+  else if (read.status === AsyncStatus.Error) phase = 'read-failed';
+  else if (plan?.kind === 'none') phase = 'none';
+  else if (plan?.kind === 'unreadable') phase = 'unreadable';
+  else if (confirmed) phase = changed ? 'changed' : 'confirm';
+
+  return (
+    <RecoveryDialog
+      title="Delete Message Backup"
+      onClose={onClose}
+      testId="delete-message-backup"
+      phase={phase}
+    >
+      <Box direction="Column" gap="400">
+        {deleted && (
+          <Text size="T300" data-testid="backup-deleted">
+            {backupOff === true
+              ? 'Deleted. Message backup is off, so no device makes a new one.'
+              : 'Deleted. This device will not make a new backup on its own. Your other devices ' +
+                'may make a new, empty backup when they next start, because message backup is ' +
+                'on for your account.'}
+          </Text>
+        )}
+        {!deleted && phase === 'read-failed' && (
+          <>
+            <Text size="T300" style={{ color: color.Critical.Main }}>
+              <b>Read failed, try again.</b>
+            </Text>
+            <Button
+              variant="Secondary"
+              fill="Soft"
+              onClick={() => readPlan().catch(() => undefined)}
+            >
+              <Text size="B400">Try Again</Text>
+            </Button>
+          </>
+        )}
+        {!deleted && phase === 'reading' && <Spinner size="400" variant="Secondary" />}
+        {!deleted && phase === 'none' && (
+          <Text size="T300">
+            {changed && 'The message backup changed since you confirmed, and nothing was deleted. '}
+            No message backup to delete.
+          </Text>
+        )}
+        {!deleted && plan?.kind === 'unreadable' && phase === 'unreadable' && (
+          <Text size="T300" data-testid="backup-unreadable">
+            {changed && 'The message backup changed since you confirmed, and nothing was deleted. '}
+            The message backup (version <b>{plan.version}</b>) has a key Dirac cannot read, so it
+            cannot make sure it deletes this backup and no other. Nothing was deleted. Delete it in
+            another Matrix app, or leave it.
+          </Text>
+        )}
+        {!deleted && confirmed && (phase === 'confirm' || phase === 'changed') && (
+          <>
+            {changed && (
+              <Text size="T300" style={{ color: color.Warning.Main }}>
+                <b>
+                  The message backup changed since you confirmed, and nothing was deleted. This is
+                  the one there is now.
+                </b>
+              </Text>
+            )}
+            <Text size="T300">
+              Delete this message backup (version <b>{confirmed.version}</b>)? A new device may lose
+              access to messages whose keys exist only in this backup: your <b>Recovery Key</b>{' '}
+              keeps unlocking your identity, but not the keys this backup held. If someone else may
+              have your Recovery Key, reset your identity. A device may create another backup
+              automatically. Closing this dialog lets deletion continue.
+            </Text>
+            <Button
+              variant="Critical"
+              disabled={loading || reading}
+              onClick={() => deleteBackup().catch(() => undefined)}
+              before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
+            >
+              <Text size="B400">Delete Backup</Text>
+            </Button>
+          </>
+        )}
+        {state.status === AsyncStatus.Error && (
+          <Text size="T200" style={{ color: color.Critical.Main }}>
+            <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
+          </Text>
+        )}
+        {(deleted || phase === 'none' || phase === 'unreadable') && (
+          <Button variant="Secondary" fill="Soft" onClick={onClose}>
+            <Text size="B400">Close</Text>
+          </Button>
+        )}
+      </Box>
+    </RecoveryDialog>
+  );
+}
+
+type SetUpMessageBackupProps = {
+  onClose: () => void;
+};
+/**
+ * Makes a new message backup for an account whose recovery has none, as
+ * after one was deleted; its key is stored with recovery, which the
+ * Recovery Key or passphrase opens.
+ */
+export function SetUpMessageBackup({ onClose }: SetUpMessageBackupProps) {
+  const command = useCommand();
+  const [state, setUp] = useAsyncCallback(
+    useCallback((key: string) => command('crypto.setUpBackup', { key }), [command])
   );
   const loading = state.status === AsyncStatus.Loading;
 
   useEffect(() => {
     if (state.status === AsyncStatus.Success) onClose();
-    // A refused turn off says what it would delete now.
-    if (state.status === AsyncStatus.Error) readPlan().catch(() => undefined);
-  }, [state, onClose, readPlan]);
+  }, [state, onClose]);
+
+  const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
+    evt.preventDefault();
+    if (loading) return;
+    const input = (evt.target as HTMLFormElement).keyInput as HTMLInputElement | undefined;
+    if (input?.value) setUp(input.value).catch(() => undefined);
+  };
 
   return (
-    <RecoveryDialog
-      title="Turn Off Recovery"
-      onClose={loading ? undefined : onClose}
-      testId="disable-recovery"
-    >
-      <Box direction="Column" gap="400">
+    <RecoveryDialog title="Set Up Message Backup" onClose={onClose} testId="set-up-message-backup">
+      <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
         <Text size="T300">
-          {deletesBackup === undefined && (
-            <>
-              Your <b>Recovery Key</b> and <b>Recovery Passphrase</b> stop working.
-            </>
-          )}
-          {deletesBackup === false && (
-            <>
-              Your <b>Recovery Key</b> and <b>Recovery Passphrase</b> stop working. A new device can
-              then be verified only with a device you are logged in on.
-            </>
-          )}
-          {deletesBackup === true && (
-            <>
-              Your encryption backup is deleted from the server, and your <b>Recovery Key</b> and{' '}
-              <b>Recovery Passphrase</b> stop working. A new device can then be verified only with a
-              device you are logged in on, and has no backup to read earlier encrypted messages
-              from.
-            </>
-          )}
+          Back up the keys of your encrypted messages on the server again. Enter your{' '}
+          <b>Recovery Key</b> or passphrase: the new backup&apos;s key is kept with your recovery.
         </Text>
-        <Text size="T300">
-          Recovery stays off until you set it up again. The key backup stays off even then: a
-          Recovery Key set up later verifies new devices, but does not bring back encrypted
-          messages.
-        </Text>
+        <PasswordInput name="keyInput" size="400" readOnly={loading} required />
         <Button
-          variant="Critical"
-          // What it costs is said first.
-          disabled={loading || deletesBackup === undefined}
-          onClick={() => disable().catch(() => undefined)}
-          before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
+          type="submit"
+          variant="Primary"
+          disabled={loading}
+          before={loading && <Spinner size="200" variant="Primary" fill="Solid" />}
         >
-          <Text size="B400">Turn Off</Text>
+          <Text size="B400">Set Up</Text>
         </Button>
-        {plan.status === AsyncStatus.Error && (
-          <Text size="T200" style={{ color: color.Critical.Main }}>
-            <b>
-              Could not read your key backup from the server:{' '}
-              {plan.error instanceof Error ? plan.error.message : 'Unexpected Error!'}
-            </b>
-          </Text>
-        )}
         {state.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
             <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
@@ -735,6 +1174,12 @@ type ResetIdentityProps = {
  */
 export function ResetIdentity({ onClose }: ResetIdentityProps) {
   const command = useCommand();
+  const account = useAccount();
+  const progress = useStreamValue('session', {}, account)?.resetProgress;
+  const [finishing, setFinishing] = useState(false);
+  // Set when this dialog hands over to the one that finishes the reset: the
+  // dialog that goes then is not closed by the user.
+  const handingOver = useRef(false);
   const [confirmed, setConfirmed] = useState(false);
   const { question, run } = useUia();
   // Resolves to the new recovery key, or to nothing when the user gave up
@@ -768,6 +1213,7 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
     if (dismissed && question && !question.busy) question.answer(null);
   }, [dismissed, question]);
   const close = () => {
+    if (handingOver.current) return;
     // Closing while the homeserver asks gives up, and the account stays
     // as it was.
     if (question && !question.busy) {
@@ -787,19 +1233,33 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
         phase="key"
         recoveryKey={state.data}
         onClose={onClose}
+        reset
         retry="The new key is not in place yet; try again."
       />
     );
   }
 
   if (dismissed) return null;
+  if (finishing) return <FinishReset onClose={onClose} />;
 
+  // A reset another window made meanwhile is that window's to finish: it
+  // shows the key, and the refusal here says so.
+  const elsewhere =
+    state.status === AsyncStatus.Error &&
+    state.error instanceof BackendError &&
+    state.error.code === 'conflict';
+  // After a failure, the reset may still be under way: its keys went out,
+  // and the homeserver's answer was lost. Settings follows it, and no new
+  // reset starts until it is settled.
+  const pending = state.status === AsyncStatus.Error && progress === 'checking';
+  const finish = state.status === AsyncStatus.Error && progress === 'finishRecovery' && !elsewhere;
   let failure: string | undefined;
   if (state.status === AsyncStatus.Error) {
     const { error } = state;
-    if (error instanceof BackendError && error.code === 'cancelled')
+    if (pending)
       failure =
-        'Device verification was reset a moment ago, in another window. Save the Recovery Key shown there.';
+        'Your homeserver has not confirmed the new identity yet. Dirac keeps checking, and Settings shows when it is done.';
+    else if (finish) failure = 'The new identity is in place. Finish setting up its recovery.';
     else if (error instanceof BackendError && error.code === 'unsupported')
       failure =
         'Your homeserver wants the reset confirmed in your account settings, which Dirac cannot open yet. Your account was not changed.';
@@ -818,9 +1278,13 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
           <Text size="H1">✋🧑‍🚒🤚</Text>
           <Text size="T300">Resetting device verification is permanent.</Text>
           <Text size="T300">
-            Anyone you have verified with will see security alerts and your encryption backup will
-            be lost. You almost certainly do not want to do this, unless you have lost{' '}
+            Anyone you have verified with will see security alerts, and your message backup is
+            replaced by a new one. You almost certainly do not want to do this, unless you have lost{' '}
             <b>Recovery Key</b> or <b>Recovery Passphrase</b> and every device you can verify from.
+          </Text>
+          <Text size="T300">{RESET_KEY_NOTICE}</Text>
+          <Text size="T300">
+            Your other devices stay signed in, and each has to be verified again.
           </Text>
         </Box>
         <Button variant="Critical" onClick={() => setConfirmed(true)}>
@@ -860,14 +1324,26 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
           <Text size="L400">Passphrase (Optional)</Text>
           <PasswordInput name="passphraseInput" size="400" readOnly={loading} />
         </Box>
-        <Button
-          type="submit"
-          variant="Critical"
-          disabled={loading}
-          before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
-        >
-          <Text size="B400">Continue</Text>
-        </Button>
+        {finish ? (
+          <Button
+            variant="Primary"
+            onClick={() => {
+              handingOver.current = true;
+              setFinishing(true);
+            }}
+          >
+            <Text size="B400">Finish Setting Up Recovery</Text>
+          </Button>
+        ) : (
+          <Button
+            type="submit"
+            variant="Critical"
+            disabled={loading || pending}
+            before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
+          >
+            <Text size="B400">Continue</Text>
+          </Button>
+        )}
         {failureText}
       </Box>
     </RecoveryDialog>

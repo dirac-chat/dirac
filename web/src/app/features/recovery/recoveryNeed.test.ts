@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { recoveryNeed } from './recoveryNeed';
+import { recoveryNeed, unverifiedOtherDevices } from './recoveryNeed';
 
 test('nothing is asked before the state of recovery is known', () => {
   assert.equal(recoveryNeed(undefined), undefined);
@@ -20,4 +20,25 @@ test('an account without recovery is offered to set it up from a verified device
 
 test('nothing is asked once recovery is on', () => {
   assert.equal(recoveryNeed({ recovery: 'enabled', verified: true }), undefined);
+});
+
+test('the other devices that can be verified and are not are counted', () => {
+  const device = (current: boolean, hasKeys: boolean, verified: boolean) => ({
+    current,
+    hasKeys,
+    verified,
+  });
+  assert.equal(unverifiedOtherDevices([]), 0);
+  assert.equal(
+    unverifiedOtherDevices([
+      // This device, which the sidebar asks about on its own.
+      device(true, true, false),
+      device(false, true, false),
+      device(false, true, false),
+      device(false, true, true),
+      // No keys: nothing to verify.
+      device(false, false, false),
+    ]),
+    2
+  );
 });

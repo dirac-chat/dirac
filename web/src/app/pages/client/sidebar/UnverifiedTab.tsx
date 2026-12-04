@@ -1,14 +1,25 @@
 import React, { useEffect, useState } from 'react';
-import { color, Icon, Icons } from 'folds';
-import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../components/sidebar';
+import { Badge, color, Icon, Icons, Text } from 'folds';
+import {
+  SidebarAvatar,
+  SidebarItem,
+  SidebarItemBadge,
+  SidebarItemTooltip,
+} from '../../../components/sidebar';
 import * as css from './UnverifiedTab.css';
-import { useAccount, useStreamValue } from '../../../../backend/hooks';
+import { useAccount, useStreamItems, useStreamValue } from '../../../../backend/hooks';
+import { SettingsModal } from '../../../components/SettingsModal';
+import { Settings, SettingsPages } from '../../../features/settings';
 import {
   SetUpRecovery,
   UnverifiedNotice,
   VerifyWithRecovery,
 } from '../../../features/recovery/RecoveryDialogs';
-import { RecoveryNeed, recoveryNeed } from '../../../features/recovery/recoveryNeed';
+import {
+  RecoveryNeed,
+  recoveryNeed,
+  unverifiedOtherDevices,
+} from '../../../features/recovery/recoveryNeed';
 
 // A fresh login takes a moment to give a new account its identity; the device
 // is unverified until then, and nobody should be told about that.
@@ -21,8 +32,54 @@ const TOOLTIP: Record<RecoveryNeed, string> = {
 };
 
 /**
+ * Once this device needs nothing, points to the other devices of the account
+ * that are not verified, with their count, and opens Settings > Devices.
+ */
+function UnverifiedOthersTab({ account }: { account: string | undefined }) {
+  const devices = useStreamItems('devices', {}, account);
+  const count = unverifiedOtherDevices(devices);
+  const [settings, setSettings] = useState(false);
+  const closeSettings = () => setSettings(false);
+  return (
+    <>
+      {count > 0 && (
+        <SidebarItem
+          active={settings}
+          as="button"
+          type="button"
+          data-testid="unverified-devices-tab"
+          data-count={count}
+          onClick={() => setSettings(true)}
+        >
+          <SidebarItemTooltip tooltip="Unverified Devices">
+            {(triggerRef) => (
+              <SidebarAvatar className={css.UnverifiedOtherAvatar} ref={triggerRef} outlined>
+                <Icon style={{ color: color.Warning.Main }} src={Icons.ShieldUser} />
+              </SidebarAvatar>
+            )}
+          </SidebarItemTooltip>
+          <SidebarItemBadge hasCount>
+            <Badge variant="Warning" size="400" fill="Solid" radii="Pill" outlined={false}>
+              <Text as="span" size="L400">
+                {count}
+              </Text>
+            </Badge>
+          </SidebarItemBadge>
+        </SidebarItem>
+      )}
+      {settings && (
+        <SettingsModal requestClose={closeSettings}>
+          <Settings initialPage={SettingsPages.DevicesPage} requestClose={closeSettings} />
+        </SettingsModal>
+      )}
+    </>
+  );
+}
+
+/**
  * Appears in the sidebar while this device cannot read the account's
- * encrypted history, or while the account has no recovery to fall back on.
+ * encrypted history, or while the account has no recovery to fall back on;
+ * otherwise, while other devices of the account are not verified.
  */
 export function UnverifiedTab() {
   const account = useAccount();
@@ -45,6 +102,9 @@ export function UnverifiedTab() {
   const close = () => setDialog(undefined);
 
   const critical = need !== 'setup';
+  // This device's own need comes first; the other devices can be verified
+  // only from a verified one.
+  if (!need && !dialog && session?.verified) return <UnverifiedOthersTab account={account} />;
   return (
     <>
       {need && (
@@ -57,7 +117,9 @@ export function UnverifiedTab() {
           data-need={need}
           onClick={() => setDialog(need)}
         >
-          <SidebarItemTooltip tooltip={TOOLTIP[need]}>
+          <SidebarItemTooltip
+            tooltip={session?.identityReplaced ? 'Verify This Device Again' : TOOLTIP[need]}
+          >
             {(triggerRef) => (
               <SidebarAvatar
                 className={critical ? css.UnverifiedAvatar : css.UnverifiedOtherAvatar}

@@ -93,6 +93,8 @@ export const device = async (homeserver, { user, password }) => {
     post: (path, body) => call('POST', path, body, token),
     /** Puts to anything else of the client-server API. */
     put: (path, body) => call('PUT', path, body, token),
+    /** Deletes anything else of the client-server API. */
+    del: (path) => call('DELETE', path, undefined, token),
     /** Sets the account's picture, by its `mxc://` address. */
     setAvatar: (avatarUrl) =>
       call(
