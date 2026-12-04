@@ -13,8 +13,9 @@ import { NavigationType } from 'react-router-dom';
  * in its place.
  */
 const AUTH_DEPTH = '__diracAuthDepth';
+const SSO_ATTEMPT = '__diracSsoAttempt';
 
-type AuthHistoryState = Record<string, unknown> & { [AUTH_DEPTH]?: number };
+type AuthHistoryState = Record<string, unknown> & { [AUTH_DEPTH]?: number; [SSO_ATTEMPT]?: string };
 
 const currentState = (): AuthHistoryState => {
   const { state } = window.history;
@@ -57,69 +58,73 @@ export const authEntryDepth = (): number => {
   return typeof marked === 'number' && marked > 0 ? marked : 0;
 };
 
-/**
- * Single sign-on in a browser tab leaves the app for the homeserver's pages
- * and comes back in a new document, at the end of the history, with the
- * sign-in run that led there further back. Where it stood is noted on the
- * way out.
- */
 const SSO_DEPARTURE = 'dirac.ssoDeparture';
+const SSO_COMPLETED = 'dirac.ssoCompleted';
 
-type SsoDeparture = { length: number; depth: number };
-
-/** Notes where the sign-in run stands, as the tab leaves for single sign-on. */
-export const noteSsoDeparture = (): void => {
-  const departure: SsoDeparture = {
-    length: window.history.length,
-    depth: Math.max(authEntryDepth(), 1),
-  };
+const readSso = (key: string): string | null => {
   try {
-    window.sessionStorage.setItem(SSO_DEPARTURE, JSON.stringify(departure));
+    return window.sessionStorage.getItem(key);
   } catch {
-    // Without storage, Back after signing in may come by the sign-in pages.
+    return null;
   }
 };
 
-const takeSsoDeparture = (): unknown => {
+const writeSso = (key: string, value?: string): void => {
   try {
-    const noted = window.sessionStorage.getItem(SSO_DEPARTURE);
-    window.sessionStorage.removeItem(SSO_DEPARTURE);
-    return noted ? JSON.parse(noted) : undefined;
+    if (value) window.sessionStorage.setItem(key, value);
+    else window.sessionStorage.removeItem(key);
+  } catch {
+    // Sign-in still works without storing a departure.
+  }
+};
+
+/** Marks the current auth entry and the callback that belongs to it. */
+export const noteSsoDeparture = (attempt: string): void => {
+  window.history.replaceState({ ...currentState(), [SSO_ATTEMPT]: attempt }, '');
+  writeSso(SSO_DEPARTURE, attempt);
+};
+
+type CompletedSso = { attempt: string; path?: string };
+
+const completedSso = (): CompletedSso | undefined => {
+  const saved = readSso(SSO_COMPLETED);
+  if (!saved) return undefined;
+  try {
+    return JSON.parse(saved) as CompletedSso;
   } catch {
     return undefined;
   }
 };
 
-/**
- * How far back the first sign-in page of the run is, for a tab that came
- * back from single sign-on to the end of a history of `length` entries;
- * 0 when it did not. The tab left from the last entry, which held the
- * run's last page; the homeserver's pages and the page it came back to
- * followed it. A tab that came back by Back has gone no further: what was
- * noted is stale then.
- */
-export const ssoReturnDistance = (departure: unknown, length: number): number => {
-  if (!departure || typeof departure !== 'object') return 0;
-  const { length: left, depth } = departure as Partial<SsoDeparture>;
-  if (typeof left !== 'number' || typeof depth !== 'number' || depth < 1) return 0;
-  if (length <= left) return 0;
-  return length - left + depth - 1;
+export const finishSsoDeparture = (attempt?: string, path?: string): void => {
+  if (attempt && attempt === readSso(SSO_DEPARTURE)) {
+    writeSso(SSO_COMPLETED, JSON.stringify({ attempt, path }));
+  }
+  writeSso(SSO_DEPARTURE);
+};
+
+/** Only the auth document a completed SSO attempt left needs revalidation. */
+export const revalidateRestoredSso = (event: PageTransitionEvent): void => {
+  const attempt = currentState()[SSO_ATTEMPT];
+  if (!attempt) return;
+  if (event.persisted && attempt === completedSso()?.attempt) window.location.reload();
+  else if (attempt === readSso(SSO_DEPARTURE)) writeSso(SSO_DEPARTURE);
+};
+
+/** The first app document may come back through the browser's history. */
+export const takeSsoReturnPath = (): string | undefined => {
+  const returned = completedSso();
+  if (!returned || currentState()[SSO_ATTEMPT] !== returned.attempt) return undefined;
+  writeSso(SSO_COMPLETED);
+  return returned.path;
 };
 
 /**
- * Leaves the sign-in flow for the app: goes back to the first sign-in page
- * of the run, if the current one is not it, and then has `open` replace it
- * with the app's page. After single sign-on in a browser tab, that page is
- * in an earlier document: loaded again there, it finds the account signed
- * in and leads on to the app in its own place.
+ * Leaves the sign-in flow for the app, replacing the first entry in its
+ * same-document run. A token callback starts in its own document. The
+ * browser owns the provider's entries, so the callback replaces itself.
  */
 export const leaveAuthHistory = (open: () => void): void => {
-  const across = ssoReturnDistance(takeSsoDeparture(), window.history.length);
-  if (across > 0) {
-    leaveAuthFlow();
-    window.history.go(-across);
-    return;
-  }
   const extra = authEntryDepth() - 1;
   leaveAuthFlow();
   if (extra <= 0) {

@@ -68,6 +68,7 @@ import { ConnectionStateBinder } from '../state/hooks/connectionState';
 import { CreateSpaceModalRenderer } from '../features/create-space';
 import { RouteSpaceProvider, Space } from './client/space';
 import { setAfterLoginRedirectPath } from './afterLoginRedirectPath';
+import { takeSsoReturnPath } from './auth/authHistory';
 import { getLastActivePath } from './lastActivePath';
 import { WelcomePage } from './client/WelcomePage';
 import { SidebarNav } from './client/SidebarNav';
@@ -122,7 +123,7 @@ export const createRouter = (
       <Route
         loader={() => {
           if (hasSession()) {
-            return redirect(getHomePath());
+            return redirect(takeSsoReturnPath() ?? getHomePath());
           }
 
           return null;

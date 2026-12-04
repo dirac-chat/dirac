@@ -1,19 +1,92 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { ssoReturnDistance } from './authHistory';
+import {
+  finishSsoDeparture,
+  leaveAuthHistory,
+  noteSsoDeparture,
+  revalidateRestoredSso,
+  takeSsoReturnPath,
+} from './authHistory';
 
-test('single sign-on goes back to the first page of the sign-in run', () => {
-  // The tab left from the third sign-in page of a run, at the fifth entry,
-  // and came back after two pages of the homeserver: the run's first page
-  // is five entries back from the page it came back to.
-  assert.equal(ssoReturnDistance({ length: 5, depth: 3 }, 8), 5);
-  // A run of one page, and one page of the homeserver.
-  assert.equal(ssoReturnDistance({ length: 2, depth: 1 }, 4), 2);
+const tab = (t: TestContext) => {
+  const storage = new Map<string, string>();
+  let reloaded = 0;
+  let traversed = 0;
+  const history = {
+    state: {} as Record<string, unknown>,
+    length: 1,
+    replaceState(state: Record<string, unknown>) {
+      this.state = state;
+    },
+    go(delta: number) {
+      traversed += delta;
+    },
+  };
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      history,
+      location: {
+        reload: () => {
+          reloaded += 1;
+        },
+      },
+      sessionStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+        removeItem: (key: string) => storage.delete(key),
+      },
+    },
+  });
+  t.after(() => Reflect.deleteProperty(globalThis, 'window'));
+  return { history, reloaded: () => reloaded, traversed: () => traversed };
+};
+
+const restored = { persisted: true } as PageTransitionEvent;
+
+test('a persisted signed-in page does not reload', (t) => {
+  const window = tab(t);
+  revalidateRestoredSso(restored);
+  assert.equal(window.reloaded(), 0);
 });
 
-test('a tab that came back by Back, or noted nothing, stays where it is', () => {
-  assert.equal(ssoReturnDistance({ length: 5, depth: 3 }, 5), 0);
-  assert.equal(ssoReturnDistance(undefined, 8), 0);
-  assert.equal(ssoReturnDistance({ length: 'x', depth: 3 }, 8), 0);
-  assert.equal(ssoReturnDistance({ length: 5, depth: 0 }, 8), 0);
+test('password login works after Back cancels SSO and leaves a provider forward entry', (t) => {
+  const window = tab(t);
+  noteSsoDeparture('canceled');
+  window.history.length += 1;
+  revalidateRestoredSso(restored);
+  finishSsoDeparture();
+  let opened = false;
+  leaveAuthHistory(() => {
+    opened = true;
+  });
+  assert.equal(window.traversed(), 0);
+  assert.equal(window.reloaded(), 0);
+  assert.equal(opened, true);
+});
+
+test('the completed SSO attempt revalidates its own auth entry and restores its event link once', (t) => {
+  const window = tab(t);
+  const event = '/home/room/!talk:example.org/$event/';
+  noteSsoDeparture('original');
+  const departure = window.history.state;
+  window.history.state = {};
+  finishSsoDeparture('original', event);
+  revalidateRestoredSso(restored);
+  assert.equal(window.reloaded(), 0);
+  assert.equal(takeSsoReturnPath(), undefined);
+  window.history.state = departure;
+  revalidateRestoredSso(restored);
+  assert.equal(window.reloaded(), 1);
+  assert.equal(takeSsoReturnPath(), event);
+  assert.equal(takeSsoReturnPath(), undefined);
+});
+
+test('an unrelated token cannot use a previous SSO departure', (t) => {
+  const window = tab(t);
+  noteSsoDeparture('one');
+  finishSsoDeparture('another', '/home/');
+  revalidateRestoredSso(restored);
+  assert.equal(window.reloaded(), 0);
+  assert.equal(takeSsoReturnPath(), undefined);
 });

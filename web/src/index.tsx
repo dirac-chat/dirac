@@ -20,6 +20,7 @@ configureSdkLogging(readSdkLogLevel(import.meta.env.DEV ? 'info' : 'warn'));
 
 import { trimTrailingSlash } from './app/utils/common';
 import { nativeHostAvailable } from './backend/tauriTransport';
+import { revalidateRestoredSso } from './app/pages/auth/authHistory';
 import { handleAndroidBack } from './app/pages/client/androidBack';
 import App from './app/pages/App';
 
@@ -31,12 +32,7 @@ document.body.classList.add(configClass, varsClass);
 if (/Android/i.test(window.navigator.userAgent)) {
   document.body.dataset.platform = 'android';
 }
-// A page restored from the back-forward cache holds what the app knew when
-// it was left: signed out, when single sign-on went back to the sign-in
-// page it started from. It starts again instead.
-window.addEventListener('pageshow', (event) => {
-  if (event.persisted) window.location.reload();
-});
+window.addEventListener('pageshow', revalidateRestoredSso);
 // The activity asks the page to handle each committed system Back.
 (window as Window & { __diracHandleBack?: () => boolean }).__diracHandleBack = handleAndroidBack;
 

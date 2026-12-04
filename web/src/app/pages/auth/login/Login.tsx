@@ -14,14 +14,15 @@ import { usePathWithOrigin } from '../../../hooks/usePathWithOrigin';
 import { LoginPathSearchParams } from '../../paths';
 import { useClientConfig } from '../../../hooks/useClientConfig';
 
-const getLoginTokenSearchParam = () => {
+const getLoginTokenSearchParams = () => {
   // when using hasRouter query params in existing route
   // gets ignored by react-router, so we need to read it ourself
   // we only need to read loginToken as it's the only param that
   // is provided by external entity. example: SSO login
-  const parmas = new URLSearchParams(window.location.search);
-  const loginToken = parmas.get('loginToken');
-  return loginToken ?? undefined;
+  const params = new URLSearchParams(window.location.search);
+  const loginToken = params.get('loginToken');
+  const ssoAttempt = params.get('ssoAttempt');
+  return { loginToken, ssoAttempt };
 };
 
 const useLoginSearchParams = (searchParams: URLSearchParams): LoginPathSearchParams =>
@@ -58,13 +59,15 @@ export function Login() {
   const [searchParams] = useSearchParams();
   const loginSearchParams = useLoginSearchParams(searchParams);
   const ssoRedirectUrl = usePathWithOrigin(getLoginPath(server));
-  const loginTokenForHashRouter = getLoginTokenSearchParam();
+  const outer = getLoginTokenSearchParams();
+  const ssoAttempt = searchParams.get('ssoAttempt') ?? outer.ssoAttempt ?? undefined;
   const absoluteLoginPath = usePathWithOrigin(getLoginPath(server));
 
-  if (hashRouter?.enabled && loginTokenForHashRouter) {
+  if (hashRouter?.enabled && outer.loginToken) {
     window.location.replace(
       withSearchParam(absoluteLoginPath, {
-        loginToken: loginTokenForHashRouter,
+        loginToken: outer.loginToken,
+        ...(ssoAttempt ? { ssoAttempt } : {}),
       })
     );
   }
@@ -88,7 +91,9 @@ export function Login() {
       <Text size="H2" priority="400">
         Login
       </Text>
-      {loginSearchParams.loginToken && <TokenLogin token={loginSearchParams.loginToken} />}
+      {loginSearchParams.loginToken && (
+        <TokenLogin token={loginSearchParams.loginToken} ssoAttempt={ssoAttempt} />
+      )}
       {info.passwordLogin && (
         <>
           <PasswordLoginForm
@@ -113,11 +118,15 @@ export function Login() {
         <>
           <SSOLogin
             providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}
-            ssoUrl={async (idpId) =>
+            ssoUrl={async (ssoAttempt, idpId) =>
               (
                 await backend.client.request(
                   'auth.ssoUrl',
-                  { server: lookedUpServer, redirectUrl: ssoRedirectUrl, idpId },
+                  {
+                    server: lookedUpServer,
+                    redirectUrl: withSearchParam(ssoRedirectUrl, { ssoAttempt }),
+                    idpId,
+                  },
                   account
                 )
               ).url

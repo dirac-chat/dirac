@@ -14,7 +14,7 @@ import { useAppBackend } from '../../../components/BackendLoader';
 import { tryAgainIn } from '../tryAgainIn';
 import { inAppUnavailable, ssoInApp } from '../../../utils/desktop';
 import { tellAlreadySignedIn } from '../../../utils/alreadySignedIn';
-import { leaveAuthHistory } from '../authHistory';
+import { finishSsoDeparture, leaveAuthHistory } from '../authHistory';
 
 export enum LoginError {
   ServerNotAllowed = 'ServerNotAllowed',
@@ -304,7 +304,8 @@ export const loginWithSsoInApp = async (
  * say.
  */
 export const useLoginComplete = (
-  done?: Pick<LoggedIn, 'account' | 'switched'> & { sessionLeft?: boolean }
+  done?: Pick<LoggedIn, 'account' | 'switched'> & { sessionLeft?: boolean },
+  ssoAttempt?: string
 ): string | undefined => {
   const navigate = useNavigate();
   const backend = useAppBackend();
@@ -321,6 +322,7 @@ export const useLoginComplete = (
       if (!alive) return;
       backend.lastActive = account;
       const afterLoginRedirectUrl = getAfterLoginRedirectPath();
+      finishSsoDeparture(ssoAttempt, afterLoginRedirectUrl);
       deleteAfterLoginRedirectPath();
       // The app takes the place of the sign-in pages in the history, so
       // that Back on its first page leaves it. Going back over them may
@@ -350,6 +352,6 @@ export const useLoginComplete = (
     return () => {
       alive = false;
     };
-  }, [account, switched, sessionLeft, backend, navigate]);
+  }, [account, switched, sessionLeft, backend, navigate, ssoAttempt]);
   return switchFailure;
 };

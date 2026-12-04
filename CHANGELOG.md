@@ -162,7 +162,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Back after opening a space from a room returns to that room again, instead of to the page before it.
 - On a phone, picking a homeserver from the list on the login page no longer leaves the list behind for Back to come back to, even after signing in.
 - Back on the login page after signing out leaves Dirac, instead of going through the pages your account had open.
-- After single sign-on in a browser, Back no longer returns to the login pages or the homeserver's sign-in pages.
+- Browser single sign-on opens the room or message you followed to Dirac. Canceling single sign-on and using a password keeps you in Dirac. Returning to an open room with browser Back keeps its draft and staged files.
 - On Android, Dirac stops syncing half a minute after it goes to the background, and catches up as soon as you open it again.
 - The Linux desktop app shows notifications for new messages and invitations, also while its window is hidden in the tray, and follows Dirac's notification setting and sound. Clicking one shows Dirac's window again and opens notifications or invitations for the account that received it; whether the window also comes to the front is up to your desktop. A room's notification goes away once you read the room.
 

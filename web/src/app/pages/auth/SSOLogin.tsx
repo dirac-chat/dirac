@@ -11,7 +11,7 @@ export type SSOProvider = {
 type SSOLoginProps = {
   providers?: SSOProvider[];
   /** The address that starts single sign-on, with the provider when one is named. */
-  ssoUrl?: (providerId?: string) => string | Promise<string>;
+  ssoUrl?: (attempt: string, providerId?: string) => string | Promise<string>;
   /**
    * Starts single sign-on some other way than by leaving the page, such as
    * in the system's browser. Takes the place of `ssoUrl`.
@@ -28,8 +28,9 @@ export function SSOLogin({ providers, ssoUrl, onStart, iconUrl, saveScreenSpace 
       return;
     }
     if (ssoUrl) {
-      const url = await ssoUrl(providerId);
-      noteSsoDeparture();
+      const attempt = crypto.getRandomValues(new Uint32Array(4)).join('-');
+      const url = await ssoUrl(attempt, providerId);
+      noteSsoDeparture(attempt);
       window.location.assign(url);
     }
   };

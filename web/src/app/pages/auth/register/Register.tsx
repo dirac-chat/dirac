@@ -10,7 +10,7 @@ import { OrDivider } from '../OrDivider';
 import { SSOLogin } from '../SSOLogin';
 import { BrowserSSOLogin } from '../login/BrowserSSOLogin';
 import { providerIconUrl } from '../login/Login';
-import { getLoginPath } from '../../pathUtils';
+import { getLoginPath, withSearchParam } from '../../pathUtils';
 import { usePathWithOrigin } from '../../../hooks/usePathWithOrigin';
 import { RegisterPathSearchParams } from '../../paths';
 import { REGISTER_STAGES } from '../../../components/uia';
@@ -130,13 +130,13 @@ export function Register() {
         <>
           <SSOLogin
             providers={sso.providers.length > 0 ? sso.providers : undefined}
-            ssoUrl={async (idpId) =>
+            ssoUrl={async (ssoAttempt, idpId) =>
               (
                 await backend.client.request(
                   'auth.ssoUrl',
                   {
                     server: lookedUpServer,
-                    redirectUrl: ssoRedirectUrl,
+                    redirectUrl: withSearchParam(ssoRedirectUrl, { ssoAttempt }),
                     idpId,
                     action: 'register',
                   },

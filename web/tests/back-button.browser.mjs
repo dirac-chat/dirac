@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device } from './support/homeserver.mjs';
+import { ssoGate } from './support/ssoGate.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -27,12 +28,62 @@ const PATIENCE = { timeout: 60_000 };
 const errors = [];
 const consoleLines = [];
 
+const testSso = async (talk, event) => {
+  const gate = await ssoGate(homeserver, accounts[0]);
+  const withProvider = async (use) => {
+    const context = await browser.newContext();
+    try {
+      await context.route('**/config.json', (route) =>
+        route.fulfill({
+          json: {
+            defaultHomeserver: 0,
+            homeserverList: [gate.url],
+            allowCustomHomeservers: false,
+            hashRouter: { enabled: true, basename: '/' },
+          },
+        })
+      );
+      const page = await context.newPage();
+      const leaveForProvider = async () => {
+        await page.getByRole('button', { name: 'Continue with SSO' }).click(PATIENCE);
+        await page.getByRole('link', { name: 'Approve' }).waitFor(PATIENCE);
+      };
+      await use(page, leaveForProvider);
+    } finally {
+      await context.close();
+    }
+  };
+
+  try {
+    await withProvider(async (page, leaveForProvider) => {
+      await page.goto(`${base}/tests/backend.html`);
+      await page.goto(`${base}/#/login/`);
+      await leaveForProvider();
+      await page.goBack({ waitUntil: 'commit' });
+      await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+      await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+      await page.getByRole('button', { name: 'Login', exact: true }).click();
+      await page.waitForURL(/#\/home\/$/, PATIENCE);
+    });
+    await withProvider(async (page, leaveForProvider) => {
+      const roomEvent = `${base}/#/home/${encodeURIComponent(talk)}/${encodeURIComponent(event)}/`;
+      await page.goto(roomEvent);
+      await leaveForProvider();
+      await page.getByRole('link', { name: 'Approve' }).click(PATIENCE);
+      await page.waitForURL(roomEvent, PATIENCE);
+      await page.getByTestId('timeline').locator(`[data-message-id="${event}"]`).waitFor(PATIENCE);
+    });
+  } finally {
+    gate.close();
+  }
+};
+
 const run = async (page) => {
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
   const talk = await me.createRoom({ name: 'Talk', preset: 'public_chat' });
   await friend.join(talk);
-  await friend.send(talk, 'a message to open');
+  const event = await friend.send(talk, 'a message to open');
 
   const roomRow = page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true });
   const settingsShown = page.getByText('Logout', { exact: true });
@@ -154,6 +205,41 @@ const run = async (page) => {
   await page.waitForURL(/\/lobby\/?$/, PATIENCE);
   await back(inRoom);
 
+  // Chromium may evict a page that still has a worker connection. Play
+  // the persisted lifecycle event in the real room so the test always
+  // exercises the path that previously reloaded the draft.
+  const draft = 'held in the browser document';
+  const composer = page.locator('[data-editable-name="RoomInput"]');
+  await composer.fill(draft);
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Attach' }).click();
+  await (
+    await chooser
+  ).setFiles({
+    name: 'unsent.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('keep this too'),
+  });
+  const attachment = page.getByText('unsent.txt', { exact: true }).first();
+  await attachment.waitFor(PATIENCE);
+  const keptDocument = await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const leaving = () => resolve(false);
+        window.addEventListener('beforeunload', leaving, { once: true });
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            window.removeEventListener('beforeunload', leaving);
+            resolve(true);
+          });
+        });
+      })
+  );
+  assert.equal(keptDocument, true, 'restoring the room attempted a reload');
+  await composer.getByText(draft).waitFor(PATIENCE);
+  await attachment.waitFor(PATIENCE);
+
   // Signing out leaves none of the account's pages behind the login page:
   // Back from it leaves the app, in a tab of its own here, instead of going
   // through the pages the account had open, each sending on to the login
@@ -170,6 +256,7 @@ const run = async (page) => {
   await tab.goBack({ waitUntil: 'commit' });
   await tab.waitForURL('about:blank', PATIENCE);
 
+  await testSso(talk, event);
   assert.deepEqual(errors, []);
 };
 

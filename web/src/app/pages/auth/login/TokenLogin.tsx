@@ -52,8 +52,9 @@ export function LoginTokenError({ message }: { message: string }) {
 
 type TokenLoginProps = {
   token: string;
+  ssoAttempt?: string;
 };
-export function TokenLogin({ token }: TokenLoginProps) {
+export function TokenLogin({ token, ssoAttempt }: TokenLoginProps) {
   const displayName = useDeviceDisplayName();
   const backend = useAppBackend();
   const { account, server } = useServerInfo();
@@ -71,7 +72,8 @@ export function TokenLogin({ token }: TokenLoginProps) {
   }, [startLogin]);
 
   const switchFailure = useLoginComplete(
-    loginState.status === AsyncStatus.Success ? loginState.data : undefined
+    loginState.status === AsyncStatus.Success ? loginState.data : undefined,
+    ssoAttempt
   );
 
   return (
