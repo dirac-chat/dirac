@@ -14556,17 +14556,17 @@ async fn a_call_writes_only_its_own_membership_through_the_driver() {
     assert!(
         entries.iter().any(|entry| entry["key"] == json!(key)
             && entry["device_id"] == json!(device_id)
-            && entry["outcome"] == json!("written")),
+            && entry["sent"].is_u64()),
         "{recorded}"
     );
 
     // The call ends without its widget leaving: the backend leaves what it
-    // wrote, and forgets it.
+    // wrote, and keeps the room recorded for a later look.
     ui.unsubscribe(call);
     let deadline = tokio::time::Instant::now() + PATIENCE;
     loop {
         let held = raw_get(&mut ui, &alice, state_path.clone()).await;
-        if held == json!({}) && !record.exists() {
+        if held == json!({}) && record.exists() {
             break;
         }
         assert!(
