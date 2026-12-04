@@ -91,6 +91,7 @@ declare global {
     releaseTake: any;
     releaseVia: any;
     releaseThumbnail?: () => void;
+    releaseImageTrial?: () => void;
     releaseWorkerLock: any;
     removals: any;
     removed: any;

@@ -645,6 +645,53 @@ const run = async (page) => {
   await board.getByRole('button', { name: 'Remove', exact: true }).click();
   done.outboxUndoKeepsNewDraft = true;
 
+  // Complete a real compression trial while its draft is hidden. Even if
+  // the original wins the size comparison, its hold must be released.
+  const compression = (mode) =>
+    page.evaluate(async (nextMode) => {
+      const { setLosslessCompression } = await import('/tests/support/composerFixtures.ts');
+      setLosslessCompression(nextMode);
+    }, mode);
+  await compression('auto');
+  await page.evaluate(() => {
+    const toBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function holdJpeg(callback, type, quality) {
+      if (type !== 'image/jpeg') {
+        toBlob.call(this, callback, type, quality);
+        return;
+      }
+      window.releaseImageTrial = () => {
+        HTMLCanvasElement.prototype.toBlob = toBlob;
+        window.releaseImageTrial = undefined;
+        toBlob.call(this, callback, type, quality);
+      };
+    };
+  });
+  await attach('compression-switch.png');
+  await eventually(async () => page.evaluate(() => !!window.releaseImageTrial));
+  await openAsked();
+  await page.evaluate(() => window.releaseImageTrial?.());
+  await openMain();
+  const afterCompression = await nextSent(submit);
+  assert.equal(afterCompression.content.body, 'compression-switch.png');
+
+  await compression('ask');
+  await attach('compression-choice.png');
+  const prompt = page.getByText('Compress this image?', { exact: true });
+  await prompt.waitFor(PATIENCE);
+  // History navigation can leave the draft without answering the dialog.
+  await page.goBack();
+  await threadHeader.waitFor(PATIENCE);
+  await prompt.waitFor({ state: 'detached', ...PATIENCE });
+  await page.goForward();
+  await prompt.waitFor(PATIENCE);
+  await page.getByRole('button', { name: /Keep original|Send original|Don't compress/i }).click(PATIENCE);
+  await prompt.waitFor({ state: 'detached', ...PATIENCE });
+  const afterChoice = await nextSent(submit);
+  assert.equal(afterChoice.content.body, 'compression-choice.png');
+  await compression('off');
+  done.compressionFollowsDraft = true;
+
   // From the live timeline, text, stickers and attachments each open
   // the thread once. Repeat from an event-focused timeline far back in history.
   const senders = [() => sendText('sanded and ready'), sendSticker, sendFile];

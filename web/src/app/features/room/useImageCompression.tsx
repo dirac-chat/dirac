@@ -1,4 +1,4 @@
-import React, { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { ReactNode, useCallback, useEffect, useRef } from 'react';
 import { getDefaultStore } from 'jotai';
 
 import { useSetting } from '../../state/hooks/settings';
@@ -27,7 +27,7 @@ import { ImageCompressionDialog } from './ImageCompressionDialog';
 
 type UseImageCompressionParams = {
   selectedFiles: TUploadItem[];
-  selectedFilesRef: React.MutableRefObject<TUploadItem[]>;
+  findItem: (itemId: string) => TUploadItem | undefined;
   replaceUploadItem: (itemId: string, replace: (item: TUploadItem) => TUploadItem) => void;
 };
 
@@ -45,7 +45,7 @@ const optionsFromSettings = (
 
 export const useImageCompression = ({
   selectedFiles,
-  selectedFilesRef,
+  findItem,
   replaceUploadItem,
 }: UseImageCompressionParams) => {
   const [settings] = useSetting(settingsAtom, 'imageCompression');
@@ -54,36 +54,9 @@ export const useImageCompression = ({
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
-  // The dialog and queue effects below read the items from the current view.
-  // eslint-disable-next-line no-param-reassign
-  selectedFilesRef.current = selectedFiles;
-
   const trialStartedRef = useRef(new Set<string>());
-  // Decisions that were taken before the trial finished; finalized on completion.
-  const acceptOnReadyRef = useRef(new Map<string, 'compress' | 'always'>());
-  // Items whose dialog was resolved by an explicit choice. The modal's
-  // FocusTrap fires its close handler on unmount, which must NOT then override
-  // the choice with a decline.
-  const resolvedRef = useRef(new Set<string>());
-
-  const [dialogQueue, setDialogQueue] = useState<string[]>([]);
-  const [currentDialogId, setCurrentDialogId] = useState<string>();
-
-  const findItem = useCallback(
-    (id: string): TUploadItem | undefined =>
-      selectedFilesRef.current.find((item) => item.id === id),
-    [selectedFilesRef]
-  );
-
-  // The file is staged as it is: in an encrypted room the backend encrypts it
-  // when it uploads it.
-  const materialize = useCallback(
-    async (blob: File): Promise<{ file: TUploadContent; encInfo: TUploadItem['encInfo'] }> => ({
-      file: blob,
-      encInfo: undefined,
-    }),
-    []
-  );
+  // Decisions made before a trial finishes are finalized when it completes.
+  const acceptOnReadyRef = useRef(new Set<string>());
 
   const cancelUploadFor = useCallback((file: TUploadContent) => {
     const store = getDefaultStore();
@@ -93,34 +66,30 @@ export const useImageCompression = ({
   }, []);
 
   // Stage the chosen variant as the active upload (and stop holding it).
-  // `explicitBlob` lets callers pass a freshly-produced compressed blob without
-  // round-tripping through state (which lags a render behind the atom update).
   const activateVariant = useCallback(
-    async (id: string, variant: 'original' | 'compressed', explicitBlob?: File) => {
+    (id: string, variant: 'original' | 'compressed') => {
       const item = findItem(id);
       const comp = item?.compression;
       if (!item || !comp) return;
-      const blob =
-        explicitBlob ?? (variant === 'compressed' ? comp.compressedBlob : comp.originalBlob);
+      const blob = variant === 'compressed' ? comp.compressedBlob : comp.originalBlob;
       if (!blob) return;
       if (item.file !== comp.originalBlob || item.encInfo) {
         // a previous variant may already be uploading — cancel it
         cancelUploadFor(item.file);
       }
-      const { file, encInfo } = await materialize(blob);
       replaceUploadItem(id, (it) =>
         it.compression
           ? {
               ...it,
-              file,
+              file: blob,
               originalFile: blob,
-              encInfo,
+              encInfo: undefined,
               compression: { ...it.compression, variant, held: false },
             }
           : it
       );
     },
-    [findItem, materialize, replaceUploadItem, cancelUploadFor]
+    [findItem, replaceUploadItem, cancelUploadFor]
   );
 
   // ask-zone items wait for the dialog; auto/skip resolve as soon as possible.
@@ -146,18 +115,10 @@ export const useImageCompression = ({
     [findItem, activateVariant]
   );
 
-  // Mark an item's dialog resolved and dismiss it from the queue.
-  const closeDialog = useCallback((id: string) => {
-    resolvedRef.current.add(id);
-    setDialogQueue((q) => q.filter((qid) => qid !== id));
-    setCurrentDialogId((cur) => (cur === id ? undefined : cur));
-  }, []);
-
-  type TrialOutcome = { gainOk: boolean; blob: File };
   const runTrial = useCallback(
-    async (id: string, transparentMode?: TransparentMode): Promise<TrialOutcome | null> => {
+    async (id: string, transparentMode?: TransparentMode) => {
       const comp = findItem(id)?.compression;
-      if (!comp) return null;
+      if (!comp) return;
       replaceUploadItem(id, (it) =>
         it.compression ? { ...it, compression: { ...it.compression, status: 'compressing' } } : it
       );
@@ -189,7 +150,6 @@ export const useImageCompression = ({
               }
             : it
         );
-        return { gainOk, blob: trial.file };
       } catch (error) {
         replaceUploadItem(id, (it) =>
           it.compression
@@ -204,77 +164,41 @@ export const useImageCompression = ({
               }
             : it
         );
-        return null;
       }
     },
     [findItem, replaceUploadItem]
   );
 
-  // Kick a trial once per flagged item, then resolve auto / finalize a pick that
-  // was taken before the trial finished. Uses the returned blob directly so it
-  // doesn't depend on the (one-render-stale) selectedFilesRef.
+  // The trial and its result belong to the staged item even while its
+  // composer is hidden. Prompts are derived from the visible items below.
   useEffect(() => {
     selectedFiles.forEach((item) => {
       const comp = item.compression;
-      if (!comp || comp.status !== 'pending') return;
-      if (trialStartedRef.current.has(item.id)) return;
-      trialStartedRef.current.add(item.id);
+      if (!comp?.held) return;
       const { id } = item;
-      runTrial(id).then((outcome) => {
-        const pending = acceptOnReadyRef.current.get(id);
-        if (pending) {
-          acceptOnReadyRef.current.delete(id);
-          if (outcome?.gainOk) activateVariant(id, 'compressed', outcome.blob);
-          else activateVariant(id, 'original');
-          closeDialog(id);
-          return;
+      if (comp.status !== 'pending') {
+        if (comp.classification.format !== 'heic' && !acceptOnReadyRef.current.has(id)) {
+          resolveItem(id);
         }
-        // HEIC conversion: always take the JPEG on success (compatibility, not
-        // size — so no gain-gate). On decode failure fall back to sending the
-        // geo-stripped original as a file.
-        if (comp.classification.format === 'heic') {
-          if (outcome) activateVariant(id, 'compressed', outcome.blob);
-          else activateVariant(id, 'original');
-          return;
+        return;
+      }
+      if (trialStartedRef.current.has(id)) return;
+      trialStartedRef.current.add(id);
+      runTrial(id).then(() => {
+        trialStartedRef.current.delete(id);
+        const accepted = acceptOnReadyRef.current.delete(id);
+        const result = findItem(id)?.compression;
+        if (!result?.held) return;
+        if (result.classification.format === 'heic' || accepted) {
+          const useCompressed =
+            result.status === 'ready' && (result.classification.format === 'heic' || result.gainOk);
+          activateVariant(id, useCompressed ? 'compressed' : 'original');
+        } else {
+          resolveItem(id);
         }
-        const decision = evaluateCompression(comp.classification, settingsRef.current);
-        if (decision.zone === 'skip') {
-          activateVariant(id, 'original');
-        } else if (decision.zone === 'auto') {
-          if (outcome?.gainOk) activateVariant(id, 'compressed', outcome.blob);
-          else activateVariant(id, 'original');
-        }
-        // ask → wait for the dialog
       });
     });
-  }, [selectedFiles, runTrial, activateVariant, closeDialog]);
-
-  // Drive the sequential ask-dialog: pick the next item that still needs one,
-  // auto-resolving any that earlier decisions have absorbed.
-  useEffect(() => {
-    const stillAsk = (id: string): boolean => {
-      const comp = findItem(id)?.compression;
-      if (!comp || !comp.held) return false;
-      return evaluateCompression(comp.classification, settingsRef.current).zone === 'ask';
-    };
-
-    if (currentDialogId) {
-      if (!stillAsk(currentDialogId)) {
-        resolveItem(currentDialogId);
-        setCurrentDialogId(undefined);
-      }
-      return;
-    }
-
-    const present = dialogQueue.filter((id) => findItem(id));
-    const next = present.find(stillAsk);
-    // Items ahead of `next` that are no longer ask were absorbed — resolve them.
-    present.forEach((id) => {
-      if (id !== next && !stillAsk(id)) resolveItem(id);
-    });
-    if (present.length !== dialogQueue.length) setDialogQueue(present);
-    if (next) setCurrentDialogId(next);
-  }, [dialogQueue, currentDialogId, selectedFiles, settings, findItem, resolveItem]);
+  }, [selectedFiles, settings, findItem, runTrial, activateVariant, resolveItem]);
 
   const buildItems = useCallback(
     async (files: File[]): Promise<TUploadItem[]> => {
@@ -334,12 +258,11 @@ export const useImageCompression = ({
 
           // Non-image files: unchanged fast path.
           if (!file.type.startsWith('image')) {
-            const { file: uploadFile, encInfo } = await materialize(file);
             return {
               id: baseId,
-              file: uploadFile,
+              file,
               originalFile: file,
-              encInfo,
+              encInfo: undefined,
               metadata: { markedAsSpoiler: false },
               animatedThumbnail: idleAnimatedThumbnail(),
             };
@@ -388,12 +311,11 @@ export const useImageCompression = ({
           // Skip-zone / excluded / non-category: stage the geo-stripped original
           // through the normal fast path.
           if (decision.zone === 'skip' || decision.category === null) {
-            const { file: uploadFile, encInfo } = await materialize(stripped);
             return {
               id: baseId,
-              file: uploadFile,
+              file: stripped,
               originalFile: stripped,
-              encInfo,
+              encInfo: undefined,
               metadata: { markedAsSpoiler: false },
               animatedThumbnail: idleAnimatedThumbnail(),
             };
@@ -423,14 +345,9 @@ export const useImageCompression = ({
         })
       );
 
-      const askIds = items
-        .filter((item) => item.compression?.zone === 'ask')
-        .map((item) => item.id);
-      if (askIds.length) setDialogQueue((q) => [...q, ...askIds]);
-
       return items;
     },
-    [materialize]
+    []
   );
 
   const toggleVariant = useCallback(
@@ -452,10 +369,9 @@ export const useImageCompression = ({
         activateVariant(id, 'compressed');
         return;
       }
-      acceptOnReadyRef.current.set(id, 'compress');
-      if (comp.status === 'pending') runTrial(id);
+      acceptOnReadyRef.current.add(id);
     },
-    [findItem, activateVariant, runTrial]
+    [findItem, activateVariant]
   );
 
   // --- dialog wiring ---
@@ -490,46 +406,24 @@ export const useImageCompression = ({
   );
 
   const acceptCurrent = useCallback(
-    (id: string, mode: 'compress' | 'always') => {
+    (id: string) => {
       const comp = findItem(id)?.compression;
       if (!comp) return;
-      if (comp.status === 'ready') {
+      if (comp.status === 'ready' || comp.status === 'failed') {
         activateVariant(id, comp.gainOk ? 'compressed' : 'original');
-        closeDialog(id);
-        return;
+      } else {
+        acceptOnReadyRef.current.add(id);
       }
-      if (comp.status === 'failed') {
-        activateVariant(id, 'original');
-        closeDialog(id);
-        return;
-      }
-      // still compressing — finalize when the trial completes
-      acceptOnReadyRef.current.set(id, mode);
     },
-    [findItem, activateVariant, closeDialog]
+    [findItem, activateVariant]
   );
 
   const declineCurrent = useCallback(
     (id: string) => {
       acceptOnReadyRef.current.delete(id);
       activateVariant(id, 'original');
-      closeDialog(id);
     },
-    [activateVariant, closeDialog]
-  );
-
-  // The modal's FocusTrap calls this on unmount. If the user already made an
-  // explicit choice, just dismiss; otherwise (Escape / click-outside) it's a
-  // decline.
-  const requestCloseDialog = useCallback(
-    (id: string) => {
-      if (resolvedRef.current.has(id)) {
-        setCurrentDialogId((cur) => (cur === id ? undefined : cur));
-        return;
-      }
-      declineCurrent(id);
-    },
-    [declineCurrent]
+    [activateVariant]
   );
 
   const retrialTransparent = useCallback(
@@ -539,18 +433,13 @@ export const useImageCompression = ({
     [runTrial]
   );
 
-  const dialogItem = currentDialogId ? findItem(currentDialogId) : undefined;
-  const askQueueCount = useMemo(
-    () =>
-      dialogQueue.filter((id) => {
-        const comp = findItem(id)?.compression;
-        return comp?.held && comp.zone === 'ask';
-      }).length,
-    [dialogQueue, findItem]
+  const askQueue = selectedFiles.filter(({ id, compression }) =>
+    compression?.held &&
+    compression.classification.format !== 'heic' &&
+    (acceptOnReadyRef.current.has(id) ||
+      evaluateCompression(compression.classification, settings).zone === 'ask')
   );
-  const askQueueIndex = currentDialogId
-    ? dialogQueue.filter((id) => findItem(id)?.compression?.held).indexOf(currentDialogId)
-    : -1;
+  const [dialogItem] = askQueue;
 
   const dialogComp = dialogItem?.compression;
   const dialog: ReactNode =
@@ -559,24 +448,24 @@ export const useImageCompression = ({
         key={dialogItem.id}
         item={dialogItem}
         settings={settings}
-        queueIndex={askQueueIndex >= 0 ? askQueueIndex : 0}
-        queueTotal={Math.max(askQueueCount, 1)}
+        queueIndex={0}
+        queueTotal={askQueue.length}
         onDisableCategory={() => {
           disableCategory(dialogComp.category);
           declineCurrent(dialogItem.id);
         }}
         onDeclineOnce={() => declineCurrent(dialogItem.id)}
-        onCompressOnce={() => acceptCurrent(dialogItem.id, 'compress')}
+        onCompressOnce={() => acceptCurrent(dialogItem.id)}
         onAlways={(limitMib) => {
           setCategoryThreshold(dialogComp.category, { autoAboveMib: limitMib });
-          acceptCurrent(dialogItem.id, 'always');
+          acceptCurrent(dialogItem.id);
         }}
         onSetAskThreshold={(mib) => setCategoryThreshold(dialogComp.category, { askAboveMib: mib })}
         onSetAutoThreshold={(mib) =>
           setCategoryThreshold(dialogComp.category, { autoAboveMib: mib })
         }
         onChangeTransparentMode={(mode) => retrialTransparent(dialogItem.id, mode)}
-        onRequestClose={() => requestCloseDialog(dialogItem.id)}
+        onRequestClose={() => declineCurrent(dialogItem.id)}
       />
     ) : null;
 

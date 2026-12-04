@@ -185,6 +185,20 @@ export function ImageCompressionDialog({
       scope="image-compression"
       modalSize="400"
       modalFlexHeight
+      // An unmounted draft still owns its pending choice. Dismiss only for
+      // an explicit keyboard or pointer action.
+      focusTrapOptions={{
+        onDeactivate: undefined,
+        clickOutsideDeactivates: () => {
+          onRequestClose();
+          return true;
+        },
+        escapeDeactivates: (event) => {
+          event.stopPropagation();
+          onRequestClose();
+          return true;
+        },
+      }}
     >
       <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
         <Box direction="Column" gap="100">

@@ -288,6 +288,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const [uploadBoard, setUploadBoard] = useState(true);
     const [selectedFiles, setSelectedFiles] = useAtom(roomIdToUploadItemsAtomFamily(draftId));
     const selectedFilesRef = useRef(selectedFiles);
+    selectedFilesRef.current = selectedFiles;
     const animatedThumbnailClientRef = useRef<AnimatedThumbnailWorkerClient>(undefined);
     const initializedAnimatedUploadsRef = useRef(new Set<string>());
     const uploadFamilyObserverAtom = createUploadFamilyObserverAtom(
@@ -376,6 +377,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       [jotaiStore, stagedUpload]
     );
 
+    const findUploadItem = useCallback((id: string) => stagedUpload(id)?.item, [stagedUpload]);
     const {
       buildItems: buildUploadItems,
       toggleVariant: toggleCompressionVariant,
@@ -383,7 +385,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       dialog: compressionDialog,
     } = useImageCompression({
       selectedFiles,
-      selectedFilesRef,
+      findItem: findUploadItem,
       replaceUploadItem,
     });
 
