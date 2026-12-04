@@ -49,6 +49,7 @@ mod warm;
 mod frames;
 
 use std::{
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -249,11 +250,13 @@ pub(crate) struct Active {
 /// stopped at once: one started while the account stopped (a verification's
 /// room, say) cannot outlive it and keep the client alive.
 #[derive(Default)]
-pub(crate) struct Tasks(Mutex<TaskList>);
+pub(crate) struct Tasks(Arc<Mutex<TaskList>>);
 
 #[derive(Default)]
 struct TaskList {
     running: Vec<JoinHandle<()>>,
+    tracked: HashMap<u64, JoinHandle<()>>,
+    next_tracked: u64,
     stopped: bool,
 }
 
@@ -269,10 +272,36 @@ impl Tasks {
         tasks.running.push(task);
     }
 
+    /// Runs a short task and drops its handle on completion, including on
+    /// Wasm where JoinHandle::is_finished only reports an abort.
+    pub(crate) fn spawn_tracked(
+        &self,
+        work: impl Future<Output = ()> + matrix_sdk::SendOutsideWasm + 'static,
+    ) {
+        let mut tasks = self.0.lock().unwrap();
+        if tasks.stopped {
+            return;
+        }
+        let id = tasks.next_tracked;
+        tasks.next_tracked += 1;
+        let owner = Arc::downgrade(&self.0);
+        let work = Box::pin(work);
+        let task = spawn_small(async move {
+            work.await;
+            if let Some(owner) = owner.upgrade() {
+                owner.lock().unwrap().tracked.remove(&id);
+            }
+        });
+        tasks.tracked.insert(id, task);
+    }
+
     pub(crate) fn stop(&self) {
         let mut tasks = self.0.lock().unwrap();
         tasks.stopped = true;
         for task in tasks.running.drain(..) {
+            task.abort();
+        }
+        for (_, task) in tasks.tracked.drain() {
             task.abort();
         }
     }
@@ -280,11 +309,11 @@ impl Tasks {
     /// Tests: what can watch each task still kept.
     #[cfg(test)]
     pub(crate) fn watched(&self) -> Vec<tokio::task::AbortHandle> {
-        self.0
-            .lock()
-            .unwrap()
+        let tasks = self.0.lock().unwrap();
+        tasks
             .running
             .iter()
+            .chain(tasks.tracked.values())
             .map(JoinHandle::abort_handle)
             .collect()
     }

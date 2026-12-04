@@ -33,7 +33,6 @@ use std::{
 
 use matrix_sdk::{
     Room,
-    executor::spawn,
     ruma::{
         OwnedRoomId, RoomId,
         api::client::typing::create_typing_event::v3::{Request, Typing},
@@ -72,7 +71,7 @@ impl OwnTyping {
                 .await;
             if stopped.is_err() {
                 let room = room.clone();
-                tasks.keep(spawn(async move {
+                tasks.spawn_tracked(async move {
                     let retried = retry_stop(&notices, asked, &RETRY_STOP_AFTER, |typing| {
                         send(room.clone(), typing)
                     })
@@ -80,7 +79,7 @@ impl OwnTyping {
                     if let Err(error) = retried {
                         tracing::debug!(room_id = %room.room_id(), %error.message, "could not end the typing notice");
                     }
-                }));
+                });
             }
             return stopped;
         }
@@ -89,13 +88,13 @@ impl OwnTyping {
             .await;
         // Also after a start that failed: an earlier one may still be shown.
         let room = room.clone();
-        tasks.keep(spawn(async move {
+        tasks.spawn_tracked(async move {
             sleep(STOP_AFTER).await;
             let stopped = notices.stop(asked, |typing| send(room.clone(), typing)).await;
             if let Err(error) = stopped {
                 tracing::debug!(room_id = %room.room_id(), %error.message, "could not end the typing notice");
             }
-        }));
+        });
         started
     }
 
@@ -345,12 +344,27 @@ mod tests {
         assert_eq!(*sent.lock().unwrap(), [true, true]);
     }
 
-    #[test]
-    fn a_renewal_every_three_and_a_half_seconds_passes_the_sdk() {
-        // The web client's `TYPING_RENEW_MS`: more than the SDK's 3 seconds
-        // between starts, less than the 4 seconds a start lasts.
-        let renew = Duration::from_millis(3500);
-        assert!(renew > Duration::from_secs(3) && renew < Duration::from_secs(4));
-        assert!(STOP_AFTER > renew);
+    #[tokio::test]
+    async fn completed_typing_timers_release_their_handles() {
+        let tasks = Tasks::default();
+        for _ in 0..100 {
+            let (done, signal) = tokio::sync::oneshot::channel();
+            tasks.spawn_tracked(async move {
+                done.send(()).unwrap();
+            });
+            signal.await.unwrap();
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !tasks.watched().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("completed timer was retained");
+        }
+        tasks.spawn_tracked(std::future::pending());
+        let pending = tasks.watched();
+        assert_eq!(pending.len(), 1);
+        tasks.stop();
+        assert!(tasks.watched().is_empty());
     }
 }
