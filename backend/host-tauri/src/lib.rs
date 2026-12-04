@@ -121,6 +121,13 @@ impl HostState {
         if let Some(why) = &self.unusable {
             return Err(why.clone());
         }
+        // Only the process that holds the data folder's lock starts the
+        // backend there. Setup waited for it; while another copy of the app
+        // still holds it, every start (Retry on the page) tries again at
+        // once, and succeeds once that copy has closed.
+        if self.backend.get().is_none() {
+            self.host.take_root_lock(std::time::Duration::ZERO)?;
+        }
         self.backend
             .get_or_try_init(|| async {
                 Backend::start(self.host.clone())
@@ -541,6 +548,11 @@ async fn stage_share(state: State<'_, HostState>, share: String) -> Result<FileR
     state.stage_share(&share)
 }
 
+/// How long a starting app waits for the lock on its data folder: an app
+/// that restarts (an update, the Restart command) starts its successor just
+/// before it exits.
+const ROOT_LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Makes the backend's folder, readable by the user alone on a desktop's
 /// Unix: it holds the accounts' sessions and keys. Only a folder that cannot
 /// be made stops the app; one that cannot be made private is logged and used.
@@ -732,6 +744,16 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                         .open_url(url, None::<&str>)
                         .map_err(|error| error.to_string())
                 }));
+            // This process alone opens and deletes the stores there while it
+            // runs, which lets the accounts' clients skip reads that only
+            // another process's writes would need (`opens_stores_alone`).
+            // Whatever else opens them takes the same lock first. While it
+            // stays held (a second copy of the app on the same folder), the
+            // backend does not start, and the page says why: it never shares
+            // the stores (`HostState::backend`).
+            if let Err(why) = host.take_root_lock(ROOT_LOCK_PATIENCE) {
+                tracing::error!(%why, "the backend's folder is in use");
+            }
             // Downloads wait in the cache until they are saved.
             let downloads = app.path().app_cache_dir()?.join("downloads");
             // Android's share target copies what is shared to the app here
@@ -922,6 +944,28 @@ mod tests {
             );
         }
         assert!(state.backend.get().is_none(), "nothing was started");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_backend_whose_folder_is_in_use_starts_once_it_is_free() {
+        let (state, dir) = state();
+        let other = DirHost::new(&dir, "Dirac test");
+        other
+            .take_root_lock(std::time::Duration::ZERO)
+            .expect("the folder's lock");
+        for _ in 0..2 {
+            let error = state.backend().await.err().expect("not started");
+            assert!(error.starts_with("Another copy of Dirac"), "{error}");
+        }
+        assert!(state.backend.get().is_none(), "nothing was started");
+        assert!(!state.host.opens_stores_alone());
+
+        // The other copy closes: Retry starts the backend, as the only user
+        // of the folder's stores.
+        drop(other);
+        state.backend().await.expect("started");
+        assert!(state.host.opens_stores_alone());
         let _ = std::fs::remove_dir_all(dir);
     }
 

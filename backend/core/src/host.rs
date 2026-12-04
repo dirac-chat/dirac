@@ -83,6 +83,28 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         true
     }
 
+    /// Whether the clients of the accounts this backend runs may be built as
+    /// the only users of their stores (the SDK's `exclusive_store_access`):
+    /// no other backend, in this process or another, can open the stores of
+    /// its slots while it runs, and none that could before has a write to
+    /// them still under way. The SDK then trusts what it holds in memory to
+    /// tell what the stores hold, and skips reads it would otherwise need to
+    /// see another backend's writes.
+    ///
+    /// Stronger than `runs_slots_alone`, and false unless the host proves
+    /// it. Only the desktop and Android host does: it holds the lock on its
+    /// data directory (`native::DirHost::take_root_lock`). That proof holds
+    /// on one condition: every program that opens or deletes the stores
+    /// under that directory takes the same lock first. It holds today
+    /// because no released build opens it without the lock (this one is the
+    /// first to run the backend natively there), and it must be kept so: on
+    /// Android, a service or a second process (there is none today; the
+    /// share target goes through the main activity) takes the lock as well.
+    /// The browser's host does not claim it.
+    fn opens_stores_alone(&self) -> bool {
+        false
+    }
+
     async fn load(&self, key: &str) -> Result<Option<String>, String>;
 
     async fn save(&self, key: &str, value: &str) -> Result<(), String>;
@@ -192,7 +214,7 @@ pub mod native {
     use std::{
         collections::{HashMap, HashSet},
         path::{Path, PathBuf},
-        sync::{Arc, Mutex},
+        sync::{Arc, Mutex, OnceLock},
         time::{Duration, Instant},
     };
 
@@ -220,6 +242,11 @@ pub mod native {
         files: Mutex<HashMap<String, Staged>>,
         /// Files reserved for the backend to fill (`fill_file`).
         reserved: Mutex<HashSet<String>>,
+        /// The lock on `root`, once this host holds it
+        /// (`DirHost::take_root_lock`).
+        root_lock: OnceLock<RootLock>,
+        /// Taken while the lock on `root` is being taken.
+        locking: Mutex<()>,
     }
 
     impl DirHost {
@@ -231,7 +258,24 @@ pub mod native {
                 opener: None,
                 files: Mutex::new(HashMap::new()),
                 reserved: Mutex::new(HashSet::new()),
+                root_lock: OnceLock::new(),
+                locking: Mutex::new(()),
             }
+        }
+
+        /// Takes the lock on the data directory (`lock_root`), unless this
+        /// host holds it already, waiting up to `patience` for another
+        /// process to let go of it. Once it holds it, this host is the only
+        /// one that opens the stores there for as long as it lives
+        /// (`Host::opens_stores_alone`). One that could not may try again
+        /// later, when the other process has ended.
+        pub fn take_root_lock(&self, patience: Duration) -> Result<(), String> {
+            let _locking = self.locking.lock().unwrap();
+            if self.root_lock.get().is_none() {
+                let lock = lock_root(&self.root, patience)?;
+                let _ = self.root_lock.set(lock);
+            }
+            Ok(())
         }
 
         /// Opens addresses in the system's browser this way, which makes
@@ -340,6 +384,10 @@ pub mod native {
                 Some(kept) => remove_entries(&dir, |path| path != kept),
             })
             .await
+        }
+
+        fn opens_stores_alone(&self) -> bool {
+            self.root_lock.get().is_some()
         }
 
         async fn delete_login_stores(&self, slot: &str, stores: Stores<'_>) -> Result<(), String> {
@@ -483,6 +531,55 @@ pub mod native {
         failed.map_or(Ok(()), Err)
     }
 
+    /// The lock on a data directory, held by the one process that opens or
+    /// deletes the stores under it. The operating system lets go of it when
+    /// the process ends, however it ends.
+    #[derive(Debug)]
+    pub struct RootLock {
+        _file: std::fs::File,
+    }
+
+    /// The file in a data directory that `lock_root` locks.
+    const ROOT_LOCK_FILE: &str = "stores.lock";
+
+    /// Takes the lock on the data directory `root`, before anything opens or
+    /// deletes the stores under it, and waits up to `patience` while another
+    /// process holds it: an app that restarts starts its successor before it
+    /// exits. Fails if the lock is still held then, by a second copy of the
+    /// app on the same directory, say: a backend that could not take it does
+    /// not start, rather than share the stores with the one that holds it.
+    pub fn lock_root(root: &Path, patience: Duration) -> Result<RootLock, String> {
+        const NAP: Duration = Duration::from_millis(50);
+        let cannot = |error: std::io::Error| {
+            format!("Dirac cannot lock its data in {}: {error}", root.display())
+        };
+        std::fs::create_dir_all(root).map_err(cannot)?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join(ROOT_LOCK_FILE))
+            .map_err(cannot)?;
+        let started = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => {
+                    return Ok(RootLock { _file: file });
+                }
+                Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < patience => {
+                    std::thread::sleep(NAP);
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(format!(
+                        "Another copy of Dirac is using its data in {}: close it, then try again",
+                        root.display()
+                    ));
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(cannot(error)),
+            }
+        }
+    }
+
     /// Refuses a data directory whose path is not UTF-8: the SDK takes its
     /// stores' location as a string, and a path that does not survive that
     /// would be created under one name and deleted under another.
@@ -526,6 +623,55 @@ pub mod native {
             assert_eq!(deleted, Ok(()));
             assert!(!stores.join("slot").exists());
             fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    #[cfg(test)]
+    mod root_lock {
+        use std::{
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+
+        use super::{DirHost, Host};
+
+        /// A second opener of a data directory waits for the lock while the
+        /// first holds it, and gives up once its patience is over: its host
+        /// does not say it opens the stores alone, and the app does not
+        /// start its backend. Tried again (Retry), it gets the lock once the
+        /// first lets go.
+        #[test]
+        fn a_second_opener_of_a_data_directory_waits_gives_up_and_tries_again() {
+            let root =
+                std::env::temp_dir().join(format!("dirac-host-test-{}", crate::util::random_id()));
+            let first = DirHost::new(&root, "Dirac test");
+            assert!(!first.opens_stores_alone());
+            first.take_root_lock(Duration::ZERO).unwrap();
+            assert!(first.opens_stores_alone());
+            first.take_root_lock(Duration::ZERO).expect("held already");
+
+            let second = Arc::new(DirHost::new(&root, "Dirac test"));
+            let started = Instant::now();
+            assert!(
+                second.take_root_lock(Duration::from_millis(300)).is_err(),
+                "taken while the first holds it"
+            );
+            assert!(started.elapsed() >= Duration::from_millis(300));
+            assert!(!second.opens_stores_alone());
+
+            let waiting = std::thread::spawn({
+                let second = second.clone();
+                move || second.take_root_lock(Duration::from_secs(30))
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!waiting.is_finished(), "waits while the first holds it");
+            drop(first);
+            waiting
+                .join()
+                .unwrap()
+                .expect("taken once the first let go");
+            assert!(second.opens_stores_alone());
+            std::fs::remove_dir_all(&root).unwrap();
         }
     }
 
