@@ -80,6 +80,7 @@ import { mediaStableId } from '../../../utils/downloadName';
 import { useMediaDownload } from '../../../hooks/useMediaDownload';
 import { MessageEmojisItem } from './MessageEmojisItem';
 import { messageContent } from './messageEmojis';
+import { replyDraftOf } from './replyDraft';
 import { EventItem, Focus, SendQueueWait } from '../../../../backend/protocol.gen';
 import { useAccount, useCommand, useStreamValue } from '../../../../backend/hooks';
 import { usePushNotice } from '../../../hooks/useNotice';
@@ -882,7 +883,7 @@ export const Message = as<'div', MessageProps>(
     // A deleted message shown in the timeline takes reactions like any other.
     const echoCanSendReaction = canSendReaction && !localEcho;
     const canEdit = !localEcho && item.editable && item.body.t === 'message' && !!onEditId;
-    const canReply = !localEcho && item.canReply;
+    const canReply = !localEcho && item.canReply && !!replyDraftOf(item);
     // A thread starts at a message that is not itself in one. As in v1.9.3,
     // "Reply in thread" picks the message as the one answered, in its thread;
     // the thread opens once the answer is sent.

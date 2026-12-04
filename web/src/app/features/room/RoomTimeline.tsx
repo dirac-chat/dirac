@@ -54,7 +54,7 @@ import { useSetting } from '../../state/hooks/settings';
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../state/settings';
 import { Reactions, Message, Event } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
-import { messageContent } from './message/messageEmojis';
+import { replyDraftOf } from './message/replyDraft';
 import { makeStateEventParser, humanizeEventType, StateEventLike } from './stateEventParser';
 import { parseMembership, parseProfileChange } from './memberEventParser';
 import * as css from './RoomTimeline.css';
@@ -1206,21 +1206,9 @@ export function RoomTimeline({
   // with `startThread` ("Reply in thread"), into the thread that starts at it.
   const handleReply = useCallback(
     (item: EventItem, startThread?: boolean) => {
-      const content = messageContent(item);
-      if (!item.eventId || !content) return;
-      const body = getEventDisplayBody(
-        item.body.t === 'sticker' ? 'm.sticker' : 'm.room.message',
-        content
-      );
-      if (!body) return;
-      setReplyDraft({
-        userId: item.sender,
-        eventId: item.eventId,
-        body,
-        formattedBody:
-          typeof content.formatted_body === 'string' ? content.formatted_body : undefined,
-        threadRoot: startThread ? item.eventId : item.threadRoot,
-      });
+      const reply = replyDraftOf(item, startThread);
+      if (!reply) return;
+      setReplyDraft(reply);
       setTimeout(() => ReactEditor.focus(editor), 100);
     },
     [setReplyDraft, editor]

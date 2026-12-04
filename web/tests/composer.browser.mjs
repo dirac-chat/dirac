@@ -697,6 +697,32 @@ const run = async (page) => {
   await timeline.getByTestId('poll').getByText('Which glue?').waitFor(PATIENCE);
   done.pollFromThreadInRoom = true;
 
+  // Reply in Thread on a remote poll must replace a previously chosen quote.
+  const pollQuestion = 'Which finish?';
+  const remotePoll = await friend.sendEvent(workshop, 'org.matrix.msc3381.poll.start', {
+    'org.matrix.msc3381.poll.start': {
+      question: { 'org.matrix.msc1767.text': pollQuestion },
+      kind: 'org.matrix.msc3381.poll.disclosed',
+      max_selections: 1,
+      answers: [
+        { id: 'one', 'org.matrix.msc1767.text': 'Wax' },
+        { id: 'two', 'org.matrix.msc1767.text': 'Oil' },
+      ],
+    },
+  });
+  const earlier = timeline.locator(`[data-message-id="${openingQuestion}"]`);
+  await earlier.hover();
+  await earlier.getByRole('button', { name: 'Reply', exact: true }).click();
+  await quote.locator('..').getByText('what are you making?').waitFor(PATIENCE);
+  const remotePollRow = timeline.locator(`[data-message-id="${remotePoll}"]`);
+  await remotePollRow.hover();
+  await remotePollRow.getByRole('button', { name: 'Reply in thread' }).click();
+  await quote.locator('..').getByText(pollQuestion, { exact: false }).waitFor(PATIENCE);
+  assert.equal(await threadHeader.count(), 0);
+  await sendAndOpen(() => sendText('Wax for this one'), workshop, remotePoll);
+  await openMain();
+  done.replyInPollThread = true;
+
   // Where the room does not let the user start a poll, none is offered. A
   // poll is sent as MSC3381's unstable type, so that is the type the room's
   // levels are read for: a room that restricts only the stable name lets the
