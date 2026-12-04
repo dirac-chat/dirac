@@ -95,6 +95,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Find Rooms updates its results when you switch between room (`#`), space (`*`), and direct chat (`@`) search. Pressing Enter opens a result only when it matches the current search, and an open list updates when a room is renamed.
 - If refreshing your display name or avatar fails after a change, Dirac retries automatically.
 - On Android, system Back from a restored room opens the room list with the draft intact. Back from the visible list leaves Dirac in the background.
+- On Android, system Back from a restored room opens the room list with the draft intact. Back from the visible list leaves Dirac in the background. System Back also dismisses the notice for a file Android could not share.
 
 - In the desktop app on Linux and in the Android app, signing in again right after signing out no longer fails now and then with a disk error.
 - The Devices screen reads the key backup again when its menu opens, so it no longer offers to restore a backup that another device deleted or replaced. While it reads, or if it cannot, it no longer says there is no backup or shows trust warnings from an earlier read.

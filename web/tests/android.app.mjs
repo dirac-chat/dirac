@@ -1053,7 +1053,7 @@ const run = async () => {
     `file://${cacheDir}/shares/${fixture}`,
   ];
   const refusedNotice = page.getByTestId('share-refused');
-  const refuseShare = async (stream, from = page) => {
+  const refuseShare = async (stream, from = page, dismiss = 'button') => {
     const enqueued = await eventually(
       async () => {
         const log = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
@@ -1075,11 +1075,42 @@ const run = async () => {
       });
     assert.equal(await notice.getByTestId('share-refused-item').count(), 1, stream);
     assert.equal(await from.getByText('Share 1 file', { exact: true }).count(), 0, stream);
-    await notice.getByRole('button', { name: 'OK' }).click();
-    await notice.waitFor({ ...PATIENCE, state: 'hidden' });
+    if (dismiss === 'back') {
+      await from.waitForFunction(
+        () => window.history.state?.__diracModalHistoryToken?.startsWith('share-refused:'),
+        undefined,
+        PATIENCE
+      );
+      // An interrupted touch at the edge must not dismiss the notice
+      // before Android commits (or cancels) the system gesture.
+      await from.evaluate(
+        () =>
+          new Promise((resolve) => {
+            const edge = document.elementFromPoint(1, window.innerHeight / 2);
+            edge?.dispatchEvent(new Event('touchstart', { bubbles: true, cancelable: true }));
+            requestAnimationFrame(() => {
+              edge?.dispatchEvent(new Event('touchcancel', { bubbles: true }));
+              resolve(undefined);
+            });
+          })
+      );
+      assert.ok(await notice.isVisible(), 'touching the backdrop dismissed the notice early');
+      const before = from.url();
+      assert.ok(await inFront(), 'the share notice opened while the app was in the background');
+      await back();
+      await notice.waitFor({ ...PATIENCE, state: 'hidden' });
+      await eventually(inFront, { timeout: 5000 }).catch(() => {
+        throw new Error('Back from the refusal left the app');
+      });
+      assert.equal(from.url(), before);
+    } else {
+      await notice.getByRole('button', { name: 'OK' }).click();
+      await notice.waitFor({ ...PATIENCE, state: 'hidden' });
+    }
     const after = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
     assert.doesNotMatch(after, /copyShare: copied/, stream);
   };
+  await showRoomList();
   // eslint-disable-next-line no-restricted-syntax
   for (const stream of ownStreams) {
     // eslint-disable-next-line no-await-in-loop
@@ -1089,7 +1120,7 @@ const run = async () => {
       `am start -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM ${stream} -p ${pkg}`
     );
     // eslint-disable-next-line no-await-in-loop
-    await refuseShare(stream);
+    await refuseShare(stream, page, stream === ownStreams[0] ? 'back' : 'button');
   }
   assert.equal(await refusedNotice.count(), 0);
 

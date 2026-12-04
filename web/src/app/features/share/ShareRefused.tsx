@@ -11,6 +11,7 @@ import {
   Text,
   config,
 } from 'folds';
+import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { stopPropagation } from '../../utils/keyboard';
 import type { RefusedItem } from '../../utils/shareTarget';
 
@@ -32,20 +33,27 @@ const sentence = (reason: string): string => {
  * room picker opens for the rest, or instead of it when nothing is left.
  */
 export function ShareRefused({ items, onClose }: ShareRefusedProps) {
+  useModalHistoryClose('share-refused', onClose);
   const title =
     items.length === 1 ? 'A file was not shared' : `${items.length} files were not shared`;
   return (
-    <Overlay open backdrop={<OverlayBackdrop />}>
+    <Overlay open backdrop={<OverlayBackdrop />} onClick={onClose}>
       <OverlayCenter>
         <FocusTrap
           focusTrapOptions={{
             initialFocus: false,
             onDeactivate: onClose,
-            clickOutsideDeactivates: true,
+            // A system Back swipe can begin with a touch on the backdrop.
+            // Dismiss on the click, after the gesture has completed.
+            allowOutsideClick: true,
             escapeDeactivates: stopPropagation,
           }}
         >
-          <Dialog variant="Surface" data-testid="share-refused">
+          <Dialog
+            variant="Surface"
+            data-testid="share-refused"
+            onClick={(event) => event.stopPropagation()}
+          >
             <Header
               style={{ padding: `0 ${config.space.S200} 0 ${config.space.S400}` }}
               variant="Surface"
