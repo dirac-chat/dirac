@@ -856,16 +856,26 @@ const run = async () => {
   await page.getByText('Talk', { exact: true }).last().click();
   const composer = page.locator('[data-editable-name="RoomInput"]');
   await composer.getByText(sharedText).waitFor(PATIENCE);
-  await composer.click();
-  await page.keyboard.press('Enter');
-  const sharedTextEvent = await eventually(
-    async () =>
-      (
-        await friend.latest(talk)
-      ).find((e) => e.sender === me.userId && e.content?.body === sharedText),
+  const editedText = `${sharedText} (edited)`;
+  const sharedEvents = async (text) =>
+    (await friend.latest(talk, 50)).filter(
+      (e) => e.sender === me.userId && e.content?.body === text
+    );
+  await composer.press('Control+End');
+  await page.keyboard.type(' (edited)');
+  await composer.getByText(editedText, { exact: true }).waitFor(PATIENCE);
+  assert.deepEqual(await sharedEvents(sharedText), []);
+  await composer.press('Enter');
+  const sentShare = await eventually(
+    async () => {
+      const events = await sharedEvents(editedText);
+      return events.length > 0 && events;
+    },
     { timeout: PATIENCE.timeout, every: 500 }
   );
-  assert.equal(sharedTextEvent.content.msgtype, 'm.text');
+  assert.equal(sentShare.length, 1);
+  assert.equal(sentShare[0].content.msgtype, 'm.text');
+  assert.deepEqual(await sharedEvents(sharedText), []);
   // Back to the room list.
   await page.getByRole('button', { name: 'Back' }).first().click();
   await row.waitFor(PATIENCE);
