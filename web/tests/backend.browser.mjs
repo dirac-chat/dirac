@@ -109,7 +109,7 @@ const login = async (page, account, homeserver = upstream) => {
 
 /** Waits for the IndexedDB databases of an account's slot to be deleted. */
 const storesGone = async (page, slot) => {
-  const prefix = `dirac-${slot}::`;
+  const prefix = `dirac-${slot}:`;
   // Polled from here: a predicate that returns a promise counts as met at
   // once for `waitForFunction`.
   const deadline = Date.now() + 5_000;
@@ -841,7 +841,7 @@ try {
       opening.onsuccess = () => resolve(opening.result);
       opening.onerror = () => reject(opening.error);
     });
-  }, `dirac-${aliceSlot}::`);
+  }, `dirac-${aliceSlot}:`);
   const refusedRemoval = await request(second, 'accounts.remove', { account: alice }).then(
     () => undefined,
     (error) => error.message
@@ -997,7 +997,7 @@ try {
   assert.equal(await third.evaluate(() => window.removed), undefined, 'the removal waits');
   const lateStores = await third.evaluate(
     async (prefix) => (await indexedDB.databases()).filter((d) => d.name.startsWith(prefix)).length,
-    `dirac-${lateSlot}::`
+    `dirac-${lateSlot}:`
   );
   assert.ok(lateStores > 0, 'the stores of a starting worker are left alone');
   await holder.evaluate(() => window.releaseWorkerLock());

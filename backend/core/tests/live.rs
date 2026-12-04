@@ -12750,34 +12750,6 @@ async fn a_call_writes_only_its_own_membership_through_the_driver() {
         .expect("the record");
     assert!(recorded.contains(&event_id), "{recorded}");
 
-    // The old call servers: only the running call's, for its window.
-    let other = ui
-        .try_request::<p::CallOldServers>(
-            Some(&alice),
-            p::calls::CallRefParams {
-                call_id: "another".to_owned(),
-            },
-        )
-        .await;
-    assert_eq!(other.unwrap_err().code, ErrorCode::NotFound);
-    let mut elsewhere = Ui::connect(&backend);
-    let from_elsewhere = elsewhere
-        .try_request::<p::CallOldServers>(
-            Some(&alice),
-            p::calls::CallRefParams {
-                call_id: call_id.clone(),
-            },
-        )
-        .await;
-    assert_eq!(from_elsewhere.unwrap_err().code, ErrorCode::NotFound);
-    ui.request::<p::CallOldServers>(
-        Some(&alice),
-        p::calls::CallRefParams {
-            call_id: call_id.clone(),
-        },
-    )
-    .await;
-
     // The call ends without its widget leaving: the backend leaves what it
     // wrote, and forgets it.
     ui.unsubscribe(call);

@@ -146,12 +146,24 @@ impl Host for HeldHost {
         self.dir.device_name()
     }
 
-    fn store_location(&self, slot: &str) -> String {
-        self.dir.store_location(slot)
+    fn store_location(&self, slot: &str, stores: dirac_core::host::Stores<'_>) -> String {
+        self.dir.store_location(slot, stores)
     }
 
-    async fn delete_stores(&self, slot: &str) -> Result<(), String> {
-        self.dir.delete_stores(slot).await
+    async fn delete_stores(
+        &self,
+        slot: &str,
+        keep: Option<dirac_core::host::Stores<'_>>,
+    ) -> Result<(), String> {
+        self.dir.delete_stores(slot, keep).await
+    }
+
+    async fn delete_login_stores(
+        &self,
+        slot: &str,
+        stores: dirac_core::host::Stores<'_>,
+    ) -> Result<(), String> {
+        self.dir.delete_login_stores(slot, stores).await
     }
 
     async fn load(&self, key: &str) -> Result<Option<String>, String> {

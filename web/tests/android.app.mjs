@@ -28,6 +28,7 @@ import { join } from 'node:path';
 import { _android as android, chromium } from 'playwright-core';
 import { allowCalls, device, eventually, png } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
+import { checkFrame, probeFrame, startOldService } from './support/legacyFrame.mjs';
 import { scrubber } from './support/scrub.mjs';
 import { HIDE_SECRETS, captureFailure, sameSecret, secretMatches } from './support/secrets.mjs';
 import { within } from './support/bounded.mjs';
@@ -1516,6 +1517,26 @@ const run = async () => {
     await page.locator('iframe[title="Call Embed"]').waitFor({ state: 'attached', ...PATIENCE });
     await eventually(async () => (await memberships(me)) === 1, PATIENCE);
     await shot('4-call');
+    // Dirac's script in the call's frame, as the app packages it: loaded
+    // before Element Call's module, and a token request at an older
+    // service's missing `/get_token` is offered at its `/sfu/get`.
+    const old = await startOldService();
+    try {
+      execFileSync('adb', ['-s', phone.serial(), 'reverse', `tcp:${old.port}`, `tcp:${old.port}`]);
+      const found = await page
+        .frameLocator('iframe[title="Call Embed"]')
+        .locator('body')
+        .evaluate(probeFrame, old.url);
+      checkFrame(assert, found, old.requests);
+      console.log('call frame: legacy-jwt.js runs first, /sfu/get is asked after /get_token');
+    } finally {
+      old.close();
+      try {
+        execFileSync('adb', ['-s', phone.serial(), 'reverse', '--remove', `tcp:${old.port}`]);
+      } catch {
+        // The device went away: nothing to remove.
+      }
+    }
 
     // The other side: the second account in a browser, with the web client,
     // joins and must hear the phone.

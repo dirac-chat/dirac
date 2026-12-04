@@ -325,7 +325,6 @@ impl HostState {
     /// Keeps the backend from starting, for the reason given: nothing that
     /// needs it, the page's connection, media or the accounts' sync, gets
     /// it.
-    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     fn unusable(mut self, why: impl Into<String>) -> Self {
         self.unusable = Some(why.into());
         self
@@ -713,6 +712,8 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 Some(dir) => dir,
                 None => app.path().app_data_dir()?.join("backend"),
             };
+            // The page says why the backend cannot start there.
+            let unusable_root = dirac_core::host::native::check_root(&root).err();
             prepare_root(&root)?;
             tracing::info!(root = %root.display(), "the backend keeps its data here");
             let device_name = options
@@ -739,6 +740,10 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 .then(|| app.path().app_cache_dir().map(|dir| dir.join("shares")))
                 .transpose()?;
             let state = HostState::new(host, downloads, shares);
+            let state = match unusable_root {
+                Some(why) => state.unusable(why),
+                None => state,
+            };
             #[cfg(target_os = "android")]
             let state = match tls {
                 Ok(()) => state,

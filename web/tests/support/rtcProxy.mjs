@@ -10,7 +10,9 @@ import http from 'node:http';
  * `refuseTokens`. `focus` is the JWT service's address. With `frontJwt` the
  * proxy offers itself as the JWT service (under `/jwt`) and passes requests
  * on, so that `refuseTokens(n)` can turn down the next `n` token requests as
- * a flaky JWT service does.
+ * a flaky JWT service does, and `jwtRequests` lists the POSTs it passed on,
+ * in order, as `{ path, device }` (the device the body names, as
+ * `device_id` or `member.claimed_device_id`).
  */
 export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
   new Promise((resolve, reject) => {
@@ -23,7 +25,8 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
       },
     ];
     let refusals = 0;
-    const server = http.createServer((request, response) => {
+    const jwtRequests = [];
+    const server = http.createServer(async (request, response) => {
       const path = request.url ?? '/';
       const cors = {
         'Access-Control-Allow-Origin': '*',
@@ -54,6 +57,22 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
           response.end(JSON.stringify({ errcode: 'M_UNAUTHORIZED', error: 'refused by the test' }));
           return;
         }
+        const chunks = [];
+        request.on('data', (chunk) => chunks.push(chunk));
+        await new Promise((done) => {
+          request.on('end', done);
+        });
+        const body = Buffer.concat(chunks);
+        if (request.method === 'POST') {
+          let device;
+          try {
+            const read = JSON.parse(body.toString('utf8'));
+            device = read.device_id ?? read.member?.claimed_device_id;
+          } catch {
+            device = undefined;
+          }
+          jwtRequests.push({ path: path.slice('/jwt'.length), device });
+        }
         const passed = http.request(
           {
             host: jwt.hostname,
@@ -72,7 +91,7 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
           response.writeHead(502, cors);
           response.end();
         });
-        request.pipe(passed);
+        passed.end(body);
         return;
       }
       if (path.startsWith('/_matrix/client/unstable/org.matrix.msc4143/rtc/transports')) {
@@ -110,5 +129,7 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
     };
     /** How many of the refusals asked for are still to come. */
     const refusalsLeft = () => refusals;
-    server.listen(port, '127.0.0.1', () => resolve({ close, refuseTokens, refusalsLeft }));
+    server.listen(port, '127.0.0.1', () =>
+      resolve({ close, refuseTokens, refusalsLeft, jwtRequests })
+    );
   });
