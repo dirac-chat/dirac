@@ -200,10 +200,10 @@ pub(crate) trait TargetStore: SendOutsideWasm + SyncOutsideWasm {
     /// Reads what an earlier run kept; nothing is readable before.
     async fn load(&self) -> Result<(), String>;
 
-    /// For tests: as at the start, the redactions the send queue holds are
-    /// not known yet (`queue_known`).
-    #[cfg(test)]
-    fn as_if_started(&self) {}
+    /// Updates of the send queue were missed: as at the start, the
+    /// redactions it holds are not known until it was read again
+    /// (`queue_known`), and no room is known to be readable meanwhile.
+    fn queue_unknown(&self) {}
 }
 
 /// Where an earlier version kept its targets, in the state store: read
@@ -482,6 +482,9 @@ struct Waiting {
     /// The targets kept were read, and the send queue's told.
     loaded: bool,
     queue_known: bool,
+    /// What an earlier run wrote down as waiting was read into `queued`
+    /// and `restored`: nothing writes `QUEUED` before.
+    merged: bool,
 }
 
 impl SdkTargets {
@@ -513,6 +516,51 @@ impl SdkTargets {
             read: Mutex::default(),
             writing: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Takes `writing`, once what an earlier run wrote down as waiting was
+    /// merged: a write of this run's must not replace it unread, whichever
+    /// comes first at a start, the send queue's account or the load.
+    async fn write_lock(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+        let writing = self.writing.lock().await;
+        if self.waiting.lock().unwrap().merged {
+            return Ok(writing);
+        }
+        let kept: HashMap<String, (String, String)> = match self
+            .client
+            .state_store()
+            .get_custom_value(QUEUED)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            Some(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(kept) => kept,
+                Err(error) => {
+                    // The rooms are inside what cannot be read: everything
+                    // waits until the index is rebuilt.
+                    tracing::error!(%error, "the redactions waiting for their answer cannot be read");
+                    self.sdk
+                        .record(RedactionTargetsWrite {
+                            everything: true,
+                            ..Default::default()
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    HashMap::new()
+                }
+            },
+            None => HashMap::new(),
+        };
+        let mut waiting = self.waiting.lock().unwrap();
+        for (key, entry) in kept {
+            if !waiting.queued.contains_key(&key) {
+                waiting.queued.insert(key.clone(), entry);
+                waiting.restored.insert(key);
+            }
+        }
+        waiting.merged = true;
+        drop(waiting);
+        Ok(writing)
     }
 
     /// Writes what waits for its answer. Called under `writing`.
@@ -668,7 +716,7 @@ impl TargetStore for SdkTargets {
                     .filter_map(|id| OwnedEventId::try_from(id.as_str()).ok()),
             );
         }
-        let _writing = self.writing.lock().await;
+        let _writing = Box::pin(self.write_lock()).await?;
         self.sdk.record(write).await.map_err(|e| e.to_string())?;
         // A redaction of this account's waiting for its answer is a target
         // now, written down: it waits no more.
@@ -744,7 +792,7 @@ impl TargetStore for SdkTargets {
     }
 
     async fn queue(&self, key: &str, room_id: &str, event_id: &str) -> Result<(), String> {
-        let _writing = self.writing.lock().await;
+        let _writing = Box::pin(self.write_lock()).await?;
         {
             let mut waiting = self.waiting.lock().unwrap();
             waiting.restored.remove(key);
@@ -761,7 +809,7 @@ impl TargetStore for SdkTargets {
     }
 
     async fn accepted(&self, key: &str) -> Result<(), String> {
-        let _writing = self.writing.lock().await;
+        let _writing = Box::pin(self.write_lock()).await?;
         // Written as a target before it stops waiting: the room stays
         // withheld through the handoff.
         if self.accept_now(key).await? {
@@ -772,7 +820,7 @@ impl TargetStore for SdkTargets {
     }
 
     async fn dropped(&self, key: &str) -> Result<(), String> {
-        let _writing = self.writing.lock().await;
+        let _writing = Box::pin(self.write_lock()).await?;
         {
             let mut waiting = self.waiting.lock().unwrap();
             waiting.restored.remove(key);
@@ -784,14 +832,13 @@ impl TargetStore for SdkTargets {
         self.persist_queued().await
     }
 
-    #[cfg(test)]
-    fn as_if_started(&self) {
+    fn queue_unknown(&self) {
         self.waiting.lock().unwrap().queue_known = false;
         self.revision.bump();
     }
 
     async fn queue_known(&self) -> Result<(), String> {
-        let _writing = self.writing.lock().await;
+        let _writing = Box::pin(self.write_lock()).await?;
         let restored: Vec<String> = {
             let mut waiting = self.waiting.lock().unwrap();
             waiting.queue_known = true;
@@ -809,44 +856,14 @@ impl TargetStore for SdkTargets {
     }
 
     async fn load(&self) -> Result<(), String> {
-        let _writing = self.writing.lock().await;
+        let _writing = Box::pin(self.write_lock()).await?;
         if self.waiting.lock().unwrap().loaded {
             return Ok(());
         }
         self.sdk.load().await.map_err(|e| e.to_string())?;
         self.import_old().await?;
-        let kept: HashMap<String, (String, String)> = match self
-            .client
-            .state_store()
-            .get_custom_value(QUEUED)
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            Some(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-                // The rooms are inside what cannot be read: everything waits
-                // until the index is rebuilt.
-                tracing::error!(%error, "the redactions waiting for their answer cannot be read");
-                HashMap::from([(String::new(), (String::new(), String::new()))])
-            }),
-            None => HashMap::new(),
-        };
-        if kept.contains_key("") {
-            self.sdk
-                .record(RedactionTargetsWrite {
-                    everything: true,
-                    ..Default::default()
-                })
-                .await
-                .map_err(|e| e.to_string())?;
-        }
         let restored: Vec<String> = {
             let mut waiting = self.waiting.lock().unwrap();
-            for (key, entry) in kept {
-                if !key.is_empty() && !waiting.queued.contains_key(&key) {
-                    waiting.queued.insert(key.clone(), entry);
-                    waiting.restored.insert(key);
-                }
-            }
             waiting.loaded = true;
             if waiting.queue_known {
                 waiting.restored.iter().cloned().collect()
@@ -982,6 +999,45 @@ mod tests {
             ("!a:x", &What::Event("$1".to_owned()))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A redaction waiting at the end of a run outlasts it whichever comes
+    /// first at the next start: the send queue's account of what it holds
+    /// (here nothing: the homeserver took it before the run ended) or the
+    /// load of what was kept. Either way it is a target.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn an_own_redaction_waiting_outlasts_the_run_in_either_order() {
+        for queue_first in [true, false] {
+            let dir = temp_dir(&format!("targets-order-{queue_first}"));
+            let client = super::super::tests::stored_client(&dir.join("state")).await;
+            let first = SdkTargets::new(Arc::new(Revision::new()), client.clone());
+            first.load().await.unwrap();
+            first.queue_known().await.unwrap();
+            first.queue("txn", "!a:x", "$1").await.unwrap();
+            drop(first);
+
+            let second = SdkTargets::new(Arc::new(Revision::new()), client);
+            if queue_first {
+                second.queue_known().await.unwrap();
+                second.load().await.unwrap();
+            } else {
+                second.load().await.unwrap();
+                second.queue_known().await.unwrap();
+            }
+            assert_eq!(
+                second.pending_rooms().unwrap().rooms,
+                HashSet::from(["!a:x".to_owned()]),
+                "queue first: {queue_first}"
+            );
+            let read = second.read(10).await.unwrap();
+            assert_eq!(read.len(), 1, "queue first: {queue_first}");
+            assert_eq!(
+                (read[0].room_id.as_str(), &read[0].what),
+                ("!a:x", &What::Event("$1".to_owned()))
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// What an earlier version kept as custom values is moved into the

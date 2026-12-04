@@ -1609,15 +1609,26 @@ impl Active {
         self.search.changed.send_modify(|n| *n += 1);
     }
 
-    /// The redactions the send queue held at the start were told.
-    pub(crate) async fn search_queue_known(&self) {
-        if let Err(error) = self.search.targets.queue_known().await {
+    /// The redactions the send queue held at the start, or after updates
+    /// were missed, were told. Says whether that was written down: until
+    /// it is, no room is readable.
+    pub(crate) async fn search_queue_known(&self) -> bool {
+        let known = self.search.targets.queue_known().await;
+        if let Err(error) = &known {
             tracing::error!(%error, "could not write down the redactions waiting at the start");
         }
         #[cfg(test)]
         self.search
             .queue_told
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.search.changed.send_modify(|n| *n += 1);
+        known.is_ok()
+    }
+
+    /// Updates of the send queue were missed: no room is readable until its
+    /// redactions were read again (`search_queue_known`).
+    pub(crate) fn search_queue_unknown(&self) {
+        self.search.targets.queue_unknown();
         self.search.changed.send_modify(|n| *n += 1);
     }
 
