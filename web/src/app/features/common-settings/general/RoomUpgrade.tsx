@@ -141,7 +141,12 @@ function RoomUpgradeDialog({ requestClose }: { requestClose: () => void }) {
             )}
           </Box>
           {upgradeState.status === AsyncStatus.Error && (
-            <Text className={BreakWord} style={{ color: color.Critical.Main }} size="T200">
+            <Text
+              role="alert"
+              className={BreakWord}
+              style={{ color: color.Critical.Main }}
+              size="T200"
+            >
               {(upgradeState.error as Error).message}
             </Text>
           )}

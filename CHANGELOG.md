@@ -176,6 +176,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Copying a room's link from its menu tries the browser's older way of copying when the newer one is refused, and says so if neither works, instead of failing silently.
 - A copied link to a room without an address always carries the servers it is reached through, also when Copy Link is pressed right after the room opens or from the room list, which could copy a link without them that others could not open.
 - A thread reply sent to someone whose app has no threads answers the thread's last message also when that message cannot be decrypted, instead of an older one.
+- When the homeserver refuses to upgrade a room or space, the dialog stays open and screen readers announce the error.
 
 ## [v1.9.3] - 2026-10-02
 

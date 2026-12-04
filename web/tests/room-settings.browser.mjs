@@ -244,8 +244,8 @@ const run = async (page) => {
   });
   const upgradeSpace = button('Upgrade Space');
   await upgradeSpace.click();
-  await eventually(async () => !(await upgradeSpace.isDisabled()), PATIENCE);
-  await page.waitForTimeout(500);
+  await page.getByRole('alert').waitFor(PATIENCE);
+  assert.ok(!(await upgradeSpace.isDisabled()));
   assert.ok(await page.getByText('Space Upgrade', { exact: true }).isVisible());
   assert.equal((await state(guild, 'm.room.tombstone')).replacement_room, undefined);
   await page.keyboard.press('Escape');
