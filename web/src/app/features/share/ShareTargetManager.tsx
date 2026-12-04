@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useReducer } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useReducer } from 'react';
 import { useStore } from 'jotai';
+import { useAccount } from '../../../backend/hooks';
 import { useRooms } from '../../hooks/useRooms';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
@@ -21,12 +22,8 @@ import { ShareRefused } from './ShareRefused';
  * taken, with the reason, and shows the room picker so the user can drop the
  * content into a chat's composer. No-op outside the Android shell.
  */
-// Module-level pending queue, deliberately outside React state: the cold-start
-// share is drained once (the native queue + launch intent are cleared on read),
-// so if this component were to remount during client boot, component state would
-// lose it. A module buffer survives remounts; a remounted instance re-renders
-// from it.
-//
+// A drained share belongs to the mounted account. The buffer shares pending
+// data between the native listener, file reads and the picker.
 // Delivery policy: NEWEST WINS. A share is a "right now" gesture — when a new
 // one arrives, anything still unhandled (a picker abandoned via Home, a
 // backlog drained from a session where the UI never consumed it) is stale, and
@@ -36,6 +33,8 @@ import { ShareRefused } from './ShareRefused';
 // dropped outright. The native side already works this way (a warm intent
 // supersedes the launch intent); this makes the JS side consistent with it.
 const pendingShares: PendingShare[] = [];
+let shareAccount: string | undefined;
+let shareMount = 0;
 const shareListeners = new Set<() => void>();
 const notifyShareListeners = () => shareListeners.forEach((l) => l());
 const replacePending = (items: PendingShare[]) => {
@@ -132,7 +131,9 @@ const stagePayloads = async (payloads: SharePayload[], generation: number) => {
  * left its share invisible in the native queue). Only the queue pop itself is
  * serialized; file reads happen per-batch outside the latch.
  */
-const drainShares = async () => {
+const drainShares = async (account: string) => {
+  if (account !== shareAccount) return;
+  const mount = shareMount;
   sweepStalePending();
   if (draining) {
     drainAgain = true;
@@ -149,10 +150,10 @@ const drainShares = async () => {
     draining = false;
     if (drainAgain) {
       drainAgain = false;
-      drainShares();
+      if (shareAccount) drainShares(shareAccount);
     }
   }
-  if (payloads.length > 0) {
+  if (payloads.length > 0 && shareAccount === account && mount === shareMount) {
     drainGeneration += 1;
     await stagePayloads(payloads, drainGeneration);
   }
@@ -161,6 +162,18 @@ const drainShares = async () => {
 const LISTEN_MAX_ATTEMPTS = 5;
 
 export function ShareTargetManager() {
+  const account = useAccount();
+  useLayoutEffect(() => {
+    if (!isShareTargetAvailable()) return undefined;
+    shareAccount = account;
+    return () => {
+      shareAccount = undefined;
+      shareMount += 1;
+      drainGeneration += 1;
+      pendingShares.length = 0;
+      refusedNotice = [];
+    };
+  }, [account]);
   const rooms = useRooms();
   const store = useStore();
   const { navigateRoom } = useRoomNavigate();
@@ -174,13 +187,13 @@ export function ShareTargetManager() {
 
     shareListeners.add(forceRender);
     // Cold start: read the launch intent now that we (and the client) are ready.
-    drainShares();
+    drainShares(account);
 
     // Warm path: nudged whenever a new share arrives. Registration can fail
     // transiently (e.g. an IPC hiccup during boot); without a retry the session
     // would silently never receive warm shares again.
     const attachListener = (attempt: number) => {
-      listenShareAvailable(() => drainShares()).then(
+      listenShareAvailable(() => drainShares(account)).then(
         (fn) => {
           if (disposed) fn();
           else unlisten = fn;
@@ -203,7 +216,7 @@ export function ShareTargetManager() {
     // self-healing even when the warm `share-available` nudge got lost anywhere
     // along the Kotlin → JNI → webview chain.
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') drainShares();
+      if (document.visibilityState === 'visible') drainShares(account);
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
@@ -213,30 +226,32 @@ export function ShareTargetManager() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       unlisten();
     };
-  }, []);
+  }, [account]);
 
-  const current = pendingShares[0];
+  const current = shareAccount === account ? pendingShares[0] : undefined;
   const dropCurrent = useCallback(() => {
     if (current) removePending(current);
   }, [current]);
 
   const handleSelectRoom = useCallback(
-    async (roomId: string, isSpace: boolean) => {
+    (roomId: string, isSpace: boolean) => {
       if (isSpace) return; // can't post into a space — keep the picker open
       if (!rooms.get(roomId) || !current) {
         dropCurrent();
         return;
       }
-      await stageShareToRoom(store, roomId, current);
+      const mount = shareMount;
+      stageShareToRoom(store, account, roomId, current);
       navigateAfterModalHistory(() => {
+        if (shareAccount !== account || shareMount !== mount) return;
         navigateRoom(roomId);
         dropCurrent();
       });
     },
-    [rooms, store, current, navigateRoom, dropCurrent]
+    [account, rooms, store, current, navigateRoom, dropCurrent]
   );
 
-  if (refusedNotice.length > 0) {
+  if (shareAccount === account && refusedNotice.length > 0) {
     return <ShareRefused items={refusedNotice} onClose={dismissRefused} />;
   }
   if (!current) return null;

@@ -200,7 +200,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // editor's text away in the draft it was written for (see the effect
     // that saves it) and brings the other's back, as moving to another room
     // does.
-    const draftId = draftKey(roomId, focus.t === 'thread' ? focus.rootId : undefined);
+    const draftId = draftKey(ownUserId, roomId, focus.t === 'thread' ? focus.rootId : undefined);
     const [msgDraft, setMsgDraft] = useAtom(roomIdToMsgDraftAtomFamily(draftId));
     const [replyDraft, setReplyDraft] = useAtom(roomIdToReplyDraftAtomFamily(draftId));
     const replyUserID = replyDraft?.userId;

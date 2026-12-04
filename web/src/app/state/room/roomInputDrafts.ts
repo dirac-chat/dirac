@@ -77,14 +77,9 @@ export type TUploadItem = {
 
 export type TUploadListAtom = ReturnType<typeof createListAtom<TUploadItem>>;
 
-/**
- * What the drafts below are kept by: a room's main timeline, or one thread
- * of it. Each has a draft of its own (text, the message it answers, staged
- * files), so what was written for one is never sent to another when the user
- * moves between them. Room IDs never hold a space.
- */
-export const draftKey = (roomId: string, threadRootId?: string): string =>
-  threadRootId ? `${roomId} ${threadRootId}` : roomId;
+/** Text, replies and staged files belong to one account and timeline. */
+export const draftKey = (account: string, roomId: string, threadRootId?: string): string =>
+  JSON.stringify([account, roomId, threadRootId]);
 
 export const roomIdToUploadItemsAtomFamily = atomFamily<string, TUploadListAtom>(createListAtom);
 

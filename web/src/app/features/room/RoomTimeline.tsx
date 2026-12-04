@@ -575,7 +575,9 @@ export function RoomTimeline({
   // A reply picked here goes to the draft of this timeline: the room's main
   // timeline, or this thread.
   const setReplyDraft = useSetAtom(
-    roomIdToReplyDraftAtomFamily(draftKey(roomId, focus.t === 'thread' ? focus.rootId : undefined))
+    roomIdToReplyDraftAtomFamily(
+      draftKey(account, roomId, focus.t === 'thread' ? focus.rootId : undefined)
+    )
   );
 
   const canRedact = permissions.action('redact');
@@ -653,7 +655,23 @@ export function RoomTimeline({
   // put back after rows were added above it or changed their height.
   const anchorRef = useRef<{ id: string; top: number }>(undefined);
   const positionedRef = useRef(false);
+  const placedLinkRef = useRef<string>(undefined);
+  const eventAnchorRef = useRef<{ id: string; top: number; scrollTop: number }>(undefined);
   const [highlightId, setHighlightId] = useState<string>();
+  const [reveal, setReveal] = useState<{ route?: string; target: string }>();
+  const revealId = reveal?.route === eventId ? reveal?.target : undefined;
+  const linkedId = revealId ?? focusedEventId ?? eventId;
+  const linkedRow = useMemo(
+    () => (linkedId ? rowForEvent(items, allRows, linkedId) : undefined),
+    [items, allRows, linkedId]
+  );
+
+  useLayoutEffect(() => {
+    placedLinkRef.current = undefined;
+    eventAnchorRef.current = undefined;
+    setReveal(undefined);
+    setHighlightId(undefined);
+  }, [eventId]);
 
   const setFollowingState = useCallback((value: boolean) => {
     followingRef.current = value;
@@ -697,13 +715,19 @@ export function RoomTimeline({
       scrollToBottom(scroll, 'instant');
       return;
     }
-    const anchor = anchorRef.current;
+    const eventAnchor = eventAnchorRef.current;
+    const anchor = eventAnchor ?? anchorRef.current;
     if (!anchor) return;
     const element = content.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(anchor.id)}"]`);
     if (!element) return;
     const top = element.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
-    const shift = top - anchor.top;
+    // A resize can make the original offset fall below the viewport.
+    const desiredTop = eventAnchor
+      ? Math.min(anchor.top, Math.max(0, scroll.clientHeight - element.offsetHeight))
+      : anchor.top;
+    const shift = top - desiredTop;
     if (Math.abs(shift) >= 1) scroll.scrollTop += shift;
+    if (eventAnchor) eventAnchor.scrollTop = scroll.scrollTop;
   }, []);
 
   // Older events: first the ones that are loaded but not rendered, then a
@@ -771,6 +795,11 @@ export function RoomTimeline({
   const handleScroll = useCallback(() => {
     const scroll = scrollRef.current;
     if (!scroll || !positionedRef.current) return;
+    if (eventAnchorRef.current?.scrollTop === scroll.scrollTop) {
+      checkLoadOlder();
+      return;
+    }
+    eventAnchorRef.current = undefined;
     if (live) {
       const distance = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
       const atBottom = distance < BOTTOM_SLACK;
@@ -780,32 +809,50 @@ export function RoomTimeline({
     checkLoadOlder();
   }, [live, recordAnchor, checkLoadOlder, setFollowingState]);
 
+  // Keep the address pending until its row has a viewport to scroll in.
+  const placeLinked = useCallback(() => {
+    const scroll = scrollRef.current;
+    if (!scroll || status !== 'ready' || !linkedId) return false;
+    if (!revealId && placedLinkRef.current === linkedId) return false;
+    if (!linkedRow) return false;
+
+    const { row, exact } = linkedRow;
+    const { id } = row.item;
+    const element = contentRef.current?.querySelector<HTMLElement>(
+      `[data-item-id="${CSS.escape(id)}"]`
+    );
+    if (!element) {
+      const index = allRows.indexOf(row);
+      setLimit((current) => Math.max(current, allRows.length - index + 20));
+      return true;
+    }
+    const viewport = scroll.getBoundingClientRect();
+    if (viewport.height === 0) return true;
+
+    const box = element.getBoundingClientRect();
+    const top = exact ? Math.max(0, (viewport.height - box.height) / 2) : 0;
+    scroll.scrollTop += box.top - viewport.top - top;
+    eventAnchorRef.current = {
+      id,
+      top: element.getBoundingClientRect().top - viewport.top,
+      scrollTop: scroll.scrollTop,
+    };
+    positionedRef.current = true;
+    setFollowingState(false);
+    setHighlightId(exact ? id : undefined);
+    if (revealId) setReveal(undefined);
+    else placedLinkRef.current = linkedId;
+    recordAnchor();
+    return true;
+  }, [status, linkedId, linkedRow, allRows, revealId, recordAnchor, setFollowingState]);
+
   // After every change to what is rendered, put the view back where it was.
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
-    if (!scroll) return;
+    if (!scroll || placeLinked()) return;
     if (!positionedRef.current) {
       if (status !== 'ready' || rows.length === 0) return;
       positionedRef.current = true;
-      if (focusedEventId) {
-        // Open on the event the timeline was asked for, or where it would
-        // be when it is not shown.
-        const found = rowForEvent(items, rows, focusedEventId);
-        const target = found?.row.item;
-        const element =
-          target &&
-          contentRef.current?.querySelector<HTMLElement>(
-            `[data-item-id="${CSS.escape(target.id)}"]`
-          );
-        if (element) {
-          element.scrollIntoView({ block: found.exact ? 'center' : 'start' });
-          if (found.exact) setHighlightId(target.id);
-        } else {
-          scrollToBottom(scroll, 'instant');
-        }
-        recordAnchor();
-        return;
-      }
       const divider = contentRef.current?.querySelector<HTMLElement>('[data-new-divider]');
       scrollToBottom(scroll, 'instant');
       if (divider) {
@@ -821,7 +868,7 @@ export function RoomTimeline({
     }
     restorePosition();
     recordAnchor();
-  }, [items, rows, status, focusedEventId, restorePosition, recordAnchor, setFollowingState]);
+  }, [items, rows, status, placeLinked, restorePosition, recordAnchor, setFollowingState]);
 
   // Images, previews and the composer change heights without a render here.
   useEffect(() => {
@@ -829,7 +876,7 @@ export function RoomTimeline({
     const scroll = scrollRef.current;
     if (!content || !scroll || typeof ResizeObserver === 'undefined') return undefined;
     const observer = new ResizeObserver(() => {
-      if (!positionedRef.current) return;
+      if (placeLinked() || !positionedRef.current) return;
       restorePosition();
       recordAnchor();
     });
@@ -838,7 +885,7 @@ export function RoomTimeline({
     const input = roomInputRef.current;
     if (input) observer.observe(input);
     return () => observer.disconnect();
-  }, [restorePosition, recordAnchor, roomInputRef]);
+  }, [placeLinked, restorePosition, recordAnchor, roomInputRef]);
 
   // A room that does not fill the view, or was opened near its top, loads
   // more without waiting for a scroll.
@@ -861,6 +908,7 @@ export function RoomTimeline({
       return;
     }
     const scroll = scrollRef.current;
+    eventAnchorRef.current = undefined;
     setFollowingState(true);
     setHighlightId(undefined);
     if (scroll) scrollToBottom(scroll, 'instant');
@@ -1027,35 +1075,19 @@ export function RoomTimeline({
     )
   );
 
-  /** Brings a loaded event into view and marks it. */
-  const revealItem = useCallback(
-    (target: TimelineItem) => {
-      // Make sure the row is rendered, then bring it into view.
-      const index = itemsRef.current.indexOf(target);
-      const fromEnd = itemsRef.current.length - index;
-      setLimit((current) => Math.max(current, fromEnd + 20));
-      setFollowingState(false);
-      setHighlightId(target.id);
-      window.setTimeout(() => {
-        const element = contentRef.current?.querySelector<HTMLElement>(
-          `[data-item-id="${CSS.escape(target.id)}"]`
-        );
-        element?.scrollIntoView({ block: 'center' });
-      }, 50);
-    },
-    [setFollowingState]
-  );
-
   // A thread has no timeline around an event: an event it has not loaded is
   // looked for further back in it, page by page, as v1.9.3 loaded the
   // thread around it. One the thread does not hold is shown in the room.
-  const [seekId, setSeekId] = useState<string>();
+  const [manualSeek, setManualSeek] = useState<{ route?: string; target: string }>();
+  useLayoutEffect(() => setManualSeek(undefined), [eventId]);
+  const manualSeekId = manualSeek?.route === eventId ? manualSeek?.target : undefined;
+  const seekId = manualSeekId ?? (inThread && eventId && !linkedRow ? eventId : undefined);
   useEffect(() => {
     if (!seekId || status !== 'ready') return undefined;
     const target = findItem((item) => item.eventId === seekId);
     if (target) {
-      setSeekId(undefined);
-      revealItem(target as TimelineItem);
+      setManualSeek(undefined);
+      if (manualSeekId) setReveal({ route: eventId, target: seekId });
       return undefined;
     }
     if (atStart && hiddenRows === 0) {
@@ -1066,12 +1098,12 @@ export function RoomTimeline({
       // jump waits a while in case the root never shows.
       const root = focus.t === 'thread' ? focus.rootId : undefined;
       if (!root || findItem((item) => item.eventId === root)) {
-        setSeekId(undefined);
+        setManualSeek(undefined);
         onJump(seekId);
         return undefined;
       }
       const timer = window.setTimeout(() => {
-        setSeekId(undefined);
+        setManualSeek(undefined);
         onJump(seekId);
       }, SEEK_SETTLE_MS);
       return () => window.clearTimeout(timer);
@@ -1080,6 +1112,7 @@ export function RoomTimeline({
     return undefined;
   }, [
     seekId,
+    eventId,
     status,
     items,
     atStart,
@@ -1087,7 +1120,7 @@ export function RoomTimeline({
     loadingBack,
     focus,
     findItem,
-    revealItem,
+    manualSeekId,
     loadOlder,
     onJump,
   ]);
@@ -1099,13 +1132,13 @@ export function RoomTimeline({
       if (!target) {
         // Not among the loaded events: further back in the thread, or the
         // timeline around it.
-        if (inThread) setSeekId(targetId);
+        if (inThread) setManualSeek({ route: eventId, target: targetId });
         else onJump(targetId);
         return;
       }
-      revealItem(target as TimelineItem);
+      setReveal({ route: eventId, target: targetId });
     },
-    [findItem, inThread, onJump, revealItem]
+    [eventId, findItem, inThread, onJump]
   );
 
   const handleOpenReply: MouseEventHandler = useCallback(
@@ -1235,46 +1268,13 @@ export function RoomTimeline({
     element?.scrollIntoView({ block: 'nearest' });
   }, [editId]);
 
-  // The event the address names is shown and marked when it is among the
-  // loaded events; otherwise the timeline around it is asked for.
-  const linkedRef = useRef<string | undefined>(focusedEventId);
+  // If the live page cannot reach the address, ask for a focused timeline.
   useEffect(() => {
-    if (!eventId || status !== 'ready' || linkedRef.current === eventId) return;
-    // A live timeline starts with a few events and loads a page at once;
-    // the event may be in that page.
-    if (live && loadingBack) return;
-    const target = findItem((item) => item.eventId === eventId);
-    linkedRef.current = eventId;
-    if (!target) {
-      if (inThread) setSeekId(eventId);
-      else onJump(eventId);
-      return;
+    if (!eventId || !live || inThread || status !== 'ready' || loadingBack) return;
+    if (placedLinkRef.current !== eventId && !findItem((item) => item.eventId === eventId)) {
+      onJump(eventId);
     }
-    // An event without a row of its own, such as the one that created the
-    // room, is shown by the row after it.
-    const found = rowForEvent(items, allRows, eventId);
-    const shown = found?.row.item ?? target;
-    const fromEnd = items.length - items.findIndex((entry) => entry.id === shown.id);
-    setLimit((current) => Math.max(current, fromEnd + 20));
-    setFollowingState(false);
-    if (found?.exact !== false) setHighlightId(target.id);
-    window.setTimeout(() => {
-      contentRef.current
-        ?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(shown.id)}"]`)
-        ?.scrollIntoView({ block: found?.exact === false ? 'start' : 'center' });
-    }, 50);
-  }, [
-    eventId,
-    status,
-    items,
-    allRows,
-    live,
-    loadingBack,
-    inThread,
-    findItem,
-    setFollowingState,
-    onJump,
-  ]);
+  }, [eventId, live, inThread, status, loadingBack, items, findItem, onJump]);
 
   // A timeline around an event that cannot be had (the event is gone, or
   // out of reach) gives way to the live one.

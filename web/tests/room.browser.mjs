@@ -780,6 +780,16 @@ const run = async (page) => {
   await threadView.waitFor(PATIENCE);
   const recall = message('back to the first point');
   await recall.waitFor(PATIENCE);
+  assert.equal(await timeline.locator(`[data-message-id="${points[1]}"]`).count(), 0);
+  const olderReplyPath = `#/home/${encodeURIComponent(debate)}/${encodeURIComponent(
+    points[1]
+  )}/?thread=${encodeURIComponent(motion)}`;
+  await page.evaluate((path) => window.location.replace(path), olderReplyPath);
+  await inView(points[1]);
+  await page.getByRole('button', { name: 'Jump to Latest', exact: true }).click();
+  await page.waitForURL(
+    (url) => url.href.includes('thread=') && !url.href.includes(encodeURIComponent(points[1]))
+  );
   await recall.locator(`[data-event-id="${points[0]}"]`).first().click();
   await inView(points[0]);
   const names = (url, eventId) =>
@@ -790,15 +800,6 @@ const run = async (page) => {
   await inView(motion);
   await page.goBack();
   await page.waitForURL((url) => !url.href.includes('thread=') && !names(url.href, motion));
-  await page.goto(
-    `${base}/#/home/${encodeURIComponent(debate)}/${encodeURIComponent(
-      points[1]
-    )}/?thread=${encodeURIComponent(motion)}`
-  );
-  await threadView.waitFor(PATIENCE);
-  await inView(points[1]);
-  await page.getByRole('button', { name: 'Back to the room' }).click();
-  await threadView.waitFor({ state: 'detached', ...PATIENCE });
   // A quote of a message the thread does not hold looks through the whole
   // thread, then shows the message in the room.
   await motionChip.click();

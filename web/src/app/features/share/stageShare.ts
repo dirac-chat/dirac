@@ -2,6 +2,7 @@ import { Descendant, Element, Node } from 'slate';
 import { createStore } from 'jotai';
 import { safeFile } from '../../utils/mimeTypes';
 import {
+  draftKey,
   roomIdToMsgDraftAtomFamily,
   roomIdToUploadItemsAtomFamily,
   TUploadItem,
@@ -66,16 +67,18 @@ export const appendTextToDraft = (draft: Descendant[], text: string): Descendant
  * Drop a received share into a target room's composer: shared files become
  * pending uploads on the room's upload board, shared text becomes the message
  * draft. Nothing is sent — the user reviews and hits send. Works on any room's
- * atoms (keyed by roomId), so it can stage into a room before navigating to it.
+ * atoms for the account and room, even before navigating there.
  */
-export const stageShareToRoom = async (
+export const stageShareToRoom = (
   store: JotaiStore,
+  account: string,
   roomId: string,
   share: PendingShare
-): Promise<void> => {
+): void => {
+  const key = draftKey(account, roomId);
   if (share.files.length > 0) {
     const items = buildUploadItems(share.files);
-    store.set(roomIdToUploadItemsAtomFamily(roomId), { type: 'PUT', item: items });
+    store.set(roomIdToUploadItemsAtomFamily(key), { type: 'PUT', item: items });
   }
   if (share.text) {
     // Append, don't replace: a draft already sitting in the atom is either the
@@ -84,7 +87,7 @@ export const stageShareToRoom = async (
     // several links in a row) accumulate into one message. The composer clears
     // the atom whenever it consumes it, so this never duplicates text that
     // already made it into the editor.
-    const draftAtom = roomIdToMsgDraftAtomFamily(roomId);
+    const draftAtom = roomIdToMsgDraftAtomFamily(key);
     store.set(draftAtom, appendTextToDraft(store.get(draftAtom), share.text));
   }
 };
