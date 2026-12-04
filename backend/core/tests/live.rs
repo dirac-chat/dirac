@@ -971,10 +971,181 @@ async fn a_spare_device_steps_aside(
     let done = |r: &support::Replica| (r.value["phase"] == "done").then_some(());
     ui.wait(alice_flow, "Alice to be done", done).await;
     ui.wait(bob_flow, "Bob to be done", done).await;
+    crossed_answers(ui, homeserver, account, (alice, alice_flow), (bob, bob_flow)).await;
 
     ui.unsubscribe(alice_flow);
     ui.unsubscribe(bob_flow);
     drop(other);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two of Bob's devices answer Alice's request, each before it read the
+/// other's answer, and the answer sent first reaches Alice's device and
+/// Bob's other one only later, its room key arriving late. Alice goes on
+/// with the device whose answer she read: the other one's late events do not
+/// end her verification, which she and that device finish, and the other
+/// device ends its own without adding trust.
+async fn crossed_answers(
+    ui: &mut Ui,
+    homeserver: &str,
+    account: &TestAccount,
+    (alice, alice_flow): (&str, u32),
+    (bob, bob_flow): (&str, u32),
+) {
+    let gate = UploadGate::start(homeserver).await;
+    let dir = data_dir("talk-third-bob");
+    let backend = start(&dir).await;
+    let mut late = Ui::connect(&backend);
+    assert_eq!(login(&mut late, &gate.url, account).await, bob);
+    let session = late
+        .subscribe::<p::SessionStream>(Some(bob), Empty {})
+        .await;
+    late.wait(session, "Bob's late device to load its rooms", |r| {
+        (r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    let late_flow = late
+        .subscribe::<p::VerificationStream>(Some(bob), Empty {})
+        .await;
+    let of = |user: &str| UserParams {
+        user_id: user.to_owned(),
+    };
+    let before = late
+        .request::<p::UserVerificationOf>(Some(bob), of(alice))
+        .await;
+    assert!(before.has_identity && !before.verified, "{before:?}");
+
+    // Alice asks until the request reaches both of Bob's devices: hers may
+    // ask before it heard of the new one.
+    let flow_id = loop {
+        let before = ui.replica(alice_flow).value["flowId"].clone();
+        ui.request::<p::VerificationRequestUser>(
+            Some(alice),
+            RequestUserVerificationParams {
+                user_id: bob.to_owned(),
+                can_scan: false,
+                replaces: None,
+            },
+        )
+        .await;
+        let flow_id = ui
+            .wait(alice_flow, "Alice's crossed request to be out", |r| {
+                (r.value["phase"] == "requested"
+                    && r.value["incoming"] == false
+                    && r.value["flowId"] != before)
+                    .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                    .flatten()
+            })
+            .await;
+        let shown = |r: &support::Replica| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "requested")
+                .then_some(())
+        };
+        ui.wait(bob_flow, "the crossed request on Bob's first device", shown)
+            .await;
+        let reached = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            late.wait(late_flow, "the crossed request on the late device", shown),
+        )
+        .await
+        .is_ok();
+        if reached {
+            break flow_id;
+        }
+        eprintln!("Bob's late device did not get the request, Alice asks again");
+        ui.request::<p::VerificationCancel>(
+            Some(alice),
+            CancelVerificationParams {
+                flow_id,
+                mismatch: false,
+            },
+        )
+        .await;
+    };
+    let accept = || AcceptVerificationParams {
+        flow_id: flow_id.clone(),
+        can_scan: false,
+    };
+
+    // The late device answers first, its room key kept from everyone; Bob's
+    // first device answers before it can read that answer. Alice reads only
+    // the first device's, and compares emoji with it. The late device, which
+    // takes her start for itself, shows emoji of its own.
+    gate.keep_keys();
+    late.request::<p::VerificationAccept>(Some(bob), accept())
+        .await;
+    ui.request::<p::VerificationAccept>(Some(bob), accept())
+        .await;
+    let compare = |r: &support::Replica| {
+        (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "compare")
+            .then(|| r.value["emojis"].clone())
+    };
+    let on_alice = ui
+        .wait(alice_flow, "Alice to compare with one device", compare)
+        .await;
+    let on_bob = ui
+        .wait(bob_flow, "Bob's first device to compare", compare)
+        .await;
+    assert_eq!(on_alice, on_bob);
+    late.wait(late_flow, "the late device to compare", compare)
+        .await;
+    let late_device = late.replica(session).value["deviceId"].clone();
+    assert!(late_device.is_string());
+    let partner = ui.replica(alice_flow).value["otherDeviceId"].clone();
+    assert_ne!(partner, late_device, "Alice took the answer she could not read");
+
+    // On the late device Bob says that the emoji match, as one who did not
+    // look would, and Alice says so too. Then Alice reads what the late
+    // device sent: its answer, its key, its MAC and its cancel. None of them
+    // ends her verification with the first device, which finishes it.
+    let flow = || VerificationParams {
+        flow_id: flow_id.clone(),
+    };
+    let _ = late
+        .try_request::<p::VerificationConfirm>(Some(bob), flow())
+        .await;
+    ui.request::<p::VerificationConfirm>(Some(alice), flow())
+        .await;
+    assert!(gate.pass_keys(homeserver).await > 0, "no room key was kept");
+    let not_done = |what: &str, r: &support::Replica| {
+        assert_ne!(r.value["phase"], "done", "{what} finished: {}", r.value);
+    };
+    for _ in 0..6 {
+        ui.pump(std::time::Duration::from_millis(500)).await;
+        late.pump(std::time::Duration::from_millis(500)).await;
+        not_done("the late device", late.replica(late_flow));
+        let shown = &ui.replica(alice_flow).value;
+        assert!(
+            shown["flowId"] == flow_id.as_str()
+                && (shown["phase"] == "compare" || shown["phase"] == "confirmed"),
+            "the late device ended Alice's verification: {shown}"
+        );
+    }
+    ui.request::<p::VerificationConfirm>(Some(bob), flow())
+        .await;
+    let done = |r: &support::Replica| {
+        (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "done").then_some(())
+    };
+    ui.wait(alice_flow, "Alice to finish with the first device", done)
+        .await;
+    ui.wait(bob_flow, "Bob's first device to finish", done)
+        .await;
+    assert_eq!(ui.replica(alice_flow).value["otherDeviceId"], partner);
+    late.wait(late_flow, "the late device to end its verification", |r| {
+        let value = &r.value;
+        assert_ne!(value["phase"], "done", "the late device finished: {value}");
+        (value["flowId"] == flow_id.as_str() && value["phase"] == "cancelled").then_some(())
+    })
+    .await;
+    // The late device added no trust.
+    let after = late
+        .request::<p::UserVerificationOf>(Some(bob), of(alice))
+        .await;
+    assert!(!after.verified, "the late device vouches for Alice: {after:?}");
+
+    late.request::<p::AuthLogout>(Some(bob), Empty {}).await;
+    drop(late);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -10534,6 +10705,10 @@ struct UploadGate {
     /// passed, and how many waited so far.
     verification_held: tokio::sync::watch::Sender<bool>,
     verification_waited: tokio::sync::watch::Sender<u32>,
+    /// Whether encrypted messages to devices, room keys among them, are
+    /// answered as sent but kept here, and those kept so far.
+    keys_kept: Arc<std::sync::atomic::AtomicBool>,
+    kept: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
 }
 
 impl UploadGate {
@@ -10561,6 +10736,8 @@ impl UploadGate {
             backup_key_refused: Default::default(),
             verification_held: tokio::sync::watch::channel(false).0,
             verification_waited: tokio::sync::watch::channel(0).0,
+            keys_kept: Default::default(),
+            kept: Default::default(),
         };
         let relay = gate.clone();
         tokio::spawn(async move {
@@ -10625,6 +10802,41 @@ impl UploadGate {
     /// held ones through.
     fn hold_verification(&self, held: bool) {
         self.verification_held.send_replace(held);
+    }
+
+    /// Keeps encrypted messages to devices, answering them as sent.
+    fn keep_keys(&self) {
+        self.keys_kept
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Passes the encrypted messages to devices kept so far, and those that
+    /// follow. Says how many were kept.
+    async fn pass_keys(&self, upstream: &str) -> usize {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        self.keys_kept
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let kept = std::mem::take(&mut *self.kept.lock().unwrap());
+        let upstream = url::Url::parse(upstream).expect("the homeserver's URL");
+        let address = format!(
+            "{}:{}",
+            upstream.host_str().expect("the homeserver's host"),
+            upstream.port_or_known_default().expect("the homeserver's port")
+        );
+        for request in &kept {
+            let mut server = tokio::net::TcpStream::connect(&address)
+                .await
+                .expect("the homeserver");
+            server.write_all(request).await.expect("the kept message");
+            let mut answer = Vec::new();
+            server.read_to_end(&mut answer).await.expect("an answer");
+            assert!(
+                answer.starts_with(b"HTTP/1.1 200"),
+                "{}",
+                String::from_utf8_lossy(&answer)
+            );
+        }
+        kept.len()
     }
 
     /// Waits until `count` verification messages have been held in all.
@@ -10725,6 +10937,41 @@ impl UploadGate {
             if held.wait_for(|held| !*held).await.is_err() {
                 return Ok(());
             }
+        }
+        if self.keys_kept.load(std::sync::atomic::Ordering::SeqCst)
+            && line.starts_with(b"PUT ")
+            && has(b"/sendToDevice/m.room.encrypted/")
+        {
+            let end = head
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .expect("the end of the head")
+                + 4;
+            let length = String::from_utf8_lossy(&head[..end])
+                .lines()
+                .find_map(|header| {
+                    let (name, value) = header.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .expect("the length of the message");
+            while head.len() < end + length {
+                let read = client.read(&mut buffer).await?;
+                if read == 0 {
+                    return Ok(());
+                }
+                head.extend_from_slice(&buffer[..read]);
+            }
+            let line_end = head
+                .windows(2)
+                .position(|w| w == b"\r\n")
+                .expect("the request line");
+            let mut kept = head[..line_end].to_vec();
+            kept.extend_from_slice(b"\r\nConnection: close");
+            kept.extend_from_slice(&head[line_end..]);
+            self.kept.lock().unwrap().push(kept);
+            return answer(&mut client, "200 OK", "{}").await;
         }
         if line.starts_with(b"PUT ") && has(b"/sendToDevice/m.key.verification.") {
             let mut held = self.verification_held.subscribe();
