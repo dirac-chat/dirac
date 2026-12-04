@@ -442,6 +442,68 @@ async fn send(
     }
 }
 
+/// The media cache, as [`cached_within`] reads it.
+trait MediaCache {
+    /// How many bytes the cache holds for an address, in all its forms (the
+    /// file, its thumbnails), without reading them.
+    async fn stored(&self, uri: &MxcUri) -> Result<Option<u64>>;
+    /// What the cache holds for a request, read whole.
+    async fn content(&self, request: &MediaRequestParameters) -> Result<Option<Vec<u8>>>;
+}
+
+impl MediaCache for matrix_sdk::Client {
+    async fn stored(&self, uri: &MxcUri) -> Result<Option<u64>> {
+        Ok(self
+            .media_store()
+            .lock()
+            .await
+            .map_err(|e| BackendError::internal(format!("locking the media cache: {e}")))?
+            .media_sizes(&[uri.to_owned()])
+            .await
+            .map_err(|e| BackendError::internal(format!("reading the media cache: {e}")))?
+            .get(uri)
+            .copied())
+    }
+
+    async fn content(&self, request: &MediaRequestParameters) -> Result<Option<Vec<u8>>> {
+        self.media()
+            .get_cached_media_content(request)
+            .await
+            .context("reading the media cache")
+    }
+}
+
+/// What the media cache has of a request, by what it holds for its address.
+enum Cached {
+    Body(Vec<u8>),
+    /// It holds more than the limit for the address: so much.
+    Larger(u64),
+    None,
+}
+
+/// What the media cache has of a request, read only when all it holds for
+/// the address is within `limit`: the cache gives a file whole, so a large
+/// original kept there is never read for a preview of it.
+async fn cached_within(
+    cache: &impl MediaCache,
+    request: &MediaRequestParameters,
+    limit: u64,
+) -> Result<Cached> {
+    let uri = match &request.source {
+        MediaSource::Plain(uri) => uri,
+        MediaSource::Encrypted(file) => &file.url,
+    };
+    match cache.stored(uri).await? {
+        None => Ok(Cached::None),
+        Some(stored) if stored > limit => Ok(Cached::Larger(stored)),
+        Some(_) => Ok(match cache.content(request).await? {
+            Some(body) if body.len() as u64 > limit => Cached::Larger(body.len() as u64),
+            Some(body) => Cached::Body(body),
+            None => Cached::None,
+        }),
+    }
+}
+
 impl Active {
     /// Starts downloading a file whole from the homeserver, decrypted when
     /// the source is encrypted. `declared` is the size the event gives, used
@@ -500,17 +562,18 @@ impl Active {
         limit: u64,
         budget: Option<&Budget>,
     ) -> Result<Within> {
-        let media = self.client.media();
-        if let Some(body) = media
-            .get_cached_media_content(request)
-            .await
-            .context("reading the media cache")?
-        {
-            return Ok(if body.len() as u64 > limit {
-                Within::TooLarge(Some(body.len() as u64))
-            } else {
-                Within::Body(body)
-            });
+        match cached_within(&self.client, request, limit).await? {
+            Cached::Body(body) => return Ok(Within::Body(body)),
+            // A file the send queue holds is on this device only.
+            Cached::Larger(size)
+                if matches!(&request.source, MediaSource::Plain(mxc)
+                    if super::media::local_media_id(mxc.as_str()).is_some()) =>
+            {
+                return Ok(Within::TooLarge(Some(size)));
+            }
+            // The file may be larger than the limit, or something else the
+            // cache holds for its address: the homeserver's answer tells.
+            Cached::Larger(_) | Cached::None => {}
         }
         let mut download = match (&request.source, &request.format) {
             // A thumbnail the homeserver makes. One of an encrypted file is
@@ -873,6 +936,57 @@ mod tests {
         );
         assert_eq!(body.len(), 3 * 1024);
         assert!(body.capacity() <= 3 * 1024);
+    }
+
+    /// A media cache that holds `stored` bytes for every address, and must
+    /// not be read whole unless `readable`.
+    struct Holding {
+        stored: Option<u64>,
+        readable: bool,
+    }
+
+    impl MediaCache for Holding {
+        async fn stored(&self, _: &MxcUri) -> Result<Option<u64>> {
+            Ok(self.stored)
+        }
+
+        async fn content(&self, _: &MediaRequestParameters) -> Result<Option<Vec<u8>>> {
+            assert!(self.readable, "the cache was read whole");
+            Ok(self.stored.map(|size| vec![1; size as usize]))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cached_file_larger_than_a_preview_s_limit_is_not_read() {
+        let request = MediaRequestParameters {
+            source: MediaSource::Plain("mxc://example.org/original".into()),
+            format: MediaFormat::File,
+        };
+        let limit = 8 * 1024;
+        let large = Holding {
+            stored: Some(9 * 1024),
+            readable: false,
+        };
+        assert!(matches!(
+            cached_within(&large, &request, limit).await.unwrap(),
+            Cached::Larger(9216)
+        ));
+        let small = Holding {
+            stored: Some(4 * 1024),
+            readable: true,
+        };
+        assert!(matches!(
+            cached_within(&small, &request, limit).await.unwrap(),
+            Cached::Body(body) if body.len() == 4096
+        ));
+        let none = Holding {
+            stored: None,
+            readable: false,
+        };
+        assert!(matches!(
+            cached_within(&none, &request, limit).await.unwrap(),
+            Cached::None
+        ));
     }
 
     #[tokio::test]

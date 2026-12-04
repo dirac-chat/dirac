@@ -1114,8 +1114,8 @@ fn held_limit(
 
 /// The most of a body read for a request: `file` (from [`held_limit`]) for
 /// a file, `thumbnail` for a thumbnail, no more than the page asked for
-/// (`within`), and nothing for a file the send queue holds, which is on this
-/// device already.
+/// (`within`), and for a file the send queue holds, which is on this device
+/// already, only what the page asked for.
 fn cap_for(
     queued: bool,
     format: &MediaFormat,
@@ -1124,7 +1124,7 @@ fn cap_for(
     within: Option<u64>,
 ) -> Option<u64> {
     let cap = match format {
-        _ if queued => return None,
+        _ if queued => return within,
         MediaFormat::File => file,
         MediaFormat::Thumbnail(_) => thumbnail,
     };
@@ -1282,6 +1282,15 @@ mod tests {
         assert_eq!(
             cap_for(false, &thumbnail, Some(256), Some(4), Some(8)),
             Some(4)
+        );
+        // A file the send queue holds is read whole, but for a preview.
+        assert_eq!(
+            cap_for(true, &MediaFormat::File, Some(256), Some(16), None),
+            None
+        );
+        assert_eq!(
+            cap_for(true, &MediaFormat::File, Some(256), Some(16), Some(8)),
+            Some(8)
         );
         let file = "/%40ann%3Aexample.org/download/example.org/abc";
         assert_eq!(
