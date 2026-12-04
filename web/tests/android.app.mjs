@@ -665,7 +665,7 @@ const run = async () => {
         height: window.innerHeight,
         reported,
         env,
-        app: { top: app.top, right: app.right, left: app.left },
+        app: { top: app.top, right: app.right, bottom: app.bottom, left: app.left },
         header: header && header.getBoundingClientRect().top,
       };
     });
@@ -678,38 +678,111 @@ const run = async () => {
     );
     // The status bar is reported in both orientations.
     assert.ok(seen.reported.top > 0, name);
-    const clear = (side) => Math.max(seen.reported[side], seen.env[side]) - 0.5;
-    assert.ok(seen.app.top >= clear('top'), `${name}: the app is under the status bar`);
-    assert.ok(seen.header >= clear('top'), `${name}: the header is under the status bar`);
-    assert.ok(seen.app.left >= clear('left'), `${name}: the app is under the left edge`);
-    assert.ok(
-      seen.app.right <= seen.width - clear('right'),
-      `${name}: the app is under the right edge`
-    );
+    const gap = {
+      top: seen.app.top,
+      right: seen.width - seen.app.right,
+      bottom: seen.height - seen.app.bottom,
+      left: seen.app.left,
+    };
+    for (const side of ['top', 'right', 'bottom', 'left']) {
+      const expected = Math.max(seen.reported[side], seen.env[side]);
+      assert.ok(
+        Math.abs(gap[side] - expected) < 1,
+        `${name}: ${side}: ${gap[side]} vs ${expected}`
+      );
+    }
+    assert.ok(seen.header >= gap.top - 0.5, `${name}: the header is under the status bar`);
     if (shots) writeFileSync(join(shots, `2-${name}.png`), await phone.screenshot());
     return seen;
   };
-  const turn = async (rotation) => {
+  const turn = async (rotation, settled) => {
     await phone.shell('settings put system accelerometer_rotation 0');
     await phone.shell(`settings put system user_rotation ${rotation}`);
     await eventually(
-      async () =>
-        (await page.evaluate(() => window.innerWidth > window.innerHeight)) === (rotation === 1),
+      async () => {
+        const seen = await edges();
+        return seen.width > seen.height === (rotation !== 0) && settled(seen.reported);
+      },
       { timeout: 15_000 }
     );
-    await page.waitForTimeout(1500);
   };
-  await turn(0);
+  const portraitInsets = (reported) =>
+    reported.left === 0 && reported.right === 0 && reported.top > 0;
+  await turn(0, portraitInsets);
   await keepsClear('portrait', false);
-  await turn(1);
+  await turn(1, (reported) => reported.left + reported.right > 0);
   const landscape = await keepsClear('landscape', true);
-  // A cutout or a navigation bar lies along a side in landscape.
-  assert.ok(landscape.reported.left + landscape.reported.right > 0);
+  await turn(
+    3,
+    (reported) =>
+      reported.left === landscape.reported.right && reported.right === landscape.reported.left
+  );
+  await keepsClear('landscape-reversed', true);
+
+  // The insets are ready even on the first frame with the app header in a
+  // fresh document, before another Android insets dispatch can correct it.
+  await page.addInitScript(() => {
+    if (window !== window.top) return;
+    const frame = () => {
+      if (!document.querySelector('#root header')) {
+        requestAnimationFrame(frame);
+        return;
+      }
+      document.documentElement.dataset.firstAppTop = getComputedStyle(document.documentElement)
+        .getPropertyValue('--android-inset-top')
+        .trim();
+    };
+    requestAnimationFrame(frame);
+  });
   await page.reload();
   await row.waitFor(PATIENCE);
-  await page.waitForTimeout(1500);
-  await keepsClear('landscape-reloaded', true);
-  await turn(0);
+  await page.waitForFunction(
+    () => document.documentElement.hasAttribute('data-first-app-top'),
+    undefined,
+    PATIENCE
+  );
+  const reloaded = await keepsClear('landscape-reloaded', true);
+  const firstTop = await page.locator('html').getAttribute('data-first-app-top');
+  assert.equal(
+    parseFloat(firstTop ?? ''),
+    reloaded.reported.top,
+    'the status bar inset on the first frame'
+  );
+
+  await row.click();
+  // Long-press a message to open its bottom sheet, which is portaled
+  // outside the already-inset app root.
+  const message = page.getByTestId('timeline').getByText('morning from the other side');
+  await message.waitFor(PATIENCE);
+  const box = await message.boundingBox();
+  assert.ok(box);
+  const touch = await page.context().newCDPSession(page);
+  try {
+    await touch.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+    });
+    const drawer = page.locator('[data-vaul-drawer][data-state="open"]');
+    await drawer.waitFor(PATIENCE);
+    const padding = await drawer.evaluate((el) => {
+      const { left, right, bottom } = getComputedStyle(el);
+      return { left: parseFloat(left), right: parseFloat(right), bottom: parseFloat(bottom) };
+    });
+    assert.ok(padding.left >= Math.max(reloaded.reported.left, reloaded.env.left) - 0.5);
+    assert.ok(padding.right >= Math.max(reloaded.reported.right, reloaded.env.right) - 0.5);
+    assert.ok(padding.bottom >= Math.max(reloaded.reported.bottom, reloaded.env.bottom) - 0.5);
+    if (shots) writeFileSync(join(shots, '2-landscape-drawer.png'), await phone.screenshot());
+  } finally {
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await touch.detach();
+  }
+  await phone.shell('input keyevent 4');
+  await page
+    .locator('[data-vaul-drawer][data-state="open"]')
+    .waitFor({ ...PATIENCE, state: 'hidden' });
+  await turn(0, portraitInsets);
+  await page.getByRole('button', { name: 'Back' }).first().click();
+  await row.waitFor(PATIENCE);
   await keepsClear('portrait-again', false);
 
   // The page cannot read or write any file through the fs plugin, which the

@@ -331,6 +331,16 @@ test('MainActivity: the page gets the system bars and the cutout', (t) => {
   assert.match(activity, /override fun onWebViewCreate\(webView: WebView\)/);
 });
 
+test('MainActivity: seeds the first document and replays insets after navigation', (t) => {
+  const f = fixture(t);
+  prepareAndroid(f.root, 'activity', 'http://localhost:9081/dev');
+  const activity = readFileSync(f.activity, 'utf8');
+  assert.match(activity, /setOf\("http:\/\/tauri\.localhost", "https:\/\/tauri\.localhost", "http:\/\/localhost:9081"\)/);
+  assert.match(activity, /override fun onWebViewCreate[\s\S]*?showInsets\(initialInsets\(\)\)/);
+  assert.match(activity, /override fun onWebViewHistoryChanged[^}]*insetsJs\?\.let \{ webView\.evaluateJavascript/);
+  assert.match(activity, /observer\.observe\(document,\{childList:true\}\)/);
+});
+
 test('MainActivity: replaces an activity that an earlier version of the script wrote', (t) => {
   const f = fixture(t);
   writeFileSync(

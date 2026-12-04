@@ -17,9 +17,9 @@ export const DrawerOverlay = style({
 
 export const DrawerContent = style({
   position: 'fixed',
-  left: 0,
-  right: 0,
-  bottom: 0,
+  left: 'var(--safe-area-left)',
+  right: 'var(--safe-area-right)',
+  bottom: 'var(--safe-area-bottom)',
   zIndex: DRAWER_Z_INDEX,
   display: 'flex',
   flexDirection: 'column',
@@ -35,7 +35,7 @@ export const DrawerContent = style({
 
   // Bottom sheet should never exceed the visible viewport, and should sit
   // above the Android safe-area inset at the bottom of the screen.
-  maxHeight: `calc(100dvh - ${config.space.S700} - var(--safe-area-top))`,
+  maxHeight: `calc(100dvh - ${config.space.S700} - var(--safe-area-top) - var(--safe-area-bottom))`,
 });
 
 // vaul injects its own geometry for [data-vaul-handle] (32x5px bar, centered,
@@ -63,9 +63,7 @@ export const DrawerBody = style({
   overflowX: 'hidden',
   WebkitOverflowScrolling: 'touch',
   overscrollBehavior: 'contain',
-  // Respect the bottom safe-area inset so the last action isn't clipped by
-  // the Android gesture bar / home indicator.
-  paddingBottom: `max(${config.space.S200}, var(--safe-area-bottom))`,
+  paddingBottom: config.space.S200,
 });
 
 // Children passed into the drawer (folds Menu surfaces, etc.) should stretch

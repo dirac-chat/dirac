@@ -5,9 +5,9 @@ export const IncomingCalls = style([
   DefaultReset,
   {
     position: 'fixed',
-    top: config.space.S400,
-    right: config.space.S400,
-    left: config.space.S400,
+    top: `calc(var(--safe-area-top) + ${config.space.S400})`,
+    right: `calc(var(--safe-area-right) + ${config.space.S400})`,
+    left: `calc(var(--safe-area-left) + ${config.space.S400})`,
     marginLeft: 'auto',
     maxWidth: toRem(380),
     zIndex: 1000,

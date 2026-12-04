@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const defaultDevUrl = JSON.parse(readFileSync(join(repoRoot, 'src-tauri/tauri.conf.json'), 'utf8'))
+  .build.devUrl;
 
 const verifierCrate = 'rustls-platform-verifier-android';
 
@@ -58,7 +60,7 @@ const verifierRules = `# rustls-platform-verifier's Kotlin component, called fro
 `;
 
 // Shared by Windows local development and the Bash/CI entry points.
-export function prepareAndroid(genDir = join(repoRoot, 'src-tauri/gen/android'), mode = 'all') {
+export function prepareAndroid(genDir = join(repoRoot, 'src-tauri/gen/android'), mode = 'all', devUrl = process.env.DIRAC_DEV_URL ?? defaultDevUrl) {
   const manifestPath = mode === 'share' ? genDir : join(genDir, 'app/src/main/AndroidManifest.xml');
   if (!['all', 'manifest', 'icons', 'activity', 'share'].includes(mode)) {
     throw new Error(`Unknown preparation mode: ${mode}`);
@@ -195,7 +197,7 @@ ${everything}
     }
     writeFileSync(manifestPath, manifest);
   }
-  if (['all', 'manifest', 'activity'].includes(mode)) prepareMainActivity(genDir);
+  if (['all', 'manifest', 'activity'].includes(mode)) prepareMainActivity(genDir, devUrl);
 }
 
 // MainActivity
@@ -204,7 +206,7 @@ ${everything}
 // Tauri's template, or over what an earlier version of this script wrote.
 // Everything about it stays in this block.
 
-function prepareMainActivity(genDir) {
+function prepareMainActivity(genDir, devUrl) {
   const javaDir = join(genDir, 'app/src/main/java');
   const activities = readdirSync(javaDir, { recursive: true }).filter((path) => /(^|[\\/])MainActivity\.kt$/.test(path));
   if (activities.length !== 1) throw new Error(`Expected one MainActivity.kt, found ${activities.length}`);
@@ -212,7 +214,9 @@ function prepareMainActivity(genDir) {
   const activity = readFileSync(activityPath, 'utf8');
   const pkg = activity.match(/^package [^\r\n]+/m)?.[0];
   if (!pkg) throw new Error('MainActivity package declaration missing');
-  const prepared = `${pkg}\n\n${mainActivity}`;
+  const origin = new URL(devUrl).origin;
+  const kotlinOrigin = JSON.stringify(origin).replaceAll('$', '\\$');
+  const prepared = `${pkg}\n\n${mainActivity.replace('DIRAC_DEV_ORIGIN', () => kotlinOrigin)}`;
   if (activity !== prepared) writeFileSync(activityPath, prepared);
 }
 
@@ -222,6 +226,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.view.WindowInsets
 import android.webkit.ConsoleMessage
 import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
@@ -243,6 +248,8 @@ class MainActivity : TauriActivity() {
   private var webView: WebView? = null
   private var insetsScript: ScriptHandler? = null
   private var insetsJs: String? = null
+  private val insetOrigins = setOf("http://tauri.localhost", "https://tauri.localhost", DIRAC_DEV_ORIGIN)
+  private val insetTypes = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
   private var tauriBackDropped = false
 
   // Back goes back in the page's history only while the page has somewhere
@@ -279,9 +286,7 @@ class MainActivity : TauriActivity() {
     ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
       val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
       view.setPadding(0, 0, 0, ime)
-      showInsets(
-        insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-      )
+      showInsets(insets.getInsets(insetTypes))
       insets
     }
   }
@@ -289,6 +294,7 @@ class MainActivity : TauriActivity() {
   override fun onWebViewHistoryChanged(webView: WebView) {
     super.onWebViewHistoryChanged(webView)
     dropTauriBack()
+    insetsJs?.let { webView.evaluateJavascript(it, null) }
     webView.evaluateJavascript("window.__diracBackInApp ? window.__diracBackInApp() : null") { result ->
       inApp.isEnabled = if (result == "true" || result == "false") result == "true" else webView.canGoBack()
     }
@@ -324,24 +330,34 @@ class MainActivity : TauriActivity() {
   private fun showInsets(bars: Insets) {
     val density = resources.displayMetrics.density
     val sides = listOf("top" to bars.top, "right" to bars.right, "bottom" to bars.bottom, "left" to bars.left)
-    val js = "(function(){var e=document.documentElement;if(!e)return;" +
+    val origins = insetOrigins.joinToString(",") { org.json.JSONObject.quote(it) }
+    val js = "(function(){if(window!==top||![\$origins].includes(location.origin))return;" +
+      "function apply(){var e=document.documentElement;if(!e)return false;" +
       sides.joinToString("") { (side, px) -> "e.style.setProperty('--android-inset-\$side','\${px / density}px');" } +
-      "})();"
-    if (js == insetsJs) return
+      "return true;}if(!apply()){var observer=new MutationObserver(function(){" +
+      "if(apply())observer.disconnect();});observer.observe(document,{childList:true});}})();"
+    val updated = js != insetsJs
     insetsJs = js
-    webView?.let { applyInsets(it, js) }
+    webView?.let { view ->
+      if (updated && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        insetsScript?.remove()
+        insetsScript = WebViewCompat.addDocumentStartJavaScript(view, js, insetOrigins)
+      }
+      view.evaluateJavascript(js, null)
+    }
   }
 
-  private fun applyInsets(webView: WebView, js: String) {
-    if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-      insetsScript?.remove()
-      insetsScript = WebViewCompat.addDocumentStartJavaScript(
-        webView,
-        js,
-        setOf("http://tauri.localhost", "https://tauri.localhost")
-      )
+  // The webview is created before the decor view necessarily receives any
+  // insets. Window metrics give it the current bars for its first document;
+  // the view listener takes over for rotation, keyboards and bar changes.
+  private fun initialInsets(): Insets {
+    ViewCompat.getRootWindowInsets(window.decorView)?.let { return it.getInsets(insetTypes) }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      return Insets.toCompatInsets(windowManager.currentWindowMetrics.windowInsets.getInsets(
+        WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+      ))
     }
-    webView.evaluateJavascript(js, null)
+    return Insets.NONE
   }
 
   // The app decides a capture request before Android's own prompt, whose
@@ -352,7 +368,8 @@ class MainActivity : TauriActivity() {
     this.webView = webView
     onBackPressedDispatcher.addCallback(this, inApp)
     dropTauriBack()
-    insetsJs?.let { applyInsets(webView, it) }
+    insetsJs = null
+    showInsets(initialInsets())
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     webView.post {
       val inner = webView.webChromeClient ?: return@post

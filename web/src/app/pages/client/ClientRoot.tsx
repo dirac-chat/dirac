@@ -84,7 +84,7 @@ function ClientRootOptions() {
       style={{
         position: 'absolute',
         top: `calc(var(--safe-area-top) + ${config.space.S100})`,
-        right: config.space.S100,
+        right: `calc(var(--safe-area-right) + ${config.space.S100})`,
       }}
       variant="Background"
       fill="None"

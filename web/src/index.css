@@ -64,9 +64,7 @@ body[data-platform='android'] {
  * The edges of the screen the app keeps clear of. The Android WebView's env()
  * values follow the display cutout alone, so in landscape the status bar
  * covered the app; the app's activity also reports the system bars, as
- * --android-inset-* on the root element (scripts/prepare-android.mjs). The
- * bottom stays the cutout's alone, as the app always drew under the gesture
- * bar there.
+ * --android-inset-* on the root element (scripts/prepare-android.mjs).
  */
 :root {
   --safe-area-top: env(safe-area-inset-top, 0px);
@@ -78,6 +76,7 @@ body[data-platform='android'] {
 body[data-platform='android'] {
   --safe-area-top: max(env(safe-area-inset-top, 0px), var(--android-inset-top, 0px));
   --safe-area-right: max(env(safe-area-inset-right, 0px), var(--android-inset-right, 0px));
+  --safe-area-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px));
   --safe-area-left: max(env(safe-area-inset-left, 0px), var(--android-inset-left, 0px));
 }
 
