@@ -809,6 +809,21 @@ const run = async () => {
   await keepsClear('portrait', false);
   await turn(1, (reported) => reported.left + reported.right > 0);
   const landscape = await keepsClear('landscape', true);
+  assert.ok(landscape.width > 750, 'Find Rooms needs the wide layout for this check');
+  const listUrl = page.url();
+  await page.getByTestId('find-rooms-tab').click(PATIENCE);
+  const findRooms = page.getByPlaceholder('Search in Room, DM, and Space names');
+  await findRooms.waitFor(PATIENCE);
+  // The dialog focuses the search field. Dismiss the keyboard first if it
+  // opened, then send Back to the dialog itself.
+  await findRooms.blur();
+  if (await keyboardShown()) await phone.shell('input keyevent 4');
+  await eventually(async () => !(await keyboardShown()), { timeout: 15_000 });
+  await findRooms.waitFor(PATIENCE);
+  await phone.shell('input keyevent 4');
+  await findRooms.waitFor({ ...PATIENCE, state: 'detached' });
+  assert.ok(await inFront(), 'Back from wide Find Rooms left the app');
+  assert.equal(page.url(), listUrl, 'Back from wide Find Rooms changed the route');
   await turn(
     3,
     (reported) =>

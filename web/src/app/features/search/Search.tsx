@@ -58,7 +58,7 @@ import { isMacOS } from '../../utils/user-agent';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { FullScreenView } from '../../components/FullScreenView';
 import { DialogErrorBoundary } from '../../components/error-boundary';
-import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
+import { navigateAfterModalHistory, useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 
 enum SearchRoomType {
   Rooms = '#',
@@ -525,6 +525,7 @@ export function Search({
 }: SearchProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const mobile = useScreenSizeContext() === ScreenSize.Mobile;
+  useModalHistoryClose('find-rooms', requestClose, !mobile);
 
   if (mobile) {
     return (
