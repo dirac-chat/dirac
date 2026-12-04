@@ -14,8 +14,9 @@ import {
 
 type GeneralProps = {
   requestClose: () => void;
+  dismissSettings: () => void;
 };
-export function General({ requestClose }: GeneralProps) {
+export function General({ requestClose, dismissSettings }: GeneralProps) {
   const permissions = useSettingsPermissions();
 
   return (
@@ -49,7 +50,7 @@ export function General({ requestClose }: GeneralProps) {
               </Box>
               <Box direction="Column" gap="100">
                 <Text size="L400">Advanced Options</Text>
-                <RoomUpgrade permissions={permissions} requestClose={requestClose} />
+                <RoomUpgrade permissions={permissions} requestClose={dismissSettings} />
               </Box>
             </Box>
           </PageContent>

@@ -1,14 +1,77 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { setTimeout as paceTouch } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { build } from 'vite';
+import { vanillaExtractPlugin } from '@vanilla-extract/vite-plugin';
 
+// Serve built assets through Playwright so a Vite reload cannot replace the
+// document in the middle of a history traversal.
+const web = fileURLToPath(new URL('../', import.meta.url));
+const built = await build({
+  configFile: false,
+  root: web,
+  publicDir: false,
+  logLevel: 'error',
+  plugins: [vanillaExtractPlugin()],
+  resolve: { dedupe: ['react', 'react-dom'] },
+  build: {
+    write: false,
+    rolldownOptions: { input: path.join(web, 'tests/settings-navigation.html') },
+  },
+});
+const files = (Array.isArray(built) ? built : [built]).flatMap((bundle) =>
+  'output' in bundle ? bundle.output : []
+);
+assert.ok(files.some((file) => file.fileName === 'tests/settings-navigation.html'));
+const contentTypes = new Map([
+  ['.html', 'text/html'],
+  ['.css', 'text/css'],
+  ['.js', 'text/javascript'],
+]);
 const browser = await chromium.launch({
   channel: process.env.SETTINGS_NAV_TEST_BROWSER ?? 'msedge',
   headless: true,
 });
 const base = process.env.SETTINGS_NAV_TEST_URL ?? 'http://127.0.0.1:8086';
 const errors = [];
-try {
+/** @type {(error: Error) => void} */
+let rejectReplacement;
+const replacement = new Promise((_, reject) => {
+  rejectReplacement = reject;
+});
+const openHarness = async (/** @type {import('playwright-core').Page} */ page) => {
+  await page.route(`${base}/**`, (route) => {
+    const name = new URL(route.request().url()).pathname.slice(1);
+    const file = files.find((entry) => entry.fileName === name);
+    if (!file) return route.abort();
+    const source = file.type === 'asset' ? file.source : file.code;
+    return route.fulfill({
+      contentType: contentTypes.get(path.extname(name)),
+      body: typeof source === 'string' ? source : Buffer.from(source),
+    });
+  });
+  const session = await page.context().newCDPSession(page);
+  await session.send('Page.enable');
+  let expectedDocument = false;
+  session.on('Page.frameNavigated', ({ frame }) => {
+    if (frame.parentId) return;
+    if (expectedDocument) {
+      expectedDocument = false;
+      return;
+    }
+    rejectReplacement(new Error(`The settings harness document was replaced at ${frame.url}`));
+  });
+  return async (query = '') => {
+    expectedDocument = true;
+    await page.goto(`${base}/tests/settings-navigation.html${query}`);
+    assert.equal(expectedDocument, false, 'the requested document must commit');
+  };
+};
+const run = async () => {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  const load = await openHarness(page);
   page.setDefaultTimeout(10000);
   page.on('pageerror', (error) => errors.push(error.message));
   const cdp = await page.context().newCDPSession(page);
@@ -90,7 +153,7 @@ try {
       touchPoints: [{ x: x1, y: y1 }],
     });
     for (let i = 1; i <= 5; i += 1) {
-      await page.waitForTimeout(duration / 5);
+      await paceTouch(duration / 5);
       await cdp.send('Input.dispatchTouchEvent', {
         type: 'touchMove',
         touchPoints: [{ x: x1 + ((x2 - x1) * i) / 5, y: y1 + ((y2 - y1) * i) / 5 }],
@@ -98,7 +161,7 @@ try {
     }
     await cdp.send('Input.dispatchTouchEvent', { type: end, touchPoints: [] });
   }
-  await page.goto(`${base}/tests/settings-navigation.html`);
+  await load();
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
   await state('menu');
   await depth(1);
@@ -138,13 +201,18 @@ try {
   await swipe(70, 500, 285, 500, 250, 'touchCancel');
   await state('page');
   await position(0);
+  await page.getByTestId('page').evaluate((el) => {
+    el.addEventListener('scrollend', () => el.setAttribute('data-scroll-ended', ''), {
+      once: true,
+    });
+  });
   await swipe(180, 600, 185, 320);
   await state('page');
   assert.ok(
     await page.getByTestId('page').evaluate((el) => el.scrollTop > 300),
     'vertical scrolling works'
   );
-  await page.waitForTimeout(350);
+  await page.locator('[data-testid="page"][data-scroll-ended]').waitFor();
   await page.getByTestId('page').evaluate((el) => {
     el.scrollTop = 0;
   });
@@ -283,9 +351,9 @@ try {
       .evaluate((el) => el.click());
     await state('menu');
     await page.getByRole('button', { name: 'Account', exact: true }).evaluate((el) => el.click());
-    await page.waitForTimeout(150);
     await state('page');
     await depth(2);
+    await position(0);
   }
   await page.evaluate(() => history.back());
   await state('menu');
@@ -293,7 +361,7 @@ try {
   await page.evaluate(() => history.back());
   await page.getByTestId('page-state').waitFor({ state: 'detached' });
   await depth(0);
-  await page.goto(`${base}/tests/settings-navigation.html?direct=0`);
+  await load('?direct=0');
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
   await state('page');
   await depth(2);
@@ -306,7 +374,7 @@ try {
   // Landscape safe-area padding narrows the actual settings surface. The peek
   // must remain inside that surface, even though innerWidth includes the insets.
   await page.setViewportSize({ width: 740, height: 390 });
-  await page.goto(`${base}/tests/settings-navigation.html?direct=0`);
+  await load('?direct=0');
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
   await depth(2);
   await page.locator('[data-mobile-fullscreen]').evaluate((el) => {
@@ -324,7 +392,8 @@ try {
 
   const desktop = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   desktop.on('pageerror', (error) => errors.push(error.message));
-  await desktop.goto(`${base}/tests/settings-navigation.html?mobile=false`);
+  const loadDesktop = await openHarness(desktop);
+  await loadDesktop('?mobile=false');
   await desktop.getByRole('button', { name: 'Open settings', exact: true }).click();
   await desktop.getByTestId('page').waitFor();
   assert.equal(await desktop.getByRole('button', { name: 'Return to settings page' }).count(), 0);
@@ -334,6 +403,9 @@ try {
   console.log(
     'Settings swipes, retained input/scroll, gesture exclusions, history, nested surfaces, resize, and desktop checks passed.'
   );
+};
+try {
+  await Promise.race([run(), replacement]);
 } finally {
   await browser.close();
 }

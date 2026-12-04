@@ -15,7 +15,7 @@ import { RoomDetails } from '../../backend/protocol.gen';
 import { aliasOrRoomId } from '../state/rooms';
 import { useRooms } from './useRooms';
 import { roomToParentsAtom } from '../state/room/roomToParents';
-import { mDirectAtom } from '../state/mDirectList';
+import { RoomToParents } from '../../types/matrix/room';
 import { useSelectedSpace } from './router/useSelectedSpace';
 import { settingsAtom } from '../state/settings';
 import { useSetting } from '../state/hooks/settings';
@@ -27,11 +27,11 @@ const gate = createNavigationGate(() => window.location.href);
 /** Drops a navigation still looking up a room's space: the client it was for is gone. */
 export const cancelPendingNavigation = () => gate.cancel();
 
-export const useRoomNavigate = () => {
+export const useRoomNavigate = (spaceGraph?: RoomToParents) => {
   const navigate = useNavigate();
   const rooms = useRooms();
-  const roomToParents = useAtomValue(roomToParentsAtom);
-  const mDirects = useAtomValue(mDirectAtom);
+  const boundParents = useAtomValue(roomToParentsAtom);
+  const roomToParents = spaceGraph ?? boundParents;
   const spaceSelectedId = useSelectedSpace();
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const account = useAccount();
@@ -59,7 +59,10 @@ export const useRoomNavigate = () => {
       const roomIdOrAlias = aliasOrRoomId(rooms, roomId);
       const openSpaceTimeline = developerTools && spaceSelectedId === roomId;
 
-      const orphanParents = openSpaceTimeline ? [roomId] : getOrphanParents(roomToParents, roomId);
+      const roots = getOrphanParents(roomToParents, roomId);
+      // A graph with a cycle can have parents but no roots.
+      const parents = roots.length > 0 ? roots : [...(roomToParents.get(roomId) ?? [])];
+      const orphanParents = openSpaceTimeline ? [roomId] : parents;
       if (orphanParents.length > 0) {
         const navigateIn = (parentSpace: string) => {
           const pSpaceIdOrAlias = aliasOrRoomId(rooms, parentSpace);
@@ -99,7 +102,7 @@ export const useRoomNavigate = () => {
         return;
       }
 
-      if (mDirects.has(roomId)) {
+      if (rooms.get(roomId)?.isDirect) {
         navigate(withThreadParam(getDirectRoomPath(roomIdOrAlias, eventId), threadRootId), opts);
         return;
       }
@@ -111,7 +114,6 @@ export const useRoomNavigate = () => {
       navigate,
       spaceSelectedId,
       roomToParents,
-      mDirects,
       developerTools,
       withThreadParam,
       readValue,

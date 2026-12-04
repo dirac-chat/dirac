@@ -10,7 +10,7 @@ import { useRoomSummary } from '../../hooks/useRooms';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { roomAvatarMxc } from '../../state/rooms';
 import { memberName, useMember } from '../../hooks/useMembers';
-import { IRoomCreateContent, StateEvent } from '../../../types/matrix/room';
+import { StateEvent } from '../../../types/matrix/room';
 import { timeDayMonthYear, timeHourMinute } from '../../utils/time';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -35,9 +35,6 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
     ''
   );
   const created = createEvent?.ts;
-  // The last event of the old room, where opening it lands.
-  const prevEventId = (createEvent?.content as IRoomCreateContent | undefined)?.predecessor
-    ?.event_id;
 
   const avatarMxc = roomAvatarMxc(room, direct);
   const { name, topic } = room;
@@ -92,7 +89,7 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
           {typeof prevRoomId === 'string' &&
             (prevRoom?.membership === 'joined' ? (
               <Button
-                onClick={() => navigateRoom(prevRoomId, prevEventId)}
+                onClick={() => navigateRoom(prevRoomId, details.predecessorEventId)}
                 variant="Success"
                 size="300"
                 fill="Soft"

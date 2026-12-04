@@ -99,11 +99,18 @@ export function RoomView({
   // The timeline shows the newest messages, or the surroundings of an event
   // that the newest messages do not reach back to.
   const { navigateRoom } = useRoomNavigate();
-  const [aroundEventId, setAroundEventId] = useState<string>();
   // A thread takes the place of the room's timeline while the address names
   // one, with a composer that writes into it.
   const threadRootId = useSelectedThread();
   const { openThread, clearThread } = useRoomThreadNavigation();
+  const [jump, setJump] = useState<{
+    eventId?: string;
+    threadRootId?: string;
+    targetId?: string;
+  }>({ eventId, threadRootId });
+  const sameRoute = jump.eventId === eventId && jump.threadRootId === threadRootId;
+  if (!sameRoute) setJump({ eventId, threadRootId });
+  const aroundEventId = sameRoute ? jump.targetId : undefined;
   const focus = useMemo<Focus>(() => {
     if (threadRootId) return { t: 'thread', rootId: threadRootId };
     return aroundEventId ? { t: 'event', eventId: aroundEventId } : LIVE;
@@ -113,10 +120,13 @@ export function RoomView({
       // What a thread does not hold is shown in the room.
       if (threadRootId) {
         if (targetId) navigateRoom(roomId, targetId);
+        else if (eventId) {
+          navigateRoom(roomId, undefined, { replace: true, flushSync: true }, threadRootId);
+        }
         return;
       }
       setEditItem(undefined);
-      setAroundEventId(targetId);
+      setJump({ eventId, threadRootId, targetId });
       // Back at the newest messages, the address stops naming an event, or
       // the timeline would go looking for it again. The router applies
       // navigations in a transition; flushing keeps the address and the

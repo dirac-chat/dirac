@@ -2,8 +2,9 @@
 // real homeserver: the UI loaded from Tauri's own origin, login, the room
 // list, a room's history, receiving and sending, a picture and a video served
 // by the backend's `dirac-media` scheme, a range request, sound larger than
-// one range answer played through and seeked, a picture shared from another
-// app, a file that reaches the backend in parts, and an empty file.
+// one range answer played through and seeked, a picture and a text shared
+// from another app, a file that reaches the backend in parts, and an empty
+// file.
 //
 // It needs the app installed and started on a device or emulator that adb
 // sees, with WebView debugging on (a test build, `chat.dirac.dev`, has it; the
@@ -844,6 +845,37 @@ const run = async () => {
     .first()
     .waitFor({ ...PATIENCE, state: 'hidden' });
   await phone.shell(`rm ${bigPath}`);
+
+  // Text shared from another app, such as a link, lands in the composer of
+  // the room picked for it, to be sent from there.
+  const sharedText = `worth a read https://example.org/notes/${Date.now()}`;
+  await phone.shell(
+    `am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT '${sharedText}' -p ${pkg}`
+  );
+  await picker.waitFor(PATIENCE);
+  await page.getByText('Talk', { exact: true }).last().click();
+  const composer = page.locator('[data-editable-name="RoomInput"]');
+  await composer.getByText(sharedText).waitFor(PATIENCE);
+  const editedText = `${sharedText} (edited)`;
+  const sharedEvents = async (text) =>
+    (await friend.latest(talk, 50)).filter(
+      (e) => e.sender === me.userId && e.content?.body === text
+    );
+  await composer.press('Control+End');
+  await page.keyboard.type(' (edited)');
+  await composer.getByText(editedText, { exact: true }).waitFor(PATIENCE);
+  assert.deepEqual(await sharedEvents(sharedText), []);
+  await composer.press('Enter');
+  const sentShare = await eventually(
+    async () => {
+      const events = await sharedEvents(editedText);
+      return events.length > 0 && events;
+    },
+    { timeout: PATIENCE.timeout, every: 500 }
+  );
+  assert.equal(sentShare.length, 1);
+  assert.equal(sentShare[0].content.msgtype, 'm.text');
+  assert.deepEqual(await sharedEvents(sharedText), []);
   // Back to the room list.
   await page.getByRole('button', { name: 'Back' }).first().click();
   await row.waitFor(PATIENCE);
@@ -870,6 +902,9 @@ const run = async () => {
       setTimeout(resolve, 500);
     });
   }
+  // The next send bounds the interval we inspect on the receiving account.
+  assert.equal((await sharedEvents(editedText)).length, 1);
+  assert.deepEqual(await sharedEvents(sharedText), []);
 
   // The account is online for as long as the app is in front. In the
   // background it tells nothing and its sync says offline, so the homeserver

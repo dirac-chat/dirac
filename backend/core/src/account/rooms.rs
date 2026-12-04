@@ -29,8 +29,8 @@ use dirac_protocol::{
 use eyeball_im::VectorDiff;
 use futures_util::{FutureExt, StreamExt, pin_mut, stream};
 use matrix_sdk::{
-    Room, RoomState, latest_events::LatestEventValue, notification_settings::RoomNotificationMode,
-    ruma::OwnedRoomId,
+    Room, RoomMemberships, RoomState, latest_events::LatestEventValue,
+    notification_settings::RoomNotificationMode, room::RoomMember, ruma::OwnedRoomId,
 };
 use serde_json::Value;
 
@@ -178,6 +178,30 @@ fn local_latest(
     }
 }
 
+/// The other person of a direct chat: of the members stored, the one other
+/// than the account who has been joined longest, else the one who has been
+/// a member longest. The account's direct list can name someone who left,
+/// or several people.
+async fn dm_partner(room: &Room) -> Option<String> {
+    let own = room.own_user_id();
+    let oldest = |members: Vec<RoomMember>| {
+        members
+            .into_iter()
+            .filter(|member| member.user_id() != own)
+            .min_by_key(|member| member.event().timestamp().map_or(u64::MAX, u64::from))
+            .map(|member| member.user_id().to_string())
+    };
+    if let Ok(joined) = room.members_no_sync(RoomMemberships::JOIN).await
+        && let Some(partner) = oldest(joined)
+    {
+        return Some(partner);
+    }
+    room.members_no_sync(RoomMemberships::all())
+        .await
+        .ok()
+        .and_then(oldest)
+}
+
 pub(crate) async fn summarize(room: &Room, rules: &Arc<Rules>, book: &Book) -> RoomSummary {
     let info = room.clone_info();
     // Only ever the name the SDK computed. Computing one here would race
@@ -220,6 +244,11 @@ pub(crate) async fn summarize(room: &Room, rules: &Arc<Rules>, book: &Book) -> R
         .map(|t| t.to_string())
         .collect();
     direct_targets.sort();
+    let dm_partner = if is_direct {
+        dm_partner(room).await
+    } else {
+        None
+    };
 
     RoomSummary {
         room_id: room.room_id().to_string(),
@@ -230,6 +259,7 @@ pub(crate) async fn summarize(room: &Room, rules: &Arc<Rules>, book: &Book) -> R
         membership: membership(state),
         is_direct,
         direct_targets,
+        dm_partner,
         is_space: room.is_space(),
         room_type: room.room_type().map(|t| t.to_string()),
         inviter,

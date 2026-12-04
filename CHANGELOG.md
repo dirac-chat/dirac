@@ -68,6 +68,14 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Fixed
 
 - After you sign in, the room list no longer waits while the latest messages of your most recently active rooms load. On some homeservers this held the list back by several seconds, about one sign-in in three.
+- Find Rooms updates its results when you switch between room (`#`), space (`*`), and direct chat (`@`) search. Pressing Enter opens a result only when it matches the current search.
+- Links to messages, including older thread replies and messages in an upgraded room's predecessor, scroll the message into view. Back and Forward restore the selected message within a room.
+- On phones, opening the old or replacement room from Settings closes Settings before going to that room.
+- The Members page in room and space settings shows the room or space members again.
+- Dirac restores each account's last room or event when it starts or when you sign out of another account. Switching accounts keeps unsent drafts and Android shares separate.
+- Room links that name the wrong space or tab open in the room's own section.
+- Find Rooms updates its results when you switch between room (`#`), space (`*`), and direct chat (`@`) search. Pressing Enter opens a result only when it matches the current search, and an open list updates when a room is renamed.
+- If refreshing your display name or avatar fails after a change, Dirac retries automatically.
 - In the desktop app on Linux and in the Android app, signing in again right after signing out no longer fails now and then with a disk error.
 - The Devices screen reads the key backup again when its menu opens, so it no longer offers to restore a backup that another device deleted or replaced. While it reads, or if it cannot, it no longer shows "No backup present on server!" or trust warnings from an earlier read.
 - Once a device is verified, it asks your other devices for the account's keys again later when it could not right away: when it had asked within the last five minutes, when it could not tell whether your account uses a key backup, or when the request could not be saved. An answer to a request it replaced by asking again is still taken if it comes within ten minutes, also after a restart, for the 16 latest such requests. Before, the device went without those keys until it was verified again.

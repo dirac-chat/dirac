@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 11;
+export const PROTOCOL_VERSION = 12;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -1389,7 +1389,11 @@ members: Array<CallMember>, };
 /**
  * The `room` stream: what an open room needs beyond its summary.
  */
-export type RoomDetails = { summary: RoomSummary, altAliases: Array<string>, version?: string, creators: Array<string>, predecessor?: string, historyVisibility?: string, guestAccess?: string,
+export type RoomDetails = { summary: RoomSummary, altAliases: Array<string>, version?: string, creators: Array<string>, predecessor?: string,
+/**
+ * The last event of the predecessor, where its creation event names one.
+ */
+predecessorEventId?: string, historyVisibility?: string, guestAccess?: string,
 /**
  * The content of `m.room.power_levels`, with defaults filled in.
  */
@@ -1437,7 +1441,12 @@ isDirect: boolean,
 /**
  * The users this room is a direct chat with.
  */
-directTargets: Array<string>, isSpace: boolean,
+directTargets: Array<string>,
+/**
+ * For a direct chat, the other person: the member who has been joined
+ * longest, else the one who has been a member longest.
+ */
+dmPartner?: string, isSpace: boolean,
 /**
  * The `type` of the create event, for room types other than spaces.
  */

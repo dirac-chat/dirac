@@ -21,6 +21,7 @@ import { StateEvent } from '../../../../types/matrix/room';
 import { useAccount, useCommand } from '../../../../backend/hooks';
 import { JsonValue } from '../../../../backend/protocol.gen';
 import { useRoomStateContent, useSettingsCreators, useSettingsRoom } from '../settingsRoom';
+import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useCapabilities } from '../../../hooks/useCapabilities';
 import { stopPropagation } from '../../../utils/keyboard';
@@ -170,27 +171,12 @@ export function RoomUpgrade({ permissions, requestClose }: RoomUpgradeProps) {
 
   const canUpgrade = permissions.stateEvent(StateEvent.RoomTombstone, userId);
 
-  const handleOpenRoom = () => {
-    if (replacementRoom) {
+  const openRoom = (roomId: string, eventId?: string) =>
+    navigateAfterModalHistory(() => {
       requestClose();
-      if (summary.isSpace) {
-        navigateSpace(replacementRoom);
-      } else {
-        navigateRoom(replacementRoom);
-      }
-    }
-  };
-
-  const handleOpenOldRoom = () => {
-    if (predecessorRoomId) {
-      requestClose();
-      if (summary.isSpace) {
-        navigateSpace(predecessorRoomId);
-      } else {
-        navigateRoom(predecessorRoomId);
-      }
-    }
-  };
+      if (summary.isSpace) navigateSpace(roomId);
+      else navigateRoom(roomId, eventId);
+    });
 
   const [prompt, setPrompt] = useState(false);
 
@@ -217,7 +203,7 @@ export function RoomUpgrade({ permissions, requestClose }: RoomUpgradeProps) {
                 fill="Soft"
                 outlined
                 radii="300"
-                onClick={handleOpenOldRoom}
+                onClick={() => openRoom(predecessorRoomId, details.predecessorEventId)}
               >
                 <Text size="B300">{summary.isSpace ? 'Old Space' : 'Old Room'}</Text>
               </Button>
@@ -228,7 +214,7 @@ export function RoomUpgrade({ permissions, requestClose }: RoomUpgradeProps) {
                 variant="Success"
                 fill="Solid"
                 radii="300"
-                onClick={handleOpenRoom}
+                onClick={() => openRoom(replacementRoom)}
               >
                 <Text size="B300">{summary.isSpace ? 'Open New Space' : 'Open New Room'}</Text>
               </Button>

@@ -15,11 +15,11 @@ import {
   SettingsTab,
   InboxTab,
   UnverifiedTab,
+  SearchTab,
 } from './sidebar';
 import { CreateTab } from './sidebar/CreateTab';
 import { MessageSearchTab } from './sidebar/MessageSearchTab';
 
-// The search tabs come back as the pages behind them move to the backend.
 export function SidebarNav() {
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -45,6 +45,7 @@ export function SidebarNav() {
             <SidebarStackSeparator />
             <SidebarStack>
               <MessageSearchTab />
+              <SearchTab />
               <UnverifiedTab />
               <InboxTab />
               <SettingsTab />

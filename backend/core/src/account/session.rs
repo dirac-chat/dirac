@@ -12,15 +12,20 @@ use dirac_protocol::{
 };
 use futures_util::{StreamExt, stream::select_all};
 use matrix_sdk::{
-    RoomState,
+    Room, RoomState,
     encryption::{VerificationState, recovery::RecoveryState as SdkRecoveryState},
-    ruma::{OwnedRoomId, RoomId},
+    ruma::{
+        OwnedMxcUri, OwnedRoomId, RoomId,
+        api::client::profile::{AvatarUrl, DisplayName},
+        events::room::member::{MembershipState, SyncRoomMemberEvent},
+    },
     sleep::sleep,
 };
 use matrix_sdk_ui::{
     room_list_service::{RoomListLoadingState, State as RoomListState},
     sync_service::State,
 };
+use tokio::sync::mpsc;
 
 use super::{
     Active, Inner, ledger,
@@ -157,56 +162,153 @@ impl Active {
     }
 }
 
+/// What a room's member event says of the account: its name and picture.
+type Said = (Option<String>, Option<String>);
+
+/// When to ask the homeserver for the account's profile again.
+#[derive(Default)]
+struct ProfileRefresh {
+    /// What each room last said of the account, so that a room repeating
+    /// itself asks for nothing.
+    seen: HashMap<OwnedRoomId, Said>,
+    /// Fetches that failed in a row. While there are any, the profile shown
+    /// may be stale, and any burst asks again.
+    failures: u32,
+}
+
+impl ProfileRefresh {
+    /// Tries after a failed fetch before waiting for the next burst.
+    const RETRIES: u32 = 5;
+
+    /// Whether a burst of the account's member events calls for a fetch: a
+    /// room's value changed, a room first seen names the account otherwise
+    /// than `shown`, or the last fetch failed.
+    fn burst(
+        &mut self,
+        events: impl IntoIterator<Item = (OwnedRoomId, Said)>,
+        shown: &Said,
+    ) -> bool {
+        let mut ask = self.failures > 0;
+        for (room_id, said) in events {
+            let before = self.seen.insert(room_id, said.clone());
+            ask |= match before {
+                Some(before) => before != said,
+                None => &said != shown,
+            };
+        }
+        ask
+    }
+
+    /// Records how a fetch went; on a failure, how long to wait before the
+    /// next try, until the tries run out.
+    fn fetched(&mut self, ok: bool) -> Option<Duration> {
+        if ok {
+            self.failures = 0;
+            return None;
+        }
+        self.failures += 1;
+        (self.failures <= Self::RETRIES).then(|| Duration::from_secs(5 << (self.failures - 1)))
+    }
+}
+
 /// Keeps the account's summary current for as long as it is logged in.
 pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
-    // The profile comes from the server once per run, and then as the syncs
-    // bring changes; the stored copy from the last run is shown until then.
+    // The profile comes from the server at the start of each run, and again
+    // whenever the syncs say it changed; the stored copy from the last run is
+    // shown until then.
     let profile_inner = inner.clone();
     let profile_client = active.client.clone();
     let profile = async move {
         // Listened to before the fetch, so that no change is missed.
         let changes = profile_client.subscribe_to_own_profile().ok();
+        // A change of the profile, made here or on another device, reaches
+        // every joined room as a new member event of the account. Homeservers
+        // that do not send profiles with the sync (MSC4262) say it that way.
+        let (member_events, mut member_changes) = mpsc::unbounded_channel();
+        let own = profile_client.user_id().map(ToOwned::to_owned);
+        let handle =
+            profile_client.add_event_handler(move |event: SyncRoomMemberEvent, room: Room| {
+                if let Some(event) = event.as_original()
+                    && own.as_ref() == Some(&event.state_key)
+                    && event.content.membership == MembershipState::Join
+                {
+                    let _ = member_events.send((
+                        room.room_id().to_owned(),
+                        (
+                            event.content.displayname.clone(),
+                            event.content.avatar_url.as_ref().map(|url| url.to_string()),
+                        ),
+                    ));
+                }
+                std::future::ready(())
+            });
+        let _guard = profile_client.event_handler_drop_guard(handle);
         if let Ok(Some(url)) = profile_client.account().get_cached_avatar_url().await {
             profile_inner.update_summary(|s| s.avatar_url = Some(url.to_string()));
         }
-        match profile_client.account().fetch_user_profile().await {
-            Ok(profile) => {
-                let display_name = profile
-                    .get_static::<matrix_sdk::ruma::api::client::profile::DisplayName>()
-                    .ok()
-                    .flatten();
-                let avatar_url = profile
-                    .get_static::<matrix_sdk::ruma::api::client::profile::AvatarUrl>()
-                    .ok()
-                    .flatten();
-                profile_inner.update_summary(|s| {
-                    s.display_name = display_name;
-                    s.avatar_url = avatar_url.map(|u| u.to_string());
-                });
-            }
-            Err(error) => tracing::debug!(%error, "could not fetch the account's profile"),
-        }
-        // Then every change the syncs bring, made here or on another device,
-        // where the homeserver sends profiles with the sync (MSC4262). The
-        // first value is the stored one, which the fetch has replaced.
-        let Some(changes) = changes else {
-            return;
-        };
-        futures_util::pin_mut!(changes);
-        let _stored = changes.next().await;
-        while let Some(profile) = changes.next().await {
-            let display_name = profile
-                .get_static::<matrix_sdk::ruma::api::client::profile::DisplayName>()
-                .ok()
-                .flatten();
-            let avatar_url = profile
-                .get_static::<matrix_sdk::ruma::api::client::profile::AvatarUrl>()
-                .ok()
-                .flatten();
+        let show = |display_name: Option<String>, avatar_url: Option<OwnedMxcUri>| {
             profile_inner.update_summary(|s| {
                 s.display_name = display_name;
                 s.avatar_url = avatar_url.map(|u| u.to_string());
             });
+        };
+        let fetch = || async {
+            match profile_client.account().fetch_user_profile().await {
+                Ok(profile) => {
+                    show(
+                        profile.get_static::<DisplayName>().ok().flatten(),
+                        profile.get_static::<AvatarUrl>().ok().flatten(),
+                    );
+                    true
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "could not fetch the account's profile");
+                    false
+                }
+            }
+        };
+        let mut refresh = ProfileRefresh::default();
+        let mut retry = refresh.fetched(fetch().await);
+        // Then every change the syncs bring. The first value of the profile
+        // stream is the stored one, which the fetch has replaced.
+        let changes = futures_util::stream::iter(changes)
+            .flatten()
+            .skip(1)
+            .map(Some)
+            .chain(futures_util::stream::pending());
+        futures_util::pin_mut!(changes);
+        loop {
+            let wait = retry;
+            tokio::select! {
+                Some(Some(profile)) = changes.next() => show(
+                    profile.get_static::<DisplayName>().ok().flatten(),
+                    profile.get_static::<AvatarUrl>().ok().flatten(),
+                ),
+                Some(first) = member_changes.recv() => {
+                    // One change comes as a burst, one event per room: one
+                    // fetch covers it. It asks when a room's member event
+                    // changed, or when a room first seen names the account
+                    // otherwise than the app shows it; a room where the
+                    // account goes by a name of its own asks once.
+                    sleep(Duration::from_millis(500)).await;
+                    let shown = profile_inner.summary.get();
+                    let shown = (shown.display_name.clone(), shown.avatar_url.clone());
+                    // Every event of the burst is taken, so that it asks once.
+                    let burst = std::iter::once(first)
+                        .chain(std::iter::from_fn(|| member_changes.try_recv().ok()));
+                    if refresh.burst(burst, &shown) {
+                        retry = refresh.fetched(fetch().await);
+                    }
+                }
+                // A fetch that failed is tried again, a few times.
+                _ = async {
+                    match wait {
+                        Some(delay) => sleep(delay).await,
+                        None => std::future::pending().await,
+                    }
+                } => retry = refresh.fetched(fetch().await),
+                else => return,
+            }
         }
     };
 
@@ -333,6 +435,49 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn said(name: &str) -> Said {
+        (Some(name.to_owned()), None)
+    }
+
+    #[test]
+    fn a_room_repeating_itself_asks_once() {
+        let room: OwnedRoomId = "!deck:example.org".try_into().unwrap();
+        let mut refresh = ProfileRefresh::default();
+        let shown = said("Ann");
+        // First seen naming the account as shown: nothing to ask.
+        assert!(!refresh.burst([(room.clone(), said("Ann"))], &shown));
+        // A new name: ask, then never again for the same value.
+        assert!(refresh.burst([(room.clone(), said("Bea"))], &shown));
+        assert_eq!(refresh.fetched(true), None);
+        assert!(!refresh.burst([(room.clone(), said("Bea"))], &said("Bea")));
+        // A room where the account has its own nickname asks once.
+        let other: OwnedRoomId = "!nook:example.org".try_into().unwrap();
+        assert!(refresh.burst([(other.clone(), said("Captain"))], &said("Bea")));
+        assert!(!refresh.burst([(other, said("Captain"))], &said("Bea")));
+    }
+
+    #[test]
+    fn a_failed_fetch_stays_pending_with_a_bounded_retry() {
+        let room: OwnedRoomId = "!deck:example.org".try_into().unwrap();
+        let mut refresh = ProfileRefresh::default();
+        assert!(refresh.burst([(room.clone(), said("Bea"))], &said("Ann")));
+        // Each failure waits longer, and the tries run out.
+        let delays: Vec<_> = (0..7).map(|_| refresh.fetched(false)).collect();
+        assert_eq!(
+            delays,
+            [5, 10, 20, 40, 80]
+                .map(|s| Some(Duration::from_secs(s)))
+                .into_iter()
+                .chain([None, None])
+                .collect::<Vec<_>>()
+        );
+        // The same member event, brought again by a sync, still asks.
+        assert!(refresh.burst([(room.clone(), said("Bea"))], &said("Ann")));
+        // Once a fetch went through, it does not.
+        assert_eq!(refresh.fetched(true), None);
+        assert!(!refresh.burst([(room, said("Bea"))], &said("Bea")));
+    }
 
     #[test]
     fn an_ended_session_shows_its_sync_stopped() {

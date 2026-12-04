@@ -3050,6 +3050,184 @@ async fn a_recent_room_is_ready_before_it_is_opened() {
     let _ = std::fs::remove_dir_all(&away_dir);
 }
 
+/// The account's own name and picture follow a change made on another
+/// device, without a restart.
+///
+/// The account is the one `a_recent_room_is_ready_before_it_is_opened`
+/// uses, which counts only its own messages: a profile change sends a member
+/// event into every room of the account.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_profile_follows_a_change_made_elsewhere() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 10, "this test needs a tenth account");
+    let account = &accounts[9];
+    let here_dir = data_dir("profile-here");
+    let there_dir = data_dir("profile-there");
+    let here_backend = start(&here_dir).await;
+    let (there_backend, there_host) = start_with_host(&there_dir).await;
+    let mut here = Ui::connect(&here_backend);
+    let mut there = Ui::connect(&there_backend);
+    let judy = login(&mut here, &homeserver, account).await;
+    assert_eq!(login(&mut there, &homeserver, account).await, judy);
+
+    // This device starts again on its stores, as after a restart.
+    drop(here);
+    here_backend.shutdown().await;
+    let here_backend = start(&here_dir).await;
+    let mut here = Ui::connect(&here_backend);
+
+    // A room, so that the change has somewhere to show, made just before the
+    // change: this device may first hear of the room with the new name.
+    let summaries = here.subscribe::<p::Accounts>(None, Empty {}).await;
+    there
+        .request::<p::RoomCreate>(
+            Some(&judy),
+            CreateRoomParams {
+                request: json!({ "name": "Masthead" }),
+            },
+        )
+        .await;
+
+    // A new name on the other device.
+    let name = format!("Judy {}", dirac_core::util::random_id());
+    there
+        .request::<p::ProfileSetDisplayName>(
+            Some(&judy),
+            SetDisplayNameParams {
+                display_name: name.clone(),
+            },
+        )
+        .await;
+    here.wait(summaries, "the name set elsewhere", |r| {
+        (r.keyed.get(&judy)?["displayName"] == name.as_str()).then_some(())
+    })
+    .await;
+
+    // And a picture.
+    there_host.put_file("face", b"not really a face".to_vec());
+    let picture = there
+        .request::<p::MediaUpload>(
+            Some(&judy),
+            UploadParams {
+                file: FileRef {
+                    id: "face".to_owned(),
+                },
+                mime_type: "image/png".to_owned(),
+                progress: None,
+            },
+        )
+        .await;
+    there
+        .request::<p::ProfileSetAvatar>(
+            Some(&judy),
+            SetAvatarParams {
+                url: Some(picture.url.clone()),
+            },
+        )
+        .await;
+    here.wait(summaries, "the picture set elsewhere", |r| {
+        let summary = r.keyed.get(&judy)?;
+        (summary["avatarUrl"] == picture.url.as_str() && summary["displayName"] == name.as_str())
+            .then_some(())
+    })
+    .await;
+
+    drop(here);
+    drop(there);
+    here_backend.shutdown().await;
+    there_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&here_dir);
+    let _ = std::fs::remove_dir_all(&there_dir);
+}
+
+/// A direct chat names the person it is with: the member who has been in it
+/// longest, also when `m.direct` lists somebody else for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_chat_names_the_member_it_is_with() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 6, "this test needs six accounts");
+    let friend_dir = data_dir("partner-friend");
+    let friend_backend = start(&friend_dir).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[3]).await;
+    let dir = data_dir("partner");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    // The unread suite writes its own complete m.direct on account 2.
+    let me = login(&mut ui, &homeserver, &accounts[5]).await;
+    let server = me.split_once(':').expect("a user ID has a server").1;
+    let invited = match accounts[4].user.strip_prefix('@') {
+        Some(_) => accounts[4].user.clone(),
+        None => format!("@{}:{server}", accounts[4].user),
+    };
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+
+    // The friend starts a chat with this account and somebody who never
+    // answers, and `m.direct` lists only that somebody for it.
+    let chat = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({
+                    "is_direct": true,
+                    "invite": [me, invited],
+                    "preset": "private_chat",
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the invitation", |r| r.keyed.get(&chat).map(|_| ()))
+        .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: chat.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    ui.request::<p::AccountSetData>(
+        Some(&me),
+        p::rooms::SetAccountDataParams {
+            event_type: "m.direct".to_owned(),
+            content: json!({ invited.clone(): [chat.clone()] }),
+            room_id: None,
+        },
+    )
+    .await;
+    // The direct list names the one who never joined (the SDK may add the
+    // inviter beside it); the partner is the friend, who is in the chat.
+    let mapped_target = json!(invited);
+    ui.wait(
+        rooms,
+        "the joined member to be the direct chat's partner",
+        |r| {
+            let room = r.keyed.get(&chat)?;
+            let targets = room["directTargets"].as_array()?;
+            (room["isDirect"] == true
+                && room["membership"] == "joined"
+                && targets.contains(&mapped_target)
+                && room["dmPartner"] == friend.as_str())
+            .then_some(())
+        },
+    )
+    .await;
+
+    drop(ui);
+    drop(there);
+    backend.shutdown().await;
+    friend_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&friend_dir);
+}
+
 /// State of a type the sync does not carry, such as an emoji pack, is asked
 /// of the homeserver when somebody wants it.
 #[tokio::test(flavor = "multi_thread")]
@@ -3147,6 +3325,162 @@ async fn state_the_sync_leaves_out_is_fetched() {
     .await;
     ui.wait(packs, "the pack's new name", |r| {
         (r.keyed.get("cats")?["content"]["pack"]["display_name"] == "Big cats").then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An upgraded room names the room it replaces, and the event it was
+/// replaced at where the homeserver says which, so that the old room can be
+/// opened there. The test homeservers no longer write that event (the spec
+/// keeps it only for older clients), but rooms upgraded by older ones carry
+/// it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgraded_room_points_at_where_the_old_one_ended() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 6, "this test needs six accounts");
+    let dir = data_dir("upgrade");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let frank = login(&mut ui, &homeserver, &accounts[5]).await;
+
+    let old = ui
+        .request::<p::RoomCreate>(
+            Some(&frank),
+            CreateRoomParams {
+                request: json!({ "name": "Workbench" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&frank), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&old).map(|_| ()))
+        .await;
+    let last_word = ui
+        .request::<p::RawRequest>(
+            Some(&frank),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{old}/send/m.room.message/upgrade-{}",
+                    dirac_core::util::random_id()
+                ),
+                query: None,
+                body: Some(json!({ "msgtype": "m.text", "body": "the last word" })),
+            },
+        )
+        .await["event_id"]
+        .as_str()
+        .expect("the message's event")
+        .to_owned();
+
+    // Upgraded to the homeserver's default version.
+    let capabilities = raw_get(
+        &mut ui,
+        &frank,
+        "/_matrix/client/v3/capabilities".to_owned(),
+    )
+    .await;
+    let version = capabilities["capabilities"]["m.room_versions"]["default"]
+        .as_str()
+        .unwrap_or("10")
+        .to_owned();
+    let upgraded = ui
+        .request::<p::RawRequest>(
+            Some(&frank),
+            RawRequestParams {
+                method: "POST".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{old}/upgrade"),
+                query: None,
+                body: Some(json!({ "new_version": version })),
+            },
+        )
+        .await;
+    let new = upgraded["replacement_room"]
+        .as_str()
+        .expect("the new room")
+        .to_owned();
+    ui.wait(rooms, "the new room", |r| {
+        (r.keyed.get(&new)?["membership"] == "joined").then_some(())
+    })
+    .await;
+
+    // What the new room's creation event says, from the homeserver itself.
+    let create = raw_get(
+        &mut ui,
+        &frank,
+        format!("/_matrix/client/v3/rooms/{new}/state/m.room.create/"),
+    )
+    .await;
+    assert_eq!(create["predecessor"]["room_id"], old.as_str(), "{create}");
+    let written = create["predecessor"]["event_id"]
+        .as_str()
+        .map(str::to_owned);
+    eprintln!("the homeserver names the old room's last event: {written:?}");
+    if let Some(event_id) = &written {
+        let event = raw_get(
+            &mut ui,
+            &frank,
+            format!("/_matrix/client/v3/rooms/{old}/event/{event_id}"),
+        )
+        .await;
+        assert_eq!(event["room_id"], old.as_str(), "{event}");
+    }
+
+    // The details of the new room say the same.
+    let details = ui
+        .subscribe::<p::RoomStream>(
+            Some(&frank),
+            RoomParams {
+                room_id: new.clone(),
+            },
+        )
+        .await;
+    ui.wait(details, "the old room and its last event", |r| {
+        (r.value["predecessor"] == old.as_str()
+            && r.value["predecessorEventId"].as_str().map(str::to_owned) == written)
+            .then_some(())
+    })
+    .await;
+
+    // A room whose creation event names the old room's last event, as older
+    // homeservers wrote it when they upgraded a room.
+    let continued = ui
+        .request::<p::RoomCreate>(
+            Some(&frank),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Workbench, continued",
+                    "creation_content": {
+                        "predecessor": { "room_id": old, "event_id": last_word },
+                    },
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the continued room", |r| {
+        r.keyed.get(&continued).map(|_| ())
+    })
+    .await;
+    let details = ui
+        .subscribe::<p::RoomStream>(
+            Some(&frank),
+            RoomParams {
+                room_id: continued.clone(),
+            },
+        )
+        .await;
+    ui.wait(details, "the old room's last word", |r| {
+        (r.value["predecessor"] == old.as_str()
+            && r.value["predecessorEventId"] == last_word.as_str())
+        .then_some(())
     })
     .await;
 

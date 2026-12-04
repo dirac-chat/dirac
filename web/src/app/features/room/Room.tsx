@@ -1,7 +1,7 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Box, Icon, Icons, Line, Spinner, Text, config } from 'folds';
 import { useAtomValue } from 'jotai';
-import { useParams } from 'react-router-dom';
+import { Navigate, useParams } from 'react-router-dom';
 import { isKeyHotkey } from 'is-hotkey';
 import { RoomView } from './RoomView';
 import { MembersDrawer } from './MembersDrawer';
@@ -12,12 +12,12 @@ import { useKeyDown } from '../../hooks/useKeyDown';
 import { PanelErrorBoundary } from '../../components/error-boundary';
 import { Page, PageHeader } from '../../components/page';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
-import { useRoomSummary } from '../../hooks/useRooms';
+import { useRooms, useRoomSummary } from '../../hooks/useRooms';
 import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
 import { useCallEmbed } from '../../hooks/useCallEmbed';
 import { callChatAtom } from '../../state/callEmbed';
-import { isCallRoom } from '../../state/rooms';
-import { StateEvent } from '../../../types/matrix/room';
+import { aliasOrRoomId, allParents, isCallRoom, roomToParentsOf } from '../../state/rooms';
+import { RoomToParents, StateEvent } from '../../../types/matrix/room';
 import { CallView } from '../call/CallView';
 import { CallChatView } from './CallChatView';
 import { RoomViewHeader } from './RoomViewHeader';
@@ -29,6 +29,11 @@ import { BackRouteHandler } from '../../components/BackRouteHandler';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { JoinBeforeNavigate } from '../join-before-navigate';
 import { useSearchParamsViaServers } from '../../hooks/router/useSearchParamsViaServers';
+import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
+import { useSelectedThread } from '../../hooks/router/useSelectedThread';
+import { useRoomNavigate } from '../../hooks/useRoomNavigate';
+import { useAccount, useStreamItems, useStreamStatus } from '../../../backend/hooks';
+import { getSpacePath } from '../../pages/pathUtils';
 
 /** Shown in place of a room that cannot be shown: its name and why. */
 function RoomNotice({ title, children }: { title: string; children: React.ReactNode }) {
@@ -198,11 +203,35 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
 }
 
 /** The room the address of the page names. */
-export function Room() {
+function CanonicalRoom({
+  roomId,
+  eventId,
+  parents,
+}: {
+  roomId: string;
+  eventId?: string;
+  parents: RoomToParents;
+}) {
+  const thread = useSelectedThread();
+  const { navigateRoom } = useRoomNavigate(parents);
+  useEffect(() => {
+    navigateRoom(roomId, eventId, { replace: true }, thread);
+  }, [roomId, eventId, thread, navigateRoom]);
+  return null;
+}
+
+export function Room({ scope }: { scope: 'home' | 'direct' | 'space' }) {
   const { roomIdOrAlias, eventId } = useParams();
   const viaServers = useSearchParamsViaServers();
   const roomId = useSelectedRoom();
   const room = useRoomSummary(roomId ?? '');
+  const rooms = useRooms();
+  const spaceId = useSpaceIdOptionally();
+  const account = useAccount();
+  const spaces = useStreamItems('spaces', {}, account);
+  const spacesStatus = useStreamStatus('spaces', {}, account);
+  const parents = useMemo(() => roomToParentsOf(spaces), [spaces]);
+  const [developerTools] = useSetting(settingsAtom, 'developerTools');
 
   if (!room || room.membership !== 'joined') {
     // A room the account is not in: its public summary, and a way in.
@@ -215,6 +244,19 @@ export function Room() {
       />
     );
   }
+
+  const viewSpaceTimeline = developerTools && scope === 'space' && room.roomId === spaceId;
+  if (room.isSpace && !viewSpaceTimeline) {
+    return <Navigate to={getSpacePath(aliasOrRoomId(rooms, room.roomId))} replace />;
+  }
+  // A restored address can arrive before the first space snapshot.
+  if (spacesStatus === 'loading') return null;
+  const inSection =
+    (scope === 'home' && !room.isDirect && !parents.has(room.roomId)) ||
+    (scope === 'direct' && room.isDirect) ||
+    (scope === 'space' &&
+      (viewSpaceTimeline || (spaceId && allParents(parents, room.roomId).has(spaceId))));
+  if (!inSection) return <CanonicalRoom roomId={room.roomId} eventId={eventId} parents={parents} />;
 
   return (
     <PanelErrorBoundary label="Room" resetKeys={[roomId]}>
