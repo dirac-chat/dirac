@@ -109,7 +109,7 @@ const run = async (context, page) => {
   // A message from someone else marks the room unread; reading it from the
   // row's menu clears that again.
   await friend.join(lounge);
-  await friend.send(lounge, 'anyone here?');
+  const greeting = await friend.send(lounge, 'anyone here?');
   await page.locator(`[data-room-id="${lounge}"][data-highlight="true"]`).waitFor(PATIENCE);
   await row(page, lounge).hover();
   await row(page, lounge).getByRole('button', { name: 'Room options' }).click();
@@ -130,6 +130,20 @@ const run = async (context, page) => {
   await row(page, bench).getByText('Bench').waitFor(PATIENCE);
   await page.goto(`${base}/#/direct/`);
   await row(page, chat).waitFor(PATIENCE);
+
+  // Old links can name the wrong section. The event stays selected as the
+  // room opens under the correct section.
+  const loungePath = `${encodeURIComponent(lounge)}/${encodeURIComponent(greeting)}`;
+  for (const section of ['direct', encodeURIComponent(space)]) {
+    await page.goto(`${base}/#/${section}/${loungePath}`);
+    await page.waitForURL(`${base}/#/home/${loungePath}`, PATIENCE);
+    await page.getByTestId('timeline').getByText('anyone here?').waitFor(PATIENCE);
+  }
+  await page.goto(`${base}/#/home/${encodeURIComponent(bench)}/`);
+  await page.waitForURL(
+    `${base}/#/${encodeURIComponent(space)}/${encodeURIComponent(bench)}`,
+    PATIENCE
+  );
 
   // Find Rooms, from the sidebar or with Ctrl+K, finds rooms, spaces and
   // direct chats by name, narrows to one kind with a prefix, and opens what
@@ -169,38 +183,62 @@ const run = async (context, page) => {
   await finder.fill(`@${friend.userId.slice(1).split(':')[0]}`);
   await found(chat).waitFor(PATIENCE);
   assert.equal(await found(lounge).count(), 0);
+  await finder.fill('#common room');
+  await page.getByText('No rooms matched "common room".', { exact: true }).waitFor(PATIENCE);
+  await me.setState(lounge, 'm.room.name', '', { name: 'Common room' });
+  await found(lounge).getByText('Common room', { exact: true }).waitFor(PATIENCE);
+  await me.setState(lounge, 'm.room.name', '', { name: 'Lounge, renamed' });
+  await page.getByText('No rooms matched "common room".', { exact: true }).waitFor(PATIENCE);
+
+  // A direct mapping can outlive its member. An empty chat falls back to
+  // the signed-in user for Find Rooms, even with a stale mapping.
+  const solo = await me.createRoom({ name: 'Solo room' });
+  await me.setAccountData('m.direct', { [friend.userId]: [chat, solo] });
+  const username = (userId) => userId.slice(1).split(':')[0];
+  await finder.fill(`@${username(me.userId)}`);
+  await found(solo).waitFor(PATIENCE);
+  await finder.fill(`@${username(friend.userId)}`);
+  await found(chat).waitFor(PATIENCE);
+  assert.equal(await found(solo).count(), 0);
+  await page.keyboard.press('Control+k');
+  await finder.waitFor({ state: 'detached' });
+  await page.goto(`${base}/#/${encodeURIComponent(space)}/${encodeURIComponent(bench)}/`);
+  await page.getByTestId('room-title').getByText('Bench').waitFor(PATIENCE);
+  await page.keyboard.press('Control+k');
   // A query is searched in the kind its prefix names, also when the prefix
   // comes or changes with it: no direct chat is called "lounge", so nothing
   // is offered, and Enter opens nothing.
   await finder.fill('lounge');
   await found(lounge).waitFor(PATIENCE);
-  await finder.fill('@lounge');
-  await found(lounge).waitFor({ state: 'detached', ...PATIENCE });
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-  assert.equal(await page.locator('[data-focus-index]').count(), 0);
   const before = page.url();
-  await finder.press('Enter');
-  await new Promise((resolve) => setTimeout(resolve, 1000));
+  await finder.evaluate((input) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '@lounge');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  });
+  await page.getByText('No rooms matched "lounge".', { exact: true }).waitFor(PATIENCE);
+  assert.equal(await found(lounge).count(), 0);
   assert.equal(page.url(), before);
   await finder.waitFor();
   // The hotkey closes it again.
   await page.keyboard.press('Control+k');
   await finder.waitFor({ state: 'detached' });
 
-  // A reload restores the session without a login, with the lists in place.
-  await page.goto(`${base}/#/home/`);
-  await page.reload();
+  // An app launched at root restores the account's room and event, even
+  // when an old installation left an unowned destination behind.
+  await page.goto(`${base}/#/home/${loungePath}`);
+  await page.getByTestId('timeline').getByText('anyone here?').waitFor(PATIENCE);
+  await page.evaluate(() => localStorage.setItem('last_active_path', '/home/'));
+  const second = await context.newPage();
+  await second.goto(`${base}/`);
+  await second.waitForURL(`${base}/#/home/${loungePath}`, PATIENCE);
+  await second.getByTestId('timeline').getByText('anyone here?').waitFor(PATIENCE);
+  await second.close();
   await row(page, lounge).getByText('Lounge, renamed').waitFor(PATIENCE);
 
   // The login page sends a logged-in user back to the client.
   await page.goto(loginUrl);
   await page.waitForURL(/#\/home\//);
-
-  // A second tab is logged in as well.
-  const second = await context.newPage();
-  await second.goto(`${base}/`);
-  await row(second, lounge).waitFor(PATIENCE);
-  await second.close();
 
   // A message in a room of a space makes the room unread; the space's menu
   // marks every room in it as read, and closes once they all are.
@@ -233,11 +271,19 @@ const run = async (context, page) => {
   // login starts on stores of its own, not on the ones the logout left.
   await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
   await fillLogin(page, accounts[0].user, accounts[0].password);
-  await row(page, lounge).waitFor(PATIENCE);
+  const composer = page.locator('[data-editable-name="RoomInput"]');
+  await row(page, lounge).click(PATIENCE);
+  await composer.fill('Private draft for the first account');
+  await page.evaluate(() => {
+    document.documentElement.dataset.accountSwitch = 'same';
+  });
   await logOut();
   await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
   await fillLogin(page, accounts[1].user, accounts[1].password);
-  await row(page, lounge).waitFor(PATIENCE);
+  await row(page, lounge).click(PATIENCE);
+  await composer.waitFor(PATIENCE);
+  assert.equal(await page.locator('html').getAttribute('data-account-switch'), 'same');
+  assert.ok(!(await composer.innerText()).includes('Private draft for the first account'));
   await logOut();
 
   assert.deepEqual(errors, []);

@@ -28,10 +28,9 @@ import React, {
 } from 'react';
 import { isKeyHotkey } from 'is-hotkey';
 import { useAtom, useAtomValue } from 'jotai';
-import { useRooms } from '../../hooks/useRooms';
 import { normalize } from '../../utils/AsyncSearch';
 import { guessBestParent } from '../../utils/bestParent';
-import { useAccount, useReplica } from '../../../backend/hooks';
+import { useAccount, useReplica, useStreamItems } from '../../../backend/hooks';
 import { ValueStore } from '../../../backend/replica';
 import { RoomDetails } from '../../../backend/protocol.gen';
 import { useMediaUrl } from '../../hooks/useMediaClient';
@@ -93,15 +92,6 @@ const useTopActiveRooms = (
     }
     return [...rooms, ...directs].sort(byActivity(summaries)).slice(0, 20);
   }, [rooms, directs, spaces, searchRoomType, summaries]);
-
-/**
- * The other person of a direct chat: the one who has been in it longest, as
- * the backend works it out, else the first the account's direct list names.
- */
-const getDmUserId = (summaries: RoomSummaries, roomId: string): string | undefined => {
-  const summary = summaries.get(roomId);
-  return summary?.dmPartner ?? summary?.directTargets[0];
-};
 
 /**
  * The details of some rooms, kept current while they are listed: what the
@@ -223,16 +213,20 @@ export function SearchContent({
   filterRoom,
   inputRef,
 }: SearchContentProps) {
-  const summaries = useRooms();
+  const account = useAccount();
+  const roomSummaries = useStreamItems('rooms', {}, account);
+  const summaries = useMemo<RoomSummaries>(() => {
+    const byId = new Map(roomSummaries.map((room) => [room.roomId, room]));
+    return { get: (roomId) => byId.get(roomId), all: () => roomSummaries };
+  }, [roomSummaries]);
   const mediaUrl = useMediaUrl();
   const scrollRef = useRef<HTMLDivElement>(null);
   const { navigateRoom, navigateSpace } = useRoomNavigate();
   const roomToUnread = useAtomValue(roomToUnreadAtom);
 
-  const [searchRoomType, setSearchRoomType] = useState<SearchRoomType>();
-  // What is typed after the prefix. It is searched in the list the prefix
-  // names, also when the prefix changes along with it.
-  const [query, setQuery] = useState('');
+  const [input, setInput] = useState('');
+  const searchRoomType = getSearchPrefixToRoomType(input[0]);
+  const query = searchRoomType ? input.slice(1) : input;
 
   const getRoom = useCallback((roomId: string) => summaries.get(roomId), [summaries]);
 
@@ -266,13 +260,13 @@ export function SearchContent({
     (roomId: string) => {
       const roomName = getRoom(roomId)?.name ?? roomId;
       if (mDirects.has(roomId)) {
-        const targetUserId = getDmUserId(summaries, roomId);
+        const targetUserId = getRoom(roomId)?.dmPartner ?? account;
         const targetUsername = targetUserId && getMxIdLocalPart(targetUserId);
         if (targetUsername) return [roomName, targetUsername];
       }
       return roomName;
     },
-    [getRoom, mDirects, summaries]
+    [account, getRoom, mDirects]
   );
 
   const [result, search, resetSearch] = useAsyncSearch(targetRooms, getTargetStr, SEARCH_OPTIONS);
@@ -325,23 +319,15 @@ export function SearchContent({
   const handleInputChange: ChangeEventHandler<HTMLInputElement> = (evt) => {
     listFocus.reset();
 
-    const target = evt.currentTarget;
-    let value = target.value.trim();
-    const prefix = value.match(/^[#@*]/)?.[0];
-    const searchType = typeof prefix === 'string' && getSearchPrefixToRoomType(prefix);
-    if (searchType) {
-      value = value.slice(1);
-      setSearchRoomType(searchType);
-    } else {
-      setSearchRoomType(undefined);
-    }
-    setQuery(value);
+    setInput(evt.currentTarget.value.trim());
   };
 
   const handleInputKeyDown: KeyboardEventHandler<HTMLInputElement> = (evt) => {
     const roomId = roomsToRender[listFocus.index];
-    if (isKeyHotkey('enter', evt) && roomId) {
-      openRoomId(roomId, spaces.includes(roomId));
+    if (isKeyHotkey('enter', evt)) {
+      if (roomId && evt.currentTarget.value.trim() === input) {
+        openRoomId(roomId, spaces.includes(roomId));
+      }
       return;
     }
     if (isKeyHotkey('arrowdown', evt)) {
@@ -423,7 +409,7 @@ export function SearchContent({
                 if (!room) return null;
 
                 const dm = mDirects.has(roomId);
-                const dmUserId = dm && getDmUserId(summaries, roomId);
+                const dmUserId = dm && (room.dmPartner ?? account);
                 const dmUsername = dmUserId && getMxIdLocalPart(dmUserId);
                 const dmUserServer = dmUserId && getMxIdServer(dmUserId);
 
