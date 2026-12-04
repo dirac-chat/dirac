@@ -423,6 +423,8 @@ type NewKeyDialogProps = {
   reset?: boolean;
   /** Said after a failure that leaves the new key waiting. */
   retry: string;
+  /** The key was shown before, in another window or earlier here. */
+  shownBefore?: boolean;
 };
 /**
  * Shows a new Recovery Key. A key that waits beside the one in use, with a
@@ -438,6 +440,7 @@ function NewKeyDialog({
   offerDrop,
   reset,
   retry,
+  shownBefore,
 }: NewKeyDialogProps) {
   const command = useCommand();
   const { change } = recoveryKey;
@@ -464,6 +467,21 @@ function NewKeyDialog({
   const failed =
     (keepState.status === AsyncStatus.Error && keepState.error) ||
     (dropState.status === AsyncStatus.Error && dropState.error);
+  // Another window saved this key, which is the one in use now.
+  if (failed && failed instanceof BackendError && failed.code === 'conflict') {
+    return (
+      <RecoveryDialog title={title} onClose={onClose} testId={testId} phase={phase}>
+        <Box direction="Column" gap="400">
+          <Text size="T300" data-testid="recovery-key-kept-elsewhere">
+            {failed.message}
+          </Text>
+          <Button onClick={onClose} variant="Secondary" fill="Soft">
+            <Text size="B400">Close</Text>
+          </Button>
+        </Box>
+      </RecoveryDialog>
+    );
+  }
   if (failed && keyChangeReplaced(failed)) {
     return (
       <RecoveryDialog title={title} onClose={onClose} testId={testId} phase={phase}>
@@ -481,7 +499,14 @@ function NewKeyDialog({
   }
   if (discarding && change && !failed) {
     return (
-      <RecoveryDialog title={title} testId={testId} phase="discard">
+      // While the key is discarded, closing leaves it to finish: the key
+      // waits, or is gone, as the backend decides.
+      <RecoveryDialog
+        title={title}
+        testId={testId}
+        phase="discard"
+        onClose={finishing ? onClose : undefined}
+      >
         <Box direction="Column" gap="400">
           <Text size="T300">
             Discard the new <b>Recovery Key</b>? Your old Recovery Key then keeps working for your
@@ -511,16 +536,28 @@ function NewKeyDialog({
   let cancel: (() => void) | undefined;
   if (change && reset) cancel = () => setDiscarding(true);
   else if (change && offerDrop) cancel = () => drop().catch(() => undefined);
-  // The key is gone once the dialog closes, so only the buttons close it. A
+  // The key is gone once the dialog closes, so only the buttons close it,
+  // until the user said it is saved: what follows goes on when it closes. A
   // reset's key waits, and Settings shows it again.
+  let notice: string | undefined;
+  if (reset && change) {
+    notice = shownBefore
+      ? `This key was shown before, in another window or before a restart: save it if you have not. ${RESET_KEY_NOTICE}`
+      : RESET_KEY_NOTICE;
+  }
   return (
-    <RecoveryDialog title={title} testId={testId} phase={phase}>
+    <RecoveryDialog
+      title={title}
+      testId={testId}
+      phase={phase}
+      onClose={finishing ? onClose : undefined}
+    >
       <RecoveryKeyDisplay
         recoveryKey={recoveryKey.recoveryKey}
         onDone={() => keep().catch(() => undefined)}
         onCancel={cancel}
         cancelLabel={reset ? 'Discard the New Key' : undefined}
-        notice={reset && change ? RESET_KEY_NOTICE : undefined}
+        notice={notice}
         onLater={reset && change ? onClose : undefined}
         saving={finishing}
         error={
@@ -633,6 +670,13 @@ export function FinishReset({ onClose }: FinishResetProps) {
   useEffect(() => {
     load().catch(() => undefined);
   }, [load]);
+  // Once a read failed, its dialog stays while the key is read again: a
+  // dialog that goes while it can be closed counts as closed.
+  const [failedOnce, setFailedOnce] = useState(false);
+  useEffect(() => {
+    if (state.status === AsyncStatus.Error) setFailedOnce(true);
+  }, [state]);
+  const reading = state.status === AsyncStatus.Loading;
 
   if (state.status === AsyncStatus.Success && state.data.key) {
     return (
@@ -643,11 +687,43 @@ export function FinishReset({ onClose }: FinishResetProps) {
         recoveryKey={state.data.key}
         onClose={onClose}
         reset
+        shownBefore
         retry="The new key is not in place yet; try again."
       />
     );
   }
-  if (state.status === AsyncStatus.Success || state.status === AsyncStatus.Error) {
+  // A key that could not be read may still be waiting: none is made
+  // until it is read.
+  if (state.status === AsyncStatus.Error || (failedOnce && reading)) {
+    return (
+      <RecoveryDialog
+        title="Finish Setting Up Recovery"
+        onClose={reading ? undefined : onClose}
+        testId="finish-reset"
+      >
+        <Box direction="Column" gap="400">
+          {state.status === AsyncStatus.Error && (
+            <Text size="T200" style={{ color: color.Critical.Main }}>
+              <b>
+                {state.error instanceof Error ? state.error.message : 'Unexpected Error!'} Try
+                again.
+              </b>
+            </Text>
+          )}
+          <Button
+            variant="Secondary"
+            fill="Soft"
+            disabled={reading}
+            before={reading && <Spinner size="200" variant="Secondary" fill="Soft" />}
+            onClick={() => load().catch(() => undefined)}
+          >
+            <Text size="B400">Try Again</Text>
+          </Button>
+        </Box>
+      </RecoveryDialog>
+    );
+  }
+  if (state.status === AsyncStatus.Success) {
     return <SetUpRecovery onClose={onClose} />;
   }
   return null;

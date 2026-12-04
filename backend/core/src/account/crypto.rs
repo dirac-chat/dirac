@@ -295,7 +295,7 @@ pub(super) async fn reset_progress_task(active: Arc<Active>) {
 impl Active {
     /// The ID of the account's default recovery key, as the homeserver has
     /// it.
-    async fn default_recovery_key(&self) -> Result<Option<String>> {
+    pub(super) async fn default_recovery_key(&self) -> Result<Option<String>> {
         let raw = self
             .client
             .encryption()

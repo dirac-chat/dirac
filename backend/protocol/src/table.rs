@@ -461,7 +461,9 @@ commands! {
     "crypto.keepRecoveryKey" => CryptoKeepRecoveryKey(KeyChangeParams) -> (), Account;
     /// Drops the key of the change `crypto.changeRecoveryKey` returned; the
     /// key in use stays. Fails `not_found` as `crypto.keepRecoveryKey` does:
-    /// the key in use may then be the one another change brought.
+    /// the key in use may then be the one another change brought; and
+    /// `conflict` when another window kept this key, which is the one in use
+    /// then. `crypto.keepRecoveryKey` of a key kept already succeeds.
     "crypto.dropRecoveryKey" => CryptoDropRecoveryKey(KeyChangeParams) -> (), Account;
     /// The homeserver's key backup, read once, for the user to confirm
     /// deleting it with `crypto.deleteBackup`.

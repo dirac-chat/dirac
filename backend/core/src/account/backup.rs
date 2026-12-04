@@ -3,7 +3,7 @@
 //! recovery a new key.
 
 use dirac_protocol::{
-    BackendError,
+    BackendError, ErrorCode,
     crypto::{
         BackupDeletion, BackupDeletionPlan, BackupInfo, BackupToDelete, EnableRecoveryParams,
         KeyBackup, KeyBackupState, KeyChangeParams, RecoverParams, RecoveryKey, RestoreProgress,
@@ -280,6 +280,10 @@ impl Active {
         if let Some(reset) = self.reset_waiting_for(&params.change).await? {
             return self.acknowledge_reset(reset, &params.change).await;
         }
+        // Kept already, in another window.
+        if self.default_recovery_key().await?.as_deref() == Some(params.change.as_str()) {
+            return Ok(());
+        }
         self.client
             .encryption()
             .recovery()
@@ -292,6 +296,13 @@ impl Active {
     /// reset stays recorded: its recovery is still to be set up.
     pub(super) async fn drop_recovery_key(&self, params: KeyChangeParams) -> Result<()> {
         let _resetting = self.resetting.lock().await;
+        if self.default_recovery_key().await?.as_deref() == Some(params.change.as_str()) {
+            return Err(BackendError::new(
+                ErrorCode::Conflict,
+                "This Recovery Key was saved in another window, and is the one in use now: keep \
+                 the copy you saved.",
+            ));
+        }
         let reset = self.reset_waiting_for(&params.change).await?;
         self.client
             .encryption()

@@ -2139,14 +2139,16 @@ async fn recovery_and_backup_are_managed(
     recover(ui, passphrase.trim())
         .await
         .expect_err("the passphrase is not trimmed");
-    // Keeping it again, as after an answer that was lost, finds it kept.
+    // Keeping it again, as after an answer that was lost, finds it kept;
+    // dropping it, as a window that showed it too would, is refused: it is
+    // the key in use.
     ui.request::<p::CryptoKeepRecoveryKey>(Some(account), kept.clone())
         .await;
     let refused = ui
         .try_request::<p::CryptoDropRecoveryKey>(Some(account), kept)
         .await
-        .expect_err("no new key is waiting");
-    assert_eq!(refused.code, ErrorCode::NotFound, "{refused:?}");
+        .expect_err("the kept key is in use");
+    assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
     assert_eq!(
         backup_and_recovery(ui, account).await.0,
         json!(version),
