@@ -318,8 +318,6 @@ async fn scan(cache: &RoomEventCache, me: &str) -> Scan {
 struct Found {
     id: OwnedEventId,
     root: Option<OwnedEventId>,
-    /// Its place among the events held, 0 the newest.
-    at: usize,
     ts: u64,
     counts: Counts,
     revision: Option<OwnedEventId>,
@@ -444,7 +442,6 @@ async fn walk(
                 Tallied::Counts(counts) if !replacement => walk.found.push(Found {
                     id: id.to_owned(),
                     root,
-                    at,
                     ts: peek.origin_server_ts.unwrap_or_default(),
                     counts,
                     revision: revision.map(|r| r.id.clone()),
@@ -463,9 +460,6 @@ async fn walk(
 /// A count's view of one unread message, for the unknown counts.
 struct Held {
     root: Option<OwnedEventId>,
-    /// Its place among the events held, `None` when it is no longer held
-    /// (older than all of them).
-    at: Option<usize>,
     encrypted: bool,
     pushed: Counts,
 }
@@ -902,7 +896,6 @@ impl Book {
                 },
                 Held {
                     root: candidate.root.clone(),
-                    at: None,
                     encrypted,
                     pushed,
                 },
@@ -927,7 +920,6 @@ impl Book {
                 },
                 Held {
                     root: found.root.clone(),
-                    at: Some(found.at),
                     encrypted: found.encrypted,
                     pushed: found.pushed,
                 },
@@ -1029,7 +1021,13 @@ impl Book {
                 .is_some_and(|head| walk.at.contains_key(head))
                 && sample.agrees(&reads.slots)
         });
-        if needs && (!agrees || sample.as_ref().is_some_and(|s| s.sliding != sliding)) {
+        // Sampled again when it no longer agrees, or when something newer
+        // than its newest event is held (Synapse's sliding sync counts are
+        // placeholders that never move) or the running sync's counts moved.
+        let stale = sample
+            .as_ref()
+            .is_some_and(|s| s.head != walk.newest || s.sliding != sliding);
+        if needs && (!agrees || stale) {
             let mut hasher = DefaultHasher::new();
             (&reads.slots, &walk.newest, sliding).hash(&mut hasher);
             self.samples.want(&room_id.to_owned(), hasher.finish());
@@ -1038,16 +1036,15 @@ impl Book {
         let parts = match &sample {
             _ if !needs => Parts::default(),
             Some(sample) if agrees => {
-                let head = sample
-                    .head
-                    .as_ref()
-                    .and_then(|head| walk.at.get(head))
-                    .copied();
-                // What the sample counted of the unread messages held: those
-                // at or before its newest event, with their content known.
-                let counted = |h: &Held| {
-                    !h.encrypted && h.at.is_none_or(|at| head.is_some_and(|head| at >= head))
-                };
+                // What the homeserver counted of the unread messages held:
+                // all of them with their content known, wherever they are
+                // against the sample's newest event, as v1.9.3 took its
+                // fallback. Synapse counts at the moment it answers, which
+                // can take in a message its timeline delivers only with the
+                // next sync; one that came after the sample shows once the
+                // room is sampled again (its newest event changed), so the
+                // count only climbs.
+                let counted = |h: &Held| !h.encrypted;
                 let split = self.samples.splits();
                 let mut known_main = Counts::default();
                 let mut known_threads = Counts::default();

@@ -881,26 +881,35 @@ async fn r4_a_count_for_the_whole_room_stands_for_its_own_timeline() {
     );
 }
 
-/// A sample counts what came up to its newest event: a message newer than
-/// it is counted on its own, and takes nothing off the sample.
+/// A sample's counts take off every unread message held, also one newer
+/// than its newest event, which the homeserver may have counted already
+/// (Synapse counts at the moment it answers): the room never shows a
+/// message twice. A newer message is counted once the room is sampled
+/// again, which it asks for.
 #[tokio::test]
-async fn r4_a_message_newer_than_the_sample_is_counted_on_top() {
+async fn r4_a_message_newer_than_the_sample_counts_once() {
     let mut lab = Lab::with_join(false).await;
     lab.split(true);
     let one = lab.message("$one");
     lab.sync(vec![one], (3, 0)).await;
     lab.sample("$one", Some((3, 0)), json!({}), vec![]).await;
-    let counting = lab.count().await;
-    let before = counting.unknown.total;
-    assert_eq!(before, 3 - pushes(&counting).notifications);
+    let total = |counting: &Counting| counting.counts.notifications + counting.unknown.total;
+    assert_eq!(total(&lab.count().await), 3);
+    assert!(!lab.sample_wanted());
+    // Counted by the homeserver already, though its sample's timeline
+    // ended before it.
     let two = lab.message("$two");
-    lab.sync(vec![two], (4, 0)).await;
+    lab.sync(vec![two], (3, 0)).await;
     let counting = lab.count().await;
     assert_eq!(ids(&counting), ["$one", "$two"]);
-    assert_eq!(
-        counting.unknown.total, before,
-        "the newer message took the sample's"
-    );
+    assert_eq!(total(&counting), 3, "a message was counted twice");
+    assert!(lab.sample_wanted(), "no new sample was asked for");
+    // Not counted yet: the next sample counts it.
+    let three = lab.message("$three");
+    lab.sync(vec![three], (4, 0)).await;
+    assert_eq!(total(&lab.count().await), 3);
+    lab.sample("$three", Some((4, 0)), json!({}), vec![]).await;
+    assert_eq!(total(&lab.count().await), 4);
 }
 
 /// A sample counts while its newest event is held. After a gap unloads it,
