@@ -74,11 +74,25 @@ export function RecoveryDialog({
   // goes through phases changes whether and how it can be closed.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  // Only Escape or a click outside closes the dialog: the trap deactivates
+  // too when the dialog goes, as another takes its place, which is not the
+  // user closing it.
+  const dismissed = useRef(false);
   const [focusTrapOptions] = useState(() => ({
     initialFocus: false as const,
-    onDeactivate: () => onCloseRef.current?.(),
-    clickOutsideDeactivates: () => !!onCloseRef.current,
-    escapeDeactivates: (evt: KeyboardEvent) => !!onCloseRef.current && stopPropagation(evt),
+    onDeactivate: () => {
+      if (!dismissed.current) return;
+      dismissed.current = false;
+      onCloseRef.current?.();
+    },
+    clickOutsideDeactivates: () => {
+      dismissed.current = !!onCloseRef.current;
+      return dismissed.current;
+    },
+    escapeDeactivates: (evt: KeyboardEvent) => {
+      dismissed.current = !!onCloseRef.current && stopPropagation(evt);
+      return dismissed.current;
+    },
   }));
   return (
     <Overlay open backdrop={<OverlayBackdrop />}>
@@ -670,8 +684,8 @@ export function FinishReset({ onClose }: FinishResetProps) {
   useEffect(() => {
     load().catch(() => undefined);
   }, [load]);
-  // Once a read failed, its dialog stays while the key is read again: a
-  // dialog that goes while it can be closed counts as closed.
+  // Once a read failed, its dialog stays while the key is read again, and
+  // can be closed meanwhile.
   const [failedOnce, setFailedOnce] = useState(false);
   useEffect(() => {
     if (state.status === AsyncStatus.Error) setFailedOnce(true);
@@ -696,11 +710,7 @@ export function FinishReset({ onClose }: FinishResetProps) {
   // until it is read.
   if (state.status === AsyncStatus.Error || (failedOnce && reading)) {
     return (
-      <RecoveryDialog
-        title="Finish Setting Up Recovery"
-        onClose={reading ? undefined : onClose}
-        testId="finish-reset"
-      >
+      <RecoveryDialog title="Finish Setting Up Recovery" onClose={onClose} testId="finish-reset">
         <Box direction="Column" gap="400">
           {state.status === AsyncStatus.Error && (
             <Text size="T200" style={{ color: color.Critical.Main }}>

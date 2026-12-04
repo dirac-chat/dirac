@@ -12,7 +12,8 @@
 // - Try Again on a reset the homeserver never confirmed cancels exactly the
 //   reset shown, and starts over only once that worked;
 // - a staged key that could not be read is read again, not replaced by a new
-//   one, and discarding a key another window saved says it is the key in use;
+//   one, the dialog can be closed while it is, and discarding a key another
+//   window saved says it is the key in use;
 // - a backup whose key cannot be read is not offered for deletion, nor is
 //   one the dialog could not read again after a failed delete.
 //
@@ -195,6 +196,26 @@ try {
   await finish.getByTestId('recovery-key-kept-elsewhere').waitFor(PATIENCE);
   assert.equal(await finish.getByTestId('recovery-key-replaced').count(), 0);
 
+  // A read again that stalls can be closed while it waits, and the dialog
+  // that goes when the answer comes is not taken as closed by the user.
+  const stalled = await open('finish');
+  await waitingFor(stalled, 'crypto.stagedRecoveryKey');
+  await answer(stalled, 'crypto.stagedRecoveryKey', null, NETWORK);
+  await stalled.getByRole('button', { name: 'Try Again' }).click(PATIENCE);
+  await waitingFor(stalled, 'crypto.stagedRecoveryKey');
+  await stalled.getByRole('button', { name: 'Close', exact: true }).click(PATIENCE);
+  await stalled.getByText('The dialog is closed.').waitFor(PATIENCE);
+  const replaced = await open('finish');
+  await waitingFor(replaced, 'crypto.stagedRecoveryKey');
+  await answer(replaced, 'crypto.stagedRecoveryKey', null, NETWORK);
+  await replaced.getByRole('button', { name: 'Try Again' }).click(PATIENCE);
+  await waitingFor(replaced, 'crypto.stagedRecoveryKey');
+  await answer(replaced, 'crypto.stagedRecoveryKey', {
+    key: { recoveryKey: 'EsTa bcde fghi jklm', change: 'staged-key' },
+  });
+  await replaced.getByText('This key was shown before').waitFor(PATIENCE);
+  assert.equal(await replaced.getByText('The dialog is closed.').count(), 0);
+
   // --- A backup whose key cannot be read.
   const unreadable = await open('delete');
   await waitingFor(unreadable, 'crypto.backupDeletionPlan');
@@ -221,7 +242,7 @@ try {
     { version: '4', publicKey: 'backup-public-key' },
   ]);
 
-  for (const page of [verify, reset, finish, unreadable, reread]) {
+  for (const page of [verify, reset, finish, stalled, replaced, unreadable, reread]) {
     assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   }
   assert.deepEqual(errors, []);
