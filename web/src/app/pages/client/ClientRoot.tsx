@@ -147,12 +147,19 @@ function ClientRootOptions() {
   );
 }
 
-/** Shown when signing out or removing an account stopped part way. */
+/**
+ * Shown while what this device stored for an account's sign-in is being
+ * deleted, and when that stopped part way: then finishing it (as a removal)
+ * is the way on.
+ */
 function TeardownUnfinished({ summary }: { summary: AccountSummary }) {
   const backend = useAppBackend();
   const [state, remove] = useAsyncCallback<void, Error, []>(
     useCallback(() => removeAccount(backend, summary.account), [backend, summary.account])
   );
+  const who = summary.userId ?? 'This account';
+  const running = summary.cleaning?.running ?? false;
+  const removing = summary.cleaning?.removing ?? false;
 
   return (
     <SplashScreen>
@@ -165,25 +172,29 @@ function TeardownUnfinished({ summary }: { summary: AccountSummary }) {
             data-testid="teardown-unfinished"
           >
             <Text>
-              {`${
-                summary.userId ?? 'This account'
-              } is signed out, but Dirac could not delete everything it stored for it on this device. Try again to finish removing it.`}
+              {running
+                ? `${removing ? 'Removing' : 'Signing out'} ${who}…`
+                : `Couldn't finish ${
+                    removing ? 'removing' : 'signing out'
+                  } ${who}: data is still on this device.`}
             </Text>
             {state.status === AsyncStatus.Error && (
               <Text size="T300">{`It could not be finished: ${state.error.message}`}</Text>
             )}
             <Button
               variant="Primary"
-              onClick={remove}
-              disabled={state.status === AsyncStatus.Loading}
+              onClick={() => {
+                remove().catch(() => undefined);
+              }}
+              disabled={running || state.status === AsyncStatus.Loading}
               before={
-                state.status === AsyncStatus.Loading && (
+                (running || state.status === AsyncStatus.Loading) && (
                   <Spinner variant="Primary" fill="Solid" size="200" />
                 )
               }
             >
               <Text as="span" size="B400">
-                Try Again
+                {removing ? 'Finish removing' : 'Finish signing out'}
               </Text>
             </Button>
           </Box>
