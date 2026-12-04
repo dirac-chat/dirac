@@ -1584,7 +1584,6 @@ const run = async () => {
       ...PATIENCE,
       what: 'the window to hide in the tray',
     });
-    const threadsBefore = threads();
     let before = daemon.notifications.length;
     daemon.clickOnNext();
     const mention = await friend.sendEvent(talk, 'm.room.message', {
@@ -1622,6 +1621,9 @@ const run = async () => {
     });
     assert.equal(forged.ok, false, JSON.stringify(forged));
     assert.equal(daemon.notifications.length, before);
+    // Compare with the window already focused and the bus already connected.
+    // Presenting the inbox can start other WebKit and app workers.
+    const threadsBefore = threads();
     const burst = await session.executeAsync(
       `const [args, done] = arguments;
        const { invoke } = window.__TAURI_INTERNALS__;
@@ -1638,7 +1640,10 @@ const run = async () => {
       1,
       'more than one connection to the notification server'
     );
-    assert.ok(threads() <= threadsBefore + 2, `threads: ${threadsBefore} -> ${threads()}`);
+    await eventually(() => threads() <= threadsBefore + 2, {
+      timeout: 5000,
+      what: `notification workers to settle near the ${threadsBefore} threads before the burst`,
+    });
 
     // If the server refuses a replacement, clicking the existing
     // notification still opens the inbox.
