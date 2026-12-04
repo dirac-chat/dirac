@@ -118,8 +118,10 @@ const holdScript = () => {
     };
   });
   window.held = new Set();
+  if (sessionStorage.getItem('hold-recovered-text')) window.held.add('timeline.send');
   window.sendTxnIds = [];
   window.sendMethods = [];
+  window.typingRequests = [];
   window.heldCount = (method) => (held.get(method) ?? []).length;
   window.release = (method) => {
     window.held.delete(method);
@@ -173,6 +175,9 @@ const holdScript = () => {
     kind.prototype.postMessage = function postMessage(message, ...rest) {
       if (message?.t === 'sub' && message.stream === 'timeline') {
         window.timelineFocus = { roomId: message.params.roomId, kind: message.params.focus?.t };
+      }
+      if (message?.t === 'req' && message.method === 'room.setTyping') {
+        window.typingRequests.push({ at: Date.now(), typing: message.params.typing });
       }
       if (message?.t === 'req' && /^timeline\.send/.test(message.method)) {
         window.sendMethods.push(message.method);
@@ -275,6 +280,9 @@ const run = async (page) => {
   assert.equal(lapse, undefined, `the typing indicator went away: ${JSON.stringify(shown)}`);
   assert.ok(!shown[shown.length - 1].typing, `the typing did not end: ${JSON.stringify(shown)}`);
 
+  const renewals = await page.evaluate(() => window.typingRequests.filter(({ typing }) => typing));
+  assert.ok(renewals.length >= 3, `missing typing renewals: ${JSON.stringify(renewals)}`);
+
   // A pause ends the notice 5 seconds after the last renewal, also where the
   // homeserver would show it longer than it was asked to (Continuwuity and
   // Tuwunel keep one at least 15 seconds).
@@ -322,6 +330,27 @@ const run = async (page) => {
   assert.ok(serverSays?.includes(friend.userId), `the homeserver ended it: ${serverSays}`);
   await friend.setTyping(workshop, false);
   done.typing = true;
+
+  // Hide Activity must cancel a renewal already scheduled by an earlier key.
+  await page.clock.install();
+  await page.evaluate(() => { window.typingRequests.length = 0; });
+  await composer.click();
+  await page.keyboard.type('ab');
+  await eventually(async () => page.evaluate(() => window.typingRequests.some(({ typing }) => typing)));
+  const hideActivity = (hide) => page.evaluate(async (enabled) => {
+    const { setHideActivity } = await import('/tests/support/composerFixtures.ts');
+    setHideActivity(enabled);
+  }, hide);
+  await hideActivity(true);
+  await eventually(async () => page.evaluate(() => window.typingRequests.at(-1)?.typing === false));
+  const typingBefore = await page.evaluate(() => window.typingRequests.length);
+  await page.clock.runFor(4500);
+  assert.equal(await page.evaluate(() => window.typingRequests.length), typingBefore);
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Backspace');
+  await hideActivity(false);
+  done.hideActivityCancelsRenewal = true;
+
 
   // On a wide window the composer has a button that makes a poll, as the
   // add menu does on a phone.
@@ -695,6 +724,47 @@ const run = async (page) => {
   assert.equal(afterChoice.content.body, 'compression-choice.png');
   await compression('off');
   done.compressionFollowsDraft = true;
+
+  // Reload with pending text records. Undo the new one into its main
+  // composer with the slash command intact, and the old one into its thread
+  // with the explicit reply ID that was only stored in text.replyTo.
+  const newRecordBody = 'pending notice in a thread';
+  const legacyRecordBody = 'legacy pending reply';
+  await pickThreadReply();
+  await composer.click();
+  await page.keyboard.type('/notice');
+  await page.locator('button').getByText('/notice', { exact: true }).click(PATIENCE);
+  await page.keyboard.type(newRecordBody);
+  await page.evaluate(() => window.held.add('timeline.send'));
+  await submit();
+  await eventually(async () => (await page.evaluate(() => window.heldCount('timeline.send'))) === 1);
+  await eventually(() => page.evaluate(async ({ current, legacy, eventId }) => {
+    const { seedLegacyReply } = await import('/tests/support/composerFixtures.ts');
+    return seedLegacyReply(current, legacy, eventId);
+  }, { current: newRecordBody, legacy: legacyRecordBody, eventId: answer }));
+  await page.evaluate(() => sessionStorage.setItem('hold-recovered-text', '1'));
+  await page.reload();
+  await composer.waitFor(PATIENCE);
+  await page.evaluate(() => sessionStorage.removeItem('hold-recovered-text'));
+  const textCard = (body) => page.locator('[data-outbox-entry="text"]').filter({ hasText: body });
+  await textCard(newRecordBody).getByRole('button', { name: 'Cancel message' }).click(PATIENCE);
+  await draftContains('/notice');
+  await draftContains(newRecordBody);
+  await quote.locator('..').getByText('which plank?').waitFor(PATIENCE);
+  await openAsked();
+  await textCard(legacyRecordBody).getByRole('button', { name: 'Cancel message' }).click(PATIENCE);
+  await draftContains(legacyRecordBody);
+  await quote.locator('..').getByText('the long one, surely').waitFor(PATIENCE);
+  await page.evaluate(() => window.refuse('timeline.send'));
+  const legacySent = await nextSent(submit);
+  assertThreadReply(legacySent, answer);
+  assert.equal(legacySent.content.body, legacyRecordBody);
+  await openMain();
+  const recoveredNotice = await sendAndOpen(submit);
+  assert.equal(recoveredNotice.content.msgtype, 'm.notice');
+  assert.equal(recoveredNotice.content.body, newRecordBody);
+  await openMain();
+  done.journalUndoRestoresBothFormats = true;
 
   // From the live timeline, text, stickers and attachments each open
   // the thread once. Repeat from an event-focused timeline far back in history.

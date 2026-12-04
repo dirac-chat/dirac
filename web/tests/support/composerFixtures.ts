@@ -1,6 +1,11 @@
 import { getDefaultStore } from 'jotai';
 import { stageShareToRoom } from '../../src/app/features/share/stageShare';
 import { settingsAtom } from '../../src/app/state/settings';
+import {
+  type JournalRecord,
+  newJournalRecord,
+  putJournalRecord,
+} from '../../src/app/state/outbox/journal';
 
 export const shareText = (account: string, roomId: string, text: string) =>
   stageShareToRoom(getDefaultStore(), account, roomId, { files: [], text });
@@ -18,4 +23,40 @@ export const setLosslessCompression = (mode: 'off' | 'ask' | 'auto') => {
       },
     },
   }));
+};
+
+/** When the new submission is durable, seed a submission with the old text shape. */
+export const seedLegacyReply = async (
+  newBody: string,
+  body: string,
+  replyTo: string
+): Promise<boolean> => {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open('dirac-submissions', 2);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  const entries = await new Promise<JournalRecord[]>((resolve, reject) => {
+    const request = db.transaction('submissions').objectStore('submissions').getAll();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  }).finally(() => db.close());
+  const current = entries.find((entry) => entry.text?.content.body === newBody);
+  if (!current) return false;
+  await putJournalRecord(newJournalRecord(current.account, current.deviceId, crypto.randomUUID(), {
+    kind: 'text',
+    roomId: current.roomId,
+    threadId: current.threadId,
+    createdAt: current.createdAt + 1,
+    txnIds: [crypto.randomUUID().replace(/-/g, '')],
+    issued: 0,
+    caption: { body },
+    files: [],
+    text: { content: { msgtype: 'm.text', body }, replyTo },
+  }));
+  return true;
+};
+
+export const setHideActivity = (hideActivity: boolean) => {
+  getDefaultStore().set(settingsAtom, (settings) => ({ ...settings, hideActivity }));
 };

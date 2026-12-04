@@ -284,6 +284,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       useState<AutocompleteQuery<AutocompletePrefix>>();
 
     const sendTypingStatus = useTypingNotice(roomId);
+    useLayoutEffect(() => {
+      if (hideActivity) sendTypingStatus(false);
+    }, [hideActivity, sendTypingStatus]);
 
     const [uploadBoard, setUploadBoard] = useState(true);
     const [selectedFiles, setSelectedFiles] = useAtom(roomIdToUploadItemsAtomFamily(draftId));

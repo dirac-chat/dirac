@@ -76,6 +76,7 @@ declare global {
     refuse: (method: string) => void;
     sendTxnIds: (string | undefined)[];
     sendMethods: string[];
+    typingRequests: { at: number; typing: boolean }[];
     logout: any;
     lookedUp: any;
     lookup: any;
