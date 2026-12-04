@@ -145,8 +145,15 @@ export const buildRows = (
     }
     const poll = pollOfEnd(item);
     // An end of ours that failed to send shows, card or not, with what can
-    // be done about it.
-    if (item.body.t === 'pollEnd' && !poll && item.sendState?.t !== 'failed') return;
+    // be done about it; so does one still being sent while its poll shows
+    // open: one whose votes are undisclosed closes only once the homeserver
+    // has the end.
+    const ended = item.body.t === 'pollEnd' ? polls.get(item.body.pollEventId) : undefined;
+    const held =
+      item.sendState?.t === 'pending' &&
+      ended?.body.t === 'poll' &&
+      ended.body.poll.endedBy === undefined;
+    if (item.body.t === 'pollEnd' && !poll && item.sendState?.t !== 'failed' && !held) return;
 
     const dayDivider = previous !== undefined && !inSameDay(previous.ts, item.ts);
     // The user's own messages are not new to them.

@@ -454,10 +454,24 @@ struct PollViewer<'a> {
 /// but for the account's own, and once it ended only how many chose each
 /// answer: the page is never sent what it must not show.
 fn poll(state: &matrix_sdk_ui::timeline::PollState, viewer: &PollViewer<'_>) -> PollState {
-    let ending = state.ending_by(viewer.may_end);
-    let results = state.results_until(ending.as_ref().map(|ending| ending.timestamp));
+    let mut ending = state.ending_by(viewer.may_end);
+    let mut results = state.results_until(ending.as_ref().map(|ending| ending.timestamp));
     // Unknown kinds keep their votes to themselves, as MSC3381 says.
-    let undisclosed = !matches!(results.kind, PollKind::Disclosed);
+    let mut undisclosed = !matches!(results.kind, PollKind::Disclosed);
+    // An end of ours the homeserver doesn't have yet may fail and be
+    // cancelled, and the poll is open for everyone else meanwhile: one whose
+    // votes are undisclosed is closed, and shows them, only by an end the
+    // homeserver has. It can't be changed once any end that counts is there.
+    let any_ending = ending.is_some();
+    if undisclosed
+        && ending
+            .as_ref()
+            .is_some_and(|ending| ending.event_id.is_none())
+    {
+        ending = state.ending_by(|ending| ending.event_id.is_some() && (viewer.may_end)(ending));
+        results = state.results_until(ending.as_ref().map(|ending| ending.timestamp));
+        undisclosed = !matches!(results.kind, PollKind::Disclosed);
+    }
     let ended = ending.is_some();
     let no_votes = Vec::new();
     let voters_of = |answer_id: &str| results.votes.get(answer_id).unwrap_or(&no_votes);
@@ -477,7 +491,7 @@ fn poll(state: &matrix_sdk_ui::timeline::PollState, viewer: &PollViewer<'_>) -> 
     let complete = state.references() == PollReferences::Complete;
     // Whoever made a poll may change it until the first vote (MSC3381): every
     // vote known, none of them unreadable.
-    let editable = viewer.own && !ended && voter_count == 0 && unreadable == 0 && complete;
+    let editable = viewer.own && !any_ending && voter_count == 0 && unreadable == 0 && complete;
     let hidden = undisclosed && !ended;
     PollState {
         question: results.question,

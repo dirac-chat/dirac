@@ -5504,6 +5504,8 @@ fn poll_ends<'a>(list: &'a [Value], poll_event_id: &str) -> Vec<(&'a str, &'a Va
 /// their own.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     const POLL: &str = "org.matrix.msc3381.poll";
     const QUESTION: &str = "Where shall we meet?";
     let Some((homeserver, accounts)) = live() else {
@@ -5511,10 +5513,25 @@ async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
         return;
     };
     assert!(accounts.len() >= 7, "this test needs seven accounts");
+    // Frank's ends go through a link that can refuse them.
+    let ends_fail = Arc::new(AtomicBool::new(false));
+    let proxy = {
+        let ends_fail = ends_fail.clone();
+        Proxy::start(&homeserver, move |seen| {
+            let end = seen.method == "PUT" && seen.path.contains(&format!("/send/{POLL}.end/"));
+            if end && ends_fail.load(Ordering::SeqCst) {
+                let down = json!({ "errcode": "M_UNKNOWN", "error": "down for the test" });
+                Verdict::Answer(503, down)
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
     let dir = data_dir("undisclosed-poll");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let frank = login(&mut ui, &homeserver, &accounts[5]).await;
+    let frank = login(&mut ui, &proxy.url, &accounts[5]).await;
     let grace = login(&mut ui, &homeserver, &accounts[6]).await;
 
     let room_id = ui
@@ -5652,7 +5669,9 @@ async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
     let error = refused.expect_err("a change after a vote is refused");
     assert_eq!(error.code, ErrorCode::Conflict, "{error:?}");
 
-    // Once it ended, how many chose each answer shows, and still not who.
+    // An end the homeserver doesn't have closes nothing: it may yet be
+    // cancelled, and the poll is open for everyone else.
+    ends_fail.store(true, Ordering::SeqCst);
     ui.request::<p::TimelineSend>(
         Some(&frank),
         send(
@@ -5666,6 +5685,35 @@ async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
         ),
     )
     .await;
+    let end_item = ui
+        .wait(franks, "Frank's end to fail for now", |r| {
+            let end = poll_ends(&r.list, &poll_id)
+                .into_iter()
+                .find(|(sender, _)| *sender == frank.as_str())?;
+            (end.1["sendState"]["t"] == "failed")
+                .then(|| end.1["id"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+    let poll = &poll_item(&ui.replica(franks).list, QUESTION).unwrap()["body"]["poll"];
+    assert!(poll["endTs"].is_null(), "still open: {poll}");
+    assert_eq!(poll["votes"], json!([]), "no vote shows: {poll}");
+    assert_eq!(poll["voterCount"], 0, "{poll}");
+    assert!(!poll.to_string().contains(grace.as_str()), "{poll}");
+
+    // Once it ended, how many chose each answer shows, and still not who.
+    // The queue may have tried again by itself already.
+    ends_fail.store(false, Ordering::SeqCst);
+    let _ = ui
+        .try_request::<p::TimelineRetry>(
+            Some(&frank),
+            ItemParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                item_id: end_item,
+            },
+        )
+        .await;
     for (timeline, whose) in [(franks, "Frank's"), (graces, "Grace's")] {
         let poll = ui
             .wait(timeline, &format!("the result in {whose} timeline"), |r| {

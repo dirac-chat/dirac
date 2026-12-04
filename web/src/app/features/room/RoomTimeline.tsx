@@ -334,7 +334,8 @@ const renderMessageBody = (
     );
   }
   if (body.t === 'pollEnd') {
-    // An end of ours that failed to send, and is not the end that counts.
+    // An end of ours that failed to send, and is not the end that counts, or
+    // one still being sent of a poll that shows open.
     return (
       <Text size="T400" priority="300">
         {getEventDisplayBody(body.eventType, asObject(body.content) ?? {}) ?? 'Poll ended'}

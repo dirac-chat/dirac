@@ -307,6 +307,51 @@ test('an end of ours that failed to send shows, also when another end counts', (
   );
 });
 
+test('an end of ours still being sent shows while its poll is open, without the results', () => {
+  const pollId = '$ballot';
+  // A poll whose votes are undisclosed stays open until the homeserver has
+  // the end.
+  const poll = {
+    ...event('@me:test', NOON, {
+      t: 'poll',
+      eventType: 'org.matrix.msc3381.poll.start',
+      content: {},
+      poll: {
+        question: 'Where?',
+        kind: 'undisclosed',
+        maxSelections: 1,
+        answers: [],
+        votes: [],
+        voterCount: 0,
+        ownAnswers: [],
+        unreadable: 0,
+        incomplete: false,
+        editable: false,
+        hasBeenEdited: false,
+      },
+    }),
+    eventId: pollId,
+  } as TimelineItem;
+  const sending = {
+    ...event('@me:test', NOON + MINUTE, {
+      t: 'pollEnd',
+      eventType: 'org.matrix.msc3381.poll.end',
+      content: {},
+      pollEventId: pollId,
+    }),
+    eventId: undefined,
+    txnId: 'txn-end',
+    sendState: { t: 'pending' },
+  } as TimelineItem;
+  assert.deepEqual(
+    buildRows([poll, sending], SHOW_ALL).map((row) => [row.item.id, !!row.poll]),
+    [
+      [poll.id, false],
+      [sending.id, false],
+    ]
+  );
+});
+
 test('the end of a poll shows on the very end that counts, after the poll', () => {
   const pollBody = (endedBy: string, endEventId?: string): EventBody => ({
     t: 'poll',
