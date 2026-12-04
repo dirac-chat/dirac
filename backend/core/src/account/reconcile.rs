@@ -880,6 +880,19 @@ mod tests {
             )
     }
 
+    /// Whether a sync request asks about no room at all: the search of the
+    /// account's data for emoji journals, which is no question about a room.
+    fn about_no_room(target: &str) -> bool {
+        let Some((_, query)) = target.split_once('?') else {
+            return false;
+        };
+        url::form_urlencoded::parse(query.as_bytes()).any(|(key, value)| {
+            key == "filter"
+                && serde_json::from_str::<Value>(&value)
+                    .is_ok_and(|filter| filter["room"]["rooms"] == json!([]))
+        })
+    }
+
     struct Fixture {
         account: crate::AccountBackend,
         active: Arc<Active>,
@@ -897,7 +910,8 @@ mod tests {
 
         /// What the account asked since the setup: "joined_rooms", "ask
         /// <room>" for a question about its membership of a room, and every
-        /// request but a read, the sync or a key query, as it was sent.
+        /// request but a read, the sync, a key query or the search for emoji
+        /// journals, as it was sent.
         fn asked(&self) -> Vec<String> {
             self.log
                 .lock()
@@ -915,7 +929,7 @@ mod tests {
                     if path == "/_matrix/client/v3/joined_rooms" {
                         return Some("joined_rooms".to_owned());
                     }
-                    if path == "/_matrix/client/v3/sync" {
+                    if path == "/_matrix/client/v3/sync" && !about_no_room(target) {
                         return Some(format!("ask {}", name_in(target).unwrap_or("?")));
                     }
                     None

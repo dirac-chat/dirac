@@ -5677,8 +5677,13 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
                 );
             }
             if seen.method == "GET" && seen.path == "/_matrix/client/v3/sync" {
-                // The question about one room's membership.
-                let about = seen.query.contains(localpart(&rule.room.lock().unwrap()));
+                // The question about one room's membership. The search of
+                // the account's data for emoji journals is a sync request
+                // too, about no room, and may come before a case names one.
+                let about = {
+                    let room = rule.room.lock().unwrap();
+                    !room.is_empty() && seen.query.contains(localpart(&room))
+                };
                 let (asks, answered, rule) = (asks.clone(), answered.clone(), rule.clone());
                 return Verdict::Later(Box::new(move |status, body| {
                     Box::pin(async move {
