@@ -9,6 +9,7 @@ import { roomAvatarMxc } from '../../state/rooms';
 import { useSettingsRoom } from '../common-settings/settingsRoom';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
 import { SpaceSettingsPage } from '../../state/spaceSettings';
+import { MembersDrawer } from '../room/MembersDrawer';
 import { General } from './general';
 import { Permissions } from './permissions';
 import { EmojisStickers } from '../common-settings/emojis-stickers';
@@ -19,8 +20,6 @@ type SpaceSettingsMenuItem = {
   icon: IconSrc;
 };
 
-// The members and developer pages come back as what they show moves to the
-// backend.
 const useSpaceSettingsMenuItems = (): SpaceSettingsMenuItem[] =>
   useMemo(
     () => [
@@ -28,6 +27,11 @@ const useSpaceSettingsMenuItems = (): SpaceSettingsMenuItem[] =>
         page: SpaceSettingsPage.GeneralPage,
         name: 'General',
         icon: Icons.Setting,
+      },
+      {
+        page: SpaceSettingsPage.MembersPage,
+        name: 'Members',
+        icon: Icons.User,
       },
       {
         page: SpaceSettingsPage.PermissionsPage,
@@ -131,7 +135,10 @@ export function SpaceSettings({ initialPage, requestClose }: SpaceSettingsProps)
       }
     >
       {activePage === SpaceSettingsPage.GeneralPage && (
-        <General requestClose={handlePageRequestClose} />
+        <General requestClose={handlePageRequestClose} dismissSettings={requestClose} />
+      )}
+      {activePage === SpaceSettingsPage.MembersPage && (
+        <MembersDrawer roomId={roomId} onClose={handlePageRequestClose} fill />
       )}
       {activePage === SpaceSettingsPage.PermissionsPage && (
         <Permissions requestClose={handlePageRequestClose} />

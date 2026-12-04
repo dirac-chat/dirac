@@ -53,6 +53,11 @@ const run = async (page) => {
   await button('Room Settings').click();
   await page.getByText('Room Access', { exact: true }).waitFor(PATIENCE);
 
+  await page.getByText('Members', { exact: true }).click();
+  const members = page.locator('#portalContainer').getByTestId('members-drawer');
+  await members.locator(`[data-user-id="${me.userId}"]`).waitFor(PATIENCE);
+  await button('General').click();
+
   // Name and topic are changed together, and the room shows them at once.
   await button('Edit').click();
   await page.locator('input[name="nameInput"]').fill('Machine shop');
@@ -126,35 +131,83 @@ const run = async (page) => {
   await page.keyboard.press('Escape');
   const forge = await me.createRoom({ name: 'Forge', preset: 'private_chat' });
   const lastCall = await me.send(forge, 'last call before the move');
-  for (let n = 1; n <= 40; n += 1) await me.send(forge, `stragglers ${n}`);
+  for (let n = 1; n <= 145; n += 1) await me.send(forge, `stragglers ${n}`);
   const newForge = await me.createRoom({
     name: 'Forge, continued',
     preset: 'private_chat',
     creation_content: { predecessor: { room_id: forge, event_id: lastCall } },
   });
+  const timeline = page.getByTestId('timeline');
+  const oldRow = timeline.locator(`[data-message-id="${lastCall}"]`);
+  const oldRowInView = () =>
+    oldRow.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const view = element.closest('[data-testid="timeline"]')?.getBoundingClientRect();
+      return !!view && box.bottom > view.top && box.top < view.bottom;
+    });
   const openedOld = async () => {
     await page.getByTestId('room-title').getByText('Forge', { exact: true }).waitFor(PATIENCE);
     await eventually(async () => page.url().includes(encodeURIComponent(lastCall)), PATIENCE);
-    const row = page.locator(`[data-message-id="${lastCall}"]`);
-    await row.waitFor(PATIENCE);
-    await eventually(
-      () =>
-        row.evaluate((element) => {
-          const box = element.getBoundingClientRect();
-          return box.bottom > 0 && box.top < window.innerHeight;
-        }),
-      PATIENCE
-    );
+    await oldRow.waitFor(PATIENCE);
+    await eventually(oldRowInView, PATIENCE);
   };
   await page.goto(`${base}/#/home/${encodeURIComponent(newForge)}/`);
+  // The requested event is outside the first page. Make its row mount
+  // before the timeline has a usable viewport, then let layout finish.
+  const collapsed = await page.addStyleTag({
+    content: `[data-testid="timeline"]:has([data-message-id="${lastCall}"]) {
+      max-height: 0 !important;
+    }`,
+  });
   await button('Open Old Room').click(PATIENCE);
+  await oldRow.waitFor({ state: 'attached', ...PATIENCE });
+  assert.equal(await timeline.evaluate((scroll) => scroll.getBoundingClientRect().height), 0);
+  await collapsed.evaluate((style) => style.remove());
   await openedOld();
+
+  // Going Back and Forward revisits a loaded event in the same room.
+  const plainForge = `${base}/#/home/${encodeURIComponent(forge)}/`;
+  await page.goto(plainForge);
+  const lastStraggler = timeline.getByText('stragglers 145', { exact: true });
+  await lastStraggler.waitFor(PATIENCE);
+  const loadedRow = timeline.getByText('stragglers 112', { exact: true });
+  const loadedEvent = await loadedRow
+    .locator('xpath=ancestor::*[@data-message-id][1]')
+    .getAttribute('data-message-id', PATIENCE);
+  assert.ok(loadedEvent);
+  const loadedLink = `${plainForge}${encodeURIComponent(loadedEvent)}/`;
+  const inViewport = () =>
+    loadedRow.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const view = element.closest('[data-testid="timeline"]')?.getBoundingClientRect();
+      return !!view && box.bottom > view.top && box.top < view.bottom;
+    });
+  await page.goto(loadedLink);
+  await eventually(inViewport, PATIENCE);
+  await page.goBack();
+  await page.waitForURL(plainForge, PATIENCE);
+  await timeline.evaluate((scroll) => scroll.scrollTo(0, scroll.scrollHeight));
+  await eventually(async () => !(await inViewport()), PATIENCE);
+  await page.goForward();
+  await page.waitForURL(loadedLink, PATIENCE);
+  await eventually(inViewport, PATIENCE);
+
+  // The General page's own Back returns to the mobile menu. Opening an
+  // old room from General closes the whole settings surface.
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`${base}/#/home/${encodeURIComponent(newForge)}/`);
   await page.getByTestId('room-title').getByText('Forge, continued').waitFor(PATIENCE);
   await button('More options').click();
   await button('Room Settings').click();
+  await button('General').click(PATIENCE);
   await button('Old Room').click(PATIENCE);
   await openedOld();
+  await page.getByText('Room Access', { exact: true }).waitFor({ state: 'hidden', ...PATIENCE });
+  await button('General').waitFor({ state: 'hidden', ...PATIENCE });
+  await page.goBack();
+  await page.getByTestId('room-title').getByText('Forge, continued').waitFor(PATIENCE);
+  await button('General').waitFor({ state: 'hidden', ...PATIENCE });
+  await page.setViewportSize({ width: 1280, height: 900 });
 
   // A space has settings of its own, opened from its menu.
   await page.goto(`${base}/#/${encodeURIComponent(guild)}/`);
@@ -162,6 +215,9 @@ const run = async (page) => {
   await button('Space options').click();
   await button('Space Settings').click();
   await page.getByText('Space Access', { exact: true }).waitFor(PATIENCE);
+  await page.getByText('Members', { exact: true }).click();
+  await members.locator(`[data-user-id="${me.userId}"]`).waitFor(PATIENCE);
+  await button('General').click();
   await button('Edit').click();
   await page.locator('input[name="nameInput"]').fill('Guildhall');
   await button('Save').click();

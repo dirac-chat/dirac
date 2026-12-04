@@ -8,6 +8,7 @@ import { mDirectAtom } from '../../state/mDirectList';
 import { roomAvatarMxc } from '../../state/rooms';
 import { useSettingsRoom } from '../common-settings/settingsRoom';
 import { RoomAvatar, RoomIcon } from '../../components/room-avatar';
+import { MembersDrawer } from '../room/MembersDrawer';
 import { General } from './general';
 import { Permissions } from './permissions';
 import { SearchIndex } from './search-index/SearchIndex';
@@ -20,8 +21,6 @@ type RoomSettingsMenuItem = {
   icon: IconSrc;
 };
 
-// The members and developer pages come back as what they show moves to the
-// backend. The member list of the room covers the first of them.
 const useRoomSettingsMenuItems = (encrypted: boolean): RoomSettingsMenuItem[] =>
   useMemo(() => {
     const items: RoomSettingsMenuItem[] = [
@@ -29,6 +28,11 @@ const useRoomSettingsMenuItems = (encrypted: boolean): RoomSettingsMenuItem[] =>
         page: RoomSettingsPage.GeneralPage,
         name: 'General',
         icon: Icons.Setting,
+      },
+      {
+        page: RoomSettingsPage.MembersPage,
+        name: 'Members',
+        icon: Icons.User,
       },
       {
         page: RoomSettingsPage.PermissionsPage,
@@ -143,7 +147,10 @@ export function RoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
       }
     >
       {activePage === RoomSettingsPage.GeneralPage && (
-        <General requestClose={handlePageRequestClose} />
+        <General requestClose={handlePageRequestClose} dismissSettings={requestClose} />
+      )}
+      {activePage === RoomSettingsPage.MembersPage && (
+        <MembersDrawer roomId={roomId} onClose={handlePageRequestClose} fill />
       )}
       {activePage === RoomSettingsPage.PermissionsPage && (
         <Permissions requestClose={handlePageRequestClose} />
