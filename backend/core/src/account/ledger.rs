@@ -1741,6 +1741,12 @@ impl Book {
         // Both counts as of the same syncs, applied whole (see `Book::count`):
         // none is taken in while they are read.
         let applied = room.client().hold_applied_sync().await;
+        // A count that held the syncs back while this waited published
+        // what it found before a newer sync was taken in: shown before it,
+        // the newer one would be followed by the older one.
+        if let Some(counting) = self.published(room.room_id()) {
+            return counting;
+        }
         let server = server_counts(room);
         let counts = sdk_counts(room);
         drop(applied);

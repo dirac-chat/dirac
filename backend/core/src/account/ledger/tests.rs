@@ -3204,3 +3204,32 @@ async fn a_timeline_is_built_between_the_counts_pages_and_knows_of_them() {
     drop(building);
     lab.book.stop();
 }
+
+/// A room's state for the list, asked for while its first count holds the
+/// syncs back and a sync waits: it is what that count publishes, not what
+/// the sync after it brings. Shown before the count, the newer counts would
+/// be followed by the older ones.
+#[tokio::test]
+async fn the_list_waiting_for_a_first_count_shows_what_it_publishes() {
+    let mut lab = Lab::new().await;
+    let messages: Vec<Value> = (0..6).map(|i| lab.message(&format!("$m{i}"))).collect();
+    lab.sync(messages, (6, 0)).await;
+    let hold = Arc::new(Hold::default());
+    *lab.book.hold.lock().unwrap() = Some(hold.clone());
+    let (book, room, rules) = (lab.book.clone(), lab.room(), lab.rules.clone());
+    let held = tokio::spawn(async move { book.count(&room, &rules).await });
+    hold.reached.notified().await;
+    let more: Vec<Value> = (6..9).map(|i| lab.message(&format!("$m{i}"))).collect();
+    let sync = lab.sync_with_aside(more, (9, 0), None).await;
+    let (book, room, rules) = (lab.book.clone(), lab.room(), lab.rules.clone());
+    let listed = tokio::spawn(async move { book.shown(&room, &rules).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!listed.is_finished(), "the list did not wait for the syncs");
+    hold.go.notify_one();
+    let counted = held.await.unwrap();
+    sync.await.unwrap();
+    let listed = listed.await.unwrap();
+    assert_eq!(counted.server.notifications, Some(6));
+    assert_eq!(listed.server, counted.server);
+    assert_eq!(listed.counts, counted.counts);
+}
