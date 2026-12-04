@@ -376,12 +376,12 @@ fn index_thread(
     Ok((requests, closed))
 }
 
-/// Why an index could not be opened, from the error its opening gave.
-#[cfg(not(target_family = "wasm"))]
 /// For tests: the index file whose thread cannot be started.
 #[cfg(all(test, not(target_family = "wasm")))]
 static FAIL_SPAWN: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
+/// Why an index could not be opened, from the error its opening gave.
+#[cfg(not(target_family = "wasm"))]
 fn unopenable(error: &str) -> IndexUnavailable {
     if error.contains(dirac_index::NEWER) {
         IndexUnavailable::Newer
