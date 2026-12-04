@@ -391,11 +391,16 @@ test('the start sweeps records of sign-ins no longer listed, never those written
   await writeFor(tab, account, 'gone', 'gone', listedAt - 1000);
   await writeFor(tab, account, 'started', 'started', listedAt + 1000);
   await writeFor(tab, account, 'listed', 'listed', listedAt - 1000);
-  await tab.purgeJournalExcept(new Set([account]), new Set(['listed']), listedAt);
+  // At a start the account shows before its slot read which sign-in it
+  // holds: nothing of it goes yet.
+  await tab.purgeJournalExcept(new Map([[account, undefined]]), listedAt);
+  assert.equal(await ownedBy(account), 3);
+  await tab.purgeJournalExcept(new Map([[account, 'listed']]), listedAt);
   const left = (await keysIn('submissions')).filter((key) => String(key).startsWith(`${account} `));
   assert.deepEqual(left.map(String).sort(), [`${account} listed`, `${account} started`]);
   assert.equal(await filesOf(account), 2);
-  await tab.purgeJournal(account);
+  await tab.purgeJournalExcept(new Map(), listedAt + 2000);
+  assert.equal(await ownedBy(account), 0, 'an account no longer listed');
 });
 
 // Last: once a view has looked at the account list, every tab opened later

@@ -14,10 +14,15 @@ export type SignInsChange = {
   ended: EndedSignIn[];
   /** The account keys of every sign-in the list holds now. */
   listed: ReadonlySet<string>;
-  /** The IDs of every sign-in the list holds now. */
-  listedSignIns: ReadonlySet<string>;
+  /**
+   * The sign-in each listed account key runs, where known: a slot shows
+   * its account before it has read which sign-in it holds.
+   */
+  signInOf: ReadonlyMap<string, string | undefined>;
   /** The first look at the list since the app started. */
   initial: boolean;
+  /** A listed slot's sign-in became known since the last change. */
+  learned: boolean;
 };
 
 const listeners = new Set<(change: SignInsChange) => void>();
@@ -71,23 +76,28 @@ export const watchSignIns = (
       }
     });
     const ended: EndedSignIn[] = [];
+    let learned = false;
     known?.forEach((was, slot) => {
       const is = now.get(slot);
-      // The same sign-in, still listed; a sign-in that ended is never
-      // listed again, whatever user signs in next.
-      if (is && is.account === was.account && is.signIn === was.signIn) return;
+      if (is && is.account === was.account) {
+        // Not known yet on one side: the same sign-in, as far as anyone
+        // can tell, and one that is known stays so.
+        if (is.signIn === undefined && was.signIn !== undefined) is.signIn = was.signIn;
+        if (was.signIn === undefined) learned ||= is.signIn !== undefined;
+        // The same sign-in, still listed; a sign-in that ended is never
+        // listed again, whatever user signs in next.
+        if (was.signIn === undefined || is.signIn === was.signIn) return;
+      }
       ended.push(was);
     });
     ended.forEach(({ signIn }) => retireSignIn(signIn));
     const initial = known === undefined;
     known = now;
     const listed = new Set(Array.from(now.values(), (signIn) => signIn.account));
-    const listedSignIns = new Set(
-      Array.from(now.values(), ({ signIn }) => signIn).filter((s): s is string => !!s)
-    );
-    last = { ended: [], listed, listedSignIns, initial: true };
-    if (!initial && ended.length === 0) return;
-    const change = { ended, listed, listedSignIns, initial };
+    const signInOf = new Map(Array.from(now.values(), (one) => [one.account, one.signIn]));
+    last = { ended: [], listed, signInOf, initial: true, learned: false };
+    if (!initial && ended.length === 0 && !learned) return;
+    const change = { ended, listed, signInOf, initial, learned };
     listeners.forEach((listener) => listener(change));
   };
   check();

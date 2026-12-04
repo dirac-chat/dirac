@@ -3,12 +3,8 @@ import assert from 'node:assert/strict';
 import type { AccountSummary } from '../../backend/protocol.gen';
 import { isSignInRetired, onSignInsChanged, SignInsChange, watchSignIns } from './signIns';
 
-const summary = (
-  slot: string,
-  account: string,
-  phase?: string,
-  signIn?: string
-): AccountSummary => ({ slot, account, phase: phase ?? 'ready', signIn } as AccountSummary);
+const summary = (slot: string, account: string, phase?: string, signIn?: string): AccountSummary =>
+  ({ slot, account, phase: phase ?? 'ready', signIn } as AccountSummary);
 
 test('every view hears of a sign-in that ended, and of no other change', () => {
   let accounts: AccountSummary[] = [
@@ -76,7 +72,38 @@ test('a sign-in replaced by another of the same user ends, on its slot or anothe
     { account: '@a:example.org', slot: 's1', signIn: 'second' },
   ]);
   assert.deepEqual([...(heard[heard.length - 1]?.listed ?? [])], ['@a:example.org']);
-  assert.deepEqual([...(heard[heard.length - 1]?.listedSignIns ?? [])], ['third']);
+  assert.deepEqual([...(heard[heard.length - 1]?.signInOf ?? [])], [['@a:example.org', 'third']]);
+  stopListening();
+  stop();
+});
+
+test('a slot that reads which sign-in it holds after it was listed ends nothing', () => {
+  let accounts: AccountSummary[] = [summary('s1', '@a:example.org', 'restoring')];
+  let notify = () => {};
+  const heard: SignInsChange[] = [];
+  const stopListening = onSignInsChanged((change) => heard.push(change));
+  const stop = watchSignIns(
+    () => accounts,
+    (listener) => {
+      notify = listener;
+      return () => {};
+    }
+  );
+  assert.deepEqual([...(heard[heard.length - 1]?.signInOf ?? [])], [['@a:example.org', undefined]]);
+  accounts = [summary('s1', '@a:example.org', 'ready', 'known')];
+  notify();
+  const change = heard[heard.length - 1];
+  assert.deepEqual(change?.ended, []);
+  assert.ok(change?.learned);
+  assert.deepEqual([...(change?.signInOf ?? [])], [['@a:example.org', 'known']]);
+  assert.ok(!isSignInRetired('known'));
+  // Shown again without it for a moment: still that sign-in.
+  const before = heard.length;
+  accounts = [summary('s1', '@a:example.org', 'ready')];
+  notify();
+  accounts = [summary('s1', '@a:example.org', 'ready', 'known')];
+  notify();
+  assert.equal(heard.length, before);
   stopListening();
   stop();
 });

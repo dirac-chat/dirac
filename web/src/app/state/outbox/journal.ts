@@ -510,8 +510,7 @@ export const purgeJournal = (account: string): Promise<void> => purgeSignIn(acco
  * it and keeps its own. Records from before sign-ins had IDs go by account.
  */
 export const purgeJournalExcept = async (
-  listed: ReadonlySet<string>,
-  listedSignIns: ReadonlySet<string>,
+  signInOf: ReadonlyMap<string, string | undefined>,
   before: number
 ): Promise<void> => {
   await transact('readwrite', (records, files, retired) => {
@@ -520,10 +519,13 @@ export const purgeJournalExcept = async (
       const cursor = request.result;
       if (!cursor) return;
       const record = cursor.value as StoredRecord;
+      // An account listed before its slot read which sign-in it holds keeps
+      // its records until that is known.
       const gone =
-        record.signIn === undefined
-          ? !listed.has(record.account)
-          : !listedSignIns.has(record.signIn);
+        !signInOf.has(record.account) ||
+        (record.signIn !== undefined &&
+          signInOf.get(record.account) !== undefined &&
+          signInOf.get(record.account) !== record.signIn);
       if (gone && record.createdAt < before) {
         cursor.delete();
         files.delete(recordFiles(record.account, record.entryId));
@@ -547,10 +549,11 @@ export const journalError = (error: unknown) => {
 };
 
 // The plaintext of a sign-in that ended goes in every view, and what a view
-// finds of sign-ins that ended while none ran goes as it starts.
-onSignInsChanged(({ ended, listed, listedSignIns, initial }) => {
+// finds of sign-ins that ended while none ran goes as it starts, or once a
+// listed slot has read which sign-in it holds.
+onSignInsChanged(({ ended, signInOf, initial, learned }) => {
   ended.forEach(({ account, signIn }) => {
     purgeSignIn(account, signIn).catch(journalError);
   });
-  if (initial) purgeJournalExcept(listed, listedSignIns, Date.now()).catch(journalError);
+  if (initial || learned) purgeJournalExcept(signInOf, Date.now()).catch(journalError);
 });
