@@ -849,38 +849,66 @@ impl Active {
                 })
             });
         // A send into the room while it is being made waits until it is
-        // made: the homeserver may list it before its encryption.
-        let creating = encrypted.then(|| self.client.begin_encrypted_create());
-        let response = self
+        // made: the homeserver may list it before its encryption. The store
+        // keeps the creation before the request goes, so that the room it
+        // makes is held back from plaintext after a restart too; nothing is
+        // created if it cannot.
+        let creating = if encrypted {
+            Some(
+                self.client
+                    .begin_encrypted_create()
+                    .await
+                    .context("recording the encrypted creation")?,
+            )
+        } else {
+            None
+        };
+        let response = match self
             .raw_request(RawRequestParams {
                 method: "POST".to_owned(),
                 path: "/_matrix/client/v3/createRoom".to_owned(),
                 query: None,
                 body: Some(params.request),
             })
-            .await?;
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                // Refused, it made no room; any other failure may have.
+                let refused = error
+                    .matrix
+                    .as_ref()
+                    .is_some_and(|matrix| (400..500).contains(&matrix.status));
+                if let Some(creating) = creating
+                    && refused
+                {
+                    creating.refused().await;
+                }
+                return Err(error);
+            }
+        };
         let room_id = response
             .get("room_id")
             .and_then(Value::as_str)
             .ok_or_else(|| BackendError::internal("the homeserver returned no room ID"))?;
-        if encrypted {
-            // Nothing goes out in plaintext to it until the homeserver says
-            // it is encrypted.
-            let id = Self::room_id(room_id)?;
-            if let Some(creating) = creating
-                && let Err(error) = creating.created(&id).await
-            {
-                // Held in memory; until the store keeps it, nothing goes out
-                // in plaintext to any room (the SDK fails closed).
-                tracing::warn!(room = %id, %error, "could not store that the new room is expected to be encrypted");
+        let id = Self::room_id(room_id)?;
+        match creating {
+            Some(creating) => {
+                // Nothing goes out in plaintext to it until the homeserver
+                // says it is encrypted.
+                if let Err(error) = creating.created(&id).await {
+                    // Held in memory; the store keeps the creation instead,
+                    // which holds the room after a restart.
+                    tracing::warn!(room = %id, %error, "could not store that the new room is expected to be encrypted");
+                }
+                self.settle_encryption(&id).await;
             }
-            self.settle_encryption(&id).await;
+            None => self.client.room_created_unencrypted(&id).await,
         }
-        if !direct_with.is_empty() {
-            let id = Self::room_id(room_id)?;
-            if let Err(error) = self.client.account().mark_as_dm(&id, &direct_with).await {
-                tracing::warn!(room = %id, %error, "could not record the room as a direct chat");
-            }
+        if !direct_with.is_empty()
+            && let Err(error) = self.client.account().mark_as_dm(&id, &direct_with).await
+        {
+            tracing::warn!(room = %id, %error, "could not record the room as a direct chat");
         }
         Ok(RoomIdResult {
             room_id: room_id.to_owned(),
@@ -999,6 +1027,15 @@ impl Active {
             .context("unbanning")
     }
 
+    /// Turns encryption on again where turning it on was cut off, on the
+    /// user's word: what the room's queue held for it then goes encrypted.
+    pub(super) async fn finish_encryption(&self, params: RoomParams) -> Result<()> {
+        self.room(&params.room_id)?
+            .finish_encryption()
+            .await
+            .context("turning encryption on")
+    }
+
     pub(super) async fn set_state(&self, params: SetStateParams) -> Result<EventIdResult> {
         let room = self.room(&params.room_id)?;
         // Encryption turned on here counts at once: nothing goes out in
@@ -1009,7 +1046,7 @@ impl Active {
         let writing = if turns_encryption_on(Some(&params.event_type), Some(&params.state_key)) {
             Some(
                 self.client
-                    .begin_encryption_write(room.room_id())
+                    .begin_encryption_write(room.room_id(), params.content.clone())
                     .await
                     .context("recording the encryption write")?,
             )
@@ -1026,7 +1063,7 @@ impl Active {
         {
             Ok(response) => {
                 if let Some(writing) = writing {
-                    writing.succeeded();
+                    writing.succeeded().await;
                 }
                 response
             }

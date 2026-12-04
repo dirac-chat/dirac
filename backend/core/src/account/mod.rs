@@ -54,15 +54,16 @@ use dirac_protocol::{
     CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventItemGet, EventRaw,
     HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
     NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomForget,
-    RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMention,
-    RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping,
-    RoomStopMentions, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji, SearchForgetRoom,
-    SearchMessage, SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest,
-    Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
-    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
-    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
-    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
+    RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt,
+    RoomFinishEncryption, RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave,
+    RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState,
+    RoomSetTyping, RoomStopMentions, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji,
+    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
+    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
+    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
+    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -994,6 +995,9 @@ impl Inner {
             Request::RoomUnban(p) => reply::<RoomUnban>(self.active().await?.unban(p).await?),
             Request::RoomSetState(p) => {
                 reply::<RoomSetState>(self.active().await?.set_state(p).await?)
+            }
+            Request::RoomFinishEncryption(p) => {
+                reply::<RoomFinishEncryption>(self.active().await?.finish_encryption(p).await?)
             }
             Request::RoomGetState(p) => {
                 reply::<RoomGetState>(self.active().await?.get_state(p).await?)
