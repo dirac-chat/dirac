@@ -21,6 +21,7 @@ import {
   maybeDecodeHeicForDisplay,
 } from '../../utils/media/codecs/heicCodec';
 import { FALLBACK_MIMETYPE } from '../../utils/mimeTypes';
+import { readWithin } from '../../utils/media/mediaClient';
 import { mediaStableId } from '../../utils/downloadName';
 import { StartDownloadParams } from '../../hooks/useMediaDownload';
 import { hiddenMediaKey, hiddenUserMediaKey, revealedMediaKey } from '../../state/hiddenMedia';
@@ -66,6 +67,14 @@ type ViewerState = {
 };
 
 const LOADING_INDICATOR_DELAY_MS = 150;
+
+/**
+ * The most of a file read for a tile of the gallery strip: a file without a
+ * thumbnail of its own is read for its tile only up to this, and a larger one
+ * gets no picture there (it still opens, and saves, from the viewer). As much
+ * as the thumbnail cache keeps of one file.
+ */
+export const PREVIEW_LIMIT = 8 * 1024 * 1024;
 
 // Blurred in the viewer as on the timeline: the same rules.
 const visibilityOf = (image: TimelineImage, hidden: Set<string>) =>
@@ -212,6 +221,7 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
           ? mxcUrlToHttp(mx, matrixUrl, useAuthentication, 192, 192, 'scale')
           : mxcUrlToHttp(mx, matrixUrl, useAuthentication);
       if (!mediaUrl) throw new Error('Invalid media URL');
+      const maxBytes = thumbnail ? PREVIEW_LIMIT : undefined;
 
       if (encInfo) {
         const cacheKey = buildMediaCacheKey({ url: mediaUrl, mimeType, encInfo });
@@ -220,7 +230,8 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
             mediaUrl,
             mimeType ?? FALLBACK_MIMETYPE,
             encInfo,
-            mx.getAccessToken()
+            mx.getAccessToken(),
+            maxBytes
           );
           return maybeDecodeHeicForDisplay(fileContent, mimeType);
         });
@@ -229,7 +240,12 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
       if (useAuthentication) {
         const cacheKey = buildMediaCacheKey({ url: mediaUrl, mimeType });
         const display = await loadCachedMedia(pool, cacheKey, async () => {
-          const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
+          const fileContent = await downloadMedia(
+            mediaUrl,
+            mx.getAccessToken(),
+            undefined,
+            maxBytes
+          );
           return maybeDecodeHeicForDisplay(fileContent, mimeType);
         });
         return { src: URL.createObjectURL(display), ownedSrc: true };
@@ -238,7 +254,10 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
         const cacheKey = buildMediaCacheKey({ url: mediaUrl, mimeType });
         const display = await loadCachedMedia(pool, cacheKey, async () => {
           const response = await fetch(mediaUrl);
-          return decodeHeicToDisplayBlob(await response.blob());
+          if (!response.ok) throw new Error(`Media download failed: ${response.status}`);
+          const blob =
+            maxBytes === undefined ? await response.blob() : await readWithin(response, maxBytes);
+          return decodeHeicToDisplayBlob(blob);
         });
         return { src: URL.createObjectURL(display), ownedSrc: true };
       }

@@ -11,6 +11,8 @@ import {
   nativeDecryptingSrc,
   nativeMediaSrc,
   nativePlayableSrc,
+  nativeWithin,
+  readWithin,
   resumeNativePlayer,
 } from './mediaClient';
 
@@ -404,6 +406,74 @@ test('a file nobody waits for any more is not asked for again', async () => {
         await assert.rejects(playable);
       }
     );
+    assert.equal(asked.length, 1);
+  } finally {
+    globals.window = before;
+  }
+});
+
+/** A body of `chunks` pieces of `size` bytes, counting how many were read. */
+const streamed = (chunks: number, size: number, headers: Record<string, string> = {}) => {
+  const pulled = { count: 0 };
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (pulled.count === chunks) {
+        controller.close();
+        return;
+      }
+      pulled.count += 1;
+      controller.enqueue(new Uint8Array(size).fill(pulled.count));
+    },
+  });
+  return { response: new Response(body, { headers }), pulled };
+};
+
+test('a preview is read no further than its limit, whatever the file says of its size', async () => {
+  // Small enough: read whole.
+  const small = streamed(3, 100, { 'Content-Type': 'image/png' });
+  const blob = await readWithin(small.response, 300);
+  assert.equal(blob.size, 300);
+  assert.equal(blob.type, 'image/png');
+
+  // No length given: reading stops past the limit.
+  const unsaid = streamed(1000, 100);
+  await assert.rejects(readWithin(unsaid.response, 300), MediaTooLargeError);
+  assert.ok(unsaid.pulled.count < 10, `read ${unsaid.pulled.count} pieces`);
+
+  // A length that says less than the file is: the same.
+  const understated = streamed(1000, 100, { 'Content-Length': '200' });
+  await assert.rejects(readWithin(understated.response, 300), MediaTooLargeError);
+  assert.ok(understated.pulled.count < 10, `read ${understated.pulled.count} pieces`);
+
+  // A length over the limit: nothing is read.
+  const stated = streamed(1000, 100, { 'Content-Length': '100000' });
+  await assert.rejects(readWithin(stated.response, 300), MediaTooLargeError);
+  assert.ok(stated.pulled.count <= 1, `read ${stated.pulled.count} pieces`);
+});
+
+test("the apps' backend is asked to read no more of a preview than its limit", async () => {
+  // In a browser the address stays as it is.
+  assert.equal(nativeWithin('https://example.org/file', 8), 'https://example.org/file');
+  const before = globals.window;
+  globals.window = {
+    __TAURI_INTERNALS__: {
+      convertFileSrc: (path, protocol) => `http://${protocol}.localhost/${path}`,
+    },
+  };
+  try {
+    const src = nativeDecryptingSrc(
+      nativeMediaSrc(mx, 'mxc://example.org/sealed') as string,
+      file
+    ) as string;
+    const limited = nativeWithin(src, 8_388_608);
+    const url = new URL(limited);
+    assert.equal(url.searchParams.get('within'), '8388608');
+    assert.equal(url.searchParams.get('file'), new URL(src).searchParams.get('file'));
+    // A file larger than that is refused, and not asked for in ranges.
+    const asked = await answering([[413, { 'Dirac-Size': '9000000' }]], async () => {
+      const response = await fetchNative(limited);
+      assert.equal(response.status, MEDIA_TOO_LARGE);
+    });
     assert.equal(asked.length, 1);
   } finally {
     globals.window = before;

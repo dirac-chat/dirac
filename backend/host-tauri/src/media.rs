@@ -409,6 +409,10 @@ impl Kept {
 pub(crate) struct MediaUrl {
     pub account: String,
     pub request: MediaRequestParameters,
+    /// The most of the body the page wants read (`within`): a preview, such
+    /// as a tile of the gallery strip, is skipped rather than read whole
+    /// when the file is larger.
+    pub within: Option<u64>,
 }
 
 fn query_pairs(query: &str) -> impl Iterator<Item = (String, String)> + '_ {
@@ -493,9 +497,18 @@ pub(crate) fn parse(path: &str, query: Option<&str>) -> Result<MediaUrl, String>
         }
         other => return Err(format!("unknown kind of media {other}")),
     };
+    let within = params
+        .get("within")
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .map_err(|_| format!("not a number of bytes: {value}"))
+        })
+        .transpose()?;
     Ok(MediaUrl {
         account: account.clone(),
         request,
+        within,
     })
 }
 
@@ -1001,6 +1014,7 @@ pub(crate) async fn respond(
         &media.request.format,
         held_limit(head, range, WHOLE_LIMIT, HELD_LIMIT),
         thumbnail_limit(WHOLE_LIMIT),
+        media.within,
     );
     let fetch = || {
         let backend = backend.clone();
@@ -1099,18 +1113,24 @@ fn held_limit(
 }
 
 /// The most of a body read for a request: `file` (from [`held_limit`]) for
-/// a file, `thumbnail` for a thumbnail, and nothing for a file the send
-/// queue holds, which is on this device already.
+/// a file, `thumbnail` for a thumbnail, no more than the page asked for
+/// (`within`), and nothing for a file the send queue holds, which is on this
+/// device already.
 fn cap_for(
     queued: bool,
     format: &MediaFormat,
     file: Option<u64>,
     thumbnail: Option<u64>,
+    within: Option<u64>,
 ) -> Option<u64> {
-    match format {
-        _ if queued => None,
+    let cap = match format {
+        _ if queued => return None,
         MediaFormat::File => file,
         MediaFormat::Thumbnail(_) => thumbnail,
+    };
+    match (cap, within) {
+        (Some(cap), Some(within)) => Some(cap.min(within)),
+        (cap, within) => cap.or(within),
     }
 }
 
@@ -1224,16 +1244,52 @@ mod tests {
             UInt::from(96u32),
             UInt::from(96u32),
         ));
-        assert_eq!(cap_for(false, &thumbnail, Some(256), Some(16)), Some(16));
         assert_eq!(
-            cap_for(false, &MediaFormat::File, Some(256), Some(16)),
+            cap_for(false, &thumbnail, Some(256), Some(16), None),
+            Some(16)
+        );
+        assert_eq!(
+            cap_for(false, &MediaFormat::File, Some(256), Some(16), None),
             Some(256)
         );
         // The send queue's file is on this device.
-        assert_eq!(cap_for(true, &thumbnail, Some(256), Some(16)), None);
-        assert_eq!(cap_for(true, &MediaFormat::File, Some(256), Some(16)), None);
+        assert_eq!(cap_for(true, &thumbnail, Some(256), Some(16), None), None);
+        assert_eq!(
+            cap_for(true, &MediaFormat::File, Some(256), Some(16), None),
+            None
+        );
         // Elsewhere nothing limits either.
-        assert_eq!(cap_for(false, &thumbnail, None, None), None);
+        assert_eq!(cap_for(false, &thumbnail, None, None, None), None);
+    }
+
+    #[test]
+    fn a_preview_is_read_no_further_than_the_page_asks() {
+        let thumbnail = MediaFormat::Thumbnail(MediaThumbnailSettings::new(
+            UInt::from(96u32),
+            UInt::from(96u32),
+        ));
+        // Where nothing else limits it (the desktop), the page's limit holds.
+        assert_eq!(
+            cap_for(false, &MediaFormat::File, None, None, Some(8)),
+            Some(8)
+        );
+        assert_eq!(cap_for(false, &thumbnail, None, None, Some(8)), Some(8));
+        // The smaller of the two limits holds.
+        assert_eq!(
+            cap_for(false, &MediaFormat::File, Some(256), Some(16), Some(8)),
+            Some(8)
+        );
+        assert_eq!(
+            cap_for(false, &thumbnail, Some(256), Some(4), Some(8)),
+            Some(4)
+        );
+        let file = "/%40ann%3Aexample.org/download/example.org/abc";
+        assert_eq!(
+            parse(file, Some("within=8388608")).unwrap().within,
+            Some(8_388_608)
+        );
+        assert_eq!(parse(file, None).unwrap().within, None);
+        assert!(parse(file, Some("within=lots")).is_err());
     }
 
     #[test]
