@@ -3141,6 +3141,7 @@ pub(super) mod tests {
             &connection,
             1,
             dirac_protocol::Subscribe::Notifications(dirac_protocol::Empty {}),
+            None,
         );
         let first = tokio::time::timeout(std::time::Duration::from_secs(5), incoming.recv())
             .await

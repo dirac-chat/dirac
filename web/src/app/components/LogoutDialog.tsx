@@ -3,7 +3,7 @@ import { Dialog, Header, config, Box, Text, Button, Spinner, color } from 'folds
 import { AsyncStatus, useAsyncCallback } from '../hooks/useAsyncCallback';
 import { InfoCard } from './info-card';
 import { useAppBackend } from './BackendLoader';
-import { useAccount, useStreamItems, useStreamValue } from '../../backend/hooks';
+import { useAccount, useSignIn, useStreamItems, useStreamValue } from '../../backend/hooks';
 import { removeAccount } from '../utils/accountRemoval';
 
 type LogoutDialogProps = {
@@ -13,12 +13,13 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
   ({ handleClose }, ref) => {
     const backend = useAppBackend();
     const account = useAccount();
+    const signIn = useSignIn();
     const session = useStreamValue('session', {}, account);
     const rooms = useStreamItems('rooms', {}, account);
     const hasEncryptedRoom = rooms.some((room) => room.encrypted);
 
     const [logoutState, logout] = useAsyncCallback<void, Error, []>(
-      useCallback(() => removeAccount(backend, account), [backend, account])
+      useCallback(() => removeAccount(backend, account, { signIn }), [backend, account, signIn])
     );
 
     const ongoingLogout = logoutState.status === AsyncStatus.Loading;

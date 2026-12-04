@@ -329,6 +329,75 @@ test("a stale submission's files go with it", async () => {
   assert.deepEqual(await keysIn('files'), []);
 });
 
+const writeFor = (
+  tab: Journal,
+  account: string,
+  signIn: string,
+  entryId: string,
+  createdAt = Date.now()
+) =>
+  tab.putJournalRecord(
+    tab.newJournalRecord(account, DEVICE, entryId, {
+      signIn,
+      kind: 'media',
+      roomId: '!room:example.org',
+      createdAt,
+      txnIds: [`txn-${entryId}`],
+      issued: 0,
+      files: [
+        {
+          id: 'file',
+          blob: new Blob(['plaintext']),
+          name: 'a.txt',
+          type: 'text/plain',
+          metadata: { markedAsSpoiler: false },
+        },
+      ],
+    })
+  );
+
+const ownedBy = async (account: string) =>
+  (await keysIn('submissions')).filter((key) => String(key).startsWith(`${account} `)).length;
+const filesOf = async (account: string) =>
+  (await keysIn('files')).filter((key) => (key as string[])[0] === account).length;
+
+test("a sign-out deletes its sign-in's records and files, and nothing of it is written after, in any tab", async () => {
+  const account = newAccount();
+  const first = await openTab();
+  const second = await openTab();
+  await writeFor(first, account, 'old', 'old');
+  assert.equal(await filesOf(account), 1);
+
+  await first.purgeSignIn(account, 'old');
+  assert.equal(await ownedBy(account), 0);
+  assert.equal(await filesOf(account), 0);
+  // A view of the old sign-in, in another tab, writes late: nothing lands.
+  await writeFor(second, account, 'old', 'late');
+  assert.equal(await ownedBy(account), 0);
+  assert.equal(await filesOf(account), 0);
+  // The same user signed in again keeps what it writes.
+  await writeFor(second, account, 'new', 'new');
+  assert.equal(await ownedBy(account), 1);
+  await first.purgeSignIn(account, 'old');
+  assert.equal(await ownedBy(account), 1, 'a later sign-in of the same user keeps its records');
+  assert.equal(await filesOf(account), 1);
+  await first.purgeSignIn(account, 'new');
+});
+
+test('the start sweeps records of sign-ins no longer listed, never those written after it read the list', async () => {
+  const account = newAccount();
+  const tab = await openTab();
+  const listedAt = Date.now();
+  await writeFor(tab, account, 'gone', 'gone', listedAt - 1000);
+  await writeFor(tab, account, 'started', 'started', listedAt + 1000);
+  await writeFor(tab, account, 'listed', 'listed', listedAt - 1000);
+  await tab.purgeJournalExcept(new Set([account]), new Set(['listed']), listedAt);
+  const left = (await keysIn('submissions')).filter((key) => String(key).startsWith(`${account} `));
+  assert.deepEqual(left.map(String).sort(), [`${account} listed`, `${account} started`]);
+  assert.equal(await filesOf(account), 2);
+  await tab.purgeJournal(account);
+});
+
 // Last: once a view has looked at the account list, every tab opened later
 // hears what it holds.
 test('a sign-in that ended takes its records along in every tab, and one that ended while no tab ran goes at the next start', async () => {

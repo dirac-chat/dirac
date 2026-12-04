@@ -73,11 +73,21 @@ export abstract class StreamStore {
 
   readonly account: string | undefined;
 
-  constructor(key: string, stream: StreamName, params: unknown, account: string | undefined) {
+  /** The sign-in the stream is for; none follows the account's current one. */
+  readonly signIn: string | undefined;
+
+  constructor(
+    key: string,
+    stream: StreamName,
+    params: unknown,
+    account: string | undefined,
+    signIn?: string
+  ) {
     this.key = key;
     this.stream = stream;
     this.params = params;
     this.account = account;
+    this.signIn = signIn;
   }
 
   /** For `useSyncExternalStore`. */
@@ -206,9 +216,10 @@ export class KeyedStore<T> extends StreamStore {
     stream: StreamName,
     params: unknown,
     account: string | undefined,
-    keyField: string
+    keyField: string,
+    signIn?: string
   ) {
-    super(key, stream, params, account);
+    super(key, stream, params, account, signIn);
     this.keyField = keyField;
   }
 
@@ -377,16 +388,18 @@ export class Replica {
   store<S extends StreamName>(
     stream: S,
     params: Streams[S]['params'],
-    account: string | undefined
+    account: string | undefined,
+    signIn?: string
   ): StoreFor<S> {
-    const key = `${account ?? ''}\n${stream}\n${stableKey(params)}`;
+    // One sign-in's stores are never another's, of the same user or not.
+    const key = `${account ?? ''}\n${signIn ?? ''}\n${stream}\n${stableKey(params)}`;
     let store = this.stores.get(key);
     if (!store) {
       const meta = STREAMS[stream];
-      if (meta.shape === 'value') store = new ValueStore(key, stream, params, account);
+      if (meta.shape === 'value') store = new ValueStore(key, stream, params, account, signIn);
       else if (meta.shape === 'keyed')
-        store = new KeyedStore(key, stream, params, account, meta.key);
-      else store = new ListStore(key, stream, params, account);
+        store = new KeyedStore(key, stream, params, account, meta.key, signIn);
+      else store = new ListStore(key, stream, params, account, signIn);
       this.stores.set(key, store);
     }
     return store as StoreFor<S>;
@@ -408,7 +421,7 @@ export class Replica {
       if (store.refs > 0) return;
       store.dispose();
       this.dirty.delete(store);
-      // Not a newer store under the same key (see `forgetAccount`).
+      // Not a newer store under the same key (see `forgetSignIn`).
       if (this.stores.get(store.key) === store) this.stores.delete(store.key);
     };
     if (linger > 0) store.lingerFor(linger, close);
@@ -416,13 +429,15 @@ export class Replica {
   }
 
   /**
-   * Closes every stream of `account`, whose sign-in ended, and forgets what
-   * they held: a new sign-in under the same account key starts from fresh
+   * Closes every stream of the sign-in `signIn` of `account`, which ended,
+   * and those of the account bound to no sign-in, and forgets what they
+   * held: a new sign-in under the same account key starts from fresh
    * stores, never from the old session's.
    */
-  forgetAccount(account: string): void {
+  forgetSignIn(account: string, signIn: string | undefined): void {
     this.stores.forEach((store, key) => {
       if (store.account !== account) return;
+      if (store.signIn !== undefined && store.signIn !== signIn) return;
       store.dispose();
       this.dirty.delete(store);
       this.stores.delete(key);
@@ -457,24 +472,30 @@ export class Replica {
 
   private open(store: StreamStore) {
     if (this.closed) return;
-    const close = this.client.subscribe(store.stream, store.params as never, store.account, {
-      snapshot: (data) =>
-        this.queue(store, () => {
-          store.applySnapshot(data);
-          store.markReady();
-        }),
-      diff: (ops) => this.queue(store, () => store.applyOps(ops)),
-      end: (error) => {
-        store.setClose(undefined);
-        this.queue(store, () => store.markEnded(error));
-        // A request the backend rejects as malformed, or a logged-out
-        // account, will not get better by asking again.
-        if (error.code === 'bad_request' || error.code === 'cancelled') return;
-        store.retryAfter(() => {
-          if (store.refs > 0 || store.lingering !== undefined) this.open(store);
-        });
+    const close = this.client.subscribe(
+      store.stream,
+      store.params as never,
+      store.account,
+      {
+        snapshot: (data) =>
+          this.queue(store, () => {
+            store.applySnapshot(data);
+            store.markReady();
+          }),
+        diff: (ops) => this.queue(store, () => store.applyOps(ops)),
+        end: (error) => {
+          store.setClose(undefined);
+          this.queue(store, () => store.markEnded(error));
+          // A request the backend rejects as malformed, or a logged-out
+          // account, will not get better by asking again.
+          if (error.code === 'bad_request' || error.code === 'cancelled') return;
+          store.retryAfter(() => {
+            if (store.refs > 0 || store.lingering !== undefined) this.open(store);
+          });
+        },
       },
-    });
+      store.signIn
+    );
     store.setClose(close);
   }
 }

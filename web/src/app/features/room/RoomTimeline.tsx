@@ -83,7 +83,13 @@ import {
   ThreadSummary,
   TimelineItem,
 } from '../../../backend/protocol.gen';
-import { useAccount, useCommand, useStreamList, useStreamStatus } from '../../../backend/hooks';
+import {
+  useAccount,
+  useCommand,
+  useSignIn,
+  useStreamList,
+  useStreamStatus,
+} from '../../../backend/hooks';
 import { OwnPermissions } from '../../hooks/useRoomDetails';
 import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
@@ -659,10 +665,11 @@ export function RoomTimeline({
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
 
   // A reply picked here goes to the draft of this timeline: the room's main
-  // timeline, or this thread.
+  // timeline, or this thread, of the sign-in shown.
+  const signIn = useSignIn();
   const setReplyDraft = useSetAtom(
     roomIdToReplyDraftAtomFamily(
-      draftKey(account, roomId, focus.t === 'thread' ? focus.rootId : undefined)
+      draftKey(account, roomId, focus.t === 'thread' ? focus.rootId : undefined, signIn)
     )
   );
 
@@ -1325,11 +1332,9 @@ export function RoomTimeline({
       // Joining a reaction someone else gave counts for less among the emoji
       // the user uses most than choosing one.
       const join = source === 'join' || undefined;
-      command('timeline.react', { roomId, focus, itemId, key, shortcode, join }).catch(
-        (error) => {
-          console.error('[RoomTimeline] Failed to react:', error);
-        }
-      );
+      command('timeline.react', { roomId, focus, itemId, key, shortcode, join }).catch((error) => {
+        console.error('[RoomTimeline] Failed to react:', error);
+      });
     },
     [command, roomId, focus]
   );

@@ -6,6 +6,7 @@ import { IEventRelation, IMentions } from 'matrix-js-sdk';
 import { createUploadAtomFamily, UploadStatus } from '../upload';
 import { TUploadContent } from '../../utils/matrix';
 import { createListAtom } from '../list';
+import { onSignInsChanged } from '../signIns';
 import {
   AnimatedImageInspection,
   AnimatedThumbnailPrepResult,
@@ -79,9 +80,32 @@ export type TUploadListAtom = ReturnType<typeof createListAtom<TUploadItem>>;
 
 const accountDraftPrefix = (account: string): string => `${JSON.stringify(account)} `;
 
-/** Drafts belong to an account and to its main timeline or one thread. */
-export const draftKey = (account: string, roomId: string, threadRootId?: string): string =>
-  `${accountDraftPrefix(account)}${JSON.stringify([roomId, threadRootId])}`;
+/**
+ * What the drafts below are kept by: a room's main timeline, or one thread
+ * of it, of one account and one sign-in of it. Each has a draft of its own
+ * (text, the message it answers, staged files), so what was written for one
+ * is never sent to another when the user moves between them, and what a
+ * sign-in wrote is never offered to another, of the same user or not. The
+ * account comes first, so that all of an account's drafts can be found
+ * (`clearRoomInputDrafts`).
+ */
+export const draftKey = (
+  account: string,
+  roomId: string,
+  threadRootId?: string,
+  signIn?: string
+): string =>
+  `${accountDraftPrefix(account)}${JSON.stringify([roomId, threadRootId ?? null, signIn ?? null])}`;
+
+/** The sign-in a draft key names (`draftKey`), if any. */
+const signInOfDraft = (key: string): string | undefined => {
+  try {
+    const parts: unknown = JSON.parse(key.slice(key.indexOf(' [') + 1));
+    return Array.isArray(parts) && typeof parts[2] === 'string' ? parts[2] : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 export const roomIdToUploadItemsAtomFamily = atomFamily<string, TUploadListAtom>(createListAtom);
 
@@ -163,3 +187,27 @@ export const clearRoomInputDrafts = (store: ReturnType<typeof createStore>, acco
     roomIdToReplyDraftAtomFamily.remove(key);
   });
 };
+
+/**
+ * Forgets the drafts, replies and picked files of the sign-in `signIn`, which
+ * ended, and those no sign-in owns. A view still showing them is mounted
+ * afresh for the next sign-in, which reads its own.
+ */
+export const forgetDrafts = (signIn: string | undefined): void => {
+  const families = [
+    roomIdToMsgDraftAtomFamily,
+    roomIdToReplyDraftAtomFamily,
+    roomIdToUploadItemsAtomFamily,
+  ] as const;
+  families.forEach((family) => {
+    Array.from(family.getParams())
+      .filter((key) => {
+        const owner = signInOfDraft(key);
+        return owner === undefined || owner === signIn;
+      })
+      .forEach((key) => family.remove(key));
+  });
+};
+
+// In every view: a sign-in that ended takes what it was writing along.
+onSignInsChanged(({ ended }) => ended.forEach(({ signIn }) => forgetDrafts(signIn)));

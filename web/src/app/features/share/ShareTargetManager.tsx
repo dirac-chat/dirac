@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useReducer } from 'react';
 import { useStore } from 'jotai';
-import { useAccount } from '../../../backend/hooks';
+import { useAccount, useSignIn } from '../../../backend/hooks';
 import { useRooms } from '../../hooks/useRooms';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
@@ -176,6 +176,7 @@ export function ShareTargetManager() {
   }, [account]);
   const rooms = useRooms();
   const store = useStore();
+  const signIn = useSignIn();
   const { navigateRoom } = useRoomNavigate();
   const [, forceRender] = useReducer((c: number) => c + 1, 0);
 
@@ -241,14 +242,14 @@ export function ShareTargetManager() {
         return;
       }
       const mount = shareMount;
-      stageShareToRoom(store, account, roomId, current);
+      stageShareToRoom(store, account, roomId, current, signIn);
       navigateAfterModalHistory(() => {
         if (shareAccount !== account || shareMount !== mount) return;
         navigateRoom(roomId);
         dropCurrent();
       });
     },
-    [account, rooms, store, current, navigateRoom, dropCurrent]
+    [account, rooms, store, current, signIn, navigateRoom, dropCurrent]
   );
 
   if (shareAccount === account && refusedNotice.length > 0) {

@@ -73,9 +73,10 @@ export const stageShareToRoom = (
   store: JotaiStore,
   account: string,
   roomId: string,
-  share: PendingShare
+  share: PendingShare,
+  signIn?: string
 ): void => {
-  const key = draftKey(account, roomId);
+  const key = draftKey(account, roomId, undefined, signIn);
   if (share.files.length > 0) {
     const items = buildUploadItems(share.files);
     store.set(roomIdToUploadItemsAtomFamily(key), { type: 'PUT', item: items });

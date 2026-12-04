@@ -8,7 +8,7 @@ import {
 import { clearAvatarMediaStore } from './avatar-media-store';
 import { clearMediaCache } from './media-cache';
 import { clearPackMediaStore } from './pack-media-store';
-import { purgeJournal } from '../state/outbox/journal';
+import { purgeSignIn } from '../state/outbox/journal';
 import { forgetMentionScans } from '../hooks/useRoomMentions';
 import { queryClient } from '../state/queryClient';
 import { dropSearchCache } from '../features/message-search/searchKeys';
@@ -16,32 +16,50 @@ import { deleteLastActivePath } from '../pages/lastActivePath';
 import { announceSessionLeft } from './sessionLeft';
 import { forgetEncUrlPreview } from '../state/encUrlPreview';
 import { forgetHistoryShares } from '../state/historyShare';
+import { retireSignIn } from '../state/signIns';
+import { broadcastAvatarCacheClear } from './media/avatarSession';
 
 export type { SessionLeft } from './sessionLeft';
 export { onSessionLeft } from './sessionLeft';
 
 /**
- * Logs an account out and deletes what this device stored for it. The
- * backend ends the session and deletes its own stores; what the UI keeps
- * outside the backend is cleared once no account is left. A removal that
- * fails leaves the account listed, to try again.
+ * Signs an account out of this device and deletes what it stored here. What
+ * the page keeps of the sign-in (messages written down to send, with their
+ * files, and the media it saved) goes first, and a failure to delete it
+ * stops the sign-out, to try again; then the backend ends the session and
+ * deletes its own stores. `signIn`, the sign-in the caller shows, is the one
+ * signed out: one that ended meanwhile is not mistaken for a later one. A
+ * removal that fails leaves the account listed, to try again.
  */
-export const removeAccount = async (backend: AppBackend, account: string): Promise<void> => {
-  const userId = backend.accounts.all().find((a) => a.account === account)?.userId ?? undefined;
+export const removeAccount = async (
+  backend: AppBackend,
+  account: string,
+  options: { signIn?: string; ended?: boolean } = {}
+): Promise<void> => {
+  const summary = backend.accounts.all().find((a) => a.account === account);
+  if (!summary) return;
+  const { slot, userId } = summary;
+  const signIn = options.signIn ?? summary.signIn;
+  if (options.signIn !== undefined && summary.signIn !== options.signIn) {
+    throw new Error('This sign-in has already ended.');
+  }
+  // From here nothing of the sign-in is kept in this view, and the journal
+  // records in its own transaction that it ended, for every view.
+  retireSignIn(signIn);
+  await purgeSignIn(account, signIn);
   // No tab keeps texts for it from here on, whether or not it has heard of
   // the removal yet.
   markAccountRemoving(account);
+  // That very slot, whatever account key it is listed under by now.
   const removed = await backend.client
-    .request('accounts.remove', { account })
+    .request('accounts.remove', { account: `pending:${slot}` })
     .catch((error: unknown) => {
       unmarkAccountRemoving(account);
       throw error;
     });
   deleteLastActivePath(account);
   // Decrypted text the Recent Mentions menu kept for it.
-  forgetMentionScans(account);
-  // Messages it had not handed to the backend yet, files included.
-  await purgeJournal(account).catch(() => undefined);
+  forgetMentionScans(account, signIn);
   // What its searches found must not show to the next account.
   dropSearchCache(queryClient, account);
   // The texts of deleted messages it kept, which are its own.
@@ -50,17 +68,25 @@ export const removeAccount = async (backend: AppBackend, account: string): Promi
   forgetEncUrlPreview(account);
   // What came of its invites' history keys.
   forgetHistoryShares(account);
-  if (!removed.sessionEnded) {
-    announceSessionLeft({ account, userId, neverReached: removed.neverReached });
+  if (!removed.sessionEnded || options.ended) {
+    announceSessionLeft({
+      account,
+      userId: userId ?? undefined,
+      neverReached: removed.neverReached,
+      ended: options.ended,
+    });
   }
-
-  const others = loggedInAccounts(backend.accounts.all()).filter((a) => a.account !== account);
-  if (others.length > 0) return;
-  // The UI's caches and settings are not kept per account yet, so they are
-  // only safe to drop when nobody is left to use them.
+  // The media the page saved is not kept per sign-in: all of it goes, and
+  // what other accounts show is fetched again.
+  clearMediaCache();
   await clearAvatarMediaStore().catch(() => undefined);
+  broadcastAvatarCacheClear();
+  await clearPackMediaStore().catch(() => undefined);
+
+  const others = loggedInAccounts(backend.accounts.all()).filter((a) => a.slot !== slot);
+  if (others.length > 0) return;
+  // The UI's settings are not kept per account yet, so they are only safe
+  // to drop when nobody is left to use them.
   window.localStorage.clear();
   clearMessageCache();
-  clearMediaCache();
-  await clearPackMediaStore().catch(() => undefined);
 };

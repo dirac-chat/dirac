@@ -215,7 +215,9 @@ const start = async (forget: () => void): Promise<AppBackend> => {
   // What this view keeps of a sign-in that ended goes with it, whichever
   // view ended it: a new sign-in of the same user starts afresh.
   const signIns = replica;
-  onSignInsChanged(({ ended }) => ended.forEach(({ account }) => signIns.forgetAccount(account)));
+  onSignInsChanged(({ ended }) =>
+    ended.forEach(({ account, signIn }) => signIns.forgetSignIn(account, signIn))
+  );
   watchSignIns(
     () => accounts.all(),
     (listener) => accounts.subscribe(listener)

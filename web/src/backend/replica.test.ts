@@ -281,7 +281,7 @@ test('a sign-in under an account key that ended starts from fresh stores', () =>
     error: { code: 'cancelled', message: 'logged out' },
   });
   replica.flush();
-  replica.forgetAccount('@a:b');
+  replica.forgetSignIn('@a:b', undefined);
 
   // Signed in again as the same user: a new stream, not the ended one.
   const fresh = replica.store('session', {}, '@a:b');
@@ -293,6 +293,22 @@ test('a sign-in under an account key that ended starts from fresh stores', () =>
   replica.release(old);
   assert.equal(replica.store('session', {}, '@a:b'), fresh);
   assert.equal(replica.store('session', {}, '@c:d'), other, 'other accounts keep theirs');
+});
+
+test("a sign-in's streams are its own, and go with it alone", () => {
+  const { transport, replica } = setup();
+  const first = replica.store('session', {}, '@a:b', 'first');
+  replica.retain(first);
+  const subs = transport.sent.filter((up) => up.t === 'sub');
+  const sub = subs[subs.length - 1];
+  assert.equal(sub?.t === 'sub' && sub.signIn, 'first', 'the stream names its sign-in');
+  // The same user signed in again: the next sign-in has stores of its own.
+  const second = replica.store('session', {}, '@a:b', 'second');
+  assert.notEqual(second, first);
+  replica.retain(second);
+  replica.forgetSignIn('@a:b', 'first');
+  assert.equal(replica.store('session', {}, '@a:b', 'second'), second, 'the later one stays');
+  assert.notEqual(replica.store('session', {}, '@a:b', 'first'), first);
 });
 
 test('parameter keys ignore property order and undefined values', () => {

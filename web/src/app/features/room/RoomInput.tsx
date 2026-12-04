@@ -126,7 +126,8 @@ import { PopOut } from '../../components/popout';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { usePushNotice } from '../../hooks/useNotice';
 import { EventItem, Focus, JsonValue } from '../../../backend/protocol.gen';
-import { useAccount, useCommand } from '../../../backend/hooks';
+import { useAccount, useCommand, useSignIn } from '../../../backend/hooks';
+import { isSignInRetired } from '../../state/signIns';
 import { memberName, useMember } from '../../hooks/useMembers';
 
 // Sends are fire-and-forget by design (the composer frees on submit, never on
@@ -213,7 +214,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // that saves it) and brings the other's back, as moving to another room
     // does.
     const threadRootId = focus.t === 'thread' ? focus.rootId : undefined;
-    const draftId = draftKey(ownUserId, roomId, threadRootId);
+    const signIn = useSignIn();
+    const draftId = draftKey(ownUserId, roomId, threadRootId, signIn);
     // Moved texts are staged in the room's main composer.
     const movedTextsRoom = threadRootId === undefined ? roomId : undefined;
     const textDraftAtom = roomIdToMsgDraftAtomFamily(draftId);
@@ -606,7 +608,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       (entry: MediaOutboxEntry) => {
         if (entry.text?.eventType) return; // A sticker has no composer draft.
         const origin = entry.draftThreadId === undefined ? entry.threadId : entry.draftThreadId;
-        const key = draftKey(ownUserId, entry.roomId, origin ?? undefined);
+        const key = draftKey(ownUserId, entry.roomId, origin ?? undefined, signIn);
         if (key === draftId && (editing || !isEmptyEditor(editor) || isEditorLocked(editor))) {
           return;
         }
@@ -639,7 +641,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           () => undefined
         );
       },
-      [ownUserId, draftId, editing, editor, jotaiStore, command]
+      [ownUserId, draftId, editing, editor, jotaiStore, command, signIn]
     );
 
     useElementSizeObserver(
@@ -697,14 +699,19 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           value && (state.editId !== undefined || !isEmptyEditor(editor))
             ? (JSON.parse(JSON.stringify(value)) as Descendant[])
             : [];
-        if (draft.length > 0 && textDraftAtom === roomIdToMsgDraftAtomFamily(draftId)) {
+        // Unmounted because its sign-in ended: nothing of it is kept.
+        if (
+          draft.length > 0 &&
+          !isSignInRetired(signIn) &&
+          textDraftAtom === roomIdToMsgDraftAtomFamily(draftId)
+        ) {
           jotaiStore.set(textDraftAtom, [...draft, ...jotaiStore.get(textDraftAtom)]);
         }
         editStateRef.current = { stashed: null };
         resetEditor(editor);
         resetEditorHistory(editor);
       },
-      [draftId, editor, jotaiStore, textDraftAtom]
+      [draftId, editor, jotaiStore, signIn, textDraftAtom]
     );
 
     useLayoutEffect(() => {

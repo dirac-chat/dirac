@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AccountSummary } from '../../backend/protocol.gen';
-import { onSignInsChanged, SignInsChange, watchSignIns } from './signIns';
+import { isSignInRetired, onSignInsChanged, SignInsChange, watchSignIns } from './signIns';
 
-const summary = (slot: string, account: string, phase = 'ready'): AccountSummary =>
-  ({ slot, account, phase } as AccountSummary);
+const summary = (
+  slot: string,
+  account: string,
+  phase?: string,
+  signIn?: string
+): AccountSummary => ({ slot, account, phase: phase ?? 'ready', signIn } as AccountSummary);
 
 test('every view hears of a sign-in that ended, and of no other change', () => {
   let accounts: AccountSummary[] = [
@@ -41,6 +45,38 @@ test('every view hears of a sign-in that ended, and of no other change', () => {
   const late: SignInsChange[] = [];
   onSignInsChanged((change) => late.push(change))();
   assert.deepEqual([...late[0].listed].sort(), ['@b:example.org', '@c:example.org']);
+  stopListening();
+  stop();
+});
+
+test('a sign-in replaced by another of the same user ends, on its slot or another', () => {
+  let accounts: AccountSummary[] = [summary('s1', '@a:example.org', 'ready', 'first')];
+  let notify = () => {};
+  const heard: SignInsChange[] = [];
+  const stopListening = onSignInsChanged((change) => heard.push(change));
+  const stop = watchSignIns(
+    () => accounts,
+    (listener) => {
+      notify = listener;
+      return () => {};
+    }
+  );
+  // Signed out and in again on the same slot, seen as one change.
+  accounts = [summary('s1', '@a:example.org', 'ready', 'second')];
+  notify();
+  assert.deepEqual(heard[heard.length - 1]?.ended, [
+    { account: '@a:example.org', slot: 's1', signIn: 'first' },
+  ]);
+  assert.ok(isSignInRetired('first'));
+  assert.ok(!isSignInRetired('second'));
+  // Removed, and the same user signed in on another slot at once.
+  accounts = [summary('s2', '@a:example.org', 'ready', 'third')];
+  notify();
+  assert.deepEqual(heard[heard.length - 1]?.ended, [
+    { account: '@a:example.org', slot: 's1', signIn: 'second' },
+  ]);
+  assert.deepEqual([...(heard[heard.length - 1]?.listed ?? [])], ['@a:example.org']);
+  assert.deepEqual([...(heard[heard.length - 1]?.listedSignIns ?? [])], ['third']);
   stopListening();
   stop();
 });

@@ -38,6 +38,7 @@ import { useAppBackend } from '../../components/BackendLoader';
 import {
   AccountProvider,
   useAccount,
+  useSignIn,
   useStreamItem,
   useStreamItems,
   useStreamSize,
@@ -84,7 +85,11 @@ function ClientRootLoading() {
 function ClientRootOptions() {
   const backend = useAppBackend();
   const account = useAccount();
+  const signIn = useSignIn();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [logoutState, logout] = useAsyncCallback<void, Error, []>(
+    useCallback(() => removeAccount(backend, account, { signIn }), [backend, account, signIn])
+  );
 
   const handleToggle: MouseEventHandler<HTMLButtonElement> = (evt) => {
     const cords = evt.currentTarget.getBoundingClientRect();
@@ -128,7 +133,11 @@ function ClientRootOptions() {
             <Menu>
               <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
                 <MenuItem
-                  onClick={() => removeAccount(backend, account)}
+                  onClick={() => {
+                    setMenuAnchor(undefined);
+                    logout().catch(() => undefined);
+                  }}
+                  disabled={logoutState.status === AsyncStatus.Loading}
                   size="300"
                   radii="300"
                   variant="Critical"
@@ -143,23 +152,33 @@ function ClientRootOptions() {
           </FocusTrap>
         }
       />
+      {logoutState.status === AsyncStatus.Error && (
+        <Text
+          size="T300"
+          data-testid="sign-out-failed"
+          style={{ position: 'absolute', top: '100%', right: 0, whiteSpace: 'nowrap' }}
+        >
+          {`Still signed in: signing out failed. ${logoutState.error.message}`}
+        </Text>
+      )}
     </IconButton>
   );
 }
 
 /**
- * Shown while what this device stored for an account's sign-in is being
- * deleted, and when that stopped part way: then finishing it (as a removal)
- * is the way on.
+ * Shown while an account's sign-out deletes what this device stored for it,
+ * and when that stopped part way: then finishing it is the way on. Every
+ * view shows it, from the moment the sign-out is recorded.
  */
-function TeardownUnfinished({ summary }: { summary: AccountSummary }) {
+function SigningOut({ summary }: { summary: AccountSummary }) {
   const backend = useAppBackend();
-  const [state, remove] = useAsyncCallback<void, Error, []>(
+  const [state, finish] = useAsyncCallback<void, Error, []>(
     useCallback(() => removeAccount(backend, summary.account), [backend, summary.account])
   );
-  const who = summary.userId ?? 'This account';
+  const who = summary.userId ?? 'this account';
+  // Without the record of its cleanup (an older backend), it stopped.
   const running = summary.cleaning?.running ?? false;
-  const removing = summary.cleaning?.removing ?? false;
+  const busy = running || state.status === AsyncStatus.Loading;
 
   return (
     <SplashScreen>
@@ -173,10 +192,8 @@ function TeardownUnfinished({ summary }: { summary: AccountSummary }) {
           >
             <Text>
               {running
-                ? `${removing ? 'Removing' : 'Signing out'} ${who}…`
-                : `Couldn't finish ${
-                    removing ? 'removing' : 'signing out'
-                  } ${who}: data is still on this device.`}
+                ? `Signing out ${who}…`
+                : `Couldn't finish signing out ${who}: data is still on this device.`}
             </Text>
             {state.status === AsyncStatus.Error && (
               <Text size="T300">{`It could not be finished: ${state.error.message}`}</Text>
@@ -184,17 +201,13 @@ function TeardownUnfinished({ summary }: { summary: AccountSummary }) {
             <Button
               variant="Primary"
               onClick={() => {
-                remove().catch(() => undefined);
+                finish().catch(() => undefined);
               }}
-              disabled={running || state.status === AsyncStatus.Loading}
-              before={
-                (running || state.status === AsyncStatus.Loading) && (
-                  <Spinner variant="Primary" fill="Solid" size="200" />
-                )
-              }
+              disabled={busy}
+              before={busy && <Spinner variant="Primary" fill="Solid" size="200" />}
             >
               <Text as="span" size="B400">
-                {removing ? 'Finish removing' : 'Finish signing out'}
+                Finish signing out
               </Text>
             </Button>
           </Box>
@@ -204,33 +217,59 @@ function TeardownUnfinished({ summary }: { summary: AccountSummary }) {
   );
 }
 
-/** Shown when a stored session cannot be used any more. */
+/**
+ * Shown when a stored session cannot be used any more. One the homeserver
+ * ended is signed out of this device at once, as v1.9.3 did, and the login
+ * page says why; one that expired or failed to start waits for the user.
+ */
 function SessionEnded({ summary }: { summary: AccountSummary }) {
   const backend = useAppBackend();
-  const [state, remove] = useAsyncCallback(
-    useCallback(() => removeAccount(backend, summary.account), [backend, summary.account])
+  const ended = summary.attention === 'loggedOut';
+  const [state, remove] = useAsyncCallback<void, Error, []>(
+    useCallback(
+      () => removeAccount(backend, summary.account, { signIn: summary.signIn, ended }),
+      [backend, summary.account, summary.signIn, ended]
+    )
   );
+  const started = useRef(false);
+  useEffect(() => {
+    if (!ended || started.current) return;
+    started.current = true;
+    remove().catch(() => undefined);
+  }, [ended, remove]);
+  const who = summary.userId ?? 'this account';
+  const busy = state.status === AsyncStatus.Loading || (ended && state.status === AsyncStatus.Idle);
+
+  let text: string;
+  if (ended) text = `The session of ${who} has ended. Signing it out of this device…`;
+  else if (summary.attention === 'softLogout')
+    text = `The session of ${who} has expired. Log in again to continue.`;
+  else text = `The session of ${who} has ended. Log in again to continue.`;
 
   return (
     <SplashScreen>
       <Box direction="Column" grow="Yes" alignItems="Center" justifyContent="Center" gap="400">
         <Dialog>
-          <Box direction="Column" gap="400" style={{ padding: config.space.S400 }}>
-            <Text>
-              {`The session of ${
-                summary.userId ?? 'this account'
-              } has ended. Log in again to continue.`}
-            </Text>
+          <Box
+            direction="Column"
+            gap="400"
+            style={{ padding: config.space.S400 }}
+            data-testid="session-ended"
+          >
+            <Text>{text}</Text>
             {state.status === AsyncStatus.Error && (
-              <Text size="T300">Failed to remove the old session. Try again.</Text>
+              <Text size="T300">{`Couldn't sign it out of this device: ${state.error.message}`}</Text>
             )}
             <Button
               variant="Primary"
-              onClick={remove}
-              disabled={state.status === AsyncStatus.Loading}
+              onClick={() => {
+                remove().catch(() => undefined);
+              }}
+              disabled={busy}
+              before={busy && <Spinner variant="Primary" fill="Solid" size="200" />}
             >
               <Text as="span" size="B400">
-                Log in again
+                {ended ? 'Try again' : 'Log in again'}
               </Text>
             </Button>
           </Box>
@@ -242,6 +281,7 @@ function SessionEnded({ summary }: { summary: AccountSummary }) {
 
 function ClientSession({ children }: { children: ReactNode }) {
   const account = useAccount();
+  const signIn = useSignIn();
   // Another account's client remounts this, at the same address or not.
   useEffect(() => cancelPendingNavigation, []);
   // The text of deleted messages is kept again after the last account signed
@@ -256,8 +296,8 @@ function ClientSession({ children }: { children: ReactNode }) {
   // which only its own worker can answer.
   const slot = useStreamItem('accounts', {}, undefined, account)?.slot;
   const mediaClient = useMemo(
-    () => (homeserver && slot ? makeMediaClient(homeserver, account, slot) : undefined),
-    [homeserver, account, slot]
+    () => (homeserver && slot ? makeMediaClient(homeserver, account, slot, signIn) : undefined),
+    [homeserver, account, slot, signIn]
   );
   // Opened here and kept for as long as the client is mounted, so every room
   // list below reads a replica that is already there.
@@ -437,16 +477,26 @@ export function ClientRoot({ children }: ClientRootProps) {
   }
 
   if (!active) return <LeaveForLogin />;
-  if (active.attention === 'teardownUnfinished') {
-    return <TeardownUnfinished summary={active} />;
+  // A sign-out recorded (running, or stopped part way) shows in every view
+  // before anything of the account does.
+  if (active.cleaning || active.attention === 'teardownUnfinished') {
+    return <SigningOut summary={active} />;
   }
-  if (active.phase === 'failed' || active.attention === 'loggedOut') {
+  if (
+    active.phase === 'failed' ||
+    active.attention === 'loggedOut' ||
+    active.attention === 'softLogout'
+  ) {
     return <SessionEnded summary={active} />;
   }
   if (stale) return <Navigate replace to={getHomePath()} />;
   return (
     // Mounted afresh for each sign-in, also one of the same user.
-    <AccountProvider key={`${active.slot} ${active.account}`} account={active.account}>
+    <AccountProvider
+      key={active.signIn ?? `${active.slot} ${active.account}`}
+      account={active.account}
+      signIn={active.signIn}
+    >
       <ClientSession>{children}</ClientSession>
     </AccountProvider>
   );

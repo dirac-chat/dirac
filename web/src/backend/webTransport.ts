@@ -67,6 +67,9 @@ export class WebTransport implements Transport {
   /** MXID to slot, as far as known. */
   private readonly slots = new Map<string, string>();
 
+  /** The sign-in each account key runs now (`AccountSummary.signIn`). */
+  private readonly signIns = new Map<string, string>();
+
   /**
    * Index workers ended in a row, by slot, without any of them having
    * answered a request to its end: past `INDEX_RESTARTS`, the index is taken
@@ -185,10 +188,17 @@ export class WebTransport implements Transport {
     }
   }
 
-  async stage(account: string | undefined, file: Blob): Promise<FileRef> {
-    const data = await file.arrayBuffer();
+  async stage(account: string | undefined, file: Blob, signIn?: string): Promise<FileRef> {
+    // Bound before the bytes are read, and checked again once they are: a
+    // slow read never lands on a worker that runs another sign-in by then.
     const worker = this.workerOf(account);
-    if (!worker) throw new Error(`no account ${account ?? ''}`);
+    const current = () =>
+      worker !== undefined &&
+      this.workerOf(account) === worker &&
+      (signIn === undefined || account === undefined || this.signIns.get(account) === signIn);
+    if (!current()) throw new Error(`no account ${account ?? ''}`);
+    const data = await file.arrayBuffer();
+    if (!worker || !current()) throw new Error(`the sign-in of ${account ?? ''} is over`);
     // Named after the tab, so that two tabs never give the same name.
     const id = `${this.tabLock}-${this.nextFile}`;
     this.nextFile += 1;
@@ -566,6 +576,8 @@ export class WebTransport implements Transport {
       if (!summary.account.startsWith(PENDING_PREFIX)) {
         this.slots.set(summary.account, summary.slot);
       }
+      if (summary.signIn) this.signIns.set(summary.account, summary.signIn);
+      else this.signIns.delete(summary.account);
       // Every account syncs while any tab is open, whichever one a tab shows.
       if (summary.phase !== 'pending') this.port(ACCOUNT_PREFIX + summary.slot);
     };
@@ -574,7 +586,10 @@ export class WebTransport implements Transport {
     } else {
       (message.ops as Array<KeyedOp<AccountSummary>>).forEach((op) => {
         if (op.op === 'upsert') learn(op.value);
-        else this.slots.delete(op.key);
+        else {
+          this.slots.delete(op.key);
+          this.signIns.delete(op.key);
+        }
       });
     }
     if (!this.accountsKnown) {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAccount, useCommand, useStreamValue } from '../../backend/hooks';
+import { useAccount, useCommand, useSignIn, useStreamValue } from '../../backend/hooks';
 import { EventItem, FoundMention, SearchPage, SearchParams } from '../../backend/protocol.gen';
 import {
   MentionScan,
@@ -26,7 +26,7 @@ import {
 } from './indexedMentions';
 import { matchesRecentMention } from '../notifications/mentions';
 import { useIgnoredUsers } from './useIgnoredUsers';
-import { onSignInsChanged } from '../state/signIns';
+import { isSignInRetired, onSignInsChanged } from '../state/signIns';
 
 const HISTORY_BATCH_SIZE = 100;
 // Adaptive auto-scan bounds: the batch grows through empty stretches but never
@@ -64,9 +64,16 @@ type RoomMentionsState = {
 export const liveScanCache = new Map<string, MentionScan>();
 /** How many rooms' scans are kept; the least recently used goes first. */
 const LIVE_SCAN_ROOMS = 32;
-export const liveCacheKey = (account: string, roomId: string, names: boolean) =>
-  JSON.stringify([account, roomId, names]);
+export const liveCacheKey = (
+  account: string,
+  signIn: string | undefined,
+  roomId: string,
+  names: boolean
+) => JSON.stringify([account, signIn ?? '', roomId, names]);
 export const keepScan = (key: string, scan: MentionScan) => {
+  // A scan that ends after its sign-in did keeps nothing.
+  const [, signIn] = JSON.parse(key) as [string, string];
+  if (isSignInRetired(signIn || undefined)) return;
   liveScanCache.delete(key);
   liveScanCache.set(key, scan);
   if (liveScanCache.size > LIVE_SCAN_ROOMS) {
@@ -75,15 +82,23 @@ export const keepScan = (key: string, scan: MentionScan) => {
   }
 };
 
-/** Forgets the scans of an account that was signed out. */
-export const forgetMentionScans = (account: string): void => {
+/**
+ * Forgets the scans of a sign-in that ended, and those of its account no
+ * sign-in names (all of the account's when `signIn` is not given).
+ */
+export const forgetMentionScans = (account: string, signIn?: string): void => {
   Array.from(liveScanCache.keys())
-    .filter((key) => (JSON.parse(key) as unknown[])[0] === account)
+    .filter((key) => {
+      const [owner, of] = JSON.parse(key) as [string, string];
+      return owner === account && (signIn === undefined || of === '' || of === signIn);
+    })
     .forEach((key) => liveScanCache.delete(key));
 };
 
 // What was found for a sign-in that ended goes in every view.
-onSignInsChanged(({ ended }) => ended.forEach(({ account }) => forgetMentionScans(account)));
+onSignInsChanged(({ ended }) =>
+  ended.forEach(({ account, signIn }) => forgetMentionScans(account, signIn))
+);
 
 type RoomMentionsControls = {
   loadMore: (count?: number, extend?: boolean) => Promise<ScanStep>;
@@ -132,8 +147,9 @@ export function useRoomMentions(
   includeNames: boolean
 ): RoomMentionsState & RoomMentionsControls {
   const account = useAccount();
+  const signIn = useSignIn();
   const command = useCommand();
-  const key = liveCacheKey(account, roomId, includeNames);
+  const key = liveCacheKey(account, signIn, roomId, includeNames);
   const indexState = useSearchIndexState();
   const indexedRoom =
     encrypted && indexState?.enabled && indexState.unavailable === undefined
