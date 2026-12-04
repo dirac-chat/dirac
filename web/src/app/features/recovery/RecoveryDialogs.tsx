@@ -658,17 +658,34 @@ const CHECKING_PATIENCE_MS = 60_000;
 
 type ResetProgressNoticeProps = {
   progress: ResetProgress;
+  /** Names the reset for `crypto.cancelReset`. */
+  resetId?: number;
   /** Opens the dialog that finishes the reset, see `FinishReset`. */
   onFinish: () => void;
   /** Opens the reset dialog, for a new reset. */
   onReset: () => void;
 };
 /** Where an identity reset this device started stands, and what is left. */
-export function ResetProgressNotice({ progress, onFinish, onReset }: ResetProgressNoticeProps) {
+export function ResetProgressNotice({
+  progress,
+  resetId,
+  onFinish,
+  onReset,
+}: ResetProgressNoticeProps) {
   const command = useCommand();
+  // Only the reset shown is cancelled: one another window started since
+  // is not.
   const [cancelState, cancel] = useAsyncCallback(
-    useCallback(() => command('crypto.cancelReset', {}), [command])
+    useCallback(async () => {
+      if (resetId === undefined) return;
+      await command('crypto.cancelReset', { resetId });
+    }, [command, resetId])
   );
+  // A new reset waits until the one under way is given up.
+  const startOver = () =>
+    cancel()
+      .then(onReset)
+      .catch(() => undefined);
   const cancelling = cancelState.status === AsyncStatus.Loading;
   const [patient, setPatient] = useState(true);
   useEffect(() => {
@@ -705,10 +722,38 @@ export function ResetProgressNotice({ progress, onFinish, onReset }: ResetProgre
       )}
       {progress === 'checking' && !patient && (
         <Box gap="200" wrap="Wrap">
-          <Button size="300" radii="300" variant="Critical" fill="Soft" onClick={onReset}>
+          <Button
+            size="300"
+            radii="300"
+            variant="Critical"
+            fill="Soft"
+            disabled={cancelling}
+            onClick={startOver}
+          >
             <Text size="B300">Try Again</Text>
           </Button>
           {dismiss('Cancel the Reset')}
+        </Box>
+      )}
+      {progress === 'unconfirmed' && (
+        <Box direction="Column" gap="200">
+          <Text size="T300">
+            Your homeserver never confirmed the new identity, so it may not have taken it. Try
+            again, or cancel the reset.
+          </Text>
+          <Box gap="200" wrap="Wrap">
+            <Button
+              size="300"
+              radii="300"
+              variant="Critical"
+              fill="Soft"
+              disabled={cancelling}
+              onClick={startOver}
+            >
+              <Text size="B300">Try Again</Text>
+            </Button>
+            {dismiss('Cancel the Reset')}
+          </Box>
         </Box>
       )}
       {progress === 'finishRecovery' && (
@@ -1043,6 +1088,12 @@ type ResetIdentityProps = {
  */
 export function ResetIdentity({ onClose }: ResetIdentityProps) {
   const command = useCommand();
+  const account = useAccount();
+  const progress = useStreamValue('session', {}, account)?.resetProgress;
+  const [finishing, setFinishing] = useState(false);
+  // Set when this dialog hands over to the one that finishes the reset: the
+  // dialog that goes then is not closed by the user.
+  const handingOver = useRef(false);
   const [confirmed, setConfirmed] = useState(false);
   const { question, run } = useUia();
   // Resolves to the new recovery key, or to nothing when the user gave up
@@ -1076,6 +1127,7 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
     if (dismissed && question && !question.busy) question.answer(null);
   }, [dismissed, question]);
   const close = () => {
+    if (handingOver.current) return;
     // Closing while the homeserver asks gives up, and the account stays
     // as it was.
     if (question && !question.busy) {
@@ -1102,13 +1154,26 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
   }
 
   if (dismissed) return null;
+  if (finishing) return <FinishReset onClose={onClose} />;
 
+  // A reset another window made meanwhile is that window's to finish: it
+  // shows the key, and the refusal here says so.
+  const elsewhere =
+    state.status === AsyncStatus.Error &&
+    state.error instanceof BackendError &&
+    state.error.code === 'conflict';
+  // After a failure, the reset may still be under way: its keys went out,
+  // and the homeserver's answer was lost. Settings follows it, and no new
+  // reset starts until it is settled.
+  const pending = state.status === AsyncStatus.Error && progress === 'checking';
+  const finish = state.status === AsyncStatus.Error && progress === 'finishRecovery' && !elsewhere;
   let failure: string | undefined;
   if (state.status === AsyncStatus.Error) {
     const { error } = state;
-    if (error instanceof BackendError && error.code === 'cancelled')
+    if (pending)
       failure =
-        'Device verification was reset a moment ago, in another window. Save the Recovery Key shown there.';
+        'Your homeserver has not confirmed the new identity yet. Dirac keeps checking, and Settings shows when it is done.';
+    else if (finish) failure = 'The new identity is in place. Finish setting up its recovery.';
     else if (error instanceof BackendError && error.code === 'unsupported')
       failure =
         'Your homeserver wants the reset confirmed in your account settings, which Dirac cannot open yet. Your account was not changed.';
@@ -1127,8 +1192,8 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
           <Text size="H1">✋🧑‍🚒🤚</Text>
           <Text size="T300">Resetting device verification is permanent.</Text>
           <Text size="T300">
-            Anyone you have verified with will see security alerts and your encryption backup will
-            be lost. You almost certainly do not want to do this, unless you have lost{' '}
+            Anyone you have verified with will see security alerts, and your message backup is
+            replaced by a new one. You almost certainly do not want to do this, unless you have lost{' '}
             <b>Recovery Key</b> or <b>Recovery Passphrase</b> and every device you can verify from.
           </Text>
           <Text size="T300">{RESET_KEY_NOTICE}</Text>
@@ -1173,14 +1238,26 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
           <Text size="L400">Passphrase (Optional)</Text>
           <PasswordInput name="passphraseInput" size="400" readOnly={loading} />
         </Box>
-        <Button
-          type="submit"
-          variant="Critical"
-          disabled={loading}
-          before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
-        >
-          <Text size="B400">Continue</Text>
-        </Button>
+        {finish ? (
+          <Button
+            variant="Primary"
+            onClick={() => {
+              handingOver.current = true;
+              setFinishing(true);
+            }}
+          >
+            <Text size="B400">Finish Setting Up Recovery</Text>
+          </Button>
+        ) : (
+          <Button
+            type="submit"
+            variant="Critical"
+            disabled={loading || pending}
+            before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
+          >
+            <Text size="B400">Continue</Text>
+          </Button>
+        )}
         {failureText}
       </Box>
     </RecoveryDialog>

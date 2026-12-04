@@ -185,6 +185,8 @@ pub(crate) struct Active {
     pub reset_unfinished: SharedObservable<bool>,
     /// Where the recorded identity reset stands, see `Session::reset_progress`.
     pub reset_progress: SharedObservable<Option<dirac_protocol::session::ResetProgress>>,
+    /// See `Session::reset_id`.
+    pub reset_id: SharedObservable<Option<u64>>,
     /// See `Session::identity_replaced`.
     pub identity_replaced: SharedObservable<bool>,
     /// The new recovery key of a reset, while it waits to be kept, for
@@ -1101,8 +1103,8 @@ impl Inner {
                     self.active().await?.request_device_verification(p).await?,
                 )
             }
-            Request::CryptoCancelReset(_) => {
-                reply::<CryptoCancelReset>(self.active().await?.cancel_reset().await?)
+            Request::CryptoCancelReset(p) => {
+                reply::<CryptoCancelReset>(self.active().await?.cancel_reset(p).await?)
             }
             Request::CryptoStagedRecoveryKey(_) => {
                 reply::<CryptoStagedRecoveryKey>(self.active().await?.staged_recovery_key().await?)

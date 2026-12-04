@@ -575,6 +575,7 @@ export function Devices({ requestClose }: DevicesProps) {
                   {session?.resetProgress && (
                     <ResetProgressNotice
                       progress={session.resetProgress}
+                      resetId={session.resetId}
                       onFinish={() => setDialog('finishReset')}
                       onReset={() => setDialog('reset')}
                     />

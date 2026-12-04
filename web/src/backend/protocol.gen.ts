@@ -189,6 +189,12 @@ url: string, };
  */
 export type CallUpdate = { "t": "started", callId: string, } | { "t": "toWidget", message: string, };
 
+export type CancelResetParams = {
+/**
+ * The `resetId` of the `session` stream the user saw.
+ */
+resetId: number, };
+
 export type CancelUploadParams = {
 /**
  * The `progress` name of the upload.
@@ -1360,7 +1366,7 @@ email: string, newPassword: string, };
  * Never decided by one answer that serves the replaced identity: a
  * homeserver may serve that one for a while after it took the new one.
  */
-export type ResetProgress = "checking" | "finishRecovery" | "changedElsewhere" | "refused";
+export type ResetProgress = "checking" | "finishRecovery" | "changedElsewhere" | "refused" | "unconfirmed";
 
 export type RestoreProgress = {
 /**
@@ -1865,6 +1871,11 @@ verified: boolean,
  * keys go out until the user kept its new recovery key; none otherwise.
  */
 resetProgress?: ResetProgress,
+/**
+ * Which reset `resetProgress` is about, for `crypto.cancelReset` to
+ * name: a window that shows an older one cancels nothing.
+ */
+resetId?: number,
 /**
  * True when an identity this device did not make replaced the one it
  * had in use, as when the identity was reset on another device: this
@@ -2395,7 +2406,7 @@ export interface Commands {
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.resetIdentity': { params: ResetIdentityParams; result: RecoveryKey };
-  'crypto.cancelReset': { params: Empty; result: null };
+  'crypto.cancelReset': { params: CancelResetParams; result: null };
   'crypto.stagedRecoveryKey': { params: Empty; result: StagedRecoveryKey };
   'crypto.changeRecoveryKey': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.keepRecoveryKey': { params: KeyChangeParams; result: null };

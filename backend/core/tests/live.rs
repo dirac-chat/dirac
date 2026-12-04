@@ -8595,7 +8595,7 @@ async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
         (Ok(key), Err(refused)) | (Err(refused), Ok(key)) => (key, refused),
         other => panic!("one reset and one refusal: {other:?}"),
     };
-    assert_eq!(refused.code, ErrorCode::Cancelled, "{refused:?}");
+    assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
     keep_key(&mut ui, &heidi, &recovery_key).await;
     let recovery_key = recovery_key.recovery_key;
     let new_master = master_key(&mut ui, &heidi).await;

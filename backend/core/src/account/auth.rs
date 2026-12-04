@@ -1421,6 +1421,7 @@ impl Inner {
             resetting: Default::default(),
             reset_unfinished: eyeball::SharedObservable::new(false),
             reset_progress: eyeball::SharedObservable::new(None),
+            reset_id: eyeball::SharedObservable::new(None),
             identity_replaced: eyeball::SharedObservable::new(false),
             staged_reset_key: Default::default(),
             reset_changed: Default::default(),

@@ -111,6 +111,7 @@ impl Active {
             verified: self.client.encryption().verification_state().get()
                 == VerificationState::Verified,
             reset_progress: self.reset_progress.get(),
+            reset_id: self.reset_id.get(),
             identity_replaced: self.identity_replaced.get(),
         }
     }
@@ -130,6 +131,7 @@ impl Active {
             boxed(self.ended.subscribe().map(|_| ())),
             boxed(self.reset_unfinished.subscribe().map(|_| ())),
             boxed(self.reset_progress.subscribe().map(|_| ())),
+            boxed(self.reset_id.subscribe().map(|_| ())),
             boxed(self.identity_replaced.subscribe().map(|_| ())),
             boxed(self.unreachable.subscribe().map(|_| ())),
         ]);

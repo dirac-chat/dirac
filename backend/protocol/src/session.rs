@@ -37,6 +37,11 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reset_progress: Option<ResetProgress>,
+    /// Which reset `resetProgress` is about, for `crypto.cancelReset` to
+    /// name: a window that shows an older one cancels nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reset_id: Option<u64>,
     /// True when an identity this device did not make replaced the one it
     /// had in use, as when the identity was reset on another device: this
     /// device has to be verified again.
@@ -62,6 +67,10 @@ pub enum ResetProgress {
     /// The homeserver refused the new identity, or the reset was cancelled
     /// before it took it.
     Refused,
+    /// No answer served the new identity, nor another one, for as long as
+    /// the device waits for one: the homeserver may never have taken it. The
+    /// reset can be cancelled, or made again.
+    Unconfirmed,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -414,21 +414,26 @@ commands! {
     /// after the backend restarted; until then the `session` stream reads
     /// `recovery` as `disabled`, and `crypto.enableRecovery` finishes the
     /// reset too. A command that waited for another one to reset the
-    /// identity fails `cancelled`.
+    /// identity fails `conflict`.
     ///
     /// The new identity's keys are uploaded once: never again after an
     /// unclear answer. When the answer is lost, the command fails and the
     /// `session` stream's `resetProgress` says where the reset stands, as the
     /// homeserver's answers show it: `checking` until one serves the new
-    /// identity (`finishRecovery`) or another one (`changedElsewhere`).
+    /// identity (`finishRecovery`) or another one (`changedElsewhere`), or
+    /// the device stops waiting (`unconfirmed`). While it is `checking`, the
+    /// command fails `conflict` and starts nothing: `crypto.cancelReset`
+    /// first.
     "crypto.resetIdentity" => CryptoResetIdentity(ResetIdentityParams) -> RecoveryKey, Account;
     /// Stops following the reset `resetProgress` shows: the reset is
     /// forgotten, and an upload of its keys that reaches the homeserver later
     /// doesn't put them in use on this device; only a verification does. The
     /// identity in use stays, if the homeserver still has it. A reset whose
     /// identity this device holds (`finishRecovery`) is not cancelled: its
-    /// recovery is set up with `crypto.enableRecovery`.
-    "crypto.cancelReset" => CryptoCancelReset(Empty) -> (), Account;
+    /// recovery is set up with `crypto.enableRecovery`. Fails `not_found`
+    /// when `resetId` no longer names the reset recorded: another window
+    /// cancelled it, or started another one.
+    "crypto.cancelReset" => CryptoCancelReset(CancelResetParams) -> (), Account;
     /// The new recovery key of the reset `resetProgress` shows as
     /// `finishRecovery`, as it was shown in another window, if this backend
     /// still holds it; none after a restart, when `crypto.enableRecovery`

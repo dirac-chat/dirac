@@ -91,6 +91,13 @@ pub struct KeyChangeParams {
     pub change: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelResetParams {
+    /// The `resetId` of the `session` stream the user saw.
+    pub reset_id: u64,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ResetIdentityParams {
