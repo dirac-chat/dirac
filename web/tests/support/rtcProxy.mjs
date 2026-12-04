@@ -43,11 +43,22 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
         response.writeHead(200, { ...cors, 'Content-Type': 'application/json' });
         response.end(JSON.stringify(body));
       };
-      // Sign-in reads the homeserver's address from here: it stays the
-      // proxy's, and the old way of finding a JWT service finds ours too.
+      // Sign-in must keep the proxy address. Without a test focus, the
+      // homeserver still supplies the rest of the discovery document.
       if (path.startsWith('/.well-known/matrix/client')) {
+        const discovery = focus
+          ? undefined
+          : await fetch(new URL('/.well-known/matrix/client', upstream), {
+              signal: AbortSignal.timeout(10_000),
+            })
+              .then((reply) => (reply.ok ? reply.json() : undefined))
+              .catch(() => undefined);
         answer({
-          'm.homeserver': { base_url: `http://127.0.0.1:${boundPort}` },
+          ...discovery,
+          'm.homeserver': {
+            ...discovery?.['m.homeserver'],
+            base_url: `http://127.0.0.1:${boundPort}`,
+          },
           ...(focus ? { 'org.matrix.msc4143.rtc_foci': transports() } : {}),
         });
         return;
