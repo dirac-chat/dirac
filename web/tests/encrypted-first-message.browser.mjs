@@ -124,9 +124,10 @@ const run = async (context, page) => {
         new URL(route.request().url()).pathname.match(/\/rooms\/([^/]+)\/state\//)[1]
       );
       if (failing.has(roomId)) {
+        // A refusal, which the queue used to take as final.
         await route.fulfill({
-          status: 500,
-          json: { errcode: 'M_UNKNOWN', error: 'Internal server error.' },
+          status: 403,
+          json: { errcode: 'M_FORBIDDEN', error: 'You may not.' },
         });
         return;
       }
@@ -255,9 +256,9 @@ const run = async (context, page) => {
     release();
   }
 
-  // Made by another client, and the homeserver fails to answer whether it is
-  // encrypted: the message stays, failed with Retry, and nothing goes out
-  // until it can answer.
+  // Made by another client, and the homeserver refuses to answer whether it
+  // is encrypted: the message stays with Retry, nothing goes out until it
+  // answers, and then the message goes by itself, with nothing clicked.
   {
     const name = `Sealed unanswered ${Date.now().toString(36)}`;
     const roomId = await me.createRoom({
@@ -284,8 +285,15 @@ const run = async (context, page) => {
       'a message went out before the homeserver answered for its room'
     );
     failing.delete(roomId);
-    // The app also tries again by itself after a few seconds.
-    await retry.click({ timeout: 5000 }).catch(() => {});
+    // Retry is never clicked: the queue tries again by itself, 5, 10, then
+    // 30 seconds after each failure.
+    await eventually(
+      () =>
+        sends.some(
+          (sent) => sent.roomId === roomId && sent.type === 'm.room.encrypted' && sent.eventId
+        ),
+      { timeout: 120_000 }
+    );
     await retry.waitFor({ state: 'hidden', ...PATIENCE });
   }
 
