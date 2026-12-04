@@ -5626,17 +5626,27 @@ async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
     })
     .await;
 
-    ui.request::<p::TimelineSend>(
-        Some(&grace),
-        send(
-            &format!("{POLL}.response"),
-            json!({
-                "m.relates_to": reference(&poll_id),
-                format!("{POLL}.response"): { "answers": ["pier"] },
-            }),
-        ),
-    )
-    .await;
+    // Grace's vote, sent as any app sends it, by its ID.
+    let vote = ui
+        .try_request::<p::RawRequest>(
+            Some(&grace),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{room_id}/send/{POLL}.response/undisclosed-vote"
+                ),
+                query: None,
+                body: Some(json!({
+                    "m.relates_to": reference(&poll_id),
+                    format!("{POLL}.response"): { "answers": ["pier"] },
+                })),
+            },
+        )
+        .await
+        .expect("the vote is sent")["event_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     // Grace sees her own choice, and Frank that his poll can't change any
     // more; neither sees a vote.
     ui.wait(graces, "Grace's own choice", |r| {
@@ -5661,6 +5671,20 @@ async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
             "nobody's choice shows: {poll}"
         );
     }
+
+    // Nor does the vote on its own, as a pinned vote would show it: only to
+    // Grace.
+    let vote_alone = || p::timeline::EventParams {
+        room_id: room_id.clone(),
+        event_id: vote.clone(),
+    };
+    let refused = ui
+        .try_request::<p::EventRaw>(Some(&frank), vote_alone())
+        .await;
+    let error = refused.expect_err("someone else's vote is not given out");
+    assert_eq!(error.code, ErrorCode::NotFound, "{error:?}");
+    let own = ui.request::<p::EventRaw>(Some(&grace), vote_alone()).await;
+    assert_eq!(own["sender"], grace.as_str(), "{own}");
 
     // A change now is refused by the backend itself.
     let refused = ui

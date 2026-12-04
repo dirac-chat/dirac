@@ -570,6 +570,14 @@ fn unsigned(item: &EventTimelineItem) -> Unsigned {
     }
 }
 
+/// Whether an event is a vote in a poll, sent by someone other than `me`.
+fn others_vote(event: &Value, me: &UserId) -> bool {
+    matches!(
+        event.get("type").and_then(Value::as_str),
+        Some("org.matrix.msc3381.poll.response" | "m.poll.response")
+    ) && event.get("sender").and_then(Value::as_str) != Some(me.as_str())
+}
+
 /// The event a poll's end ends, from its content.
 fn poll_end_target(event_type: &str, content: Option<&Value>) -> Option<String> {
     if !matches!(event_type, "org.matrix.msc3381.poll.end" | "m.poll.end") {
@@ -1794,7 +1802,15 @@ impl Active {
             .load_or_fetch_event(&event_id(&params.event_id)?, None)
             .await
             .context("loading the event")?;
-        raw_value(event.raw()).ok_or_else(|| BackendError::internal("the event is not valid JSON"))
+        let raw = raw_value(event.raw())
+            .ok_or_else(|| BackendError::internal("the event is not valid JSON"))?;
+        // Someone else's vote is shown only in what its poll shows: on its
+        // own, as a pin, it would tell who chose what in a poll that keeps
+        // that to itself.
+        if others_vote(&raw, &self.user_id) {
+            return Err(BackendError::not_found("no such event"));
+        }
+        Ok(raw)
     }
 
     /// One event of a room, and what it reads after its latest edit when it
@@ -2201,6 +2217,20 @@ mod tests {
         let unsent = ending("@grace:example.org", None);
         assert!(timelines.end_counts(&unsent, creator, &grace_moderates));
         assert!(!timelines.end_counts(&unsent, creator, &nobody_moderates));
+    }
+
+    #[test]
+    fn a_vote_is_given_out_on_its_own_only_to_whoever_cast_it() {
+        use matrix_sdk::ruma::user_id;
+        let vote = |event_type: &str| json!({ "type": event_type, "sender": "@grace:example.org", "content": {} });
+        let grace = user_id!("@grace:example.org");
+        let frank = user_id!("@frank:example.org");
+        for event_type in ["org.matrix.msc3381.poll.response", "m.poll.response"] {
+            assert!(others_vote(&vote(event_type), frank));
+            assert!(!others_vote(&vote(event_type), grace));
+        }
+        assert!(!others_vote(&vote("m.room.message"), frank));
+        assert!(!others_vote(&vote("org.matrix.msc3381.poll.start"), frank));
     }
 
     #[test]
