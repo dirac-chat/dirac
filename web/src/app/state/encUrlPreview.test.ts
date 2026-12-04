@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 
 // Browser code that reads `localStorage`; Node has none.
 const store = new Map<string, string>();
+// While set, writing the storage fails, as when it is full.
+let full = false;
 const globals = globalThis as unknown as Record<string, unknown>;
 globals.localStorage = {
   getItem: (key: string) => store.get(key) ?? null,
   setItem: (key: string, value: string) => {
+    if (full) throw new Error('QuotaExceededError');
     store.set(key, value);
   },
   removeItem: (key: string) => {
@@ -113,4 +116,25 @@ test('a stored answer of another shape counts as not asked', async () => {
   assert.deepEqual(readEncUrlPreview('@cy:example.com'), { decided: false, show: false });
   store.set('encUrlPreview@dee:example.com', '{');
   assert.deepEqual(readEncUrlPreview('@dee:example.com'), { decided: false, show: false });
+});
+
+test('a dismissal the storage could not keep still goes with a removal in another tab', async () => {
+  const { dismissEncUrlPreviewPrompt, encUrlPreviewPromptDismissed } = await load();
+  store.clear();
+  // Another tab sent the question away; this tab cannot write the storage.
+  store.set(
+    'encUrlPreview@eve:example.org',
+    JSON.stringify({ decided: false, show: false, dismissedIn: ['another-tab'] })
+  );
+  full = true;
+  try {
+    dismissEncUrlPreviewPrompt('@eve:example.org');
+    // Kept here, for this tab.
+    assert.equal(encUrlPreviewPromptDismissed('@eve:example.org'), true);
+    // Another tab removes the account: this tab, which heard nothing, asks again.
+    store.delete('encUrlPreview@eve:example.org');
+    assert.equal(encUrlPreviewPromptDismissed('@eve:example.org'), false);
+  } finally {
+    full = false;
+  }
 });

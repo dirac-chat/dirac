@@ -93,11 +93,19 @@ const dismissedTabs = (stored: string | null): string[] => {
   }
 };
 
-// Dismissals kept only here, when the storage cannot be written.
-const dismissedHere = new Set<string>();
+// Dismissals kept only here, when the storage cannot be written, with the
+// record as it was stored then: one that changes or goes (the account's
+// removal in another tab) takes the dismissal with it, as it would the
+// stored one.
+const dismissedHere = new Map<string, string | null>();
 
-export const encUrlPreviewPromptDismissed = (account: string): boolean =>
-  dismissedHere.has(account) || dismissedTabs(encUrlPreviewSnapshot(account)).includes(TAB);
+export const encUrlPreviewPromptDismissed = (account: string): boolean => {
+  const stored = encUrlPreviewSnapshot(account);
+  return (
+    (dismissedHere.has(account) && dismissedHere.get(account) === stored) ||
+    dismissedTabs(stored).includes(TAB)
+  );
+};
 
 export const dismissEncUrlPreviewPrompt = (account: string) => {
   const stored = encUrlPreviewSnapshot(account);
@@ -109,7 +117,7 @@ export const dismissEncUrlPreviewPrompt = (account: string) => {
         JSON.stringify({ ...NOT_ASKED, dismissedIn: tabs.slice(-MAX_DISMISSED_TABS) })
       );
     } catch {
-      dismissedHere.add(account);
+      dismissedHere.set(account, stored);
     }
   }
   changed();
