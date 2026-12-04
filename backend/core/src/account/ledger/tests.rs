@@ -3205,6 +3205,92 @@ async fn a_timeline_is_built_between_the_counts_pages_and_knows_of_them() {
     lab.book.stop();
 }
 
+/// A room whose history the counts page back, until a page of it is under
+/// way for them, with what tells whether one is.
+async fn a_page_for_the_counts_under_way(
+    lab: &mut Lab,
+    delay: Duration,
+) -> (
+    matrix_sdk::event_cache::RoomEventCache,
+    Arc<matrix_sdk::event_cache::EventCacheDropHandles>,
+) {
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.why = Why::Read;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.client
+        .event_cache()
+        .unwrap()
+        .clear_all_rooms()
+        .await
+        .unwrap();
+    lab.slow_endless_history(delay).await;
+    let two = lab.message("$two");
+    lab.sync_with(vec![two], (1, 0), Some("gap"), None).await;
+    assert!(lab.count().await.behind);
+    let (cache, handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
+    let mut status = cache.pagination().status();
+    let paginating = tokio::time::timeout(Duration::from_secs(2), async {
+        while !matches!(status.get(), PaginationStatus::Paginating) {
+            status.next().await;
+        }
+    })
+    .await;
+    assert!(paginating.is_ok(), "no page under way");
+    (cache, handles)
+}
+
+/// Opening a room whose history the counts are paging back stops that page
+/// at once: the timeline is built without waiting for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_a_room_stops_a_page_its_counts_fetch() {
+    let mut lab = Lab::new().await;
+    let (cache, _handles) =
+        a_page_for_the_counts_under_way(&mut lab, Duration::from_secs(20)).await;
+    let status = cache.pagination().status();
+    let pacer = lab.book.pacer().clone();
+    let viewing = pacer.viewing(&lab.room_id);
+    let building = tokio::time::timeout(Duration::from_secs(3), pacer.building(&lab.room_id)).await;
+    assert!(
+        building.is_ok(),
+        "the open room waited for the counts' page"
+    );
+    assert!(
+        !matches!(status.get(), PaginationStatus::Paginating),
+        "built while a page was under way"
+    );
+    drop(building);
+    drop(viewing);
+    lab.book.stop();
+}
+
+/// A page the counts gave up on but the SDK goes on with (it accepted it,
+/// or another caller waits for it too) holds the room's turn until it is
+/// taken in: a timeline built before would take it in after it was built.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_given_up_holds_the_room_until_it_is_taken_in() {
+    let mut lab = Lab::new().await;
+    let (cache, _handles) = a_page_for_the_counts_under_way(&mut lab, Duration::from_secs(1)).await;
+    let status = cache.pagination().status();
+    let pacer = lab.book.pacer().clone();
+    // Someone else waits for the same page: it goes on without the counts.
+    let pagination = cache.pagination();
+    let other = tokio::spawn(async move { pagination.run_backwards_once(20).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let viewing = pacer.viewing(&lab.room_id);
+    let (building, _) = pacer.building(&lab.room_id).await;
+    assert!(
+        !matches!(status.get(), PaginationStatus::Paginating),
+        "built while a page was under way"
+    );
+    assert!(other.is_finished() || other.await.unwrap().is_ok());
+    drop(building);
+    drop(viewing);
+    lab.book.stop();
+}
+
 /// A room's state for the list, asked for while its first count holds the
 /// syncs back and a sync waits: it is what that count publishes, not what
 /// the sync after it brings. Shown before the count, the newer counts would

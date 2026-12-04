@@ -898,6 +898,16 @@ impl Pacer {
             .entry(room_id.to_owned())
             .or_insert_with(|| (0, Arc::default()))
             .0 += 1;
+        // A page for the counts under way gives way to the open room.
+        let opened = self
+            .paging
+            .lock()
+            .unwrap()
+            .get(room_id)
+            .map(|paging| paging.opened.clone());
+        if let Some(opened) = opened {
+            opened.notify_waiters();
+        }
         Viewing(self.clone(), room_id.to_owned())
     }
 
@@ -919,17 +929,20 @@ impl Pacer {
             .lock()
             .unwrap()
             .get(room_id)
-            .map_or(0, |(_, pages)| *pages)
+            .map_or(0, |paging| paging.pages)
     }
 
     /// The room's turn to page its history for the counts, counted as a
-    /// page fetched.
-    async fn paging_turn(&self, room_id: &RoomId) -> tokio::sync::OwnedMutexGuard<()> {
+    /// page fetched; with what tells when the room is opened meanwhile.
+    async fn paging_turn(
+        &self,
+        room_id: &RoomId,
+    ) -> (tokio::sync::OwnedMutexGuard<()>, Arc<tokio::sync::Notify>) {
         let guard = self.paging_lock(room_id).lock_owned().await;
-        if let Some((_, pages)) = self.paging.lock().unwrap().get_mut(room_id) {
-            *pages += 1;
-        }
-        guard
+        let mut paging = self.paging.lock().unwrap();
+        let paging = paging.entry(room_id.to_owned()).or_default();
+        paging.pages += 1;
+        (guard, paging.opened.clone())
     }
 
     fn paging_lock(&self, room_id: &RoomId) -> Arc<tokio::sync::Mutex<()>> {
@@ -938,7 +951,7 @@ impl Pacer {
             .unwrap()
             .entry(room_id.to_owned())
             .or_default()
-            .0
+            .turn
             .clone()
     }
 
@@ -1097,9 +1110,17 @@ impl Drop for Slot {
     }
 }
 
-/// A room's turn to page its history or build a timeline, with how many
-/// pages the counts fetched of it; see `Pacer::building`.
-type Paging = (Arc<tokio::sync::Mutex<()>>, u64);
+/// A room's turn to page its history or build a timeline; see
+/// `Pacer::building`.
+#[derive(Default)]
+struct Paging {
+    turn: Arc<tokio::sync::Mutex<()>>,
+    /// How many pages the counts fetched of the room.
+    pages: u64,
+    /// Told when the room is opened (`Pacer::viewing`): a page for the
+    /// counts under way gives way.
+    opened: Arc<tokio::sync::Notify>,
+}
 
 /// A room the user has open; see `Pacer::viewing`.
 pub(crate) struct Viewing(Arc<Pacer>, OwnedRoomId);
@@ -1403,7 +1424,10 @@ async fn work(ctx: WorkerCtx, mut wanted: watch::Receiver<Option<Want>>) {
             continue;
         }
         // No timeline of the room is built while the page is under way.
-        let paging = pacer.paging_turn(&room_id).await;
+        let (paging, opened) = pacer.paging_turn(&room_id).await;
+        let opening = opened.notified();
+        futures_util::pin_mut!(opening);
+        opening.as_mut().enable();
         if pacer.viewed(&room_id) {
             continue;
         }
@@ -1427,28 +1451,29 @@ async fn work(ctx: WorkerCtx, mut wanted: watch::Receiver<Option<Want>>) {
             let late = sleep(call_at_most).map(|_| Fetched::Late);
             let useless =
                 useless(wanted.clone(), want.position.clone(), &cache).map(|_| Fetched::Useless);
-            futures_util::pin_mut!(fetch, late, useless);
-            match futures_util::future::select(fetch, futures_util::future::select(late, useless))
-                .await
-            {
-                futures_util::future::Either::Left((fetched, _))
-                | futures_util::future::Either::Right((
-                    futures_util::future::Either::Left((fetched, _))
-                    | futures_util::future::Either::Right((fetched, _)),
-                    _,
-                )) => fetched,
+            tokio::select! {
+                fetched = fetch => fetched,
+                fetched = late => fetched,
+                fetched = useless => fetched,
+                // The room opened: its timeline waits for no page of the
+                // counts.
+                () = opening.as_mut() => Fetched::Opened,
             }
         };
         budget.pages = budget.pages.saturating_add(retries);
+        // A page the SDK accepted is taken in whole even when its call was
+        // given up: the turn goes back only once it is, so that no timeline
+        // is built before it and then takes it in.
+        pagination_ended(&cache).await;
         // The place for a page under way goes back now: not held through a
         // wait after a failure.
         drop(paging);
         drop(slot);
         match page {
-            // Read elsewhere meanwhile, up to what is held: the page, and
-            // the SDK's request with it, is dropped; the room's new
-            // position is looked at.
-            Fetched::Useless => {
+            // Read elsewhere meanwhile, up to what is held, or opened: the
+            // page, and the SDK's request with it, is dropped; the room's
+            // new position is looked at.
+            Fetched::Useless | Fetched::Opened => {
                 budget.pages = pages_before;
             }
             // The network: the slot goes to other rooms, and the page is
@@ -1503,6 +1528,18 @@ enum Fetched<T> {
     /// The room's count asks for another position, whose history is held
     /// already (`useless`).
     Useless,
+    /// The room was opened (`Pacer::viewing`).
+    Opened,
+}
+
+/// Waits until no page of the room's history is under way.
+async fn pagination_ended(cache: &RoomEventCache) {
+    let mut status = cache.pagination().status();
+    while matches!(status.get(), PaginationStatus::Paginating) {
+        if status.next().await.is_none() {
+            return;
+        }
+    }
 }
 
 /// Ends once the room's count asks for another position whose target is
