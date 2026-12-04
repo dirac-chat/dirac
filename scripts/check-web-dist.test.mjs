@@ -221,6 +221,20 @@ test("Element Call's frame loads Dirac's script for older call services before i
         FRAME_HTML.replace(entry, `<!-- ${tag} -->${entry}`),
         /loads legacy-jwt\.js 0 times/,
       ],
+      // Only in a template, whose scripts never run.
+      [
+        FRAME_HTML.replace(entry, `<template>${tag}</template>${entry}`),
+        /loads legacy-jwt\.js 0 times/,
+      ],
+      // A closing tag is the name and then white space, `/` or `>`: the
+      // script goes on past `</scripts>`.
+      [
+        FRAME_HTML.replace(
+          entry,
+          `<script>var a = "</scripts>"; window.fetch = null;</script>${tag}${entry}`
+        ),
+        /before legacy-jwt\.js that loads code or names fetch/,
+      ],
       // A second one, with other attributes.
       [
         withLegacyJwt(FRAME_HTML).replace(
@@ -269,6 +283,24 @@ test("Element Call's frame loads Dirac's script for older call services before i
       assert.match(frameProblem(dir), problem, html);
     }
     assert.throws(() => checkWebDist(dir), /loads code or names fetch/);
+    // What a comment or a template holds is not the page's: these pass.
+    for (const html of [
+      withLegacyJwt(FRAME_HTML).replace(
+        "<head>",
+        `<head><!-- <script>window.fetch = null;</script>${tag} -->`
+      ),
+      withLegacyJwt(FRAME_HTML).replace(
+        "<head>",
+        `<head><template><script>window.fetch = null;</script>${tag}</template>`
+      ),
+      withLegacyJwt(FRAME_HTML).replace(
+        "<head>",
+        '<head><script>var a = "</SCRIPT"; </script >'
+      ),
+    ]) {
+      writeFrame(dir, html);
+      assert.equal(frameProblem(dir), undefined, html);
+    }
     // The script itself: the repository's, a regular file, not empty.
     writeFrame(dir, undefined, "");
     assert.match(frameProblem(dir), /not the repository's/);

@@ -1,9 +1,10 @@
 // Reads Element Call's index.html as HTML, for the checks on where Dirac's
 // script (legacy-jwt.js) stands: inject.mjs when it copies the page, and
 // scripts/check-web-dist.mjs on the built one. Comments are skipped, a tag
-// ends at the first `>` outside a quoted attribute value, and a script's (or
-// another raw-text element's) content ends at its first closing tag, as an
-// HTML parser reads them.
+// ends at the first `>` outside a quoted attribute value, a script's (or
+// another raw-text element's) content ends at its first closing tag (its
+// name followed by white space, `/` or `>`), and scripts inside a
+// `<template>` are not the page's, as an HTML parser reads them.
 
 /** Dirac's script as the frame loads it, beside index.html. */
 export const LEGACY_JWT_SRC = './legacy-jwt.js';
@@ -12,6 +13,14 @@ export const LEGACY_JWT_SRC = './legacy-jwt.js';
 const ENTRY_SRC = /^\.\/assets\/index-[\w-]+\.js$/;
 
 const RAW_TEXT = /^<(script|style|textarea|title)(?=[\s/>])/i;
+const TEMPLATE = /^<(\/?)template(?=[\s/>])/i;
+
+/** Where the closing tag of raw-text element `name` starts, from `from`. */
+const closingTag = (html, name, from) => {
+  const close = new RegExp(`</${name}(?=[\\s/>])`, 'gi');
+  close.lastIndex = from;
+  return close.exec(html)?.index ?? -1;
+};
 const ATTRIBUTE = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 
 /** Where the tag that starts at `at` (a `<`) ends: past its `>`. */
@@ -46,7 +55,8 @@ const attributesOf = (text) => {
  */
 export const scriptElements = (html) => {
   const scripts = [];
-  const lower = html.toLowerCase();
+  // How many templates the parser is in: what they hold is inert.
+  let templates = 0;
   let at = 0;
   for (;;) {
     const open = html.indexOf('<', at);
@@ -58,12 +68,14 @@ export const scriptElements = (html) => {
     } else if (/^<[!/?a-zA-Z]/.test(html.slice(open, open + 2))) {
       const tagEnd = endOfTag(html, open);
       const raw = RAW_TEXT.exec(html.slice(open, open + 12));
+      const template = TEMPLATE.exec(html.slice(open, open + 12));
+      if (template) templates = template[1] ? Math.max(0, templates - 1) : templates + 1;
       if (raw) {
         const name = raw[1].toLowerCase();
-        const close = lower.indexOf(`</${name}`, tagEnd);
+        const close = closingTag(html, name, tagEnd);
         if (close < 0) throw new Error(`a ${name} without its end`);
         const end = endOfTag(html, close);
-        if (name === 'script') {
+        if (name === 'script' && templates === 0) {
           scripts.push({
             start: open,
             end,
