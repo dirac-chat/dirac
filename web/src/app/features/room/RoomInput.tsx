@@ -69,6 +69,7 @@ import {
   TUploadCaption,
   TUploadItem,
   TUploadMetadata,
+  draftKey,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
   roomIdToUploadItemsAtomFamily,
@@ -194,8 +195,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const emojiBtnRef = useRef<HTMLButtonElement>(null);
     const pushNotice = usePushNotice();
 
-    const [msgDraft, setMsgDraft] = useAtom(roomIdToMsgDraftAtomFamily(roomId));
-    const [replyDraft, setReplyDraft] = useAtom(roomIdToReplyDraftAtomFamily(roomId));
+    // The draft belongs to where it is written: the room's main timeline, or
+    // the thread the composer writes into. Moving to another puts the
+    // editor's text away in the draft it was written for (see the effect
+    // that saves it) and brings the other's back, as moving to another room
+    // does.
+    const draftId = draftKey(roomId, focus.t === 'thread' ? focus.rootId : undefined);
+    const [msgDraft, setMsgDraft] = useAtom(roomIdToMsgDraftAtomFamily(draftId));
+    const [replyDraft, setReplyDraft] = useAtom(roomIdToReplyDraftAtomFamily(draftId));
     const replyUserID = replyDraft?.userId;
     const replyMember = useMember(roomId, replyUserID ?? '');
 
@@ -222,7 +229,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const sendTypingStatus = useTypingNotice(roomId);
 
     const [uploadBoard, setUploadBoard] = useState(true);
-    const [selectedFiles, setSelectedFiles] = useAtom(roomIdToUploadItemsAtomFamily(roomId));
+    const [selectedFiles, setSelectedFiles] = useAtom(roomIdToUploadItemsAtomFamily(draftId));
     const selectedFilesRef = useRef(selectedFiles);
     const animatedThumbnailClientRef = useRef<AnimatedThumbnailWorkerClient>(undefined);
     const initializedAnimatedUploadsRef = useRef(new Set<string>());
@@ -263,17 +270,33 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const mediaConfig = useMediaConfig();
     const maxUploadSize = mediaConfig['m.upload.size'] || Infinity;
 
+    // A staged file belongs to the draft it was staged in. Work on it that
+    // ends after the user moved to another destination (an inspection, an
+    // animated thumbnail) still lands on it there.
+    const draftIdRef = useRef(draftId);
+    draftIdRef.current = draftId;
+    const uploadDraftsRef = useRef(new Map<string, string>());
+    selectedFiles.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
+    const stagedUpload = useCallback(
+      (itemId: string) => {
+        const listAtom = roomIdToUploadItemsAtomFamily(
+          uploadDraftsRef.current.get(itemId) ?? draftIdRef.current
+        );
+        return { listAtom, item: jotaiStore.get(listAtom).find((item) => item.id === itemId) };
+      },
+      [jotaiStore]
+    );
     const replaceUploadItem = useCallback(
       (itemId: string, replace: (item: TUploadItem) => TUploadItem) => {
-        const current = selectedFilesRef.current.find((item) => item.id === itemId);
+        const { listAtom, item: current } = stagedUpload(itemId);
         if (!current) return;
-        setSelectedFiles({
+        jotaiStore.set(listAtom, {
           type: 'REPLACE',
           item: current,
           replacement: replace(current),
         });
       },
-      [setSelectedFiles]
+      [jotaiStore, stagedUpload]
     );
 
     const {
@@ -431,7 +454,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             };
           });
 
-          if (shouldAttempt && selectedFilesRef.current.some((item) => item.id === fileItem.id)) {
+          if (shouldAttempt && stagedUpload(fileItem.id).item) {
             animatedThumbnailClientRef.current?.start(fileItem.id, fileItem.originalFile);
           }
         })().catch((error) => {
@@ -449,7 +472,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           }));
         });
       });
-    }, [selectedFiles, replaceUploadItem]);
+    }, [selectedFiles, replaceUploadItem, stagedUpload]);
 
     const handleFileMetadata = useCallback(
       (fileItem: TUploadItem, metadata: TUploadMetadata) => {
@@ -602,7 +625,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         resetEditorHistory(editor);
       },
       // eslint-disable-next-line react-hooks/exhaustive-deps
-      [roomId, editor, setMsgDraft]
+      [draftId, editor, setMsgDraft]
     );
 
     const submit = useCallback(() => {

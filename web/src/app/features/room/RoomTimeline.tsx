@@ -60,7 +60,7 @@ import { parseMembership, parseProfileChange } from './memberEventParser';
 import * as css from './RoomTimeline.css';
 import { timeDayMonthYear, today, yesterday } from '../../utils/time';
 import { createMentionElement, isEmptyEditor, moveCursor } from '../../components/editor';
-import { roomIdToReplyDraftAtomFamily } from '../../state/room/roomInputDrafts';
+import { draftKey, roomIdToReplyDraftAtomFamily } from '../../state/room/roomInputDrafts';
 import { IImageContent } from '../../../types/matrix/common';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
 import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
@@ -122,6 +122,9 @@ const LOAD_MORE_DISTANCE = 600;
 // How long the timeline has to be done loading before it is decided whether
 // to offer the way to where reading stopped.
 const UNREAD_LOOK_DELAY = 800;
+/** How long a thread's seek, at the thread's start, waits for the thread's
+ * root before it shows the event in the room anyway. */
+const SEEK_SETTLE_MS = 3000;
 /** How far from the bottom, in pixels, still counts as being at the bottom. */
 const BOTTOM_SLACK = 48;
 
@@ -569,7 +572,11 @@ export function RoomTimeline({
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
 
-  const setReplyDraft = useSetAtom(roomIdToReplyDraftAtomFamily(roomId));
+  // A reply picked here goes to the draft of this timeline: the room's main
+  // timeline, or this thread.
+  const setReplyDraft = useSetAtom(
+    roomIdToReplyDraftAtomFamily(draftKey(roomId, focus.t === 'thread' ? focus.rootId : undefined))
+  );
 
   const canRedact = permissions.action('redact');
   const canDeleteOwn = permissions.event('m.room.redaction');
@@ -932,6 +939,22 @@ export function RoomTimeline({
 
   const tryMarkAsRead = useCallback(() => {
     if (!live || !latestEventId || !followingRef.current || !document.hasFocus()) return;
+    if (inThread) {
+      // A thread is read as soon as it shows, and again with every reply
+      // that comes while it is followed: its own receipt, whatever the
+      // room's count says.
+      // The newest event is remembered while its receipt is on its way, so
+      // that it goes once, and forgotten if it failed, so that the next look
+      // (focus, a scroll, a reply) tries again. The backend picks the reply
+      // the receipt is for: the newest that is not the root or removed.
+      if (markedRef.current === latestEventId) return;
+      markedRef.current = latestEventId;
+      command('timeline.markRead', { roomId, focus, private: hideActivity }).catch((error) => {
+        if (markedRef.current === latestEventId) markedRef.current = undefined;
+        console.error('[RoomTimeline] Failed to mark the thread as read:', error);
+      });
+      return;
+    }
     if (unreadTargetRef.current) return;
     if (focus.t === 'live' && hasUnreadRef.current && !unreadLookedRef.current) return;
     if (markedRef.current === latestEventId && !hasUnreadRef.current) return;
@@ -944,14 +967,15 @@ export function RoomTimeline({
     command('timeline.markRead', { roomId, focus, private: hideActivity }).catch((error) => {
       console.error('[RoomTimeline] Failed to mark the room as read:', error);
     });
-  }, [live, command, roomId, focus, hideActivity, latestEventId]);
+  }, [live, inThread, command, roomId, focus, hideActivity, latestEventId]);
 
   useEffect(() => {
     if (status !== 'ready') return undefined;
-    // Give the view a moment: opening a room and leaving at once reads nothing.
-    const timer = window.setTimeout(tryMarkAsRead, 600);
+    // Give the view a moment: opening a room and leaving at once reads
+    // nothing. A thread is read at once.
+    const timer = window.setTimeout(tryMarkAsRead, inThread ? 0 : 600);
     return () => window.clearTimeout(timer);
-  }, [status, tryMarkAsRead, following, hasUnread, unreadTarget, unreadLooked]);
+  }, [status, inThread, tryMarkAsRead, following, hasUnread, unreadTarget, unreadLooked]);
 
   const handleMarkAsRead = () => {
     dismissUnreadTarget();
@@ -1003,17 +1027,11 @@ export function RoomTimeline({
     )
   );
 
-  /** Shows an event: where it stands if it is loaded, around it otherwise. */
-  const showEvent = useCallback(
-    (targetId: string) => {
-      const target = findItem((item) => item.eventId === targetId);
-      if (!target) {
-        // Not among the loaded events: open the timeline around it.
-        onJump(targetId);
-        return;
-      }
+  /** Brings a loaded event into view and marks it. */
+  const revealItem = useCallback(
+    (target: TimelineItem) => {
       // Make sure the row is rendered, then bring it into view.
-      const index = itemsRef.current.indexOf(target as TimelineItem);
+      const index = itemsRef.current.indexOf(target);
       const fromEnd = itemsRef.current.length - index;
       setLimit((current) => Math.max(current, fromEnd + 20));
       setFollowingState(false);
@@ -1025,7 +1043,69 @@ export function RoomTimeline({
         element?.scrollIntoView({ block: 'center' });
       }, 50);
     },
-    [findItem, setFollowingState, onJump]
+    [setFollowingState]
+  );
+
+  // A thread has no timeline around an event: an event it has not loaded is
+  // looked for further back in it, page by page, as v1.9.3 loaded the
+  // thread around it. One the thread does not hold is shown in the room.
+  const [seekId, setSeekId] = useState<string>();
+  useEffect(() => {
+    if (!seekId || status !== 'ready') return undefined;
+    const target = findItem((item) => item.eventId === seekId);
+    if (target) {
+      setSeekId(undefined);
+      revealItem(target as TimelineItem);
+      return undefined;
+    }
+    if (atStart && hiddenRows === 0) {
+      // A thread knows its start from what loading older events answered,
+      // which can come before those events do. Its root comes with its
+      // oldest replies, so once the root is there the thread does not hold
+      // the event. Until then each event that arrives looks again, and the
+      // jump waits a while in case the root never shows.
+      const root = focus.t === 'thread' ? focus.rootId : undefined;
+      if (!root || findItem((item) => item.eventId === root)) {
+        setSeekId(undefined);
+        onJump(seekId);
+        return undefined;
+      }
+      const timer = window.setTimeout(() => {
+        setSeekId(undefined);
+        onJump(seekId);
+      }, SEEK_SETTLE_MS);
+      return () => window.clearTimeout(timer);
+    }
+    if (!loadingBack) loadOlder();
+    return undefined;
+  }, [
+    seekId,
+    status,
+    items,
+    atStart,
+    hiddenRows,
+    loadingBack,
+    focus,
+    findItem,
+    revealItem,
+    loadOlder,
+    onJump,
+  ]);
+
+  /** Shows an event: where it stands if it is loaded, around it otherwise. */
+  const showEvent = useCallback(
+    (targetId: string) => {
+      const target = findItem((item) => item.eventId === targetId);
+      if (!target) {
+        // Not among the loaded events: further back in the thread, or the
+        // timeline around it.
+        if (inThread) setSeekId(targetId);
+        else onJump(targetId);
+        return;
+      }
+      revealItem(target as TimelineItem);
+    },
+    [findItem, inThread, onJump, revealItem]
   );
 
   const handleOpenReply: MouseEventHandler = useCallback(
@@ -1166,7 +1246,8 @@ export function RoomTimeline({
     const target = findItem((item) => item.eventId === eventId);
     linkedRef.current = eventId;
     if (!target) {
-      onJump(eventId);
+      if (inThread) setSeekId(eventId);
+      else onJump(eventId);
       return;
     }
     // An event without a row of its own, such as the one that created the
@@ -1182,7 +1263,18 @@ export function RoomTimeline({
         ?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(shown.id)}"]`)
         ?.scrollIntoView({ block: found?.exact === false ? 'start' : 'center' });
     }, 50);
-  }, [eventId, status, items, allRows, live, loadingBack, findItem, setFollowingState, onJump]);
+  }, [
+    eventId,
+    status,
+    items,
+    allRows,
+    live,
+    loadingBack,
+    inThread,
+    findItem,
+    setFollowingState,
+    onJump,
+  ]);
 
   // A timeline around an event that cannot be had (the event is gone, or
   // out of reach) gives way to the live one.

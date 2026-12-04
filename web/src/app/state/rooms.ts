@@ -1,4 +1,4 @@
-import { RoomSummary, SpaceNode } from '../../backend/protocol.gen';
+import { RoomSummary, SpaceNode, ThreadUnread } from '../../backend/protocol.gen';
 import { RoomToParents, RoomToUnread, Unread } from '../../types/matrix/room';
 
 /**
@@ -112,6 +112,20 @@ export const roomUnread = (
   const { notifications, mentions, dot, local } = room.unread;
   if (!dot) return undefined;
   return { total: notifications, highlight: mentions, local };
+};
+
+/**
+ * What a thread's row shows, read as its room's row reads the room's counts
+ * (the backend applies the room's rules to both): a number for the replies
+ * that notify, a dot for replies that are only unread, highlighted for a
+ * mention.
+ */
+export const threadUnread = (
+  unread: ThreadUnread
+): { total: number; highlight: number } | undefined => {
+  const { notifications, mentions, messages } = unread;
+  if (notifications === 0 && mentions === 0 && messages === 0) return undefined;
+  return { total: notifications, highlight: mentions };
 };
 
 /**

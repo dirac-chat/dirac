@@ -41,6 +41,8 @@ import {
 import { getSpaceLobbyPath, getSpaceRoomPath, getSpaceSearchPath } from '../../pathUtils';
 import { isRoomAlias } from '../../../utils/matrix';
 import { useSelectedRoom } from '../../../hooks/router/useSelectedRoom';
+import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
+import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
 import {
   useSpaceLobbySelected,
   useSpaceSearchSelected,
@@ -50,6 +52,7 @@ import {
   PinnedRoomsCategory,
   RoomNavCategoryButton,
   RoomNavItem,
+  RoomThreadsCategory,
 } from '../../../features/room-nav';
 import { makeNavCategoryId } from '../../../state/closedNavCategories';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
@@ -374,6 +377,7 @@ export function Space() {
   const notificationPreferences = useRoomsNotificationPreferencesContext();
 
   const selectedRoomId = useSelectedRoom();
+  const selectedThreadId = useSelectedThread();
   const lobbySelected = useSpaceLobbySelected(spaceIdOrAlias);
   const searchSelected = useSpaceSearchSelected(spaceIdOrAlias);
   const pinnedRoomIds = usePinnedRoomIds();
@@ -477,6 +481,10 @@ export function Space() {
 
   const getToLink = (roomId: string) =>
     getSpaceRoomPath(spaceIdOrAlias, aliasOrRoomId(rooms, roomId));
+  const { openThread } = useRoomThreadNavigation();
+  const threadCategoryId = makeNavCategoryId(spaceId, 'threads');
+  const selectedRoom = selectedRoomId ? rooms.get(selectedRoomId) : undefined;
+  const threadRoomId = selectedRoom && !selectedRoom.isSpace ? selectedRoom.roomId : undefined;
 
   return (
     <PageNav>
@@ -625,6 +633,14 @@ export function Space() {
               </div>
             </NavCategory>
           )}
+          <RoomThreadsCategory
+            roomId={threadRoomId}
+            selectedThreadId={selectedThreadId}
+            categoryId={threadCategoryId}
+            closed={closedCategories.has(threadCategoryId)}
+            onCategoryClick={handleCategoryClick}
+            onThreadClick={openThread}
+          />
         </Box>
       </PageNavContent>
     </PageNav>

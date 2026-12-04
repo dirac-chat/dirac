@@ -11,7 +11,7 @@
 
 mod support;
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use dirac_core::protocol::{
     self as p, Capability, Empty, ErrorCode, HelloParams, PROTOCOL_VERSION, RawRequestParams,
@@ -49,7 +49,8 @@ use matrix_sdk::{
 };
 use serde_json::{Value, json};
 use support::{
-    HeldHost, PATIENCE, Proxy, TestAccount, Ui, Verdict, data_dir, live, start, start_with_host,
+    HeldHost, PATIENCE, Proxy, Replica, TestAccount, Ui, Verdict, data_dir, live, start,
+    start_with_host,
 };
 
 /// Logs an account in on a fresh slot and returns its MXID.
@@ -4873,6 +4874,1212 @@ async fn a_time_finds_the_first_event_sent_from_then() {
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The body text of the summary of an event, as the `threads` stream gives it.
+fn summary_text(event: &Value) -> Option<&str> {
+    event["body"]["content"]["body"].as_str()
+}
+
+/// The unread replies each thread shows, by root, from a `threads` replica.
+fn thread_unread(threads: &Replica) -> BTreeMap<String, u64> {
+    threads
+        .keyed
+        .iter()
+        .map(|(root, thread)| {
+            (
+                root.clone(),
+                thread["unread"]["messages"].as_u64().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// Sends a message and waits for the homeserver to have it; gives its event
+/// ID and its timeline item's ID.
+async fn say_in(
+    ui: &mut Ui,
+    account: &str,
+    room_id: &str,
+    focus: Focus,
+    body: &str,
+) -> (String, String) {
+    let timeline = ui
+        .subscribe::<p::Timeline>(
+            Some(account),
+            TimelineParams {
+                room_id: room_id.to_owned(),
+                focus: focus.clone(),
+                show_hidden: false,
+            },
+        )
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(account),
+        SendParams {
+            room_id: room_id.to_owned(),
+            focus,
+            content: json!({ "msgtype": "m.text", "body": body }),
+            event_type: None,
+            reply_to: None,
+            txn_id: None,
+        },
+    )
+    .await;
+    let sent = ui
+        .wait(timeline, "the message to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(_, text)| *text == body)
+                .and_then(|(item, _)| {
+                    Some((
+                        item["eventId"].as_str()?.to_owned(),
+                        item["id"].as_str()?.to_owned(),
+                    ))
+                })
+        })
+        .await;
+    ui.unsubscribe(timeline);
+    sent
+}
+
+/// Creates a private room and waits for the account's room list to have it.
+async fn new_room(ui: &mut Ui, account: &str, name: &str) -> String {
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(account),
+            CreateRoomParams {
+                request: json!({ "name": name, "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(account), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    ui.unsubscribe(rooms);
+    room_id
+}
+
+/// The list shows the threads the device holds without waiting for the
+/// homeserver: neither for its list of threads, which may never come (the
+/// SDK asks a failing homeserver again for minutes on desktop and Android),
+/// nor for a thread's replies, asked for when every reply the device knows
+/// of was removed. A thread whose replies could not be asked for keeps its
+/// row, and is asked for again at the next sync.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_thread_list_does_not_wait_long_for_the_homeserver() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let refuse_relations = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let refusing = refuse_relations.clone();
+    let proxy = Proxy::start(&homeserver, move |seen| {
+        if seen.path.ends_with("/threads") {
+            Verdict::Hang
+        } else if seen.path.contains("/relations/")
+            && refusing.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            Verdict::Answer(403, json!({ "errcode": "M_FORBIDDEN", "error": "not now" }))
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir("thread-list-slow");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let room_id = new_room(&mut ui, &me, "Slow").await;
+    let thread = |root_id: &str| Focus::Thread {
+        root_id: root_id.to_owned(),
+    };
+    let (root, _) = say_in(&mut ui, &me, &room_id, Focus::Live, "a slow question").await;
+    let (_, answer) = say_in(&mut ui, &me, &room_id, thread(&root), "a quick answer").await;
+
+    let started = std::time::Instant::now();
+    let threads = ui
+        .subscribe::<p::Threads>(
+            Some(&me),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    ui.wait(threads, "the threads the device holds", |r| {
+        (summary_text(&r.keyed.get(&root)?["latest"]) == Some("a quick answer")).then_some(())
+    })
+    .await;
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(10),
+        "the list took {took:?}"
+    );
+    // The homeserver's list is asked for all the same; it never answers.
+    let asking = std::time::Instant::now();
+    while proxy.count("/threads") == 0 {
+        assert!(
+            asking.elapsed() < std::time::Duration::from_secs(30),
+            "the list was not asked for"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    // The only reply is removed while the homeserver refuses to give the
+    // thread's replies: the thread stays, its reply shown as removed.
+    refuse_relations.store(true, std::sync::atomic::Ordering::SeqCst);
+    ui.request::<p::TimelineRedact>(
+        Some(&me),
+        RedactParams {
+            room_id: room_id.clone(),
+            focus: thread(&root),
+            item_id: answer,
+            reason: None,
+        },
+    )
+    .await;
+    ui.wait(threads, "the removed reply, shown as removed", |r| {
+        (r.keyed.get(&root)?["latest"]["body"]["t"] == "redacted").then_some(())
+    })
+    .await;
+    // The list keeps following the room meanwhile.
+    let (other, _) = say_in(&mut ui, &me, &room_id, Focus::Live, "another question").await;
+    say_in(&mut ui, &me, &room_id, thread(&other), "another answer").await;
+    ui.wait(threads, "a thread that came meanwhile", |r| {
+        (summary_text(&r.keyed.get(&other)?["latest"]) == Some("another answer")).then_some(())
+    })
+    .await;
+    assert!(
+        proxy.count("/relations/") >= 1,
+        "the replies were not asked for"
+    );
+    assert_eq!(
+        ui.replica(threads).keyed[&root]["latest"]["body"]["t"],
+        "redacted"
+    );
+    // Once the homeserver answers again, a sync has the thread asked for
+    // again, and a thread with no reply left is no thread.
+    refuse_relations.store(false, std::sync::atomic::Ordering::SeqCst);
+    say_in(&mut ui, &me, &room_id, Focus::Live, "a nudge").await;
+    ui.wait(threads, "the thread without replies gone", |r| {
+        (!r.keyed.contains_key(&root)).then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A root the device knows only from the homeserver's list of threads (the
+/// room's events it holds do not reach back to it) reads as removed in the
+/// list once it is removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_root_removed_later_reads_as_removed() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("thread-root-removed");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[2]).await;
+    let room_id = new_room(&mut ui, &me, "Removed root").await;
+    let (root, _) = say_in(&mut ui, &me, &room_id, Focus::Live, "a root to remove").await;
+    let (reply, _) = say_in(
+        &mut ui,
+        &me,
+        &room_id,
+        Focus::Thread {
+            root_id: root.clone(),
+        },
+        "a reply that stays",
+    )
+    .await;
+    // A thread whose reply was edited before the new device came: its row
+    // reads as edited, though some homeservers bundle no edit with a
+    // thread's latest reply.
+    let (edited_root, _) = say_in(
+        &mut ui,
+        &me,
+        &room_id,
+        Focus::Live,
+        "a root with an edited reply",
+    )
+    .await;
+    let (edited_reply, _) = say_in(
+        &mut ui,
+        &me,
+        &room_id,
+        Focus::Thread {
+            root_id: edited_root.clone(),
+        },
+        "an answer before its edit",
+    )
+    .await;
+    ui.request::<p::RawRequest>(
+        Some(&me),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: format!(
+                "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/thread-early-edit"
+            ),
+            query: None,
+            body: Some(json!({
+                "msgtype": "m.text",
+                "body": "* an answer after its edit",
+                "m.new_content": { "msgtype": "m.text", "body": "an answer after its edit" },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": edited_reply },
+            })),
+        },
+    )
+    .await;
+    // More messages than a device loads of a room it opens.
+    let timeline = ui
+        .subscribe::<p::Timeline>(
+            Some(&me),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+            },
+        )
+        .await;
+    for index in 0..60 {
+        ui.request::<p::TimelineSend>(
+            Some(&me),
+            SendParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                content: json!({ "msgtype": "m.text", "body": format!("filler {index}") }),
+                event_type: None,
+                reply_to: None,
+                txn_id: None,
+            },
+        )
+        .await;
+    }
+    ui.wait(timeline, "the fillers sent", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, text)| *text == "filler 59" && item["eventId"].as_str().is_some())
+            .map(|_| ())
+    })
+    .await;
+
+    // The new device pages back no history at all, so the root it lists is
+    // only the copy the homeserver's list gave, never one its event cache
+    // holds (where a removal would apply in place).
+    let no_history = Proxy::start(&homeserver, |seen| {
+        if seen.path.ends_with("/messages") {
+            Verdict::Edit(Box::new(|status, mut body| {
+                if status == 200
+                    && let Some(page) = body.as_object_mut()
+                {
+                    page.insert("chunk".to_owned(), json!([]));
+                    page.remove("end");
+                }
+                (status, body)
+            }))
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let new_dir = data_dir("thread-root-removed-new");
+    let new_backend = start(&new_dir).await;
+    let mut new = Ui::connect(&new_backend);
+    let me_again = login(&mut new, &no_history.url, &accounts[2]).await;
+    let new_rooms = new.subscribe::<p::Rooms>(Some(&me_again), Empty {}).await;
+    new.wait(new_rooms, "the room on the new device", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    let threads = new
+        .subscribe::<p::Threads>(
+            Some(&me_again),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    new.wait(threads, "the thread from the homeserver's list", |r| {
+        let listed = r.keyed.get(&root)?;
+        (summary_text(&listed["root"]) == Some("a root to remove")
+            && summary_text(&listed["latest"]) == Some("a reply that stays"))
+        .then_some(())
+    })
+    .await;
+    new.wait(threads, "the reply edited before the device came", |r| {
+        (summary_text(&r.keyed.get(&edited_root)?["latest"]) == Some("an answer after its edit"))
+            .then_some(())
+    })
+    .await;
+    let raw = async |ui: &mut Ui, method: &str, path: String, body: Value| {
+        ui.request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                method: method.to_owned(),
+                path,
+                query: None,
+                body: Some(body),
+            },
+        )
+        .await
+    };
+    // By its event ID: the item ID was the timeline's that sent it, which
+    // may be gone by now.
+    raw(
+        &mut ui,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/redact/{root}/thread-root-gone"),
+        json!({}),
+    )
+    .await;
+    new.wait(threads, "the root, removed", |r| {
+        let listed = r.keyed.get(&root)?;
+        (listed["root"]["body"]["t"] == "redacted"
+            && summary_text(&listed["latest"]) == Some("a reply that stays"))
+        .then_some(())
+    })
+    .await;
+
+    // An edit of the latest reply shows in the list, and removing the edit
+    // brings back the text it replaced.
+    let edit = raw(
+        &mut ui,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/thread-edit-1"),
+        json!({
+            "msgtype": "m.text",
+            "body": "* a reply, edited",
+            "m.new_content": { "msgtype": "m.text", "body": "a reply, edited" },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": reply },
+        }),
+    )
+    .await;
+    let edit_id = edit["event_id"].as_str().expect("the edit's ID").to_owned();
+    new.wait(threads, "the edited reply", |r| {
+        (summary_text(&r.keyed.get(&root)?["latest"]) == Some("a reply, edited")).then_some(())
+    })
+    .await;
+    raw(
+        &mut ui,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/redact/{edit_id}/thread-edit-gone"),
+        json!({}),
+    )
+    .await;
+    new.wait(threads, "the reply as before its edit", |r| {
+        (summary_text(&r.keyed.get(&root)?["latest"]) == Some("a reply that stays")).then_some(())
+    })
+    .await;
+
+    drop(ui);
+    drop(new);
+    backend.shutdown().await;
+    new_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&new_dir);
+}
+
+/// A thread's latest reply reads as its newest edit, also when the device
+/// holds an older edit and the newer one only came bundled with the
+/// homeserver's list of threads (a sync that skipped it).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_reads_as_its_newest_edit_held_or_bundled() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    const SKIPPED: &str = "* third take";
+    // This device's syncs and history never carry the second edit.
+    let without_edit = |events: &mut Value| {
+        if let Some(events) = events.as_array_mut() {
+            events.retain(|event| event.pointer("/content/body") != Some(&json!(SKIPPED)));
+        }
+    };
+    let bundled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let listed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (bundled_seen, listed_seen) = (bundled.clone(), listed.clone());
+    let proxy = Proxy::start(&homeserver, move |seen| {
+        if seen.path.contains("/sync") {
+            Verdict::Edit(Box::new(move |status, mut body| {
+                if let Some(rooms) = body.get_mut("rooms").and_then(Value::as_object_mut) {
+                    for room in rooms.values_mut() {
+                        if let Some(timeline) = room.get_mut("timeline") {
+                            without_edit(timeline);
+                        }
+                    }
+                }
+                (status, body)
+            }))
+        } else if seen.path.ends_with("/messages") {
+            Verdict::Edit(Box::new(move |status, mut body| {
+                if let Some(chunk) = body.get_mut("chunk") {
+                    without_edit(chunk);
+                }
+                (status, body)
+            }))
+        } else if seen.path.ends_with("/threads") {
+            let (bundled, listed) = (bundled_seen.clone(), listed_seen.clone());
+            Verdict::Edit(Box::new(move |status, body| {
+                let has_edit = body["chunk"].as_array().is_some_and(|roots| {
+                    roots.iter().any(|root| {
+                        root.pointer(
+                            "/unsigned/m.relations/m.thread/latest_event/unsigned/m.relations/m.replace/content/body",
+                        ) == Some(&json!(SKIPPED))
+                    })
+                });
+                bundled.fetch_or(has_edit, std::sync::atomic::Ordering::SeqCst);
+                listed.store(status == 200, std::sync::atomic::Ordering::SeqCst);
+                (status, body)
+            }))
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir("thread-newest-edit");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let room_id = new_room(&mut ui, &me, "Takes").await;
+    let (root, _) = say_in(&mut ui, &me, &room_id, Focus::Live, "a question of takes").await;
+    let (reply, _) = say_in(
+        &mut ui,
+        &me,
+        &room_id,
+        Focus::Thread {
+            root_id: root.clone(),
+        },
+        "first take",
+    )
+    .await;
+    let edit = |take: &str, txn: &str| RawRequestParams {
+        method: "PUT".to_owned(),
+        path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}"),
+        query: None,
+        body: Some(json!({
+            "msgtype": "m.text",
+            "body": format!("* {take}"),
+            "m.new_content": { "msgtype": "m.text", "body": take },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": reply },
+        })),
+    };
+    ui.request::<p::RawRequest>(Some(&me), edit("second take", "takes-second"))
+        .await;
+    let threads = ui
+        .subscribe::<p::Threads>(
+            Some(&me),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    ui.wait(threads, "the edit the device holds", |r| {
+        (summary_text(&r.keyed.get(&root)?["latest"]) == Some("second take")).then_some(())
+    })
+    .await;
+    ui.unsubscribe(threads);
+
+    // The newer edit, from another device; this one's syncs skip it.
+    let other_dir = data_dir("thread-newest-edit-other");
+    let other_backend = start(&other_dir).await;
+    let mut other = Ui::connect(&other_backend);
+    let me_elsewhere = login(&mut other, &homeserver, &accounts[2]).await;
+    other
+        .request::<p::RawRequest>(Some(&me_elsewhere), edit("third take", "takes-third"))
+        .await;
+
+    // The list asked again: the homeserver bundles the newer edit with the
+    // reply, and it wins over the older one the device holds. Where the
+    // homeserver bundles no edit, the device can only show what it holds.
+    listed.store(false, std::sync::atomic::Ordering::SeqCst);
+    let threads = ui
+        .subscribe::<p::Threads>(
+            Some(&me),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    let asked = std::time::Instant::now();
+    while !listed.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(asked.elapsed() < PATIENCE, "the list was never asked again");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    if bundled.load(std::sync::atomic::Ordering::SeqCst) {
+        ui.wait(threads, "the newer edit the list bundled", |r| {
+            (summary_text(&r.keyed.get(&root)?["latest"]) == Some("third take")).then_some(())
+        })
+        .await;
+    } else {
+        eprintln!("this homeserver did not bundle the newer edit with the thread's latest reply");
+        assert_eq!(
+            summary_text(&ui.replica(threads).keyed[&root]["latest"]),
+            Some("second take")
+        );
+    }
+
+    drop(ui);
+    drop(other);
+    backend.shutdown().await;
+    other_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other_dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn thread_counts_add_up_to_the_room() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 4, "this test needs four accounts");
+    let dir = data_dir("thread-counts");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let heidi = login(&mut ui, &homeserver, &accounts[2]).await;
+    let ivan = login(&mut ui, &homeserver, &accounts[3]).await;
+    let heidi_rooms = ui.subscribe::<p::Rooms>(Some(&heidi), Empty {}).await;
+    let ivan_rooms = ui.subscribe::<p::Rooms>(Some(&ivan), Empty {}).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&heidi),
+            CreateRoomParams {
+                request: json!({ "name": "Tally", "preset": "private_chat", "invite": [ivan] }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(ivan_rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&ivan),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    ui.wait(heidi_rooms, "Ivan in the room", |r| {
+        (r.keyed.get(&room_id)?["joinedCount"].as_u64()? >= 2).then_some(())
+    })
+    .await;
+
+    // Sends a message and waits for the homeserver to have it.
+    let say = async |ui: &mut Ui, account: &str, focus: Focus, body: &str| {
+        let timeline = ui
+            .subscribe::<p::Timeline>(
+                Some(account),
+                TimelineParams {
+                    room_id: room_id.clone(),
+                    focus: focus.clone(),
+                    show_hidden: false,
+                },
+            )
+            .await;
+        ui.request::<p::TimelineSend>(
+            Some(account),
+            SendParams {
+                room_id: room_id.clone(),
+                focus,
+                content: json!({ "msgtype": "m.text", "body": body }),
+                event_type: None,
+                reply_to: None,
+                txn_id: None,
+            },
+        )
+        .await;
+        let sent = ui
+            .wait(timeline, "the message to be sent", |r| {
+                messages(&r.list)
+                    .iter()
+                    .find(|(_, text)| *text == body)
+                    .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
+            })
+            .await;
+        ui.unsubscribe(timeline);
+        sent
+    };
+    let thread = |root_id: &str| Focus::Thread {
+        root_id: root_id.to_owned(),
+    };
+    let a = say(&mut ui, &heidi, Focus::Live, "topic a").await;
+    let b = say(&mut ui, &heidi, Focus::Live, "topic b").await;
+    let threads = ui
+        .subscribe::<p::Threads>(
+            Some(&heidi),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+
+    // After each message, the room's count and the threads' counts are the
+    // same messages: the replies of each thread, and the room's own.
+    let check = async |ui: &mut Ui, what: &str, room: u64, each: &[(&str, u64)]| {
+        let expected: BTreeMap<String, u64> = each
+            .iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(root, count)| ((*root).to_owned(), *count))
+            .collect();
+        ui.wait(heidi_rooms, what, |r| {
+            (r.keyed.get(&room_id)?["unread"]["messages"].as_u64()? == room).then_some(())
+        })
+        .await;
+        ui.wait(threads, what, |r| {
+            let shown: BTreeMap<String, u64> = thread_unread(r)
+                .into_iter()
+                .filter(|(_, count)| *count > 0)
+                .collect();
+            (shown == expected).then_some(())
+        })
+        .await;
+        // Both at once: no thread shows a reply the room does not count.
+        let room_now = ui.replica(heidi_rooms).keyed[&room_id]["unread"]["messages"]
+            .as_u64()
+            .unwrap_or_default();
+        let threads_now: u64 = thread_unread(ui.replica(threads)).values().sum();
+        assert_eq!(room_now, room, "{what}");
+        assert!(
+            threads_now <= room_now,
+            "{what}: {threads_now} > {room_now}"
+        );
+    };
+    say(&mut ui, &ivan, thread(&a), "a, one").await;
+    check(&mut ui, "a reply in a", 1, &[(&a, 1)]).await;
+    say(&mut ui, &ivan, thread(&b), "b, one").await;
+    check(&mut ui, "a reply in b", 2, &[(&a, 1), (&b, 1)]).await;
+    say(&mut ui, &ivan, Focus::Live, "in the room").await;
+    check(&mut ui, "a message in the room", 3, &[(&a, 1), (&b, 1)]).await;
+    say(&mut ui, &ivan, thread(&a), "a, two").await;
+    check(&mut ui, "a second reply in a", 4, &[(&a, 2), (&b, 1)]).await;
+
+    // Reading a thread takes its replies off both.
+    let a_timeline = ui
+        .subscribe::<p::Timeline>(
+            Some(&heidi),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: thread(&a),
+                show_hidden: false,
+            },
+        )
+        .await;
+    ui.wait(a_timeline, "thread a", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, text)| *text == "a, two")
+            .then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineMarkRead>(
+        Some(&heidi),
+        MarkReadParams {
+            room_id: room_id.clone(),
+            focus: thread(&a),
+            private: false,
+        },
+    )
+    .await;
+    check(&mut ui, "thread a read", 2, &[(&b, 1)]).await;
+    ui.unsubscribe(a_timeline);
+
+    // A reply of the account's own reads the thread before it.
+    say(&mut ui, &heidi, thread(&b), "b, answered").await;
+    check(&mut ui, "thread b answered", 1, &[]).await;
+
+    // Reading a thread leaves the room's unread mark alone.
+    let marked =
+        format!("/_matrix/client/v3/user/{heidi}/rooms/{room_id}/account_data/m.marked_unread");
+    ui.request::<p::RawRequest>(
+        Some(&heidi),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: marked.clone(),
+            query: None,
+            body: Some(json!({ "unread": true })),
+        },
+    )
+    .await;
+    ui.wait(heidi_rooms, "the room marked unread", |r| {
+        (r.keyed.get(&room_id)?["unread"]["markedUnread"] == true).then_some(())
+    })
+    .await;
+    say(&mut ui, &ivan, thread(&b), "b, two").await;
+    check(&mut ui, "a reply in b, the room marked", 2, &[(&b, 1)]).await;
+    let b_timeline = ui
+        .subscribe::<p::Timeline>(
+            Some(&heidi),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: thread(&b),
+                show_hidden: false,
+            },
+        )
+        .await;
+    ui.wait(b_timeline, "thread b", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, text)| *text == "b, two")
+            .then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineMarkRead>(
+        Some(&heidi),
+        MarkReadParams {
+            room_id: room_id.clone(),
+            focus: thread(&b),
+            private: false,
+        },
+    )
+    .await;
+    check(&mut ui, "thread b read, the room marked", 1, &[]).await;
+    assert_eq!(
+        raw_get(&mut ui, &heidi, marked).await["unread"],
+        true,
+        "the room's unread mark was cleared"
+    );
+    assert_eq!(
+        ui.replica(heidi_rooms).keyed[&room_id]["unread"]["markedUnread"],
+        true
+    );
+    ui.unsubscribe(b_timeline);
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_lists_its_threads() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // Rooms of their own: what is unread in them is nobody else's count.
+    assert!(accounts.len() >= 4, "this test needs four accounts");
+    let dir = data_dir("thread-list");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let heidi = login(&mut ui, &homeserver, &accounts[2]).await;
+    let ivan = login(&mut ui, &homeserver, &accounts[3]).await;
+    let heidi_rooms = ui.subscribe::<p::Rooms>(Some(&heidi), Empty {}).await;
+    let ivan_rooms = ui.subscribe::<p::Rooms>(Some(&ivan), Empty {}).await;
+
+    let create = async |ui: &mut Ui, request: Value| {
+        ui.request::<p::RoomCreate>(Some(&heidi), CreateRoomParams { request })
+            .await
+            .room_id
+    };
+    let workshop = create(
+        &mut ui,
+        json!({ "name": "Workshop", "preset": "private_chat", "invite": [ivan] }),
+    )
+    .await;
+    let vault = create(
+        &mut ui,
+        json!({
+            "name": "Vault",
+            "preset": "private_chat",
+            "invite": [ivan],
+            "initial_state": [{
+                "type": "m.room.encryption",
+                "state_key": "",
+                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+            }],
+        }),
+    )
+    .await;
+    for room_id in [&workshop, &vault] {
+        ui.wait(ivan_rooms, "the invitation", |r| {
+            r.keyed.get(room_id).map(|_| ())
+        })
+        .await;
+        ui.request::<p::RoomJoin>(
+            Some(&ivan),
+            JoinParams {
+                id_or_alias: room_id.clone(),
+                via: Vec::new(),
+            },
+        )
+        .await;
+        ui.wait(heidi_rooms, "Ivan in the room", |r| {
+            (r.keyed.get(room_id)?["joinedCount"].as_u64()? >= 2).then_some(())
+        })
+        .await;
+    }
+
+    let send = |room_id: &str, focus: Focus, body: &str| SendParams {
+        room_id: room_id.to_owned(),
+        focus,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    // Sends a message and waits for the homeserver to have it.
+    let say = async |ui: &mut Ui, account: &str, room_id: &str, focus: Focus, body: &str| {
+        let timeline = ui
+            .subscribe::<p::Timeline>(
+                Some(account),
+                TimelineParams {
+                    room_id: room_id.to_owned(),
+                    focus: focus.clone(),
+                    show_hidden: false,
+                },
+            )
+            .await;
+        ui.request::<p::TimelineSend>(Some(account), send(room_id, focus, body))
+            .await;
+        let sent = ui
+            .wait(timeline, "the message to be sent", |r| {
+                messages(&r.list)
+                    .iter()
+                    .find(|(_, text)| *text == body)
+                    .and_then(|(item, _)| {
+                        Some((
+                            item["eventId"].as_str()?.to_owned(),
+                            item["id"].as_str()?.to_owned(),
+                        ))
+                    })
+            })
+            .await;
+        ui.unsubscribe(timeline);
+        sent
+    };
+    let thread = |root_id: &str| Focus::Thread {
+        root_id: root_id.to_owned(),
+    };
+
+    // A thread that is there before the list is looked at.
+    let (first, _) = say(&mut ui, &heidi, &workshop, Focus::Live, "first question").await;
+    say(&mut ui, &ivan, &workshop, thread(&first), "first answer").await;
+    let threads = ui
+        .subscribe::<p::Threads>(
+            Some(&heidi),
+            RoomParams {
+                room_id: workshop.clone(),
+            },
+        )
+        .await;
+    ui.wait(threads, "the first thread", |r| {
+        let listed = r.keyed.get(&first)?;
+        (summary_text(&listed["root"]) == Some("first question")
+            && summary_text(&listed["latest"]) == Some("first answer")
+            && listed["latest"]["sender"] == ivan.as_str())
+        .then_some(())
+    })
+    .await;
+    // A message nobody replied to is no thread.
+    let (second, _) = say(&mut ui, &heidi, &workshop, Focus::Live, "second question").await;
+    assert!(!ui.replica(threads).keyed.contains_key(&second));
+
+    // A new thread joins the list as its first reply arrives, and its latest
+    // reply follows edits and removals.
+    let (_, answer_item) = say(&mut ui, &ivan, &workshop, thread(&second), "second answer").await;
+    ui.wait(threads, "the second thread", |r| {
+        (summary_text(&r.keyed.get(&second)?["latest"]) == Some("second answer")).then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineEdit>(
+        Some(&ivan),
+        EditParams {
+            room_id: workshop.clone(),
+            focus: thread(&second),
+            item_id: answer_item,
+            content: json!({ "msgtype": "m.text", "body": "second answer, edited" }),
+            mentions: None,
+        },
+    )
+    .await;
+    ui.wait(threads, "the edit of the latest reply", |r| {
+        (summary_text(&r.keyed.get(&second)?["latest"]) == Some("second answer, edited"))
+            .then_some(())
+    })
+    .await;
+    let (_, again_item) = say(
+        &mut ui,
+        &ivan,
+        &workshop,
+        thread(&second),
+        "second answer, again",
+    )
+    .await;
+    ui.wait(threads, "the newer reply", |r| {
+        (summary_text(&r.keyed.get(&second)?["latest"]) == Some("second answer, again"))
+            .then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineRedact>(
+        Some(&ivan),
+        RedactParams {
+            room_id: workshop.clone(),
+            focus: thread(&second),
+            item_id: again_item,
+            reason: None,
+        },
+    )
+    .await;
+    ui.wait(threads, "the reply before the removed one", |r| {
+        (summary_text(&r.keyed.get(&second)?["latest"]) == Some("second answer, edited"))
+            .then_some(())
+    })
+    .await;
+    // Each thread counts its own unread replies: an edit or a removed reply
+    // adds nothing, and reading one thread leaves the other unread.
+    let unread_in = |listed: &Value| listed["unread"]["messages"].as_u64();
+    ui.wait(threads, "one unread reply in each thread", |r| {
+        (unread_in(r.keyed.get(&first)?) == Some(1) && unread_in(r.keyed.get(&second)?) == Some(1))
+            .then_some(())
+    })
+    .await;
+    let first_timeline = ui
+        .subscribe::<p::Timeline>(
+            Some(&heidi),
+            TimelineParams {
+                room_id: workshop.clone(),
+                focus: thread(&first),
+                show_hidden: false,
+            },
+        )
+        .await;
+    ui.wait(first_timeline, "the first thread's replies", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, text)| *text == "first answer")
+            .then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineMarkRead>(
+        Some(&heidi),
+        MarkReadParams {
+            room_id: workshop.clone(),
+            focus: thread(&first),
+            private: false,
+        },
+    )
+    .await;
+    ui.wait(threads, "the first thread read", |r| {
+        (unread_in(r.keyed.get(&first)?) == Some(0)).then_some(())
+    })
+    .await;
+    ui.unsubscribe(first_timeline);
+    let listed = &ui.replica(threads).keyed;
+    assert_eq!(unread_in(&listed[&second]), Some(1), "{listed:?}");
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(
+        listed[&second]["ts"].as_u64() >= listed[&first]["ts"].as_u64(),
+        "{listed:?}"
+    );
+
+    // In an encrypted room the list reads the messages too.
+    let (secret, _) = say(&mut ui, &heidi, &vault, Focus::Live, "secret question").await;
+    say(&mut ui, &ivan, &vault, thread(&secret), "secret answer").await;
+    let vault_threads = ui
+        .subscribe::<p::Threads>(
+            Some(&heidi),
+            RoomParams {
+                room_id: vault.clone(),
+            },
+        )
+        .await;
+    ui.wait(vault_threads, "the encrypted thread", |r| {
+        let listed = r.keyed.get(&secret)?;
+        (summary_text(&listed["root"]) == Some("secret question")
+            && summary_text(&listed["latest"]) == Some("secret answer"))
+        .then_some(())
+    })
+    .await;
+    ui.wait(vault_threads, "the encrypted thread's unread reply", |r| {
+        (unread_in(r.keyed.get(&secret)?) == Some(1)).then_some(())
+    })
+    .await;
+
+    // The thread that started first has the newest reply now: it comes
+    // first, by when its reply was sent.
+    let (_, later_item) = say(
+        &mut ui,
+        &ivan,
+        &workshop,
+        thread(&first),
+        "first answer, later",
+    )
+    .await;
+    ui.wait(threads, "the later reply on top", |r| {
+        let first = r.keyed.get(&first)?;
+        (summary_text(&first["latest"]) == Some("first answer, later")
+            && first["ts"].as_u64() > r.keyed.get(&second)?["ts"].as_u64())
+        .then_some(())
+    })
+    .await;
+
+    // A device that never saw the room's events lists the threads the
+    // homeserver keeps, without the room being opened.
+    for index in 0..5 {
+        say(
+            &mut ui,
+            &heidi,
+            &workshop,
+            Focus::Live,
+            &format!("filler {index}"),
+        )
+        .await;
+    }
+    let new_dir = data_dir("thread-list-new");
+    let new_backend = start(&new_dir).await;
+    let mut new = Ui::connect(&new_backend);
+    let heidi_again = login(&mut new, &homeserver, &accounts[2]).await;
+    let new_rooms = new
+        .subscribe::<p::Rooms>(Some(&heidi_again), Empty {})
+        .await;
+    new.wait(new_rooms, "the room on the new device", |r| {
+        r.keyed.get(&workshop).map(|_| ())
+    })
+    .await;
+    let new_threads = new
+        .subscribe::<p::Threads>(
+            Some(&heidi_again),
+            RoomParams {
+                room_id: workshop.clone(),
+            },
+        )
+        .await;
+    // The homeserver's list joins what the device holds. Its threads are in
+    // the order of their latest replies, not of the messages they start at.
+    new.wait(
+        new_threads,
+        "the threads in the order of their replies",
+        |r| {
+            let first = r.keyed.get(&first)?;
+            (summary_text(&first["latest"]) == Some("first answer, later")
+                && first["ts"].as_u64() > r.keyed.get(&second)?["ts"].as_u64())
+            .then_some(())
+        },
+    )
+    .await;
+    new.wait(new_threads, "the threads the homeserver lists", |r| {
+        let first = r.keyed.get(&first)?;
+        let second = r.keyed.get(&second)?;
+        (summary_text(&first["root"]) == Some("first question")
+            && summary_text(&first["latest"]) == Some("first answer, later")
+            && summary_text(&second["root"]) == Some("second question")
+            && summary_text(&second["latest"]) == Some("second answer, edited"))
+        .then_some(())
+    })
+    .await;
+    // Both threads open on the first device: each has its replies loaded.
+    let open_thread = async |ui: &mut Ui, account: &str, root: &str, text: &str| {
+        let timeline = ui
+            .subscribe::<p::Timeline>(
+                Some(account),
+                TimelineParams {
+                    room_id: workshop.clone(),
+                    focus: thread(root),
+                    show_hidden: false,
+                },
+            )
+            .await;
+        // As the app does at the top of a thread: a device that has not
+        // loaded the thread asks for its replies.
+        ui.request::<p::TimelinePaginate>(
+            Some(account),
+            PaginateParams {
+                room_id: workshop.clone(),
+                focus: thread(root),
+                dir: Direction::Back,
+                count: 20,
+            },
+        )
+        .await;
+        ui.wait(timeline, &format!("{text:?} in the thread"), |r| {
+            messages(&r.list)
+                .iter()
+                .any(|(_, shown)| *shown == text)
+                .then_some(())
+        })
+        .await;
+        timeline
+    };
+    let heidi_first = open_thread(&mut ui, &heidi, &first, "first answer, later").await;
+    let heidi_second = open_thread(&mut ui, &heidi, &second, "second answer, edited").await;
+    // When the latest reply is removed there, the thread stays, with the
+    // reply before it.
+    ui.request::<p::TimelineRedact>(
+        Some(&ivan),
+        RedactParams {
+            room_id: workshop.clone(),
+            focus: thread(&first),
+            item_id: later_item,
+            reason: None,
+        },
+    )
+    .await;
+    new.wait(new_threads, "the reply before the removed one", |r| {
+        (summary_text(&r.keyed.get(&first)?["latest"]) == Some("first answer")).then_some(())
+    })
+    .await;
+    // The removed reply is gone from the thread, open where it was loaded
+    // and opened anew on the device that never loaded it.
+    ui.wait(
+        heidi_first,
+        "the removed reply gone from the open thread",
+        |r| {
+            (!messages(&r.list)
+                .iter()
+                .any(|(_, shown)| *shown == "first answer, later"))
+            .then_some(())
+        },
+    )
+    .await;
+    ui.unsubscribe(heidi_first);
+    ui.unsubscribe(heidi_second);
+    let new_first = open_thread(&mut new, &heidi_again, &first, "first answer").await;
+    assert!(
+        !messages(&new.replica(new_first).list)
+            .iter()
+            .any(|(_, shown)| *shown == "first answer, later"),
+        "the removed reply shows in the thread"
+    );
+    new.unsubscribe(new_first);
+
+    // In the encrypted room the new device lists the thread whether or not
+    // it has keys for what was said before it came (the account's other
+    // tests can give it some), and reads what is said after.
+    let new_vault = new
+        .subscribe::<p::Threads>(
+            Some(&heidi_again),
+            RoomParams {
+                room_id: vault.clone(),
+            },
+        )
+        .await;
+    let utd_or = |shown: &Value, text: &str| {
+        shown["body"]["t"] == "utd" || summary_text(shown) == Some(text)
+    };
+    new.wait(new_vault, "the encrypted thread", |r| {
+        let listed = r.keyed.get(&secret)?;
+        (utd_or(&listed["root"], "secret question") && utd_or(&listed["latest"], "secret answer"))
+            .then_some(())
+    })
+    .await;
+    say(&mut ui, &ivan, &vault, thread(&secret), "secret, later").await;
+    new.wait(new_vault, "the reply sent after the device came", |r| {
+        (summary_text(&r.keyed.get(&secret)?["latest"]) == Some("secret, later")).then_some(())
+    })
+    .await;
+
+    drop(ui);
+    drop(new);
+    backend.shutdown().await;
+    new_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&new_dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
