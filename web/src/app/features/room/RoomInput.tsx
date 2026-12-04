@@ -94,6 +94,7 @@ import {
   outboxAtom,
   registerOutboxThumbnailClient,
 } from '../../state/outbox';
+import { composerSent } from '../../state/room/movedTexts';
 import { buildStickerSend } from '../../state/outbox/sends';
 import { RoomOutboxTray } from '../outbox';
 import { textToDraft } from '../share/stageShare';
@@ -750,6 +751,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         customHtml = `${UNFLIP} ${customHtml}`;
       } else if (commandName === Command.Poll) {
         setPollDialog(true);
+        composerSent(ownUserId, draftId);
         resetEditor(editor);
         resetEditorHistory(editor);
         sendTypingStatus(false);
@@ -761,6 +763,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           return;
         }
         commandContent.exe(plainText);
+        composerSent(ownUserId, draftId);
         resetEditor(editor);
         resetEditorHistory(editor);
         sendTypingStatus(false);
@@ -787,6 +790,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           };
         }
         enqueueAttachments(caption);
+        composerSent(ownUserId, draftId);
         resetEditor(editor);
         resetEditorHistory(editor);
         setReplyDraft(undefined);
@@ -820,6 +824,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       }
       sendMessage(content, replyDraft?.eventId);
       onSent?.();
+      composerSent(ownUserId, draftId);
       resetEditor(editor);
       resetEditorHistory(editor);
       setReplyDraft(undefined);
@@ -828,6 +833,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       command,
       ownUserId,
       roomId,
+      draftId,
       focus,
       editFocus,
       onSent,

@@ -1,14 +1,20 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useStore } from 'jotai';
 import { Box, Icon, Icons, Text } from 'folds';
 import { EncryptionHold, EventItem, Focus } from '../../../../backend/protocol.gen';
-import { useCommand } from '../../../../backend/hooks';
+import { useAccount, useCommand } from '../../../../backend/hooks';
 import { usePushNotice } from '../../../hooks/useNotice';
 import { useRooms } from '../../../hooks/useRooms';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { navigateAfterModalHistory } from '../../../hooks/useModalHistoryClose';
 import { Search } from '../../search';
 import { stageShareToRoom } from '../../share/stageShare';
+import {
+  forgetMove,
+  moveCancelled,
+  rememberMove,
+  unfinishedMoveOf,
+} from '../../../state/room/movedTexts';
 import * as css from './styles.css';
 
 /** What a message held back from a room not known as encrypted says. */
@@ -51,7 +57,8 @@ type EncryptionHeldProps = {
  * encrypted. It never goes unencrypted: it goes once encryption is on (the
  * backend finishes turning it on, or the user does here), moves to the
  * composer of an encrypted room for the user to review and send, or is
- * deleted.
+ * deleted. A move is written down before the message is cancelled, so that
+ * its text survives a reload (see `movedTexts`).
  */
 export function EncryptionHeld({
   roomId,
@@ -62,6 +69,7 @@ export function EncryptionHeld({
   discard,
 }: EncryptionHeldProps) {
   const command = useCommand();
+  const account = useAccount();
   const pushNotice = usePushNotice();
   const rooms = useRooms();
   const store = useStore();
@@ -97,20 +105,44 @@ export function EncryptionHeld({
   const move = useCallback(
     async (target: string) => {
       if (!text || !canTake(target)) return;
-      const { cancelled } = await command('timeline.cancel', { roomId, focus, itemId: item.id });
+      const moving = rememberMove({ account, from: roomId, txnId: item.txnId, to: target, text });
+      const { cancelled } = await command('timeline.cancel', {
+        roomId,
+        focus,
+        itemId: item.id,
+      }).catch((error) => {
+        // Not cancelled: the message stays where it is, and nothing moves.
+        forgetMove(moving.id);
+        throw error;
+      });
       if (!cancelled) {
+        forgetMove(moving.id);
         setPicking(false);
         pushNotice('Too late to move: the message was already being sent');
         return;
       }
+      moveCancelled(moving.id);
       await stageShareToRoom(store, target, { files: [], text });
       navigateAfterModalHistory(() => {
         setPicking(false);
         navigateRoom(target);
       });
     },
-    [text, canTake, command, roomId, focus, item.id, store, navigateRoom, pushNotice]
+    [text, canTake, account, command, roomId, focus, item, store, navigateRoom, pushNotice]
   );
+
+  // A move of this message cut off before the message was cancelled: its
+  // text is in the other room's composer already, so the move is finished.
+  useEffect(() => {
+    const unfinished = item.txnId ? unfinishedMoveOf(account, item.txnId) : undefined;
+    if (!unfinished) return;
+    command('timeline.cancel', { roomId, focus, itemId: item.id })
+      .then(({ cancelled }) => {
+        if (cancelled) moveCancelled(unfinished.id);
+        else forgetMove(unfinished.id);
+      })
+      .catch(() => {});
+  }, [account, command, roomId, focus, item.id, item.txnId]);
 
   const userCanFinish = hold !== 'storage';
 
