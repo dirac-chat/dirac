@@ -89,12 +89,14 @@ test('an escaped quote inside a credential is part of it, however short its part
       "{ password: 'Qc\\'Zd', after: 'kept' }",
       '"{\\"access_token\\":\\"Qe\\",\\"after\\":\\"kept\\"}"',
       '{"secret":"Qf\\\\","after":"kept"}',
+      // JSON written as a string, whose credential has a quote inside.
+      '"{\\"access_token\\":\\"Qg\\\\\\"Zh\\",\\"after\\":\\"kept\\"}"',
     ].join('\n')
   );
-  ['Qa', 'Zb', 'Qc', 'Zd', 'Qe', 'Qf'].forEach((part) =>
+  ['Qa', 'Zb', 'Qc', 'Zd', 'Qe', 'Qf', 'Qg', 'Zh'].forEach((part) =>
     assert.ok(!text.includes(part), `${part} in ${text}`)
   );
-  assert.equal(text.split('kept').length - 1, 4, `what follows each stays: ${text}`);
+  assert.equal(text.split('kept').length - 1, 5, `what follows each stays: ${text}`);
 });
 
 test("a report shows a suite's own labels and numbers as they are, and scrubs its text", () => {

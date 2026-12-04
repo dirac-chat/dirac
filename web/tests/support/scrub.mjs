@@ -63,6 +63,25 @@ const valueEnd = (text, from) => {
 };
 
 /**
+ * The end of a string value of JSON written as a string, whose content
+ * starts at `from`: each character of the inner JSON is read as the outer
+ * string writes it (`\\` is `\`, `\"` is `"`), so that a quote escaped in the
+ * inner value (`\\\"`) is part of it, and its closing `\"` ends it.
+ */
+const escapedValueEnd = (text, from) => {
+  let inner = false;
+  for (let at = from; at < text.length; ) {
+    const size = text[at] === '\\' && at + 1 < text.length ? 2 : 1;
+    const c = text[at + size - 1];
+    at += size;
+    if (inner) inner = false;
+    else if (size === 2 && c === '\\') inner = true;
+    else if (c === '"') return at;
+  }
+  return text.length;
+};
+
+/**
  * Replaces the value of every key named like a credential: in JSON and
  * JavaScript objects (`"key": value`, `\"key\":value`, `key: 'value'`)
  * and in query strings, form bodies and headers (`key=value`).
@@ -79,9 +98,7 @@ const hideSecrets = (input) => {
     if (SECRET_KEY.test(key) && start < text.length) {
       let end;
       if (escape && text[start] === '"') {
-        // JSON written as a string: the value ends at the next `\"`.
-        const close = text.indexOf('\\"', start + 1);
-        end = close < 0 ? text.length : close + 2;
+        end = escapedValueEnd(text, start + 1);
       } else {
         end = valueEnd(text, start);
       }
