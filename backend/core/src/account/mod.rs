@@ -213,6 +213,9 @@ pub(crate) struct Active {
     pub membership_actions: std::sync::Mutex<std::collections::HashMap<OwnedRoomId, u64>>,
     /// What the checks of the account's membership keep between them.
     pub membership_checks: std::sync::Mutex<reconcile::Checks>,
+    /// Held while a check records the homeserver's answer: the account
+    /// stopping waits for one under way, and none records after.
+    pub membership_writes: tokio::sync::RwLock<()>,
     /// True once the homeserver said this session is over for good (signed
     /// out elsewhere). The sync is stopped then, whatever state the SDK left
     /// it in.
@@ -266,6 +269,11 @@ impl Tasks {
         tasks.running.push(task);
     }
 
+    /// Whether the account stopped its tasks.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.0.lock().unwrap().stopped
+    }
+
     pub(crate) fn stop(&self) {
         let mut tasks = self.0.lock().unwrap();
         tasks.stopped = true;
@@ -310,6 +318,14 @@ impl Active {
     fn stop_tasks(&self) {
         self.tasks.stop();
         self.book.stop();
+    }
+
+    /// Stops the account's tasks, and waits for a check of its membership
+    /// that is recording the homeserver's answer: no check started from
+    /// anywhere (a command too) writes to the account's stores after this.
+    async fn stop_tasks_and_writes(&self) {
+        self.stop_tasks();
+        let _ = matrix_sdk::timeout::timeout(self.membership_writes.write(), STOP_PATIENCE).await;
     }
 }
 
@@ -912,7 +928,7 @@ impl AccountBackend {
             // A call is left while the session still works.
             active.end_calls(LEAVE_PATIENCE).await;
             stop_sync(&active.sync).await;
-            active.stop_tasks();
+            active.stop_tasks_and_writes().await;
             active.search.close().await;
         }
         self.inner.phase.send_replace(Phase::NoSession);

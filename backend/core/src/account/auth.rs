@@ -1466,6 +1466,7 @@ impl Inner {
             resets_done: Default::default(),
             membership_actions: Default::default(),
             membership_checks: Default::default(),
+            membership_writes: Default::default(),
             ended: eyeball::SharedObservable::new(false),
             unreachable: eyeball::SharedObservable::new(None),
             queue_gate: Default::default(),
@@ -1641,7 +1642,7 @@ impl Inner {
         });
         if closed {
             super::stop_sync(&active.sync).await;
-            active.stop_tasks();
+            active.stop_tasks_and_writes().await;
             active.search.close().await;
             return Err(shut_down());
         }
@@ -1767,7 +1768,7 @@ impl Inner {
                 // Tried again later, and taken as ended then.
                 tracing::warn!(%error, "could not record that the session ended");
             }
-            active.stop_tasks();
+            active.stop_tasks_and_writes().await;
             // Closed before its file goes with the stores.
             active.search.close().await;
             drop(active);

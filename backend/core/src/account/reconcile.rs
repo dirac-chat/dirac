@@ -104,6 +104,26 @@ pub(crate) struct Checks {
     limited_until: Option<Instant>,
     /// How long after a question about a room the next may start.
     pub(crate) apart: Duration,
+    /// Rooms a question is asked about again and again for
+    /// (`Active::settle_retrying`): one such run per room.
+    retrying: HashSet<OwnedRoomId>,
+}
+
+/// A run of questions about one room that asks again when one got no
+/// answer; another may start once it is dropped.
+struct Retrying<'a> {
+    checks: &'a std::sync::Mutex<Checks>,
+    room_id: OwnedRoomId,
+}
+
+impl Drop for Retrying<'_> {
+    fn drop(&mut self) {
+        self.checks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retrying
+            .remove(&self.room_id);
+    }
 }
 
 /// A question about one room under way; the room may be asked about again
@@ -130,6 +150,7 @@ impl Default for Checks {
             last: HashMap::new(),
             limited_until: None,
             apart: APART,
+            retrying: HashSet::new(),
         }
     }
 }
@@ -365,6 +386,9 @@ impl Active {
             return Ok(Settled::NotAsked);
         }
         for _ in 0..ASKS {
+            if self.tasks.is_stopped() {
+                return Ok(Settled::NotAsked);
+            }
             let ticket = self.client.own_membership_ticket();
             let actions = self.membership_actions(room_id);
             let before = room.state();
@@ -375,10 +399,17 @@ impl Active {
                 .context("asking about the room's membership")
                 .inspect_err(|error| self.checks().limited(error))?;
             let after = said.state();
-            let recorded = room
-                .settle_own_membership(ticket, said, || self.membership_actions(room_id) == actions)
+            // Nothing is recorded once the account stopped, whatever started
+            // the question (a command outlives the account's tasks), and the
+            // account stopping waits for a recording under way.
+            let recorded = {
+                let _writing = self.membership_writes.read().await;
+                room.settle_own_membership(ticket, said, || {
+                    !self.tasks.is_stopped() && self.membership_actions(room_id) == actions
+                })
                 .await
-                .context("recording the room's membership")?;
+                .context("recording the room's membership")?
+            };
             if !recorded {
                 continue;
             }
@@ -387,6 +418,7 @@ impl Active {
                 self.search_membership_recorded(room_id.as_str(), after == RoomState::Joined)
                     .await;
                 if after == RoomState::Joined {
+                    self.ensure_own_membership(room).await;
                     self.resend_after_restore(room).await;
                 }
             }
@@ -510,13 +542,29 @@ impl Active {
     /// got no answer; after the last, the room waits for the account to come
     /// back online, or for the next comparison.
     async fn settle_doubt(&self, room: &Room) {
+        self.settle_retrying(room, false, |room| room.membership_doubt().is_some())
+            .await;
+    }
+
+    /// Asks about `room` while `open` says it needs it, again after a
+    /// question that got no answer (an error, a limit, the account offline),
+    /// at most `DOUBT_RETRIES` more times. One such run per room: another
+    /// that would start meanwhile does nothing, as this one asks again.
+    async fn settle_retrying(&self, room: &Room, swept: bool, open: impl Fn(&Room) -> bool) {
+        if !self.checks().retrying.insert(room.room_id().to_owned()) {
+            return;
+        }
+        let _retrying = Retrying {
+            checks: &self.membership_checks,
+            room_id: room.room_id().to_owned(),
+        };
         let mut waits = DOUBT_RETRIES.iter();
-        while room.membership_doubt().is_some() {
-            match self.settle_membership(room).await {
+        while open(room) {
+            match self.settle(room, swept).await {
                 Ok(Settled::Recorded(..)) => return,
                 Ok(_) => {}
                 Err(error) => {
-                    tracing::debug!(room = %room.room_id(), %error.message, "could not settle a room in doubt");
+                    tracing::debug!(room = %room.room_id(), %error.message, "could not settle the room's membership");
                 }
             }
             let Some(wait) = waits.next() else {
@@ -548,10 +596,15 @@ impl Active {
                     active.settle_doubt(&room).await
                 }));
             } else if room.state() == RoomState::Invited {
+                // Asked again when the question gets no answer: nothing else
+                // asks about an invitation the homeserver does not list as
+                // joined. A doubt that comes meanwhile is this run's too.
                 self.keep(matrix_sdk::executor::spawn(async move {
-                    if let Err(error) = active.settle(&room, true).await {
-                        tracing::debug!(room = %room.room_id(), %error.message, "could not ask about an invitation");
-                    }
+                    active
+                        .settle_retrying(&room, true, |room| {
+                            room.state() == RoomState::Invited || room.membership_doubt().is_some()
+                        })
+                        .await
                 }));
             }
         }
@@ -640,7 +693,12 @@ impl Active {
     /// Fetches the member list of a room that does not know the account's
     /// own membership.
     async fn ensure_own_membership(&self, room: &Room) {
-        if matches!(room.get_member_no_sync(&self.user_id).await, Ok(Some(_))) {
+        // A member event that says another membership is stale: an
+        // invitation the homeserver's answer did not replace, say.
+        if matches!(
+            room.get_member_no_sync(&self.user_id).await,
+            Ok(Some(member)) if *member.membership() == matrix_sdk::ruma::events::room::member::MembershipState::Join
+        ) {
             return;
         }
         room.mark_members_missing();
@@ -1037,11 +1095,12 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_room_the_homeserver_has_no_membership_of_is_recorded_as_left() {
-        // Continuwuity after a kick it never sent, the room forgotten since.
+    async fn a_room_the_homeserver_has_no_membership_of_is_forgotten() {
+        // Continuwuity after a kick it never sent, the room forgotten since:
+        // nothing stays of it that says another membership.
         let f = account_in(&[HALL], |_| nothing(), |_| listing(&[])).await;
         assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(1));
-        assert_eq!(f.room(HALL).state(), RoomState::Left);
+        assert!(f.active.client.get_room(&hall()).is_none());
         assert_eq!(f.asked(), ["joined_rooms", "ask hall"]);
         f.end().await;
     }
@@ -1124,12 +1183,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_listed_room_comes_back_only_when_the_homeserver_says_joined() {
         for (said, state) in [
-            (left(HALL, "leave", "$leave"), RoomState::Left),
-            (left(HALL, "ban", "$ban"), RoomState::Banned),
-            (nothing(), RoomState::Left),
+            (left(HALL, "leave", "$leave"), Some(RoomState::Left)),
+            (left(HALL, "ban", "$ban"), Some(RoomState::Banned)),
+            // Forgotten on the homeserver: forgotten here too.
+            (nothing(), None),
             (
                 (500, json!({ "errcode": "M_UNKNOWN", "error": "down" })),
-                RoomState::Left,
+                Some(RoomState::Left),
             ),
         ] {
             let shown = said.1.to_string();
@@ -1140,7 +1200,11 @@ mod tests {
                 marked(0),
                 "{shown}"
             );
-            assert_eq!(f.room(HALL).state(), state, "{shown}");
+            assert_eq!(
+                f.active.client.get_room(&hall()).map(|room| room.state()),
+                state,
+                "{shown}"
+            );
             f.end().await;
         }
 
@@ -1428,7 +1492,7 @@ mod tests {
             &[HALL],
             move |_| {
                 if reads.fetch_add(1, SeqCst) == 0 {
-                    nothing()
+                    left(HALL, "leave", "$kick")
                 } else {
                     joined(HALL, "$back")
                 }
@@ -1826,6 +1890,100 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_commands_answer_that_comes_after_the_account_stopped_records_nothing() {
+        let gate = Arc::new(Gate::default());
+        let held = gate.clone();
+        let f = account_in(
+            &[HALL],
+            move |_| {
+                held.hold();
+                left(HALL, "leave", "$kick")
+            },
+            |_| listing(&[HALL]),
+        )
+        .await;
+        // The UI's check of the room on screen runs as a command, not as one
+        // of the account's tasks: stopping the account does not end it.
+        let active = f.active.clone();
+        let check = tokio::spawn(async move { active.check_room(&hall()).await });
+        gate.reached().await;
+        f.account.shutdown().await;
+        gate.open();
+        assert!(!check.await.unwrap().unwrap(), "nothing was recorded");
+        let f = f.restart().await;
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_swept_invitation_is_asked_about_again_when_the_question_fails() {
+        // Declined on another device, and the sync never tells.
+        let reads = AtomicUsize::new(0);
+        let f = account_in(
+            &[HALL],
+            move |_| {
+                if reads.fetch_add(1, SeqCst) == 0 {
+                    (502, json!({ "errcode": "M_UNKNOWN", "error": "down" }))
+                } else {
+                    left(HALL, "leave", "$declined")
+                }
+            },
+            |_| listing(&[]),
+        )
+        .await;
+        let ticket = f.active.client.own_membership_ticket();
+        assert!(
+            f.room(HALL)
+                .settle_own_membership(ticket, stripped_invitation(), || true)
+                .await
+                .unwrap()
+        );
+        f.log.lock().unwrap().clear();
+        f.active.sweep_memberships();
+        until("the declined invitation to go", || {
+            f.room(HALL).state() == RoomState::Left
+        })
+        .await;
+        assert_eq!(f.asked(), ["ask hall", "ask hall"]);
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_join_answered_without_the_member_event_reads_the_member_list() {
+        // Left, and back in the room as far as the homeserver says, but its
+        // answer leaves out the account's own member event, and the
+        // homeserver does not give it on its own either: the stored leave
+        // would still say the account is not in the room.
+        let reads = AtomicUsize::new(0);
+        let f = account_in(
+            &[HALL],
+            move |_| {
+                if reads.fetch_add(1, SeqCst) == 0 {
+                    left(HALL, "leave", "$left")
+                } else {
+                    answer(json!({ "join": { HALL: {} } }))
+                }
+            },
+            |_| listing(&[HALL]),
+        )
+        .await;
+        assert!(matches!(
+            f.active.settle_membership(&f.room(HALL)).await.unwrap(),
+            Settled::Recorded(RoomState::Joined, RoomState::Left)
+        ));
+        assert_eq!(f.own_event_id(HALL).await.as_deref(), Some("$left"));
+        apart().await;
+        f.log.lock().unwrap().clear();
+        assert!(matches!(
+            f.active.settle_membership(&f.room(HALL)).await.unwrap(),
+            Settled::Recorded(RoomState::Left, RoomState::Joined)
+        ));
+        let log = f.log.lock().unwrap().clone();
+        assert!(log.iter().any(|line| line.contains("/members")), "{log:?}");
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_invitation_the_homeserver_lists_as_joined_is_asked_about() {
         // A store from before rooms in doubt were kept, or one whose sync
         // never brought the join: the room still shows as an invitation.
@@ -1879,6 +2037,25 @@ mod tests {
         // A comparison asks about a room in doubt whatever the list says.
         f.active.reconcile_joined_rooms().await.unwrap();
         assert_eq!(f.asked().len(), 6, "{:?}", f.asked());
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_room_in_doubt_has_one_run_of_questions_whoever_starts_it() {
+        let f = account_in(
+            &[HALL],
+            |_| (500, json!({ "errcode": "M_UNKNOWN", "error": "down" })),
+            |_| listing(&[HALL]),
+        )
+        .await;
+        f.sync(HALL, invitation()).await;
+        assert!(f.room(HALL).membership_doubt().is_some());
+        // The account comes back online while the doubt's run is on.
+        f.active.sweep_memberships();
+        f.active.sweep_memberships();
+        until("four questions", || f.asked().len() >= 4).await;
+        sleep(Duration::from_millis(500)).await;
+        assert_eq!(f.asked(), ["ask hall"; 4]);
         f.end().await;
     }
 

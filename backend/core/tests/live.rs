@@ -5534,6 +5534,14 @@ struct RoomListRule {
     /// Where each answer to a question about the room put it: "join",
     /// "invite", "knock", "leave" or "none".
     answers: std::sync::Mutex<Vec<String>>,
+    /// Puts the copy of the room's invitation an earlier answer carried into
+    /// the next answer, whatever it carries.
+    inject_invitation: std::sync::atomic::AtomicBool,
+    /// How many room-list requests Grace sent, and how many she had sent
+    /// when an answer took the injected invitation: the client sends the
+    /// next one once it applied that answer.
+    lists: std::sync::atomic::AtomicUsize,
+    injected_at: std::sync::atomic::AtomicUsize,
 }
 
 /// Where a room-list answer's entry for a room carries the account's own
@@ -5643,15 +5651,21 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     };
     assert!(accounts.len() >= 7, "this test needs seven accounts");
     let _frank_and_grace = FRANK_AND_GRACE.lock().await;
-    let syncs = Hold::new();
-    let quiet = Hold::new();
-    let joins = Hold::new();
-    let asks = Hold::new();
+    let syncs = Hold::new("syncs");
+    let quiet = Hold::new("quiet");
+    let joins = Hold::new("joins");
+    let leaves = Hold::new("leaves");
+    let asks = Hold::new("asks");
     let answered = Arc::new(AtomicUsize::new(0));
     let rule = Arc::new(RoomListRule::default());
     let proxy = {
-        let (syncs, quiet, joins, asks) =
-            (syncs.clone(), quiet.clone(), joins.clone(), asks.clone());
+        let (syncs, quiet, joins, leaves, asks) = (
+            syncs.clone(),
+            quiet.clone(),
+            joins.clone(),
+            leaves.clone(),
+            asks.clone(),
+        );
         let (answered, rule) = (answered.clone(), rule.clone());
         Proxy::start(&homeserver, move |seen| {
             if rule.down.load(SeqCst) {
@@ -5696,12 +5710,16 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
                 }
                 return joins.answer(|_| true);
             }
+            if seen.method == "POST" && seen.path.ends_with("/leave") {
+                return leaves.answer(|_| true);
+            }
             if !(seen.method == "POST"
                 && seen.path.ends_with("simplified_msc3575/sync")
                 && seen.body["conn_id"] == "room-list")
             {
                 return Verdict::Forward;
             }
+            rule.lists.fetch_add(1, SeqCst);
             // A request the client sent again while an answer to it is
             // held takes that answer.
             if let Some(verdict) = syncs.resent() {
@@ -5731,6 +5749,11 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
                         }
                     }
                     let room = rule.room.lock().unwrap().clone();
+                    if rule.inject_invitation.swap(false, SeqCst) {
+                        let copy = rule.invitations.lock().unwrap().get(&room).cloned();
+                        body["rooms"][&room] = copy.expect("an invitation to inject");
+                        rule.injected_at.store(rule.lists.load(SeqCst), SeqCst);
+                    }
                     let entry = body["rooms"].get(&room).cloned();
                     if entry
                         .as_ref()
@@ -5817,6 +5840,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         |room_id: &str| proxy.count_all(&["GET /_matrix/client/v3/sync?", localpart(room_id)]);
     let asked_in_all = || proxy.count("GET /_matrix/client/v3/sync?");
 
+    eprintln!("case 1");
     // 1. The invitation's first delivery is held while Grace joins from the
     // room's ID, and arrives after the join's answer. The room shows as
     // joined while the homeserver is asked, and a message written then goes
@@ -5855,7 +5879,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     pick_for_search(&mut ui, &grace, &porch).await;
     ui.request::<p::TimelineSend>(Some(&grace), send(&porch, "on my way"))
         .await;
-    asks.release();
+    // It reaches Frank while the question is still held.
     ui.wait(frank_porch, "Grace's message on the porch", |r| {
         messages(&r.list)
             .iter()
@@ -5863,6 +5887,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
             .then_some(())
     })
     .await;
+    asks.release();
     ui.unsubscribe(frank_porch);
     let porch_timeline = ui
         .subscribe::<p::Timeline>(Some(&grace), live_timeline(&porch))
@@ -5889,6 +5914,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     // The account's own member event stored for the porch is the join.
     own_member_is(&mut ui, &grace, &porch, "join").await;
 
+    eprintln!("case 2");
     // 2. The invitation was shown, and Grace joins; the sync answer after the
     // join's answer carries the invitation again in place of the join, as
     // one the homeserver put together before the join would.
@@ -5938,7 +5964,6 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         .await;
     ui.request::<p::TimelineSend>(Some(&grace), send(&hall, "here"))
         .await;
-    asks.release();
     ui.wait(frank_hall, "Grace's message in the hall", |r| {
         messages(&r.list)
             .iter()
@@ -5946,6 +5971,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
             .then_some(())
     })
     .await;
+    asks.release();
     ui.unsubscribe(frank_hall);
     ui.request::<p::TimelineSend>(Some(&frank), send(&hall, "welcome"))
         .await;
@@ -5968,6 +5994,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         }
     };
 
+    eprintln!("case 1b");
     // 1b. The other way round: the invitation's first delivery is let go
     // before the answer to Grace's join, which then finds the room an
     // invitation. No sync request reaches the homeserver until the join's
@@ -5999,13 +6026,20 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     .await;
     quiet.caught().await;
     let before = asked(&gate);
+    asks.arm();
     joins.release();
     ui.answer::<p::RoomJoin>(joining)
         .await
         .expect("the join went through");
-    ui.wait(grace_rooms, "the gate joined", shown_as(&gate, "joined"))
-        .await;
-    assert_eq!(asked(&gate), before + 1, "the gate was asked about once");
+    // Joined as soon as the join is answered, and usable, while the
+    // homeserver is still asked.
+    ui.wait(
+        grace_rooms,
+        "the gate joined while asked",
+        shown_as(&gate, "joined"),
+    )
+    .await;
+    asks.caught().await;
     quiet.release();
     let frank_gate = ui
         .subscribe::<p::Timeline>(Some(&frank), live_timeline(&gate))
@@ -6018,8 +6052,72 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         message_arrives("through the gate"),
     )
     .await;
+    assert_eq!(asked(&gate), before + 1, "the gate was asked about once");
+    asks.release();
     ui.unsubscribe(frank_gate);
 
+    eprintln!("case 1c");
+    // 1c. Grace declines an invitation, and the sync brings the invitation
+    // again before the decline's answer: the invitation is gone from her
+    // list as soon as the decline is answered, also while the homeserver is
+    // asked, and the room is forgotten as a decline asks.
+    let stoop = ui
+        .request::<p::RoomCreate>(Some(&frank), create("Stoop", true))
+        .await
+        .room_id;
+    ui.wait(
+        grace_rooms,
+        "the invitation to the stoop",
+        shown_as(&stoop, "invited"),
+    )
+    .await;
+    look_for(&stoop, true);
+    leaves.arm();
+    let declining = ui.start::<p::RoomLeave>(
+        Some(&grace),
+        RoomParams {
+            room_id: stoop.clone(),
+        },
+    );
+    leaves.caught().await;
+    rule.inject_invitation.store(true, SeqCst);
+    ui.request::<p::TimelineSend>(Some(&frank), send(&porch, "anyone home"))
+        .await;
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while rule.inject_invitation.load(SeqCst)
+        || rule.lists.load(SeqCst) <= rule.injected_at.load(SeqCst)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no answer brought the stoop's invitation again"
+        );
+        ui.pump(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        ui.replica(grace_rooms).keyed[&stoop]["membership"],
+        "invited"
+    );
+    asks.arm();
+    leaves.release();
+    ui.answer::<p::RoomLeave>(declining)
+        .await
+        .expect("the decline went through");
+    ui.wait(grace_rooms, "the stoop's invitation gone", |r| {
+        r.keyed
+            .get(&stoop)
+            .is_none_or(|room| room["membership"] != "invited")
+            .then_some(())
+    })
+    .await;
+    asks.take();
+    asks.release();
+    // Forgotten, whether or not the homeserver was asked first.
+    ui.wait(grace_rooms, "the stoop forgotten", |r| {
+        (!r.keyed.contains_key(&stoop)).then_some(())
+    })
+    .await;
+
+    eprintln!("case 2b");
     // 2b. The question's answer is held while Frank kicks Grace and invites
     // her again: the newer invitation the sync brings stands, and the answer
     // given before it is dropped and the room asked about again.
@@ -6073,6 +6171,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         rule.answers.lock().unwrap()
     );
 
+    eprintln!("case 4b");
     // 4b. The sync brings Grace's join before the join's answer: the answer
     // changes nothing, and nothing is asked.
     let loft = ui
@@ -6126,6 +6225,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         assert_eq!(asked(&loft), before, "nothing was asked about the loft");
     }
 
+    eprintln!("case 5b");
     // 5b. A kick after the sync has passed the join is news: shown at once,
     // with nothing asked. Continuwuity's sync never tells of a kick.
     let before = asked(&loft);
@@ -6167,6 +6267,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         assert_eq!(asked(&loft), before, "nothing was asked about the kick");
     }
 
+    eprintln!("case 3");
     // 3. Kicked and invited again with the same invitation, while no sync
     // request of Grace's has reached the homeserver: her next answer shows
     // the invitation alone, never the kick, and it is shown.
@@ -6187,6 +6288,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     )
     .await;
 
+    eprintln!("case 4");
     // 4. Kicked and invited again while the answer to Grace's join is held:
     // the homeserver took the join, and the invitation after it is what
     // stands.
@@ -6222,6 +6324,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     )
     .await;
 
+    eprintln!("case 5");
     // 5. The sync answer carrying Grace's join is held while she leaves
     // again: it arrives after the leave's answer, and the room stays left.
     // What else it brought of the room is kept: her join in the timeline.
@@ -6333,6 +6436,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         eprintln!("the attic's held answer had Grace's join only in its timeline");
     }
 
+    eprintln!("case 8");
     // 8. Closed while the question about a room in doubt is held: started
     // again, the room is still in doubt, asked about, and settled.
     let porch2 = ui
@@ -6398,6 +6502,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     let found = indexed_bodies(&mut ui, &grace, &porch2, "back again").await;
     assert_eq!(found, ["back again"], "the hallway is searchable");
 
+    eprintln!("case 9");
     // 9. A join whose answer was lost, in a store that still shows the
     // invitation, and a sync that never tells; Dirac starts again while the
     // homeserver cannot be reached. The invitation stays as stored until the

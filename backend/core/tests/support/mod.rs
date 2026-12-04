@@ -655,11 +655,16 @@ pub struct Hold {
     answer: std::sync::Mutex<Option<(u16, Value)>>,
     /// Whether a request sent again waits for the answer held.
     resent: std::sync::atomic::AtomicBool,
+    /// What the hold is for, named when it holds nothing in time.
+    name: &'static str,
 }
 
 impl Hold {
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self::default())
+    pub fn new(name: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            name,
+            ..Self::default()
+        })
     }
 
     /// Holds the next request or answer the rule offers.
@@ -755,7 +760,7 @@ impl Hold {
         let mut caught = self.caught.subscribe();
         let held = tokio::time::timeout(PATIENCE, caught.wait_for(Option::is_some))
             .await
-            .expect("the proxy held nothing in time")
+            .unwrap_or_else(|_| panic!("the proxy held nothing for {} in time", self.name))
             .expect("the hold is there");
         held.clone().unwrap()
     }
