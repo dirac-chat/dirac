@@ -163,14 +163,8 @@ interface RoomInputProps {
   /** The timeline what is written goes to: the live one, or a thread. */
   sendFocus?: Focus;
   onEdit?: (item?: EventItem) => void;
-  /** Called when something was handed over for sending. */
-  onSent?: () => void;
-  /**
-   * Called when something was sent into a thread other than the one the
-   * composer writes into (a reply in thread from the room's timeline), to
-   * open it, as v1.9.3 did.
-   */
-  onThreadSent?: (rootId: string) => void;
+  /** Called once after submit with the destination of what was handed over. */
+  onSent?: (threadId?: string) => void;
   /**
    * Notifies when the mobile inline emoji board opens/closes, so the room view
    * can hide the read-receipt bar that would otherwise sit below the board and
@@ -191,7 +185,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       sendFocus = LIVE,
       onEdit,
       onSent,
-      onThreadSent,
       onInlineEmojiOpenChange,
     },
     ref
@@ -215,10 +208,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // editor's text away in the draft it was written for (see the effect
     // that saves it) and brings the other's back, as moving to another room
     // does.
-    const draftId = draftKey(ownUserId, roomId, focus.t === 'thread' ? focus.rootId : undefined);
-    // Texts moved here from a held message go into the room's own composer,
-    // never a thread's (see `movedTexts`).
-    const movedTextsRoom = focus.t === 'thread' ? undefined : roomId;
+    const threadRootId = focus.t === 'thread' ? focus.rootId : undefined;
+    const draftId = draftKey(ownUserId, roomId, threadRootId);
+    // Moved texts are staged in the room's main composer.
+    const movedTextsRoom = threadRootId === undefined ? roomId : undefined;
     const [msgDraft, setMsgDraft] = useAtom(roomIdToMsgDraftAtomFamily(draftId));
     const [replyDraft, setReplyDraft] = useAtom(roomIdToReplyDraftAtomFamily(draftId));
     const replyUserID = replyDraft?.userId;
@@ -256,20 +249,25 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       }
       return true;
     }, []);
-    // The message being edited now, for a save that ends later.
-    const editItemRef = useRef(editItem);
-    editItemRef.current = editItem;
     const abortEdit = useCallback(() => {
       if (abortSave()) cancelEdit();
     }, [abortSave, cancelEdit]);
     useEscapeWhile(editing && editSaving && !editHandedOver, abortEdit);
-    // Leaving the edit (another message, the thread, the room) aborts a save
-    // that has not been handed over yet.
-    useEffect(
+
+    // Leaving detaches a handed-over save from the composer. Earlier saves
+    // are still abortable. Release the editor before swapping drafts.
+    useLayoutEffect(
       () => () => {
-        abortSave();
+        const save = editSaveRef.current;
+        if (!save) return;
+        if (!editSavingRef.current) save.abort();
+        editSaveRef.current = undefined;
+        editSavingRef.current = false;
+        editUnlockRef.current?.();
+        setEditSaving(false);
+        setEditHandedOver(false);
       },
-      [editItem?.id, roomId, abortSave]
+      [editItem?.id, draftId, editFocus]
     );
 
     // The same color the timeline gives the name.
@@ -297,29 +295,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     );
     const setOutbox = useSetAtom(outboxAtom);
     const jotaiStore = useStore();
-    /**
-     * Sends a message without files. While a message of the room is still on
-     * its way to the send queue, this one queues up behind it, so it never
-     * overtakes what was sent first.
-     */
-    // A reply goes into the thread of the message it answers, also when the
-    // user left that thread or opened another one before sending; anything
-    // else goes where the composer is.
+    // A reply can name a different destination, for example when "Reply in
+    // thread" was picked in the main timeline.
     const threadFor = useCallback(
-      (reply?: IReplyDraft): string | undefined =>
-        reply?.threadRoot ?? (focus.t === 'thread' ? focus.rootId : undefined),
-      [focus]
+      (reply?: IReplyDraft) => reply?.threadRoot ?? threadRootId,
+      [threadRootId]
     );
-    // Opens the thread something was sent into, when the composer writes
-    // elsewhere.
-    const sentInto = useCallback(
-      (threadId: string | undefined) => {
-        if (threadId && threadId !== (focus.t === 'thread' ? focus.rootId : undefined)) {
-          onThreadSent?.(threadId);
-        }
-      },
-      [focus, onThreadSent]
-    );
+
+    // A message without files queues behind any older outbox entry.
     const sendMessage = useCallback(
       (content: Record<string, JsonValue>, reply?: IReplyDraft, eventType?: string) => {
         const threadId = threadFor(reply);
@@ -327,17 +310,25 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         if (roomHasOutboxEntries(jotaiStore, roomId)) {
           setOutbox({
             type: 'ADD',
-            entry: createTextOutboxEntry({ roomId, threadId, content, replyTo, eventType }),
+            entry: createTextOutboxEntry({
+              roomId,
+              threadId,
+              draftThreadId: threadRootId ?? null,
+              replyDraft: reply,
+              content,
+              replyTo,
+              eventType,
+            }),
           });
         } else {
-          const target: Focus = threadId ? { t: 'thread', rootId: threadId } : focus;
+          const target: Focus = threadId ? { t: 'thread', rootId: threadId } : LIVE;
           command('timeline.send', { roomId, focus: target, content, replyTo, eventType }).catch(
             logSendError
           );
         }
-        sentInto(threadId);
+        return threadId;
       },
-      [jotaiStore, roomId, focus, threadFor, setOutbox, command, sentInto]
+      [jotaiStore, roomId, threadRootId, threadFor, setOutbox, command]
     );
     // Same limit (and same `>=` comparison) the upload card uses for its
     // `fileSizeExceeded` error and "Compress to send" rescue.
@@ -347,27 +338,25 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // A staged file belongs to the draft it was staged in. Work on it that
     // ends after the user moved to another destination (an inspection, an
     // animated thumbnail) still lands on it there.
-    const draftIdRef = useRef(draftId);
-    draftIdRef.current = draftId;
     const uploadDraftsRef = useRef(new Map<string, string>());
-    selectedFiles.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
     const stagedUpload = useCallback(
       (itemId: string) => {
-        const listAtom = roomIdToUploadItemsAtomFamily(
-          uploadDraftsRef.current.get(itemId) ?? draftIdRef.current
-        );
-        return { listAtom, item: jotaiStore.get(listAtom).find((item) => item.id === itemId) };
+        const owner = uploadDraftsRef.current.get(itemId);
+        if (!owner) return undefined;
+        const listAtom = roomIdToUploadItemsAtomFamily(owner);
+        const item = jotaiStore.get(listAtom).find((upload) => upload.id === itemId);
+        return item ? { listAtom, item } : undefined;
       },
       [jotaiStore]
     );
     const replaceUploadItem = useCallback(
       (itemId: string, replace: (item: TUploadItem) => TUploadItem) => {
-        const { listAtom, item: current } = stagedUpload(itemId);
-        if (!current) return;
-        jotaiStore.set(listAtom, {
+        const staged = stagedUpload(itemId);
+        if (!staged) return;
+        jotaiStore.set(staged.listAtom, {
           type: 'REPLACE',
-          item: current,
-          replacement: replace(current),
+          item: staged.item,
+          replacement: replace(staged.item),
         });
       },
       [jotaiStore, stagedUpload]
@@ -388,12 +377,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       async (files: File[]) => {
         setUploadBoard(true);
         const fileItems = await buildUploadItems(files);
+        fileItems.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
         setSelectedFiles({
           type: 'PUT',
           item: fileItems,
         });
       },
-      [setSelectedFiles, buildUploadItems]
+      [draftId, setSelectedFiles, buildUploadItems]
     );
     const pickFile = useFilePicker(handleFiles, true);
     const handlePaste = useFilePasteHandler(handleFiles);
@@ -418,9 +408,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       );
     }
 
-    useEffect(() => {
-      selectedFilesRef.current = selectedFiles;
-    }, [selectedFiles]);
+    useLayoutEffect(() => {
+      selectedFiles.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
+    }, [draftId, selectedFiles]);
 
     // The board lists files in send order, top to bottom — the same order they
     // will take in the timeline right above it — so a new file is appended at
@@ -528,7 +518,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             };
           });
 
-          if (shouldAttempt && stagedUpload(fileItem.id).item) {
+          if (shouldAttempt && stagedUpload(fileItem.id)) {
             animatedThumbnailClientRef.current?.start(fileItem.id, fileItem.originalFile);
           }
         })().catch((error) => {
@@ -566,6 +556,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           item: removedItems,
         });
         removedItems.forEach((item) => {
+          uploadDraftsRef.current.delete(item.id);
           initializedAnimatedUploadsRef.current.delete(item.id);
           animatedThumbnailClientRef.current?.cancel(item.id);
           animatedThumbnailClientRef.current?.forget(item.id);
@@ -582,26 +573,23 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       handleRemoveUpload(uploads.map((upload) => upload.file));
     };
 
-    // Cheap undo for a cancelled outbox entry: the message text and the reply
-    // it was answering come back to the composer, but only if nothing has been
-    // typed since (plain text only — the formatting died with the entry).
+    // A cancelled message goes back to the view it was composed in, if
+    // there is room for it. Earlier journal records only know the destination.
     const restoreCancelledEntry = useCallback(
       (entry: MediaOutboxEntry) => {
-        if (!isEmptyEditor(editor) || isEditorLocked(editor)) return;
-        // A sticker has nothing to give back to the composer.
-        if (entry.text?.eventType) return;
-        // Never clobber a reply the user has picked in the meantime.
-        if (entry.replyTo && !replyDraft) setReplyDraft(entry.replyTo);
-        const text = entry.caption?.body;
-        if (!text) return;
-        Transforms.select(editor, {
-          anchor: Editor.start(editor, []),
-          focus: Editor.end(editor, []),
-        });
-        editor.insertFragment(textToDraft(text));
-        moveCursor(editor);
+        if (entry.text?.eventType) return; // A sticker has no composer draft.
+        const origin = entry.draftThreadId === undefined ? entry.threadId : entry.draftThreadId;
+        const key = draftKey(ownUserId, entry.roomId, origin ?? undefined);
+        if (key === draftId && (editing || !isEmptyEditor(editor) || isEditorLocked(editor))) {
+          return;
+        }
+        const textAtom = roomIdToMsgDraftAtomFamily(key);
+        if (jotaiStore.get(textAtom).length > 0) return;
+        const replyAtom = roomIdToReplyDraftAtomFamily(key);
+        if (entry.replyTo && !jotaiStore.get(replyAtom)) jotaiStore.set(replyAtom, entry.replyTo);
+        if (entry.caption?.body) jotaiStore.set(textAtom, textToDraft(entry.caption.body));
       },
-      [editor, replyDraft, setReplyDraft]
+      [draftId, editing, editor, jotaiStore, ownUserId]
     );
 
     useElementSizeObserver(
@@ -646,14 +634,28 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       setMsgDraft([]);
     }, [editor, msgDraft, setMsgDraft, editSaving]);
 
-    // Swap the editor between the in-progress draft and the message being edited.
-    // Entering edit stashes the draft and loads the message body; leaving edit
-    // (save, cancel or the message vanishing) restores the stashed draft.
+    // A phone edit temporarily replaces the editor contents. The underlying
+    // draft still belongs to the view it was written in.
     const editStateRef = useRef<{ editId?: string; stashed: Descendant[] | null }>({
       stashed: null,
     });
-    const editingRef = useRef(editing);
-    editingRef.current = editing;
+    useLayoutEffect(
+      () => () => {
+        const state = editStateRef.current;
+        const value = state.editId === undefined ? editor.children : state.stashed;
+        const draft =
+          value && (state.editId !== undefined || !isEmptyEditor(editor))
+            ? (JSON.parse(JSON.stringify(value)) as Descendant[])
+            : [];
+        const textAtom = roomIdToMsgDraftAtomFamily(draftId);
+        if (draft.length > 0) jotaiStore.set(textAtom, [...draft, ...jotaiStore.get(textAtom)]);
+        editStateRef.current = { stashed: null };
+        resetEditor(editor);
+        resetEditorHistory(editor);
+      },
+      [draftId, editor, jotaiStore]
+    );
+
     useEffect(() => {
       if (!composerEdit) return;
       const state = editStateRef.current;
@@ -687,21 +689,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         state.stashed = null;
       }
     }, [composerEdit, editItem, editor, isMarkdown, setReplyDraft]);
-
-    useEffect(
-      () => () => {
-        // When unmounting mid-edit, persist the stashed draft, not the edit body.
-        const currentDraft = isEmptyEditor(editor)
-          ? []
-          : JSON.parse(JSON.stringify(editor.children));
-        const draftToSave = editingRef.current ? editStateRef.current.stashed ?? [] : currentDraft;
-        setMsgDraft(draftToSave);
-        resetEditor(editor);
-        resetEditorHistory(editor);
-      },
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-      [draftId, editor, setMsgDraft]
-    );
 
     const submit = useCallback(() => {
       // The desktop app is installing an update, which closes it: the
@@ -740,13 +727,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           .then(() => {
             // Not when the user moved on to another edit meanwhile, nor over
             // text the editor holds that was not saved.
-            if (controller.signal.aborted || editItemRef.current?.id !== editItem.id) return;
+            if (editSaveRef.current !== controller) return;
             if (editor.children !== children) return;
             cancelEdit();
             sendTypingStatus(false);
           })
           .catch((error) => {
-            if (error instanceof EditAborted || controller.signal.aborted) return;
+            if (error instanceof EditAborted || editSaveRef.current !== controller) return;
             // The editor stays open with the user's text.
             logSendError(error);
             pushNotice('Failed to save edit', 'error');
@@ -796,13 +783,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       // to the outbox, which prepares them and hands them to the backend's
       // send queue. Everything below is synchronous, so the composer is free
       // the instant the user hits send.
+      const threadId = threadFor(replyDraft);
       const enqueueAttachments = (caption?: TUploadCaption) => {
         const items = selectedFilesRef.current;
         if (items.length === 0) return;
-        const threadId = threadFor(replyDraft);
         const entry = createOutboxEntry({
           roomId,
           threadId,
+          draftThreadId: threadRootId ?? null,
           items,
           caption,
           replyTo: replyDraft,
@@ -814,9 +802,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         // torn down here. The manager releases them when the entry leaves.
         selectedFilesRef.current = [];
         setSelectedFiles({ type: 'DELETE', item: items });
-        items.forEach((item) => initializedAnimatedUploadsRef.current.delete(item.id));
-        onSent?.();
-        sentInto(threadId);
+        items.forEach((item) => {
+          uploadDraftsRef.current.delete(item.id);
+          initializedAnimatedUploadsRef.current.delete(item.id);
+        });
       };
 
       // Refused before anything leaves, staged files included: the files and
@@ -857,11 +846,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         resetEditor(editor);
         resetEditorHistory(editor);
         sendTypingStatus(false);
+        if (hasFiles) onSent?.(threadId);
         return;
       } else if (commandName) {
         const commandContent = commands[commandName as Command];
         if (!commandContent) {
           pushNotice(`There is no /${commandName} command`, 'error');
+          if (hasFiles) onSent?.(threadId);
           return;
         }
         commandContent.exe(plainText);
@@ -869,6 +860,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         resetEditor(editor);
         resetEditorHistory(editor);
         sendTypingStatus(false);
+        if (hasFiles) onSent?.(threadId);
         return;
       }
 
@@ -897,10 +889,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         resetEditorHistory(editor);
         setReplyDraft(undefined);
         sendTypingStatus(false);
+        onSent?.(threadId);
         return;
       }
 
-      if (plainText === '') return;
+      if (plainText === '') {
+        if (hasFiles) onSent?.(threadId);
+        return;
+      }
 
       const body = plainText;
       const formattedBody = customHtml;
@@ -925,12 +921,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         content.formatted_body = formattedBody;
       }
       sendMessage(content, replyDraft);
-      onSent?.();
       composerSent(ownUserId, movedTextsRoom);
       resetEditor(editor);
       resetEditorHistory(editor);
       setReplyDraft(undefined);
       sendTypingStatus(false);
+      onSent?.(threadId);
     }, [
       command,
       ownUserId,
@@ -952,7 +948,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       setOutbox,
       sendMessage,
       threadFor,
-      sentInto,
+      threadRootId,
       canPoll,
       maxUploadSize,
     ]);
@@ -1025,9 +1021,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         replyDraft,
         ownUserId
       );
-      sendMessage(content as Record<string, JsonValue>, replyDraft, 'm.sticker');
-      onSent?.();
+      const threadId = sendMessage(content as Record<string, JsonValue>, replyDraft, 'm.sticker');
       setReplyDraft(undefined);
+      onSent?.(threadId);
     };
 
     // --- Mobile inline emoji board (Discord-style keyboard swap) ---
@@ -1247,7 +1243,11 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     return (
       <div ref={ref}>
-        <RoomOutboxTray roomId={roomId} onRestoreEntry={restoreCancelledEntry} />
+        <RoomOutboxTray
+          roomId={roomId}
+          threadRootId={threadRootId}
+          onRestoreEntry={restoreCancelledEntry}
+        />
         {selectedFiles.length > 0 && (
           <UploadBoard
             header={

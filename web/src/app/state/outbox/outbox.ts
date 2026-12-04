@@ -61,6 +61,8 @@ export type MediaOutboxEntry = {
   kind: 'media' | 'text';
   roomId: string;
   threadId?: string;
+  /** Composer view at submit time. Null means the room's main timeline. */
+  draftThreadId?: string | null;
   createdAt: number;
   status: OutboxEntryStatus;
   error?: string;
@@ -173,7 +175,7 @@ export const roomHasOutboxEntries = (store: JotaiStore, roomId: string): boolean
 
 export type OutboxEntryInput = Pick<
   MediaOutboxEntry,
-  'roomId' | 'threadId' | 'caption' | 'replyTo' | 'items'
+  'roomId' | 'threadId' | 'draftThreadId' | 'caption' | 'replyTo' | 'items'
 >;
 
 const newTxnId = () => window.crypto.randomUUID().replace(/-/g, '');
@@ -194,12 +196,16 @@ export const createTextOutboxEntry = (
   input: {
     roomId: string;
     threadId?: string;
+    draftThreadId?: string | null;
+    replyDraft?: IReplyDraft;
   } & OutboxText
 ): MediaOutboxEntry => ({
   kind: 'text',
   id: window.crypto.randomUUID(),
   roomId: input.roomId,
   threadId: input.threadId,
+  draftThreadId: input.draftThreadId,
+  replyTo: input.replyDraft,
   createdAt: Date.now(),
   status: 'preparing',
   issued: 0,

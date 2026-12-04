@@ -68,6 +68,7 @@ declare global {
     heldVia: any;
     hiddenListWrites: any;
     holdVia: any;
+    holdThumbnail: boolean;
     held: any;
     heldCount: any;
     indexLockGranted: any;
@@ -77,6 +78,8 @@ declare global {
     mentionHarness: any;
     messageEditTests: any;
     mobileSurfaceTests: any;
+    navigations: string[];
+    repliesSeen: Record<string, number>;
     preparation?: PreparationBarrier;
     releaseIndexLock: any;
     releaseLocks: any;
@@ -85,12 +88,14 @@ declare global {
     releaseOlderHub: any;
     releaseTake: any;
     releaseVia: any;
+    releaseThumbnail?: () => void;
     releaseWorkerLock: any;
     removals: any;
     removed: any;
     takeoverAsked: any;
     testNotifications: any;
     testSounds: any;
+    timelineFocus?: { roomId: string; kind: 'event' | 'live' | 'thread' };
     timelineTests: any;
     tokenTapFocuses: any;
     unloadReplyOf: any;

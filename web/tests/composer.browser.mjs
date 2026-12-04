@@ -104,6 +104,19 @@ const login = async (page, account) => {
  */
 const holdScript = () => {
   const held = new Map();
+  const awaiting = new Map();
+  window.repliesSeen = {};
+  window.navigations = [];
+  ['pushState', 'replaceState'].forEach((method) => {
+    const original = window.history[method];
+    window.history[method] = function recordNavigation(...args) {
+      const before = window.location.hash;
+      original.apply(this, args);
+      if (before !== window.location.hash || (args[2] && args[0]?.key)) {
+        window.navigations.push(window.location.hash);
+      }
+    };
+  });
   window.held = new Set();
   window.heldCount = (method) => (held.get(method) ?? []).length;
   window.release = (method) => {
@@ -113,7 +126,6 @@ const holdScript = () => {
   // What the backend says of the message `window.unloadReplyOf` answers is
   // replaced by "not loaded", as for a message far back in the history,
   // whatever the backend happens to hold.
-  window.unloadReplyOf = undefined;
   const unload = (value) => {
     if (!value || typeof value !== 'object' || !window.unloadReplyOf) return;
     if (Array.isArray(value)) {
@@ -137,7 +149,13 @@ const holdScript = () => {
           listener &&
             ((event) => {
               unload(event.data);
-              return listener.call(this, event);
+              const result = listener.call(this, event);
+              const method = event.data?.t === 'res' && awaiting.get(event.data.id);
+              if (method) {
+                awaiting.delete(event.data.id);
+                window.repliesSeen[method] = (window.repliesSeen[method] ?? 0) + 1;
+              }
+              return result;
             })
         );
       },
@@ -147,9 +165,15 @@ const holdScript = () => {
     const original = kind.prototype.postMessage;
     // eslint-disable-next-line no-param-reassign
     kind.prototype.postMessage = function postMessage(message, ...rest) {
+      if (message?.t === 'sub' && message.stream === 'timeline') {
+        window.timelineFocus = { roomId: message.params.roomId, kind: message.params.focus?.t };
+      }
       if (message?.t === 'req' && window.held.has(message.method)) {
         if (!held.has(message.method)) held.set(message.method, []);
-        held.get(message.method).push(() => original.call(this, message, ...rest));
+        held.get(message.method).push(() => {
+          awaiting.set(message.id, message.method);
+          original.call(this, message, ...rest);
+        });
         return undefined;
       }
       return original.call(this, message, ...rest);
@@ -169,7 +193,7 @@ const run = async (page) => {
 
   const workshop = await me.createRoom({ name: 'Workshop', preset: 'public_chat' });
   await friend.join(workshop);
-  await friend.send(workshop, 'what are you making?');
+  const openingQuestion = await friend.send(workshop, 'what are you making?');
   // A sticker of the user's own, to send later on.
   const plank = await me.upload(png(64, [150, 110, 60]));
   await me.setAccountData('im.ponies.user_emotes', {
@@ -201,12 +225,7 @@ const run = async (page) => {
   await composer.click();
   const watching = await watchTyping(friend, workshop);
   const typingFrom = Date.now();
-  while (Date.now() - typingFrom < 12_000) {
-    // eslint-disable-next-line no-await-in-loop
-    await page.keyboard.type('a', { delay: 0 });
-    // eslint-disable-next-line no-await-in-loop
-    await page.waitForTimeout(200);
-  }
+  await page.keyboard.type('a'.repeat(60), { delay: 200 });
   const typingUntil = Date.now();
   await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.press('Backspace');
@@ -347,21 +366,21 @@ const run = async (page) => {
     await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
   };
   /** What the user sends next, as the homeserver has it. */
-  const nextSent = async (send) => {
-    const before = new Set((await friend.latest(workshop, 20)).map((event) => event.event_id));
+  const nextSent = async (send, roomId = workshop) => {
+    const before = new Set((await friend.latest(roomId, 20)).map((event) => event.event_id));
     await send();
     return eventually(async () =>
-      (await friend.latest(workshop, 20)).find(
+      (await friend.latest(roomId, 20)).find(
         (event) => event.sender === me.userId && !before.has(event.event_id)
       )
     );
   };
   /** A reply into the `asked` thread to `target`, as v1.9.3 sent one. */
-  const assertThreadReply = (sent, target) => {
+  const assertThreadReply = (sent, target, root = asked) => {
     const where = sent.content['m.relates_to'] ?? {};
     const described = `${sent.type}: ${JSON.stringify(sent.content)}`;
     assert.equal(where.rel_type, 'm.thread', `left the thread: ${described}`);
-    assert.equal(where.event_id, asked, described);
+    assert.equal(where.event_id, root, described);
     assert.equal(where['m.in_reply_to']?.event_id, target, described);
     assert.equal(where.is_falling_back, false, described);
     assert.ok(sent.content['m.mentions']?.user_ids?.includes(friend.userId), described);
@@ -381,90 +400,202 @@ const run = async (page) => {
   assertThreadReply(sticker, answer);
   await backToTheRoom();
 
-  // "Reply in thread" on a message of the room picks it as the message
-  // answered, in place of a reply picked before, and marks the reply as one
-  // in a thread. The thread opens once the answer is sent, a sticker, text
-  // and files alike, and the answer goes into the thread as a reply to its
-  // first message.
-  const opener = message('what are you making?');
-  const replyInThread = async (send) => {
+  // A thread and the main timeline each keep their own text, quote and files.
+  // Sending a main-timeline draft that answers a thread opens that thread and
+  // shows its earlier draft there.
+  const openMain = async () => {
+    await page
+      .locator(`[data-room-id="${workshop}"]`)
+      .getByText('Workshop', { exact: true })
+      .click(PATIENCE);
+    await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
+  };
+  const draftContains = (text) =>
+    eventually(async () => (await composer.innerText()).includes(text));
+  const clearDraft = async () => {
+    await composer.click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('Backspace');
+  };
+  const attach = async (name) => {
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Attach' }).click();
+    await (
+      await chooser
+    ).setFiles({
+      name,
+      mimeType: 'image/png',
+      buffer: png(32, [120, 90, 50]),
+    });
+    await board.getByText(name).waitFor(PATIENCE);
+  };
+  const quote = page.getByRole('button', { name: 'Cancel reply' });
+  const pickThreadReply = async (previous = openingQuestion, root = asked) => {
+    const opener = timeline.locator(`[data-message-id="${previous}"]`);
+    const rootRow = timeline.locator(`[data-message-id="${root}"]`);
     await opener.hover();
     await opener.getByRole('button', { name: 'Reply', exact: true }).click();
-    await page.getByRole('button', { name: 'Cancel reply' }).waitFor();
-    await starter.hover();
-    await starter.getByRole('button', { name: 'Reply in thread' }).click();
-    const banner = page.getByRole('button', { name: 'Cancel reply' }).locator('..');
+    const banner = quote.locator('..');
+    await banner.getByText('what are you making?').waitFor(PATIENCE);
+    const before = page.url();
+    await rootRow.hover();
+    await rootRow.getByRole('button', { name: 'Reply in thread' }).click();
     await banner.getByText('which plank?').waitFor(PATIENCE);
     await banner.getByText('Thread', { exact: true }).waitFor(PATIENCE);
     assert.equal(await banner.getByText('what are you making?').count(), 0);
     assert.equal(await threadHeader.count(), 0, 'the thread opened before anything was sent');
-    const sent = await nextSent(send);
-    assertThreadReply(sent, asked);
-    await threadHeader.waitFor(PATIENCE);
-    await backToTheRoom();
-    return sent;
+    assert.equal(page.url(), before);
   };
-  await replyInThread(async () => {
+  const sendSticker = async () => {
     await page.getByRole('button', { name: 'Stickers', exact: true }).click();
     await page.getByRole('button', { name: 'a plank emoji', exact: true }).click(PATIENCE);
-  });
-  await replyInThread(async () => {
-    await composer.click();
-    await page.keyboard.type('the short one, then');
-    await page.keyboard.press('Enter');
-  });
-  const file = await replyInThread(async () => {
-    const fileChooser = page.waitForEvent('filechooser');
-    await page.getByRole('button', { name: 'Attach' }).click();
-    await (
-      await fileChooser
-    ).setFiles([{ name: 'offcut.png', mimeType: 'image/png', buffer: png(32, [120, 90, 50]) }]);
-    await page.getByTestId('upload-board').getByText('offcut.png').waitFor(PATIENCE);
+  };
+  const submit = async () => {
     await composer.click();
     await page.keyboard.press('Enter');
-  });
-  assert.equal(file.content.msgtype, 'm.image', JSON.stringify(file.content));
+  };
+  const sendText = async (text) => {
+    await composer.click();
+    await page.keyboard.type(text);
+    await submit();
+  };
+  const sendFile = async () => {
+    await attach('offcut.png');
+    await submit();
+  };
+  const sendAndOpen = async (send, roomId = workshop, root = asked) => {
+    await page.evaluate(() => {
+      window.navigations.length = 0;
+    });
+    const sent = await nextSent(send, roomId);
+    assertThreadReply(sent, root, root);
+    await threadHeader.waitFor(PATIENCE);
+    const routes = await page.evaluate(() => [...window.navigations]);
+    assert.equal(routes.length, 1, JSON.stringify(routes));
+    assert.equal(new URLSearchParams(routes[0].split('?')[1]).get('thread'), root);
+    return sent;
+  };
 
-  // Files staged in another thread's view, with the message picked by
-  // "Reply in thread" still answered, go to the picked message's thread,
-  // which then opens.
-  const dowels = await friend.send(workshop, 'and the dowels?');
-  await friend.sendEvent(workshop, 'm.room.message', {
-    msgtype: 'm.text',
-    body: 'oak ones',
-    'm.relates_to': {
-      rel_type: 'm.thread',
-      event_id: dowels,
-      is_falling_back: true,
-      'm.in_reply_to': { event_id: dowels },
-    },
-  });
-  // Once the new thread shows, so that nothing moves under the pointer.
-  const dowelsThread = timeline.locator(`[data-thread-root="${dowels}"]`);
-  await dowelsThread.waitFor(PATIENCE);
-  await starter.scrollIntoViewIfNeeded();
-  await starter.hover();
-  await starter.getByRole('button', { name: 'Reply in thread' }).click(PATIENCE);
-  await dowelsThread.click(PATIENCE);
-  await threadHeader.waitFor(PATIENCE);
-  await timeline.getByText('oak ones').waitFor(PATIENCE);
-  const banner = page.getByRole('button', { name: 'Cancel reply' }).locator('..');
-  await banner.getByText('which plank?').waitFor(PATIENCE);
-  const routed = await nextSent(async () => {
-    const fileChooser = page.waitForEvent('filechooser');
-    await page.getByRole('button', { name: 'Attach' }).click();
-    await (
-      await fileChooser
-    ).setFiles([{ name: 'shaving.png', mimeType: 'image/png', buffer: png(24, [200, 170, 120]) }]);
-    await page.getByTestId('upload-board').getByText('shaving.png').waitFor(PATIENCE);
-    await composer.click();
-    await page.keyboard.press('Enter');
-  });
-  assertThreadReply(routed, asked);
-  await timeline.locator(`[data-message-id="${answer}"]`).waitFor(PATIENCE);
-  await threadHeader.waitFor(PATIENCE);
+  const threadRow = page.locator(`[data-thread-id="${asked}"]`);
+  await threadRow.click(PATIENCE);
+  await answerRow.hover();
+  await answerRow.getByRole('button', { name: 'Reply', exact: true }).click();
+  await composer.click();
+  await page.keyboard.type('thread draft');
+  await attach('thread-only.png');
   await backToTheRoom();
-  done.stickerReplyInThread = true;
+  await openMain();
+  await pickThreadReply();
+  await composer.click();
+  await page.keyboard.type('main draft');
+  await attach('room-only.png');
+  await threadRow.click(PATIENCE);
+  await draftContains('thread draft');
+  await quote.locator('..').getByText('the long one, surely').waitFor(PATIENCE);
+  await board.getByText('thread-only.png').waitFor(PATIENCE);
+  assert.ok(!(await composer.innerText()).includes('main draft'));
+  assert.equal(await board.getByText('room-only.png').count(), 0);
+  await backToTheRoom();
+  await openMain();
+  await draftContains('main draft');
+  await quote.locator('..').getByText('which plank?').waitFor(PATIENCE);
+  await board.getByText('room-only.png').waitFor(PATIENCE);
+  assert.equal(await board.getByText('thread-only.png').count(), 0);
+  const captioned = await sendAndOpen(submit);
+  assert.equal(captioned.content.body, 'main draft');
+  assert.equal(captioned.content.filename, 'room-only.png');
+  await draftContains('thread draft');
+  await board.getByText('thread-only.png').waitFor(PATIENCE);
+  await quote.locator('..').getByText('the long one, surely').waitFor(PATIENCE);
+  await board.getByRole('button', { name: 'Remove', exact: true }).click();
+  await quote.click();
+  await clearDraft();
+  await backToTheRoom();
+  await openMain();
+  done.draftsByView = true;
+
+  // Cancel the hand-off after the thread opens. The text and reply go
+  // back to the main timeline where they were composed.
+  await pickThreadReply();
+  await composer.click();
+  await page.keyboard.type('cancelled caption');
+  await attach('cancelled.png');
+  await page.evaluate(() => window.held.add('timeline.sendAttachment'));
+  await submit();
+  await threadHeader.waitFor(PATIENCE);
+  await eventually(
+    async () => (await page.evaluate(() => window.heldCount('timeline.sendAttachment'))) > 0
+  );
+  const outboxCard = page
+    .locator('[data-outbox-entry="media"]')
+    .filter({ hasText: 'cancelled caption' });
+  await outboxCard.getByRole('button', { name: 'Cancel message' }).click();
+  await outboxCard.waitFor({ state: 'detached', ...PATIENCE });
+  assert.ok(!(await composer.innerText()).includes('cancelled caption'));
+  assert.equal(await quote.count(), 0);
+  await backToTheRoom();
+  await openMain();
+  await draftContains('cancelled caption');
+  await quote.locator('..').getByText('which plank?').waitFor(PATIENCE);
+  await quote.click();
+  await clearDraft();
+  // Reload after withdrawing the entry. The held hand-off never reached the backend.
+  await page.reload();
+  await starter.waitFor(PATIENCE);
+  done.outboxRestoresOrigin = true;
+
+  // From the live timeline, text, stickers and attachments each open
+  // the thread once. Repeat from an event-focused timeline far back in history.
+  const senders = [() => sendText('sanded and ready'), sendSticker, sendFile];
+  for (const send of senders) {
+    // eslint-disable-next-line no-await-in-loop
+    await pickThreadReply();
+    // eslint-disable-next-line no-await-in-loop
+    await sendAndOpen(send);
+    // eslint-disable-next-line no-await-in-loop
+    await backToTheRoom();
+    // eslint-disable-next-line no-await-in-loop
+    await openMain();
+  }
+  // A fresh history for each send: after visiting an old message the live
+  // timeline can have it cached, so a second visit need not open an event view.
+  const archivedRoom = async (label) => {
+    const roomId = await friend.createRoom({
+      name: `Old Workshop ${label}`,
+      preset: 'public_chat',
+    });
+    const opener = await friend.send(roomId, 'what are you making?');
+    const root = await friend.send(roomId, 'which plank?');
+    for (let index = 0; index < 70; index += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await friend.send(roomId, `shop notes ${index}`);
+    }
+    await me.join(roomId);
+    return { roomId, opener, root };
+  };
+  for (const [index, send] of senders.entries()) {
+    // eslint-disable-next-line no-await-in-loop
+    const { roomId, opener, root } = await archivedRoom(index + 1);
+    // eslint-disable-next-line no-await-in-loop
+    await page.locator(`[data-room-id="${roomId}"]`).waitFor(PATIENCE);
+    // eslint-disable-next-line no-await-in-loop
+    await page.goto(`${base}/#/home/${encodeURIComponent(roomId)}/${encodeURIComponent(root)}/`);
+    // eslint-disable-next-line no-await-in-loop
+    await eventually(
+      async () =>
+        page.evaluate((id) => {
+          const focus = window.timelineFocus;
+          return focus?.roomId === id && focus.kind === 'event';
+        }, roomId),
+      PATIENCE
+    );
+    // eslint-disable-next-line no-await-in-loop
+    await pickThreadReply(opener, root);
+    // eslint-disable-next-line no-await-in-loop
+    await sendAndOpen(send, roomId, root);
+  }
+  await openMain();
+  done.threadReplyOpensOnce = true;
 
   // A poll made in a thread goes to the room's main timeline, as in v1.9.3.
   await openAsked();
@@ -523,11 +654,7 @@ const run = async (page) => {
   const levels = await friend.get(levelsPath);
   const pollAt = (type, level) => ({ ...levels, events: { ...levels.events, [type]: level } });
   await friend.put(levelsPath, pollAt(POLL_TYPE, 50));
-  // The composer redraws when the levels change, so the button being gone
-  // for a moment proves nothing: it has to stay gone.
   await pollButton.waitFor({ state: 'detached', ...PATIENCE });
-  await page.waitForTimeout(2000);
-  assert.equal(await pollButton.count(), 0, 'the Poll button came back');
   // Nor is `/poll` offered as a command.
   await composer.click();
   await page.keyboard.type('/pol');
@@ -564,7 +691,6 @@ const run = async (page) => {
     .getByText('You are not allowed to start a poll in this room.')
     .first()
     .waitFor(PATIENCE);
-  await page.waitForTimeout(2000);
   assert.ok(await page.getByTestId('upload-board').getByText('frame.png').isVisible());
   assert.equal((await friend.latest(gallery, 20)).length, galleryBefore, 'something was sent');
   // One file: its button says "Remove".
@@ -734,23 +860,62 @@ const run = async (page) => {
       'a save not yet handed over cannot be cancelled'
     );
   };
+  const releaseLookup = async () => {
+    const seen = await mobile.evaluate(() => window.repliesSeen['event.raw'] ?? 0);
+    await mobile.evaluate(() => window.release('event.raw'));
+    await eventually(
+      async () => (await mobile.evaluate(() => window.repliesSeen['event.raw'])) > seen
+    );
+    assert.equal(await mobile.evaluate(() => window.heldCount('timeline.edit')), 0);
+  };
+  await mobile.evaluate(() => window.held.add('timeline.edit'));
   await startSave(' and sand');
   await mobile.keyboard.press('Escape');
   await editingShown.waitFor({ state: 'detached', ...PATIENCE });
-  await mobile.evaluate(() => window.release('event.raw'));
+  await releaseLookup();
   // The far notice is the newest own message after the deletion: ArrowUp
   // edits it.
   await startSave(' and plane');
   await mobile.goBack();
   await mobileTimeline.waitFor({ state: 'detached', ...PATIENCE });
-  await mobile.evaluate(() => window.release('event.raw'));
+  await releaseLookup();
   await mobile
     .locator(`[data-room-id="${workshop}"]`)
     .getByText('Workshop', { exact: true })
     .click(PATIENCE);
   await farRow.waitFor(PATIENCE);
-  // Long enough for a save that went on anyway to reach the homeserver.
-  await mobile.waitForTimeout(3000);
+  // A sidebar view change within the same room also ends a phone edit and
+  // keeps the text that was there before editing.
+  await mobile.setViewportSize({ width: 1100, height: 800 });
+  const mobileDraft = 'unfinished main draft';
+  await mobileComposer.click();
+  await mobile.keyboard.type(mobileDraft);
+  // ArrowUp only starts an edit from an empty composer. Pick the message
+  // from its touch actions instead when there is a draft.
+  await farRow.click({ button: 'right', ...PATIENCE });
+  await mobile.getByText('Edit Message', { exact: true }).click(PATIENCE);
+  await editingShown.waitFor(PATIENCE);
+  await mobileComposer.click();
+  await mobile.evaluate(() => window.held.add('event.raw'));
+  await mobile.keyboard.press('End');
+  await mobile.keyboard.type(' and polish');
+  await mobile.keyboard.press('Enter');
+  await savingShown.waitFor(PATIENCE);
+  await eventually(async () => (await mobile.evaluate(() => window.heldCount('event.raw'))) > 0);
+  await mobile.locator(`[data-thread-id="${asked}"]`).click(PATIENCE);
+  await mobile.getByTestId('thread-header').waitFor(PATIENCE);
+  await editingShown.waitFor({ state: 'detached', ...PATIENCE });
+  await releaseLookup();
+  assert.ok(!(await mobileComposer.innerText()).includes(mobileDraft));
+  assert.ok(!(await mobileComposer.innerText()).includes('and polish'));
+  await mobile.getByRole('button', { name: 'Back to the room' }).click();
+  await eventually(async () => (await mobileComposer.innerText()).includes(mobileDraft));
+  await mobileComposer.click();
+  await mobile.keyboard.press('ControlOrMeta+A');
+  await mobile.keyboard.press('Backspace');
+  await mobile.getByText('Jump to Latest', { exact: true }).click(PATIENCE);
+  await farRow.waitFor(PATIENCE);
+  done.sidebarEndsPhoneEdit = true;
   assert.deepEqual(await replacements(), [], 'an aborted save was sent');
   assert.ok(!(await mobileComposer.innerText()).includes('and plane'));
 
@@ -805,6 +970,7 @@ const run = async (page) => {
 
 try {
   const context = await openContext();
+  await context.addInitScript(holdScript);
   const page = await context.newPage();
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));

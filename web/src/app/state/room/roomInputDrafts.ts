@@ -109,8 +109,8 @@ export type IReplyDraft = {
   formattedBody?: string | undefined;
   relation?: IEventRelation | undefined;
   /**
-   * The thread the message answered is in. The reply goes into it, also
-   * when the user has left the thread or opened another one before sending.
+   * The reply's destination, including when it was picked in the room's
+   * main timeline. The draft itself stays with its composer view.
    */
   threadRoot?: string | undefined;
 };

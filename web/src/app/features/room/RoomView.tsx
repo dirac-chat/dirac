@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Box, Text, config } from 'folds';
 import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
@@ -97,10 +97,6 @@ export function RoomView({
 
   const { roomId } = room;
   const editor = useEditor();
-  // The message being edited, as it was when editing began. Its `id` survives
-  // the local echo becoming a sent event, so an edit started right after
-  // sending stays attached.
-  const [editItem, setEditItem] = useState<EventItem>();
   // Hide the read-receipt bar while the mobile inline emoji board is up (it
   // sits below the board there and would flash into view as the board resizes).
   const [inlineEmojiOpen, setInlineEmojiOpen] = useState(false);
@@ -127,6 +123,16 @@ export function RoomView({
     if (threadRootId) return { t: 'thread', rootId: threadRootId };
     return aroundEventId ? { t: 'event', eventId: aroundEventId } : LIVE;
   }, [threadRootId, aroundEventId]);
+  // An edit belongs to the timeline it was picked from. Sidebar navigation
+  // changes this scope too, without going through a room-view callback.
+  const editScope = JSON.stringify([roomId, focus, eventId]);
+  const [edit, setEdit] = useState<{ scope: string; item?: EventItem }>({ scope: editScope });
+  const editItem = edit.scope === editScope ? edit.item : undefined;
+  if (edit.scope !== editScope) setEdit({ scope: editScope });
+  const setEditItem = useCallback(
+    (item?: EventItem) => setEdit({ scope: editScope, item }),
+    [editScope]
+  );
   const handleJump = useCallback(
     (targetId?: string) => {
       // What a thread does not hold is shown in the room.
@@ -145,17 +151,24 @@ export function RoomView({
       // timeline's focus changing in the same render.
       if (!targetId && eventId) navigateRoom(roomId, undefined, { replace: true, flushSync: true });
     },
-    [threadRootId, eventId, navigateRoom, roomId]
+    [threadRootId, eventId, navigateRoom, roomId, setEditItem]
   );
-  const handleSent = useCallback(() => {
-    if (aroundEventId) handleJump(undefined);
-  }, [aroundEventId, handleJump]);
   const handleOpenThread = useCallback(
     (rootId: string) => {
       setEditItem(undefined);
       openThread(rootId);
     },
-    [openThread]
+    [openThread, setEditItem]
+  );
+  const handleSent = useCallback(
+    (targetThreadId?: string) => {
+      if (targetThreadId && targetThreadId !== threadRootId) {
+          handleOpenThread(targetThreadId);
+      } else if (!threadRootId && (aroundEventId || eventId)) {
+        handleJump(undefined);
+      }
+    },
+    [threadRootId, aroundEventId, eventId, handleOpenThread, handleJump]
   );
   // Back from a thread is the room at the message the thread starts at, in
   // place of the thread in the history, as in v1.9.3.
@@ -163,11 +176,7 @@ export function RoomView({
     setEditItem(undefined);
     if (threadRootId) navigateRoom(roomId, threadRootId, { replace: true });
     else clearThread();
-  }, [threadRootId, navigateRoom, roomId, clearThread]);
-
-  useEffect(() => {
-    setEditItem(undefined);
-  }, [roomId]);
+  }, [threadRootId, navigateRoom, roomId, clearThread, setEditItem]);
 
   useKeyDown(
     window,
@@ -248,7 +257,6 @@ export function RoomView({
                     sendFocus={threadRootId ? focus : undefined}
                     onEdit={setEditItem}
                     onSent={handleSent}
-                    onThreadSent={handleOpenThread}
                     onInlineEmojiOpenChange={setInlineEmojiOpen}
                     ref={roomInputRef}
                   />

@@ -72,13 +72,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When someone leaves a room, the timeline names them by the display name they had, instead of the first part of their user ID.
 - In the desktop app, the room list can show sooner after you sign in, because Dirac now skips reads on this device that only matter when another program shares its data. With about a hundred rooms on a Tuwunel homeserver it showed in 0.9 seconds instead of 1.3; on Synapse and Continuwuity it shows as fast as before.
 - When another copy of the desktop or Android app is already using the same data, Dirac waits up to 10 seconds for it to close, and then says so instead of signing your accounts in beside it. Retry starts it once the other copy has closed.
-- On a phone, a message deleted while you edit it ends the edit and says so, and an edit you have saved can no longer be cancelled while it is on its way, since it would arrive anyway.
-- The composer offers to create a poll only in rooms that let you start one.
 - On a phone, a message deleted while you edit it ends the edit and says so.
 - An edit is saved as it was when you pressed Save. Until it is handed over for sending, Cancel, Escape or leaving the message stops it and nothing is sent; once it is on its way, Cancel waits until it is saved, on the phone and on the desktop. On the phone nothing changes the text while it is being saved, the emoji board included.
 - Editing a reply whose original message is not loaded asks the homeserver for that message, so that the reply keeps mentioning its author.
 - The composer offers to create a poll, from its button, the add menu and /poll, only in rooms that let you start one, and the poll's Create button turns off when that right is taken away while you write it.
 - While you type, however slowly, the others are told again every 3.5 seconds, for 4 seconds each time (earlier versions announced 5 seconds, every 5 seconds). When you stop they are told so, also where the homeserver would keep showing you as typing, and a stop that fails during a short outage is sent again.
+- The room and each of its threads keep their own drafts, including replies and staged files. Reply in Thread marks the reply in the current composer and opens the thread when you send. Canceling a queued message returns its text and reply to the composer where you wrote it if there is room.
 
 ### Fixed
 

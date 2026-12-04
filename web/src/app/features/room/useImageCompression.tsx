@@ -54,9 +54,7 @@ export const useImageCompression = ({
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
-  // Keep the items ref fresh *during render*. RoomInput also syncs it, but in a
-  // later effect — our dialog/queue effects below run first on the same commit,
-  // so without this they'd read stale items and never open the dialog.
+  // The dialog and queue effects below read the items from the current view.
   // eslint-disable-next-line no-param-reassign
   selectedFilesRef.current = selectedFiles;
 

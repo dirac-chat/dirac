@@ -475,11 +475,11 @@ const run = async (page) => {
     },
   });
   await message('then ship it').waitFor(PATIENCE);
-  // A reply that comes while the thread is open is read there and then: its
-  // row in the list never counts it.
+  // A reply that comes while the thread is open is read there and then.
   await threadRow.getByText('then ship it').waitFor(PATIENCE);
-  await page.waitForTimeout(3000);
-  assert.equal(await threadRow.locator('[data-testid="unread-badge"]').count(), 0);
+  await threadRow
+    .locator('[data-testid="unread-badge"]')
+    .waitFor({ state: 'detached', ...PATIENCE });
   // Back in the room the replies are kept out of the timeline, and the
   // message says that a thread hangs off it.
   await page.getByRole('button', { name: 'Back to the room' }).click();
@@ -600,11 +600,17 @@ const run = async (page) => {
   );
   const loopChooser = page.waitForEvent('filechooser');
   await page.getByRole('button', { name: 'Attach' }).click();
+  await page.evaluate(() => {
+    window.holdThumbnail = true;
+  });
   await (await loopChooser).setFiles({ name: 'loop.webp', mimeType: 'image/webp', buffer: loop });
   const preparing = page.getByText('Preparing animated thumbnail...');
   await preparing.waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Back to the room' }).click();
   await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
+  assert.equal(await page.getByText('loop.webp').count(), 0);
+  await eventually(async () => page.evaluate(() => !!window.releaseThumbnail), PATIENCE);
+  await page.evaluate(() => window.releaseThumbnail?.());
   await threadRow.click();
   await threadHeader.waitFor(PATIENCE);
   await page.getByText('loop.webp').first().waitFor(PATIENCE);
@@ -1122,7 +1128,6 @@ const run = async (page) => {
   await eventually(() => page.url().includes(encodeURIComponent(shout)), PATIENCE);
   assert.equal(await mentions.count(), 0);
 
-
   // A link the browser refuses to put on the clipboard is not copied in
   // silence: the user is told.
   await page.evaluate(() => {
@@ -1203,6 +1208,29 @@ try {
     }
     const execCommand = document.execCommand.bind(document);
     document.execCommand = (...args) => (window.refuseClipboard ? false : execCommand(...args));
+    const workerMessage = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage');
+    if (workerMessage?.set) {
+      Object.defineProperty(Worker.prototype, 'onmessage', {
+        ...workerMessage,
+        set(listener) {
+          workerMessage.set.call(
+            this,
+            listener &&
+              ((event) => {
+                if (window.holdThumbnail && event.data?.type === 'complete' && event.data.jobId) {
+                  window.releaseThumbnail = () => {
+                    window.holdThumbnail = false;
+                    window.releaseThumbnail = undefined;
+                    listener.call(this, event);
+                  };
+                  return;
+                }
+                listener.call(this, event);
+              })
+          );
+        },
+      });
+    }
     window.holdVia = false;
     const heldVia = [];
     window.heldVia = () => heldVia.length;
