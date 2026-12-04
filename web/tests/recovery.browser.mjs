@@ -341,9 +341,15 @@ const run = async () => {
   }
   await others.waitFor({ state: 'detached', ...PATIENCE });
 
-  // The device that was signed out says so and offers to log in again.
-  await first.getByText('has ended. Log in again to continue.').waitFor(PATIENCE);
-  await first.getByRole('button', { name: 'Log in again' }).waitFor(PATIENCE);
+  // The device that was signed out deletes what it stored for the account
+  // on its own, says why, and is back at the login form.
+  const ended = first.getByTestId('session-left-notice');
+  await ended.getByText('Signed Out', { exact: true }).waitFor(PATIENCE);
+  await ended
+    .getByText('was ended on its homeserver, so it was signed out of this device.')
+    .waitFor(PATIENCE);
+  await ended.getByRole('button', { name: 'OK' }).click();
+  await first.locator('input[name="usernameInput"]').waitFor(PATIENCE);
 
   assert.deepEqual(errors, []);
 };
