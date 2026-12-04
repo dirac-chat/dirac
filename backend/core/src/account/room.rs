@@ -21,7 +21,7 @@ use matrix_sdk::{
     room::{MessagesOptions, RoomMember},
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedRoomOrAliasId,
-        OwnedServerName, OwnedUserId, RoomId, UInt, UserId,
+        OwnedServerName, OwnedUserId, RoomAliasId, RoomId, RoomOrAliasId, UInt, UserId,
         api::client::{
             membership::invite_user::{self, v3::InviteUserId},
             room::{get_event_by_timestamp, get_room_event},
@@ -37,6 +37,7 @@ use matrix_sdk::{
     },
     sync::RoomUpdate,
 };
+use matrix_sdk_base::store::redaction_targets::targets_of_json;
 use matrix_sdk_ui::timeline::default_event_filter;
 use serde_json::Value;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
@@ -277,6 +278,14 @@ fn merge_state(stored: Vec<Value>, fetched: &[Value]) -> Vec<Value> {
         }
     }
     merged
+}
+
+/// Whether a state event of this type and state key turns the room's
+/// encryption on: only `m.room.encryption` with the empty state key does (a
+/// missing key counts as empty). Any other is an ordinary state event, which
+/// this client does not wait on.
+fn turns_encryption_on(event_type: Option<&str>, state_key: Option<&str>) -> bool {
+    event_type == Some("m.room.encryption") && state_key.unwrap_or_default().is_empty()
 }
 
 fn state_key_of(event: &Value) -> Option<&str> {
@@ -870,38 +879,73 @@ impl Active {
             .and_then(Value::as_array)
             .is_some_and(|state| {
                 state.iter().any(|event| {
-                    event.get("type").and_then(Value::as_str) == Some("m.room.encryption")
+                    turns_encryption_on(
+                        event.get("type").and_then(Value::as_str),
+                        event.get("state_key").and_then(Value::as_str),
+                    )
                 })
             });
         // A send into the room while it is being made waits until it is
-        // made: the homeserver may list it before its encryption.
-        let creating = encrypted.then(|| self.client.begin_encrypted_create());
-        let response = self
+        // made: the homeserver may list it before its encryption. The store
+        // keeps the creation before the request goes, so that the room it
+        // makes is held back from plaintext after a restart too; nothing is
+        // created if it cannot.
+        let creating = if encrypted {
+            Some(
+                self.client
+                    .begin_encrypted_create()
+                    .await
+                    .context("recording the encrypted creation")?,
+            )
+        } else {
+            None
+        };
+        let response = match self
             .raw_request(RawRequestParams {
                 method: "POST".to_owned(),
                 path: "/_matrix/client/v3/createRoom".to_owned(),
                 query: None,
                 body: Some(params.request),
             })
-            .await?;
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                // Refused, it made no room; any other failure may have.
+                let refused = error
+                    .matrix
+                    .as_ref()
+                    .is_some_and(|matrix| (400..500).contains(&matrix.status));
+                if let Some(creating) = creating
+                    && refused
+                {
+                    creating.refused().await;
+                }
+                return Err(error);
+            }
+        };
         let room_id = response
             .get("room_id")
             .and_then(Value::as_str)
             .ok_or_else(|| BackendError::internal("the homeserver returned no room ID"))?;
-        if encrypted {
-            // Nothing goes out in plaintext to it until the homeserver says
-            // it is encrypted.
-            let id = Self::room_id(room_id)?;
-            if let Some(creating) = creating {
-                creating.created(&id).await;
+        let id = Self::room_id(room_id)?;
+        match creating {
+            Some(creating) => {
+                // Nothing goes out in plaintext to it until the homeserver
+                // says it is encrypted.
+                if let Err(error) = creating.created(&id).await {
+                    // Held in memory; the store keeps the creation instead,
+                    // which holds the room after a restart.
+                    tracing::warn!(room = %id, %error, "could not store that the new room is expected to be encrypted");
+                }
+                self.settle_encryption(&id).await;
             }
-            self.settle_encryption(&id).await;
+            None => self.client.room_created_unencrypted(&id).await,
         }
-        if !direct_with.is_empty() {
-            let id = Self::room_id(room_id)?;
-            if let Err(error) = self.client.account().mark_as_dm(&id, &direct_with).await {
-                tracing::warn!(room = %id, %error, "could not record the room as a direct chat");
-            }
+        if !direct_with.is_empty()
+            && let Err(error) = self.client.account().mark_as_dm(&id, &direct_with).await
+        {
+            tracing::warn!(room = %id, %error, "could not record the room as a direct chat");
         }
         Ok(RoomIdResult {
             room_id: room_id.to_owned(),
@@ -939,15 +983,42 @@ impl Active {
             .map(|s| OwnedServerName::try_from(s.as_str()))
             .collect::<std::result::Result<_, _>>()
             .map_err(|e| BackendError::bad_request(format!("via: {e}")))?;
-        if let Ok(room_id) = <&RoomId>::try_from(target.as_str()) {
-            self.note_membership_action(room_id);
-        }
-        let joined = self.client.join_room_by_id_or_alias(&target, &via).await;
-        if let Ok(room_id) = <&RoomId>::try_from(target.as_str()) {
-            self.note_membership_action(room_id);
-        }
+        // A join waits for a forget of the room under way, and the forget
+        // for it: the homeserver never has the two at once. An alias is
+        // resolved first, and the room it names is joined by its ID under
+        // that room's lock.
+        let (room_id, via) = match <&RoomId>::try_from(target.as_str()) {
+            Ok(room_id) => (room_id.to_owned(), via),
+            Err(_) => {
+                let alias = <&RoomAliasId>::try_from(target.as_str())
+                    .map_err(|e| BackendError::bad_request(format!("room alias: {e}")))?;
+                let resolved = self
+                    .client
+                    .resolve_room_alias(alias)
+                    .await
+                    .context("looking up the room's address")?;
+                // The servers asked for first, then those the alias's
+                // homeserver names.
+                let mut servers = via;
+                for server in resolved.servers {
+                    if !servers.contains(&server) {
+                        servers.push(server);
+                    }
+                }
+                (resolved.room_id, servers)
+            }
+        };
+        let lock = membership_lock(&self.user_id, &room_id);
+        let _held = lock.lock().await;
+        self.note_membership_action(&room_id);
+        let joined = self
+            .client
+            .join_room_by_id_or_alias(<&RoomOrAliasId>::from(&*room_id), &via)
+            .await;
+        self.note_membership_action(&room_id);
         let room = joined.context("joining")?;
-        self.note_membership_action(room.room_id());
+        // The room takes text again from here, under a new cut.
+        self.search_joined_here(room.room_id().as_str()).await;
         Ok(RoomIdResult {
             room_id: room.room_id().to_string(),
         })
@@ -961,31 +1032,75 @@ impl Active {
         left.context("leaving")
     }
 
+    /// Forgets a room the account left. Nothing of it stays searchable on
+    /// this device: before the homeserver is asked, the search index closes
+    /// the room to text, deletes what it has of it and writes that out of
+    /// its files, recording the forget as not confirmed
+    /// (`search_forget_closing`). Should anything stop after that, the
+    /// forget is asked again at the next start (`forget_again`); before it,
+    /// nothing was done and the caller tries again. One forget or join of a
+    /// room at a time.
     pub(super) async fn forget(&self, params: RoomParams) -> Result<()> {
-        let room = match self.room(&params.room_id) {
-            Ok(room) => room,
-            // Forgotten already: asked again, what the search index may
-            // still have of it goes, as the first time could not.
-            Err(error) => {
-                return if self.search_room_forgotten(&params.room_id).await {
-                    Ok(())
-                } else {
-                    Err(error)
-                };
+        let room_id = Active::room_id(&params.room_id)?;
+        let lock = membership_lock(&self.user_id, &room_id);
+        let _held = lock.lock().await;
+        self.forget_held(&room_id, false).await
+    }
+
+    /// `again` for a forget recorded earlier: a room the SDK no longer has
+    /// was forgotten by the homeserver after that record. Asked first, a
+    /// room unknown here says nothing of the account's membership, and
+    /// nothing is done.
+    async fn forget_held(&self, room_id: &RoomId, again: bool) -> Result<()> {
+        let Some(room) = self.client.get_room(room_id) else {
+            if !again {
+                return Err(BackendError::bad_request("the room is not known here"));
             }
+            // Gone from the SDK's stores since the forget was recorded: the
+            // homeserver forgot it, and only the index may still hold
+            // something of it.
+            self.search_forget_closing(room_id.as_str()).await?;
+            self.search_forget_sent(room_id.as_str()).await;
+            return Ok(());
         };
-        self.search_room_forgetting(&room).await;
+        if !matches!(room.state(), RoomState::Left | RoomState::Banned) {
+            return Err(BackendError::bad_request(
+                "only a room the account left can be forgotten",
+            ));
+        }
+        self.search_forget_closing(room_id.as_str()).await?;
         self.note_membership_action(room.room_id());
         let forgotten = room.forget().await;
         self.note_membership_action(room.room_id());
-        if let Err(error) = forgotten {
-            self.search_room_forget_failed(room.room_id().as_str())
-                .await;
-            return Err(error).context("forgetting the room");
+        // An answer lost on the way is asked again at the next start: the
+        // room stays closed meanwhile, and what it held is gone already.
+        forgotten.context("forgetting the room")?;
+        self.search_forget_sent(room_id.as_str()).await;
+        Ok(())
+    }
+
+    /// Asks again the forgets recorded and not confirmed. A room the
+    /// account is in again, or invited to, keeps what it has: the record
+    /// goes, and the room is never deleted again for it.
+    pub(super) async fn forget_again(&self) -> Result<()> {
+        for room_id in self.search_forgets_waiting().await? {
+            let Ok(room_id) = Active::room_id(&room_id) else {
+                continue;
+            };
+            let lock = membership_lock(&self.user_id, &room_id);
+            let _held = lock.lock().await;
+            let left = self
+                .client
+                .get_room(&room_id)
+                .is_none_or(|room| matches!(room.state(), RoomState::Left | RoomState::Banned));
+            if !left {
+                self.search_forget_sent(room_id.as_str()).await;
+                continue;
+            }
+            if let Err(error) = self.forget_held(&room_id, true).await {
+                tracing::warn!(%room_id, ?error, "could not finish forgetting a room; asked again at the next start");
+            }
         }
-        // Nothing of a forgotten room stays searchable on this device: what
-        // the index cannot take now waits, recorded, and is tried again.
-        self.search_room_forgotten(room.room_id().as_str()).await;
         Ok(())
     }
 
@@ -1020,13 +1135,32 @@ impl Active {
             .context("unbanning")
     }
 
+    /// Turns encryption on again where turning it on was cut off, on the
+    /// user's word: what the room's queue held for it then goes encrypted.
+    pub(super) async fn finish_encryption(&self, params: RoomParams) -> Result<()> {
+        self.room(&params.room_id)?
+            .finish_encryption()
+            .await
+            .context("turning encryption on")
+    }
+
     pub(super) async fn set_state(&self, params: SetStateParams) -> Result<EventIdResult> {
         let room = self.room(&params.room_id)?;
         // Encryption turned on here counts at once: nothing goes out in
         // plaintext until the homeserver confirms it, and a write that fails
         // without a refusal from the homeserver may have been taken.
-        let writing = (params.event_type == "m.room.encryption")
-            .then(|| self.client.begin_encryption_write(room.room_id()));
+        // Only the event with the empty state key is the room's encryption;
+        // the write starts only once the store keeps that it is on its way.
+        let writing = if turns_encryption_on(Some(&params.event_type), Some(&params.state_key)) {
+            Some(
+                self.client
+                    .begin_encryption_write(room.room_id(), params.content.clone())
+                    .await
+                    .context("recording the encryption write")?,
+            )
+        } else {
+            None
+        };
         let response = match room
             .send_state_event_raw(
                 &params.event_type,
@@ -1043,7 +1177,7 @@ impl Active {
             }
             Err(error) => {
                 if let Some(writing) = writing {
-                    writing.failed(&error);
+                    writing.failed(&error).await;
                 }
                 return Err(error).context("sending the state event");
             }
@@ -1115,7 +1249,17 @@ impl Active {
         // The event as the homeserver has it now: a copy held here may not
         // know yet that it was deleted.
         let request = get_room_event::v3::Request::new(room.room_id().to_owned(), found.clone());
-        let raw = match self.client.send(request).await {
+        // Written down as the SDK's own fetches are: a deletion the copy
+        // fetched now is the first to tell is not lost if the app stops.
+        let fetched = room
+            .capture_redaction_targets(
+                "event",
+                std::future::IntoFuture::into_future(self.client.send(request)),
+                |response, rules, out| targets_of_json(response.event.json(), rules, out),
+            )
+            .await
+            .map_err(IntoBackendError::into_backend_error)?;
+        let raw = match fetched {
             Ok(response) => raw_value(&response.event),
             Err(_) => room
                 .load_or_fetch_event(&found, None)
@@ -1123,6 +1267,9 @@ impl Active {
                 .map_err(IntoBackendError::into_backend_error)
                 .map(|event| raw_value(event.raw()))?,
         };
+        if let Some(raw) = &raw {
+            self.search_saw(room.room_id().as_str(), raw).await;
+        }
         let rows = params.rows.clone().unwrap_or_default();
         if raw.is_some_and(|raw| row_shown(&raw, &rules, &rows)) {
             return Ok(EventIdResult {
@@ -1146,6 +1293,14 @@ impl Active {
             .event_with_context(&found, true, UInt::from(PAGE * 2), None)
             .await
             .map_err(IntoBackendError::into_backend_error)?;
+        let seen: Vec<Value> = context
+            .events_before
+            .iter()
+            .chain(&context.event)
+            .chain(&context.events_after)
+            .filter_map(|event| raw_value(event.raw()))
+            .collect();
+        self.search_saw_all(room.room_id().as_str(), &seen).await;
         if let Some(next) = first_shown(&context.events_after) {
             return Ok(EventIdResult {
                 event_id: next.to_string(),
@@ -1162,6 +1317,12 @@ impl Active {
                 .messages(options)
                 .await
                 .map_err(IntoBackendError::into_backend_error)?;
+            let seen: Vec<Value> = page
+                .chunk
+                .iter()
+                .filter_map(|event| raw_value(event.raw()))
+                .collect();
+            self.search_saw_all(room.room_id().as_str(), &seen).await;
             if let Some(next) = first_shown(&page.chunk) {
                 return Ok(EventIdResult {
                     event_id: next.to_string(),
@@ -1439,12 +1600,53 @@ fn fresh_state(
     (now.saturating_sub(*at) < max_age_ms && (*answered || !strict)).then(|| events.clone())
 }
 
+/// The lock that keeps a forget and a join of one room by one account
+/// apart.
+fn membership_lock(
+    user_id: &matrix_sdk::ruma::UserId,
+    room_id: &RoomId,
+) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, LazyLock, Mutex, Weak},
+    };
+    type Key = (matrix_sdk::ruma::OwnedUserId, matrix_sdk::ruma::OwnedRoomId);
+    static LOCKS: LazyLock<Mutex<HashMap<Key, Weak<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(Default::default);
+    let mut locks = LOCKS.lock().unwrap();
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let key = (user_id.to_owned(), room_id.to_owned());
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    lock
+}
+
 #[cfg(test)]
 mod tests {
     use matrix_sdk::ruma::RoomVersionId;
     use serde_json::{Value, json};
 
-    use super::{Echoes, RowRule, redact_state, route_unknown, row_shown, shown_in_timeline};
+    use super::{
+        Echoes, RowRule, redact_state, route_unknown, row_shown, shown_in_timeline,
+        turns_encryption_on,
+    };
+
+    #[test]
+    fn only_the_encryption_event_with_the_empty_state_key_turns_encryption_on() {
+        assert!(turns_encryption_on(Some("m.room.encryption"), Some("")));
+        assert!(turns_encryption_on(Some("m.room.encryption"), None));
+        // Another state key is not the room's encryption: recording it as
+        // expected would hold every message of an unencrypted room.
+        assert!(!turns_encryption_on(
+            Some("m.room.encryption"),
+            Some("other")
+        ));
+        assert!(!turns_encryption_on(Some("m.room.name"), Some("")));
+        assert!(!turns_encryption_on(None, Some("")));
+    }
 
     #[test]
     fn only_what_has_a_place_of_its_own_is_shown() {

@@ -123,8 +123,37 @@ pub enum SendState {
         /// The homeserver refused a file as larger than it takes.
         #[serde(default, rename = "tooLarge")]
         too_large: bool,
+        /// Held because the room is not known as encrypted while this
+        /// device was turning encryption on in it, or creating it encrypted:
+        /// nothing was sent.
+        #[serde(
+            default,
+            rename = "encryptionHold",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[ts(optional)]
+        encryption_hold: Option<EncryptionHold>,
     },
     Sent,
+}
+
+/// Why a message is held back from a room that is not known as encrypted
+/// (see `SendState::Failed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum EncryptionHold {
+    /// This device's storage cannot be read now; tried again by itself.
+    Storage,
+    /// Turning encryption on was cut off, and is being finished; tried
+    /// again by itself.
+    Finishing,
+    /// Turning encryption on was cut off, or the room was being created
+    /// encrypted, and encryption is not on: `room.finishEncryption` turns
+    /// it on, on the user's word.
+    NotOn,
+    /// Turning encryption on was cut off, and the homeserver refused to
+    /// turn it on now: a room administrator must.
+    Refused,
 }
 
 /// What a room's queue waits for after a failure it tries again by itself
@@ -773,6 +802,15 @@ pub struct Mention {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub item: Option<EventItem>,
+    /// As for the reads of the search index: a card is shown under the
+    /// stamp its message was read under only (`SearchStamp`).
+    #[serde(default)]
+    pub stamp: crate::search::SearchStamp,
+    /// The room is not to be shown now: left, or withheld until the search
+    /// index applied a redaction. The message may still mention the user;
+    /// it is read again under a newer stamp.
+    #[serde(default)]
+    pub withheld: bool,
 }
 
 /// One event of a room, with the focus of the timeline it is shown in, which

@@ -54,6 +54,13 @@ try {
     }
     await oldest.waitFor();
     assert.equal(await page.getByText(/^unrelated/).count(), 0);
+    if (!mobile && !opening) {
+      // The room comes to wait for a deletion the index has not applied:
+      // the cards on screen drop what they showed.
+      await page.evaluate(() => /** @type {any} */ (window).withholdMentions());
+      await oldest.waitFor({ state: 'detached', timeout: 5000 });
+      assert.equal(await page.getByText(/^me mention/).count(), 0);
+    }
     await page.keyboard.press('Escape');
     await page.getByRole('tablist').waitFor({ state: 'detached' });
     assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);

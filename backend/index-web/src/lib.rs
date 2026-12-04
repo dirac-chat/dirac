@@ -8,8 +8,9 @@
 //! this module and answers the account's backend through a message port.
 //!
 //! The database is the same as on native hosts (`dirac-index`). It lives in
-//! a pool of file handles of its own per account, which goes as a whole when
-//! the account goes.
+//! a pool of file handles of its own per login, in a directory named after
+//! the login's stores (`dirac_index::web_directory`), which goes as a whole
+//! when the login goes.
 
 #![cfg(target_family = "wasm")]
 
@@ -27,15 +28,13 @@ use wasm_bindgen::prelude::*;
 /// The database's name in its pool.
 const FILE: &str = "/search.sqlite3";
 
-/// The pool directory of an account's index, under the origin's private
-/// file system. The tab side lists `.dirac-search` to remove the indexes of
-/// accounts that are gone.
-fn directory(slot: &str) -> String {
-    format!(".dirac-search/{slot}")
-}
-
-fn vfs_name(slot: &str) -> String {
-    format!("dirac-search-{slot}")
+/// The name of the pool of the index in `directory`: one per directory.
+fn vfs_name(directory: &str) -> String {
+    let name: String = directory
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    format!("dirac-search{name}")
 }
 
 /// An error for the worker script: `noStorage: ...` where this browser
@@ -54,15 +53,17 @@ pub struct IndexDb {
 
 #[wasm_bindgen]
 impl IndexDb {
-    /// Opens the index of the account in `slot`, creating it. Fails while
-    /// another worker (of a tab that is closing) still holds its files:
-    /// the caller tries again a moment later.
-    pub async fn open(slot: String) -> Result<IndexDb, JsValue> {
+    /// Opens the index in `directory` (`indexDirectory`), creating it. The
+    /// worker script holds the directory's Web Lock (`indexLock`) first,
+    /// and until it closed or destroyed it. Fails while another worker (of
+    /// a tab that is closing) still holds its files: the caller tries again
+    /// a moment later.
+    pub async fn open(directory: String) -> Result<IndexDb, JsValue> {
         console_error_panic_hook::set_once();
-        let name = vfs_name(&slot);
+        let name = vfs_name(&directory);
         let config = OpfsSAHPoolCfgBuilder::new()
             .vfs_name(&name)
-            .directory(&directory(&slot))
+            .directory(&directory)
             .build();
         let pool =
             install::<WasmOsCallback>(&config, false)
@@ -140,10 +141,17 @@ impl IndexDb {
     }
 }
 
-/// The pool directory of the account in `slot`, for the worker script.
+/// The directory of the index of the login whose stores are at
+/// `location`, for the worker script (`dirac_index::web_directory`).
 #[wasm_bindgen(js_name = indexDirectory)]
-pub fn index_directory(slot: &str) -> String {
-    directory(slot)
+pub fn index_directory(location: &str) -> String {
+    dirac_index::web_directory(location)
+}
+
+/// The Web Lock of the index in `directory` (`dirac_index::web_lock`).
+#[wasm_bindgen(js_name = indexLock)]
+pub fn index_lock(directory: &str) -> String {
+    dirac_index::web_lock(directory)
 }
 
 fn web_log(message: &str) {

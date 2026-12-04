@@ -64,6 +64,7 @@ declare global {
     heldIndexFile: any;
     heldStore: any;
     hiddenListWrites: any;
+    indexLockGranted: any;
     logout: any;
     lookedUp: any;
     lookup: any;
@@ -71,6 +72,7 @@ declare global {
     messageEditTests: any;
     mobileSurfaceTests: any;
     preparation?: PreparationBarrier;
+    releaseIndexLock: any;
     releaseLocks: any;
     releaseOlderHub: any;
     releaseTake: any;

@@ -266,6 +266,10 @@ let indexRestarting = false;
 // The tab gave the index up (`indexFail`): no worker is taken until it is
 // made again.
 let indexGivenUp = false;
+// The directory of the index whose worker the tab let go of because its
+// deletion could not wait for it (`indexDestroy`). A request for another
+// directory is a new sign-in of the account, which wants a worker again.
+let indexLetGoOf = null;
 
 // Whether a request only reads the index (JSON of an `Op`).
 const isRead = (op) =>
@@ -375,14 +379,64 @@ export function indexFail() {
   );
 }
 
-// Answers a request to the index (JSON), with the index's reply (JSON).
-export function indexRequest(op) {
+// Answers a request to the index (JSON) of the login whose stores are at
+// `location`, in the directory `dir`, with the index's reply (JSON). The
+// index worker opens only that directory, and only while the account's
+// session is that login's and nothing waits to delete it
+// (`web/src/backend/indexWorker.ts`).
+export function indexRequest(location, dir, op) {
+  if (indexLetGoOf !== null && dir !== indexLetGoOf) {
+    indexLetGoOf = null;
+    if (!indexPort) globalThis.dispatchEvent(new CustomEvent('dirac-index-wanted'));
+  }
   if (indexRestarting && isRead(op)) return Promise.reject(new Error('unavailable:opening'));
-  return indexAsk({ t: 'op', op });
+  return indexAsk({ t: 'op', op, dir, location });
 }
 
-// How long the deletion waits for an index worker to be handed over.
+// Where it is written down that an index is to be deleted: that of the
+// directory `dir`, or every one of the account in `slot`. The index worker
+// reads the same keys, and opens no index either names.
+const deletingKey = (dir) => `search-deleting/${dir}`;
+const deletingSlotKey = (slot) => `search-deleting-slot/${slot}`;
+
+// Writes down, before anything is deleted, that the index in `dir`, or
+// every index of the account in `slot`, is to be deleted. It stays written
+// until the deletion settled (`indexDestroy`, `indexDestroySlot`).
+export async function indexDeleting(dir, slot) {
+  if (dir) await kvSet(deletingKey(dir), '1');
+  if (slot) await kvSet(deletingSlotKey(slot), '1');
+}
+
+// How long a deletion waits for the Web Lock of an index, which its worker
+// holds for as long as the index is open.
+const INDEX_LOCK_PATIENCE_MS = 10_000;
+
+// Runs `run` holding the exclusive Web Lock `lock`, or fails as busy when it
+// is not granted within `ms`.
+async function underLock(lock, ms, run) {
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return run();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await locks.request(lock, { signal: controller.signal }, () => {
+      clearTimeout(timer);
+      return run();
+    });
+  } catch (error) {
+    if (error?.name === 'AbortError') throw new Error('unavailable:busy');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// How long the deletion waits for an index worker to be handed over, and
+// for the worker's answer: with the removal from here after it
+// (`INDEX_REMOVE_WITHIN_MS`), well within the 40 s a sign-out gives the
+// deletion of all the account's stores.
 const INDEX_DESTROY_PATIENCE_MS = 10_000;
+const INDEX_DESTROY_DEADLINE_MS = 10_000;
 // How long a directory whose files are still held is tried again.
 const INDEX_REMOVE_WITHIN_MS = 20_000;
 const INDEX_REMOVE_PAUSE_MS = 500;
@@ -454,33 +508,103 @@ async function removeIndexDirectory(dir) {
   throw new Error(`the search index could not be removed: ${last}`);
 }
 
-// Deletes the index of this account, closed or not, open or failed: the
-// index worker is asked to close and delete it where there is one, and the
-// directory `dir` is then removed from here in any case.
-export async function indexDestroy(dir) {
+// Deletes the index in `dir`, closed or not, open or failed: that it is to
+// be deleted is written down first; the index worker is asked to close and
+// delete it where it has it open; the directory `dir` is then removed from
+// here under its Web Lock `lock`. Fails as busy while something else holds
+// that lock past the patience, and the deletion stays written down for the
+// next try: nothing opens the index meanwhile.
+export async function indexDestroy(dir, lock, reopen) {
+  await kvSet(deletingKey(dir), '1');
   // An index that could not be opened is made again: a new index worker
-  // opens the new one.
+  // opens the new one. With `reopen` false the login ends, and nothing
+  // opens the location again.
   const broken = indexGivenUp || indexUnavailable === 'failed' || indexUnavailable === 'newer';
-  // No deadline on the answer: the deletion is not given up on while the
-  // worker may still carry it out. The tab ends a worker that stopped
-  // (`webTransport.ts`); the next one is asked again, and once the tab
-  // gives the index up the request fails and the directory is removed from
-  // here, with no worker holding it.
+  // The worker has a deadline to answer. One that does not, as when a call
+  // to the private file system never settles, is let go: nothing more is
+  // sent to it, what waited on it fails, and the tab ends it at once
+  // (`webTransport.ts`), which lets its lock go.
+  let unanswered = false;
   if (indexPort && !indexUnavailable) {
     try {
-      await indexAsk({ t: 'destroy' }, INDEX_DESTROY_PATIENCE_MS);
-    } catch {
-      // Removed from here instead.
+      await indexAsk({ t: 'destroy', dir }, INDEX_DESTROY_PATIENCE_MS, INDEX_DESTROY_DEADLINE_MS);
+    } catch (error) {
+      unanswered = String(error).includes('did not answer in time');
     }
+  }
+  if (unanswered && indexPort) {
+    indexPort.close();
+    indexPort = null;
+    [...indexPending.keys()].forEach((id) =>
+      indexSettle(id, (entry) => entry.reject(new Error('unavailable:opening')))
+    );
   }
   if (broken && indexPort) {
     indexPort.close();
     indexPort = null;
   }
-  await removeIndexDirectory(dir);
-  if (broken) {
+  if (unanswered && !(broken && reopen)) {
+    if (!reopen) indexLetGoOf = dir;
+    globalThis.dispatchEvent(new CustomEvent(reopen ? 'dirac-index-wanted' : 'dirac-index-let-go'));
+  }
+  await underLock(lock, INDEX_LOCK_PATIENCE_MS, async () => {
+    await removeIndexDirectory(dir);
+    await kvRemove(deletingKey(dir));
+  });
+  if (broken && reopen) {
     indexGivenUp = false;
     indexUnavailable = null;
     globalThis.dispatchEvent(new CustomEvent('dirac-index-wanted'));
   }
+}
+
+// The names in the directory `root` of the private file system, none where
+// it has no such directory.
+async function indexDirectories(root) {
+  const getDirectory = globalThis.navigator?.storage?.getDirectory;
+  if (typeof getDirectory !== 'function') throw new Error('unavailable:noStorage');
+  let parent;
+  try {
+    const top = await withDeadline(
+      navigator.storage.getDirectory(),
+      STORAGE_STEP_MS,
+      'the private file system'
+    );
+    parent = await withDeadline(
+      top.getDirectoryHandle(root),
+      STORAGE_STEP_MS,
+      'the search index directory'
+    );
+  } catch (error) {
+    if (error?.name === 'NotFoundError') return [];
+    if (NO_STORAGE_ERRORS.has(error?.name)) throw new Error('unavailable:noStorage');
+    throw error;
+  }
+  const names = [];
+  for await (const [name] of parent.entries()) names.push(name);
+  return names;
+}
+
+// Deletes every index of the account in `slot` but the one in `keep`: that
+// of its session from before each login had stores of its own (`legacy`),
+// and those of its logins, whose directories under `root` start with
+// `prefix`. Each goes as `indexDestroy` deletes it, under its own Web Lock
+// (`lockPrefix` and the directory). With none kept, that every one of them
+// is to be deleted is let go of once they all are.
+export async function indexDestroySlot(root, legacy, prefix, keep, slot, lockPrefix) {
+  const dirs = (await indexDirectories(root))
+    .map((name) => ({ name, dir: `${root}/${name}` }))
+    .filter(({ name, dir }) => dir === legacy || name.startsWith(prefix))
+    .map(({ dir }) => dir)
+    .filter((dir) => dir !== keep);
+  let failure;
+  for (const dir of dirs) {
+    try {
+      await indexDestroy(dir, `${lockPrefix}${dir}`, false);
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  if (failure) throw failure;
+  if (!keep && slot) await kvRemove(deletingSlotKey(slot));
 }

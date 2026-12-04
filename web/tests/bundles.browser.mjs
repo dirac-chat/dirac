@@ -568,7 +568,7 @@ try {
           { rooms: [], terms: 'anything' },
           account
         );
-        assert.equal(typeof count, 'number');
+        assert.equal(typeof count.count, 'number');
         const takeoverMs = Date.now() - asked;
         await request(newer, 'accounts.remove', { account });
         outcome.handoverWithIndexStuck = { takeoverMs };

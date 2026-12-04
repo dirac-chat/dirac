@@ -14,11 +14,11 @@ use dirac_protocol::{
     BackendError, ErrorCode, Json, ListOp, UserRef,
     notifications::Matched,
     timeline::{
-        Cancelled, Change, Direction, EditParams, Embedded, EventBody, EventItem, EventParams,
-        EventSummary, Focus, InReplyTo, ItemParams, MarkReadParams, PaginateParams, Paginated,
-        PollAnswer, PollState, PollVotes, Progress, ReactParams, ReactionGroup, ReactionSender,
-        Receipt, RedactParams, SendAttachmentParams, SendParams, SendState, Sent, Shield,
-        ThreadSummary, TimelineItem, TimelineParams, VirtualItem,
+        Cancelled, Change, Direction, EditParams, Embedded, EncryptionHold, EventBody, EventItem,
+        EventParams, EventSummary, Focus, InReplyTo, ItemParams, MarkReadParams, PaginateParams,
+        Paginated, PollAnswer, PollState, PollVotes, Progress, ReactParams, ReactionGroup,
+        ReactionSender, Receipt, RedactParams, SendAttachmentParams, SendParams, SendState, Sent,
+        Shield, ThreadSummary, TimelineItem, TimelineParams, VirtualItem,
     },
 };
 use eyeball::SharedObservable;
@@ -565,6 +565,7 @@ impl Active {
                 recoverable: *is_recoverable,
                 error: error.to_string(),
                 too_large: too_large(error),
+                encryption_hold: encryption_hold(error),
             },
             EventSendState::Sent { .. } => SendState::Sent,
         });
@@ -1444,18 +1445,29 @@ impl Active {
             .load_or_fetch_event(&event_id(&params.event_id)?, None)
             .await
             .context("loading the event")?;
-        raw_value(event.raw()).ok_or_else(|| BackendError::internal("the event is not valid JSON"))
+        let raw = raw_value(event.raw())
+            .ok_or_else(|| BackendError::internal("the event is not valid JSON"))?;
+        // A copy fetched now may be the first to say it was redacted.
+        self.search_saw(room.room_id().as_str(), &raw).await;
+        Ok(raw)
     }
 
     /// One event of a room, and what it reads after its latest edit when it
     /// has one: an edit this device has, else the one the homeserver bundles
-    /// with it. A deleted edit is not one.
+    /// with it. A deleted edit is not one. `fresh` reads the event from the
+    /// homeserver, never this device's copies. The last value says whether
+    /// every edit was checked against what the search index knows redacted.
     pub(super) async fn with_latest_edit(
         &self,
         room: &matrix_sdk::Room,
         id: &EventId,
-    ) -> Result<(TimelineEvent, Value, Option<Value>)> {
-        let cache = crate::util::room_event_cache(room).await;
+        fresh: bool,
+    ) -> Result<(TimelineEvent, Value, Option<Value>, bool)> {
+        let cache = if fresh {
+            None
+        } else {
+            crate::util::room_event_cache(room).await
+        };
         let cached = match &cache {
             Some((cache, _handles)) => cache
                 .find_event_with_relations(id, Some(vec![RelationType::Replacement]))
@@ -1466,6 +1478,10 @@ impl Active {
         };
         let (event, edits) = match cached {
             Some(found) => found,
+            None if fresh => (
+                room.event(id, None).await.context("loading the event")?,
+                Vec::new(),
+            ),
             None => (
                 room.load_or_fetch_event(id, None)
                     .await
@@ -1492,15 +1508,42 @@ impl Active {
             }
             copies.push(bundled);
         }
+        // A copy fetched now may be the first to say it, or an edit of it,
+        // was redacted.
+        self.search_saw_all(
+            room.room_id().as_str(),
+            std::iter::once(&raw).chain(&copies),
+        )
+        .await;
+        // An edit the search index knows redacted, which the SDK's copy may
+        // not know yet, is not one.
+        let edit_ids: Vec<String> = copies
+            .iter()
+            .filter_map(|copy| copy["event_id"].as_str().map(str::to_owned))
+            .collect();
+        let checked = match self
+            .search_known_redacted(room.room_id().as_str(), edit_ids)
+            .await
+        {
+            Some(redacted) => {
+                copies.retain(|copy| {
+                    copy["event_id"]
+                        .as_str()
+                        .is_none_or(|id| !redacted.contains(id))
+                });
+                true
+            }
+            None => false,
+        };
         let shown = super::mentions::latest_content(&raw, &copies);
-        Ok((event, raw, shown))
+        Ok((event, raw, shown, checked))
     }
 
     /// One event as a timeline shows it, as it reads after its latest edit.
     pub(super) async fn one_event_item(&self, params: EventParams) -> Result<EventItem> {
         let room = self.room(&params.room_id)?;
         let id = event_id(&params.event_id)?;
-        let (event, _, shown) = self.with_latest_edit(&room, &id).await?;
+        let (event, _, shown, _) = self.with_latest_edit(&room, &id, false).await?;
         let edited = shown.is_some();
         self.loose_item(&room, event, shown, edited)
             .await
@@ -1654,6 +1697,27 @@ fn too_large(error: &matrix_sdk::Error) -> bool {
     })
 }
 
+/// Why a send was held back from a room not known as encrypted, if it was:
+/// as it happened, or as the send queue kept it (a message shown again after
+/// a restart).
+fn encryption_hold(error: &matrix_sdk::Error) -> Option<EncryptionHold> {
+    use matrix_sdk::{EncryptionHold as Held, QueueWedgeError};
+    let hold = match error {
+        matrix_sdk::Error::EncryptionHeld(hold) => hold,
+        matrix_sdk::Error::SendQueueWedgeError(wedged) => match wedged.as_ref() {
+            QueueWedgeError::EncryptionHeld { hold } => hold,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(match hold {
+        Held::Storage => EncryptionHold::Storage,
+        Held::Finishing => EncryptionHold::Finishing,
+        Held::NotOn => EncryptionHold::NotOn,
+        Held::Refused => EncryptionHold::Refused,
+    })
+}
+
 fn attachment_config(
     object: &mut serde_json::Map<String, Value>,
     filename: &str,
@@ -1742,6 +1806,24 @@ mod tests {
 
     fn keys(groups: &[ReactionGroup]) -> Vec<&str> {
         groups.iter().map(|g| g.key.as_str()).collect()
+    }
+
+    #[test]
+    fn a_held_message_says_why_also_as_the_send_queue_kept_it() {
+        use matrix_sdk::{EncryptionHold as Held, QueueWedgeError};
+        let live = matrix_sdk::Error::EncryptionHeld(Held::Refused);
+        assert_eq!(encryption_hold(&live), Some(EncryptionHold::Refused));
+        // Shown again after a restart: the queue's own record of the failure.
+        let kept =
+            matrix_sdk::Error::SendQueueWedgeError(Box::new(QueueWedgeError::EncryptionHeld {
+                hold: Held::NotOn,
+            }));
+        assert_eq!(encryption_hold(&kept), Some(EncryptionHold::NotOn));
+        let other =
+            matrix_sdk::Error::SendQueueWedgeError(Box::new(QueueWedgeError::GenericApiError {
+                msg: "no".to_owned(),
+            }));
+        assert_eq!(encryption_hold(&other), None);
     }
 
     #[test]

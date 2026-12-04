@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 14;
+export const PROTOCOL_VERSION = 16;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -329,7 +329,16 @@ export type EmojiAlias = {
  */
 key: string, shortcode: string, uses: number, latest: number, };
 
+/**
+ * Custom emoji reacted with, by shortcode.
+ */
+export type EmojiAliases = { items: Array<EmojiAlias>, stamp: SearchStamp, };
+
 export type EmojiParams = {
+/**
+ * The rooms searched: only what was reacted there counts.
+ */
+rooms: Array<string>,
 /**
  * Part of a shortcode, in any case.
  */
@@ -360,6 +369,12 @@ export type EnableRecoveryParams = {
  * A passphrase that recovers the account as well as the key does.
  */
 passphrase?: string, };
+
+/**
+ * Why a message is held back from a room that is not known as encrypted
+ * (see `SendState::Failed`).
+ */
+export type EncryptionHold = "storage" | "finishing" | "notOn" | "refused";
 
 /**
  * What another device of the account did with a request this device
@@ -657,29 +672,21 @@ settled: boolean,
  */
 unavailable?: IndexUnavailable,
 /**
- * The rooms with indexed messages or picked, by room ID.
+ * The rooms with indexed messages or picked, by room ID: those the
+ * account is in and that no redaction waiting withholds.
  */
 rooms: Array<IndexedRoom>,
 /**
- * Counts up whenever something is to leave the index or the search:
- * a redaction, a room left, forgotten or deleted, a reset, an index
- * made again. It never repeats for the account on this device, and is
- * absent when it cannot be relied on (the index is unavailable, or its
- * removals could not be written down). Results read under another
- * generation, or none, are not to be shown.
+ * The revision and session reads are shown under (`SearchStamp`).
  */
-generation?: number,
+stamp: SearchStamp,
 /**
- * Removals the index has not taken yet; reads leave out what they
- * name meanwhile.
+ * Rooms withheld from every read until the index applied redactions
+ * of theirs.
  */
-waiting: number,
-/**
- * The removals waiting could not be written down; tried again.
- */
-unsaved: boolean, };
+withheld: number, };
 
-export type IndexUnavailable = "opening" | "noStorage" | "failed" | "newer";
+export type IndexUnavailable = "opening" | "noStorage" | "failed" | "newer" | "busy";
 
 export type IndexedRoom = { roomId: string,
 /**
@@ -936,7 +943,18 @@ export type Membership = "joined" | "invited" | "knocked" | "left" | "banned";
  * The message as a timeline shows it, while it mentions the user; absent
  * once it was deleted, edited not to, or its sender is ignored.
  */
-export type Mention = { item?: EventItem, };
+export type Mention = { item?: EventItem,
+/**
+ * As for the reads of the search index: a card is shown under the
+ * stamp its message was read under only (`SearchStamp`).
+ */
+stamp: SearchStamp,
+/**
+ * The room is not to be shown now: left, or withheld until the search
+ * index applied a redaction. The message may still mention the user;
+ * it is read again under a newer stamp.
+ */
+withheld: boolean, };
 
 /**
  * One message that `room.mentions` found, to read as it is now.
@@ -1024,6 +1042,12 @@ limit: number,
  * A name for this look, by which `room.stopMentions` stops it.
  */
 scan?: string, };
+
+/**
+ * One indexed message, absent when it is not in the index or not to be
+ * shown.
+ */
+export type MessageHit = { hit?: SearchHit, stamp: SearchStamp, };
 
 /**
  * What an ordinary message (one that does not mention the user) does.
@@ -1767,7 +1791,7 @@ export type SearchPage = { results: Array<SearchHit>,
 /**
  * The cursor of the next page; absent on the last.
  */
-next?: string, };
+next?: string, stamp: SearchStamp, };
 
 export type SearchParams = { order: SearchOrder,
 /**
@@ -1826,6 +1850,26 @@ after?: number,
  * Sent at or before this time.
  */
 before?: number, };
+
+/**
+ * What a read of the index answered under. The page shows a reply, and
+ * keeps showing what it read (results, cards, a menu), only while the
+ * index's state (`IndexState::stamp`) has the same session and no newer
+ * revision: the revision moves whenever what may be shown narrows (a
+ * redaction known and not yet applied, a room left or forgotten, a
+ * deletion). A withheld room released again does not move it: what was
+ * read before is still true, and the state's `withheld` count says it.
+ */
+export type SearchStamp = { revision: number,
+/**
+ * The account's run on this device.
+ */
+session: string, };
+
+/**
+ * How many indexed messages a search would find.
+ */
+export type SearchTotal = { count: number, stamp: SearchStamp, };
 
 /**
  * An attachment, queued like a message: it is in the timeline at once, and
@@ -1915,7 +1959,13 @@ export type SendState = { "t": "pending", progress?: Progress, } | { "t": "faile
 /**
  * The homeserver refused a file as larger than it takes.
  */
-tooLarge: boolean, } | { "t": "sent" };
+tooLarge: boolean,
+/**
+ * Held because the room is not known as encrypted while this
+ * device was turning encryption on in it, or creating it encrypted:
+ * nothing was sent.
+ */
+encryptionHold?: EncryptionHold, } | { "t": "sent" };
 
 export type Sent = {
 /**
@@ -2124,6 +2174,11 @@ query: string,
  * 200 at most.
  */
 limit: number, };
+
+/**
+ * Values a search filter can take.
+ */
+export type Suggestions = { items: Array<string>, stamp: SearchStamp, };
 
 export type SyncState = "idle" | "running" | "error" | "offline";
 
@@ -2529,6 +2584,7 @@ export interface Commands {
   'room.ban': { params: MemberActionParams; result: null };
   'room.unban': { params: MemberActionParams; result: null };
   'room.setState': { params: SetStateParams; result: EventIdResult };
+  'room.finishEncryption': { params: RoomParams; result: null };
   'room.getState': { params: GetStateParams; result: Array<JsonValue> };
   'room.getStates': { params: GetStatesParams; result: Array<RoomStates> };
   'room.setTyping': { params: TypingParams; result: null };
@@ -2547,10 +2603,10 @@ export interface Commands {
   'room.stopMentions': { params: StopMentionsParams; result: null };
   'room.warm': { params: WarmParams; result: null };
   'search.messages': { params: SearchParams; result: SearchPage };
-  'search.count': { params: SearchFilter; result: number };
-  'search.suggest': { params: SuggestParams; result: Array<string> };
-  'search.emoji': { params: EmojiParams; result: Array<EmojiAlias> };
-  'search.message': { params: MessageParams; result: SearchHit | null };
+  'search.count': { params: SearchFilter; result: SearchTotal };
+  'search.suggest': { params: SuggestParams; result: Suggestions };
+  'search.emoji': { params: EmojiParams; result: EmojiAliases };
+  'search.message': { params: MessageParams; result: MessageHit };
   'search.pickRoom': { params: PickRoomParams; result: null };
   'search.forgetRoom': { params: ForgetRoomParams; result: null };
   'search.reset': { params: ResetIndexParams; result: null };
@@ -2672,6 +2728,7 @@ export const COMMANDS = {
   'room.ban': { scope: 'account' },
   'room.unban': { scope: 'account' },
   'room.setState': { scope: 'account' },
+  'room.finishEncryption': { scope: 'account' },
   'room.getState': { scope: 'account' },
   'room.getStates': { scope: 'account' },
   'room.setTyping': { scope: 'account' },

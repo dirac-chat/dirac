@@ -24,12 +24,14 @@ export type WorkerControl =
   | { t: 'updated' }
   | { t: 'blocked'; call?: boolean }
   // The account's search index was made again: a new index worker opens it.
-  | { t: 'index-wanted' };
+  | { t: 'index-wanted' }
+  // An index worker did not answer its account's end: the tab ends it.
+  | { t: 'index-let-go' };
 
 /** What an older worker tells newer ones while a call keeps it running. */
 export const WAITS_FOR_CALL = 'waitsForCall';
 
-const CONTROL = new Set(['fatal', 'updated', 'blocked', 'index-wanted']);
+const CONTROL = new Set(['fatal', 'updated', 'blocked', 'index-wanted', 'index-let-go']);
 
 export const isWorkerControl = (message: unknown): message is WorkerControl =>
   typeof message === 'object' &&
