@@ -194,46 +194,51 @@ fn text_emojis(text: &str, found: &mut Vec<EmojiUse>) {
     }
 }
 
-/// Adds each emoji in an HTML fragment, leaving out quotes, replies and
-/// code, which the user did not write or did not mean as emoji.
-fn html_emojis(node: &NodeRef, found: &mut Vec<EmojiUse>) {
-    match node.data() {
-        NodeData::Text(text) => text_emojis(&text.borrow(), found),
-        NodeData::Element(element) => {
-            let name = &*element.name.local;
-            if ["mx-reply", "blockquote", "pre", "code", "script", "style"].contains(&name) {
-                return;
-            }
-            if name == "img" {
-                let attrs = element.attrs.borrow();
-                let attr = |wanted: &str| {
-                    attrs
-                        .iter()
-                        .find(|a| &*a.name.local == wanted)
-                        .map(|a| a.value.to_string())
-                };
-                if attr("data-mx-emoticon").is_some()
-                    && let Some(src) = attr("src")
-                {
-                    let shortcode = attr("alt")
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| attr("title"));
-                    if let Some(used) = emoji_use(&src, shortcode.as_deref()) {
+/// Adds each emoji in an HTML fragment, in document order: those of its
+/// text and the custom emoji among its images. What a reply quotes, a
+/// quote, code, and what scripts and styles hold are not the user's words
+/// and are skipped whole.
+fn html_emojis(root: &NodeRef, found: &mut Vec<EmojiUse>) {
+    let mut to_visit = vec![root.clone()];
+    while let Some(node) = to_visit.pop() {
+        if let NodeData::Text(text) = node.data() {
+            text_emojis(&text.borrow(), found);
+            continue;
+        }
+        if let NodeData::Element(element) = node.data() {
+            match &*element.name.local {
+                "mx-reply" | "blockquote" | "pre" | "code" | "script" | "style" => continue,
+                "img" => {
+                    let attrs = element.attrs.borrow();
+                    let value = |name: &str| {
+                        attrs
+                            .iter()
+                            .find(|attr| &*attr.name.local == name)
+                            .map(|attr| attr.value.to_string())
+                    };
+                    if let Some(used) = custom_emoji(value) {
                         found.push(used);
                     }
+                    continue;
                 }
-                return;
-            }
-            for child in node.children() {
-                html_emojis(&child, found);
+                _ => {}
             }
         }
-        NodeData::Document | NodeData::Other => {
-            for child in node.children() {
-                html_emojis(&child, found);
-            }
-        }
+        // Last child first, so that the first is visited next.
+        let children: Vec<NodeRef> = node.children().collect();
+        to_visit.extend(children.into_iter().rev());
     }
+}
+
+/// The custom emoji an image is, by the attributes the Matrix spec gives
+/// one (`data-mx-emoticon`, its `mxc://` source), named by its alternative
+/// text or else its title.
+fn custom_emoji(value: impl Fn(&str) -> Option<String>) -> Option<EmojiUse> {
+    value("data-mx-emoticon")?;
+    let name = value("alt")
+        .filter(|alt| !alt.trim().is_empty())
+        .or_else(|| value("title"));
+    emoji_use(&value("src")?, name.as_deref())
 }
 
 /// The text of a plain body without the quote of a reply that older
@@ -415,123 +420,119 @@ fn compact(ops: &mut Vec<Op>, floor: &Floor, now: u64) -> Floor {
     floor
 }
 
-/// What the journals together say, as the emoji the user uses most.
-fn rank<'a>(ops: impl IntoIterator<Item = &'a Op>, now: u64) -> RecentEmoji {
-    // A change can be in two journals: count it once.
-    let mut unique: HashMap<&str, &Op> = HashMap::new();
-    for op in ops {
-        unique
-            .entry(op.id.as_str())
-            .and_modify(|kept| {
-                if op.at < kept.at {
-                    *kept = op;
-                }
-            })
-            .or_insert(op);
-    }
-    let mut ordered: Vec<&Op> = unique.into_values().collect();
-    ordered.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+/// What a source counts for once the changes so far are applied.
+#[derive(Default)]
+struct Counted {
+    /// Its emoji, each with how and when it was used.
+    uses: Vec<(EmojiUse, Kind, u64)>,
+    /// Whether a change says this device learned it when it was sent.
+    learned: bool,
+    /// For a message learned only by its edits: the emoji it showed before
+    /// them, which do not count while it keeps showing them.
+    shown_before: Option<HashSet<String>>,
+}
 
-    // What each source counts as now: emoji, how and when.
-    let mut sources: HashMap<&str, Vec<(EmojiUse, Kind, u64)>> = HashMap::new();
-    let mut learned: HashSet<&str> = HashSet::new();
-    let mut unlearned: HashMap<&str, HashSet<String>> = HashMap::new();
-    for op in ordered {
-        let source = op.source.as_str();
-        match &op.act {
+impl Counted {
+    fn apply(&mut self, act: &Act, at: u64) {
+        match act {
             Act::Add { kind, emojis } => {
-                learned.insert(source);
-                let uses = sources.entry(source).or_default();
+                self.learned = true;
+                self.shown_before = None;
                 for used in emojis {
-                    uses.retain(|(old, _, _)| old.key != used.key);
-                    uses.push((used.clone(), *kind, op.at));
+                    self.uses.retain(|(known, _, _)| known.key != used.key);
+                    self.uses.push((used.clone(), *kind, at));
                 }
             }
             Act::Edit { emojis, baseline } => {
-                let before = sources.remove(source).unwrap_or_default();
-                let not_counted = if learned.contains(source) {
+                let before = std::mem::take(&mut self.uses);
+                let not_new = if self.learned {
                     HashSet::new()
                 } else {
-                    unlearned
-                        .entry(source)
-                        .or_insert_with(|| baseline.iter().map(|u| u.key.clone()).collect())
+                    self.shown_before
+                        .get_or_insert_with(|| baseline.iter().map(|u| u.key.clone()).collect())
                         .clone()
                 };
-                let after = emojis
-                    .iter()
-                    .filter_map(|used| {
-                        before
-                            .iter()
-                            .find(|(old, _, _)| old.key == used.key)
-                            .cloned()
-                            .or_else(|| {
-                                (!not_counted.contains(&used.key))
-                                    .then(|| (used.clone(), Kind::Message, op.at))
-                            })
-                    })
-                    .collect();
-                // An emoji that leaves the message counts like any other once
-                // it comes back.
-                if !learned.contains(source) {
-                    let shown: HashSet<&str> = emojis.iter().map(|u| u.key.as_str()).collect();
-                    unlearned.insert(
-                        source,
-                        not_counted
-                            .into_iter()
-                            .filter(|key| shown.contains(key.as_str()))
-                            .collect(),
-                    );
+                for used in emojis {
+                    if let Some(kept) = before.iter().find(|(known, _, _)| known.key == used.key) {
+                        self.uses.push(kept.clone());
+                    } else if !not_new.contains(&used.key) {
+                        self.uses.push((used.clone(), Kind::Message, at));
+                    }
                 }
-                sources.insert(source, after);
+                // What the edit took out counts as new when it comes back.
+                if let Some(shown) = &mut self.shown_before {
+                    shown.retain(|key| emojis.iter().any(|used| &used.key == key));
+                }
             }
-            Act::Remove => {
-                sources.remove(source);
-            }
+            Act::Remove => self.uses.clear(),
         }
+    }
+}
+
+/// What the journals together say, as the emoji the user uses most: each
+/// source's emoji once its changes are applied in order, weighted by how
+/// they were used and halved every `HALF_LIFE_MS`.
+fn rank<'a>(ops: impl IntoIterator<Item = &'a Op>, now: u64) -> RecentEmoji {
+    // A change can be in two journals: the first copy of it counts.
+    let mut by_id: HashMap<&str, &Op> = HashMap::new();
+    for op in ops {
+        let first = by_id.entry(op.id.as_str()).or_insert(op);
+        if op.at < first.at {
+            *first = op;
+        }
+    }
+    let mut in_order: Vec<&Op> = by_id.into_values().collect();
+    in_order.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
+    let mut sources: HashMap<&str, Counted> = HashMap::new();
+    for op in in_order {
+        sources
+            .entry(op.source.as_str())
+            .or_default()
+            .apply(&op.act, op.at);
     }
 
-    struct Score {
-        used: EmojiUse,
+    #[derive(Clone)]
+    struct Tally {
+        shown: EmojiUse,
+        latest: u64,
         reaction: f64,
         message: f64,
-        last: u64,
     }
-    let mut scores: HashMap<String, Score> = HashMap::new();
-    for (used, kind, at) in sources.into_values().flatten() {
-        let decay = (-(now.saturating_sub(at) as f64) / HALF_LIFE_MS).exp2();
-        let (reaction, message) = kind.weights();
-        let score = scores.entry(used.key.clone()).or_insert_with(|| Score {
-            used: used.clone(),
+    let mut tallies: HashMap<String, Tally> = HashMap::new();
+    for (used, kind, at) in sources.into_values().flat_map(|counted| counted.uses) {
+        let weight = (-(now.saturating_sub(at) as f64) / HALF_LIFE_MS).exp2();
+        let (as_reaction, in_message) = kind.weights();
+        let tally = tallies.entry(used.key.clone()).or_insert(Tally {
+            shown: used.clone(),
+            latest: at,
             reaction: 0.0,
             message: 0.0,
-            last: 0,
         });
-        score.reaction += reaction * decay;
-        score.message += message * decay;
-        if at >= score.last {
-            // A custom emoji goes by the name it was used with last.
-            score.used = used;
-            score.last = at;
+        tally.reaction += as_reaction * weight;
+        tally.message += in_message * weight;
+        // A custom emoji is shown by the name it was used with last.
+        if at >= tally.latest {
+            tally.latest = at;
+            tally.shown = used;
         }
     }
-    let scores: Vec<Score> = scores.into_values().collect();
-    let listed = |value: fn(&Score) -> f64| {
-        let mut sorted: Vec<&Score> = scores.iter().collect();
-        sorted.sort_by(|a, b| {
-            value(b)
-                .total_cmp(&value(a))
-                .then_with(|| b.last.cmp(&a.last))
-                .then_with(|| a.used.key.cmp(&b.used.key))
+    let top = |score: fn(&Tally) -> f64| -> Vec<EmojiUse> {
+        let mut ordered: Vec<&Tally> = tallies.values().collect();
+        ordered.sort_by(|a, b| {
+            score(b)
+                .total_cmp(&score(a))
+                .then(b.latest.cmp(&a.latest))
+                .then_with(|| a.shown.key.cmp(&b.shown.key))
         });
-        sorted
+        ordered.truncate(LISTED);
+        ordered
             .into_iter()
-            .take(LISTED)
-            .map(|score| score.used.clone())
+            .map(|tally| tally.shown.clone())
             .collect()
     };
     RecentEmoji {
-        reaction: listed(|s| s.reaction),
-        message: listed(|s| s.message),
+        reaction: top(|tally| tally.reaction),
+        message: top(|tally| tally.message),
     }
 }
 
