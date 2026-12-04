@@ -1047,6 +1047,13 @@ const run = async (page) => {
   await openMain();
   done.encryptedPollPermission = true;
 
+  // Wait for Workshop to finish opening and return to the newest messages
+  // before composing a notice that we need to see and edit in the timeline.
+  await page.getByTestId('room-title').getByText('Workshop', { exact: true }).waitFor(PATIENCE);
+  await remotePollRow.waitFor(PATIENCE);
+  const jumpToLatest = page.getByText('Jump to Latest', { exact: true });
+  if (await jumpToLatest.isVisible()) await jumpToLatest.click(PATIENCE);
+
   // The user's own notices are edited like their other messages, mention
   // and formatting included.
   const friendName = friend.userId.slice(1).split(':')[0];
