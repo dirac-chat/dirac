@@ -165,6 +165,12 @@ pub struct Verification {
     /// and another device may have answered first. Asking again starts over.
     #[serde(default)]
     pub crossed: bool,
+    /// For a request this device sent to one device of the account, with
+    /// `crypto.requestDeviceVerification`: that device, which asking again
+    /// asks again, and no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub asked_device: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -181,7 +187,8 @@ pub struct RequestVerificationParams {
     #[serde(default)]
     pub can_scan: bool,
     /// The verification the UI shows, which the new request replaces: it is
-    /// cancelled if it is still under way, and no other is.
+    /// cancelled if it is still under way, and no other is. Fails
+    /// `not_found`, asking nothing, when another one is under way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub replaces: Option<String>,

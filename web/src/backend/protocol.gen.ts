@@ -1331,7 +1331,8 @@ export type RequestVerificationParams = {
 canScan: boolean,
 /**
  * The verification the UI shows, which the new request replaces: it is
- * cancelled if it is still under way, and no other is.
+ * cancelled if it is still under way, and no other is. Fails
+ * `not_found`, asking nothing, when another one is under way.
  */
 replaces?: string, };
 
@@ -2312,7 +2313,13 @@ endedElsewhere?: EndedElsewhere,
  * crossed, as when two of the other side's devices answered at once,
  * and another device may have answered first. Asking again starts over.
  */
-crossed: boolean, };
+crossed: boolean,
+/**
+ * For a request this device sent to one device of the account, with
+ * `crypto.requestDeviceVerification`: that device, which asking again
+ * asks again, and no other.
+ */
+askedDevice?: string, };
 
 /**
  * One of the seven emoji both devices show.

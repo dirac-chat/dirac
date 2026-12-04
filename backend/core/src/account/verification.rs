@@ -207,6 +207,49 @@ impl Shown {
     }
 }
 
+/// Whether two requests are the same verification: the same flow ID, from
+/// the same user, through the same room or none. A flow ID alone is chosen by
+/// whoever asked.
+fn same_flow(a: &VerificationRequest, b: &VerificationRequest) -> bool {
+    a.flow_id() == b.flow_id()
+        && a.other_user_id() == b.other_user_id()
+        && a.room_id() == b.room_id()
+}
+
+/// A verification as `same_flow` tells it apart.
+type FlowKey = (String, OwnedUserId, Option<OwnedRoomId>);
+
+fn flow_key(request: &VerificationRequest) -> FlowKey {
+    (
+        request.flow_id().to_owned(),
+        request.other_user_id().to_owned(),
+        request.room_id().map(ToOwned::to_owned),
+    )
+}
+
+/// The verifications followed so far, for as long as they could be answered:
+/// a flow ID names one of them only, so that the commands and the UIs, which
+/// name a verification by its flow ID, never act on another one that took
+/// the same ID, from another user or through another room.
+struct FlowIds(Remembered<FlowKey>);
+
+impl FlowIds {
+    /// Takes the flow ID of `key` for it, unless another verification has
+    /// it. Says whether it is the key's.
+    fn claim(&mut self, key: FlowKey) -> bool {
+        if self
+            .0
+            .current()
+            .iter()
+            .any(|known| known.0 == key.0 && *known != key)
+        {
+            return false;
+        }
+        self.0.insert(key, now() + REQUEST_LIFETIME);
+        true
+    }
+}
+
 /// When a request was sent, in milliseconds since the epoch, if its event
 /// says.
 fn sent_at(request: &VerificationRequest) -> Option<u64> {
@@ -505,6 +548,8 @@ pub(crate) struct Verifications {
     look_again: Mutex<Remembered<OwnedRoomId>>,
     /// The requests from others shown so far, see `Shown`.
     shown: Mutex<Shown>,
+    /// See `FlowIds`.
+    flow_ids: Mutex<FlowIds>,
     /// The in-room requests from other users whose answers were read when
     /// they were taken in, by room and event ID, for as long as they could be
     /// answered, see `read_answers_once`.
@@ -522,6 +567,7 @@ impl Verifications {
             requests_handed: Mutex::new(Remembered::new()),
             look_again: Mutex::new(Remembered::new()),
             shown: Mutex::new(Shown(Remembered::new())),
+            flow_ids: Mutex::new(FlowIds(Remembered::new())),
             answers_read: Mutex::new(Remembered::new()),
         })
     }
@@ -924,12 +970,23 @@ impl Verifications {
     /// Makes a request the account's verification and reports on it until
     /// it is over.
     fn follow(self: &Arc<Self>, request: VerificationRequest, incoming: bool, can_scan: bool) {
-        self.follow_from(request, incoming, can_scan, false);
+        self.follow_from(request, incoming, can_scan, false, None);
     }
 
     /// `follow` for a request the SDK announced, see `Shown::admit`.
     fn follow_announced_request(self: &Arc<Self>, request: VerificationRequest) {
-        self.follow_from(request, true, false, true);
+        self.follow_from(request, true, false, true, None);
+    }
+
+    /// `follow` for a request this device sent to one other device of the
+    /// account, `asked`.
+    fn follow_sent_to(
+        self: &Arc<Self>,
+        request: VerificationRequest,
+        can_scan: bool,
+        asked: OwnedDeviceId,
+    ) {
+        self.follow_from(request, false, can_scan, false, Some(asked));
     }
 
     fn follow_from(
@@ -938,6 +995,7 @@ impl Verifications {
         incoming: bool,
         can_scan: bool,
         announced: bool,
+        asked_device: Option<OwnedDeviceId>,
     ) {
         // Another device of the account may have answered it already, which
         // ends it in the SDK, whether it is shown here or not, also while the
@@ -952,12 +1010,20 @@ impl Verifications {
             if incoming && flow.as_ref().is_some_and(Flow::engaged) {
                 return;
             }
+            // A flow ID another verification has is not taken for this one.
+            if !self.flow_ids.lock().unwrap().claim(flow_key(&request)) {
+                tracing::warn!(
+                    flow_id = request.flow_id(),
+                    "a verification came with the flow ID of another one; ignoring it"
+                );
+                return;
+            }
             // The sync and the look through a joined room's latest events
             // can both bring the same request; it is followed once.
             if incoming
                 && flow
                     .as_ref()
-                    .is_some_and(|flow| flow.request.flow_id() == request.flow_id())
+                    .is_some_and(|flow| same_flow(&flow.request, &request))
             {
                 return;
             }
@@ -1027,6 +1093,7 @@ impl Verifications {
                 device_verified: false,
                 ended_elsewhere: None,
                 crossed: false,
+                asked_device: asked_device.map(|device| device.to_string()),
             }));
         }
         if let Some(room_id) = request.room_id() {
@@ -1045,14 +1112,14 @@ impl Verifications {
                     VerificationRequestState::Requested {
                         other_device_data, ..
                     } => {
-                        this.update_unless_ended(request.flow_id(), |v| {
+                        this.update_unless_ended(&request, |v| {
                             other_device!(v, &other_device_data)
                         });
                     }
                     VerificationRequestState::Ready {
                         other_device_data, ..
                     } => {
-                        this.update_unless_ended(request.flow_id(), |v| {
+                        this.update_unless_ended(&request, |v| {
                             other_device!(v, &other_device_data);
                             v.phase = VerificationPhase::Ready;
                         });
@@ -1150,10 +1217,10 @@ impl Verifications {
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|flow| flow.request.flow_id() == request.flow_id() && flow.can_scan);
+            .is_some_and(|flow| same_flow(&flow.request, request) && flow.can_scan);
         let theirs = request.their_supported_methods().unwrap_or_default();
         let scan = can_scan && theirs.contains(&VerificationMethod::QrCodeShowV1);
-        self.update_unless_ended(request.flow_id(), |v| v.can_scan = scan);
+        self.update_unless_ended(request, |v| v.can_scan = scan);
         if !theirs.contains(&VerificationMethod::QrCodeScanV1) {
             return scan;
         }
@@ -1173,10 +1240,7 @@ impl Verifications {
         let Ok(key) = qr.to_bytes() else { return };
         {
             let mut flow = self.flow.lock().unwrap();
-            let Some(flow) = flow
-                .as_mut()
-                .filter(|f| f.request.flow_id() == request.flow_id())
-            else {
+            let Some(flow) = flow.as_mut().filter(|f| same_flow(&f.request, request)) else {
                 return;
             };
             if flow.qr.as_ref().is_some_and(|(known, _)| *known == key) {
@@ -1275,7 +1339,7 @@ impl Verifications {
     ) -> bool {
         let flow = self.flow.lock().unwrap();
         let current = flow.as_ref().is_some_and(|flow| {
-            flow.request.flow_id() == request.flow_id()
+            same_flow(&flow.request, request)
                 && flow.sas.is_none()
                 && flow.qr.as_ref().is_some_and(|(known, _)| known == key)
         });
@@ -1290,7 +1354,7 @@ impl Verifications {
             // The code goes under the lock that showing it takes.
             let mut flow = self.flow.lock().unwrap();
             if let Some(flow) = flow.as_mut()
-                && flow.request.flow_id() == request.flow_id()
+                && same_flow(&flow.request, request)
             {
                 flow.sas = Some(sas.clone());
                 flow.qr = None;
@@ -1364,7 +1428,7 @@ impl Verifications {
             let mut flow = self.flow.lock().unwrap();
             match flow
                 .as_mut()
-                .filter(|flow| flow.request.flow_id() == request.flow_id())
+                .filter(|flow| same_flow(&flow.request, request))
             {
                 Some(flow) if !flow.vouching => {
                     let verified = flow.verified(request.other_user_id());
@@ -1432,7 +1496,12 @@ impl Verifications {
     /// cancelled. The request, the comparison and the QR code each call this
     /// when they end, and say the same.
     fn ended(&self, request: &VerificationRequest, info: &CancelInfo) -> bool {
-        let elsewhere = request.ended_elsewhere();
+        // Read with the end itself, under the request's lock; an end of the
+        // method alone does not carry it.
+        let elsewhere = info
+            .ended_elsewhere()
+            .cloned()
+            .or_else(|| request.ended_elsewhere());
         self.update(request, |v| {
             unless_ended(v, |v| match elsewhere {
                 Some(elsewhere) => ended_elsewhere(v, &elsewhere),
@@ -1444,7 +1513,7 @@ impl Verifications {
     /// Lets the room a verification went through go, once it is over.
     fn release_room(&self, request: &VerificationRequest) {
         if let Some(flow) = self.flow.lock().unwrap().as_mut()
-            && flow.request.flow_id() == request.flow_id()
+            && same_flow(&flow.request, request)
         {
             flow.room = None;
         }
@@ -1457,27 +1526,29 @@ impl Verifications {
         request: &VerificationRequest,
         change: impl FnOnce(&mut Verification),
     ) -> bool {
-        self.update_flow(request.flow_id(), change)
-    }
-
-    /// The same as `update`, by flow ID, unless the UIs were told that the
-    /// verification ended: a state of the request read before an end said
-    /// here, such as another device of the account taking it up, is shown
-    /// only after it, and never takes the end back.
-    fn update_unless_ended(&self, flow_id: &str, change: impl FnOnce(&mut Verification)) -> bool {
-        self.update_flow(flow_id, |v| unless_ended(v, change))
-    }
-
-    /// The same as `update`, by flow ID.
-    fn update_flow(&self, flow_id: &str, change: impl FnOnce(&mut Verification)) -> bool {
         self.state.send_if_modified(|state| match state {
-            Some(verification) if verification.flow_id == flow_id => {
+            Some(verification)
+                if verification.flow_id == request.flow_id()
+                    && verification.other_user_id == request.other_user_id().as_str() =>
+            {
                 let before = verification.clone();
                 change(verification);
                 *verification != before
             }
             _ => false,
         })
+    }
+
+    /// The same as `update`, unless the UIs were told that the verification
+    /// ended: a state of the request read before an end said here, such as
+    /// another device of the account taking it up, is shown only after it,
+    /// and never takes the end back.
+    fn update_unless_ended(
+        &self,
+        request: &VerificationRequest,
+        change: impl FnOnce(&mut Verification),
+    ) -> bool {
+        self.update(request, |v| unless_ended(v, change))
     }
 
     /// The handles of a verification, read under the lock, with a change to
@@ -1595,7 +1666,8 @@ impl Active {
             })?
             .ok_or_else(|| BackendError::not_found("the account has no identity to verify with"))?;
 
-        self.give_up_verification(params.replaces.as_deref()).await;
+        self.give_up_verification(params.replaces.as_deref())
+            .await?;
         let request = identity
             .request_verification_with_methods(methods(params.can_scan))
             .await
@@ -1607,22 +1679,32 @@ impl Active {
     }
 
     /// Asking again gives up on the verification the UI showed, `replaces`,
-    /// if it is still the one under way, and on no other.
-    async fn give_up_verification(&self, replaces: Option<&str>) {
+    /// if it is still the one under way, and on no other. Fails `not_found`
+    /// when another one is under way: the UI showed an older one, and the
+    /// new request would push the current one aside while it goes on.
+    async fn give_up_verification(&self, replaces: Option<&str>) -> Result<()> {
         let Some(replaces) = replaces else {
-            return;
+            return Ok(());
         };
-        let previous = self
-            .verifications
-            .flow
-            .lock()
-            .unwrap()
-            .as_ref()
-            .filter(|flow| !flow.over() && flow.request.flow_id() == replaces)
-            .map(|flow| flow.request.clone());
+        let previous = {
+            let flow = self.verifications.flow.lock().unwrap();
+            match flow.as_ref().filter(|flow| !flow.over()) {
+                Some(flow) if flow.request.flow_id() == replaces => Some(flow.request.clone()),
+                Some(_) => {
+                    return Err(BackendError::not_found(
+                        "another verification is under way now",
+                    ));
+                }
+                None => None,
+            }
+        };
         if let Some(previous) = previous {
-            let _ = previous.cancel().await;
+            previous
+                .cancel()
+                .await
+                .context("cancelling the verification asked again")?;
         }
+        Ok(())
     }
 
     fn other_user(&self, user_id: &str) -> Result<OwnedUserId> {
@@ -1651,7 +1733,8 @@ impl Active {
             .await
             .context("fetching the user's keys")?
             .ok_or_else(|| BackendError::not_found("the user has no identity to verify"))?;
-        self.give_up_verification(params.replaces.as_deref()).await;
+        self.give_up_verification(params.replaces.as_deref())
+            .await?;
         let request = identity
             .request_verification_with_methods(methods(params.can_scan))
             .await
@@ -1678,12 +1761,14 @@ impl Active {
             .await
             .map_err(|error| BackendError::internal(format!("reading the device: {error}")))?
             .ok_or_else(|| BackendError::not_found("the device has no encryption keys"))?;
-        self.give_up_verification(params.replaces.as_deref()).await;
+        self.give_up_verification(params.replaces.as_deref())
+            .await?;
         let request = device
             .request_verification_with_methods(methods(params.can_scan))
             .await
             .map_err(|error| BackendError::internal(format!("asking the device: {error}")))?;
-        self.verifications.follow(request, false, params.can_scan);
+        self.verifications
+            .follow_sent_to(request, params.can_scan, device_id);
         Ok(())
     }
 
@@ -1834,9 +1919,15 @@ impl Active {
             Err(matrix_sdk::Error::QrCodeScanError(error)) => Err(BackendError::bad_request(
                 format!("not this verification's code: {error}"),
             )),
-            Err(error) => Err(BackendError::internal(format!(
-                "answering the code: {error}"
-            ))),
+            Err(error) => {
+                // The code was taken here, but the other side was not told:
+                // it would wait for an answer that never comes. The
+                // verification ends rather than show the code as right.
+                if let Err(error) = handles.request.cancel().await {
+                    tracing::debug!(%error, "could not cancel a verification whose answer failed");
+                }
+                Err(error).context("answering the code")
+            }
         }
     }
 
@@ -1958,6 +2049,7 @@ mod tests {
             device_verified: false,
             ended_elsewhere: None,
             crossed: false,
+            asked_device: None,
         };
         let ready = |v: &mut Verification| {
             v.phase = VerificationPhase::Ready;
@@ -2087,6 +2179,7 @@ mod tests {
             device_verified: false,
             ended_elsewhere: None,
             crossed: false,
+            asked_device: None,
         }
     }
 
