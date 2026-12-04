@@ -559,6 +559,7 @@ impl LinuxNotifications {
             }
             invites_before > 0 && known.invites() == 0
         };
+        self.announced.notify_waiters();
         if !settled.is_empty() {
             self.close(app, |key| {
                 matches!(key, Key::Room { account: a, room_id } if a == account && settled.contains(room_id))
@@ -595,28 +596,19 @@ impl LinuxNotifications {
         if !self.enabled.load(Ordering::SeqCst) {
             return Err("notifications are off".to_owned());
         }
-        let deadline = Instant::now() + ANNOUNCEMENT_PATIENCE;
-        let (notification, room_name) = loop {
-            let waiting = self.announced.notified();
-            {
-                let known = self.known.lock().unwrap();
-                if let Some(known) = known.accounts.get(account) {
-                    if let Some(notification) = known
-                        .recent
-                        .iter()
-                        .rev()
-                        .find(|n| n.event_id == event_id && n.room_id == room_id)
-                    {
-                        let name = known.rooms.get(room_id).map(|room| room.name.clone());
-                        break (notification.clone(), name);
-                    }
-                }
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() || tokio::time::timeout(left, waiting).await.is_err() {
-                return Err("the backend announced no such event".to_owned());
-            }
-        };
+        let (notification, room_name) = wait_for_announcement(&self.announced, || {
+            let known = self.known.lock().unwrap();
+            let known = known.accounts.get(account)?;
+            let notification = known
+                .recent
+                .iter()
+                .rev()
+                .find(|n| n.event_id == event_id && n.room_id == room_id)?;
+            let name = known.rooms.get(room_id).map(|room| room.name.clone());
+            Some((notification.clone(), name))
+        })
+        .await
+        .ok_or_else(|| "the backend announced no such event".to_owned())?;
         let title = room_name.unwrap_or_else(|| "Dirac".to_owned());
         self.show(
             app,
@@ -635,17 +627,13 @@ impl LinuxNotifications {
         if !self.enabled.load(Ordering::SeqCst) {
             return Err("notifications are off".to_owned());
         }
-        let new = self
-            .known
-            .lock()
-            .unwrap()
-            .accounts
-            .get(account)
-            .map(AccountKnown::new_invites)
-            .unwrap_or_default();
-        if new.is_empty() {
-            return Err("the account has no new invitations".to_owned());
-        }
+        let new = wait_for_announcement(&self.announced, || {
+            let known = self.known.lock().unwrap();
+            let new = known.accounts.get(account)?.new_invites();
+            (!new.is_empty()).then_some(new)
+        })
+        .await
+        .ok_or_else(|| "the account has no new invitations".to_owned())?;
         self.show(
             app,
             Key::Invites {
@@ -899,6 +887,22 @@ impl LinuxNotifications {
     }
 }
 
+/// The page and the native notification handler receive separate streams.
+async fn wait_for_announcement<T>(
+    announced: &tokio::sync::Notify,
+    lookup: impl Fn() -> Option<T>,
+) -> Option<T> {
+    let deadline = Instant::now() + ANNOUNCEMENT_PATIENCE;
+    loop {
+        let waiting = announced.notified();
+        if let Some(value) = lookup() {
+            return Some(value);
+        }
+        let left = deadline.checked_duration_since(Instant::now())?;
+        tokio::time::timeout(left, waiting).await.ok()?;
+    }
+}
+
 /// Follows the server's signals for every notification: clicks, the
 /// activation tokens that come with them, and closes.
 async fn listen(app: AppHandle, mut signals: zbus::MessageStream) {
@@ -1050,6 +1054,30 @@ mod tests {
         assert!(live.use_daemon(&second));
         assert_eq!(live.replaces(&key), None);
         assert!(live.ids().is_empty());
+    }
+
+    #[test]
+    fn an_invite_request_can_arrive_before_the_native_rooms_update() {
+        tauri::async_runtime::block_on(async {
+            let announced = tokio::sync::Notify::new();
+            let known = Mutex::new(AccountKnown::default());
+            let lookup = || {
+                let new = known.lock().unwrap().new_invites();
+                (!new.is_empty()).then_some(new)
+            };
+            let waiting = wait_for_announcement(&announced, lookup);
+            tokio::pin!(waiting);
+            assert!(futures_util::poll!(&mut waiting).is_pending());
+            known.lock().unwrap().rooms.insert(
+                "!invite".into(),
+                RoomKnown {
+                    invited: true,
+                    ..RoomKnown::default()
+                },
+            );
+            announced.notify_waiters();
+            assert_eq!(waiting.await, Some(vec!["!invite".to_owned()]));
+        });
     }
 
     #[test]
