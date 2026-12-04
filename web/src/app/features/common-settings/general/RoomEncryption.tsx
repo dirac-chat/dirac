@@ -48,7 +48,8 @@ export function RoomEncryption({ permissions }: RoomEncryptionProps) {
   const [prompt, setPrompt] = useState(false);
 
   const handleEnable = () => {
-    enable();
+    // A failure shows below the button.
+    enable().catch(() => undefined);
     setPrompt(false);
   };
 

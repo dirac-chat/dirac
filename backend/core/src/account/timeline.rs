@@ -14,11 +14,11 @@ use dirac_protocol::{
     BackendError, ErrorCode, Json, ListOp, UserRef,
     notifications::Matched,
     timeline::{
-        Cancelled, Change, Direction, EditParams, Embedded, EventBody, EventItem, EventParams,
-        EventSummary, Focus, InReplyTo, ItemParams, MarkReadParams, PaginateParams, Paginated,
-        PollAnswer, PollState, PollVotes, Progress, ReactParams, ReactionGroup, ReactionSender,
-        Receipt, RedactParams, SendAttachmentParams, SendParams, SendState, Sent, Shield,
-        ThreadSummary, TimelineItem, TimelineParams, VirtualItem,
+        Cancelled, Change, Direction, EditParams, Embedded, EncryptionHold, EventBody, EventItem,
+        EventParams, EventSummary, Focus, InReplyTo, ItemParams, MarkReadParams, PaginateParams,
+        Paginated, PollAnswer, PollState, PollVotes, Progress, ReactParams, ReactionGroup,
+        ReactionSender, Receipt, RedactParams, SendAttachmentParams, SendParams, SendState, Sent,
+        Shield, ThreadSummary, TimelineItem, TimelineParams, VirtualItem,
     },
 };
 use eyeball::SharedObservable;
@@ -565,6 +565,7 @@ impl Active {
                 recoverable: *is_recoverable,
                 error: error.to_string(),
                 too_large: too_large(error),
+                encryption_hold: encryption_hold(error),
             },
             EventSendState::Sent { .. } => SendState::Sent,
         });
@@ -1619,6 +1620,20 @@ fn too_large(error: &matrix_sdk::Error) -> bool {
     error.as_client_api_error().is_some_and(|error| {
         error.status_code.as_u16() == 413 || error.error_kind() == Some(&ErrorKind::TooLarge)
     })
+}
+
+/// Why a send was held back from a room not known as encrypted, if it was.
+fn encryption_hold(error: &matrix_sdk::Error) -> Option<EncryptionHold> {
+    use matrix_sdk::EncryptionHold as Held;
+    match error {
+        matrix_sdk::Error::EncryptionHeld(hold) => Some(match hold {
+            Held::Storage => EncryptionHold::Storage,
+            Held::Finishing => EncryptionHold::Finishing,
+            Held::NotOn => EncryptionHold::NotOn,
+            Held::Refused => EncryptionHold::Refused,
+        }),
+        _ => None,
+    }
 }
 
 fn attachment_config(

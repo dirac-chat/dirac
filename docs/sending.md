@@ -92,6 +92,40 @@ The journal is the page's record of what the user asked to send, until the backe
 - An entry is lost on a restart if it had not been written down yet: the write starts when the user presses send, and the composer is cleared before it is committed.
 - A record holds the plaintext of files bound for encrypted rooms, as the SDK's own stores do for queued uploads.
 
+## Encrypted or in the clear
+
+What leaves for a room goes encrypted whenever the room reads as encrypted. It goes in the clear only when the homeserver itself answered, since this run started, that the room has no encryption (a 404 with `M_NOT_FOUND` for its `m.room.encryption` state event), and this client does not expect the room to be encrypted. In every other case the send is refused: the message stays in the send queue, and the queue tries it again by itself after 5, 10, 30 and then every 60 seconds, unless the refusal needs the user (below). This holds at the moment the client decides; a homeserver or another member can change the room after it. The decision is the fork's `Room::encryption_state_for_sending` (`crates/matrix-sdk/src/room/mod.rs`); the expectations are `Client::expect_room_encryption` and its neighbors (`crates/matrix-sdk/src/client/encryption_guards.rs`).
+
+- A room is expected to be encrypted when this client created it with encryption (`room.create`, and the SDK's `create_room` and `create_dm`, which the verification of another user uses) or turned encryption on (`setState` of `m.room.encryption` with the empty state key, `Room::enable_encryption`), until its encryption event is known here. An `m.room.encryption` event with another state key is not the room's encryption and is not waited on.
+- The state store keeps one record per room (`dirac.room_encryption.<room ID>`): expected, or an encryption write with the content it was begun with, written before the write is sent (nothing is sent if the store cannot keep it). A record that cannot be decoded holds that room alone; a store that cannot be read holds every room until it can, with "this device's storage cannot be read", and the queue retries.
+- An encrypted creation is kept in the store (`dirac.encrypted_creates`, with the rooms the client knew when it started) before its request goes, and nothing is created if the store cannot keep it. The room's own record replaces it once the room is known; if writing that record fails, the creation stays, and after a restart a room this account created that the client did not know before is held until it is known as encrypted. A creation refused by the homeserver is forgotten; one that failed otherwise may have made a room and stays.
+- While an encrypted room is being created, a send into a room this client did not know when the creation started waits until the creation returns, up to 20 seconds. The verification request to another user goes into a direct chat it just created only once that room is known as encrypted.
+- An older version kept one list of expected rooms (`dirac.expected_room_encryption`). It is taken over at the first send: each room gets a record of its own, as "encryption was being turned on", and the list goes. If the list, or the list of creations, cannot be decoded, the rooms with something in the send queue get that record, so that what was queued never goes in the clear, and the value goes.
+- A send that decided to go in the clear reads the room and the expectations again before it goes, and decides again if anything changed meanwhile.
+- "Not found" counts only with HTTP 404. Asking the homeserver drops any earlier "not encrypted" before the answer arrives: only a valid 404 to this question gives it back, never an answer that fails on its way or one whose content cannot be read. Any failure of the lookup, and no answer within 20 seconds, refuses the send in a way the queue retries.
+- Seeing a room's encryption ends what was expected of it, and drops what the homeserver said of it before under the same lock, so that a send that read the room just before its encryption arrived cannot pair that with the emptied expectations.
+
+When turning encryption on was cut off (Dirac closed during the write, or its answer was lost), the room keeps its write record. The next send asks the homeserver: if the room is encrypted, the message goes encrypted; if the homeserver says it is not, the send writes the encryption again with the content the user asked for, which the user authorized when they began it, and then goes encrypted. Meanwhile the message shows "turning on encryption in this room" and the queue retries. If the homeserver refuses that write, the message shows "only a room administrator can turn on encryption in this room"; a refusal then says nothing about the first write, so the room stays held.
+
+A room held without a write Dirac can finish by itself (a record that cannot be read, a record taken over from the older list, a creation that may have made it) shows "encryption was being turned on in this room and is not on" on the message. Its actions are **Finish enabling encryption** (`room.finishEncryption`: turns encryption on with the default settings, then retries the message), **Move to an encrypted room** (text messages: the text goes into the composer of an encrypted room the user picks, to review and send there, and the held message is removed), and Delete. Nothing in these paths sends the message in the clear. v1.9.x held nothing for this.
+
+Sent in the clear by design:
+
+- The reason of a deletion. Matrix has no encrypted redactions, and v1.9.x sent it in the clear too. This covers deleting a message from its menu and `/delete ... -r <reason>`, which sends its redactions through `raw.request`.
+- Reactions: their key and the event they react to. The SDK sends them so, and v1.9.x did the same.
+- State events, such as the room's name and topic.
+- `raw.request` forwards a request as it is given; only the backend's own sends go through the decision.
+
+Windows that remain:
+
+- The homeserver's "not encrypted" has no time limit. It holds until the account's membership changes, the room's encryption event arrives, Dirac restarts, or an encryption write or creation of this client that may have taken effect drops it. If another member turns encryption on after that answer, messages go in the clear until the sync brings the event. A lookup right after joining could answer "not found" before the homeserver has the room's state; this was not seen on Synapse, Tuwunel or Continuwuity.
+- A store that lost both the room's state and the expectations asks the homeserver again, as for any room.
+- What was decided is what goes: an HTTP retry of the same request (up to three tries) sends the same body, even if encryption was turned on meanwhile. A new attempt of the queue decides again.
+- A creation that may have made a room holds rooms this account created that the client did not know when it started, until one of them is known as encrypted. A room created unencrypted by this client afterwards is not held by it; one created unencrypted from another device meanwhile is, and shows Finish enabling encryption.
+- An older list that cannot be decoded identifies no room: a room with nothing queued then is decided as usual from then on, also if a write of its encryption was cut off before.
+- Offline, or with a homeserver that keeps failing the lookup, messages wait with Retry; queued messages older than seven days are dropped at the next start. A file sent directly, outside the queue, fails with an error instead.
+- The SDK's widget driver sends a delayed message event as it is given; Dirac's call policy allows only the delayed leave of the device. The widget driver's redaction leaves out the reason.
+
 ## After a reload or restart
 
 - At start the outbox takes up the records left by an earlier run of the session, oldest first, and prepares and hands over what is left under the same transaction IDs. Nothing of the room is sent until it has, so that nothing overtakes those messages.

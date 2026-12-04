@@ -330,6 +330,12 @@ export type EnableRecoveryParams = {
 passphrase?: string, };
 
 /**
+ * Why a message is held back from a room that is not known as encrypted
+ * (see `SendState::Failed`).
+ */
+export type EncryptionHold = "storage" | "finishing" | "notOn" | "refused";
+
+/**
  * What another device of the account did with a request this device
  * showed, which ended it here.
  */
@@ -1789,7 +1795,13 @@ export type SendState = { "t": "pending", progress?: Progress, } | { "t": "faile
 /**
  * The homeserver refused a file as larger than it takes.
  */
-tooLarge: boolean, } | { "t": "sent" };
+tooLarge: boolean,
+/**
+ * Held because the room is not known as encrypted while this
+ * device was turning encryption on in it, or creating it encrypted:
+ * nothing was sent.
+ */
+encryptionHold?: EncryptionHold, } | { "t": "sent" };
 
 export type Sent = {
 /**
@@ -2368,6 +2380,7 @@ export interface Commands {
   'room.ban': { params: MemberActionParams; result: null };
   'room.unban': { params: MemberActionParams; result: null };
   'room.setState': { params: SetStateParams; result: EventIdResult };
+  'room.finishEncryption': { params: RoomParams; result: null };
   'room.getState': { params: GetStateParams; result: Array<JsonValue> };
   'room.setTyping': { params: TypingParams; result: null };
   'room.via': { params: RoomParams; result: Array<string> };
@@ -2504,6 +2517,7 @@ export const COMMANDS = {
   'room.ban': { scope: 'account' },
   'room.unban': { scope: 'account' },
   'room.setState': { scope: 'account' },
+  'room.finishEncryption': { scope: 'account' },
   'room.getState': { scope: 'account' },
   'room.setTyping': { scope: 'account' },
   'room.via': { scope: 'account' },

@@ -8,7 +8,8 @@
 // unencrypted, and its message must show while it waits; one is turned
 // encrypted in its settings after a message went out unencrypted; in one the
 // homeserver fails to answer whether it is encrypted, and the message must
-// stay with Retry until it can. Needs a homeserver and an account; see the
+// stay with Retry until it can; in one turning encryption on is cut off, and
+// the message must wait until it is on. Needs a homeserver and an account; see the
 // README. ROUNDS sets how many rooms of the first two kinds (2 by default).
 
 /* eslint-disable no-await-in-loop, no-restricted-syntax -- one room after another, as a user makes them */
@@ -117,16 +118,31 @@ const run = async (context, page) => {
   // it fails to answer for.
   const calledPlain = new Set();
   const failing = new Set();
+  // Rooms whose writes of their encryption are lost on the way ('lose') or
+  // refused ('refuse').
+  const writes = new Map();
   await context.route(
     (url) => url.pathname.includes(`/state/${ENCRYPTION}`),
     async (route) => {
       const roomId = decodeURIComponent(
         new URL(route.request().url()).pathname.match(/\/rooms\/([^/]+)\/state\//)[1]
       );
+      if (route.request().method() === 'PUT') {
+        const write = writes.get(roomId);
+        if (write === 'lose') await route.abort();
+        else if (write === 'refuse') {
+          await route.fulfill({
+            status: 403,
+            json: { errcode: 'M_FORBIDDEN', error: 'You may not.' },
+          });
+        } else await route.fallback();
+        return;
+      }
       if (failing.has(roomId)) {
+        // A refusal, which the queue used to take as final.
         await route.fulfill({
-          status: 500,
-          json: { errcode: 'M_UNKNOWN', error: 'Internal server error.' },
+          status: 403,
+          json: { errcode: 'M_FORBIDDEN', error: 'You may not.' },
         });
         return;
       }
@@ -255,9 +271,9 @@ const run = async (context, page) => {
     release();
   }
 
-  // Made by another client, and the homeserver fails to answer whether it is
-  // encrypted: the message stays, failed with Retry, and nothing goes out
-  // until it can answer.
+  // Made by another client, and the homeserver refuses to answer whether it
+  // is encrypted: the message stays with Retry, nothing goes out until it
+  // answers, and then the message goes by itself, with nothing clicked.
   {
     const name = `Sealed unanswered ${Date.now().toString(36)}`;
     const roomId = await me.createRoom({
@@ -284,8 +300,15 @@ const run = async (context, page) => {
       'a message went out before the homeserver answered for its room'
     );
     failing.delete(roomId);
-    // The app also tries again by itself after a few seconds.
-    await retry.click({ timeout: 5000 }).catch(() => {});
+    // Retry is never clicked: the queue tries again by itself, 5, 10, then
+    // 30 seconds after each failure.
+    await eventually(
+      () =>
+        sends.some(
+          (sent) => sent.roomId === roomId && sent.type === 'm.room.encrypted' && sent.eventId
+        ),
+      { timeout: 120_000 }
+    );
     await retry.waitFor({ state: 'hidden', ...PATIENCE });
   }
 
@@ -319,6 +342,53 @@ const run = async (context, page) => {
     await page.keyboard.press('Escape');
     await tile('Room Encryption').waitFor({ state: 'hidden', ...PATIENCE });
     await write(roomId, 'later words');
+  }
+
+  // Turned encrypted in its settings, but the write never reaches the
+  // homeserver: the message written next is held, never sent in the clear.
+  // The app writes the encryption again by itself; the homeserver refuses
+  // that, and the message says that a room administrator must turn it on.
+  // Once the homeserver takes writes again, Finish enabling encryption turns
+  // it on, and the message goes encrypted.
+  {
+    const name = `Sealed cut off ${Date.now().toString(36)}`;
+    await createForm(name, false);
+    await button('Create').click();
+    await title.getByText(name, { exact: true }).waitFor(PATIENCE);
+    await composer.waitFor(PATIENCE);
+    const roomId = openedRoom();
+    writes.set(roomId, 'lose');
+    await button('More options').click();
+    await button('Room Settings').click();
+    await tile('Room Encryption').getByRole('button', { name: 'Enable' }).click();
+    await button('Enable E2E Encryption').click();
+    // The write failed without an answer.
+    await tile('Room Encryption')
+      .getByText(/sending the state event/)
+      .waitFor(PATIENCE);
+    await page.keyboard.press('Escape');
+    await tile('Room Encryption').waitFor({ state: 'hidden', ...PATIENCE });
+    writes.set(roomId, 'refuse');
+    await write(roomId, 'cut off words');
+    await page
+      .getByText('Not sent: only a room administrator can turn on encryption in this room', {
+        exact: true,
+      })
+      .waitFor(PATIENCE);
+    assert.ok(
+      !sends.some((sent) => sent.roomId === roomId && sent.body.includes('cut off words')),
+      'a message went out in the clear while encryption was being turned on'
+    );
+    writes.delete(roomId);
+    await button('Finish enabling encryption').click();
+    await eventually(
+      () =>
+        sends.some(
+          (sent) => sent.roomId === roomId && sent.type === 'm.room.encrypted' && sent.eventId
+        ),
+      PATIENCE
+    );
+    await button('Finish enabling encryption').waitFor({ state: 'hidden', ...PATIENCE });
   }
 
   // What went over the wire and what the homeserver holds of each message.
