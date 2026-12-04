@@ -5,8 +5,8 @@ import {
   createBrowserRouter,
   createHashRouter,
   createRoutesFromElements,
-  redirect,
-  replace,
+  redirect as pushRedirect,
+  replace as redirect,
 } from 'react-router-dom';
 
 import { ClientConfig } from '../hooks/useClientConfig';
@@ -94,37 +94,35 @@ export const createRouter = (
   backend: AppBackend
 ) => {
   const { hashRouter } = clientConfig;
-  const mobile = screenSize === ScreenSize.Mobile;
-  // The backend is running and its account list has arrived before the
-  // router exists, so the guards can read it synchronously.
-  const activeAccount = () => pickActiveAccount(backend.accounts.all(), backend.lastActive);
-  const hasSession = () => activeAccount() !== undefined;
   // An index page that only leads on to another replaces its own history
   // entry when the app starts on it, so that Back does not come back to it.
   // Reached from inside the app, the page it leads to takes the place of
   // the navigation: replacing would erase the entry of the page before it.
   let started = false;
-  const leadOn = (path: string) => (started ? redirect(path) : replace(path));
+  const leadOn = (path: string) => (started ? pushRedirect(path) : redirect(path));
+
+  const mobile = screenSize === ScreenSize.Mobile;
+  // The backend is running and its account list has arrived before the
+  // router exists, so the guards can read it synchronously.
+  const activeAccount = () => pickActiveAccount(backend.accounts.all(), backend.lastActive);
+  const hasSession = () => activeAccount() !== undefined;
 
   const routes = createRoutesFromElements(
     <Route errorElement={<RouteErrorScreen />}>
       <Route
         index
         loader={() => {
-          // Each guard below takes the place of the page it turns away from,
-          // in the history too: a page Back reaches that only sends the user
-          // on would keep Back from ever leaving the app.
           const active = activeAccount();
-          if (active) return replace(getLastActivePath(active.account) ?? getHomePath());
+          if (active) return redirect(getLastActivePath(active.account) ?? getHomePath());
           const afterLoginPath = getAppPathFromHref(getOriginBaseUrl(), window.location.href);
           if (afterLoginPath) setAfterLoginRedirectPath(afterLoginPath);
-          return replace(getLoginPath());
+          return redirect(getLoginPath());
         }}
       />
       <Route
         loader={() => {
           if (hasSession()) {
-            return replace(getHomePath());
+            return redirect(getHomePath());
           }
 
           return null;
@@ -170,7 +168,7 @@ export const createRouter = (
               window.location.href
             );
             if (afterLoginPath) setAfterLoginRedirectPath(afterLoginPath);
-            return replace(getLoginPath());
+            return redirect(getLoginPath());
           }
           return null;
         }}
