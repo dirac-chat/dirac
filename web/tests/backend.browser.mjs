@@ -32,6 +32,19 @@ const browser = engines[browserName]
 
 const PATIENCE = 60_000;
 
+/** Bounds a Playwright operation that waits for a promise in the page. */
+const waitForOperation = async (label, operation) => {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), PATIENCE);
+  });
+  try {
+    return await Promise.race([operation, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 // The upload steps run on an account that reaches the homeserver through a
 // gate that can hold uploads; the others reach it directly, discovery and
 // all.
@@ -742,7 +755,8 @@ try {
   // for the operation to end soon after the request went out, the order
   // tells nothing either way; a stall shows as an answer that waited for an
   // operation that ran on for longer than that.
-  const keys = await second.evaluate(
+  console.log('backend browser: exporting and importing room keys');
+  const keyRead = second.evaluate(
     async ([account]) => {
       const h = window.backendHarness;
       const pause = () =>
@@ -759,11 +773,13 @@ try {
           ended = performance.now();
           return reply;
         });
-        await pause();
-        const sent = performance.now();
-        await h.request('raw.request', whoami, account);
-        const answered = performance.now() - sent;
-        const reply = await running;
+        const independently = async () => {
+          await pause();
+          const sent = performance.now();
+          await h.request('raw.request', whoami, account);
+          return { sent, answered: performance.now() - sent };
+        };
+        const [reply, { sent, answered }] = await Promise.all([running, independently()]);
         return { reply, answered, ended: ended - sent };
       };
       const exported = await during(() =>
@@ -785,6 +801,10 @@ try {
       };
     },
     [alice]
+  );
+  const keys = await waitForOperation(
+    'room key export/import and the concurrent whoami requests',
+    keyRead
   );
   assert.equal(keys.header, '-----BEGIN MEGOLM SESSION DATA-----');
   assert.equal(keys.imported.imported, 0, 'the account has these keys already');
