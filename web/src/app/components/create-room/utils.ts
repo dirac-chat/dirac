@@ -49,6 +49,13 @@ export class CallsNotAllowedError extends Error {
 export type Unresolved = NotListedError | CallsNotAllowedError;
 
 /**
+ * The repairs left for room `roomId` that no lobby shows, the room being in
+ * no space: the room's own view shows them.
+ */
+export const repairsOutsideSpaces = (left: Unresolved[], roomId: string): Unresolved[] =>
+  left.filter((failure) => failure.roomId === roomId && failure.parentId === undefined);
+
+/**
  * Lists a room in a space through the account's own server, unless the
  * space lists it already: the event is read from the homeserver first.
  */

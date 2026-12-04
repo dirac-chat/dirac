@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { allowCallsForMembers, createRoom } from './utils';
+import {
+  allowCallsForMembers,
+  CallsNotAllowedError,
+  createRoom,
+  NotListedError,
+  repairsOutsideSpaces,
+} from './utils';
 import { CreateRoomAccess } from './types';
 import type { RunCommand } from '../../../backend/hooks';
 
@@ -68,4 +74,19 @@ test('a room whose members could not be let into its calls says so', async () =>
   });
   assert.equal(made.roomId, '!made:example.org');
   assert.equal(made.callsError?.message, 'the homeserver refused');
+});
+
+test("a voice room made in no space has its calls repair shown in the room, a space's room in its lobby", () => {
+  const cause = new Error('forbidden');
+  const left = [
+    new CallsNotAllowedError('!alone:hs', undefined, cause),
+    new CallsNotAllowedError('!inspace:hs', '!space:hs', cause),
+    new NotListedError('!unlisted:hs', '!space:hs', cause, cause),
+  ];
+  assert.deepEqual(
+    repairsOutsideSpaces(left, '!alone:hs').map((failure) => failure.roomId),
+    ['!alone:hs']
+  );
+  assert.deepEqual(repairsOutsideSpaces(left, '!inspace:hs'), []);
+  assert.deepEqual(repairsOutsideSpaces(left, '!unlisted:hs'), []);
 });
