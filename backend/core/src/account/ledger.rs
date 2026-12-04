@@ -1054,16 +1054,22 @@ impl Book {
                     .is_some_and(|head| walk.at.contains_key(head))
                     && sample.agrees(&reads.slots)
             });
-        // Sampled again when it no longer agrees, or when something newer
-        // than its newest event is held (Synapse's sliding sync counts are
-        // placeholders that never move) or the running sync's counts moved.
+        // Sampled again when it no longer agrees, soon; or, once it aged
+        // (something newer than its newest event is held, Synapse's sliding
+        // sync counts being placeholders that never move, or the running
+        // sync's counts moved), within a while, and only where it counted
+        // more than what is held: otherwise what comes in is held and counted.
         let stale = sample
             .as_ref()
             .is_some_and(|s| s.head != walk.newest || s.sliding != sliding);
-        if needs && !own_sync && (!agrees || stale) {
+        let wish = {
             let mut hasher = DefaultHasher::new();
             (&reads.slots, &walk.newest, sliding).hash(&mut hasher);
-            self.samples.want(&room_id.to_owned(), hasher.finish());
+            hasher.finish()
+        };
+        let sampling = needs && !own_sync;
+        if sampling && !agrees {
+            self.samples.want(&room_id.to_owned(), wish, true);
         }
         let mut pending = false;
         let parts = match &sample {
@@ -1154,6 +1160,14 @@ impl Book {
                 }
             }
         };
+
+        if sampling
+            && agrees
+            && stale
+            && (parts.main != Unknown::default() || parts.threads != Unknown::default())
+        {
+            self.samples.want(&room_id.to_owned(), wish, false);
+        }
 
         let mut notifying: Vec<OwnedEventId> = Vec::new();
         for (counted, h) in &held {

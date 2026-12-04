@@ -43,6 +43,7 @@ use matrix_sdk::{
             sync::sync_events::{UnreadNotificationsCount, v3},
         },
         presence::PresenceState,
+        time::Instant,
     },
     sleep::sleep,
 };
@@ -55,6 +56,16 @@ use crate::util::clamp_u32;
 const ROOMS_AT_ONCE: usize = 20;
 /// How long a wish for a sample waits for others to join it.
 const GATHER: Duration = Duration::from_millis(250);
+/// The shortest time between two samples when one no longer agrees with
+/// what is held (receipts moved, its newest event unloaded): a since-less
+/// sync is no small request (Synapse answers it for every room the account
+/// is in).
+const BETWEEN: Duration = Duration::from_secs(5);
+/// The shortest time between two samples when the last ones only aged:
+/// newer messages came in a room whose sample counted more than what is
+/// held, which may climb once it is sampled again. A busy room asks with
+/// every message.
+const AGED_BETWEEN: Duration = Duration::from_secs(10);
 /// The longest wait after failed samples.
 const BACKOFF_AT_MOST: Duration = Duration::from_secs(60);
 
@@ -94,8 +105,9 @@ impl Sample {
 #[derive(Default)]
 struct State {
     by_room: HashMap<OwnedRoomId, Sample>,
-    /// Rooms to sample, with what was held here when it was wished for.
-    wanted: BTreeMap<OwnedRoomId, u64>,
+    /// Rooms to sample, with what was held here when it was wished for,
+    /// and whether the wish is urgent (`Samples::want`).
+    wanted: BTreeMap<OwnedRoomId, (u64, bool)>,
     /// What was held here at each room's last wish: the same wish again
     /// asks for nothing.
     asked: HashMap<OwnedRoomId, u64>,
@@ -156,12 +168,20 @@ impl Samples {
     /// Asks for a sample of the room, unless one was asked for with the
     /// same `held` (a key of what the room holds here: its receipts and its
     /// newest event) and came back.
-    pub fn want(&self, room_id: &OwnedRoomId, held: u64) {
+    ///
+    /// `urgent`: the last sample no longer agrees with what is held; it
+    /// goes out soon (`BETWEEN`). Otherwise the last one only aged, and the
+    /// next goes out within `AGED_BETWEEN`.
+    pub fn want(&self, room_id: &OwnedRoomId, held: u64, urgent: bool) {
         let mut state = self.state.lock().unwrap();
         if state.asked.get(room_id) == Some(&held) {
             return;
         }
-        state.wanted.insert(room_id.clone(), held);
+        let wish = state
+            .wanted
+            .entry(room_id.clone())
+            .or_insert((held, urgent));
+        *wish = (held, urgent || wish.1);
         drop(state);
         self.wake.notify_one();
     }
@@ -194,6 +214,7 @@ impl Samples {
     /// Samples whatever is wished for, for as long as the account runs.
     pub async fn run(&self, client: &Client) {
         let mut failures = 0u32;
+        let mut last: Option<Instant> = None;
         loop {
             let notified = self.wake.notified();
             let empty = self.state.lock().unwrap().wanted.is_empty();
@@ -201,15 +222,31 @@ impl Samples {
                 notified.await;
                 sleep(GATHER).await;
             }
-            let batch: Vec<(OwnedRoomId, u64)> = {
+            if let Some(last) = last {
+                // The wishes that come meanwhile join the next one; an
+                // urgent one shortens the wait.
+                loop {
+                    let notified = self.wake.notified();
+                    let urgent = self.state.lock().unwrap().wanted.values().any(|w| w.1);
+                    let between = if urgent { BETWEEN } else { AGED_BETWEEN };
+                    let left = between.saturating_sub(last.elapsed());
+                    if left.is_zero() {
+                        break;
+                    }
+                    let waited = sleep(left);
+                    futures_util::pin_mut!(waited, notified);
+                    futures_util::future::select(waited, notified).await;
+                }
+            }
+            let batch: Vec<(OwnedRoomId, (u64, bool))> = {
                 let mut state = self.state.lock().unwrap();
                 let batch: Vec<_> = state
                     .wanted
                     .iter()
                     .take(ROOMS_AT_ONCE)
-                    .map(|(room_id, held)| (room_id.clone(), *held))
+                    .map(|(room_id, wish)| (room_id.clone(), *wish))
                     .collect();
-                for (room_id, held) in &batch {
+                for (room_id, (held, _)) in &batch {
                     state.wanted.remove(room_id);
                     state.asked.insert(room_id.clone(), *held);
                 }
@@ -221,7 +258,10 @@ impl Samples {
             let rooms: Vec<OwnedRoomId> =
                 batch.iter().map(|(room_id, _)| room_id.clone()).collect();
             let fetched = match self.learn_split(client).await {
-                Ok(true) => self.fetch(client, &rooms).await,
+                Ok(true) => {
+                    last = Some(Instant::now());
+                    self.fetch(client, &rooms).await
+                }
                 Ok(false) => {
                     // Never sampled: every room wished for is counted again
                     // from the account's own sync.
@@ -240,9 +280,9 @@ impl Samples {
             if fetched.is_err() {
                 // Asked again: the same wish is no longer answered.
                 let mut state = self.state.lock().unwrap();
-                for (room_id, held) in batch {
+                for (room_id, wish) in batch {
                     state.asked.remove(&room_id);
-                    state.wanted.entry(room_id).or_insert(held);
+                    state.wanted.entry(room_id).or_insert(wish);
                 }
             }
             match fetched {
@@ -308,6 +348,10 @@ impl Samples {
                     state.split = Some(true);
                 }
                 state.by_room.insert(room_id.clone(), sample);
+                // Answered too where it was wished for in another batch.
+                if let Some((held, _)) = state.wanted.remove(&room_id) {
+                    state.asked.insert(room_id.clone(), held);
+                }
                 came.push(room_id);
             }
             // A room the response left out gave nothing to go by: its last

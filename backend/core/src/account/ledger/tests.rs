@@ -955,6 +955,56 @@ async fn r4_a_homeserver_without_thread_counts_is_never_sampled() {
     lab.server.server().verify().await;
 }
 
+/// A newer message asks for no new sample where everything the last one
+/// counted is held: what comes in is held and counted as it comes.
+#[tokio::test]
+async fn r4_a_newer_message_asks_nothing_where_all_counted_is_held() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    lab.sample("$one", Some((1, 0)), json!({}), vec![]).await;
+    let total = |counting: &Counting| counting.counts.notifications + counting.unknown.total;
+    assert_eq!(total(&lab.count().await), 1);
+    let two = lab.message("$two");
+    lab.sync(vec![two], (2, 0)).await;
+    assert_eq!(total(&lab.count().await), 2);
+    assert!(!lab.sample_wanted());
+}
+
+/// Samples come at most once in a while: a room getting message after
+/// message wishes for one with each, and the wishes that come meanwhile
+/// wait and join the next sample.
+#[tokio::test]
+async fn r4_samples_come_at_most_once_in_a_while() {
+    let lab = Lab::with_join(false).await;
+    lab.split(true);
+    let book = lab.book.clone();
+    let client = lab.client.clone();
+    let sampling = tokio::spawn(async move { book.samples.run(&client).await });
+    lab.book.samples.want(&lab.room_id, 1, false);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    lab.book.samples.want(&lab.room_id, 2, true);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    sampling.abort();
+    let samples = lab
+        .server
+        .server()
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| {
+            request.url.path() == "/_matrix/client/v3/sync"
+                && request
+                    .url
+                    .query()
+                    .is_some_and(|q| q.contains("set_presence=offline"))
+        })
+        .count();
+    assert_eq!(samples, 1);
+}
+
 /// A sample's counts take off every unread message held, also one newer
 /// than its newest event, which the homeserver may have counted already
 /// (Synapse counts at the moment it answers): the room never shows a
