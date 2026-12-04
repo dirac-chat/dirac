@@ -101,10 +101,20 @@ impl From<&Key> for Clicked {
 /// The notifications shown now, oldest first.
 #[derive(Debug, Default)]
 pub(crate) struct Live {
+    daemon: Option<Daemon>,
     shown: VecDeque<(u32, Key)>,
 }
 
 impl Live {
+    fn use_daemon(&mut self, daemon: &Daemon) -> bool {
+        if self.daemon.as_ref() == Some(daemon) {
+            return false;
+        }
+        self.shown.clear();
+        self.daemon = Some(daemon.clone());
+        true
+    }
+
     /// The notification a new one for `key` replaces.
     pub(crate) fn replaces(&self, key: &Key) -> Option<u32> {
         self.shown.iter().find(|(_, k)| k == key).map(|(id, _)| *id)
@@ -250,9 +260,54 @@ struct Known {
     next_sub: u32,
 }
 
+/// Notification IDs belong to one unique connection on one session bus.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct Daemon {
+    server: String,
+    owner: String,
+}
+
+impl Daemon {
+    async fn lookup(connection: &zbus::Connection) -> Result<Self, zbus::Error> {
+        let owner = connection
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "GetNameOwner",
+                &(BUS_NAME,),
+            )
+            .await?
+            .body()
+            .deserialize()?;
+        Ok(Self {
+            server: connection.server_guid().to_string(),
+            owner,
+        })
+    }
+
+    async fn call(
+        &self,
+        connection: &zbus::Connection,
+        method: &str,
+        body: &(impl serde::Serialize + zbus::DynamicType + Sync),
+    ) -> Result<zbus::Message, zbus::Error> {
+        connection
+            .call_method(
+                Some(self.owner.as_str()),
+                OBJECT_PATH,
+                Some(INTERFACE),
+                method,
+                body,
+            )
+            .await
+    }
+}
+
 /// The connection to the notification server, with what it said it can do.
 #[derive(Clone)]
 struct Bus {
+    daemon: Daemon,
     connection: zbus::Connection,
     markup: bool,
     listener: Arc<tauri::async_runtime::JoinHandle<()>>,
@@ -616,44 +671,58 @@ impl LinuxNotifications {
             }
             slot.resting_until = None;
         }
-        if let Some(bus) = &slot.bus {
-            return Ok(bus.clone());
-        }
         let opened = tokio::time::timeout(DEADLINE, async {
-            let connection = zbus::Connection::session().await?;
-            let capabilities: Vec<String> = connection
-                .call_method(
-                    Some(BUS_NAME),
-                    OBJECT_PATH,
-                    Some(INTERFACE),
-                    "GetCapabilities",
-                    &(),
-                )
+            let connection = match &slot.bus {
+                Some(bus) => bus.connection.clone(),
+                None => zbus::Connection::session().await?,
+            };
+            let daemon = Daemon::lookup(&connection).await?;
+            if let Some(bus) = slot.bus.as_ref().filter(|bus| bus.daemon == daemon) {
+                return Ok(bus.clone());
+            }
+            let capabilities: Vec<String> = daemon
+                .call(&connection, "GetCapabilities", &())
                 .await?
                 .body()
                 .deserialize()?;
             let rule = zbus::MatchRule::builder()
                 .msg_type(zbus::message::Type::Signal)
-                .sender(BUS_NAME)
+                .sender(daemon.owner.as_str())
                 .path(OBJECT_PATH)
                 .interface(INTERFACE)
                 .build()?;
             let signals = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
-            Ok::<_, zbus::Error>((connection, capabilities, signals))
+            let listener = tauri::async_runtime::spawn(listen(app.clone(), signals));
+            Ok::<_, zbus::Error>(Bus {
+                daemon,
+                connection,
+                markup: capabilities.iter().any(|c| c == "body-markup"),
+                listener: Arc::new(listener),
+            })
         })
         .await;
         match opened {
-            Ok(Ok((connection, capabilities, signals))) => {
-                let listener = tauri::async_runtime::spawn(listen(app.clone(), signals));
-                let bus = Bus {
-                    connection,
-                    markup: capabilities.iter().any(|c| c == "body-markup"),
-                    listener: Arc::new(listener),
-                };
+            Ok(Ok(bus)) => {
+                if self.live.lock().unwrap().use_daemon(&bus.daemon) {
+                    self.tokens.lock().unwrap().clear();
+                    self.remember_shown();
+                    if let Some(previous) = &slot.bus {
+                        previous.listener.abort();
+                    }
+                }
                 slot.bus = Some(bus.clone());
                 Ok(bus)
             }
-            Ok(Err(error)) => Err(format!("no notification server: {error}")),
+            Ok(Err(error)) => {
+                if matches!(error, zbus::Error::MethodError(..) | zbus::Error::FDO(_)) {
+                    return Err(format!("no notification server: {error}"));
+                }
+                if let Some(bus) = slot.bus.take() {
+                    bus.listener.abort();
+                }
+                Err(format!("no notification server: {error}"))
+            }
+
             Err(_) => {
                 slot.resting_until = Some(Instant::now() + COOL_DOWN);
                 Err("the notification server does not answer".to_owned())
@@ -674,18 +743,20 @@ impl LinuxNotifications {
 
     async fn call(
         &self,
-        app: &AppHandle,
+        bus: &Bus,
         method: &str,
         body: &(impl serde::Serialize + zbus::DynamicType + Sync),
     ) -> Result<zbus::Message, String> {
-        let bus = self.bus(app).await?;
-        match tokio::time::timeout(
-            DEADLINE,
-            bus.connection
-                .call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), method, body),
-        )
-        .await
+        if self
+            .bus
+            .lock()
+            .await
+            .resting_until
+            .is_some_and(|until| Instant::now() < until)
         {
+            return Err("the notification server does not answer".to_owned());
+        }
+        match tokio::time::timeout(DEADLINE, bus.daemon.call(&bus.connection, method, body)).await {
             Ok(Ok(reply)) => Ok(reply),
             Ok(Err(error)) => {
                 // A server can refuse to replace one notification while
@@ -716,7 +787,7 @@ impl LinuxNotifications {
         {
             return Err("the account is signed out".to_owned());
         }
-        let markup = self.bus(app).await?.markup;
+        let bus = self.bus(app).await?;
         let replaces = self.live.lock().unwrap().replaces(&key).unwrap_or(0);
         let mut hints: HashMap<&str, zbus::Variant> = HashMap::new();
         // The page plays Dirac's own sound when the user wants one.
@@ -724,14 +795,14 @@ impl LinuxNotifications {
         let actions = ["default", "Open"];
         let reply = self
             .call(
-                app,
+                &bus,
                 "Notify",
                 &(
                     app.package_info().name.as_str(),
                     replaces,
                     app.package_info().crate_name,
                     title,
-                    body_text(body, markup).as_str(),
+                    body_text(body, bus.markup).as_str(),
                     &actions[..],
                     hints,
                     -1i32,
@@ -743,7 +814,7 @@ impl LinuxNotifications {
         // place of the one it replaces.
         let over = self.live.lock().unwrap().shown(id, key);
         for id in over {
-            let _ = self.call(app, "CloseNotification", &(id,)).await;
+            let _ = self.call(&bus, "CloseNotification", &(id,)).await;
         }
         self.remember_shown();
         Ok(())
@@ -752,12 +823,18 @@ impl LinuxNotifications {
     /// Closes the notifications `matches` picks.
     async fn close(&self, app: &AppHandle, matches: impl Fn(&Key) -> bool) {
         let _turn = self.showing.lock().await;
-        let ids = self.live.lock().unwrap().take(matches);
+        let (daemon, ids) = {
+            let mut live = self.live.lock().unwrap();
+            (live.daemon.clone(), live.take(matches))
+        };
         if ids.is_empty() {
             return;
         }
-        for id in ids {
-            let _ = self.call(app, "CloseNotification", &(id,)).await;
+        let bus = self.bus(app).await.ok();
+        if let Some(bus) = bus.filter(|bus| daemon.as_ref() == Some(&bus.daemon)) {
+            for id in ids {
+                let _ = self.call(&bus, "CloseNotification", &(id,)).await;
+            }
         }
         self.remember_shown();
     }
@@ -768,13 +845,11 @@ impl LinuxNotifications {
         let Some(file) = &self.shown_file else {
             return;
         };
-        let ids = self.live.lock().unwrap().ids();
-        let guid = futures_util::FutureExt::now_or_never(self.bus.lock()).and_then(|slot| {
-            slot.bus
-                .as_ref()
-                .map(|b| b.connection.server_guid().to_string())
-        });
-        let Some(guid) = guid else {
+        let (daemon, ids) = {
+            let live = self.live.lock().unwrap();
+            (live.daemon.clone(), live.ids())
+        };
+        let Some(daemon) = daemon else {
             return;
         };
         if let Some(dir) = file.parent() {
@@ -782,7 +857,7 @@ impl LinuxNotifications {
         }
         let _ = std::fs::write(
             file,
-            serde_json::json!({ "server": guid, "ids": ids }).to_string(),
+            serde_json::json!({ "daemon": daemon, "ids": ids }).to_string(),
         );
     }
 
@@ -796,40 +871,31 @@ impl LinuxNotifications {
         let _ = std::fs::remove_file(file);
         #[derive(Deserialize)]
         struct Left {
-            server: String,
+            daemon: Daemon,
             ids: Vec<u32>,
         }
         let Ok(left) = serde_json::from_str::<Left>(&text) else {
             return;
         };
-        let Some(connection) = self.connection_for_cleanup().await else {
+        let opened = tokio::time::timeout(DEADLINE, async {
+            let connection = zbus::Connection::session().await?;
+            let daemon = Daemon::lookup(&connection).await?;
+            Ok::<_, zbus::Error>((connection, daemon))
+        })
+        .await;
+        let Ok(Ok((connection, daemon))) = opened else {
             return;
         };
-        // Only the server that showed them: another one's numbers name other
-        // programs' notifications.
-        if connection.server_guid().to_string() != left.server {
+        if daemon != left.daemon {
             return;
         }
         for id in left.ids {
             let _ = tokio::time::timeout(
                 DEADLINE,
-                connection.call_method(
-                    Some(BUS_NAME),
-                    OBJECT_PATH,
-                    Some(INTERFACE),
-                    "CloseNotification",
-                    &(id,),
-                ),
+                daemon.call(&connection, "CloseNotification", &(id,)),
             )
             .await;
         }
-    }
-
-    async fn connection_for_cleanup(&self) -> Option<zbus::Connection> {
-        tokio::time::timeout(DEADLINE, zbus::Connection::session())
-            .await
-            .ok()?
-            .ok()
     }
 }
 
@@ -963,6 +1029,27 @@ mod tests {
         // then a click on the old one still finds what it opens.
         assert_eq!(live.replaces(&room("a", "!r")), Some(7));
         assert_eq!(live.key(7), Some(&room("a", "!r")));
+    }
+
+    #[test]
+    fn ids_are_never_reused_across_daemons_on_the_same_bus() {
+        let first = Daemon {
+            server: "bus".into(),
+            owner: ":1.1".into(),
+        };
+        let second = Daemon {
+            owner: ":1.2".into(),
+            ..first.clone()
+        };
+        let mut live = Live::default();
+        let key = room("a", "!r");
+        assert!(live.use_daemon(&first));
+        live.shown(7, key.clone());
+        assert!(!live.use_daemon(&first));
+        assert_eq!(live.replaces(&key), Some(7));
+        assert!(live.use_daemon(&second));
+        assert_eq!(live.replaces(&key), None);
+        assert!(live.ids().is_empty());
     }
 
     #[test]

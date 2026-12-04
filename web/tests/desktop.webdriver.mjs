@@ -101,7 +101,7 @@ const SKY_HEIC =
 // The suite's own notification server on the app's session bus, unless a
 // desktop's runs there already. Closing the window hides it in the tray
 // without asking first, as after the first time.
-const notificationServer = await startNotificationServer().catch((error) => {
+let notificationServer = await startNotificationServer().catch((error) => {
   if (!String(error.message).startsWith('another program serves')) throw error;
   console.log(`notifications: not checked, ${error.message}`);
   return undefined;
@@ -1534,7 +1534,7 @@ const run = async () => {
   // writes the notification from what the backend announced, while the
   // user's setting is on, over one connection to the notification server.
   if (notificationServer) {
-    const daemon = notificationServer;
+    let daemon = notificationServer;
     const invoke = (command, args) =>
       session.executeAsync(
         `const [command, args, done] = arguments;
@@ -1631,9 +1631,10 @@ const run = async () => {
          .then((results) => done(results.map((r) => r.status)));`,
       { account: me.userId, roomId: talk, eventId: mention }
     );
-    assert.ok(burst.includes('fulfilled'), JSON.stringify(burst));
+    assert.deepEqual(burst, Array(50).fill('fulfilled'));
     const burstShown = daemon.notifications.slice(before);
-    assert.ok(burstShown.length > 0);
+    assert.equal(burstShown.length, 50);
+    assert.ok(burstShown.slice(1).every((n) => n.replacesId === burstShown[0].id));
     assert.equal(new Set(burstShown.map((n) => n.id)).size, 1, JSON.stringify(burstShown));
     assert.equal(
       new Set(daemon.notifications.map((n) => n.sender)).size,
@@ -1852,7 +1853,46 @@ const run = async () => {
     // The app of this run talks to the server first.
     before = daemon.notifications.length;
     const currentEvent = await mentionMe('after the restart');
+    const previousOwner = await newNotification(before);
+    await daemon.release();
+    daemon = await startNotificationServer({ reservedId: previousOwner.id });
+    notificationServer = daemon;
+    before = daemon.notifications.length;
+    const replacedOwner = await invoke('show_notification', {
+      account: me.userId,
+      roomId: talk,
+      eventId: currentEvent,
+    });
+    assert.ok(replacedOwner.ok, JSON.stringify(replacedOwner));
+    const beforeRestart = await newNotification(before);
+    assert.equal(beforeRestart.replacesId, 0, 'a stale replacement ID reached the new owner');
+    assert.ok(!daemon.closed.includes(previousOwner.id), "closed another app's notification");
+    // Leave an ID recorded for this owner, then restart with a daemon that
+    // has already used the same ID for another app.
+    await session.end();
+    await eventually(
+      () => {
+        try {
+          execFileSync('pgrep', ['-f', app]);
+          return undefined;
+        } catch {
+          return true;
+        }
+      },
+      { ...PATIENCE, what: 'the app to quit before changing notification owners' }
+    );
+    await daemon.release();
+    daemon = await startNotificationServer({ reservedId: beforeRestart.id });
+    notificationServer = daemon;
+    session = await startSession();
+    await waitFor(`[data-room-id="${talk}"]`);
+    before = daemon.notifications.length;
+    const afterRestartEvent = await mentionMe('new after both restarts');
     const beforeStall = await newNotification(before);
+    assert.ok(
+      !daemon.closed.includes(beforeRestart.id),
+      "startup closed another app's notification"
+    );
     daemon.stall(true);
     await mentionMe('to a server that never answers');
     await eventually(() => daemon.stalled.includes('Notify') || undefined, {
@@ -1872,7 +1912,7 @@ const run = async () => {
     const gaveUp = await invoke('show_notification', {
       account: me.userId,
       roomId: talk,
-      eventId: currentEvent,
+      eventId: afterRestartEvent,
     });
     assert.equal(gaveUp.ok, false, JSON.stringify(gaveUp));
     assert.match(gaveUp.failure, /notification server does not answer/);

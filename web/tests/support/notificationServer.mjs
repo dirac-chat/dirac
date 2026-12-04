@@ -325,13 +325,14 @@ const messageLength = (buffer) => {
 export const startNotificationServer = async ({
   address = process.env.DBUS_SESSION_BUS_ADDRESS,
   markup = false,
+  reservedId = 0,
 } = {}) => {
   if (!address) throw new Error('no D-Bus session bus (DBUS_SESSION_BUS_ADDRESS)');
   const socket = createConnection(socketPath(address));
   await once(socket, 'connect');
   try {
     // eslint-disable-next-line no-use-before-define
-    return await serve(socket, markup);
+    return await serve(socket, markup, reservedId);
   } catch (error) {
     // Nothing of a server that did not start stays open.
     socket.destroy();
@@ -339,12 +340,13 @@ export const startNotificationServer = async ({
   }
 };
 
-const serve = async (socket, markup) => {
+const serve = async (socket, markup, reservedId) => {
   let received = Buffer.alloc(0);
   let authenticated = false;
   let authLine;
   let serial = 0;
-  let lastId = 0;
+  // A replacement owner may already have given this number to another app.
+  let lastId = reservedId;
   let stalled = false;
   let clickNext = false;
   let refuseNext = false;
@@ -526,6 +528,10 @@ const serve = async (socket, markup) => {
     /** Stops answering calls, or answers them again. */
     stall: (on) => {
       stalled = on;
+    },
+    release: async () => {
+      await call(...bus, 'ReleaseName', 's', [NAME]);
+      socket.destroy();
     },
     close: () => socket.destroy(),
   };
