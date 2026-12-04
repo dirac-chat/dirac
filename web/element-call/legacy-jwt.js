@@ -8,10 +8,12 @@
 // It looks at one kind of request: a POST whose body is the direct OpenID
 // subscriber request of this frame's room, account and device for the
 // room's call, whatever form it comes in (a string, a Blob, a buffer, a
-// stream or a Request object). Every other request passes through: anything
-// but a POST untouched, a POST as the one request its arguments make; the
-// homeserver's route of the same name has another body. To read the body
-// the script makes that request once and reads a copy of it. A subscriber
+// stream or a Request object). The arguments of `fetch` are read once, into
+// the one request they make, and that request is what is checked and sent.
+// Every other request passes through as that request; the homeserver's
+// route of the same name has another body. To read a POST's body the script
+// reads a copy of it. A POST whose body is larger than a subscriber
+// request's could be one the script cannot tell: it is refused. A subscriber
 // request is sent with no credentials of the page and no redirect followed,
 // whatever its address and headers, and is never sent without: one the
 // script cannot make, copy or read is refused. When its headers say JSON,
@@ -63,21 +65,12 @@
     );
   }
 
-  // A subscriber request's body is small: a larger one is not one.
+  // The most of a body the script reads. Element Call's subscriber request
+  // is far smaller; the frame makes no larger POST.
   var MAX_BODY = 65536;
 
-  // Whether the arguments of `fetch` ask for a POST, read as fetch reads
-  // them: the options' method, else the Request's, else GET.
-  function isPost(input, init) {
-    var method;
-    if (init !== undefined && init !== null && init.method !== undefined) method = init.method;
-    else if (input instanceof Request) method = input.method;
-    else return false;
-    return String(method).toUpperCase() === 'POST';
-  }
-
   // The body of `request`, read from a copy: its text, or null when it is
-  // larger than a subscriber request's. Rejects when it cannot be read.
+  // larger than the script reads. Rejects when it cannot be read.
   function bodyText(request) {
     var copy = request.clone();
     if (!copy.body || typeof copy.body.getReader !== 'function') {
@@ -235,13 +228,6 @@
   }
 
   window.fetch = function fetch(input, init) {
-    var post;
-    try {
-      post = isPost(input, init);
-    } catch (e) {
-      post = false;
-    }
-    if (!post) return nativeFetch.apply(window, arguments);
     // The one request these arguments make, read once: what is checked is
     // what is sent. One that cannot be made is refused here, as native
     // fetch would refuse it.
@@ -251,7 +237,11 @@
     } catch (error) {
       return Promise.reject(error);
     }
-    return bodyText(request).then(function (text) {
+    if (request.method !== 'POST') return nativeFetch.call(window, request);
+    return new Promise(function (resolve) {
+      resolve(bodyText(request));
+    }).then(function (text) {
+      if (text === null) throw new TypeError('The request body is too large to check.');
       var found = subscriberRequest(request, text);
       if (!found) return nativeFetch.call(window, request);
       return protectedFetch(request, found);

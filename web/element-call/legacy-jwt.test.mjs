@@ -25,7 +25,8 @@ const frame = (
   answers,
   search = `?roomId=${encodeURIComponent(ROOM)}&userId=${encodeURIComponent(
     USER
-  )}&deviceId=${DEVICE}`
+  )}&deviceId=${DEVICE}`,
+  FrameRequest = Request
 ) => {
   const calls = [];
   const nativeFetch = (input, init) => {
@@ -45,7 +46,7 @@ const frame = (
     URL,
     URLSearchParams,
     Headers,
-    Request,
+    Request: FrameRequest,
     TextDecoder,
     DOMException,
     JSON,
@@ -85,6 +86,7 @@ const sent = async ({ input, init }) => {
   const request = input instanceof Request ? input : new Request(input, init);
   return {
     url: request.url,
+    method: request.method,
     credentials: request.credentials,
     redirect: request.redirect,
     contentType: request.headers.get('content-type'),
@@ -205,8 +207,7 @@ test('a cancelled request is not made again', async () => {
   assert.equal(passed.calls[1].init.signal.aborted, true);
 });
 
-test('anything but a POST passes through untouched, and any other POST as its own request', async () => {
-  // Not a POST: the very same arguments.
+test('anything but a POST, and any other POST, passes through as the one request its arguments make', async () => {
   for (const [url, init] of [
     [`${SERVICE}/get_token`, { ...subscriber()[1], method: 'GET', body: undefined }],
     [`${SERVICE}/get_token`, undefined],
@@ -216,8 +217,10 @@ test('anything but a POST passes through untouched, and any other POST as its ow
     const { fetch, calls } = frame([answer]);
     assert.equal(await fetch(url, init), answer);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].input, url);
-    assert.equal(calls[0].init, init, 'the very same options');
+    const what = await sent(calls[0]);
+    assert.equal(what.url, `${SERVICE}/get_token`);
+    assert.equal(what.method, 'GET');
+    assert.equal(what.credentials, 'same-origin', 'its own terms');
   }
   const posts = [
     // The homeserver's route of the same name, with its own body.
@@ -257,11 +260,55 @@ test('anything but a POST passes through untouched, and any other POST as its ow
     assert.equal(what.redirect, 'follow');
     assert.equal(what.body, init.body ?? '');
   }
-  // A body larger than a subscriber request's is not read through.
-  const large = new Blob(['{"room_id":"', 'x'.repeat(70_000), '"}']);
-  const big = frame([json(200, {})]);
-  await big.fetch(`${SERVICE}/get_token`, { method: 'POST', body: large });
-  assert.equal((await sent(big.calls[0])).body.length, large.size);
+});
+
+test('a POST whose body is too large to check is refused, never sent', async () => {
+  const [url, init] = subscriber();
+  // A subscriber request can be larger than the script reads.
+  const padded = JSON.parse(init.body);
+  padded.member.id = 'x'.repeat(70_000);
+  for (const body of [JSON.stringify(padded), new Blob([JSON.stringify(padded)])]) {
+    const big = frame([json(200, {})]);
+    await assert.rejects(big.fetch(url, { ...init, body }), /too large/);
+    assert.equal(big.calls.length, 0);
+  }
+});
+
+test('the arguments are read once: the method checked is the method sent', async () => {
+  const [url, init] = subscriber();
+  for (const first of ['GET', 'POST']) {
+    let reads = 0;
+    const options = {
+      ...init,
+      body: undefined,
+      get method() {
+        reads += 1;
+        return reads === 1 ? first : first === 'GET' ? 'POST' : 'GET';
+      },
+    };
+    if (first === 'POST') options.body = init.body;
+    const { fetch, calls } = frame([json(200, { url: 'wss://x', jwt: 'y' })]);
+    await fetch(url, options);
+    assert.equal(reads, 1, 'read once');
+    const what = await sent(calls[0]);
+    assert.equal(what.method, first);
+    if (what.method === 'POST') {
+      assert.equal(what.credentials, 'omit');
+      assert.equal(what.redirect, 'error');
+    }
+  }
+});
+
+test('a Request from another realm is read as its own method says', async () => {
+  // The frame's Request is not the one the request was made with, so it is
+  // no instance of it.
+  class FrameRequest extends Request {}
+  const [url, init] = subscriber();
+  const foreign = new Request(url, init);
+  const older = json(200, { url: 'wss://x', jwt: 'y' });
+  const { fetch, calls } = frame([json(404, {}), older], undefined, FrameRequest);
+  assert.equal(await fetch(foreign), older);
+  await isProtected(calls[0]);
 });
 
 test('a subscriber request in any form is protected', async () => {
