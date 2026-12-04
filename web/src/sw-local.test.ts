@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { localMediaAccount, localMediaId, withLocalMediaAccount } from './sw-local';
+import { localMediaId, mediaOwner, withMediaOwner, withoutMediaOwner } from './sw-local';
 
 test('requests for files the send queue holds are told apart', () => {
   const base = 'https://matrix.example.org/_matrix/client/v1/media';
@@ -15,14 +15,21 @@ test('requests for files the send queue holds are told apart', () => {
   assert.equal(localMediaId('https://example.org/elsewhere/send-queue.localhost/abc'), undefined);
 });
 
-test('a queued file names the account it belongs to', () => {
+test('every media request names its account and sign-in, which the homeserver never sees', () => {
   const base = 'https://matrix.example.org/_matrix/client/v1/media';
-  const local = withLocalMediaAccount(`${base}/thumbnail/send-queue.localhost/abc?width=8`, 's2');
+  const local = withMediaOwner(`${base}/thumbnail/send-queue.localhost/abc?width=8`, 's2', 'in2');
   assert.equal(localMediaId(local), 'abc');
-  assert.equal(localMediaAccount(local), 's2');
+  assert.deepEqual(mediaOwner(local), { slot: 's2', signIn: 'in2' });
   assert.equal(new URL(local).searchParams.get('width'), '8');
-  // Other media is left alone.
-  const remote = `${base}/download/example.org/abc`;
-  assert.equal(withLocalMediaAccount(remote, 's2'), remote);
-  assert.equal(localMediaAccount(remote), undefined);
+  const remote = withMediaOwner(
+    `${base}/download/example.org/abc?allow_redirect=true`,
+    's2',
+    'in2'
+  );
+  assert.deepEqual(mediaOwner(remote), { slot: 's2', signIn: 'in2' });
+  assert.equal(withoutMediaOwner(remote), `${base}/download/example.org/abc?allow_redirect=true`);
+  assert.deepEqual(mediaOwner(`${base}/download/example.org/abc`), {
+    slot: undefined,
+    signIn: undefined,
+  });
 });

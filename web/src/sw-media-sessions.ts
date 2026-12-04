@@ -4,6 +4,8 @@
 type MediaSession = {
   /** The account the session belongs to. */
   slot: string;
+  /** Its sign-in (`AccountSummary.signIn`). */
+  signIn?: string;
   baseUrl: string;
   accessToken: string;
 };
@@ -48,19 +50,26 @@ function validMediaRequest(url: string, baseUrl: string): boolean {
 }
 
 /**
- * The session whose token a media request to `url` goes out with: one on
- * the homeserver the request is for, as the store holds it now. Read anew
- * for each request, never kept: a session signed out a moment ago lends its
- * token to nothing.
+ * The session whose token a media request to `url` goes out with: that of
+ * the sign-in `signIn` of the account `slot`, which the request names, and
+ * only for its own homeserver, as the store holds it now. Read anew for each
+ * request, never kept: a session signed out a moment ago lends its token to
+ * nothing, and no account's token goes out for another's request.
  */
-export async function mediaSessionFor(url: string): Promise<MediaSession | undefined> {
+export async function mediaSessionFor(
+  url: string,
+  slot: string | undefined,
+  signIn: string | undefined
+): Promise<MediaSession | undefined> {
+  if (!slot || !signIn) return undefined;
   let sessions: MediaSession[];
   try {
     sessions = await readSessions();
   } catch {
-    // Without the store there is nothing to add; the request goes out as it is.
     return undefined;
   }
-  // The token only ever goes to the homeserver it belongs to.
-  return sessions.find((session) => validMediaRequest(url, session.baseUrl));
+  return sessions.find(
+    (session) =>
+      session.slot === slot && session.signIn === signIn && validMediaRequest(url, session.baseUrl)
+  );
 }

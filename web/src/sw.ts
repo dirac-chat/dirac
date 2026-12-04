@@ -1,6 +1,6 @@
 /// <reference lib="WebWorker" />
 
-import { localMediaAccount, localMediaId } from './sw-local';
+import { localMediaId, mediaOwner, withoutMediaOwner } from './sw-local';
 import { mediaSessionFor } from './sw-media-sessions';
 
 export type {};
@@ -40,7 +40,7 @@ type LocalAnswer = {
 
 const notFound = () => new Response(null, { status: 404 });
 
-function localMedia(slot: string, mediaId: string): Promise<Response> {
+function localMedia(slot: string, signIn: string | undefined, mediaId: string): Promise<Response> {
   return new Promise((resolve) => {
     const channel = new BroadcastChannel(`dirac-media-${slot}`);
     const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -68,7 +68,7 @@ function localMedia(slot: string, mediaId: string): Promise<Response> {
         })
       );
     };
-    channel.postMessage({ t: 'get', id, mediaId });
+    channel.postMessage({ t: 'get', id, mediaId, signIn });
   });
 }
 
@@ -77,9 +77,21 @@ function fetchConfig(token: string): RequestInit {
     headers: {
       Authorization: `Bearer ${token}`,
     },
-    cache: 'default',
+    // Private media: never kept by the browser, for this or another account.
+    cache: 'no-store',
   };
 }
+
+/** The homeserver's answer, as the page gets it: not kept by the browser. */
+const unstored = (response: Response): Response => {
+  const headers = new Headers(response.headers);
+  headers.set('Cache-Control', 'no-store');
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+};
 
 self.addEventListener('fetch', (event: FetchEvent) => {
   const { url, method } = event.request;
@@ -93,22 +105,28 @@ self.addEventListener('fetch', (event: FetchEvent) => {
   event.respondWith(
     (async () => {
       const mediaId = localMediaId(url);
+      const { slot, signIn } = mediaOwner(url);
       if (mediaId !== undefined) {
-        // Only the account the address names has the file. With two accounts
-        // on one homeserver, the homeserver alone does not say which.
-        const slot = localMediaAccount(url);
-        return slot ? localMedia(slot, mediaId) : notFound();
+        return slot ? localMedia(slot, signIn, mediaId) : notFound();
       }
-      const session = await mediaSessionFor(url);
-      if (!session) return fetch(event.request);
+      const target = withoutMediaOwner(url);
+      // Only a request that names its account and sign-in gets a token.
+      const session = await mediaSessionFor(target, slot, signIn);
+      if (!session) return fetch(target, { cache: 'no-store' });
 
-      const response = await fetch(url, fetchConfig(session.accessToken));
-      if (response.status !== 401) return response;
+      // Kept only while the sign-in still holds its row: an answer that
+      // arrives after it was signed out is dropped.
+      const stillOwned = async () => (await mediaSessionFor(target, slot, signIn)) !== undefined;
+      const response = await fetch(target, fetchConfig(session.accessToken));
+      if (response.status !== 401) {
+        return (await stillOwned()) ? unstored(response) : notFound();
+      }
 
-      // The token was refreshed since it was read.
-      const renewed = await mediaSessionFor(url);
-      if (!renewed || renewed.accessToken === session.accessToken) return response;
-      return fetch(url, fetchConfig(renewed.accessToken));
+      // A refreshed token of the same sign-in, never another's.
+      const renewed = await mediaSessionFor(target, slot, signIn);
+      if (!renewed || renewed.accessToken === session.accessToken) return unstored(response);
+      const retried = await fetch(target, fetchConfig(renewed.accessToken));
+      return (await stillOwned()) ? unstored(retried) : notFound();
     })()
   );
 });
