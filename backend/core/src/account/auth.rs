@@ -1513,11 +1513,9 @@ impl Inner {
         }
 
         self.update_summary(|s| {
-            s.account = user_id.to_string();
             s.user_id = Some(user_id.to_string());
             s.device_id = client.device_id().map(|d| d.to_string());
             s.homeserver = Some(client.homeserver().to_string());
-            s.phase = AccountPhase::Ready;
             s.attention = None;
         });
 
@@ -1629,6 +1627,12 @@ impl Inner {
         self.closing.send_if_modified(|closing| {
             if *closing == Closing::Open {
                 self.phase.send_replace(Phase::Active(active.clone()));
+                // Observers of the registry can subscribe as soon as the
+                // account is Ready, including the native notification host.
+                self.update_summary(|summary| {
+                    summary.account = user_id.to_string();
+                    summary.phase = AccountPhase::Ready;
+                });
             } else {
                 closed = true;
             }
@@ -2310,6 +2314,49 @@ pub(super) mod tests {
             password: "a password".to_owned(),
             device_name: None,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_account_is_ready_when_notifications_can_subscribe() {
+        let homeserver = counting_homeserver().await.url;
+        let dir = std::env::temp_dir().join(format!("dirac-notifications-{}", random_id()));
+        let host = crate::host::flaky::FlakyHost::new(&dir);
+        let (account, _) = account_on(&homeserver, host.clone()).await;
+        let (reached, media_waits) = tokio::sync::oneshot::channel();
+        let (resume, released) = tokio::sync::oneshot::channel();
+        *host.hold_next_media_session.lock().unwrap() = Some((reached, released));
+        let signing_in = tokio::spawn({
+            let inner = account.inner.clone();
+            async move { inner.login_password(password(&homeserver)).await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), media_waits)
+            .await
+            .expect("publishing the media session")
+            .unwrap();
+        assert_ne!(account.current_summary().phase, AccountPhase::Ready);
+        resume.send(()).unwrap();
+        signing_in.await.unwrap().expect("signed in");
+        assert_eq!(account.current_summary().phase, AccountPhase::Ready);
+
+        let (sent, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+        let connection = Connection::new(Arc::new(move |down| {
+            let _ = sent.send(down);
+        }));
+        account.subscribe(
+            &connection,
+            1,
+            dirac_protocol::Subscribe::Notifications(dirac_protocol::Empty {}),
+        );
+        let first = tokio::time::timeout(std::time::Duration::from_secs(5), incoming.recv())
+            .await
+            .expect("the notifications stream responds");
+        assert!(
+            matches!(first, Some(Down::Snap { sub: 1, .. })),
+            "{first:?}"
+        );
+        connection.close();
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

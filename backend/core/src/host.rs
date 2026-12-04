@@ -789,7 +789,13 @@ pub(crate) mod flaky {
 
     use super::{Host, MediaSession, Stores, native::DirHost};
 
+    type MediaSessionHold = (
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    );
+
     pub(crate) struct FlakyHost {
+        pub hold_next_media_session: std::sync::Mutex<Option<MediaSessionHold>>,
         pub inner: DirHost,
         /// Saving the value of a key that starts with this fails.
         pub fail_save: std::sync::Mutex<Option<String>>,
@@ -804,6 +810,7 @@ pub(crate) mod flaky {
     impl FlakyHost {
         pub fn new(dir: &std::path::Path) -> Arc<Self> {
             Arc::new(Self {
+                hold_next_media_session: Default::default(),
                 inner: DirHost::new(dir, "Dirac test"),
                 fail_save: Default::default(),
                 fail_delete: AtomicBool::new(false),
@@ -893,6 +900,13 @@ pub(crate) mod flaky {
             slot: &str,
             session: Option<MediaSession>,
         ) -> Result<(), String> {
+            if session.is_some() {
+                let hold = self.hold_next_media_session.lock().unwrap().take();
+                if let Some((reached, release)) = hold {
+                    let _ = reached.send(());
+                    let _ = release.await;
+                }
+            }
             self.inner.set_media_session(slot, session).await
         }
     }
