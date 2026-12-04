@@ -46,6 +46,38 @@ impl<'a> Stores<'a> {
 /// Storage and identity of a host. Small values (the account registry, each
 /// account's session) go through `load` and `save`; the SDK's own stores are
 /// opened by the backend at `store_location`.
+/// What [`Host::update`] leaves under a key.
+#[derive(Debug, PartialEq)]
+pub enum Update {
+    /// What is there stays.
+    Keep,
+    Set(String),
+    Remove,
+}
+
+/// A change [`Host::update`] makes: given the value under the key, if any,
+/// what is to be there.
+#[cfg(not(target_family = "wasm"))]
+pub type Change = Box<dyn FnOnce(Option<String>) -> Update + Send>;
+/// A change [`Host::update`] makes: given the value under the key, if any,
+/// what is to be there.
+#[cfg(target_family = "wasm")]
+pub type Change = Box<dyn FnOnce(Option<String>) -> Update>;
+
+/// The turn every change of this process to one key takes in
+/// [`Host::update`]'s own way of making it.
+fn update_turn(key: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    static TURNS: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    TURNS
+        .lock()
+        .unwrap()
+        .entry(key.to_owned())
+        .or_default()
+        .clone()
+}
+
 #[cfg_attr(target_family = "wasm", async_trait(?Send))]
 #[cfg_attr(not(target_family = "wasm"), async_trait)]
 pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
@@ -110,6 +142,23 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
     async fn save(&self, key: &str, value: &str) -> Result<(), String>;
 
     async fn remove(&self, key: &str) -> Result<(), String>;
+
+    /// Changes the value under `key` in one step: no other change to it, by
+    /// any backend that keeps its values where this host does, comes between
+    /// reading it and writing what `change` makes of it. This way of making
+    /// it, every change of this process to the key in turn, is one step only
+    /// where a single process keeps those values: the native host, whose
+    /// data directory one process holds. The browser's host, whose tabs may
+    /// each run a backend over the same storage, makes it one transaction.
+    async fn update(&self, key: &str, change: Change) -> Result<(), String> {
+        let turn = update_turn(key);
+        let _turn = turn.lock().await;
+        match change(self.load(key).await?) {
+            Update::Keep => Ok(()),
+            Update::Set(value) => self.save(key, &value).await,
+            Update::Remove => self.remove(key).await,
+        }
+    }
 
     /// Tells the host what its media route needs to fetch an account's
     /// media, or that the account has none any more. Hosts that serve media

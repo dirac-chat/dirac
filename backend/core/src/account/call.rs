@@ -702,7 +702,7 @@ impl Active {
         if at_run
             && matches!(action, WidgetAction::SendEvent(sent) if sent.event_type == MEMBERSHIP)
         {
-            let held = membership::Homeserver::held(self, room_id, &own_key)
+            let held = membership::Homeserver::held(self, room_id, &own_key, false)
                 .await
                 .map_err(|_| "the membership under this device's key could not be read")?;
             if !membership::may_replace(held.as_ref(), self.user_id.as_str(), &device_id) {

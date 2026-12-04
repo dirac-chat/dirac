@@ -20,7 +20,7 @@ use dirac_core::{
     AccountBackend, AppBackend, Connection, Emitter, Host, MediaSession,
     account::{Claim, Claims, wipe_stored},
     app::pending_key,
-    host::{IndexFailure, Stores},
+    host::{Change, IndexFailure, Stores, Update},
 };
 use dirac_index::model::{Op, Reply};
 use dirac_protocol::{
@@ -48,6 +48,8 @@ extern "C" {
     async fn kv_set(key: &str, value: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = kvRemove, catch)]
     async fn kv_remove(key: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_name = kvUpdate, catch)]
+    async fn kv_update(key: &str, change: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = deleteDatabases, catch)]
     async fn delete_databases(base: &str, keep: Option<String>, only: bool) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = mediaSessionSet, catch)]
@@ -387,6 +389,18 @@ impl Host for WebHost {
 
     async fn remove(&self, key: &str) -> Result<(), String> {
         self.write(kv_remove(key)).await
+    }
+
+    async fn update(&self, key: &str, change: Change) -> Result<(), String> {
+        // Called once, inside the transaction, with what is stored.
+        let change = Closure::once_into_js(move |stored: Option<String>| -> JsValue {
+            match change(stored) {
+                Update::Keep => JsValue::UNDEFINED,
+                Update::Set(value) => JsValue::from(value),
+                Update::Remove => JsValue::NULL,
+            }
+        });
+        self.write(kv_update(key, change)).await
     }
 
     async fn set_media_session(
