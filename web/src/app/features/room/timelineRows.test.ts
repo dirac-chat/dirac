@@ -247,6 +247,66 @@ test('the end of a poll shows once, with the poll, when it is the end that count
   );
 });
 
+test('an end of ours that failed to send shows, also when another end counts', () => {
+  const pollId = '$lunch';
+  const counted = event('@b:test', NOON + MINUTE, {
+    t: 'pollEnd',
+    eventType: 'org.matrix.msc3381.poll.end',
+    content: {},
+    pollEventId: pollId,
+  });
+  const poll: TimelineItem = {
+    ...event('@b:test', NOON, {
+      t: 'poll',
+      eventType: 'org.matrix.msc3381.poll.start',
+      content: {},
+      poll: {
+        question: 'Lunch?',
+        kind: 'disclosed',
+        maxSelections: 1,
+        answers: [],
+        votes: [],
+        voterCount: 0,
+        ownAnswers: [],
+        unreadable: 0,
+        incomplete: false,
+        editable: false,
+        endTs: NOON + MINUTE,
+        endedBy: '@b:test',
+        endEventId: (counted as EventItem).eventId,
+        hasBeenEdited: false,
+      },
+    }),
+    eventId: pollId,
+  } as TimelineItem;
+  const ours = event('@me:test', NOON + 2 * MINUTE, {
+    t: 'pollEnd',
+    eventType: 'org.matrix.msc3381.poll.end',
+    content: {},
+    pollEventId: pollId,
+  }) as EventItem;
+  const failed = {
+    ...ours,
+    eventId: undefined,
+    txnId: 'txn-end',
+    sendState: { t: 'failed', recoverable: false, error: 'refused', tooLarge: false },
+  } as TimelineItem;
+  assert.deepEqual(
+    buildRows([poll, counted, failed], SHOW_ALL).map((row) => [row.item.id, !!row.poll]),
+    [
+      [poll.id, false],
+      [counted.id, true],
+      [failed.id, false],
+    ]
+  );
+  // While it is still being sent, it shows nothing.
+  const sending = { ...failed, sendState: { t: 'pending' } } as TimelineItem;
+  assert.deepEqual(
+    buildRows([poll, counted, sending], SHOW_ALL).map((row) => row.item.id),
+    [poll.id, counted.id]
+  );
+});
+
 test('the end of a poll shows on the very end that counts, after the poll', () => {
   const pollBody = (endedBy: string, endEventId?: string): EventBody => ({
     t: 'poll',

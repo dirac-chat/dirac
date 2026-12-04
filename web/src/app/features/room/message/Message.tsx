@@ -678,7 +678,8 @@ export function MessageFailedToSend({ roomId, focus, item }: EchoProps) {
         </button>
         <button className={css.MessageFailedToSendAction} type="button" onClick={discard}>
           <Text as="span" size="T200">
-            Delete
+            {/* An end not sent leaves the poll open: nothing is deleted. */}
+            {item.body.t === 'pollEnd' ? 'Cancel' : 'Delete'}
           </Text>
         </button>
       </Box>

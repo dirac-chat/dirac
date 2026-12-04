@@ -144,7 +144,9 @@ export const buildRows = (
       return;
     }
     const poll = pollOfEnd(item);
-    if (item.body.t === 'pollEnd' && !poll) return;
+    // An end of ours that failed to send shows, card or not, with what can
+    // be done about it.
+    if (item.body.t === 'pollEnd' && !poll && item.sendState?.t !== 'failed') return;
 
     const dayDivider = previous !== undefined && !inSameDay(previous.ts, item.ts);
     // The user's own messages are not new to them.

@@ -333,6 +333,14 @@ const renderMessageBody = (
       />
     );
   }
+  if (body.t === 'pollEnd') {
+    // An end of ours that failed to send, and is not the end that counts.
+    return (
+      <Text size="T400" priority="300">
+        {getEventDisplayBody(body.eventType, asObject(body.content) ?? {}) ?? 'Poll ended'}
+      </Text>
+    );
+  }
   return (
     <Text>
       <MessageUnsupportedContent />
