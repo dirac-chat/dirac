@@ -162,12 +162,24 @@ struct HostState {
     background: Mutex<Background>,
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 #[derive(Default)]
 struct Background {
+    #[cfg(target_os = "android")]
     generation: u64,
+    #[cfg(target_os = "android")]
     timer: Option<tauri::async_runtime::JoinHandle<()>>,
     paused: bool,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl Background {
+    fn apply_paused(state: &Mutex<Self>, pause: impl FnOnce()) {
+        let background = state.lock().unwrap();
+        if background.paused {
+            pause();
+        }
+    }
 }
 
 impl HostState {
@@ -194,9 +206,7 @@ impl HostState {
             .await
             .cloned()?;
         #[cfg(target_os = "android")]
-        if self.background.lock().unwrap().paused {
-            backend.set_background(true);
-        }
+        Background::apply_paused(&self.background, || backend.set_background(true));
         Ok(backend)
     }
 
@@ -1011,6 +1021,20 @@ mod tests {
     use dirac_core::host::Host;
 
     use super::*;
+
+    #[test]
+    fn attaching_to_a_paused_backend_orders_the_pause_before_resume() {
+        let state = Mutex::new(Background::default());
+        state.lock().unwrap().paused = true;
+        let mut applied = false;
+        Background::apply_paused(&state, || {
+            // Resume needs this lock to publish foreground. It cannot get
+            // ahead of a pause that has already read the background state.
+            assert!(state.try_lock().is_err());
+            applied = true;
+        });
+        assert!(applied);
+    }
 
     fn state() -> (HostState, PathBuf) {
         let dir = std::env::temp_dir().join(format!(

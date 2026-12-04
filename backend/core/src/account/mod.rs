@@ -334,18 +334,36 @@ pub(crate) async fn stop_sync(sync: &SyncService) -> bool {
 
 /// Stops the sync while the app is in the background and starts it again
 /// when the app is back. Runs for as long as the account is logged in.
-pub(super) async fn follow_background(active: Arc<Active>, mut background: watch::Receiver<bool>) {
+pub(super) async fn follow_background(active: Arc<Active>, background: watch::Receiver<bool>) {
+    follow_background_state(
+        background,
+        || active.ended.get(),
+        || active.sync.stop(),
+        || active.sync.start(),
+    )
+    .await;
+}
+
+async fn follow_background_state<Stop: Future<Output = ()>, Start: Future<Output = ()>>(
+    mut background: watch::Receiver<bool>,
+    ended: impl Fn() -> bool,
+    stop: impl Fn() -> Stop,
+    start: impl Fn() -> Start,
+) {
     while background.changed().await.is_ok() {
         let away = *background.borrow_and_update();
-        if active.ended.get() {
+        if ended() {
             return;
         }
         if away {
             tracing::info!("the app is in the background; stopping the sync");
-            stop_sync(&active.sync).await;
+            // The account owns this task and can abort it on logout.
+            // Keep the stop alive here so a foreground request starts only
+            // after the SDK supervisor has finished stopping.
+            stop().await;
         } else {
             tracing::info!("the app is back; starting the sync");
-            active.sync.start().await;
+            start().await;
         }
     }
 }
@@ -1407,7 +1425,7 @@ mod tests {
 
     use matrix_sdk::executor::spawn;
 
-    use super::{Tasks, Uploads, stop_within};
+    use super::{STOP_PATIENCE, Tasks, Uploads, follow_background_state, stop_within};
 
     #[test]
     fn an_upload_that_ends_leaves_a_later_one_under_its_name_alone() {
@@ -1487,6 +1505,50 @@ mod tests {
             late_watch.is_finished(),
             "a task kept after the stop runs on"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resume_waits_for_a_slow_background_stop() {
+        let (background, state) = tokio::sync::watch::channel(false);
+        let (stopping, mut stops) = tokio::sync::mpsc::unbounded_channel();
+        let (release, released) = tokio::sync::watch::channel(false);
+        let (starting, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let watcher = spawn(follow_background_state(
+            state,
+            || false,
+            move || {
+                let mut released = released.clone();
+                let stopping = stopping.clone();
+                async move {
+                    stopping.send(()).unwrap();
+                    released.wait_for(|done| *done).await.unwrap();
+                }
+            },
+            move || {
+                let starting = starting.clone();
+                async move {
+                    starting.send(()).unwrap();
+                }
+            },
+        ));
+        background.send(true).unwrap();
+        stops.recv().await.unwrap();
+        background.send(false).unwrap();
+        assert!(
+            tokio::time::timeout(STOP_PATIENCE + Duration::from_millis(100), starts.recv())
+                .await
+                .is_err(),
+            "a start while the supervisor is still stopping can do nothing"
+        );
+        release.send(true).unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), starts.recv())
+                .await
+                .unwrap(),
+            Some(())
+        );
+        drop(background);
+        watcher.await.unwrap();
     }
 
     #[tokio::test]
