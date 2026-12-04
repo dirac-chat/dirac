@@ -94,6 +94,8 @@ export type CallBridgeOptions = {
   url: string;
   /** The ring the call answers, if it answers one. */
   answering?: RingRef;
+  /** The press of Answer the call comes from, if it answers a ring. */
+  launch?: string;
   iframe: HTMLIFrameElement;
   /** Called once the call joined: Matrix took the widget's membership. */
   onConnected?: () => void;
@@ -150,6 +152,7 @@ export class CallBridge extends EventTarget {
         widgetId: options.widgetId,
         url: options.url,
         ...(options.answering ? { answering: options.answering } : {}),
+        ...(options.launch ? { launch: options.launch } : {}),
       },
       options.account,
       {

@@ -22,6 +22,7 @@ import { CallControlState } from '../plugins/call/CallControlState';
 import type { CallErrorReason } from '../plugins/call/CallTeardown';
 import { CallAttempt, CallRetry, getCallAttemptMessage } from '../plugins/call/CallRetry';
 import { CallPreferences } from '../state/callPreferences';
+import { reconnectParams, startParams } from '../plugins/call/startParams';
 import { areCallsDisabled } from '../utils/desktop';
 import type { BackendClient } from '../../backend/client';
 import type { RingRef } from '../../backend/protocol.gen';
@@ -58,6 +59,12 @@ export type CallStartParams = {
    * whatever call the room has then.
    */
   answering?: RingRef;
+  /**
+   * The press of Answer this call comes from: its retries and reconnects
+   * carry it, and the backend lets only those start the call again after
+   * the ring stopped.
+   */
+  launch?: string;
 };
 
 const CallRetryContext = createContext<CallRetry<CallStartParams> | undefined>(undefined);
@@ -79,7 +86,7 @@ export const useCallAttempt = (roomId?: string): CallAttempt | undefined => {
 export const createCallEmbed = (
   client: BackendClient,
   identity: CallIdentity,
-  { room, dm, ongoing, pref, answering }: CallStartParams,
+  { room, dm, ongoing, pref, answering, launch }: CallStartParams,
   themeKind: ElementCallThemeKind,
   container: HTMLElement
 ): CallEmbed => {
@@ -105,20 +112,11 @@ export const createCallEmbed = (
     container,
     initialControlState: controlState,
     answering,
+    launch,
   });
 };
 
-/**
- * The parameters of a new embed for the call `embed` runs: the call going on, with the
- * user's media choices by now.
- */
-export const reconnectParams =
-  (embed: CallEmbed | undefined) =>
-  (params: CallStartParams): CallStartParams => ({
-    ...params,
-    ongoing: true,
-    pref: embed ? embed.mediaChoices() : params.pref,
-  });
+export { reconnectParams };
 
 /** Starts a call in a room, or joins the one going on there. */
 export const useCallStart = (dm = false) => {
@@ -127,7 +125,7 @@ export const useCallStart = (dm = false) => {
   const startCall = useCallback(
     (roomId: string, ongoing: boolean, pref?: CallPreferences, answering?: RingRef) => {
       // The embed itself is created (and re-created on retries) by CallEmbedProvider.
-      callRetry.start({ room: { roomId }, dm, ongoing, pref, answering });
+      callRetry.start(startParams(roomId, dm, ongoing, pref, answering));
     },
     [callRetry, dm]
   );

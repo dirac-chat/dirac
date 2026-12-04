@@ -36,6 +36,8 @@ export type CallEmbedOptions = {
   initialControlState?: CallControlState;
   /** The ring the call answers, if it answers one. */
   answering?: RingRef;
+  /** The press of Answer the call comes from, if it answers a ring. */
+  launch?: string;
 };
 
 /** Whether this browser can share the screen (Android's WebView cannot). */
@@ -59,12 +61,31 @@ export const forgetCallLogs = (): void => {
   }
 };
 
+/**
+ * What a join the widget sends means: nothing once the user hung up; a
+ * Reconnect, for a new frame, once the frame joined before or showed its
+ * error page (Element Call shows its Reconnect at once, before the frame is
+ * known to have failed); else the call's join.
+ */
+export const joinMeaning = (frame: {
+  hungUp: boolean;
+  failed: boolean;
+  joinedBefore: boolean;
+}): 'ignore' | 'reconnect' | 'join' => {
+  if (frame.hungUp) return 'ignore';
+  if (frame.failed || frame.joinedBefore) return 'reconnect';
+  return 'join';
+};
+
 export class CallEmbed {
   public readonly call: CallBridge;
 
   public readonly iframe: HTMLIFrameElement;
 
   public readonly roomId: string;
+
+  /** The ring the call answers, if it answers one. */
+  public readonly answering?: RingRef;
 
   public joined = false;
 
@@ -104,6 +125,12 @@ export class CallEmbed {
 
   // EC showed its error page: a Reconnect from it is the host's, in a new frame.
   private failed = false;
+
+  // The widget joined once: another join in this frame is a Reconnect.
+  private joinedBefore = false;
+
+  // The user hung up: no join of the widget changes anything after that.
+  private hungUp = false;
 
   private readonly reconnectListeners = new Set<() => void>();
 
@@ -185,12 +212,14 @@ export class CallEmbed {
     container,
     initialControlState,
     answering,
+    launch,
   }: CallEmbedOptions) {
     const url = CallEmbed.getWidgetUrl(identity, roomId, intent, theme);
     // Loaded once the shell holds the frame's capture entry (below).
     const iframe = CallEmbed.getIframe();
 
     this.roomId = roomId;
+    this.answering = answering;
     this.iframe = iframe;
     this.container = container;
     // Listening before the iframe loads, so that no early message is missed.
@@ -202,6 +231,7 @@ export class CallEmbed {
       url,
       iframe,
       answering,
+      launch,
       onConnected: () => this.onConnected(),
     });
     container.append(iframe);
@@ -239,6 +269,7 @@ export class CallEmbed {
   }
 
   public async hangup() {
+    this.hungUp = true;
     // Nothing is captured for a call the user hung up, from now on.
     this.capture.hangUp();
     // A failed EC may be dead: don't wait for it.
@@ -391,11 +422,18 @@ export class CallEmbed {
   }
 
   private onCallJoined(): void {
+    const meaning = joinMeaning({
+      hungUp: this.hungUp,
+      failed: this.failed,
+      joinedBefore: this.joinedBefore,
+    });
+    if (meaning === 'ignore') return;
     // EC's Reconnect, from its error page: never a rejoin inside this frame.
-    if (this.failed) {
+    if (meaning === 'reconnect') {
       this.reconnectListeners.forEach((listener) => listener());
       return;
     }
+    this.joinedBefore = true;
     this.joined = true;
     this.teardown.onJoin();
     this.setLeaving(false);

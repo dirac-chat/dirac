@@ -24,7 +24,10 @@ export const callChatAtom = atom<boolean>(false);
 export const callAttemptAtom = atom<CallAttempt | undefined>(undefined);
 
 /**
- * The room of the call the backend last refused because the account is in a
- * call in another window, until the next call starts.
+ * The call the backend last refused, until the next call starts: its room,
+ * and why (`elsewhere`: the account is in a call in another window;
+ * `ended`: the call it answered is over).
  */
-export const callRefusedAtom = atom<string | undefined>(undefined);
+export const callRefusedAtom = atom<{ roomId: string; reason: 'elsewhere' | 'ended' } | undefined>(
+  undefined
+);

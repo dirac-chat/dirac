@@ -101,6 +101,14 @@ function NoWebrtcMessage() {
   );
 }
 
+function CallEndedMessage() {
+  return (
+    <Text style={{ margin: 'auto', color: color.Warning.Main }} size="L400" align="Center">
+      This call has ended.
+    </Text>
+  );
+}
+
 function InOtherWindowMessage() {
   return (
     <Text style={{ margin: 'auto', color: color.Warning.Main }} size="L400" align="Center">
@@ -127,7 +135,8 @@ function CallPrescreen({ details, direct }: CallViewProps) {
 
   const callEmbed = useCallEmbed();
   const inOtherCall = callEmbed && callEmbed.roomId !== roomId;
-  const refused = useAtomValue(callRefusedAtom) === roomId && !callEmbed;
+  const refusal = useAtomValue(callRefusedAtom);
+  const refused = refusal?.roomId === roomId && !callEmbed ? refusal.reason : undefined;
   // This device is in the room's call from another window: a second join
   // here would be refused.
   const inOtherWindow = !callEmbed && call?.mine === true;
@@ -172,7 +181,8 @@ function CallPrescreen({ details, direct }: CallViewProps) {
           {desktopSettings?.callsDisabled ? <CallsDisabledMessage /> : <ProxyCallWarning />}
           <Box className={css.PrescreenMessage} alignItems="Center">
             {noWebrtc && <NoWebrtcMessage />}
-            {!noWebrtc && (refused || inOtherWindow) && <InOtherWindowMessage />}
+            {!noWebrtc && (refused === 'elsewhere' || inOtherWindow) && <InOtherWindowMessage />}
+            {!noWebrtc && refused === 'ended' && !inOtherWindow && <CallEndedMessage />}
             {!inOtherCall &&
               !refused &&
               !inOtherWindow &&
