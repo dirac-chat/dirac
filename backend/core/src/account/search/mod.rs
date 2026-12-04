@@ -5258,6 +5258,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A forget waiting to be asked again is left for the next start once
+    /// the account stopped: nothing is asked or written after that.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_waiting_forget_is_not_asked_again_after_the_account_stopped() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use dirac_protocol::rooms::RoomParams;
+        use matrix_sdk::ruma::RoomId;
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let confirm = Arc::new(AtomicBool::new(false));
+        let confirming = confirm.clone();
+        let forgets = Arc::new(AtomicUsize::new(0));
+        let asked = forgets.clone();
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            if received.method != "POST" {
+                return None;
+            }
+            if path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if path.ends_with("/leave") {
+                Some((200, json!({})))
+            } else if path.ends_with("/forget") {
+                asked.fetch_add(1, Ordering::SeqCst);
+                Some(if confirming.load(Ordering::SeqCst) {
+                    (200, json!({}))
+                } else {
+                    (403, json!({ "errcode": "M_FORBIDDEN", "error": "not now" }))
+                })
+            } else {
+                None
+            }
+        })
+        .await;
+        let room = active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        room.leave().await.expect("left");
+        let params = RoomParams {
+            room_id: HALL.to_owned(),
+        };
+        assert!(active.forget(params).await.is_err());
+        assert_eq!(active.search_forgets_waiting().await.unwrap(), [HALL]);
+        assert_eq!(forgets.load(Ordering::SeqCst), 1);
+        active.stop_tasks_and_writes().await;
+        confirm.store(true, Ordering::SeqCst);
+        active.forget_again().await.unwrap();
+        assert_eq!(
+            forgets.load(Ordering::SeqCst),
+            1,
+            "nothing asked after the stop"
+        );
+        assert_eq!(active.search_forgets_waiting().await.unwrap(), [HALL]);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// An index whose thread could not be started is failed, not absent: a
     /// forget of a room the account left is refused before the homeserver
     /// is asked, and the index's file, which may hold the room's text, is

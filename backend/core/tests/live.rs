@@ -5570,14 +5570,15 @@ fn own_membership_evidence(entry: &Value, user_id: &str) -> Vec<&'static str> {
 /// Joins a room so that the sync answer that brings the join is put
 /// together before the join's answer reaches the client, whichever the
 /// homeserver would send first: the join's answer is held until the room-list
-/// answer carrying the room is, which stays held when this returns.
+/// answer carrying the room is, which stays held when this returns. Gives
+/// that answer.
 async fn join_crossed(
     ui: &mut Ui,
     account: &str,
     room_id: &str,
     joins: &Arc<Hold>,
     syncs: &Arc<Hold>,
-) {
+) -> Value {
     syncs.arm();
     joins.arm();
     let joining = ui.start::<p::RoomJoin>(
@@ -5588,11 +5589,12 @@ async fn join_crossed(
         },
     );
     joins.caught().await;
-    syncs.caught().await;
+    let held = syncs.caught().await;
     joins.release();
     ui.answer::<p::RoomJoin>(joining)
         .await
         .expect("the join went through");
+    held
 }
 
 /// Has an unencrypted room's messages go into the account's search index.
@@ -5720,9 +5722,18 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
                 return Verdict::Forward;
             }
             rule.lists.fetch_add(1, SeqCst);
-            // A request the client sent again while an answer to it is
-            // held takes that answer.
-            if let Some(verdict) = syncs.resent() {
+            // The same request sent again (the same connection, from the
+            // same position) while an answer to it is held takes that
+            // answer.
+            let request = format!(
+                "{} {}",
+                seen.body["conn_id"],
+                seen.query
+                    .split('&')
+                    .find(|part| part.starts_with("pos="))
+                    .unwrap_or("no position")
+            );
+            if let Some(verdict) = syncs.resent(&request) {
                 return verdict;
             }
             if quiet.take() {
@@ -5776,7 +5787,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
                             .lock()
                             .unwrap()
                             .extend(own_membership_evidence(entry, &user_id));
-                        return syncs.hold_answer(status, body).await;
+                        return syncs.hold_answer(Some(request), status, body).await;
                     }
                     (status, body)
                 })
@@ -5795,6 +5806,17 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     let frank = login(&mut ui, &homeserver, &accounts[5]).await;
     let grace = login(&mut ui, &proxy.url, &accounts[6]).await;
     *rule.user_id.lock().unwrap() = grace.clone();
+    // An answer held for a case carries Grace's invitation to the room,
+    // whether the homeserver sent it or the rule put it in again; a resend
+    // the answer did not need is not left for a later one.
+    let carries_invitation = |held: &Value, room_id: &str| {
+        rule.resend_invitation.store(false, SeqCst);
+        let evidence = own_membership_evidence(&held["rooms"][room_id], &grace);
+        assert!(
+            evidence.contains(&"invite_state"),
+            "the held answer carries the invitation: {evidence:?}"
+        );
+    };
     stored_index_choice(&mut ui, &grace, true).await;
     let grace_rooms = ui.subscribe::<p::Rooms>(Some(&grace), Empty {}).await;
     let frank_rooms = ui.subscribe::<p::Rooms>(Some(&frank), Empty {}).await;
@@ -5861,7 +5883,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     syncs.arm();
     ui.request::<p::RoomInvite>(Some(&frank), grace_as(&porch))
         .await;
-    syncs.caught().await;
+    carries_invitation(&syncs.caught().await, &porch);
     ui.request::<p::RoomJoin>(Some(&grace), join(&porch)).await;
     let before = asked(&porch);
     asks.arm();
@@ -5937,8 +5959,8 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         .await;
     look_for(&hall, false);
     rule.resend_invitation.store(true, SeqCst);
-    join_crossed(&mut ui, &grace, &hall, &joins, &syncs).await;
-    assert!(!rule.resend_invitation.load(SeqCst));
+    let held = join_crossed(&mut ui, &grace, &hall, &joins, &syncs).await;
+    carries_invitation(&held, &hall);
     // Grace opens the hall at once: the SDK gives up the request whose
     // answer is held and sends it again at the same position, which takes
     // that answer. It still crosses the join.
@@ -6012,7 +6034,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     syncs.arm();
     ui.request::<p::RoomInvite>(Some(&frank), grace_as(&gate))
         .await;
-    syncs.caught().await;
+    carries_invitation(&syncs.caught().await, &gate);
     joins.arm();
     let joining = ui.start::<p::RoomJoin>(Some(&grace), join(&gate));
     joins.caught().await;
@@ -6138,7 +6160,8 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     look_for(&shed, false);
     rule.resend_invitation.store(true, SeqCst);
     syncs.arm();
-    join_crossed(&mut ui, &grace, &shed, &joins, &syncs).await;
+    let held = join_crossed(&mut ui, &grace, &shed, &joins, &syncs).await;
+    carries_invitation(&held, &shed);
     let before = asked(&shed);
     asks.arm();
     syncs.release();
@@ -6434,6 +6457,11 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         own_member_is(&mut ui, &grace, &attic, "leave").await;
     } else {
         eprintln!("the attic's held answer had Grace's join only in its timeline");
+        assert_eq!(
+            asked(&attic),
+            before.2,
+            "nothing was asked about the attic's timeline"
+        );
     }
 
     eprintln!("case 8");
@@ -6451,7 +6479,8 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     .await;
     look_for(&porch2, false);
     rule.resend_invitation.store(true, SeqCst);
-    join_crossed(&mut ui, &grace, &porch2, &joins, &syncs).await;
+    let held = join_crossed(&mut ui, &grace, &porch2, &joins, &syncs).await;
+    carries_invitation(&held, &porch2);
     // From here on only a question tells the hallway's membership: a later
     // sync answer showing the join would settle it as news.
     *rule.hidden.lock().unwrap() = Some(porch2.clone());
@@ -6583,14 +6612,14 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     );
 
     for room_id in [&hall, &yard, &gate, &shed, &porch2, &cellar] {
-        let _ = ui.start::<p::RoomLeave>(
+        let leaving = ui.start::<p::RoomLeave>(
             Some(&grace),
             RoomParams {
                 room_id: room_id.clone(),
             },
         );
+        let _ = ui.answer::<p::RoomLeave>(leaving).await;
     }
-    ui.pump(std::time::Duration::from_secs(2)).await;
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

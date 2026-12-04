@@ -133,7 +133,7 @@ pub(super) fn at_once() -> RequestConfig {
 }
 
 /// The account was shut down before it could start.
-fn shut_down() -> BackendError {
+pub(super) fn shut_down() -> BackendError {
     BackendError::new(ErrorCode::Cancelled, "the account was shut down")
 }
 

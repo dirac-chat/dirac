@@ -645,7 +645,8 @@ pub type LaterAnswer = Box<dyn FnOnce(u16, Value) -> BoxFuture<(u16, Value)> + S
 /// A client may give up on a request whose answer is held and send it again
 /// (the SDK's sliding sync does when the rooms it follows change): the
 /// answer held then goes to the request sent again, as a slow homeserver's
-/// would, through `resent`.
+/// would, through `resent`, and only to a request the rule names the same
+/// way as the one whose answer is held.
 #[derive(Default)]
 pub struct Hold {
     armed: std::sync::atomic::AtomicBool,
@@ -653,6 +654,8 @@ pub struct Hold {
     released: tokio::sync::watch::Sender<bool>,
     /// The answer held, until a request takes it.
     answer: std::sync::Mutex<Option<(u16, Value)>>,
+    /// The request whose answer is held, as the rule names it.
+    request: std::sync::Mutex<Option<String>>,
     /// Whether a request sent again waits for the answer held.
     resent: std::sync::atomic::AtomicBool,
     /// What the hold is for, named when it holds nothing in time.
@@ -673,6 +676,7 @@ impl Hold {
         self.caught.send_replace(None);
         self.released.send_replace(false);
         *self.answer.lock().unwrap() = None;
+        *self.request.lock().unwrap() = None;
         self.resent.store(false, SeqCst);
         self.armed.store(true, SeqCst);
     }
@@ -689,9 +693,16 @@ impl Hold {
         let _ = released.wait_for(|released| *released).await;
     }
 
-    /// Holds an answer until the test releases it, and gives it back to go
-    /// to the client, unless a request sent again in the meantime takes it.
-    pub async fn hold_answer(&self, status: u16, body: Value) -> (u16, Value) {
+    /// Holds the answer to `request` until the test releases it, and gives
+    /// it back to go to the client, unless the same request sent again in
+    /// the meantime takes it.
+    pub async fn hold_answer(
+        &self,
+        request: Option<String>,
+        status: u16,
+        body: Value,
+    ) -> (u16, Value) {
+        *self.request.lock().unwrap() = request;
         *self.answer.lock().unwrap() = Some((status, body.clone()));
         self.held(body.clone()).await;
         if self.resent.load(std::sync::atomic::Ordering::SeqCst) {
@@ -702,9 +713,12 @@ impl Hold {
     }
 
     /// For a request that may be one sent again while an answer is held:
-    /// it waits for the release and takes the answer held.
-    pub fn resent(self: &Arc<Self>) -> Option<Verdict> {
-        if self.answer.lock().unwrap().is_none() || *self.released.borrow() {
+    /// the same `request` waits for the release and takes the answer held.
+    pub fn resent(self: &Arc<Self>, request: &str) -> Option<Verdict> {
+        if self.answer.lock().unwrap().is_none()
+            || *self.released.borrow()
+            || self.request.lock().unwrap().as_deref() != Some(request)
+        {
             return None;
         }
         self.resent.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -734,7 +748,7 @@ impl Hold {
         Verdict::Later(Box::new(move |status, body| {
             Box::pin(async move {
                 if wanted(&body) && hold.take() {
-                    return hold.hold_answer(status, body).await;
+                    return hold.hold_answer(None, status, body).await;
                 }
                 (status, body)
             })

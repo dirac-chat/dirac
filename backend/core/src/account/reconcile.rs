@@ -401,15 +401,15 @@ impl Active {
             let after = said.state();
             // Nothing is recorded once the account stopped, whatever started
             // the question (a command outlives the account's tasks), and the
-            // account stopping waits for a recording under way.
-            let recorded = {
-                let _writing = self.membership_writes.read().await;
-                room.settle_own_membership(ticket, said, || {
+            // account stopping waits for a recording under way, through the
+            // last write that follows it.
+            let _writing = self.membership_writes.read().await;
+            let recorded = room
+                .settle_own_membership(ticket, said, || {
                     !self.tasks.is_stopped() && self.membership_actions(room_id) == actions
                 })
                 .await
-                .context("recording the room's membership")?
-            };
+                .context("recording the room's membership")?;
             if !recorded {
                 continue;
             }
@@ -979,9 +979,27 @@ mod tests {
         said: impl Fn(&str) -> (u16, Value) + Send + Sync + 'static,
         joined: impl Fn(usize) -> (u16, Value) + Send + Sync + 'static,
     ) -> Fixture {
+        account_with(rooms, said, joined, |_| None).await
+    }
+
+    /// [`account_in`], on a homeserver that answers a request with `first`
+    /// when it gives an answer.
+    async fn account_with(
+        rooms: &[&str],
+        said: impl Fn(&str) -> (u16, Value) + Send + Sync + 'static,
+        joined: impl Fn(usize) -> (u16, Value) + Send + Sync + 'static,
+        first: impl Fn(&Received) -> Option<(u16, Value)> + Send + Sync + 'static,
+    ) -> Fixture {
         let lists = AtomicUsize::new(0);
+        let setting_up = Arc::new(AtomicBool::new(true));
+        let set_up = setting_up.clone();
         let (account, active, dir, log) = signed_in(move |received: &Received| {
             let path = received.path.as_str();
+            if !set_up.load(SeqCst)
+                && let Some(answer) = first(received)
+            {
+                return Some(answer);
+            }
             Some(
                 if received.method == "POST" && (path.ends_with("/join") || path.contains("/join/"))
                 {
@@ -1026,6 +1044,7 @@ mod tests {
         // account offline and back every moment.
         assert!(crate::account::stop_sync(&active.sync).await);
         log.lock().unwrap().clear();
+        setting_up.store(false, SeqCst);
         active.membership_checks.lock().unwrap().apart = APART_HERE;
         Fixture {
             account,
@@ -1912,6 +1931,186 @@ mod tests {
         assert!(!check.await.unwrap().unwrap(), "nothing was recorded");
         let f = f.restart().await;
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        f.end().await;
+    }
+
+    /// Whether `task` is still under way after `wait`.
+    async fn still_running<T>(task: &tokio::task::JoinHandle<T>, wait: Duration) -> bool {
+        sleep(wait).await;
+        !task.is_finished()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn stopping_waits_for_a_recording_held_in_its_commit() {
+        let gate = Arc::new(Gate::default());
+        let held = gate.clone();
+        let f = account_in(
+            &[HALL],
+            move |_| {
+                held.hold();
+                left(HALL, "leave", "$kick")
+            },
+            |_| listing(&[HALL]),
+        )
+        .await;
+        // The check runs on a thread of its own, which it blocks while it
+        // waits below: the test's runtime goes on meanwhile.
+        let active = f.active.clone();
+        let check = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move { active.check_room(&hall()).await })
+        });
+        gate.reached().await;
+        // The recording reads the room's actions under the store's lock, and
+        // they are held from here: the answer comes, and the recording waits
+        // in its commit for as long as they are.
+        let (locked, is_locked) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let active = f.active.clone();
+        let holding = std::thread::spawn(move || {
+            let _actions = active.membership_actions.lock().unwrap();
+            locked.send(()).unwrap();
+            let _ = released.recv();
+        });
+        is_locked.recv().unwrap();
+        gate.open();
+        sleep(Duration::from_millis(500)).await;
+        let account = f.account.clone();
+        let stopping = tokio::spawn(async move { account.shutdown().await });
+        assert!(
+            still_running(
+                &stopping,
+                crate::account::STOP_PATIENCE + Duration::from_millis(500)
+            )
+            .await,
+            "stopping waits for the recording"
+        );
+        release.send(()).unwrap();
+        holding.join().unwrap();
+        tokio::time::timeout(Duration::from_secs(10), stopping)
+            .await
+            .expect("stopping ends once the recording did")
+            .unwrap();
+        assert!(check.is_finished(), "the check ended before stopping did");
+        assert!(
+            check.join().unwrap().unwrap(),
+            "the recording admitted before the stop ends"
+        );
+        let f = f.restart().await;
+        assert_eq!(f.room(HALL).state(), RoomState::Left);
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn stopping_waits_for_the_member_list_a_recording_reads() {
+        // Left, then back in the room as the homeserver says, without its
+        // own member event: the member list is read after the recording.
+        let reads = AtomicUsize::new(0);
+        let gate = Arc::new(Gate::default());
+        let held = gate.clone();
+        // Held only once the room was left here: a member list the account
+        // asked for before, when it joined, is not the one this is about.
+        let armed = Arc::new(AtomicBool::new(false));
+        let holding = armed.clone();
+        let f = account_with(
+            &[HALL],
+            move |_| {
+                if reads.fetch_add(1, SeqCst) == 0 {
+                    left(HALL, "leave", "$left")
+                } else {
+                    answer(json!({ "join": { HALL: {} } }))
+                }
+            },
+            |_| listing(&[HALL]),
+            move |received| {
+                (received.path.ends_with("/members") && holding.load(SeqCst)).then(|| {
+                    held.hold();
+                    (200, json!({ "chunk": [member("join", "$back")] }))
+                })
+            },
+        )
+        .await;
+        assert!(matches!(
+            f.active.settle_membership(&f.room(HALL)).await.unwrap(),
+            Settled::Recorded(RoomState::Joined, RoomState::Left)
+        ));
+        apart().await;
+        armed.store(true, SeqCst);
+        let active = f.active.clone();
+        let room = f.room(HALL);
+        let check = tokio::spawn(async move { active.settle_membership(&room).await });
+        gate.reached().await;
+        let account = f.account.clone();
+        let stopping = tokio::spawn(async move { account.shutdown().await });
+        assert!(
+            still_running(&stopping, Duration::from_millis(500)).await,
+            "stopping waits for the member list"
+        );
+        gate.open();
+        stopping.await.unwrap();
+        assert!(check.is_finished(), "the check ended before stopping did");
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn stopping_waits_for_a_leave_and_refuses_one_after() {
+        let gate = Arc::new(Gate::default());
+        let held = gate.clone();
+        let f = account_with(
+            &[HALL, YARD],
+            |_| joined(HALL, "$j"),
+            |_| listing(&[HALL, YARD]),
+            move |received| {
+                (received.method == "POST" && received.path.ends_with("/leave")).then(|| {
+                    held.hold();
+                    (200, json!({}))
+                })
+            },
+        )
+        .await;
+        let active = f.active.clone();
+        let leave = tokio::spawn(async move {
+            active
+                .leave(RoomParams {
+                    room_id: HALL.to_owned(),
+                })
+                .await
+        });
+        until("the leave's request", || {
+            gate.reached.load(SeqCst) || leave.is_finished()
+        })
+        .await;
+        assert!(!leave.is_finished(), "the leave ended: {:?}", leave.await);
+        let account = f.account.clone();
+        let stopping = tokio::spawn(async move { account.shutdown().await });
+        assert!(
+            still_running(&stopping, Duration::from_millis(500)).await,
+            "stopping waits for the leave"
+        );
+        gate.open();
+        stopping.await.unwrap();
+        assert!(leave.is_finished(), "the leave ended before stopping did");
+        assert!(
+            f.active
+                .leave(RoomParams {
+                    room_id: YARD.to_owned(),
+                })
+                .await
+                .is_err(),
+            "a leave after the account stopped is refused"
+        );
+        assert_eq!(
+            f.log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|line| line.ends_with("/leave"))
+                .count(),
+            1
+        );
         f.end().await;
     }
 
