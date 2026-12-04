@@ -603,7 +603,9 @@ impl Book {
     pub async fn get(&self, room: &Room, rules: &Arc<Rules>) -> Counting {
         match self.published(room.room_id()) {
             Some(counting) if Arc::ptr_eq(&counting.rules, rules) => counting,
-            _ => self.count(room, rules).await,
+            // Boxed: a count is a large future, and the commands and streams
+            // that ask for it keep theirs small (`WORK_BUDGET`).
+            _ => Box::pin(self.count(room, rules)).await,
         }
     }
 
