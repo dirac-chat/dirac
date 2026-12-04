@@ -237,6 +237,8 @@ pub(crate) async fn summarize(room: &Room, rules: &Arc<Rules>, book: &Book) -> R
             RoomNotificationMode::Mute => NotificationMode::Mute,
         });
     let is_direct = room.is_direct().await.unwrap_or(false);
+    // Both from the devices the call admits, as the call itself reads them.
+    let call = room_call(room).await;
     let encrypted = room.encryption_state().is_encrypted();
     let mut direct_targets: Vec<String> = room
         .direct_targets()
@@ -283,8 +285,8 @@ pub(crate) async fn summarize(room: &Room, rules: &Arc<Rules>, book: &Book) -> R
         latest: latest(room),
         unread: ledger::as_unread(rules, room, &book.shown(room, rules).await),
         notification_mode,
-        has_active_call: room.has_active_room_call(),
-        call: room_call(room).await,
+        has_active_call: call.is_some(),
+        call,
         favorite: room.is_favourite(),
         low_priority: room.is_low_priority(),
     }
@@ -293,10 +295,6 @@ pub(crate) async fn summarize(room: &Room, rules: &Arc<Rules>, book: &Book) -> R
 /// Who is in the room's call, if it has one running, as
 /// [`call_members`](super::call_members) decides.
 pub(crate) async fn room_call(room: &Room) -> Option<RoomCall> {
-    // Cheap first: no membership the SDK counts, no call.
-    if !room.has_active_room_call() {
-        return None;
-    }
     let devices = super::call_members::devices_in(room).await.ok()?;
     if devices.is_empty() {
         return None;
