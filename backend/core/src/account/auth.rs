@@ -250,6 +250,29 @@ async fn end_session_now(host: &dyn Host, homeserver: &str, session: MatrixSessi
     }
 }
 
+/// How long erasing a session waits for a write of it under way (a
+/// refreshed token being stored) to land. Past it the cleanup fails for
+/// now: it stays recorded, the slot shows it unfinished, and it is tried
+/// again.
+const SESSION_WRITE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The one writer at a time of a slot's session record and media route
+/// token. A write, once begun, lands even when whoever asked for it stopped
+/// waiting (a browser's transaction goes on), so the writer is held until it
+/// has landed, and erasing the session waits for it: nothing written for a
+/// sign-in comes back once its cleanup erased it.
+fn session_writer(host: &dyn Host, slot: &str) -> Arc<tokio::sync::Mutex<()>> {
+    type Writers = std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>;
+    static WRITERS: std::sync::LazyLock<std::sync::Mutex<Writers>> =
+        std::sync::LazyLock::new(Default::default);
+    WRITERS
+        .lock()
+        .unwrap()
+        .entry(host.store_location(slot, Stores::Legacy))
+        .or_default()
+        .clone()
+}
+
 /// Keeps the records of sessions to end consistent: each change reads the
 /// list, changes it and writes it back.
 static UNENDED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -408,6 +431,14 @@ fn cleanup_stores<'a>(
 /// cleanup in the registry (`Claims::finish_cleanup`).
 pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool) -> Result<bool> {
     let session_key = format!("session/{slot}");
+    // A write of the session under way lands first, and none begins until
+    // the session is gone.
+    let writer = matrix_sdk::timeout::timeout(
+        session_writer(host, slot).lock_owned(),
+        SESSION_WRITE_PATIENCE,
+    )
+    .await
+    .map_err(|_| BackendError::internal("a write of the session did not finish in time"))?;
     // A removal that stopped part way after deleting a session it could
     // never end: still not ended.
     let mut ended = !matches!(host.load(&never_reached_key(slot)).await, Ok(Some(_)));
@@ -453,11 +484,12 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
             }
         }
     }
-    // The media route must not keep the token of a session that is gone.
-    host.set_media_session(slot, None)
-        .await
-        .context("withdrawing the session from the media route")?;
     if !foreign {
+        // The media route must not keep the token of a session that is
+        // gone; a later sign-in's stays.
+        host.set_media_session(slot, None)
+            .await
+            .context("withdrawing the session from the media route")?;
         host.remove(&session_key)
             .await
             .context("removing the stored session")?;
@@ -465,6 +497,7 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
             .await
             .context("removing the unread rules")?;
     }
+    drop(writer);
     // Nothing waits for an old client to let go of its files: requests the
     // SDK still has under way keep it a while (until the homeserver answers
     // them), and a sign-in opens stores of its own, never where these were.
@@ -494,6 +527,17 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
         .await
         .context("finishing the cleanup")?;
     Ok(ended)
+}
+
+/// Hands the host's media route the current access token of `client`.
+async fn publish_media_session(host: &dyn Host, slot: &str, client: &Client) {
+    let session = client.access_token().map(|access_token| MediaSession {
+        homeserver: client.homeserver().to_string(),
+        access_token,
+    });
+    if let Err(error) = host.set_media_session(slot, session).await {
+        tracing::warn!(%error, "could not hand the media session to the host");
+    }
 }
 
 /// Whether a slot has sessions the homeserver was not told had ended.
@@ -1588,13 +1632,7 @@ impl Inner {
 
     /// Hands the host's media route the current access token.
     async fn publish_media_session(&self, client: &Client) {
-        let session = client.access_token().map(|access_token| MediaSession {
-            homeserver: client.homeserver().to_string(),
-            access_token,
-        });
-        if let Err(error) = self.host.set_media_session(&self.slot, session).await {
-            tracing::warn!(%error, "could not hand the media session to the host");
-        }
+        publish_media_session(self.host.as_ref(), &self.slot, client).await;
     }
 
     /// Stores the session of `client`, the sign-in `sign_in` running on its
@@ -1609,37 +1647,63 @@ impl Inner {
         stores: Option<&str>,
         first: bool,
     ) -> Result<()> {
-        let current = self
-            .host
-            .load(&self.session_key())
+        self.store_session(client, sign_in, stores, first, false)
             .await
-            .context("storing the session")?
-            .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok());
-        let own = current
-            .as_ref()
-            .is_some_and(|c| c.sign_in.as_deref() == Some(sign_in) && c.staged == first);
-        if !own {
-            return Err(BackendError::new(
-                ErrorCode::Cancelled,
-                "the session was signed out",
-            ));
-        }
-        let session = client
-            .matrix_auth()
-            .session()
-            .ok_or_else(|| BackendError::internal("no session to store"))?;
-        let stored = StoredSession {
-            homeserver: client.homeserver().to_string(),
-            auth: StoredAuth::Matrix(session),
-            stores: stores.map(str::to_owned),
-            sign_in: Some(sign_in.to_owned()),
-            staged: false,
-        };
-        let json = serde_json::to_string(&stored).context("storing the session")?;
-        self.host
-            .save(&self.session_key(), &json)
-            .await
-            .context("storing the session")
+    }
+
+    /// `save_session`, and with `publish` the media route handed the token
+    /// once the session is stored: as the slot's one session writer
+    /// (`session_writer`), to the end even when the caller stops waiting.
+    async fn store_session(
+        &self,
+        client: &Client,
+        sign_in: &str,
+        stores: Option<&str>,
+        first: bool,
+        publish: bool,
+    ) -> Result<()> {
+        let (host, slot, key) = (self.host.clone(), self.slot.clone(), self.session_key());
+        let (client, sign_in) = (client.clone(), sign_in.to_owned());
+        let stores = stores.map(str::to_owned);
+        let writer = session_writer(host.as_ref(), &slot).lock_owned().await;
+        spawn(async move {
+            let _writer = writer;
+            let current = host
+                .load(&key)
+                .await
+                .context("storing the session")?
+                .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok());
+            let own = current.as_ref().is_some_and(|c| {
+                c.sign_in.as_deref() == Some(sign_in.as_str()) && c.staged == first
+            });
+            if !own {
+                return Err(BackendError::new(
+                    ErrorCode::Cancelled,
+                    "the session was signed out",
+                ));
+            }
+            let session = client
+                .matrix_auth()
+                .session()
+                .ok_or_else(|| BackendError::internal("no session to store"))?;
+            let stored = StoredSession {
+                homeserver: client.homeserver().to_string(),
+                auth: StoredAuth::Matrix(session),
+                stores,
+                sign_in: Some(sign_in),
+                staged: false,
+            };
+            let json = serde_json::to_string(&stored).context("storing the session")?;
+            host.save(&key, &json)
+                .await
+                .context("storing the session")?;
+            if publish {
+                publish_media_session(host.as_ref(), &slot, &client).await;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap_or_else(|_| Err(BackendError::internal("storing the session stopped")))
     }
 
     /// Starts syncing and everything else a logged-in account does, with
@@ -1805,14 +1869,15 @@ impl Inner {
         let search = active.search.clone();
         let queue_gate = active.queue_gate.clone();
         active.keep(spawn(async move {
+            // The media route gets the token only once its session is
+            // stored: never one of a session signed out meanwhile.
             let store = async || {
                 if let Err(error) = this
-                    .save_session(&session_client, &sign_in, stores.as_deref(), false)
+                    .store_session(&session_client, &sign_in, stores.as_deref(), false, true)
                     .await
                 {
                     tracing::error!(%error, "could not store the refreshed session");
                 }
-                this.publish_media_session(&session_client).await;
             };
             loop {
                 match changes.recv().await {
@@ -3696,11 +3761,79 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A write of the session under way as a sign-out begins (a refreshed
+    /// token being stored) lands before the sign-out erases the session,
+    /// even when whatever asked for it stopped waiting, as a browser's
+    /// write goes on once begun: once signed out, neither the session nor
+    /// the media route's token is back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_session_write_under_way_lands_before_a_sign_out_erases() {
+        let homeserver = counting_homeserver().await;
+        let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
+        let host = crate::host::flaky::FlakyHost::new(&dir);
+        let (account, _claims) = account_on(&homeserver.url, host.clone()).await;
+        account
+            .inner
+            .login_password(password(&homeserver.url))
+            .await
+            .expect("signed in");
+        let Phase::Active(active) = account.inner.phase.borrow().clone() else {
+            panic!("the account is not signed in");
+        };
+        let (client, sign_in, stores) = (
+            active.client.clone(),
+            active.sign_in.clone(),
+            active.stores.clone(),
+        );
+        drop(active);
+        assert!(host.media.lock().unwrap().contains_key("slot"));
+
+        // A refreshed token being stored, held as it is written; whoever
+        // asked stops waiting.
+        let gate = host.gate_saving("session/");
+        let inner = account.inner.clone();
+        let refresh = tokio::spawn(async move {
+            inner
+                .store_session(&client, &sign_in, stores.as_deref(), false, true)
+                .await
+        });
+        gate.arrived.notified().await;
+        refresh.abort();
+
+        let inner = account.inner.clone();
+        let mut logout = tokio::spawn(async move { inner.logout().await });
+        // The sign-out cannot erase the session while the write is held.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), &mut logout)
+                .await
+                .is_err(),
+            "signed out over a write under way"
+        );
+        gate.open.close();
+        logout.await.unwrap().expect("signed out");
+
+        assert_eq!(host.load("session/slot").await.unwrap(), None);
+        assert!(!host.media.lock().unwrap().contains_key("slot"));
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A cleanup deletes what its own sign-in stored, and nothing of a
     /// later one, nor anything a damaged record names.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_cleanup_touches_only_its_own_sign_in() {
-        let (host, dir) = native_host();
+        let dir = std::env::temp_dir().join(format!("dirac-revoke-{}", random_id()));
+        let flaky = crate::host::flaky::FlakyHost::new(&dir);
+        let host: Arc<dyn Host> = flaky.clone();
+        host.set_media_session(
+            "slot",
+            Some(MediaSession {
+                homeserver: "https://matrix.example.org".to_owned(),
+                access_token: "later".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
         let later = session_of("https://matrix.example.org", "later", false);
         host.save("session/slot", &serde_json::to_string(&later).unwrap())
             .await
@@ -3734,6 +3867,11 @@ pub(super) mod tests {
             host.load("session/slot").await.unwrap(),
             Some(serde_json::to_string(&later).unwrap()),
             "the later sign-in's session stays"
+        );
+        assert_eq!(
+            flaky.media.lock().unwrap().get("slot").map(String::as_str),
+            Some("later"),
+            "and its media token"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -850,6 +850,30 @@ pub(crate) mod flaky {
         pub hang_delete: AtomicBool,
         /// Acts as a backend that cannot prove it runs its slots alone.
         pub shared: AtomicBool,
+        /// Saving the value of a key that starts with this waits for
+        /// `Gate::open`, and then lands even when its caller stopped
+        /// waiting, as a browser's write does once begun.
+        pub gate_save: std::sync::Mutex<Option<(String, Arc<Gate>)>>,
+        /// The media route's token, by slot.
+        pub media: std::sync::Mutex<std::collections::HashMap<String, String>>,
+        dir: std::path::PathBuf,
+    }
+
+    /// Holds a save until opened, and tells when one arrived and landed.
+    pub(crate) struct Gate {
+        pub arrived: tokio::sync::Notify,
+        pub open: tokio::sync::Semaphore,
+        pub landed: tokio::sync::Notify,
+    }
+
+    impl Default for Gate {
+        fn default() -> Self {
+            Self {
+                arrived: Default::default(),
+                open: tokio::sync::Semaphore::new(0),
+                landed: Default::default(),
+            }
+        }
     }
 
     impl FlakyHost {
@@ -863,7 +887,17 @@ pub(crate) mod flaky {
                 fail_delete: AtomicBool::new(false),
                 hang_delete: AtomicBool::new(false),
                 shared: AtomicBool::new(false),
+                gate_save: Default::default(),
+                media: Default::default(),
+                dir: dir.to_owned(),
             })
+        }
+
+        /// Holds the saves of keys starting with `prefix` (see `gate_save`).
+        pub fn gate_saving(&self, prefix: &str) -> Arc<Gate> {
+            let gate = Arc::new(Gate::default());
+            *self.gate_save.lock().unwrap() = Some((prefix.to_owned(), gate.clone()));
+            gate
         }
 
         pub fn fail_saving(&self, prefix: Option<&str>) {
@@ -941,6 +975,21 @@ pub(crate) mod flaky {
         }
 
         async fn save(&self, key: &str, value: &str) -> Result<(), String> {
+            let gated = self.gate_save.lock().unwrap().clone();
+            if let Some((prefix, gate)) = gated
+                && key.starts_with(&prefix)
+            {
+                let (dir, key, value) = (self.dir.clone(), key.to_owned(), value.to_owned());
+                let (done, saved) = tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
+                    gate.arrived.notify_one();
+                    let _open = gate.open.acquire().await;
+                    let result = DirHost::new(&dir, "Dirac test").save(&key, &value).await;
+                    gate.landed.notify_one();
+                    let _ = done.send(result);
+                });
+                return saved.await.unwrap_or_else(|_| Err("gone".to_owned()));
+            }
             let failing = self.fail_save.lock().unwrap().clone();
             if failing.is_some_and(|prefix| key.starts_with(&prefix))
                 && self
@@ -973,6 +1022,13 @@ pub(crate) mod flaky {
                     let _ = reached.send(());
                     let _ = release.await;
                 }
+            }
+            {
+                let mut media = self.media.lock().unwrap();
+                match &session {
+                    Some(session) => media.insert(slot.to_owned(), session.access_token.clone()),
+                    None => media.remove(slot),
+                };
             }
             self.inner.set_media_session(slot, session).await
         }
