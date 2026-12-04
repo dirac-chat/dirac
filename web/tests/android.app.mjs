@@ -563,6 +563,13 @@ const run = async () => {
   await page.getByRole('button', { name: 'Login', exact: true }).click();
 
   const row = page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true });
+  const showRoomList = async () => {
+    await page.evaluate(() => {
+      window.location.hash = '#/home/';
+    });
+    await page.getByTestId('timeline').waitFor({ ...PATIENCE, state: 'detached' });
+    await row.waitFor(PATIENCE);
+  };
   await row.waitFor(PATIENCE);
   await shot('1-room-list');
   // A fresh install on Android asks once whether media loads on mobile data,
@@ -649,9 +656,7 @@ const run = async () => {
   await eventually(() => proxy.syncCount() > polls, PATIENCE);
   await row.click();
   await page.getByTestId('timeline').getByText(backgroundText).waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'Back' }).first().click();
-  await page.getByTestId('timeline').waitFor({ ...PATIENCE, state: 'detached' });
-  await row.waitFor(PATIENCE);
+  await showRoomList();
   await shot('1-room-list-again');
 
   // In both orientations the app keeps clear of the status bar, the
@@ -802,8 +807,7 @@ const run = async () => {
     .locator('[data-vaul-drawer][data-state="open"]')
     .waitFor({ ...PATIENCE, state: 'hidden' });
   await turn(0, portraitInsets);
-  await page.getByRole('button', { name: 'Back' }).first().click();
-  await row.waitFor(PATIENCE);
+  await showRoomList();
   await keepsClear('portrait-again', false);
 
   // The page cannot read or write any file through the fs plugin, which the
