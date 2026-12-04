@@ -610,6 +610,36 @@ async fn r1_a_sync_waits_for_a_count_looking_at_the_room() {
     assert_eq!(publications, vec![6, 5]);
 }
 
+/// A count asked for by rules that have since changed, kept on the side,
+/// still looks at the room as of whole syncs: no sync is taken in under it.
+#[tokio::test(flavor = "multi_thread")]
+async fn r1_a_count_by_older_rules_also_holds_off_a_sync() {
+    let mut lab = Lab::new().await;
+    let messages: Vec<Value> = (0..6).map(|i| lab.message(&format!("$m{i}"))).collect();
+    lab.sync(messages, (6, 0)).await;
+    let (_rules, driver) = lab.drive_until(async {});
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let hold = Arc::new(Hold::default());
+    *lab.book.hold.lock().unwrap() = Some(hold.clone());
+    let book = lab.book.clone();
+    let room = lab.room();
+    let older = Arc::new(Rules::new(UnreadRules::default()));
+    let held = tokio::spawn(async move { book.count(&room, &older).await });
+    hold.reached.notified().await;
+    let receipt = lab.receipt("$m0", None);
+    let sync = lab
+        .sync_aside(json!({
+            "timeline": { "events": [], "limited": false },
+            "ephemeral": { "events": [receipt] },
+        }))
+        .await;
+    assert!(!sync.is_finished(), "a sync was taken in under a count");
+    hold.go.notify_one();
+    assert_eq!(held.await.unwrap().counts.messages, 6);
+    sync.await.unwrap();
+    driver.abort();
+}
+
 /// A room forgotten (left) after its count made its checks publishes
 /// nothing, and the next count starts from nothing kept.
 #[tokio::test]

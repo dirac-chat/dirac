@@ -685,9 +685,20 @@ impl Book {
         tracing::trace!(target: "dirac::cost", "room counted");
         if self.outdated(rules) {
             // By rules that have changed: worked out on the side, with
-            // nothing kept or published.
+            // nothing kept or published, from whole syncs all the same.
+            let applied = room.client().hold_applied_sync().await;
+            if !applied.state.settled() {
+                drop(applied);
+                let kind = RoomKind {
+                    direct: room.is_direct().await.unwrap_or(false),
+                    encrypted: room.encryption_state().is_encrypted(),
+                };
+                return Counting::pending(kind, rules);
+            }
             let mut aside = Memory::default();
-            return self.count_into(room, rules, &mut aside).await;
+            let counting = self.count_into(room, rules, &mut aside).await;
+            drop(applied);
+            return counting;
         }
         let memory = self.memory(room.room_id());
         let mut memory = memory.lock().await;
