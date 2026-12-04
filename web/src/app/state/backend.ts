@@ -71,8 +71,14 @@ export type AppBackend = {
   onLost: (listener: (error: BackendStartError) => void) => () => void;
 };
 
-/** An account that has a session, as opposed to a login in progress. */
-export const isLoggedIn = (account: AccountSummary): boolean => account.phase !== 'pending';
+/**
+ * An account that has a session, as opposed to a login in progress. A login
+ * that never signed anyone in and is being removed (one left unfinished,
+ * which the backend forgets when it starts, as while the browser is away at
+ * a single sign-on provider) has none either.
+ */
+export const isLoggedIn = (account: AccountSummary): boolean =>
+  account.phase !== 'pending' && !(account.cleaning?.removing && !account.userId);
 
 export const loggedInAccounts = (accounts: readonly AccountSummary[]): AccountSummary[] =>
   accounts.filter(isLoggedIn).sort((a, b) => a.order - b.order);

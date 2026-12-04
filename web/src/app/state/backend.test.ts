@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BackendStartError, StartWait, onStartWait, startBackend } from './backend';
+import { BackendStartError, StartWait, isLoggedIn, onStartWait, startBackend } from './backend';
 import { PROTOCOL_VERSION } from '../../backend/protocol.gen';
-import type { Up } from '../../backend/protocol.gen';
+import type { AccountSummary, Up } from '../../backend/protocol.gen';
 
 type FakePort = {
   onmessage: ((event: { data: unknown }) => void) | null;
@@ -122,4 +122,22 @@ test('a start that waits for an older version in another tab goes on once it let
   assert.deepEqual(backend.capabilities, []);
   assert.deepEqual(waits, [undefined, 'callElsewhere', undefined]);
   stop();
+});
+
+test('a login that never signed anyone in has no session, also while it is removed', () => {
+  const summary = (fields: Partial<AccountSummary>) =>
+    ({ account: 'pending:s', slot: 's', phase: 'pending', ...fields } as AccountSummary);
+  assert.equal(isLoggedIn(summary({})), false);
+  // Forgotten at a start: listed as a removal until it is gone.
+  assert.equal(
+    isLoggedIn(summary({ phase: 'failed', cleaning: { removing: true, running: true } })),
+    false
+  );
+  // An account with a user keeps showing while it is signed out or removed.
+  const user = { account: '@a:example.org', userId: '@a:example.org' };
+  assert.equal(isLoggedIn(summary({ ...user, phase: 'ready' })), true);
+  assert.equal(
+    isLoggedIn(summary({ ...user, phase: 'failed', cleaning: { removing: true, running: false } })),
+    true
+  );
 });

@@ -18,6 +18,7 @@ import {
   LoginFailure,
   loginWithSso,
   loginWithSsoInApp,
+  EXPIRED_SSO,
   rateLimitedMessage,
   unknownFailureMessage,
   useLoginComplete,
@@ -40,6 +41,7 @@ const FAILURES: Record<LoginError, string | undefined> = {
   [LoginError.UntrustedCertificate]: certificateRefused,
   [LoginError.NotSecure]: notSecure,
   [LoginError.Redirected]: redirected,
+  [LoginError.Expired]: EXPIRED_SSO,
   // Said with the reason, below.
   [LoginError.Unknown]: undefined,
 };

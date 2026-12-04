@@ -13,6 +13,7 @@ import { getLoginPath, getRegisterPath, withSearchParam } from '../../pathUtils'
 import { usePathWithOrigin } from '../../../hooks/usePathWithOrigin';
 import { LoginPathSearchParams } from '../../paths';
 import { useClientConfig } from '../../../hooks/useClientConfig';
+import { rememberSsoAttempt, usablePendingAccount } from './loginUtil';
 
 const getLoginTokenSearchParams = () => {
   // when using hasRouter query params in existing route
@@ -118,19 +119,23 @@ export function Login() {
         <>
           <SSOLogin
             providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}
-            ssoUrl={async (attempt, idpId) =>
-              (
+            ssoUrl={async (departure, idpId) => {
+              // The login the token comes back for: never another, if this
+              // one is used or removed before the browser returns.
+              const attempt = await usablePendingAccount(backend, account, lookedUpServer);
+              rememberSsoAttempt(attempt);
+              return (
                 await backend.client.request(
                   'auth.ssoUrl',
                   {
                     server: lookedUpServer,
-                    redirectUrl: withSearchParam(ssoRedirectUrl, { ssoAttempt: attempt }),
+                    redirectUrl: withSearchParam(ssoRedirectUrl, { ssoAttempt: departure }),
                     idpId,
                   },
-                  account
+                  attempt
                 )
-              ).url
-            }
+              ).url;
+            }}
             iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
             saveScreenSpace={info.passwordLogin}
           />

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import type { AppBackend } from '../../../state/backend';
-import { pendingAccount } from './pendingAccount';
+import { attemptToUse, pendingAccount, ssoAttemptExpired } from './pendingAccount';
 
 test('a login never runs on a slot that is signed in or still being cleaned up', async () => {
   const accounts = new Map<string, AccountSummary>();
@@ -33,4 +33,39 @@ test('a login never runs on a slot that is signed in or still being cleaned up',
   // Another tab signed in on it: the next login asks for another.
   put({ account: 'pending:new1', phase: 'restoring' });
   assert.equal(await pendingAccount(backend), 'pending:new2');
+});
+
+test('a single sign-on that comes back after its login ended logs in nowhere', () => {
+  const accounts = new Map<string, AccountSummary>();
+  const backend = {
+    accounts: {
+      get: (account: string) => accounts.get(account),
+      all: () => Array.from(accounts.values()),
+    },
+  } as unknown as AppBackend;
+  accounts.set('pending:a', { account: 'pending:a', phase: 'pending' } as AccountSummary);
+  assert.equal(ssoAttemptExpired(backend, 'pending:a'), false);
+  // Another tab signed in on its slot: listed under the user from then on.
+  accounts.delete('pending:a');
+  accounts.set('@me:example.org', {
+    account: '@me:example.org',
+    slot: 'a',
+    phase: 'ready',
+  } as AccountSummary);
+  assert.equal(ssoAttemptExpired(backend, 'pending:a'), true);
+  accounts.delete('@me:example.org');
+  // Being cleaned up.
+  accounts.set('pending:a', {
+    account: 'pending:a',
+    slot: 'a',
+    phase: 'pending',
+    cleaning: {},
+  } as AccountSummary);
+  assert.equal(ssoAttemptExpired(backend, 'pending:a'), true);
+  // Forgotten by a backend that started again while the browser was at the
+  // provider: the token logs in on a blank login of its own.
+  accounts.delete('pending:a');
+  assert.equal(ssoAttemptExpired(backend, 'pending:a'), false);
+  assert.equal(attemptToUse(backend, 'pending:a'), undefined);
+  assert.equal(ssoAttemptExpired(backend, undefined), false, 'none named');
 });

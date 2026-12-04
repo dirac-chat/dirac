@@ -50,3 +50,36 @@ export const pendingAccountUsed = () => {
   pending = undefined;
   pendingKey = undefined;
 };
+
+/** The slot of a blank login's account key (`pending:<slot>`). */
+const pendingSlot = (account: string): string | undefined =>
+  account.startsWith('pending:') ? account.slice('pending:'.length) : undefined;
+
+/**
+ * Whether a single sign-on that came back was started for a login that
+ * ended meanwhile (another tab signed in on its slot, or it is being
+ * cleaned up): its token then logs in nowhere. False when no login was
+ * named, and for one whose slot is no longer listed at all: the backend
+ * forgets a blank login when it starts again, as it does while the browser
+ * is away at the provider, and the token then logs in on a blank login of
+ * its own (`attemptToUse`).
+ */
+export const ssoAttemptExpired = (backend: AppBackend, attempt: string | undefined): boolean => {
+  if (attempt === undefined || usableForLogin(backend, attempt)) return false;
+  const slot = pendingSlot(attempt);
+  return (
+    backend.accounts.get(attempt) !== undefined ||
+    (slot !== undefined && backend.accounts.all().some((summary) => summary.slot === slot))
+  );
+};
+
+/**
+ * The login a token that came back logs in on: the one the sign-on was
+ * started for while it is still a blank login, otherwise none (a blank
+ * login of its own is taken), as long as `ssoAttemptExpired` is false.
+ */
+export const attemptToUse = (
+  backend: AppBackend,
+  attempt: string | undefined
+): string | undefined =>
+  attempt !== undefined && usableForLogin(backend, attempt) ? attempt : undefined;
