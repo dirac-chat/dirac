@@ -34,7 +34,7 @@ use matrix_sdk::{
         MilliSecondsSinceUnixEpoch, UInt, UserId,
         events::{
             StateEventType,
-            call::member::{Application, CallMemberEventContent, MembershipData},
+            call::member::{Application, MembershipData, SessionMembershipData},
             room::member::MembershipState,
         },
     },
@@ -50,6 +50,10 @@ const CLOCKS_DIFFER_MS: u64 = 5 * 60 * 1000;
 /// Call's four hours, and some more for the membership it writes again
 /// before they are over.
 const MOST_AHEAD_MS: u64 = 8 * 3_600 * 1000;
+
+/// How long a session membership lasts when it does not say, as Element
+/// Call reads one: four hours.
+const DEFAULT_EXPIRES_MS: u64 = 4 * 3_600 * 1000;
 
 /// The slot of a room's call, as LiveKit token requests name it.
 pub(crate) const ROOM_CALL_SLOT: &str = "m.call#ROOM";
@@ -96,82 +100,82 @@ pub(crate) fn call_devices(events: &[Value], joined: impl Fn(&str) -> bool) -> V
         if !joined(sender) {
             continue;
         }
-        let Ok(content) = serde_json::from_value::<CallMemberEventContent>(content.clone()) else {
+        let Some(session) = session_of(content) else {
             continue;
         };
         let Some(received) = event.get("origin_server_ts").and_then(Value::as_u64) else {
             continue;
         };
         let origin = UInt::new(received).map(MilliSecondsSinceUnixEpoch);
-        for membership in content.active_memberships(origin) {
-            if !matches!(membership, MembershipData::Session(_)) {
-                continue;
-            }
-            let made = membership.created_ts().map(|ts| u64::from(ts.0));
-            let ends = membership.expires_ts(origin).map(|ts| u64::from(ts.0));
-            if made.is_some_and(|made| made > received.saturating_add(CLOCKS_DIFFER_MS))
-                || ends.is_none_or(|ends| ends > received.saturating_add(MOST_AHEAD_MS))
-            {
-                continue;
-            }
-            let Application::Call(call) = membership.application() else {
-                continue;
-            };
-            if !membership.is_room_call() || !call.call_id.is_empty() {
-                continue;
-            }
-            let foci: Vec<Value> = membership
-                .foci_preferred()
-                .iter()
-                .filter_map(|focus| serde_json::to_value(focus).ok())
-                .collect();
-            if foci
-                .iter()
-                .any(|focus| is_livekit_kind(focus) && !addresses_usable(focus))
-            {
-                continue;
-            }
-            let device_id = membership.device_id().to_string();
-            if !key_agrees(state_key, sender, &device_id, &membership) {
-                continue;
-            }
-            let joined_ts = membership
-                .created_ts()
-                .or(origin)
-                .map_or(0, |ts| u64::from(ts.0));
-            let transports = foci
-                .iter()
-                .filter_map(|focus| livekit_transport(focus, sender))
-                .collect();
-            let member_id =
-                content_member_id(event).unwrap_or_else(|| format!("{sender}:{device_id}"));
-            let device = CallDevice {
-                user_id: sender.to_owned(),
-                device_id: device_id.clone(),
-                state_key: state_key.to_owned(),
-                event_id: event
-                    .get("event_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                member_id,
-                received_ts: received,
-                joined_ts,
-                intent: membership
-                    .call_intent()
-                    .map(|intent| intent.as_str().to_owned()),
-                transports,
-            };
-            // The newer of two memberships of one device, as the homeserver
-            // received them; of two received at once, the one under the
-            // smaller key, whatever order they were read in.
-            let entry = (sender.to_owned(), device_id);
-            match found.get(&entry) {
-                Some(kept)
-                    if (kept.received_ts, std::cmp::Reverse(&kept.state_key))
-                        >= (device.received_ts, std::cmp::Reverse(&device.state_key)) => {}
-                _ => {
-                    found.insert(entry, device);
-                }
+        let membership = MembershipData::Session(&session);
+        if membership.is_expired(origin) {
+            continue;
+        }
+        let made = membership.created_ts().map(|ts| u64::from(ts.0));
+        let ends = membership.expires_ts(origin).map(|ts| u64::from(ts.0));
+        if made.is_some_and(|made| made > received.saturating_add(CLOCKS_DIFFER_MS))
+            || ends.is_none_or(|ends| ends > received.saturating_add(MOST_AHEAD_MS))
+        {
+            continue;
+        }
+        let Application::Call(call) = membership.application() else {
+            continue;
+        };
+        if !membership.is_room_call() || !call.call_id.is_empty() {
+            continue;
+        }
+        // The foci as their sender wrote them: a typed copy would drop a
+        // field that is there with no value.
+        let foci: Vec<Value> = content
+            .get("foci_preferred")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if foci
+            .iter()
+            .any(|focus| is_livekit_kind(focus) && !livekit_usable(focus))
+        {
+            continue;
+        }
+        let device_id = membership.device_id().to_string();
+        if !key_agrees(state_key, sender, &device_id, &membership) {
+            continue;
+        }
+        let joined_ts = membership
+            .created_ts()
+            .or(origin)
+            .map_or(0, |ts| u64::from(ts.0));
+        let transports = foci
+            .iter()
+            .filter_map(|focus| livekit_transport(focus, sender))
+            .collect();
+        let member_id = content_member_id(event).unwrap_or_else(|| format!("{sender}:{device_id}"));
+        let device = CallDevice {
+            user_id: sender.to_owned(),
+            device_id: device_id.clone(),
+            state_key: state_key.to_owned(),
+            event_id: event
+                .get("event_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            member_id,
+            received_ts: received,
+            joined_ts,
+            intent: membership
+                .call_intent()
+                .map(|intent| intent.as_str().to_owned()),
+            transports,
+        };
+        // The newer of two memberships of one device, as the homeserver
+        // received them; of two received at once, the one under the
+        // smaller key, whatever order they were read in.
+        let entry = (sender.to_owned(), device_id);
+        match found.get(&entry) {
+            Some(kept)
+                if (kept.received_ts, std::cmp::Reverse(&kept.state_key))
+                    >= (device.received_ts, std::cmp::Reverse(&device.state_key)) => {}
+            _ => {
+                found.insert(entry, device);
             }
         }
     }
@@ -180,6 +184,21 @@ pub(crate) fn call_devices(events: &[Value], joined: impl Fn(&str) -> bool) -> V
         (a.joined_ts, &a.user_id, &a.device_id).cmp(&(b.joined_ts, &b.user_id, &b.device_id))
     });
     devices
+}
+
+/// The session membership a content gives, read as Element Call reads one:
+/// from its top-level fields, whatever else it holds, and lasting four hours
+/// when it does not say. A content without them (the legacy form, which lists
+/// a user's devices in `memberships`, or the empty one) gives none.
+fn session_of(content: &Value) -> Option<SessionMembershipData> {
+    let mut fields = content.as_object()?.clone();
+    if !fields.contains_key("device_id") {
+        return None;
+    }
+    fields
+        .entry("expires")
+        .or_insert(Value::from(DEFAULT_EXPIRES_MS));
+    serde_json::from_value(Value::Object(fields)).ok()
 }
 
 /// The `membershipID` a session membership names itself by, if it is text.
@@ -250,6 +269,15 @@ pub(crate) fn addresses_usable(focus: &Value) -> bool {
         && plain("url", &["https", "http", "wss", "ws"])
 }
 
+/// Whether a LiveKit focus or transport is one Element Call can use: it
+/// names a JWT service, an SFU address (MSC4195) or both, and each it names
+/// is a plain web address ([`addresses_usable`]). The same rule for the
+/// account's own transports and for the foci other devices advertise.
+pub(crate) fn livekit_usable(focus: &Value) -> bool {
+    (focus.get("livekit_service_url").is_some() || focus.get("url").is_some())
+        && addresses_usable(focus)
+}
+
 /// A LiveKit focus as (SFU address, server name): the server name the focus
 /// names, or else its advertiser's. The SFU address (`url`, MSC4195) is what
 /// a token request through the homeserver names; a focus with only a JWT
@@ -285,6 +313,11 @@ impl CallState {
     /// The devices in the call.
     pub(crate) fn devices(&self) -> Vec<CallDevice> {
         call_devices(&self.events, |user| self.joined.contains(user))
+    }
+
+    /// The event that holds each state key now ([`current_ids`]).
+    pub(crate) fn current(&self) -> HashMap<String, String> {
+        current_ids(&self.events)
     }
 }
 
@@ -335,67 +368,53 @@ pub(crate) async fn devices_in(room: &Room) -> Result<Vec<CallDevice>, String> {
     Ok(call_state(room).await?.devices())
 }
 
-/// A call membership event as the call's widget is given it: unchanged when
-/// it is the membership of a device in the call (`devices`), and with empty
-/// content, which is a leave to the widget, when it is not. Its previous
-/// content is given only when that, under the same key and sender, would
-/// count. Any other event is given as it is.
-pub(crate) fn projected(
-    mut event: Value,
-    devices: &[CallDevice],
-    joined: impl Fn(&str) -> bool,
-) -> Value {
-    if event.get("type").and_then(Value::as_str) != Some(MEMBERSHIP) {
-        return event;
-    }
-    let key = event.get("state_key").and_then(Value::as_str);
-    let id = event.get("event_id").and_then(Value::as_str);
-    let counts = devices.iter().any(|device| {
-        Some(device.state_key.as_str()) == key && (id.is_none() || device.event_id.as_deref() == id)
-    });
-    if !counts && let Some(object) = event.as_object_mut() {
-        object.insert("content".to_owned(), Value::Object(serde_json::Map::new()));
-    }
-    if let Some(previous) = event.pointer("/unsigned/prev_content").cloned() {
-        let mut before = event.clone();
-        before["content"] = previous;
-        if let Some(object) = before.as_object_mut() {
-            object.remove("unsigned");
-        }
-        if call_devices(&[before], &joined).is_empty() {
-            event["unsigned"]["prev_content"] = Value::Object(serde_json::Map::new());
-        }
-    }
-    event
+/// The event that holds each state key of the room's call memberships now,
+/// by its event ID.
+pub(crate) fn current_ids(stored: &[Value]) -> HashMap<String, String> {
+    stored
+        .iter()
+        .filter_map(|event| {
+            Some((
+                event.get("state_key")?.as_str()?.to_owned(),
+                event.get("event_id")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect()
 }
 
-/// The room's call memberships with `delivered` in place of the stored ones
-/// under the same keys, unless the stored one is newer: what the widget's
-/// view of the call is decided on when the driver hands it membership events.
-pub(crate) fn with_delivered(stored: &[Value], delivered: &[Value]) -> Vec<Value> {
-    let ts = |event: &Value| event.get("origin_server_ts").and_then(Value::as_u64);
-    let key = |event: &Value| {
-        event
-            .get("state_key")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    };
-    let mut by_key: HashMap<String, Value> = stored
-        .iter()
-        .filter_map(|event| Some((key(event)?, event.clone())))
-        .collect();
-    for event in delivered {
-        if event.get("type").and_then(Value::as_str) != Some(MEMBERSHIP) {
-            continue;
-        }
-        let Some(k) = key(event) else {
-            continue;
-        };
-        if by_key.get(&k).is_none_or(|kept| ts(kept) <= ts(event)) {
-            by_key.insert(k, event.clone());
-        }
+/// A call membership event as the call's widget is given it, decided on the
+/// room's state as stored (`current`, the event holding each key now, and
+/// `devices`, the devices in the call it gives): none when it is not the
+/// event that holds its key now, an earlier or overtaken one such as a read
+/// of history returns; else the event as it is when it is the membership of
+/// a device in the call, and with empty content, which is a leave to the
+/// widget, when it is not. Its previous content is never given: whose it was
+/// and whether it counted then is not known here. Any other event is given
+/// as it is.
+pub(crate) fn projected(
+    mut event: Value,
+    current: &HashMap<String, String>,
+    devices: &[CallDevice],
+) -> Option<Value> {
+    if event.get("type").and_then(Value::as_str) != Some(MEMBERSHIP) {
+        return Some(event);
     }
-    by_key.into_values().collect()
+    let key = event.get("state_key").and_then(Value::as_str)?.to_owned();
+    let id = event.get("event_id").and_then(Value::as_str)?.to_owned();
+    if current.get(&key) != Some(&id) {
+        return None;
+    }
+    let counts = devices
+        .iter()
+        .any(|device| device.state_key == key && device.event_id.as_deref() == Some(id.as_str()));
+    let object = event.as_object_mut()?;
+    if !counts {
+        object.insert("content".to_owned(), Value::Object(serde_json::Map::new()));
+    }
+    if let Some(unsigned) = object.get_mut("unsigned").and_then(Value::as_object_mut) {
+        unsigned.remove("prev_content");
+    }
+    Some(event)
 }
 
 #[cfg(test)]
@@ -464,39 +483,124 @@ mod tests {
     #[test]
     fn the_widget_is_given_a_membership_only_as_the_call_has_it() {
         let key = format!("_{ALICE}_PHONE_m.call");
-        let current = session(ALICE, &key, "PHONE");
-        let devices = call_devices(std::slice::from_ref(&current), everyone);
-        // The membership in the call, as it is.
-        assert_eq!(projected(current.clone(), &devices, everyone), current);
+        let mut current = session(ALICE, &key, "PHONE");
+        current["unsigned"] = json!({ "prev_content": current["content"].clone(), "age": 5 });
+        let stored = [current.clone()];
+        let ids = current_ids(&stored);
+        let devices = call_devices(&stored, everyone);
+        // The membership in the call, as it is, without what it replaced:
+        // whose that was is not known here.
+        let given = projected(current.clone(), &ids, &devices).unwrap();
+        assert_eq!(given["content"], current["content"]);
+        assert_eq!(given["unsigned"], json!({ "age": 5 }));
         // An earlier event under the same key, as a read of history gives
-        // it, is not the call's.
+        // it, is not given at all, also one received at the same time as the
+        // event that holds the key now.
         let mut earlier = current.clone();
         earlier["event_id"] = json!("$earlier");
-        assert_eq!(projected(earlier, &devices, everyone)["content"], json!({}));
-        // Nor is a device's that is not in the call.
+        assert_eq!(projected(earlier, &ids, &devices), None);
+        // A leave that holds the key now is given as it is, and the well
+        // formed membership it replaced is not given with it.
+        let mut leave = current.clone();
+        leave["event_id"] = json!("$leave");
+        leave["content"] = json!({});
+        let left = [leave.clone()];
+        let given = projected(
+            leave.clone(),
+            &current_ids(&left),
+            &call_devices(&left, everyone),
+        )
+        .unwrap();
+        assert_eq!(given["content"], json!({}));
+        assert!(given.pointer("/unsigned/prev_content").is_none());
+        // The current event of a device that is not in the call is a leave.
         let stranger = session(BOB, &format!("_{BOB}_DESK_m.call"), "DESK");
+        let both = [current.clone(), stranger.clone()];
+        let given = projected(
+            stranger,
+            &current_ids(&both),
+            &call_devices(&both, |user| user != BOB),
+        )
+        .unwrap();
+        assert_eq!(given["content"], json!({}));
+        // Of two keys of one device, the one that does not count is a leave.
+        let short = session(ALICE, &format!("_{ALICE}_PHONE"), "PHONE");
+        let mut long = current.clone();
+        long["origin_server_ts"] = json!(now() - 1000);
+        let two = [long.clone(), short.clone()];
+        let (ids, devices) = (current_ids(&two), call_devices(&two, everyone));
         assert_eq!(
-            projected(stranger, &devices, everyone)["content"],
+            projected(long, &ids, &devices).unwrap()["content"],
             json!({})
         );
-        // Previous content is given only when it would count.
-        let mut kept = current.clone();
-        kept["unsigned"] = json!({ "prev_content": current["content"].clone() });
         assert_eq!(
-            projected(kept, &devices, everyone)["unsigned"]["prev_content"],
-            current["content"]
-        );
-        let mut dropped = current.clone();
-        let mut other_device = current["content"].clone();
-        other_device["device_id"] = json!("OTHER");
-        dropped["unsigned"] = json!({ "prev_content": other_device });
-        assert_eq!(
-            projected(dropped, &devices, everyone)["unsigned"]["prev_content"],
-            json!({})
+            projected(short.clone(), &ids, &devices).unwrap()["content"],
+            short["content"]
         );
         // Any other event as it is.
         let topic = json!({ "type": "m.room.topic", "state_key": "", "content": { "topic": "x" } });
-        assert_eq!(projected(topic.clone(), &devices, everyone), topic);
+        assert_eq!(projected(topic.clone(), &ids, &devices), Some(topic));
+    }
+
+    #[test]
+    fn a_session_membership_is_read_as_element_call_reads_it() {
+        let key = format!("_{ALICE}_PHONE_m.call");
+        // Without `expires`: four hours, as Element Call gives it.
+        let mut lasting = session(ALICE, &key, "PHONE");
+        lasting["content"]
+            .as_object_mut()
+            .unwrap()
+            .remove("expires");
+        assert_eq!(call_devices(&[lasting.clone()], everyone).len(), 1);
+        lasting["origin_server_ts"] = json!(now() - 5 * 3_600_000);
+        assert_eq!(call_devices(&[lasting], everyone).len(), 0);
+        // Top-level session fields beside a legacy list are the session.
+        let mut both = session(ALICE, &key, "PHONE");
+        both["content"]["memberships"] = json!([{ "device_id": "OTHER" }]);
+        assert_eq!(call_devices(&[both], everyone)[0].device_id, "PHONE");
+        // The legacy list alone is not one.
+        let legacy = json!({
+            "type": MEMBERSHIP, "sender": ALICE, "state_key": ALICE,
+            "origin_server_ts": now(),
+            "content": { "memberships": [{
+                "application": "m.call", "call_id": "", "scope": "m.room",
+                "device_id": "PHONE", "expires": 3_600_000,
+                "foci_active": [{ "type": "livekit", "livekit_service_url": "https://jwt.example.org" }],
+            }] },
+        });
+        assert_eq!(call_devices(&[legacy], everyone), []);
+    }
+
+    #[test]
+    fn a_livekit_focus_names_an_address_its_sender_wrote() {
+        let with_focus = |focus: Value| {
+            let mut event = session(ALICE, &format!("_{ALICE}_PHONE_m.call"), "PHONE");
+            event["content"]["foci_preferred"] = json!([focus]);
+            call_devices(&[event], everyone).len()
+        };
+        // A LiveKit focus with no address, or with an address that is there
+        // without a value, does not count, as the account's own transports.
+        assert_eq!(with_focus(json!({ "type": "livekit" })), 0);
+        assert_eq!(
+            with_focus(json!({ "type": "livekit", "livekit_service_url": null })),
+            0
+        );
+        assert_eq!(
+            with_focus(json!({
+                "type": "livekit",
+                "livekit_service_url": "https://jwt.example.org",
+                "url": null,
+            })),
+            0
+        );
+        assert!(!livekit_usable(&json!({ "type": "livekit" })));
+        assert!(!livekit_usable(&json!({ "type": "livekit", "url": null })));
+        assert_eq!(
+            with_focus(json!({ "type": "livekit", "url": "wss://sfu.example.org" })),
+            1
+        );
+        // A membership with no LiveKit focus is not this rule's.
+        assert_eq!(with_focus(json!({ "type": "other" })), 1);
     }
 
     #[test]

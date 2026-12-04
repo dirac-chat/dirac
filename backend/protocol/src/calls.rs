@@ -19,11 +19,18 @@ pub struct CallParams {
     /// The address the widget was loaded from.
     pub url: String,
     /// The ring this call answers, if it answers one: the call is refused
-    /// unless that ring still rings, or an earlier start of this call
-    /// answered it and the caller is still in the call it rang for.
+    /// unless that ring still rings, or an earlier start of the same answer
+    /// (`launch`), from the same window, answered it lately and the caller is
+    /// still in the call it rang for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub answering: Option<RingRef>,
+    /// The user's answer this start belongs to: the page names each press of
+    /// Answer anew, and every start it makes for that press (its retries, a
+    /// Reconnect) with the same name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub launch: Option<String>,
 }
 
 /// What the `call` stream carries. Each snapshot is one delivery, not a

@@ -59,7 +59,7 @@ use tokio::sync::Notify;
 
 use super::{Active, call_members, membership::MEMBERSHIP};
 use crate::{
-    conn::Emitter,
+    conn::{Connection, Emitter},
     error::{Context, Result},
 };
 
@@ -79,6 +79,10 @@ const MAX_RING_MS: u64 = 120_000;
 /// and a call started again there rings anew.
 const CALL_GRACE_MS: u64 = 10_000;
 
+/// How long the membership a ring names may take to read from the room's
+/// history.
+const CALLER_PATIENCE: Duration = Duration::from_secs(5);
+
 /// How many rings one sender may start in one room within `RING_WINDOW_MS`.
 const RING_LIMIT: usize = 3;
 const RING_WINDOW_MS: u64 = 600_000;
@@ -87,6 +91,9 @@ const RING_WINDOW_MS: u64 = 600_000;
 /// again, in milliseconds: the retries of a call that did not connect come
 /// within seconds, and the user's own retry after them.
 const ANSWER_RETRIES_MS: u64 = 600_000;
+/// How many starts one answer may make: the page's own three attempts, and
+/// a few times Reconnect after them.
+const ANSWER_STARTS: u32 = 8;
 
 /// Why an answer or a decline is refused.
 pub(crate) const RING_ENDED: &str = "This call has ended";
@@ -155,14 +162,27 @@ pub(crate) struct Rings {
     rung: Mutex<HashMap<(OwnedRoomId, OwnedUserId), VecDeque<u64>>>,
     /// The rooms being readied for a ring.
     warming: Mutex<HashSet<OwnedRoomId>>,
-    /// The rings a call of this backend started answering, with when: a
-    /// retry of that call answers them again while their caller is in the
-    /// call they rang for.
-    accepted: Mutex<HashMap<RingRef, u64>>,
+    /// The rings a call of this backend started answering, each with the
+    /// answer that did: a retry of that answer, from the window that made it,
+    /// answers the ring again for a while, while the caller is in the call
+    /// it rang for.
+    accepted: Mutex<HashMap<RingRef, Accepted>>,
     /// Per room, the place of its newest ring or of the account's last
     /// answer there, whichever is later, with when it was seen: a ring from
     /// before never rings, also once the ring that came after it is gone.
     floor: Mutex<HashMap<OwnedRoomId, (u64, u64)>>,
+}
+
+/// The answer a call of this backend started for a ring.
+struct Accepted {
+    /// When the call that answered it started.
+    at: u64,
+    /// The answer, as the page names it.
+    launch: String,
+    /// The window it came from.
+    conn: Weak<Connection>,
+    /// The starts it made.
+    starts: u32,
 }
 
 /// What the live check needs of a ring's room.
@@ -455,22 +475,66 @@ impl Rings {
         })
     }
 
-    /// Whether a call may start answering `ring`: one that rings now, or one
-    /// a call of this backend started answering lately. The caller being in
-    /// the call is checked apart.
-    fn may_answer(&self, ring: &RingRef, now: u64) -> bool {
+    /// Whether a call may start answering `ring`: one that rings now, or
+    /// one whose answer (`launch`, from the window `conn`) a call of this
+    /// backend started lately and that made few starts yet. The caller being
+    /// in the call is checked apart.
+    fn may_answer(
+        &self,
+        ring: &RingRef,
+        launch: Option<&str>,
+        conn: &Arc<Connection>,
+        now: u64,
+    ) -> bool {
         let mut accepted = self.accepted.lock().unwrap();
-        accepted.retain(|_, at| now.saturating_sub(*at) < ANSWER_RETRIES_MS);
+        accepted.retain(|_, answer| now.saturating_sub(answer.at) < ANSWER_RETRIES_MS);
         if self.rings(ring, now) {
-            accepted.insert(ring.clone(), now);
             return true;
         }
-        accepted.contains_key(ring)
+        accepted.get(ring).is_some_and(|answer| {
+            Some(answer.launch.as_str()) == launch
+                && answer.starts < ANSWER_STARTS
+                && answer
+                    .conn
+                    .upgrade()
+                    .is_some_and(|theirs| Arc::ptr_eq(&theirs, conn))
+        })
+    }
+
+    /// Takes in that a call answering `ring` started, as the answer `launch`
+    /// from the window `conn`: once it was admitted, never before. A start of
+    /// another answer takes the place of the earlier one.
+    pub(crate) fn accepted(
+        &self,
+        ring: &RingRef,
+        launch: Option<&str>,
+        conn: &Arc<Connection>,
+        now: u64,
+    ) {
+        let Some(launch) = launch else {
+            return;
+        };
+        let mut accepted = self.accepted.lock().unwrap();
+        match accepted.get_mut(ring) {
+            Some(answer) if answer.launch == launch => answer.starts += 1,
+            _ => {
+                accepted.insert(
+                    ring.clone(),
+                    Accepted {
+                        at: now,
+                        launch: launch.to_owned(),
+                        conn: Arc::downgrade(conn),
+                        starts: 1,
+                    },
+                );
+            }
+        }
     }
 
     /// Works out which rings are live from what their rooms are like, and
     /// forgets the ones that cannot ring again. A ring whose room was not
-    /// looked at (it came during the look) waits for the next check; one
+    /// looked at (it came during the look, or the room could not be read)
+    /// waits for the next check, ringing on until its end if it rang; one
     /// whose room is not there (`None`) is gone.
     fn recheck(
         &self,
@@ -482,10 +546,18 @@ impl Rings {
         self.forget_old_declines(now);
         let declined = self.declined.lock().unwrap().clone();
         let warming = self.warming.lock().unwrap().clone();
+        let was_live = self.live.get();
         let mut candidates = self.candidates.lock().unwrap();
         let mut live = Vec::new();
         candidates.retain_mut(|c| {
             let Some(room) = facts.get(&(c.room_id.clone(), c.sender.clone())) else {
+                if c.expires_ts > now
+                    && was_live
+                        .iter()
+                        .any(|rang| rang.notification == c.event_id.as_str())
+                {
+                    live.push(c.clone());
+                }
                 return true;
             };
             if c.caller == Caller::Unknown
@@ -596,18 +668,24 @@ fn joins_call(raw: &Raw<AnySyncTimelineEvent>) -> bool {
     !call_members::call_devices(&[event], |_| true).is_empty()
 }
 
-/// What a ring's room is like, for the live check.
-async fn room_facts(active: &Active, room_id: &RoomId, sender: &UserId) -> Option<RoomFacts> {
-    let room = active.client.get_room(room_id)?;
-    // A store that cannot be read says nothing about the call: the ring is
-    // not decided on now.
+/// What a ring's room is like, for the live check: None when the room is
+/// not there, `Err` when its store cannot be read, which says nothing about
+/// the call: the ring is not decided on now.
+async fn room_facts(
+    active: &Active,
+    room_id: &RoomId,
+    sender: &UserId,
+) -> std::result::Result<Option<RoomFacts>, ()> {
+    let Some(room) = active.client.get_room(room_id) else {
+        return Ok(None);
+    };
     let in_call = call_members::devices_in(&room)
         .await
-        .ok()?
+        .map_err(|_| ())?
         .into_iter()
         .filter_map(InCall::from_device)
         .collect();
-    Some(RoomFacts {
+    Ok(Some(RoomFacts {
         joined: room.state() == RoomState::Joined,
         direct: one_to_one(&room, sender),
         in_call,
@@ -615,7 +693,7 @@ async fn room_facts(active: &Active, room_id: &RoomId, sender: &UserId) -> Optio
             .rules()
             .room(room_id.as_str())
             .is_some_and(|rule| rule.muted),
-    })
+    }))
 }
 
 /// A ring, if the event is one that can ring.
@@ -687,8 +765,9 @@ pub(crate) async fn rings_task(active: Weak<Active>, rings: Arc<Rings>) {
                 if active.client.is_user_ignored(&sender).await {
                     ignored.insert(sender.clone());
                 }
-                let found = room_facts(&active, &room_id, &sender).await;
-                facts.insert((room_id, sender), found);
+                if let Ok(found) = room_facts(&active, &room_id, &sender).await {
+                    facts.insert((room_id, sender), found);
+                }
             }
             // A ring whose membership the room's state no longer shows: what
             // it names is read from the room's history.
@@ -704,8 +783,15 @@ pub(crate) async fn rings_task(active: Weak<Active>, rings: Arc<Rings>) {
                 if shown {
                     continue;
                 }
-                if let Some(room) = active.client.get_room(&room_id) {
-                    rings.resolve(&ring, read_caller(&room, &sender, &call).await);
+                // One slow room does not hold up the others' rings.
+                if let Some(room) = active.client.get_room(&room_id)
+                    && let Ok(caller) = matrix_sdk::timeout::timeout(
+                        read_caller(&room, &sender, &call),
+                        CALLER_PATIENCE,
+                    )
+                    .await
+                {
+                    rings.resolve(&ring, caller);
                 }
             }
             rings.recheck(&active.user_id, &facts, &ignored, now());
@@ -750,15 +836,26 @@ impl Active {
         // one does too.
         room.send(content).await.context("sending the decline")?;
         self.rings.decline(event_id.to_owned());
+        self.rings
+            .accepted
+            .lock()
+            .unwrap()
+            .retain(|answered, _| answered.notification != params.notification);
         Ok(())
     }
 
     /// Whether a call may start answering `ring`: it rings now, or a call of
     /// this backend started answering it lately (a retry), and the caller's
     /// device is in the room's call with the generation the ring named.
-    pub(super) async fn may_answer(&self, room: &matrix_sdk::Room, ring: &RingRef) -> bool {
+    pub(super) async fn may_answer(
+        &self,
+        room: &matrix_sdk::Room,
+        ring: &RingRef,
+        launch: Option<&str>,
+        conn: &Arc<Connection>,
+    ) -> bool {
         ring.room_id == room.room_id().as_str()
-            && self.rings.may_answer(ring, now())
+            && self.rings.may_answer(ring, launch, conn, now())
             && self.caller_in_call(room, ring).await
     }
 
@@ -1363,16 +1460,24 @@ mod tests {
                 ..ring.clone()
             },
         ];
+        let window = Connection::new(Arc::new(|_| {}));
+        let other_window = Connection::new(Arc::new(|_| {}));
         for stale in &stale {
             assert!(!rings.rings(stale, NOW), "{stale:?}");
-            assert!(!rings.may_answer(stale, NOW), "{stale:?}");
+            assert!(
+                !rings.may_answer(stale, Some("press"), &window, NOW),
+                "{stale:?}"
+            );
         }
         // Past its end, it is not rung, whatever the last look said.
         let end = NOW + 30_000;
         assert!(!rings.rings(&ring, end));
-        // Answered: the ring is gone, and a retry of that answer may answer
-        // it again for a while; a ring never answered may not.
-        assert!(rings.may_answer(&ring, NOW + 1));
+        // A press whose call was refused before it started gives its
+        // retries nothing.
+        assert!(rings.may_answer(&ring, Some("refused"), &window, NOW + 1));
+        // Answered: the call started, and the ring is gone.
+        assert!(rings.may_answer(&ring, Some("press"), &window, NOW + 1));
+        rings.accepted(&ring, Some("press"), &window, NOW + 1);
         rings.recheck(
             me,
             &HashMap::from([((room.clone(), friend.clone()), None)]),
@@ -1380,8 +1485,34 @@ mod tests {
             NOW + 2,
         );
         assert!(!rings.rings(&ring, NOW + 2));
-        assert!(rings.may_answer(&ring, NOW + 3_000));
-        assert!(!rings.may_answer(&ring, NOW + 1 + ANSWER_RETRIES_MS));
+        // A retry of that answer, from its window, may answer it again for a
+        // while; a refused press, another press, another window, or no
+        // answer named may not.
+        assert!(rings.may_answer(&ring, Some("press"), &window, NOW + 3_000));
+        assert!(!rings.may_answer(&ring, Some("refused"), &window, NOW + 3_000));
+        assert!(!rings.may_answer(&ring, Some("stale card"), &window, NOW + 3_000));
+        assert!(!rings.may_answer(&ring, Some("press"), &other_window, NOW + 3_000));
+        assert!(!rings.may_answer(&ring, None, &window, NOW + 3_000));
+        assert!(!rings.may_answer(&ring, Some("press"), &window, NOW + 1 + ANSWER_RETRIES_MS));
+    }
+
+    #[test]
+    fn an_answer_starts_a_few_times_at_most() {
+        let rings = Rings::default();
+        let ring = RingRef {
+            room_id: "!den:example.org".to_owned(),
+            caller: "@friend:example.org".to_owned(),
+            caller_device: "PHONE".to_owned(),
+            generation: 900,
+            notification: "$a".to_owned(),
+        };
+        let window = Connection::new(Arc::new(|_| {}));
+        let at = now();
+        for _ in 0..ANSWER_STARTS {
+            assert!(!rings.rings(&ring, at));
+            rings.accepted(&ring, Some("press"), &window, at);
+        }
+        assert!(!rings.may_answer(&ring, Some("press"), &window, at));
     }
 
     #[test]
@@ -1536,5 +1667,41 @@ mod tests {
         // A look that began before it came knows nothing of its room.
         rings.recheck(me, &HashMap::new(), &HashSet::new(), NOW + 1_000);
         assert_eq!(rings.candidates.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_ring_whose_room_cannot_be_read_rings_on_until_it_can() {
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let me = matrix_sdk::ruma::user_id!("@me:example.org");
+        let friend = matrix_sdk::ruma::owned_user_id!("@friend:example.org");
+        assert!(observe(
+            &rings,
+            &room,
+            ring("$a", friend.as_str(), "ring", NOW, NOW),
+            NOW
+        ));
+        let readable = HashMap::from([(
+            (room.clone(), friend.clone()),
+            Some(RoomFacts {
+                joined: true,
+                direct: true,
+                in_call: vec![in_call(&friend, "PHONE", 900, "$call")],
+                muted: false,
+            }),
+        )]);
+        rings.recheck(me, &readable, &HashSet::new(), NOW);
+        assert_eq!(rings.live.get().len(), 1);
+        // The store cannot be read: the room is not looked at, and the ring
+        // rings on, as it did.
+        rings.recheck(me, &HashMap::new(), &HashSet::new(), NOW + 1_000);
+        assert_eq!(rings.live.get().len(), 1);
+        assert_eq!(rings.candidates.lock().unwrap().len(), 1);
+        // The next look that can read it decides.
+        rings.recheck(me, &readable, &HashSet::new(), NOW + 2_000);
+        assert_eq!(rings.live.get().len(), 1);
+        // Past its end it is gone, read or not.
+        rings.recheck(me, &HashMap::new(), &HashSet::new(), NOW + 200_000);
+        assert!(rings.live.get().is_empty());
     }
 }

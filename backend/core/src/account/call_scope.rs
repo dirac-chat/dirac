@@ -136,14 +136,19 @@ fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
 }
 
 /// A widget request, read once as the driver reads it: what every check here
-/// decides on.
-pub(crate) fn read(request: &Value) -> Result<WidgetAction, String> {
+/// decides on. It names the call's widget (`widget_id`), as the driver
+/// requires of what it serves.
+pub(crate) fn read(request: &Value, widget_id: &str) -> Result<WidgetAction, String> {
     // Every request names its fields in an object: the driver would read a
     // list as the fields in order, which no check here reads.
     if !request.get("data").is_some_and(Value::is_object) {
         return Err("the request's data is not an object".to_owned());
     }
-    request::decode(&request.to_string()).map(|decoded| decoded.action)
+    let decoded = request::decode(&request.to_string())?;
+    if decoded.widget_id != widget_id {
+        return Err("the request names another widget".to_owned());
+    }
+    Ok(decoded.action)
 }
 
 impl Scope {
@@ -398,9 +403,11 @@ pub(crate) fn incoming(message: &Value, room_id: &str, devices: &[CallDevice]) -
     {
         return Incoming::Drop;
     }
+    // As Element Call reads it: a member ID that is there without a value
+    // gives way to the next.
     let named = ["/data/content/member_id", "/data/content/member/id"]
         .iter()
-        .find_map(|pointer| message.pointer(pointer));
+        .find_map(|pointer| message.pointer(pointer).filter(|id| !id.is_null()));
     let member_id = match named {
         None => format!("{sender}:{device}"),
         Some(Value::String(id)) => id.clone(),
@@ -478,8 +485,9 @@ const OMITTED_WAIT_MS: u64 = 60_000;
 /// The keys a send left out because their devices were not in the call when
 /// it went (`call::in_call_now`): Element Call takes every device it named
 /// as served and never sends again, so a device that joins the call within
-/// [`OMITTED_WAIT_MS`] gets its key from here, through the same checked
-/// send. At most [`OMITTED`] are kept, the oldest given up first.
+/// [`OMITTED_WAIT_MS`] of the first send that left it out gets its key from
+/// here, through the same checked send; a resend left out again keeps that
+/// first time. At most [`OMITTED`] are kept, the oldest given up first.
 #[derive(Default)]
 pub(crate) struct Omitted {
     waiting: VecDeque<OmittedKey>,
@@ -495,14 +503,16 @@ struct OmittedKey {
 
 impl Omitted {
     /// Keeps the keys the driver's answer `answer` to a send says it left
-    /// out, as they were written for each device.
-    pub(crate) fn keep(&mut self, now: u64, answer: &Value) {
+    /// out, as they were written for each device, as left out `since` then.
+    /// Says whether it kept any.
+    pub(crate) fn keep(&mut self, since: u64, answer: &Value) -> bool {
         let Some(omitted) = answer
             .pointer("/response/omitted")
             .and_then(Value::as_object)
         else {
-            return;
+            return false;
         };
+        let mut kept = false;
         let kind = text(answer, "/data/type").unwrap_or_default();
         for (user, devices) in omitted {
             for device in devices
@@ -518,8 +528,9 @@ impl Omitted {
                 else {
                     continue;
                 };
+                kept = true;
                 self.waiting.push_back(OmittedKey {
-                    since: now,
+                    since,
                     user: user.clone(),
                     device: device.to_owned(),
                     kind: kind.to_owned(),
@@ -530,12 +541,13 @@ impl Omitted {
         while self.waiting.len() > OMITTED {
             self.waiting.pop_front();
         }
+        kept
     }
 
     /// The sends due now: one for each kept key whose device is in the call,
-    /// to that device alone, as the `data` of a `send_to_device` request.
-    /// Keys kept too long are given up.
-    pub(crate) fn due(&mut self, now: u64, devices: &[CallDevice]) -> Vec<Value> {
+    /// to that device alone, as the `data` of a `send_to_device` request,
+    /// with when it was first left out. Keys kept too long are given up.
+    pub(crate) fn due(&mut self, now: u64, devices: &[CallDevice]) -> Vec<(u64, Value)> {
         let mut due = Vec::new();
         self.waiting.retain(|key| {
             if now.saturating_sub(key.since) > OMITTED_WAIT_MS {
@@ -545,11 +557,14 @@ impl Omitted {
                 .iter()
                 .any(|known| known.user_id == key.user && known.device_id == key.device);
             if joined {
-                due.push(serde_json::json!({
-                    "type": key.kind,
-                    "encrypted": true,
-                    "messages": { &key.user: { &key.device: key.content } },
-                }));
+                due.push((
+                    key.since,
+                    serde_json::json!({
+                        "type": key.kind,
+                        "encrypted": true,
+                        "messages": { &key.user: { &key.device: key.content } },
+                    }),
+                ));
             }
             !joined
         });
@@ -658,6 +673,7 @@ mod tests {
         let action = read(
             &json!({ "api": "fromWidget", "widgetId": "w", "requestId": "r",
             "action": action, "data": data }),
+            "w",
         )?;
         scope.check(&call, room, &action).map_err(str::to_owned)
     }
@@ -812,6 +828,11 @@ mod tests {
         assert_eq!(incoming(&named, ROOM, &devices), Incoming::Drop);
         named["data"]["content"]["member_id"] = json!(7);
         assert_eq!(incoming(&named, ROOM, &devices), Incoming::Drop);
+        // One that is there without a value gives way to `member.id`.
+        named["data"]["content"]["member_id"] = Value::Null;
+        assert_eq!(incoming(&named, ROOM, &devices), Incoming::Pass);
+        named["data"]["content"]["member"]["id"] = json!("@bob:example.org:OTHER");
+        assert_eq!(incoming(&named, ROOM, &devices), Incoming::Drop);
         assert_eq!(
             incoming(
                 &json!({ "api": "toWidget", "action": "update_state" }),
@@ -868,7 +889,10 @@ mod tests {
                 "@carol:example.org": { "CAROLDEVICE": { "k": 2 } } } },
             "response": { "omitted": { "@carol:example.org": ["CAROLDEVICE"] } } });
         let mut omitted = Omitted::default();
-        omitted.keep(1_000, &answer);
+        assert!(omitted.keep(1_000, &answer));
+        let mut none = answer.clone();
+        none["response"] = json!({});
+        assert!(!omitted.keep(1_000, &none));
         // Carol is not in the call yet: nothing is due.
         assert!(omitted.due(2_000, &devices()).is_empty());
         // Carol's membership comes in, as it was when the key was sent: her
@@ -883,13 +907,15 @@ mod tests {
         );
         assert_eq!(
             omitted.due(3_000, &carol),
-            [
+            [(
+                1_000,
                 json!({ "type": "io.element.call.encryption_keys", "encrypted": true,
                      "messages": { "@carol:example.org": { "CAROLDEVICE": { "k": 2 } } } })
-            ]
+            )]
         );
         assert!(omitted.due(4_000, &carol).is_empty());
-        // One kept past the bound is given up.
+        // One kept past the bound is given up, counted from when the first
+        // send left it out, also when a resend left it out again later.
         omitted.keep(10_000, &answer);
         assert!(omitted.due(10_000 + OMITTED_WAIT_MS + 1, &carol).is_empty());
         assert!(omitted.due(10_000 + OMITTED_WAIT_MS + 2, &carol).is_empty());
@@ -902,9 +928,17 @@ mod tests {
         let due = omitted.due(20_000, &carol);
         assert_eq!(due.len(), OMITTED);
         assert_eq!(
-            due[0]["messages"]["@carol:example.org"]["CAROLDEVICE"]["k"],
+            due[0].1["messages"]["@carol:example.org"]["CAROLDEVICE"]["k"],
             3
         );
+    }
+
+    #[test]
+    fn a_request_naming_another_widget_is_refused() {
+        let request = json!({ "api": "fromWidget", "widgetId": "other", "requestId": "r",
+            "action": "org.matrix.msc4515.get_rtc_transports", "data": {} });
+        assert!(read(&request, "w").is_err());
+        assert!(read(&request, "other").is_ok());
     }
 
     #[test]
@@ -1269,7 +1303,8 @@ mod tests {
             assert!(
                 read(
                     &json!({ "api": "fromWidget", "widgetId": "w", "requestId": "r",
-                              "action": action })
+                              "action": action }),
+                    "w"
                 )
                 .is_err(),
                 "{action} without data"

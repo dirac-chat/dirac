@@ -86,6 +86,8 @@ fn hosted_by(host: &Weak<Connection>, asking: &Arc<Connection>) -> bool {
 struct Running {
     id: String,
     room_id: OwnedRoomId,
+    /// The widget the call runs, as its settings name it.
+    widget_id: String,
     /// The connection that hosts the widget.
     conn: Weak<Connection>,
     driver: Arc<WidgetDriverHandle>,
@@ -246,14 +248,34 @@ const WELL_KNOWN_MAX_BYTES: usize = 64 * 1024;
 /// How long a call's start waits for the room's member list.
 const MEMBERS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Of the devices listed, those in the room's call now (`call_members`).
-fn in_call_now(room: matrix_sdk::Room) -> matrix_sdk::widget::RecipientCheck {
+/// Whether the call `id` is the one this account runs, in a room it is
+/// still joined to: what every action of the call is checked for last, right
+/// before it goes out.
+fn still_running(calls: &Mutex<Option<Running>>, id: &str, room: &matrix_sdk::Room) -> bool {
+    room.state() == matrix_sdk::RoomState::Joined
+        && calls
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|running| running.id == id)
+}
+
+/// Of the devices listed, those in the room's call now (`call_members`),
+/// while the call `id` runs there.
+fn in_call_now(
+    room: matrix_sdk::Room,
+    calls: Arc<Mutex<Option<Running>>>,
+    id: String,
+) -> matrix_sdk::widget::RecipientCheck {
     Arc::new(move |listed| {
-        let room = room.clone();
+        let (room, calls, id) = (room.clone(), calls.clone(), id.clone());
         Box::pin(async move {
             // A store that cannot be read fails the send: nothing goes out,
             // and the widget is answered an error.
             let devices = call_scope::Room::of(&call_members::devices_in(&room).await?).devices;
+            if !still_running(&calls, &id, &room) {
+                return Err("the call is over".to_owned());
+            }
             Ok(listed
                 .into_iter()
                 .filter(|(user, device): &(OwnedUserId, OwnedDeviceId)| {
@@ -271,15 +293,16 @@ fn checked_when_run(
     active: Weak<Active>,
     room: matrix_sdk::Room,
     scope: Arc<Mutex<Scope>>,
+    id: String,
 ) -> ActionCheck {
     Arc::new(move |action| {
-        let (active, room, scope) = (active.clone(), room.clone(), scope.clone());
+        let (active, room, scope, id) = (active.clone(), room.clone(), scope.clone(), id.clone());
         Box::pin(async move {
             let Some(active) = active.upgrade() else {
                 return Err("the call is over".to_owned());
             };
             active
-                .in_scope(room.room_id(), &scope, &action)
+                .in_scope(room.room_id(), &scope, &action, true)
                 .await
                 .map_err(str::to_owned)?;
             // A membership is recorded right before it goes out, so that it
@@ -290,6 +313,11 @@ fn checked_when_run(
             {
                 tracing::warn!(%error, "could not record a call membership");
                 return Err("the membership could not be recorded".to_owned());
+            }
+            // Last, after every read: the call is still this one, and the
+            // account still in its room.
+            if !still_running(&active.calls.current, &id, &room) {
+                return Err("the call is over".to_owned());
             }
             Ok(())
         })
@@ -327,8 +355,13 @@ const RETRY: &str = "dirac-retry-";
 /// The request IDs of the state updates made here, when the widget's view of
 /// the call changes without a state update of the driver's.
 const RESTATED: &str = "dirac-state-";
-/// The request IDs of the keys sent here to devices a send left out.
+/// The request IDs of the keys sent here to devices a send left out, with
+/// when the first send left them out: `dirac-resent-{ms}-{random}`.
 const RESENT: &str = "dirac-resent-";
+/// The request IDs of the keys given to the widget here after they waited
+/// for their device to join (the driver's own request was answered when the
+/// key came).
+const RELEASED: &str = "dirac-early-";
 /// The widget's request to read events.
 const READ_EVENTS: &str = "org.matrix.msc2876.read_events";
 /// When a to-device send is tried again for the devices it did not reach.
@@ -352,18 +385,18 @@ impl Active {
                 "a call needs a room the account is in",
             ));
         }
-        // Before anything is waited for: no leave clears the room from now.
-        let reservation = self.memberships.reserve(room.room_id());
+        let conn = emitter.connection();
         // An answer, also a retry of one, only while the ring it answers is
         // that caller's call: never a plain join of whatever call is there.
         if let Some(ring) = &params.answering
-            && !self.may_answer(&room, ring).await
+            && !self
+                .may_answer(&room, ring, params.launch.as_deref(), &conn)
+                .await
         {
             return Err(BackendError::bad_request(super::rings::RING_ENDED));
         }
         let settings = WidgetSettings::new(params.widget_id.clone(), true, &params.url)
             .map_err(|e| BackendError::bad_request(format!("the widget's address: {e}")))?;
-        let conn = emitter.connection();
 
         // Taken before anything is waited for, so that two connections that
         // start at once cannot both get it.
@@ -375,11 +408,16 @@ impl Active {
         // never in the clear.
         let scope: Arc<Mutex<Scope>> = Arc::default();
         let driver = driver
-            .with_recipient_check(in_call_now(room.clone()))
+            .with_recipient_check(in_call_now(
+                room.clone(),
+                self.calls.current.clone(),
+                id.clone(),
+            ))
             .with_action_check(checked_when_run(
                 Arc::downgrade(self),
                 room.clone(),
                 scope.clone(),
+                id.clone(),
             ));
         let handle = Arc::new(handle);
         let ready = Arc::new(tokio::sync::Notify::new());
@@ -411,6 +449,7 @@ impl Active {
             *current = Some(Running {
                 id: id.clone(),
                 room_id: room.room_id().to_owned(),
+                widget_id: params.widget_id.clone(),
                 conn: Arc::downgrade(&conn),
                 driver: handle.clone(),
                 answers,
@@ -419,11 +458,18 @@ impl Active {
                 task,
             });
         }
+        // The call is admitted: an answer's retries may follow it.
+        if let Some(ring) = &params.answering {
+            self.rings
+                .accepted(ring, params.launch.as_deref(), &conn, now_ms());
+        }
+        // From here nothing refuses the call before it owns its room, and
+        // its end leaves it: no leave clears the room meanwhile.
         let mut ending = Ending {
             current: self.calls.current.clone(),
             id: id.clone(),
             active: Arc::downgrade(self),
-            reservation: Some(reservation),
+            reservation: Some(self.memberships.reserve(room.room_id())),
             owner: None,
         };
         // The room's membership is this call's once the leave of a call that
@@ -476,6 +522,12 @@ impl Active {
                     Either::Right((Either::Right(_), _)) => None,
                 }
             };
+            // A call ends with the account's place in its room.
+            if room.state() != matrix_sdk::RoomState::Joined {
+                return Err(BackendError::bad_request(
+                    "the account is no longer in the call's room",
+                ));
+            }
             let given = match next {
                 Some((Some(message), from_driver)) => {
                     self.passes(
@@ -508,7 +560,7 @@ impl Active {
         params: FromWidgetParams,
         asking: &Arc<Connection>,
     ) -> Result<()> {
-        let (driver, answers, room_id, scope, work) = {
+        let (driver, answers, room_id, widget_id, scope, work) = {
             let current = self.calls.current.lock().unwrap();
             match current.as_ref() {
                 // Only the window whose stream runs the call speaks for its
@@ -520,6 +572,7 @@ impl Active {
                         running.driver.clone(),
                         running.answers.clone(),
                         running.room_id.clone(),
+                        running.widget_id.clone(),
                         running.scope.clone(),
                         running.work.clone(),
                     )
@@ -532,13 +585,13 @@ impl Active {
         // the driver would serve.
         let message = widget_message(&params.message)
             .map_err(|reason| BackendError::bad_request(reason.to_owned()))?;
-        // The widget's answers to the state updates made here are not the
-        // driver's to read.
+        // The widget's answers to the requests made here (state updates,
+        // keys that waited) are not the driver's to read.
         if message.get("api").and_then(Value::as_str) == Some("toWidget")
             && message
                 .get("requestId")
                 .and_then(Value::as_str)
-                .is_some_and(|id| id.starts_with(RESTATED))
+                .is_some_and(|id| id.starts_with(RESTATED) || id.starts_with(RELEASED))
         {
             return Ok(());
         }
@@ -548,7 +601,7 @@ impl Active {
         let request = (message.get("api").and_then(Value::as_str) == Some("fromWidget"))
             .then(|| message.clone());
         let action = match &request {
-            Some(request) => match call_scope::read(request) {
+            Some(request) => match call_scope::read(request, &widget_id) {
                 Ok(action) => Some(action),
                 Err(reason) => {
                     let _ = answers.send(answer(request.clone(), error_response(&reason)));
@@ -558,7 +611,7 @@ impl Active {
             None => None,
         };
         if let (Some(request), Some(action)) = (&request, &action)
-            && let Err(reason) = self.in_scope(&room_id, &scope, action).await
+            && let Err(reason) = self.in_scope(&room_id, &scope, action, false).await
         {
             let _ = answers.send(answer(request.clone(), error_response(reason)));
             return Ok(());
@@ -611,12 +664,14 @@ impl Active {
     }
 
     /// Checks an action of the widget against what the call may do
-    /// (`call_scope`), when the widget asks and when the driver runs it.
+    /// (`call_scope`), when the widget asks and when the driver runs it
+    /// (`at_run`). What the homeserver holds is read only when it runs.
     async fn in_scope(
         &self,
         room_id: &matrix_sdk::ruma::RoomId,
         scope: &Mutex<Scope>,
         action: &WidgetAction,
+        at_run: bool,
     ) -> std::result::Result<(), &'static str> {
         let device_id = self.device_id();
         let own_key = self
@@ -643,8 +698,10 @@ impl Active {
         };
         scope.lock().unwrap().check(&call, &room, action)?;
         // A membership is written, now or later, only over what this device
-        // may replace: read from the homeserver right before.
-        if matches!(action, WidgetAction::SendEvent(sent) if sent.event_type == MEMBERSHIP) {
+        // may replace: read from the homeserver right before it goes out.
+        if at_run
+            && matches!(action, WidgetAction::SendEvent(sent) if sent.event_type == MEMBERSHIP)
+        {
             let held = membership::Homeserver::held(self, room_id, &own_key)
                 .await
                 .map_err(|_| "the membership under this device's key could not be read")?;
@@ -685,11 +742,6 @@ impl Active {
             && parsed.get("response").is_some()
         {
             scope.lock().unwrap().answered(&parsed);
-            if let Some(key) = membership_written(&parsed)
-                && let Err(error) = self.memberships.record.wrote(room.room_id(), &key).await
-            {
-                tracing::warn!(%error, "could not record a call membership");
-            }
             // A refusal made here is never tried again: only what the
             // driver could not deliver.
             if from_driver && let Some((mut again, wait)) = next_attempt(&parsed) {
@@ -708,24 +760,40 @@ impl Active {
                     }
                 });
             }
-            // A device the send left out gets its key if it joins soon.
+            // A device the send left out gets its key if it joins soon, and
+            // at once if it joined while the send went: kept from when the
+            // first send left it out.
+            let mut released = Vec::new();
             if from_driver && action == "send_to_device" {
-                scope.lock().unwrap().omitted.keep(now_ms(), &parsed);
+                let since = resent_since(&parsed).unwrap_or_else(now_ms);
+                if scope.lock().unwrap().omitted.keep(since, &parsed)
+                    && let Ok(devices) = call_members::devices_in(room).await
+                {
+                    released =
+                        self.release(room.room_id().as_str(), driver, scope, widget_id, &devices);
+                }
             }
             // The answers to the sends tried again or made here are not the
             // widget's.
-            if attempt_of(&parsed).is_some()
-                || parsed
-                    .get("requestId")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| id.starts_with(RESENT))
-            {
-                return Vec::new();
+            if attempt_of(&parsed).is_some() || is_resent(&parsed) {
+                return released;
+            }
+            if !released.is_empty() {
+                released.insert(0, message);
+                return released;
             }
             if action == READ_EVENTS
                 && let Some(Value::Array(events)) = parsed.pointer_mut("/response/events")
             {
-                self.project(room, scope, events).await;
+                // History: only what holds its key now is given, and nothing
+                // of it counts as given live.
+                let read = std::mem::take(events);
+                *events = self
+                    .project(room, scope, read, false)
+                    .await
+                    .into_iter()
+                    .flatten()
+                    .collect();
                 return vec![parsed.to_string()];
             }
             return vec![message];
@@ -735,21 +803,44 @@ impl Active {
         }
         match action.as_str() {
             "update_state" => {
+                let mut changes_who = false;
                 if let Some(Value::Array(events)) = parsed.pointer_mut("/data/state") {
-                    self.project(room, scope, events).await;
+                    changes_who = events.iter().any(|event| {
+                        matches!(
+                            event.get("type").and_then(Value::as_str),
+                            Some(MEMBERSHIP | "m.room.member")
+                        )
+                    });
+                    let delivered = std::mem::take(events);
+                    *events = self
+                        .project(room, scope, delivered, true)
+                        .await
+                        .into_iter()
+                        .flatten()
+                        .collect();
                 }
-                // A member that joined or left changes who is in the call.
                 let mut given = vec![parsed.to_string()];
-                given.extend(self.restate(room, driver, scope, widget_id).await);
+                // A member that joined or left changes who is in the call.
+                if changes_who {
+                    given.extend(self.restate(room, driver, scope, widget_id).await);
+                }
                 given
             }
             "send_event" => {
                 let kind = parsed.pointer("/data/type").and_then(Value::as_str);
                 let changes_who = matches!(kind, Some(MEMBERSHIP | "m.room.member"));
                 if kind == Some(MEMBERSHIP)
-                    && let Some(event) = parsed.get_mut("data")
+                    && let Some(event) = parsed.get("data").cloned()
                 {
-                    self.project(room, scope, std::slice::from_mut(event)).await;
+                    match self.project(room, scope, vec![event], true).await.pop() {
+                        Some(Some(projected)) => parsed["data"] = projected,
+                        // Not what holds its key now: the widget is not told
+                        // of it, and the driver's request is answered here.
+                        _ => {
+                            driver.send(answer(parsed, json!({})));
+                            return Vec::new();
+                        }
+                    }
                 }
                 let mut given = vec![parsed.to_string()];
                 if changes_who {
@@ -761,65 +852,69 @@ impl Active {
                 // Unreadable members: the key waits, as for a device not in
                 // the call yet.
                 let devices = call_members::devices_in(room).await.unwrap_or_default();
-                match call_scope::incoming(&parsed, room.room_id().as_str(), &devices) {
-                    call_scope::Incoming::Pass => vec![message],
-                    call_scope::Incoming::Wait => {
-                        scope.lock().unwrap().early.hold(now_ms(), parsed);
-                        Vec::new()
-                    }
-                    call_scope::Incoming::Drop => Vec::new(),
+                let (given, answered) = incoming_key(
+                    parsed,
+                    room.room_id().as_str(),
+                    &devices,
+                    &mut scope.lock().unwrap().early,
+                    now_ms(),
+                );
+                if let Some(answered) = answered {
+                    driver.send(answered);
                 }
+                given
             }
             _ => vec![message],
         }
     }
 
-    /// Gives `events` as the widget is given the room's call memberships:
-    /// decided on the stored ones with these in place of those under the
-    /// same keys, and remembered as given.
-    async fn project(&self, room: &matrix_sdk::Room, scope: &Mutex<Scope>, events: &mut [Value]) {
+    /// Gives `events` as the widget is given the room's call memberships,
+    /// decided on the room's state as stored (`call_members::projected`):
+    /// None for one that is not the event that holds its key now. What is
+    /// given `live` (a state update, a timeline event) is remembered as
+    /// given, for [`Self::restate`]; a read of history is not.
+    async fn project(
+        &self,
+        room: &matrix_sdk::Room,
+        scope: &Mutex<Scope>,
+        events: Vec<Value>,
+        live: bool,
+    ) -> Vec<Option<Value>> {
         if !events
             .iter()
             .any(|event| event.get("type").and_then(Value::as_str) == Some(MEMBERSHIP))
         {
-            return;
+            return events.into_iter().map(Some).collect();
         }
-        // A store that cannot be read gives the widget no device as in the
-        // call; the next state update gives them again.
-        let read = match call_members::call_state(room).await {
-            Ok(stored) => {
-                let all = call_members::with_delivered(&stored.events, events);
-                call_members::joined(room, &all).await.map(|joined| {
-                    (
-                        call_members::call_devices(&all, |user| joined.contains(user)),
-                        joined,
-                    )
-                })
-            }
-            Err(error) => Err(error),
+        // A store that cannot be read gives the widget no membership as the
+        // room's now; the next state update gives them again.
+        let (current, devices) = match call_members::call_state(room).await {
+            Ok(stored) => (stored.current(), stored.devices()),
+            Err(_) => Default::default(),
         };
-        let (devices, joined) = read.unwrap_or_default();
         let mut scope = scope.lock().unwrap();
-        for event in events.iter_mut() {
-            if event.get("type").and_then(Value::as_str) != Some(MEMBERSHIP) {
-                continue;
-            }
-            *event = call_members::projected(event.take(), &devices, |user| joined.contains(user));
-            if let Some(key) = event.get("state_key").and_then(Value::as_str) {
-                let counts = event
-                    .get("content")
-                    .and_then(Value::as_object)
-                    .is_some_and(|content| !content.is_empty());
-                scope.given.insert(key.to_owned(), counts);
-            }
-        }
+        events
+            .into_iter()
+            .map(|event| {
+                let given = call_members::projected(event, &current, &devices)?;
+                if live
+                    && given.get("type").and_then(Value::as_str) == Some(MEMBERSHIP)
+                    && let Some(key) = given.get("state_key").and_then(Value::as_str)
+                {
+                    scope.given.insert(key.to_owned(), counts(&given));
+                }
+                Some(given)
+            })
+            .collect()
     }
 
     /// What the widget is given when who is in the call changed without the
     /// driver saying so (a member joined or left, the member list came in):
     /// a state update of the memberships it was given that count otherwise
-    /// now, and the keys that waited for a device now in the call. A key a
-    /// send left out goes to its device now if it joined.
+    /// now, each after the member state of its sender when it counts now
+    /// (Element Call counts a membership only of a member it knows joined),
+    /// all naming the room, and the keys that waited for a device now in the
+    /// call. A key a send left out goes to its device now if it joined.
     async fn restate(
         &self,
         room: &matrix_sdk::Room,
@@ -831,59 +926,49 @@ impl Active {
             return Vec::new();
         };
         let devices = stored.devices();
-        let joined = |user: &str| stored.joined.contains(user);
-        let (changed, released) = {
-            let mut scope = scope.lock().unwrap();
-            let mut changed = Vec::new();
-            for event in &stored.events {
-                let Some(key) = event.get("state_key").and_then(Value::as_str) else {
-                    continue;
-                };
-                let Some(&was) = scope.given.get(key) else {
-                    continue;
-                };
-                let now = call_members::projected(event.clone(), &devices, joined);
-                let counts = now
-                    .get("content")
-                    .and_then(Value::as_object)
-                    .is_some_and(|content| !content.is_empty());
-                if counts != was {
-                    scope.given.insert(key.to_owned(), counts);
-                    changed.push(now);
-                }
+        let changed = restated(&stored, &devices, &mut scope.lock().unwrap().given);
+        let mut members = Vec::new();
+        for event in &changed {
+            if counts(event)
+                && let Some(sender) = event.get("sender").and_then(Value::as_str)
+                && let Some(member) = member_state(room, sender).await
+            {
+                members.push(member);
             }
-            let released = scope
-                .early
-                .release(now_ms(), room.room_id().as_str(), &devices);
-            for data in scope.omitted.due(now_ms(), &devices) {
-                driver.send(
-                    json!({
-                        "api": "fromWidget",
-                        "widgetId": widget_id,
-                        "requestId": format!("{RESENT}{}", crate::util::random_id()),
-                        "action": "send_to_device",
-                        "data": data,
-                    })
-                    .to_string(),
-                );
-            }
-            (changed, released)
-        };
-        let mut given = Vec::new();
-        if !changed.is_empty() {
-            given.push(
+        }
+        let mut given: Vec<String> =
+            restate_message(widget_id, room.room_id().as_str(), members, changed)
+                .into_iter()
+                .collect();
+        given.extend(self.release(room.room_id().as_str(), driver, scope, widget_id, &devices));
+        given
+    }
+
+    /// The keys that waited for devices now in the call (`devices`), for the
+    /// widget under request IDs of their own (the driver's were answered when
+    /// they came); and the keys a send left out, sent to those devices now.
+    fn release(
+        &self,
+        room_id: &str,
+        driver: &WidgetDriverHandle,
+        scope: &Mutex<Scope>,
+        widget_id: &str,
+        devices: &[call_members::CallDevice],
+    ) -> Vec<String> {
+        let mut scope = scope.lock().unwrap();
+        for (since, data) in scope.omitted.due(now_ms(), devices) {
+            driver.send(
                 json!({
-                    "api": "toWidget",
+                    "api": "fromWidget",
                     "widgetId": widget_id,
-                    "requestId": format!("{RESTATED}{}", crate::util::random_id()),
-                    "action": "update_state",
-                    "data": { "state": changed },
+                    "requestId": format!("{RESENT}{since}-{}", crate::util::random_id()),
+                    "action": "send_to_device",
+                    "data": data,
                 })
                 .to_string(),
             );
         }
-        given.extend(released.iter().map(Value::to_string));
-        given
+        released(scope.early.release(now_ms(), room_id, devices))
     }
 
     /// `call.transports`: the homeserver's RTC transports (MSC4143), or the
@@ -1264,24 +1349,137 @@ fn written_key(sent: &matrix_sdk::widget::request::SendEvent) -> Option<&str> {
     joins.then_some(sent.state_key.as_deref()?)
 }
 
-/// The key of a membership the driver's answer says the homeserver took.
-fn membership_written(answer: &Value) -> Option<String> {
-    if answer.get("action").and_then(Value::as_str) != Some("send_event") {
+/// Of the room's call memberships as stored, those the widget was given that
+/// count otherwise now (`devices`), as it is to be given them; `given` is
+/// brought up to date.
+fn restated(
+    stored: &call_members::CallState,
+    devices: &[call_members::CallDevice],
+    given: &mut std::collections::HashMap<String, bool>,
+) -> Vec<Value> {
+    let current = stored.current();
+    stored
+        .events
+        .iter()
+        .filter_map(|event| {
+            let key = event.get("state_key").and_then(Value::as_str)?;
+            let was = *given.get(key)?;
+            let now = call_members::projected(event.clone(), &current, devices)?;
+            let counts = counts(&now);
+            (counts != was).then(|| {
+                given.insert(key.to_owned(), counts);
+                now
+            })
+        })
+        .collect()
+}
+
+/// The state update that gives the widget `changed` memberships, each naming
+/// the room as the widget requires of what it takes in, after the member
+/// state of their senders (`members`): Element Call counts a membership
+/// only of a member it knows joined.
+fn restate_message(
+    widget_id: &str,
+    room_id: &str,
+    members: Vec<Value>,
+    changed: Vec<Value>,
+) -> Option<String> {
+    if changed.is_empty() {
         return None;
     }
-    let data = answer.get("data")?;
-    let written = data.get("type").and_then(Value::as_str) == Some(MEMBERSHIP)
-        && data.get("delay").is_none()
-        && answer.pointer("/response/event_id").is_some()
-        && data
-            .get("content")
-            .and_then(Value::as_object)
-            .is_some_and(|content| !content.is_empty());
-    written.then(|| {
-        data.get("state_key")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    })?
+    let mut state = members;
+    state.extend(changed);
+    for event in &mut state {
+        event["room_id"] = Value::from(room_id);
+    }
+    Some(
+        json!({
+            "api": "toWidget",
+            "widgetId": widget_id,
+            "requestId": format!("{RESTATED}{}", crate::util::random_id()),
+            "action": "update_state",
+            "data": { "state": state },
+        })
+        .to_string(),
+    )
+}
+
+/// What becomes of a key the driver passes on for the widget (`message`):
+/// what the widget is given now, and the answer the driver is given here.
+/// A key that waits for its device (`early`), or never reaches the widget,
+/// has the driver's request answered at once: it must not hold one of the
+/// few requests the driver keeps open, which its state updates need too.
+fn incoming_key(
+    message: Value,
+    room_id: &str,
+    devices: &[call_members::CallDevice],
+    early: &mut call_scope::EarlyKeys,
+    now: u64,
+) -> (Vec<String>, Option<String>) {
+    let verdict = call_scope::incoming(&message, room_id, devices);
+    if verdict == call_scope::Incoming::Pass {
+        return (vec![message.to_string()], None);
+    }
+    let answered = answer(message.clone(), json!({}));
+    if verdict == call_scope::Incoming::Wait {
+        early.hold(now, message);
+    }
+    (Vec::new(), Some(answered))
+}
+
+/// Keys that waited for their device, as the widget is given them: under
+/// request IDs of their own, whose answers stay here (the driver's own
+/// requests were answered when the keys came).
+fn released(keys: Vec<Value>) -> Vec<String> {
+    keys.into_iter()
+        .map(|mut message| {
+            message["requestId"] = Value::from(format!("{RELEASED}{}", crate::util::random_id()));
+            message.to_string()
+        })
+        .collect()
+}
+
+/// Whether a membership as the widget is given it counts: its content is not
+/// empty.
+fn counts(event: &Value) -> bool {
+    event
+        .get("content")
+        .and_then(Value::as_object)
+        .is_some_and(|content| !content.is_empty())
+}
+
+/// Whether an answer is to a key sent here to a device a send left out.
+fn is_resent(answer: &Value) -> bool {
+    answer
+        .get("requestId")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with(RESENT))
+}
+
+/// When the first send left out the devices of a key sent again here: kept
+/// from then, never from the answer to a resend.
+fn resent_since(answer: &Value) -> Option<u64> {
+    answer
+        .get("requestId")
+        .and_then(Value::as_str)?
+        .strip_prefix(RESENT)?
+        .split('-')
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// A member's state event in the room as stored, naming the room, as the
+/// widget is given state.
+async fn member_state(room: &matrix_sdk::Room, user_id: &str) -> Option<Value> {
+    let found = room
+        .get_state_event(StateEventType::RoomMember, user_id)
+        .await
+        .ok()??;
+    let matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState::Sync(raw) = found else {
+        return None;
+    };
+    serde_json::from_str(raw.json().get()).ok()
 }
 
 /// Grants Element Call what it asks for within a fixed list: of state, only
@@ -1819,6 +2017,75 @@ mod tests {
         assert_eq!(scope.offered_count(), 0);
         assert!(transports_answer(&mut scope, second, &offer, own)["rtc_transports"].is_array());
         assert_eq!(scope.offered_count(), 1);
+    }
+
+    fn key_message(device: &str) -> Value {
+        json!({ "api": "toWidget", "widgetId": "w", "requestId": "driver-1",
+            "action": "send_to_device", "data": {
+                "type": "io.element.call.encryption_keys",
+                "sender": "@bob:example.org", "sender_device": device,
+                "content": { "room_id": "!room:example.org",
+                    "member": { "claimed_device_id": device } } } })
+    }
+
+    #[test]
+    fn a_key_that_waits_or_is_dropped_has_the_drivers_request_answered_at_once() {
+        let mut early = call_scope::EarlyKeys::default();
+        // More keys than the driver keeps requests open for: each waiting
+        // one is answered to the driver as it comes.
+        for _ in 0..20 {
+            let (given, answered) = incoming_key(
+                key_message("BOBPHONE"),
+                "!room:example.org",
+                &[],
+                &mut early,
+                1_000,
+            );
+            assert!(given.is_empty());
+            let answered: Value = serde_json::from_str(&answered.unwrap()).unwrap();
+            assert_eq!(answered["requestId"], "driver-1");
+            assert_eq!(answered["api"], "toWidget");
+            assert_eq!(answered["response"], json!({}));
+        }
+        assert_eq!(early.len(), 20);
+        // One for another room is dropped, and answered too.
+        let mut other = key_message("BOBPHONE");
+        other["data"]["content"]["room_id"] = json!("!other:example.org");
+        let (given, answered) = incoming_key(other, "!room:example.org", &[], &mut early, 1_000);
+        assert!(given.is_empty() && answered.is_some());
+        assert_eq!(early.len(), 20);
+        // Released keys go to the widget under IDs whose answers stay here.
+        let given = released(vec![key_message("BOBPHONE")]);
+        let given: Value = serde_json::from_str(&given[0]).unwrap();
+        assert!(given["requestId"].as_str().unwrap().starts_with(RELEASED));
+    }
+
+    #[test]
+    fn a_restated_membership_names_the_room_after_its_senders_member_state() {
+        let member = json!({ "type": "m.room.member", "state_key": "@bob:example.org",
+            "sender": "@bob:example.org", "content": { "membership": "join" } });
+        let changed = json!({ "type": MEMBERSHIP, "state_key": "_@bob:example.org_D_m.call",
+            "sender": "@bob:example.org", "content": { "device_id": "D" } });
+        let message = restate_message("w", "!room:example.org", vec![member], vec![changed]);
+        let message: Value = serde_json::from_str(&message.unwrap()).unwrap();
+        assert_eq!(message["action"], "update_state");
+        let state = message["data"]["state"].as_array().unwrap();
+        assert_eq!(state[0]["type"], "m.room.member");
+        assert_eq!(state[1]["type"], MEMBERSHIP);
+        assert!(
+            state
+                .iter()
+                .all(|event| event["room_id"] == "!room:example.org")
+        );
+        assert!(restate_message("w", "!room:example.org", Vec::new(), Vec::new()).is_none());
+    }
+
+    #[test]
+    fn a_resend_keeps_when_its_key_was_first_left_out() {
+        let answer = json!({ "requestId": format!("{RESENT}1234-abc") });
+        assert!(is_resent(&answer));
+        assert_eq!(resent_since(&answer), Some(1234));
+        assert_eq!(resent_since(&json!({ "requestId": "widget-1" })), None);
     }
 
     #[test]
