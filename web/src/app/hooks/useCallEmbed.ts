@@ -4,17 +4,10 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useState,
   useSyncExternalStore,
 } from 'react';
 import { useAtomValue } from 'jotai';
-import {
-  CallEmbed,
-  CallIdentity,
-  ElementCallThemeKind,
-  ElementWidgetActions,
-  useClientWidgetApiEvent,
-} from '../plugins/call';
+import { CallEmbed, CallIdentity, ElementCallThemeKind } from '../plugins/call';
 import { ThemeKind, useTheme } from './useTheme';
 import { callAttemptAtom } from '../state/callEmbed';
 import { useResizeObserver } from './useResizeObserver';
@@ -133,34 +126,6 @@ export const useCallStart = (dm = false) => {
   return startCall;
 };
 
-export const useCallJoined = (embed?: CallEmbed): boolean => {
-  const [joined, setJoined] = useState(embed?.joined ?? false);
-
-  useClientWidgetApiEvent(
-    embed?.call,
-    ElementWidgetActions.JoinCall,
-    useCallback(() => {
-      setJoined(true);
-    }, [])
-  );
-  // The embed stays alive until EC asks to be closed, but the user has left the call.
-  useClientWidgetApiEvent(
-    embed?.call,
-    ElementWidgetActions.HangupCall,
-    useCallback(() => {
-      setJoined(false);
-    }, [])
-  );
-
-  useEffect(() => {
-    if (!embed) {
-      setJoined(false);
-    }
-  }, [embed]);
-
-  return joined;
-};
-
 const useCallEmbedState = <T>(embed: CallEmbed | undefined, read: (e: CallEmbed) => T, empty: T) =>
   useSyncExternalStore(
     useCallback(
@@ -169,6 +134,14 @@ const useCallEmbedState = <T>(embed: CallEmbed | undefined, read: (e: CallEmbed)
     ),
     () => (embed ? read(embed) : empty)
   );
+
+/**
+ * Whether the call in this embed is joined, as the embed took the widget's
+ * joins: a join it ignored after Hang Up, or passed on as a Reconnect, never
+ * counts, and a replacement embed starts unjoined.
+ */
+export const useCallJoined = (embed?: CallEmbed): boolean =>
+  useCallEmbedState(embed, (e) => e.joined, false);
 
 /** Whether the user has left the call and EC is still leaving it before being torn down. */
 export const useCallLeaving = (embed?: CallEmbed): boolean =>

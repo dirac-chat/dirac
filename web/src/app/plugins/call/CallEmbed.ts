@@ -12,6 +12,7 @@ import { CallControl } from './CallControl';
 import { CallControlState } from './CallControlState';
 import { CallErrorReason, CallTeardown } from './CallTeardown';
 import { CallBridge, WidgetActionEvent, WidgetMessage } from './CallBridge';
+import { FrameJoins } from './FrameJoins';
 
 /** The widget's ID; the bridge and the driver only take messages that carry it. */
 const WIDGET_ID = 'call-embed';
@@ -61,22 +62,6 @@ export const forgetCallLogs = (): void => {
   }
 };
 
-/**
- * What a join the widget sends means: nothing once the user hung up; a
- * Reconnect, for a new frame, once the frame joined before or showed its
- * error page (Element Call shows its Reconnect at once, before the frame is
- * known to have failed); else the call's join.
- */
-export const joinMeaning = (frame: {
-  hungUp: boolean;
-  failed: boolean;
-  joinedBefore: boolean;
-}): 'ignore' | 'reconnect' | 'join' => {
-  if (frame.hungUp) return 'ignore';
-  if (frame.failed || frame.joinedBefore) return 'reconnect';
-  return 'join';
-};
-
 export class CallEmbed {
   public readonly call: CallBridge;
 
@@ -86,8 +71,6 @@ export class CallEmbed {
 
   /** The ring the call answers, if it answers one. */
   public readonly answering?: RingRef;
-
-  public joined = false;
 
   public readonly control: CallControl;
 
@@ -123,14 +106,7 @@ export class CallEmbed {
   // frame loads, given back on Hang Up, on EC's error page and when the frame goes.
   private capture: CallCapture;
 
-  // EC showed its error page: a Reconnect from it is the host's, in a new frame.
-  private failed = false;
-
-  // The widget joined once: another join in this frame is a Reconnect.
-  private joinedBefore = false;
-
-  // The user hung up: no join of the widget changes anything after that.
-  private hungUp = false;
+  private readonly joins = new FrameJoins();
 
   private readonly reconnectListeners = new Set<() => void>();
 
@@ -269,7 +245,7 @@ export class CallEmbed {
   }
 
   public async hangup() {
-    this.hungUp = true;
+    this.joins.hungUp = true;
     // Nothing is captured for a call the user hung up, from now on.
     this.capture.hangUp();
     // A failed EC may be dead: don't wait for it.
@@ -300,7 +276,12 @@ export class CallEmbed {
     return this.error ? this.errorTitleText : undefined;
   }
 
-  /** Called when `leaving`, `connected` or `error` changes. */
+  /** Whether the call is joined: by a join this frame took, until the widget left. */
+  public get joined(): boolean {
+    return this.joins.joined;
+  }
+
+  /** Called when `joined`, `leaving`, `connected` or `error` changes. */
   public onStateChange(callback: () => void): () => void {
     this.stateListeners.add(callback);
     return () => {
@@ -328,7 +309,7 @@ export class CallEmbed {
   private onErrorChange(): void {
     // EC's error page captures nothing, and a Reconnect from it is a new frame.
     if (this.error) {
-      this.failed = true;
+      this.joins.failed = true;
       this.capture.onError();
       this.leavingState = false;
       // EC's error page (ErrorView) titles the error with its only `h1`.
@@ -422,21 +403,16 @@ export class CallEmbed {
   }
 
   private onCallJoined(): void {
-    const meaning = joinMeaning({
-      hungUp: this.hungUp,
-      failed: this.failed,
-      joinedBefore: this.joinedBefore,
-    });
+    const meaning = this.joins.join();
     if (meaning === 'ignore') return;
     // EC's Reconnect, from its error page: never a rejoin inside this frame.
     if (meaning === 'reconnect') {
       this.reconnectListeners.forEach((listener) => listener());
       return;
     }
-    this.joinedBefore = true;
-    this.joined = true;
     this.teardown.onJoin();
-    this.setLeaving(false);
+    this.leavingState = false;
+    this.emitStateChange();
     // EC announces the join before it renders its footer.
     this.whenFooterRendered(() => {
       this.applyStyles();
@@ -446,8 +422,9 @@ export class CallEmbed {
 
   private onCallHangup(): void {
     this.capture.hangUp();
-    this.joined = false;
-    this.setLeaving(true);
+    this.joins.left();
+    this.leavingState = true;
+    this.emitStateChange();
     this.teardown.onHangup();
   }
 
