@@ -27,7 +27,7 @@ import { allRoomsAtom } from '../src/app/state/room-list/roomList';
 import { StateEvent } from '../src/types/matrix/room';
 import { AccountDataEvent } from '../src/types/matrix/accountData';
 import { useAccount, useStreamItem, useStreamValue } from '../src/backend/hooks';
-import type { JsonValue, RoomStateEvent } from '../src/backend/protocol.gen';
+import type { JsonValue, RoomStateEvent, RoomSummary } from '../src/backend/protocol.gen';
 import {
   Deferred,
   MockBackend,
@@ -334,6 +334,12 @@ const api = {
   remoteChange: (key = '', sync = true) =>
     current().setState(StateEvent.PoniesRoomEmotes, key, content('Changed'), sync),
   deny: () => current().setState(StateEvent.RoomPowerLevels, '', { users: { [userId]: 0 } }),
+  /** Leaves or joins the room, as the room list then has it. */
+  membership: (membership: RoomSummary['membership']) => {
+    const rooms = current().backend.fixture('rooms', {});
+    const summary = rooms?.get(roomId);
+    if (summary) rooms?.upsert({ ...summary, membership });
+  },
 };
 declare global {
   interface Window {

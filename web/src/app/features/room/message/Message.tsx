@@ -13,12 +13,14 @@ import {
   Text,
   as,
   color,
+  config,
 } from 'folds';
 import React, {
   MouseEventHandler,
   ReactNode,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -82,8 +84,67 @@ import { useAccount, useCommand, useStreamValue } from '../../../../backend/hook
 import { usePushNotice } from '../../../hooks/useNotice';
 import { memberName, useMember } from '../../../hooks/useMembers';
 import { useMediaClient, useMediaUrl } from '../../../hooks/useMediaClient';
+import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
+import { PackMedia } from '../../../components/PackMedia';
+import { ToolbarReactions, createFlag } from './ToolbarReactions';
 
 export type ReactionHandler = (keyOrMxc: string, shortcode: string) => void;
+
+type MessageQuickReactionsProps = {
+  roomId?: string;
+  onReaction: ReactionHandler;
+};
+/** The emoji the user reacts with most, at the top of a message's menu. */
+export const MessageQuickReactions = as<'div', MessageQuickReactionsProps>(
+  ({ onReaction, roomId, ...props }, ref) => {
+    const recentEmojis = useRecentEmoji(4, 'reaction', true);
+
+    if (recentEmojis.length === 0) return <span />;
+    return (
+      <>
+        <Box
+          style={{ padding: config.space.S200 }}
+          alignItems="Center"
+          justifyContent="Center"
+          gap="200"
+          {...props}
+          ref={ref}
+        >
+          {recentEmojis.map((emoji) => {
+            const isCustom = 'url' in emoji;
+            const key = isCustom ? emoji.url : emoji.unicode;
+            return (
+              <IconButton
+                key={key}
+                className={css.MessageQuickReaction}
+                size="300"
+                variant="SurfaceVariant"
+                radii="Pill"
+                title={emoji.shortcode}
+                aria-label={emoji.shortcode}
+                onClick={() => onReaction(key, emoji.shortcode)}
+              >
+                {isCustom ? (
+                  <PackMedia
+                    interactive={false}
+                    roomId={roomId}
+                    mxc={key}
+                    size={32}
+                    alt={emoji.shortcode}
+                    style={{ width: '1em', height: '1em', objectFit: 'contain' }}
+                  />
+                ) : (
+                  <Text size="T500">{emoji.unicode}</Text>
+                )}
+              </IconButton>
+            );
+          })}
+        </Box>
+        <Line size="300" />
+      </>
+    );
+  }
+);
 
 /**
  * True while an event is a local echo: it has no event ID yet, so anything
@@ -745,7 +806,7 @@ export type MessageProps = {
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
   onReply: (item: EventItem) => void;
   onEditId?: (itemId?: string) => void;
-  onReactionToggle: (itemId: string, key: string, shortcode?: string) => void;
+  onReactionToggle: (itemId: string, key: string, shortcode?: string, source?: 'join') => void;
   onPinToggle?: (eventId: string) => void;
   /** Opens the thread that starts at an event. Absent inside a thread. */
   onOpenThread?: (eventId: string) => void;
@@ -807,7 +868,8 @@ export const Message = as<'div', MessageProps>(
     // lands.
     const localEcho = isLocalEcho(item);
     const failedToSend = isFailedToSend(item);
-    const echoCanSendReaction = canSendReaction && !localEcho && !redacted;
+    // A deleted message shown in the timeline takes reactions like any other.
+    const echoCanSendReaction = canSendReaction && !localEcho;
     const canEdit = !localEcho && item.editable && item.body.t === 'message' && !!onEditId;
     const canReply = !localEcho && item.canReply;
     // A thread starts at a message that is not itself in one.
@@ -839,7 +901,16 @@ export const Message = as<'div', MessageProps>(
       },
       [autoRevealToolbar]
     );
-    const { hoverProps } = useHover({ onHoverChange: handleAutoRevealChange });
+    // Whether the pointer is on the message, for the toolbar's reactions
+    // alone: kept out of this component's state, so that moving over rows
+    // re-renders none of them.
+    const pointerOn = useMemo(createFlag, []);
+    const { hoverProps } = useHover({
+      onHoverChange: (hovered) => {
+        pointerOn.set(hovered);
+        handleAutoRevealChange(hovered);
+      },
+    });
     const { focusProps, isFocusVisible } = useFocusRing({ within: true });
     useEffect(() => {
       // A linked message can land under a resting pointer without an enter event.
@@ -1083,6 +1154,14 @@ export const Message = as<'div', MessageProps>(
             <Menu className={css.MessageOptionsBar} variant="SurfaceVariant">
               <Box gap="100">
                 {echoCanSendReaction && (
+                  <ToolbarReactions
+                    roomId={roomId}
+                    pointerOn={pointerOn}
+                    held={isFocusVisible || !!menuAnchor || !!emojiBoardAnchor}
+                    onReaction={(key, shortcode) => onReactionToggle(item.id, key, shortcode)}
+                  />
+                )}
+                {echoCanSendReaction && (
                   <PopOut
                     position="Bottom"
                     align={emojiBoardAnchor?.width === 0 ? 'Start' : 'End'}
@@ -1192,6 +1271,15 @@ export const Message = as<'div', MessageProps>(
                             </Box>
                             <Line size="300" />
                           </>
+                        )}
+                        {echoCanSendReaction && (
+                          <MessageQuickReactions
+                            roomId={roomId}
+                            onReaction={(key, shortcode) => {
+                              onReactionToggle(item.id, key, shortcode);
+                              closeMenu();
+                            }}
+                          />
                         )}
                         <Box direction="Column" gap="100" className={css.MessageMenuGroup}>
                           {echoCanSendReaction && (

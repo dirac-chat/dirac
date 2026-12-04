@@ -7,9 +7,9 @@ use dirac_protocol::{
     BackendError, ErrorCode, Json, MatrixErrorInfo, RawRequestParams,
     rooms::{
         AccountDataParams, CreateRoomParams, EventAtParams, EventIdResult, GetStateParams,
-        JoinParams, Member, MemberActionParams, RoomDetails, RoomIdResult, RoomParams,
-        RoomStateEvent, RoomStateParams, RowRule, SetAccountDataParams, SetStateParams,
-        TypingParams, UserParams, UserRooms, UsersParams,
+        GetStatesParams, JoinParams, Member, MemberActionParams, RoomDetails, RoomIdResult,
+        RoomParams, RoomStateEvent, RoomStateParams, RoomStates, RowRule, SetAccountDataParams,
+        SetStateParams, TypingParams, UserParams, UserRooms, UsersParams,
     },
 };
 use futures_util::StreamExt;
@@ -20,8 +20,8 @@ use matrix_sdk::{
     reqwest::Method,
     room::{MessagesOptions, RoomMember},
     ruma::{
-        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomOrAliasId, OwnedServerName,
-        OwnedUserId, RoomId, UInt, UserId,
+        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedRoomOrAliasId,
+        OwnedServerName, OwnedUserId, RoomId, UInt, UserId,
         api::client::{
             membership::invite_user::{self, v3::InviteUserId},
             room::{get_event_by_timestamp, get_room_event},
@@ -230,6 +230,10 @@ const SYNCED_STATE: &[&str] = &[
 /// The name of the connection the state requests are made on, apart from the
 /// ones the SDK syncs on.
 const STATE_CONNECTION: &str = "dirac-state";
+/// The sliding sync connection the state of many rooms is asked on.
+const STATES_CONNECTION: &str = "dirac-states";
+/// How many rooms one request asks for.
+const STATE_BATCH: usize = 50;
 const SLIDING_SYNC_PATH: &str = "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync";
 
 fn origin_ts(event: &Value) -> u64 {
@@ -609,8 +613,8 @@ impl Active {
     /// Keeps what a stream learned of a room's state for the next one.
     fn remember_state(&self, room_id: &RoomId, event_type: &str, events: &[Value]) {
         let mut cache = self.state_cache.lock().unwrap();
-        if let Some((_, cached)) = cache.get_mut(&(room_id.to_owned(), event_type.to_owned())) {
-            *cached = events.to_vec();
+        if let Some(entry) = cache.get_mut(&(room_id.to_owned(), event_type.to_owned())) {
+            remember(entry, events);
         }
     }
 
@@ -631,15 +635,36 @@ impl Active {
         event_type: &str,
         max_age_ms: u64,
     ) -> Vec<Value> {
+        self.try_fetch_state_since(room, event_type, max_age_ms, false)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(room_id = %room.room_id(), event_type, %error, "could not fetch room state");
+                Vec::new()
+            })
+    }
+
+    /// Like `fetch_state_since`, saying when the homeserver could not be
+    /// asked. With `strict`, an answer that leaves the room out counts as
+    /// such too, rather than as a room without state of the type.
+    async fn try_fetch_state_since(
+        &self,
+        room: &Room,
+        event_type: &str,
+        max_age_ms: u64,
+        strict: bool,
+    ) -> std::result::Result<Vec<Value>, String> {
         if SYNCED_STATE.contains(&event_type) || room.state() != RoomState::Joined {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let key = (room.room_id().to_owned(), event_type.to_owned());
         let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
-        if let Some((at, events)) = self.state_cache.lock().unwrap().get(&key)
-            && now.saturating_sub(*at) < max_age_ms
-        {
-            return events.clone();
+        if let Some(events) = fresh_state(
+            self.state_cache.lock().unwrap().get(&key),
+            now,
+            max_age_ms,
+            strict,
+        ) {
+            return Ok(events);
         }
         // A sync request of its own, for this room and this type alone: the
         // only request that returns the state of one type under every key.
@@ -659,33 +684,33 @@ impl Active {
                 "room_subscriptions": subscriptions,
             })),
         };
-        match self.raw_request(request).await {
-            Ok(response) => {
-                let events: Vec<Value> = response
-                    .pointer(&format!(
-                        "/rooms/{}/required_state",
-                        room_id.replace('~', "~0").replace('/', "~1")
-                    ))
-                    .and_then(Value::as_array)
-                    .map(|events| {
-                        events
-                            .iter()
-                            .filter(|event| event["type"] == event_type)
-                            .cloned()
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                self.state_cache
-                    .lock()
-                    .unwrap()
-                    .insert(key, (now, events.clone()));
-                events
-            }
-            Err(error) => {
-                tracing::debug!(%room_id, event_type, %error.message, "could not fetch room state");
-                Vec::new()
-            }
+        let response = self
+            .raw_request(request)
+            .await
+            .map_err(|error| error.message)?;
+        let answered = response.pointer(&format!(
+            "/rooms/{}",
+            room_id.replace('~', "~0").replace('/', "~1")
+        ));
+        if strict && answered.is_none() {
+            return Err("the homeserver left the room out of its answer".to_owned());
         }
+        let events: Vec<Value> = answered
+            .and_then(|room| room.get("required_state"))
+            .and_then(Value::as_array)
+            .map(|events| {
+                events
+                    .iter()
+                    .filter(|event| event["type"] == event_type)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.state_cache
+            .lock()
+            .unwrap()
+            .insert(key, (now, events.clone(), answered.is_some()));
+        Ok(events)
     }
 
     pub(super) async fn typing_stream(&self, params: RoomParams, emitter: &Emitter) -> Result<()> {
@@ -1059,7 +1084,15 @@ impl Active {
                 .context("reading room state")?,
         };
         let stored: Vec<Value> = events.iter().filter_map(state_json).collect();
-        let fetched = self.fetch_state(&room, &params.event_type).await;
+        let fetched = if params.complete == Some(true) {
+            self.try_fetch_state_since(&room, &params.event_type, STATE_CACHE_MS, true)
+                .await
+                .map_err(|error| {
+                    BackendError::internal(format!("asking the homeserver for room state: {error}"))
+                })?
+        } else {
+            self.fetch_state(&room, &params.event_type).await
+        };
         let wanted = |event: &Value| {
             params
                 .state_key
@@ -1196,6 +1229,86 @@ impl Active {
             .ok_or_else(|| BackendError::internal("the homeserver named no event"))
     }
 
+    pub(super) async fn get_states(&self, params: GetStatesParams) -> Result<Vec<RoomStates>> {
+        let event_type = params.event_type;
+        if SYNCED_STATE.contains(&event_type.as_str()) {
+            return Err(BackendError::bad_request(
+                "the sync carries this type: read it with room.getState",
+            ));
+        }
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
+        let mut found = Vec::new();
+        let mut asked = Vec::new();
+        for room_id in params.room_ids {
+            let id = OwnedRoomId::try_from(room_id.as_str())
+                .map_err(|_| BackendError::bad_request(format!("not a room ID: {room_id}")))?;
+            let cached = fresh_state(
+                self.state_cache
+                    .lock()
+                    .unwrap()
+                    .get(&(id.clone(), event_type.clone())),
+                now,
+                STATE_CACHE_MS,
+                true,
+            );
+            match cached {
+                Some(events) => found.push(RoomStates { room_id, events }),
+                None => asked.push(id),
+            }
+        }
+        for batch in asked.chunks(STATE_BATCH) {
+            let subscriptions: serde_json::Map<String, Value> = batch
+                .iter()
+                .map(|id| {
+                    (
+                        id.to_string(),
+                        serde_json::json!({ "required_state": [[event_type, "*"]], "timeline_limit": 0 }),
+                    )
+                })
+                .collect();
+            let response = self
+                .raw_request(RawRequestParams {
+                    method: "POST".to_owned(),
+                    path: SLIDING_SYNC_PATH.to_owned(),
+                    query: Some(vec![("timeout".to_owned(), "0".to_owned())]),
+                    body: Some(serde_json::json!({
+                        "conn_id": STATES_CONNECTION,
+                        "lists": {},
+                        "room_subscriptions": subscriptions,
+                    })),
+                })
+                .await?;
+            for id in batch {
+                let room_id = id.to_string();
+                let Some(answered) = response.pointer(&format!(
+                    "/rooms/{}",
+                    room_id.replace('~', "~0").replace('/', "~1")
+                )) else {
+                    return Err(BackendError::internal(format!(
+                        "the homeserver left {room_id} out of its answer"
+                    )));
+                };
+                let events: Vec<Value> = answered
+                    .get("required_state")
+                    .and_then(Value::as_array)
+                    .map(|events| {
+                        events
+                            .iter()
+                            .filter(|event| event["type"] == event_type.as_str())
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.state_cache.lock().unwrap().insert(
+                    (id.clone(), event_type.clone()),
+                    (now, events.clone(), true),
+                );
+                found.push(RoomStates { room_id, events });
+            }
+        }
+        Ok(found)
+    }
+
     pub(super) async fn via(&self, params: RoomParams) -> Result<Vec<String>> {
         let servers = self
             .room(&params.room_id)?
@@ -1303,6 +1416,27 @@ impl Active {
             .await
             .context("sending the typing notice")
     }
+}
+
+/// Puts what a stream knows of a room's state into its cache entry. A
+/// stream may have started from an answer that left the room out, so the
+/// entry no longer counts as complete.
+fn remember(entry: &mut (u64, Vec<Value>, bool), events: &[Value]) {
+    entry.1 = events.to_vec();
+    entry.2 = false;
+}
+
+/// What the cache holds of a room's state, if it was fetched less than
+/// `max_age_ms` ago. An answer that left the room out does not count when the
+/// state must be complete.
+fn fresh_state(
+    entry: Option<&(u64, Vec<Value>, bool)>,
+    now: u64,
+    max_age_ms: u64,
+    strict: bool,
+) -> Option<Vec<Value>> {
+    let (at, events, answered) = entry?;
+    (now.saturating_sub(*at) < max_age_ms && (*answered || !strict)).then(|| events.clone())
 }
 
 #[cfg(test)]
@@ -1449,6 +1583,38 @@ mod tests {
         assert!(!route_unknown(404, Some("M_NOT_FOUND")));
         assert!(!route_unknown(429, Some("M_LIMIT_EXCEEDED")));
         assert!(!route_unknown(403, Some("M_FORBIDDEN")));
+    }
+    #[test]
+    fn a_cached_non_answer_is_not_a_complete_one() {
+        let answered = (1_000, vec![json!({ "type": "m.room.topic" })], true);
+        let left_out = (1_000, Vec::new(), false);
+        assert_eq!(
+            super::fresh_state(Some(&answered), 2_000, 60_000, true),
+            Some(answered.1.clone())
+        );
+        assert_eq!(
+            super::fresh_state(Some(&left_out), 2_000, 60_000, false),
+            Some(Vec::new())
+        );
+        // Asked to be complete, the homeserver is asked again.
+        assert_eq!(
+            super::fresh_state(Some(&left_out), 2_000, 60_000, true),
+            None
+        );
+        assert_eq!(
+            super::fresh_state(Some(&answered), 70_000, 60_000, false),
+            None
+        );
+        assert_eq!(super::fresh_state(None, 2_000, 60_000, false), None);
+        // A stream's own list replaces a complete answer: it may lack what
+        // the stream never got.
+        let mut entry = answered.clone();
+        super::remember(&mut entry, &[]);
+        assert_eq!(super::fresh_state(Some(&entry), 2_000, 60_000, true), None);
+        assert_eq!(
+            super::fresh_state(Some(&entry), 2_000, 60_000, false),
+            Some(Vec::new())
+        );
     }
 
     fn state(id: &str, ts: u64, name: &str) -> Value {

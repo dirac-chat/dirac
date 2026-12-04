@@ -11,6 +11,7 @@ mod crypto;
 mod devices;
 #[cfg(not(target_family = "wasm"))]
 mod download;
+mod emoji;
 #[cfg(not(target_family = "wasm"))]
 pub use download::{Budget, MediaDownload, Session, Within};
 #[cfg(test)]
@@ -51,22 +52,23 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
     AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, CallDecline,
-    CallFromWidget, CallTransports, Command, CryptoBackupInfo, CryptoChangeRecoveryKey,
-    CryptoDisableRecovery, CryptoDisableRecoveryPlan, CryptoDropRecoveryKey, CryptoEnableRecovery,
-    CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover, CryptoResetIdentity,
-    CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventItemGet, EventRaw,
-    HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
-    NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomForget,
-    RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMention,
-    RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping,
-    RoomStopMentions, RoomUnban, RoomVia, RoomWarm, RoomsListShown, SearchCount, SearchEmoji,
-    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
-    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
-    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
-    TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
-    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
-    VerificationRequestUser, VerificationScan, VerificationStartSas,
+    CallFromWidget, CallTransports, Command, CryptoBackupDeletionPlan, CryptoBackupInfo,
+    CryptoCancelReset, CryptoChangeRecoveryKey, CryptoDeleteBackup, CryptoDropRecoveryKey,
+    CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
+    CryptoRequestDeviceVerification, CryptoResetIdentity, CryptoRestoreBackup, CryptoSetUpBackup,
+    CryptoStagedRecoveryKey, DevicesDelete, DevicesRename, EmojiImportUsage, ErrorCode,
+    EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload, MediaUpload,
+    NotificationsList, NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules,
+    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCheckMembership,
+    RoomCreate, RoomEventAt, RoomForget, RoomGetState, RoomGetStates, RoomInvite, RoomJoin,
+    RoomKick, RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions,
+    RoomMentionsLoaded, RoomSetState, RoomSetTyping, RoomStopMentions, RoomUnban, RoomVia,
+    RoomWarm, RoomsListShown, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage,
+    SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe,
+    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
+    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
+    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -160,8 +162,10 @@ enum Phase {
 
 /// A logged-in account.
 /// Fetched room state by room and type, with the time it was fetched.
+/// State of one type the sync leaves out, by room: when it was fetched, the
+/// events, and whether the homeserver's answer named the room at all.
 pub(crate) type StateCache =
-    std::collections::HashMap<(OwnedRoomId, String), (u64, Vec<serde_json::Value>)>;
+    std::collections::HashMap<(OwnedRoomId, String), (u64, Vec<serde_json::Value>, bool)>;
 
 pub(crate) struct Active {
     pub client: Client,
@@ -187,6 +191,17 @@ pub(crate) struct Active {
     /// True while a reset's new identity is in place and its recovery is not
     /// set up yet: recovery reads as not set up then.
     pub reset_unfinished: SharedObservable<bool>,
+    /// Where the recorded identity reset stands, and which reset it is, see
+    /// `Session::reset_progress` and `Session::reset_id`: one value, so that
+    /// a snapshot never pairs one reset's progress with another's ID.
+    pub reset: SharedObservable<Option<(dirac_protocol::session::ResetProgress, u64)>>,
+    /// See `Session::identity_replaced`.
+    pub identity_replaced: SharedObservable<bool>,
+    /// The new recovery key of a reset, while it waits to be kept, for
+    /// another window to show, see `crypto.stagedRecoveryKey`.
+    pub staged_reset_key: std::sync::Mutex<Option<dirac_protocol::crypto::RecoveryKey>>,
+    /// Wakes `crypto::reset_progress_task` to read the reset progress again.
+    pub reset_changed: tokio::sync::Notify,
     /// How many resets of the account's identity this backend finished.
     pub resets_done: std::sync::atomic::AtomicU64,
     /// How many times this client joined, left or forgot each room itself.
@@ -219,6 +234,8 @@ pub(crate) struct Active {
     pub rings: Arc<rings::Rings>,
     /// The message search index of this device.
     pub search: Arc<search::SearchIndex>,
+    /// The emoji the user uses most.
+    pub emoji: emoji::Usage,
     tasks: Tasks,
 }
 
@@ -1036,6 +1053,9 @@ impl Inner {
             Request::TimelineReact(p) => {
                 op!(reply::<TimelineReact>(self.active().await?.react(p).await?))
             }
+            Request::EmojiImportUsage(p) => op!(reply::<EmojiImportUsage>(
+                self.active().await?.import_emoji_usage(p).await?
+            )),
             Request::TimelineRetry(p) => {
                 op!(reply::<TimelineRetry>(self.active().await?.retry(p).await?))
             }
@@ -1071,6 +1091,9 @@ impl Inner {
             )),
             Request::RoomGetState(p) => op!(reply::<RoomGetState>(
                 self.active().await?.get_state(p).await?
+            )),
+            Request::RoomGetStates(p) => op!(reply::<RoomGetStates>(
+                self.active().await?.get_states(p).await?
             )),
             Request::RoomSetTyping(p) => op!(reply::<RoomSetTyping>(
                 self.active().await?.set_typing(p).await?
@@ -1167,11 +1190,25 @@ impl Inner {
             Request::CryptoDropRecoveryKey(p) => op!(reply::<CryptoDropRecoveryKey>(
                 self.active().await?.drop_recovery_key(p).await?
             )),
-            Request::CryptoDisableRecovery(p) => op!(reply::<CryptoDisableRecovery>(
-                self.active().await?.disable_recovery(p).await?
+            Request::CryptoRequestDeviceVerification(p) => {
+                op!(reply::<CryptoRequestDeviceVerification>(
+                    self.active().await?.request_device_verification(p).await?,
+                ))
+            }
+            Request::CryptoCancelReset(p) => op!(reply::<CryptoCancelReset>(
+                self.active().await?.cancel_reset(p).await?
             )),
-            Request::CryptoDisableRecoveryPlan(_) => op!(reply::<CryptoDisableRecoveryPlan>(
-                self.active().await?.disable_recovery_plan().await?,
+            Request::CryptoStagedRecoveryKey(_) => op!(reply::<CryptoStagedRecoveryKey>(
+                self.active().await?.staged_recovery_key().await?
+            )),
+            Request::CryptoBackupDeletionPlan(_) => op!(reply::<CryptoBackupDeletionPlan>(
+                self.active().await?.backup_deletion_plan().await?,
+            )),
+            Request::CryptoDeleteBackup(p) => op!(reply::<CryptoDeleteBackup>(
+                self.active().await?.delete_backup(p).await?
+            )),
+            Request::CryptoSetUpBackup(p) => op!(reply::<CryptoSetUpBackup>(
+                self.active().await?.set_up_backup(p).await?
             )),
             Request::CryptoBackupInfo(_) => op!(reply::<CryptoBackupInfo>(
                 self.active().await?.backup_info().await?
@@ -1305,6 +1342,7 @@ impl Inner {
             Subscribe::OwnPresenceStream(_) => work(move || active.own_presence_stream(emitter)),
             Subscribe::Call(p) => work(move || active.call_stream(p, emitter)),
             Subscribe::IncomingCalls(_) => work(move || active.incoming_calls_stream(emitter)),
+            Subscribe::RecentEmojiStream(_) => work(move || active.recent_emoji_stream(emitter)),
             other => {
                 return Err(BackendError::bad_request(format!(
                     "{} is not an account stream",

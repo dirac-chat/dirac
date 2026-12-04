@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 12;
+export const PROTOCOL_VERSION = 14;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -108,6 +108,16 @@ export type Attention = "verify" | "recover" | "softLogout" | "loggedOut" | "tea
 export type BackendError = { code: ErrorCode, message: string, matrix?: MatrixErrorInfo, };
 
 /**
+ * What `crypto.deleteBackup` did.
+ */
+export type BackupDeletion = { "kind": "deleted" } | { "kind": "changed", now: BackupDeletionPlan, };
+
+/**
+ * What `crypto.backupDeletionPlan` read on the homeserver.
+ */
+export type BackupDeletionPlan = { "kind": "delete" } & BackupToDelete | { "kind": "unreadable", version: string, } | { "kind": "none" };
+
+/**
  * The homeserver's latest key backup.
  */
 export type BackupInfo = {
@@ -128,7 +138,24 @@ keyMatches: boolean | null,
  * Whether the backup is signed by the account's identity or a verified
  * device of the account; `null` when there is no backup.
  */
-trusted: boolean | null, };
+trusted: boolean | null,
+/**
+ * Whether Set Up Message Backup made this backup and stopped before its
+ * key was saved to recovery: setting it up again finishes that.
+ */
+setupUnfinished: boolean, };
+
+/**
+ * A key backup on the homeserver, as `crypto.backupDeletionPlan` read it
+ * for the user to confirm deleting, and as `crypto.deleteBackup` takes it
+ * back.
+ */
+export type BackupToDelete = { version: string,
+/**
+ * Its public key, unpadded base64. A plan always has it; one sent
+ * without it deletes nothing (`changed`, to an `unreadable` plan).
+ */
+publicKey?: string, };
 
 export type BeginLogin = {
 /**
@@ -166,6 +193,12 @@ url: string, };
  * state: none may be skipped.
  */
 export type CallUpdate = { "t": "started", callId: string, } | { "t": "toWidget", message: string, };
+
+export type CancelResetParams = {
+/**
+ * The `resetId` of the `session` stream the user saw.
+ */
+resetId: number, };
 
 export type CancelUploadParams = {
 /**
@@ -252,18 +285,6 @@ export type DeviceOnly = "noUserSigningKey" | "notSigned";
 
 export type Direction = "back" | "forward";
 
-/**
- * What `crypto.disableRecovery` deletes, as `crypto.disableRecoveryPlan`
- * reads it and the user is told, and as `crypto.disableRecovery` takes it
- * back.
- */
-export type DisableRecoveryPlan = {
-/**
- * The version of the key backup deleted from the homeserver, none when
- * none is.
- */
-backup?: string, };
-
 export type DiscoverParams = {
 /**
  * What the user typed: a server name, a URL or an MXID.
@@ -317,6 +338,17 @@ query: string,
  * 100 at most.
  */
 limit: number, };
+
+export type EmojiUse = {
+/**
+ * The emoji without variation selectors, or a custom emoji's `mxc://`
+ * address.
+ */
+key: string,
+/**
+ * What a custom emoji was called when it was used.
+ */
+shortcode?: string, };
 
 /**
  * The parameters of a command or stream that takes none.
@@ -499,7 +531,21 @@ export type GetStateParams = { roomId: string, type: string,
 /**
  * One event when set, every event of the type otherwise.
  */
-stateKey?: string, };
+stateKey?: string,
+/**
+ * Fails, rather than answer from what this device has stored, when the
+ * homeserver cannot be asked for state of a type it does not sync: for
+ * a caller that must not take "none could be read" for "there is none".
+ */
+complete?: boolean, };
+
+/**
+ * The state of one type of many rooms, asked of the homeserver in a few
+ * requests rather than one per room. Fails when any room's could not be
+ * read: for a caller that must not take "none could be read" for "there is
+ * none". Only for types the sync leaves out.
+ */
+export type GetStatesParams = { roomIds: Array<string>, type: string, };
 
 /**
  * A kind of content a message can have.
@@ -542,6 +588,12 @@ reportRoomUnstable: boolean, };
  * What kind of process the backend runs in.
  */
 export type HostKind = "web" | "native" | "bouncer";
+
+/**
+ * What v1.9.3 kept in the browser of one account's emoji usage, for
+ * `emoji.importUsage`.
+ */
+export type ImportEmojiUsageParams = { entries: Array<KeptEmojiUsage>, };
 
 export type ImportKeysParams = {
 /**
@@ -665,6 +717,16 @@ missing: number, };
 export type ItemParams = { roomId: string, focus: Focus, itemId: string, };
 
 export type JoinParams = { idOrAlias: string, via: Array<string>, };
+
+/**
+ * One value v1.9.3 kept, by its name after the account's part of the key:
+ * a journal (`chat.dirac.emoji_usage.v1.<writer>.<n>`) or `floor`.
+ */
+export type KeptEmojiUsage = { name: string,
+/**
+ * As v1.9.3 kept it, parsed.
+ */
+value: JsonValue, };
 
 /**
  * The `keyBackup` stream: this device's part in the account's backup of room
@@ -1120,7 +1182,12 @@ export type ReactParams = { roomId: string, focus: Focus, itemId: string, key: s
 /**
  * The shortcode of a custom emoji, sent alongside the key.
  */
-shortcode?: string, };
+shortcode?: string,
+/**
+ * The user joined a reaction others gave, by its button under the
+ * event: it counts for less among the emoji the user uses most.
+ */
+join?: boolean, };
 
 /**
  * How often a message was reacted to with one key.
@@ -1170,6 +1237,20 @@ pending: boolean, };
 export type ReadersParams = { roomId: string, eventId: string, focus: Focus, };
 
 export type Receipt = { userId: string, ts?: number, };
+
+/**
+ * The emoji the user uses most, learned from what the account sends,
+ * most used first.
+ */
+export type RecentEmoji = {
+/**
+ * As reactions.
+ */
+reaction: Array<EmojiUse>,
+/**
+ * In messages.
+ */
+message: Array<EmojiUse>, };
 
 export type RecoverParams = {
 /**
@@ -1286,13 +1367,30 @@ export type ReorderParams = {
 accounts: Array<string>, };
 
 /**
+ * Asking one other device of the account to verify with this one.
+ */
+export type RequestDeviceVerificationParams = { deviceId: string,
+/**
+ * Whether the UI can scan a QR code with a camera.
+ */
+canScan: boolean,
+/**
+ * See `RequestVerificationParams::replaces`.
+ */
+replaces?: string, };
+
+/**
  * Asking another user to verify the account with theirs.
  */
 export type RequestUserVerificationParams = { userId: string,
 /**
  * Whether the UI can scan a QR code with a camera.
  */
-canScan: boolean, };
+canScan: boolean,
+/**
+ * See `RequestVerificationParams::replaces`.
+ */
+replaces?: string, };
 
 /**
  * Asking the account's other devices to verify this one.
@@ -1301,7 +1399,13 @@ export type RequestVerificationParams = {
 /**
  * Whether the UI can scan a QR code with a camera.
  */
-canScan: boolean, };
+canScan: boolean,
+/**
+ * The verification the UI shows, which the new request replaces: it is
+ * cancelled if it is still under way, and no other is. Fails
+ * `not_found`, asking nothing, when another one is under way.
+ */
+replaces?: string, };
 
 export type ResetIdentityParams = {
 /**
@@ -1328,6 +1432,13 @@ server: string,
  * An address the account has, where the homeserver mails its link.
  */
 email: string, newPassword: string, };
+
+/**
+ * Where an identity reset stands, as the homeserver's answers show it.
+ * Never decided by one answer that serves the replaced identity: a
+ * homeserver may serve that one for a while after it took the new one.
+ */
+export type ResetProgress = "checking" | "finishRecovery" | "changedElsewhere" | "refused" | "unconfirmed";
 
 export type RestoreProgress = {
 /**
@@ -1423,6 +1534,12 @@ export type RoomStateParams = { roomId: string,
  * The event type.
  */
 type: string, };
+
+export type RoomStates = { roomId: string,
+/**
+ * Every event of the type, as the homeserver sends them.
+ */
+events: Array<JsonValue>, };
 
 /**
  * One room as the room list shows it. The `rooms` stream is keyed by
@@ -1866,7 +1983,23 @@ roomCount?: number, recovery: RecoveryState,
 /**
  * Whether this device is verified by the account's own identity.
  */
-verified: boolean, };
+verified: boolean,
+/**
+ * Where an identity reset this device started stands, from before its
+ * keys go out until the user kept its new recovery key; none otherwise.
+ */
+resetProgress?: ResetProgress,
+/**
+ * Which reset `resetProgress` is about, for `crypto.cancelReset` to
+ * name: a window that shows an older one cancels nothing.
+ */
+resetId?: number,
+/**
+ * True when an identity this device did not make replaced the one it
+ * had in use, as when the identity was reset on another device: this
+ * device has to be verified again.
+ */
+identityReplaced: boolean, };
 
 /**
  * A removed account whose session the homeserver was not told had ended,
@@ -1969,6 +2102,11 @@ redirectUrl: string, idpId?: string,
  * when absent.
  */
 action?: SsoAction, };
+
+/**
+ * What `crypto.stagedRecoveryKey` returns.
+ */
+export type StagedRecoveryKey = { key?: RecoveryKey, };
 
 export type StopMentionsParams = { scan: string, };
 
@@ -2286,7 +2424,8 @@ emojis?: Array<VerificationEmoji>,
  */
 decimals?: Array<number>,
 /**
- * Why it was cancelled, in English.
+ * Why it was cancelled, in English, said from its code; none when the
+ * code adds nothing to the phase.
  */
 cancelReason?: string,
 /**
@@ -2312,7 +2451,19 @@ deviceVerified: boolean,
  * In the `cancelled` phase: another device of the account took up or
  * ended the request, which this device had not answered.
  */
-endedElsewhere?: EndedElsewhere, };
+endedElsewhere?: EndedElsewhere,
+/**
+ * In the `cancelled` phase of a request this device sent: the answers
+ * crossed, as when two of the other side's devices answered at once,
+ * and another device may have answered first. Asking again starts over.
+ */
+crossed: boolean,
+/**
+ * For a request this device sent to one device of the account, with
+ * `crypto.requestDeviceVerification`: that device, which asking again
+ * asks again, and no other.
+ */
+askedDevice?: string, };
 
 /**
  * One of the seven emoji both devices show.
@@ -2363,6 +2514,7 @@ export interface Commands {
   'timeline.edit': { params: EditParams; result: null };
   'timeline.redact': { params: RedactParams; result: null };
   'timeline.react': { params: ReactParams; result: null };
+  'emoji.importUsage': { params: ImportEmojiUsageParams; result: null };
   'timeline.retry': { params: ItemParams; result: null };
   'timeline.cancel': { params: ItemParams; result: Cancelled };
   'timeline.markRead': { params: MarkReadParams; result: null };
@@ -2378,6 +2530,7 @@ export interface Commands {
   'room.unban': { params: MemberActionParams; result: null };
   'room.setState': { params: SetStateParams; result: EventIdResult };
   'room.getState': { params: GetStateParams; result: Array<JsonValue> };
+  'room.getStates': { params: GetStatesParams; result: Array<RoomStates> };
   'room.setTyping': { params: TypingParams; result: null };
   'room.via': { params: RoomParams; result: Array<string> };
   'room.eventAt': { params: EventAtParams; result: EventIdResult };
@@ -2407,11 +2560,14 @@ export interface Commands {
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.resetIdentity': { params: ResetIdentityParams; result: RecoveryKey };
+  'crypto.cancelReset': { params: CancelResetParams; result: null };
+  'crypto.stagedRecoveryKey': { params: Empty; result: StagedRecoveryKey };
   'crypto.changeRecoveryKey': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.keepRecoveryKey': { params: KeyChangeParams; result: null };
   'crypto.dropRecoveryKey': { params: KeyChangeParams; result: null };
-  'crypto.disableRecovery': { params: DisableRecoveryPlan; result: null };
-  'crypto.disableRecoveryPlan': { params: Empty; result: DisableRecoveryPlan };
+  'crypto.backupDeletionPlan': { params: Empty; result: BackupDeletionPlan };
+  'crypto.deleteBackup': { params: BackupToDelete; result: BackupDeletion };
+  'crypto.setUpBackup': { params: RecoverParams; result: null };
   'crypto.backupInfo': { params: Empty; result: BackupInfo };
   'crypto.restoreBackup': { params: Empty; result: RestoredBackup };
   'crypto.exportKeys': { params: ExportKeysParams; result: ExportedKeys };
@@ -2420,6 +2576,7 @@ export interface Commands {
   'devices.delete': { params: DeleteDevicesParams; result: null };
   'verification.request': { params: RequestVerificationParams; result: null };
   'verification.requestUser': { params: RequestUserVerificationParams; result: null };
+  'crypto.requestDeviceVerification': { params: RequestDeviceVerificationParams; result: null };
   'user.verification': { params: UserParams; result: UserVerification };
   'verification.accept': { params: AcceptVerificationParams; result: null };
   'verification.startSas': { params: VerificationParams; result: null };
@@ -2472,6 +2629,7 @@ export interface Streams {
   'ownPresence': { params: Empty; shape: 'value'; item: OwnPresence; snapshot: OwnPresence; op: never };
   'call': { params: CallParams; shape: 'value'; item: CallUpdate; snapshot: CallUpdate; op: never };
   'incomingCalls': { params: Empty; shape: 'value'; item: Array<IncomingCall>; snapshot: Array<IncomingCall>; op: never };
+  'recentEmoji': { params: Empty; shape: 'value'; item: RecentEmoji; snapshot: RecentEmoji; op: never };
 }
 
 /** What the transport needs to know about each command at run time. */
@@ -2499,6 +2657,7 @@ export const COMMANDS = {
   'timeline.edit': { scope: 'account' },
   'timeline.redact': { scope: 'account' },
   'timeline.react': { scope: 'account' },
+  'emoji.importUsage': { scope: 'account' },
   'timeline.retry': { scope: 'account' },
   'timeline.cancel': { scope: 'account' },
   'timeline.markRead': { scope: 'account' },
@@ -2514,6 +2673,7 @@ export const COMMANDS = {
   'room.unban': { scope: 'account' },
   'room.setState': { scope: 'account' },
   'room.getState': { scope: 'account' },
+  'room.getStates': { scope: 'account' },
   'room.setTyping': { scope: 'account' },
   'room.via': { scope: 'account' },
   'room.eventAt': { scope: 'account' },
@@ -2543,11 +2703,14 @@ export const COMMANDS = {
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },
   'crypto.resetIdentity': { scope: 'account' },
+  'crypto.cancelReset': { scope: 'account' },
+  'crypto.stagedRecoveryKey': { scope: 'account' },
   'crypto.changeRecoveryKey': { scope: 'account' },
   'crypto.keepRecoveryKey': { scope: 'account' },
   'crypto.dropRecoveryKey': { scope: 'account' },
-  'crypto.disableRecovery': { scope: 'account' },
-  'crypto.disableRecoveryPlan': { scope: 'account' },
+  'crypto.backupDeletionPlan': { scope: 'account' },
+  'crypto.deleteBackup': { scope: 'account' },
+  'crypto.setUpBackup': { scope: 'account' },
   'crypto.backupInfo': { scope: 'account' },
   'crypto.restoreBackup': { scope: 'account' },
   'crypto.exportKeys': { scope: 'account' },
@@ -2556,6 +2719,7 @@ export const COMMANDS = {
   'devices.delete': { scope: 'account' },
   'verification.request': { scope: 'account' },
   'verification.requestUser': { scope: 'account' },
+  'crypto.requestDeviceVerification': { scope: 'account' },
   'user.verification': { scope: 'account' },
   'verification.accept': { scope: 'account' },
   'verification.startSas': { scope: 'account' },
@@ -2602,4 +2766,5 @@ export const STREAMS = {
   'ownPresence': { scope: 'account', shape: 'value' },
   'call': { scope: 'account', shape: 'value' },
   'incomingCalls': { scope: 'account', shape: 'value' },
+  'recentEmoji': { scope: 'account', shape: 'value' },
 } as const;

@@ -83,6 +83,7 @@ impl Active {
 
     fn session(&self) -> Session {
         let (sync, sync_error) = sync_state(&self.sync.state().get(), self.ended.get());
+        let reset = self.reset.get();
         let (room_list_loaded, room_count) = match self.room_list.loading_state().get() {
             RoomListLoadingState::NotLoaded => (false, None),
             RoomListLoadingState::Loaded {
@@ -115,6 +116,9 @@ impl Active {
             recovery,
             verified: self.client.encryption().verification_state().get()
                 == VerificationState::Verified,
+            reset_progress: reset.map(|(progress, _)| progress),
+            reset_id: reset.map(|(_, id)| id),
+            identity_replaced: self.identity_replaced.get(),
         }
     }
 
@@ -132,6 +136,8 @@ impl Active {
             boxed(self.client.encryption().verification_state().map(|_| ())),
             boxed(self.ended.subscribe().map(|_| ())),
             boxed(self.reset_unfinished.subscribe().map(|_| ())),
+            boxed(self.reset.subscribe().map(|_| ())),
+            boxed(self.identity_replaced.subscribe().map(|_| ())),
             boxed(self.unreachable.subscribe().map(|_| ())),
         ]);
         let mut last = None;

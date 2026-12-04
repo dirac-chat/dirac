@@ -1,3 +1,8 @@
+// The recent emoji every surface offers, on the mock backend: each context in
+// the backend's order, emoji the emoji data does not know left out before the
+// list is cut to length, custom emoji by their shortcode, and an open surface
+// that keeps its order until it closes. On desktop and on mobile.
+
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 
@@ -12,43 +17,67 @@ try {
       mobile ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : {}
     );
     const page = await context.newPage();
+    page.setDefaultTimeout(10000);
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
-    const ready = async () => {
-      await page.goto(`${base}/tests/emoji-usage.html`);
-      await page.locator('#freeze').waitFor();
-    };
-    await ready();
-    const add = (kind, key) =>
-      page.evaluate(({ kind, key }) => window.emojiUsageTests.add(kind, key), { kind, key });
-    await add('message', '😂');
-    await add('reaction', '👍');
-    await page.waitForFunction(() => document.querySelector('#reaction').textContent === '👍,😂');
-    assert.equal(await page.locator('#message').textContent(), '😂,👍');
+    await page.goto(`${base}/tests/emoji-usage.html`);
+    await page.locator('#freeze').waitFor();
+    const set = (reaction, message) =>
+      page.evaluate(([r, m]) => window.emojiUsageTests.set(r, m), [reaction, message]);
+    const shows = (id, text) =>
+      page.waitForFunction(
+        ([selector, expected]) => document.querySelector(selector).textContent === expected,
+        [`#${id}`, text]
+      );
+
+    // Each context in the backend's order; the presentation selector the
+    // backend leaves out comes back from the emoji data.
+    await set(['👍', '😂', 'not-an-emoji', 'party=mxc://example.org/party', '🎉'], ['😂', '❤']);
+    await shows('reaction', '👍,😂,party=mxc://example.org/party');
+    assert.equal(await page.locator('#message').textContent(), '😂,❤️');
+
+    // An open surface keeps its order, and takes the new one when it closes.
     await page.locator('#freeze').click();
-    await add('reaction', '🎉');
-    await add('reaction', '🎉');
+    await set(['🎉', '👍'], ['🎉']);
+    await page.waitForTimeout(300);
     assert.equal(
       await page.locator('#reaction').textContent(),
-      '👍,😂',
-      'open surface holds button positions'
+      '👍,😂,party=mxc://example.org/party',
+      'an open surface keeps its order'
     );
+    assert.equal(await page.locator('#message').textContent(), '😂,❤️');
     await page.locator('#freeze').click();
-    await page.waitForFunction(() =>
-      document.querySelector('#reaction').textContent.startsWith('🎉,')
-    );
-    const beforeReload = await page.locator('#reaction').textContent();
-    await ready();
-    assert.equal(
-      await page.locator('#reaction').textContent(),
-      beforeReload,
-      'offline history survives reload'
-    );
+    await shows('reaction', '🎉,👍');
+    await shows('message', '🎉');
+
+    // A message's toolbar keeps its reactions in place while the pointer is
+    // anywhere on the message.
+    if (!mobile) {
+      const toolbar = () =>
+        page.$$eval('#toolbar button', (buttons) => buttons.map((b) => b.getAttribute('title')));
+      await page.evaluate(() => window.emojiUsageTests.showRow());
+      await page.waitForFunction(() => document.querySelectorAll('#toolbar button').length === 2);
+      const before = await toolbar();
+      await page.locator('#row').hover({ position: { x: 5, y: 5 } });
+      await set(['👍', '🎉'], ['🎉']);
+      await page.waitForTimeout(300);
+      assert.deepEqual(await toolbar(), before, 'the toolbar holds still on the message');
+      await page.mouse.move(0, 0);
+      await page.waitForFunction(
+        (b) =>
+          JSON.stringify(
+            [...document.querySelectorAll('#toolbar button')].map((x) => x.getAttribute('title'))
+          ) !== JSON.stringify(b),
+        before
+      );
+    }
+
     assert.deepEqual(errors, []);
+    assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
     await context.close();
   }
   console.log(
-    'PASS: desktop/mobile contextual ranks, stable open surfaces, and offline reload recovery'
+    'PASS: recent emoji by context on desktop and mobile, unknown emoji left out, custom emoji by shortcode, open surfaces keep their order'
   );
 } finally {
   await browser.close();

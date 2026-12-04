@@ -1,4 +1,4 @@
-import { Session } from '../../../backend/protocol.gen';
+import { Device, Session } from '../../../backend/protocol.gen';
 
 /** What the account's encryption wants from the user, if anything. */
 export type RecoveryNeed = 'verify' | 'setup' | 'unverified';
@@ -14,3 +14,13 @@ export const recoveryNeed = (
   if (session.recovery === 'disabled') return session.verified ? 'setup' : 'unverified';
   return undefined;
 };
+
+/**
+ * How many other devices of the account could be verified and are not: the
+ * sidebar points to them once this device needs nothing itself, as v1.9.3
+ * did. A device without encryption keys cannot be verified, and is left out.
+ */
+export const unverifiedOtherDevices = (
+  devices: ReadonlyArray<Pick<Device, 'current' | 'hasKeys' | 'verified'>>
+): number =>
+  devices.filter((device) => !device.current && device.hasKeys && !device.verified).length;

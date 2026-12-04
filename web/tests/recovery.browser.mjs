@@ -225,20 +225,35 @@ const run = async () => {
   await change.getByRole('button', { name: 'I Have Saved It' }).click();
   await change.waitFor({ state: 'detached', ...PATIENCE });
 
-  // Turning recovery off deletes the backup on the homeserver. Another
-  // client marked the backup as turned off, though it is still there: the
-  // dialog says what the turn off will do, not what that setting suggests.
+  // Deleting the message backup deletes the backup the user confirmed, and
+  // nothing else. Another client replaces it while the dialog is open: the
+  // delete deletes nothing, and shows the one there is now to confirm.
+  const OTHER_KEY = '3f3HZ0yI1k1nNzpMmxGSmQ3ZRoaIvbkyXgsIQ8ADK2o';
+  const defaultKey = await outside.getAccountData('m.secret_storage.default_key');
   await outside.setAccountData('m.key_backup', { enabled: false });
-  await security.getByLabel('Verification Options').click();
-  await second.getByText('Turn Off Recovery', { exact: true }).click();
-  const off = second.getByTestId('disable-recovery');
-  await off
-    .getByText('Your encryption backup is deleted from the server', { exact: false })
-    .waitFor(PATIENCE);
-  await off.getByRole('button', { name: 'Turn Off', exact: true }).click();
-  await off.waitFor({ state: 'detached', ...PATIENCE });
-  await second
-    .locator('[data-testid="device-security"][data-recovery="disabled"]')
+  const firstBackup = (await outside.get('/room_keys/version')).version;
+  const tile = second.getByTestId('key-backup');
+  await tile.getByLabel('Backup Options').click();
+  await second.getByRole('button', { name: 'Delete Message Backup' }).click();
+  const deletion = second.locator('[data-testid="delete-message-backup"][data-phase="confirm"]');
+  await deletion.getByText(`version ${firstBackup}`, { exact: false }).waitFor(PATIENCE);
+  await outside.del(`/room_keys/version/${firstBackup}`);
+  const swapped = await outside.post('/room_keys/version', {
+    algorithm: 'm.megolm_backup.v1.curve25519-aes-sha2',
+    auth_data: { public_key: OTHER_KEY, signatures: {} },
+  });
+  await deletion.getByRole('button', { name: 'Delete Backup' }).click();
+  const changed = second.locator('[data-testid="delete-message-backup"][data-phase="changed"]');
+  await changed.getByText(`version ${swapped.version}`, { exact: false }).waitFor(PATIENCE);
+  assert.equal((await outside.get('/room_keys/version')).version, swapped.version);
+
+  // Confirmed again, it is deleted. Recovery, its key and the account's
+  // backup setting stay as they were, and the setting is off: no device
+  // makes a new backup.
+  await changed.getByRole('button', { name: 'Delete Backup' }).click();
+  const deleted = second.locator('[data-testid="delete-message-backup"][data-phase="deleted"]');
+  await deleted
+    .getByText('Deleted. Message backup is off, so no device makes a new one.')
     .waitFor(PATIENCE);
   await eventually(
     () =>
@@ -248,6 +263,37 @@ const run = async () => {
       ),
     PATIENCE
   );
+  assert.deepEqual(await outside.getAccountData('m.secret_storage.default_key'), defaultKey);
+  assert.deepEqual(await outside.getAccountData('m.key_backup'), { enabled: false });
+  await deleted.getByText('Close', { exact: true }).click();
+  await deleted.waitFor({ state: 'detached', ...PATIENCE });
+  await second
+    .locator('[data-testid="device-security"][data-recovery="enabled"]')
+    .waitFor(PATIENCE);
+
+  // With no backup, one is set up again with the recovery key.
+  const noBackup = second.getByTestId('no-message-backup');
+  await noBackup.getByText('No message backup', { exact: true }).waitFor(PATIENCE);
+  await noBackup.getByRole('button', { name: 'Set Up Message Backup' }).click();
+  const setUp = second.getByTestId('set-up-message-backup');
+  await setUp.locator('input[name="keyInput"]').fill(changedKey);
+  await setUp.getByRole('button', { name: 'Set Up', exact: true }).click();
+  await setUp.waitFor({ state: 'detached', ...PATIENCE });
+  await second.locator('[data-testid="key-backup"][data-state="enabled"]').waitFor(PATIENCE);
+  const ours = (await outside.get('/room_keys/version')).version;
+  assert.notEqual(ours, firstBackup, 'a new backup');
+
+  // Gone before it is deleted, there is nothing to delete.
+  await tile.getByLabel('Backup Options').click();
+  await second.getByRole('button', { name: 'Delete Message Backup' }).click();
+  const again = second.locator('[data-testid="delete-message-backup"][data-phase="confirm"]');
+  await again.getByText(`version ${ours}`, { exact: false }).waitFor(PATIENCE);
+  await outside.del(`/room_keys/version/${ours}`);
+  await again.getByRole('button', { name: 'Delete Backup' }).click();
+  const none = second.locator('[data-testid="delete-message-backup"][data-phase="none"]');
+  await none.getByText('No message backup to delete.', { exact: false }).waitFor(PATIENCE);
+  await none.getByText('Close', { exact: true }).click();
+  await none.waitFor({ state: 'detached', ...PATIENCE });
   await second.locator('[data-testid="key-backup"]:not([data-state="enabled"])').waitFor(PATIENCE);
 
   // A backup another device makes since is shown as soon as the menu opens,
@@ -255,7 +301,7 @@ const run = async () => {
   // device's, so it offers nothing to restore.
   const made = await outside.post('/room_keys/version', {
     algorithm: 'm.megolm_backup.v1.curve25519-aes-sha2',
-    auth_data: { public_key: '3f3HZ0yI1k1nNzpMmxGSmQ3ZRoaIvbkyXgsIQ8ADK2o', signatures: {} },
+    auth_data: { public_key: OTHER_KEY, signatures: {} },
   });
   await second.getByTestId('key-backup').getByLabel('Backup Options').click();
   await second
@@ -331,7 +377,7 @@ try {
       devices: true,
       backup: true,
       changeKey: true,
-      turnOff: true,
+      deleteBackup: true,
       password: asked,
     })
   );

@@ -328,7 +328,7 @@ Only the user's own successfully sent events teach the system. Picker selections
 | Reaction shortcuts in the message menu | 4 |
 | Suggestions in the emoji picker | 20 |
 | Suggestions in an empty autocomplete | 20 |
-| History kept | 365 days and about 1,500,000 bytes, oldest dropped first |
+| History kept | 365 days and about 1.5 MB per account, as in 1.9, oldest dropped first |
 
 - Each distinct emoji counts once per message, whether typed, pasted, autocompleted or custom. Quoted replies, code and URLs are not counted. An attachment's filename is not a caption.
 - Reaction surfaces rank by reaction score; the composer picker and autocomplete rank by message score. A surface keeps its order while it is open. Search relevance is unaffected.
@@ -340,9 +340,10 @@ Only the user's own successfully sent events teach the system. Picker selections
 
 Sync:
 
-- The journal of uses is stored in account data under `chat.dirac.emoji_usage.v1.<writer>.<chunk>`, always encrypted. There is no plaintext fallback and no extra unlock prompt.
-- The key backup key is preferred, so a reload needs no unlock. Secret storage is the fallback.
-- While neither is available, or offline, learning continues in a durable local queue and syncs later. Writes are sent 300 ms after a change and retried every 30 s.
+- Each device writes its journal of uses to account data under `chat.dirac.emoji_usage.device.<device ID>`, a type no other device writes, encrypted with a key derived from the key backup's for that type. There is no plaintext fallback and no extra unlock prompt. A journal over 24 KB continues in parts, `chat.dirac.emoji_usage.part.<n>.<device ID>`, of 24 KB each; a use stays in its part, so a change rewrites one or two parts.
+- A device writes only with the key of the backup the account uses now, which it checks with the homeserver before each write, since another device may have turned the backup off or replaced it. While it has none, or offline, learning continues in its local journal and syncs later. Writes are sent 2 s after a change and retried after 30 s, then less often, up to every 15 minutes.
+- The journals that 1.9 wrote, `chat.dirac.emoji_usage.v1.<writer>.<chunk>`, are read and never written: those encrypted with the backup key once this device has it, those encrypted with secret storage once the user opens recovery on it, also when recovery was opened before they were found. A journal delivered again unchanged keeps what was decrypted of it.
+- A device that has been missing from the account's devices for a day, on two readings, has its journal taken over by another device, which writes what it learned into its own journal. The old journal stays as it is: no device writes another's, so a device that comes back under the same ID loses nothing. A journal no device can read any more, after a new backup, stays as it is too.
 - A new device needs the existing recovery key to read synced history. Resetting recovery can make older history unreadable there.
 - An encrypted cutoff shared between devices stops an offline device from restoring discarded records.
 - Only the tab that sent a reaction, or a persisted record of that intent, may classify it. Other tabs take the synced contribution. Pending records are removed on confirmation or cancellation and expire after a year. No message text is stored.

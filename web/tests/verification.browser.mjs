@@ -2,9 +2,9 @@
 // a real homeserver, with a browser per device of one account: a new device
 // asks, a verified one accepts, both show the same emoji and both say so.
 // The new device then reads the encrypted history. A third device is turned
-// down. In Chromium, a fourth device scans the QR code of the first with a
-// camera that films the code. It needs what the `app` suite needs; see the
-// README.
+// down, then verified from the settings of the second. In Chromium, a fourth
+// device scans the QR code of the first with a camera that films the code.
+// It needs what the `app` suite needs; see the README.
 
 import assert from 'node:assert/strict';
 import { writeFileSync, mkdtempSync } from 'node:fs';
@@ -245,10 +245,46 @@ const run = async () => {
   await ask(third, second);
   await dialogOf(second).getByRole('button', { name: 'Decline' }).click();
   await dialogOf(second).waitFor({ state: 'detached', ...PATIENCE });
-  await inPhase(third, 'cancelled').getByText('was cancelled').waitFor(PATIENCE);
+  await inPhase(third, 'cancelled').getByText('was canceled').waitFor(PATIENCE);
   await dialogOf(third).getByText('Close', { exact: true }).click();
   await dialogOf(third).waitFor({ state: 'detached', ...PATIENCE });
   await third.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
+
+  // The second device then verifies the third from its settings, which ask
+  // that device alone. The third closes the dialog while it is asked: that
+  // hides it, the request goes on, and "Verification in Progress" brings the
+  // dialog back.
+  await second.getByTestId('account-tab').click();
+  await second.getByRole('button', { name: 'Devices', exact: true }).click();
+  const verifyThird = second
+    .getByTestId('other-devices')
+    .locator(`[data-device-id]:not([data-device-id="${outside.deviceId}"])`)
+    .getByTestId('verify-device');
+  await verifyThird.waitFor(PATIENCE);
+  assert.equal(await verifyThird.count(), 1);
+  await verifyThird.click();
+  await inPhase(third, 'requested').getByText('asks to verify this device').waitFor(PATIENCE);
+  await inPhase(second, 'requested')
+    .getByText('Accept the request on your other device')
+    .waitFor(PATIENCE);
+  await dialogOf(third).getByRole('button', { name: 'Close', exact: true }).click();
+  await dialogOf(third).waitFor({ state: 'detached', ...PATIENCE });
+  await third.getByTestId('verification-reopen').click();
+  await dialogOf(third).getByRole('button', { name: 'Accept' }).click();
+  await toEmoji(third);
+  await inPhase(second, 'compare').waitFor(PATIENCE);
+  assert.equal(
+    await third.getByTestId('verification-emojis').innerText(),
+    await second.getByTestId('verification-emojis').innerText()
+  );
+  await dialogOf(third).getByRole('button', { name: 'They Match' }).click();
+  await dialogOf(second).getByRole('button', { name: 'They Match' }).click();
+  await inPhase(second, 'done').getByText('is verified').waitFor(PATIENCE);
+  await inPhase(third, 'done').getByText('This device is verified').waitFor(PATIENCE);
+  await dialogOf(second).getByRole('button', { name: 'Done' }).click();
+  await dialogOf(third).getByRole('button', { name: 'Done' }).click();
+  await third.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
+  await second.keyboard.press('Escape');
 
   if (camera) {
     // A fourth device, with a camera, asks. The first, without one, shows a

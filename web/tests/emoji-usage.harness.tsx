@@ -1,47 +1,72 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
-import { EventEmitter } from 'events';
-import { MatrixClient } from 'matrix-js-sdk';
+import { useHover } from 'react-aria';
+import { ToolbarReactions, createFlag } from '../src/app/features/room/message/ToolbarReactions';
 import { useRecentEmoji } from '../src/app/hooks/useRecentEmoji';
-import { EmojiUsageKind, normalizeEmojiKey } from '../src/app/plugins/emoji-usage';
-import { recordEmojiUsage, startEmojiUsageTracking } from '../src/app/plugins/emoji-usage-store';
+import type { RecentEmojiList } from '../src/app/hooks/useRecentEmoji';
+import type { EmojiUse, RecentEmoji } from '../src/backend/protocol.gen';
+import { MockBackend, MockBackendProvider, exposeMockBackend } from './support/mockBackend';
 
-// Real store and hook, fake account transport kept offline to exercise reload recovery.
-const mx = Object.assign(new EventEmitter(), {
-  store: { accountData: new Map() },
-  getUserId: () => '@emoji-test:server',
-  getHomeserverUrl: () => 'https://server',
-  secretStorage: {
-    store: async () => {
-      throw new Error('offline');
-    },
-  },
-}) as unknown as MatrixClient;
-const stop = startEmojiUsageTracking(mx);
-window.addEventListener('pagehide', stop);
+// The recent emoji the backend learned for the account, as the `recentEmoji`
+// stream sends them, and the hook every surface reads them through.
+const backend = new MockBackend({ account: '@me:example.org' });
+const recent = backend.value('recentEmoji', {}, { reaction: [], message: [] });
+exposeMockBackend(backend);
+
+const keys = (list: RecentEmojiList) =>
+  list
+    .map((emoji) => ('url' in emoji ? `${emoji.shortcode}=${emoji.url}` : emoji.unicode))
+    .join(',');
+
+/** A message row as the timeline has it: its toolbar's reactions hold still while the pointer is on the row. */
+function Row() {
+  const pointerOn = useMemo(createFlag, []);
+  const { hoverProps } = useHover({ onHoverChange: pointerOn.set });
+  return (
+    <div id="row" {...hoverProps} style={{ padding: 40, margin: 40, border: '1px solid' }}>
+      a message
+      <div id="toolbar">
+        <ToolbarReactions pointerOn={pointerOn} held={false} onReaction={() => undefined} />
+      </div>
+    </div>
+  );
+}
+
+// The row comes once the toolbar step starts, when the list holds no custom
+// emoji: their pictures need a media client this page does not have.
+const rowShown = createFlag();
 
 function Suggestions() {
+  const withRow = useSyncExternalStore(rowShown.subscribe, rowShown.get);
   const [frozen, setFrozen] = useState(false);
-  const reaction = useRecentEmoji(mx, 3, 'reaction', frozen);
-  const message = useRecentEmoji(mx, 20, 'message', frozen);
-  const keys = (list: typeof reaction) =>
-    list.map((emoji) => ('url' in emoji ? emoji.url : normalizeEmojiKey(emoji.unicode))).join(',');
+  const reaction = useRecentEmoji(3, 'reaction', frozen);
+  const message = useRecentEmoji(20, 'message', frozen);
   return (
     <>
-      <button id="freeze" onClick={() => setFrozen((previous) => !previous)}>
+      <button type="button" id="freeze" onClick={() => setFrozen((previous) => !previous)}>
         {frozen ? 'held' : 'live'}
       </button>
       <div id="reaction">{keys(reaction)}</div>
       <div id="message">{keys(message)}</div>
+      {withRow && <Row />}
     </>
   );
 }
 
+const uses = (list: string[]): EmojiUse[] =>
+  list.map((key) => {
+    const [shortcode, mxc] = key.split('=');
+    return mxc ? { key: mxc, shortcode } : { key };
+  });
+
 const emojiUsageTests = {
-  add: (kind: EmojiUsageKind, key: string) => {
-    const id = crypto.randomUUID();
-    recordEmojiUsage(mx, { id, target: id, at: Date.now(), kind, emojis: [{ key }] });
+  /** What the backend lists now, by context: emoji, or `shortcode=mxc://…`. */
+  set: (reaction: string[], message: string[]) => {
+    const value: RecentEmoji = { reaction: uses(reaction), message: uses(message) };
+    recent.set(value);
   },
+  /** Shows a message row with its toolbar's reactions. */
+  showRow: () => rowShown.set(true),
 };
 declare global {
   interface Window {
@@ -49,4 +74,8 @@ declare global {
   }
 }
 window.emojiUsageTests = emojiUsageTests;
-createRoot(document.getElementById('root')!).render(<Suggestions />);
+createRoot(document.getElementById('root')!).render(
+  <MockBackendProvider backend={backend}>
+    <Suggestions />
+  </MockBackendProvider>
+);

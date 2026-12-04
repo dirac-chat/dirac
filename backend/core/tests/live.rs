@@ -23,25 +23,26 @@ use dirac_core::protocol::{
         RegistrationStatus, ResetPasswordParams, SsoAction, SsoUrlParams,
     },
     crypto::{
-        DisableRecoveryPlan, EnableRecoveryParams, ExportKeysParams, ImportKeysParams,
-        KeyChangeParams, RecoverParams, ResetIdentityParams,
+        BackupDeletion, BackupDeletionPlan, BackupToDelete, EnableRecoveryParams, ExportKeysParams,
+        ImportKeysParams, KeyChangeParams, RecoverParams, ResetIdentityParams,
     },
     devices::{DeleteDevicesParams, RenameDeviceParams},
     media::{CancelUploadParams, FileRef, UploadParams},
     notifications::ListNotificationsParams,
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
-        AccountDataParams, CreateRoomParams, EventAtParams, GetStateParams, JoinParams,
-        MarkRoomReadParams, MemberActionParams, RoomParams, RoomStateParams, SetAccountDataParams,
-        SetStateParams, UserParams, WarmParams,
+        AccountDataParams, CreateRoomParams, EventAtParams, GetStateParams, GetStatesParams,
+        JoinParams, MarkRoomReadParams, MemberActionParams, RoomParams, RoomStateParams,
+        SetAccountDataParams, SetStateParams, UserParams, WarmParams,
     },
     timeline::{
         Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams, ReactParams,
         RedactParams, SendAttachmentParams, SendParams, TimelineParams,
     },
     verification::{
-        AcceptVerificationParams, CancelVerificationParams, RequestUserVerificationParams,
-        RequestVerificationParams, ScanVerificationParams, VerificationParams,
+        AcceptVerificationParams, CancelVerificationParams, RequestDeviceVerificationParams,
+        RequestUserVerificationParams, RequestVerificationParams, ScanVerificationParams,
+        VerificationParams,
     },
 };
 use dirac_core::{Backend, host::native::DirHost};
@@ -393,6 +394,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
             item_id: reply_item_id.clone(),
             key: "mxc://example.org/party".to_owned(),
             shortcode: Some("party".to_owned()),
+            join: None,
         },
     )
     .await;
@@ -422,6 +424,124 @@ async fn two_accounts_talk_and_survive_a_restart() {
     })
     .await;
 
+    // Bob sees what the custom emoji is called, and joins the reaction under
+    // that name, as the reaction's button does.
+    let bob_reply_item_id = ui
+        .wait(
+            bob_timeline,
+            "the shortcode of the reaction at Bob's",
+            |r| {
+                r.list
+                    .iter()
+                    .find(|item| {
+                        item["body"]["content"]["body"] == "a reply"
+                            && item["reactions"][0]["shortcode"] == "party"
+                    })
+                    .and_then(|item| item["id"].as_str().map(ToOwned::to_owned))
+            },
+        )
+        .await;
+    // A reaction Bob picks counts for more than one he joins, even when the
+    // join is newer.
+    let bob_emoji = ui
+        .subscribe::<p::RecentEmojiStream>(Some(&bob), Empty {})
+        .await;
+    let first_item_id = ui
+        .wait(bob_timeline, "Alice's message at Bob's", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| body.starts_with("first") && item["eventId"].is_string())
+                .and_then(|(item, _)| item["id"].as_str().map(ToOwned::to_owned))
+        })
+        .await;
+    ui.request::<p::TimelineReact>(
+        Some(&bob),
+        ReactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: first_item_id,
+            key: "👀".to_owned(),
+            shortcode: None,
+            join: None,
+        },
+    )
+    .await;
+    ui.wait(bob_emoji, "Bob's picked reaction to be learned", |r| {
+        (recent_keys(r, "reaction") == ["👀"]).then_some(())
+    })
+    .await;
+    let join_params = ReactParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        item_id: bob_reply_item_id.clone(),
+        key: "mxc://example.org/party".to_owned(),
+        shortcode: Some("party".to_owned()),
+        join: Some(true),
+    };
+    ui.request::<p::TimelineReact>(Some(&bob), join_params.clone())
+        .await;
+    let senders_of_party = |count: usize| {
+        move |r: &support::Replica| {
+            r.list
+                .iter()
+                .any(|item| {
+                    item["body"]["content"]["body"] == "a reply"
+                        && item["reactions"][0]["senders"]
+                            .as_array()
+                            .is_some_and(|senders| senders.len() == count)
+                })
+                .then_some(())
+        }
+    };
+    ui.wait(
+        alice_timeline,
+        "Bob to join the reaction",
+        senders_of_party(2),
+    )
+    .await;
+    ui.wait(bob_emoji, "Bob's joined reaction to count for less", |r| {
+        (recent_keys(r, "reaction") == ["👀", "mxc://example.org/party"]).then_some(())
+    })
+    .await;
+    let history = ui
+        .request::<p::RawRequest>(
+            Some(&alice),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/messages"),
+                query: Some(vec![
+                    ("dir".to_owned(), "b".to_owned()),
+                    ("limit".to_owned(), "30".to_owned()),
+                ]),
+                body: None,
+            },
+        )
+        .await;
+    let joined_reaction = history["chunk"]
+        .as_array()
+        .and_then(|events| {
+            events
+                .iter()
+                .find(|event| event["type"] == "m.reaction" && event["sender"] == bob.as_str())
+        })
+        .unwrap_or_else(|| panic!("Bob's reaction is not in the history: {history}"));
+    assert_eq!(
+        joined_reaction["content"]["shortcode"], "party",
+        "{joined_reaction}"
+    );
+    ui.request::<p::TimelineReact>(Some(&bob), join_params)
+        .await;
+    ui.wait(
+        alice_timeline,
+        "Bob to leave the reaction",
+        senders_of_party(1),
+    )
+    .await;
+    ui.wait(bob_emoji, "the reaction Bob left to stop counting", |r| {
+        (recent_keys(r, "reaction") == ["👀"]).then_some(())
+    })
+    .await;
+
     // The same reaction again removes it.
     ui.request::<p::TimelineReact>(
         Some(&alice),
@@ -431,6 +551,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
             item_id: reply_item_id.clone(),
             key: "mxc://example.org/party".to_owned(),
             shortcode: Some("party".to_owned()),
+            join: None,
         },
     )
     .await;
@@ -542,6 +663,14 @@ async fn two_accounts_talk_and_survive_a_restart() {
             .iter()
             .any(|(_, body)| *body == "first, edited")
             .then_some(())
+    })
+    .await;
+    // What Bob's device learned is kept on it, with no other device around.
+    let bob_emoji = ui
+        .subscribe::<p::RecentEmojiStream>(Some(&bob), Empty {})
+        .await;
+    ui.wait(bob_emoji, "Bob's recent emoji after a restart", |r| {
+        (recent_keys(r, "reaction") == ["👀"]).then_some(())
     })
     .await;
 
@@ -682,6 +811,7 @@ async fn users_verify_each_other(ui: &mut Ui, alice: &str, bob: &str) {
             RequestUserVerificationParams {
                 user_id: bob.to_owned(),
                 can_scan: false,
+                replaces: None,
             },
         )
         .await;
@@ -835,6 +965,7 @@ async fn a_spare_device_steps_aside(
             RequestUserVerificationParams {
                 user_id: bob.to_owned(),
                 can_scan: false,
+                replaces: None,
             },
         )
         .await;
@@ -970,10 +1101,193 @@ async fn a_spare_device_steps_aside(
     let done = |r: &support::Replica| (r.value["phase"] == "done").then_some(());
     ui.wait(alice_flow, "Alice to be done", done).await;
     ui.wait(bob_flow, "Bob to be done", done).await;
+    crossed_answers(
+        ui,
+        homeserver,
+        account,
+        (alice, alice_flow),
+        (bob, bob_flow),
+    )
+    .await;
 
     ui.unsubscribe(alice_flow);
     ui.unsubscribe(bob_flow);
     drop(other);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two of Bob's devices answer Alice's request, each before it read the
+/// other's answer, and the answer sent first reaches Alice's device and
+/// Bob's other one only later, its room key arriving late. Alice goes on
+/// with the device whose answer she read: the other one's late events do not
+/// end her verification, which she and that device finish, and the other
+/// device ends its own without adding trust.
+async fn crossed_answers(
+    ui: &mut Ui,
+    homeserver: &str,
+    account: &TestAccount,
+    (alice, alice_flow): (&str, u32),
+    (bob, bob_flow): (&str, u32),
+) {
+    let gate = UploadGate::start(homeserver).await;
+    let dir = data_dir("talk-third-bob");
+    let backend = start(&dir).await;
+    let mut late = Ui::connect(&backend);
+    assert_eq!(login(&mut late, &gate.url, account).await, bob);
+    let session = late
+        .subscribe::<p::SessionStream>(Some(bob), Empty {})
+        .await;
+    late.wait(session, "Bob's late device to load its rooms", |r| {
+        (r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    let late_flow = late
+        .subscribe::<p::VerificationStream>(Some(bob), Empty {})
+        .await;
+    let of = |user: &str| UserParams {
+        user_id: user.to_owned(),
+    };
+    let before = late
+        .request::<p::UserVerificationOf>(Some(bob), of(alice))
+        .await;
+    assert!(before.has_identity && !before.verified, "{before:?}");
+
+    // Alice asks until the request reaches both of Bob's devices: hers may
+    // ask before it heard of the new one.
+    let flow_id = loop {
+        let before = ui.replica(alice_flow).value["flowId"].clone();
+        ui.request::<p::VerificationRequestUser>(
+            Some(alice),
+            RequestUserVerificationParams {
+                user_id: bob.to_owned(),
+                can_scan: false,
+                replaces: None,
+            },
+        )
+        .await;
+        let flow_id = ui
+            .wait(alice_flow, "Alice's crossed request to be out", |r| {
+                (r.value["phase"] == "requested"
+                    && r.value["incoming"] == false
+                    && r.value["flowId"] != before)
+                    .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                    .flatten()
+            })
+            .await;
+        let shown = |r: &support::Replica| {
+            (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "requested").then_some(())
+        };
+        ui.wait(bob_flow, "the crossed request on Bob's first device", shown)
+            .await;
+        let reached = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            late.wait(late_flow, "the crossed request on the late device", shown),
+        )
+        .await
+        .is_ok();
+        if reached {
+            break flow_id;
+        }
+        eprintln!("Bob's late device did not get the request, Alice asks again");
+        ui.request::<p::VerificationCancel>(
+            Some(alice),
+            CancelVerificationParams {
+                flow_id,
+                mismatch: false,
+            },
+        )
+        .await;
+    };
+    let accept = || AcceptVerificationParams {
+        flow_id: flow_id.clone(),
+        can_scan: false,
+    };
+
+    // The late device answers first, its room key kept from everyone; Bob's
+    // first device answers before it can read that answer. Alice reads only
+    // the first device's, and compares emoji with it. The late device, which
+    // takes her start for itself, shows emoji of its own.
+    gate.keep_keys();
+    late.request::<p::VerificationAccept>(Some(bob), accept())
+        .await;
+    ui.request::<p::VerificationAccept>(Some(bob), accept())
+        .await;
+    let compare = |r: &support::Replica| {
+        (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "compare")
+            .then(|| r.value["emojis"].clone())
+    };
+    let on_alice = ui
+        .wait(alice_flow, "Alice to compare with one device", compare)
+        .await;
+    let on_bob = ui
+        .wait(bob_flow, "Bob's first device to compare", compare)
+        .await;
+    assert_eq!(on_alice, on_bob);
+    late.wait(late_flow, "the late device to compare", compare)
+        .await;
+    let late_device = late.replica(session).value["deviceId"].clone();
+    assert!(late_device.is_string());
+    let partner = ui.replica(alice_flow).value["otherDeviceId"].clone();
+    assert_ne!(
+        partner, late_device,
+        "Alice took the answer she could not read"
+    );
+
+    // On the late device Bob says that the emoji match, as one who did not
+    // look would, and Alice says so too. Then Alice reads what the late
+    // device sent: its answer, its key, its MAC and its cancel. None of them
+    // ends her verification with the first device, which finishes it.
+    let flow = || VerificationParams {
+        flow_id: flow_id.clone(),
+    };
+    let _ = late
+        .try_request::<p::VerificationConfirm>(Some(bob), flow())
+        .await;
+    ui.request::<p::VerificationConfirm>(Some(alice), flow())
+        .await;
+    assert!(gate.pass_keys(homeserver).await > 0, "no room key was kept");
+    let not_done = |what: &str, r: &support::Replica| {
+        assert_ne!(r.value["phase"], "done", "{what} finished: {}", r.value);
+    };
+    for _ in 0..6 {
+        ui.pump(std::time::Duration::from_millis(500)).await;
+        late.pump(std::time::Duration::from_millis(500)).await;
+        not_done("the late device", late.replica(late_flow));
+        let shown = &ui.replica(alice_flow).value;
+        assert!(
+            shown["flowId"] == flow_id.as_str()
+                && (shown["phase"] == "compare" || shown["phase"] == "confirmed"),
+            "the late device ended Alice's verification: {shown}"
+        );
+    }
+    ui.request::<p::VerificationConfirm>(Some(bob), flow())
+        .await;
+    let done = |r: &support::Replica| {
+        (r.value["flowId"] == flow_id.as_str() && r.value["phase"] == "done").then_some(())
+    };
+    ui.wait(alice_flow, "Alice to finish with the first device", done)
+        .await;
+    ui.wait(bob_flow, "Bob's first device to finish", done)
+        .await;
+    assert_eq!(ui.replica(alice_flow).value["otherDeviceId"], partner);
+    late.wait(late_flow, "the late device to end its verification", |r| {
+        let value = &r.value;
+        assert_ne!(value["phase"], "done", "the late device finished: {value}");
+        (value["flowId"] == flow_id.as_str() && value["phase"] == "cancelled").then_some(())
+    })
+    .await;
+    // The late device added no trust.
+    let after = late
+        .request::<p::UserVerificationOf>(Some(bob), of(alice))
+        .await;
+    assert!(
+        !after.verified,
+        "the late device vouches for Alice: {after:?}"
+    );
+
+    late.request::<p::AuthLogout>(Some(bob), Empty {}).await;
+    drop(late);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1081,6 +1395,7 @@ async fn an_unverified_device_verifies_a_user(
             RequestUserVerificationParams {
                 user_id: bob.to_owned(),
                 can_scan: false,
+                replaces: None,
             },
         )
         .await;
@@ -1770,6 +2085,256 @@ async fn read_diary(ui: &mut Ui, account: &str, room_id: &str) {
     .await;
 }
 
+/// The keys of the emoji a `recentEmoji` replica lists, as reactions or in
+/// messages.
+fn recent_keys(r: &support::Replica, list: &str) -> Vec<String> {
+    r.value[list]
+        .as_array()
+        .map(|uses| {
+            uses.iter()
+                .filter_map(|u| u["key"].as_str().map(ToOwned::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The emoji an account uses most are learned from what one device sends,
+/// and reach another device that holds the backup key, which can take a
+/// reaction back for both.
+async fn emoji_follow_the_account(first: &mut Ui, second: &mut Ui, account: &str) {
+    // A room of its own, so that what is sent here stays out of the diary.
+    let room_id = &diary(first, account).await;
+    let mine = first
+        .subscribe::<p::RecentEmojiStream>(Some(account), Empty {})
+        .await;
+    let theirs = second
+        .subscribe::<p::RecentEmojiStream>(Some(account), Empty {})
+        .await;
+    let timeline = first
+        .subscribe::<p::Timeline>(Some(account), live_timeline(room_id))
+        .await;
+    first
+        .request::<p::TimelineSend>(
+            Some(account),
+            SendParams {
+                room_id: room_id.to_owned(),
+                focus: Focus::Live,
+                content: json!({
+                    "msgtype": "m.text",
+                    "body": "🎉 party 🚫",
+                    "format": "org.matrix.custom.html",
+                    "formatted_body": "🎉 party <code>🚫</code>",
+                }),
+                event_type: None,
+                reply_to: None,
+                txn_id: None,
+            },
+        )
+        .await;
+    let item_id = first
+        .wait(timeline, "the party to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| *body == "🎉 party 🚫" && item["eventId"].is_string())
+                .and_then(|(item, _)| item["id"].as_str().map(ToOwned::to_owned))
+        })
+        .await;
+    first
+        .request::<p::TimelineReact>(
+            Some(account),
+            ReactParams {
+                room_id: room_id.to_owned(),
+                focus: Focus::Live,
+                item_id,
+                key: "👍".to_owned(),
+                shortcode: None,
+                join: None,
+            },
+        )
+        .await;
+    let learned = |r: &support::Replica| {
+        let reaction = recent_keys(r, "reaction");
+        let message = recent_keys(r, "message");
+        (reaction.first().map(String::as_str) == Some("👍")
+            && message.first().map(String::as_str) == Some("🎉")
+            && !message.iter().any(|key| key == "🚫"))
+        .then_some(())
+    };
+    first.wait(mine, "the emoji to be learned", learned).await;
+    second
+        .wait(theirs, "the emoji to reach the other device", learned)
+        .await;
+
+    // The other device takes the reaction back.
+    let timeline = second
+        .subscribe::<p::Timeline>(Some(account), live_timeline(room_id))
+        .await;
+    let item_id = second
+        .wait(timeline, "the party with its reaction", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| {
+                    *body == "🎉 party 🚫"
+                        && item["reactions"]
+                            .as_array()
+                            .is_some_and(|groups| groups.iter().any(|g| g["key"] == "👍"))
+                })
+                .and_then(|(item, _)| item["id"].as_str().map(ToOwned::to_owned))
+        })
+        .await;
+    second
+        .request::<p::TimelineReact>(
+            Some(account),
+            ReactParams {
+                room_id: room_id.to_owned(),
+                focus: Focus::Live,
+                item_id,
+                key: "👍".to_owned(),
+                shortcode: None,
+                join: None,
+            },
+        )
+        .await;
+    let withdrawn = |r: &support::Replica| {
+        (!recent_keys(r, "reaction").iter().any(|key| key == "👍")
+            && recent_keys(r, "message").first().map(String::as_str) == Some("🎉"))
+        .then_some(())
+    };
+    second
+        .wait(theirs, "the reaction to be taken back", withdrawn)
+        .await;
+    first
+        .wait(
+            mine,
+            "the reaction to be taken back on the first device",
+            withdrawn,
+        )
+        .await;
+
+    // A message deleted no longer counts.
+    first
+        .request::<p::TimelineSend>(
+            Some(account),
+            SendParams {
+                room_id: room_id.to_owned(),
+                focus: Focus::Live,
+                content: json!({ "msgtype": "m.text", "body": "🦄 a unicorn" }),
+                event_type: None,
+                reply_to: None,
+                txn_id: None,
+            },
+        )
+        .await;
+    let timeline = first
+        .subscribe::<p::Timeline>(Some(account), live_timeline(room_id))
+        .await;
+    let unicorn = first
+        .wait(timeline, "the unicorn to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| *body == "🦄 a unicorn" && item["eventId"].is_string())
+                .and_then(|(item, _)| item["id"].as_str().map(ToOwned::to_owned))
+        })
+        .await;
+    let has_unicorn =
+        |r: &support::Replica| recent_keys(r, "message").iter().any(|key| key == "🦄");
+    first
+        .wait(mine, "the unicorn to be learned", |r| {
+            has_unicorn(r).then_some(())
+        })
+        .await;
+    // Known on the other device too, so that it is the deletion it waits for.
+    second
+        .wait(theirs, "the unicorn to reach the other device", |r| {
+            has_unicorn(r).then_some(())
+        })
+        .await;
+    first
+        .request::<p::TimelineRedact>(
+            Some(account),
+            RedactParams {
+                room_id: room_id.to_owned(),
+                focus: Focus::Live,
+                item_id: unicorn,
+                reason: None,
+            },
+        )
+        .await;
+    first
+        .wait(mine, "the deleted unicorn to stop counting", |r| {
+            (!has_unicorn(r)).then_some(())
+        })
+        .await;
+    second
+        .wait(theirs, "the deleted unicorn to stop counting there", |r| {
+            (!has_unicorn(r) && !recent_keys(r, "message").is_empty()).then_some(())
+        })
+        .await;
+
+    // The homeserver holds a journal of each device, under its own type,
+    // and cannot read them.
+    let devices = first
+        .request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: "/_matrix/client/v3/devices".to_owned(),
+                query: None,
+                body: None,
+            },
+        )
+        .await;
+    let device_ids: Vec<String> = devices["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["device_id"].as_str().map(ToOwned::to_owned))
+        .collect();
+    assert!(device_ids.len() >= 2, "{devices}");
+    async fn journal(ui: &mut Ui, account: &str, device: &str) -> Option<Value> {
+        ui.try_request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/user/{account}/account_data/chat.dirac.emoji_usage.device.{device}"
+                ),
+                query: None,
+                body: None,
+            },
+        )
+        .await
+        .ok()
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let journals = loop {
+        let mut journals = Vec::new();
+        for device in &device_ids {
+            if let Some(journal) = journal(first, account, device).await {
+                journals.push(journal);
+            }
+        }
+        if journals.len() == 2 && journals.iter().all(|j| j["data"]["ciphertext"].is_string()) {
+            break journals;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the two devices never wrote a journal each: {journals:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    };
+    for journal in journals {
+        let text = journal.to_string();
+        // Event IDs start with `$`, which base64 never has.
+        for plain in ["🎉", "👍", "🦄", "$"]
+            .into_iter()
+            .chain(device_ids.iter().map(String::as_str))
+        {
+            assert!(!text.contains(plain), "{plain} in the journal: {text}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_device_recovers_the_encrypted_history() {
     let Some((homeserver, accounts)) = live() else {
@@ -1813,7 +2378,9 @@ async fn a_new_device_recovers_the_encrypted_history() {
     let second_dir = data_dir("recovery-second");
     let second_backend = start(&second_dir).await;
     let mut second = Ui::connect(&second_backend);
-    let erin_again = login(&mut second, &homeserver, account).await;
+    // Through a gate, which refuses to save a backup key further on.
+    let gate = UploadGate::start(&homeserver).await;
+    let erin_again = login(&mut second, &gate.url, account).await;
     stored_index_choice(&mut second, &erin_again, true).await;
     assert_eq!(erin_again, erin);
     let session = second
@@ -1852,7 +2419,9 @@ async fn a_new_device_recovers_the_encrypted_history() {
         .await;
 
     read_diary(&mut second, &erin, &room_id).await;
-    recovery_and_backup_are_managed(&mut second, &erin, session, &room_id, &recovery_key).await;
+    emoji_follow_the_account(&mut first, &mut second, &erin).await;
+    recovery_and_backup_are_managed(&mut second, &gate, &erin, session, &room_id, &recovery_key)
+        .await;
 
     // With the member list open, the room says when the list is complete.
     let vault = RoomParams {
@@ -2024,6 +2593,7 @@ async fn a_new_device_recovers_the_encrypted_history() {
 /// turned off once more.
 async fn recovery_and_backup_are_managed(
     ui: &mut Ui,
+    gate: &UploadGate,
     account: &str,
     session: u32,
     room_id: &str,
@@ -2139,14 +2709,16 @@ async fn recovery_and_backup_are_managed(
     recover(ui, passphrase.trim())
         .await
         .expect_err("the passphrase is not trimmed");
-    // Keeping it again, as after an answer that was lost, finds it kept.
+    // Keeping it again, as after an answer that was lost, finds it kept;
+    // dropping it, as a window that showed it too would, is refused: it is
+    // the key in use.
     ui.request::<p::CryptoKeepRecoveryKey>(Some(account), kept.clone())
         .await;
     let refused = ui
         .try_request::<p::CryptoDropRecoveryKey>(Some(account), kept)
         .await
-        .expect_err("no new key is waiting");
-    assert_eq!(refused.code, ErrorCode::NotFound, "{refused:?}");
+        .expect_err("the kept key is in use");
+    assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
     assert_eq!(
         backup_and_recovery(ui, account).await.0,
         json!(version),
@@ -2154,8 +2726,8 @@ async fn recovery_and_backup_are_managed(
     );
 
     // Another client replaces the backup: this device stops using the old
-    // one, and neither changes the recovery key nor turns recovery off over
-    // the new one. Once that backup is deleted too, turning off goes ahead.
+    // one, and does not change the recovery key over the new one. Once that
+    // backup is deleted too, the device uses its own again.
     let other_backup = ui
         .request::<p::RawRequest>(
             Some(account),
@@ -2165,7 +2737,7 @@ async fn recovery_and_backup_are_managed(
                 query: None,
                 body: Some(json!({
                     "algorithm": "m.megolm_backup.v1.curve25519-aes-sha2",
-                    "auth_data": { "public_key": "3f3HZ0yI1k1nNzpMmxGSmQ3ZRoaIvbkyXgsIQ8ADK2o" },
+                    "auth_data": { "public_key": OTHER_BACKUP_KEY },
                 })),
             },
         )
@@ -2173,31 +2745,29 @@ async fn recovery_and_backup_are_managed(
         .as_str()
         .expect("the other client's backup")
         .to_owned();
+    // The deletion plan names the backup there is, whoever made it.
     let plan = ui
-        .request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
+        .request::<p::CryptoBackupDeletionPlan>(Some(account), Empty {})
         .await;
     assert_eq!(
-        plan.backup.as_deref(),
-        Some(other_backup.as_str()),
-        "{plan:?}"
+        plan,
+        BackupDeletionPlan::Delete(BackupToDelete {
+            version: other_backup.clone(),
+            public_key: Some(OTHER_BACKUP_KEY.to_owned()),
+        })
     );
-    let refused = ui
-        .try_request::<p::CryptoDisableRecovery>(Some(account), plan)
-        .await
-        .expect_err("no turning off over another device's backup");
-    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
-    assert!(refused.message.contains("another device"), "{refused:?}");
-    ui.wait(backup, "the device to let go of the replaced backup", |r| {
-        (r.value["state"] != "enabled").then_some(())
-    })
-    .await;
-    // Its recovery is no longer complete: the new backup's key comes with the
-    // recovery key.
+    // A new recovery key is refused: the backup key the device holds is not
+    // the new backup's, which comes with the recovery key. Comparing the
+    // two, the device lets go of the replaced backup.
     let refused = ui
         .try_request::<p::CryptoChangeRecoveryKey>(Some(account), EnableRecoveryParams::default())
         .await
         .expect_err("no new key with a stale backup key");
     assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    ui.wait(backup, "the device to let go of the replaced backup", |r| {
+        (r.value["state"] != "enabled").then_some(())
+    })
+    .await;
     assert_eq!(
         backup_and_recovery(ui, account).await.0,
         json!(other_backup),
@@ -2225,62 +2795,53 @@ async fn recovery_and_backup_are_managed(
     })
     .await;
 
-    // Turning recovery off deletes the backup the user was told it deletes,
-    // or nothing: told there was none, it turns nothing off.
+    // Deleting the message backup deletes the one the user confirmed, and
+    // nothing else: confirmed with another key, nothing is deleted, and the
+    // backup there is now comes back to confirm.
     let plan = ui
-        .request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
+        .request::<p::CryptoBackupDeletionPlan>(Some(account), Empty {})
         .await;
-    let (own_backup, _) = backup_and_recovery(ui, account).await;
+    let (own_backup, default_key) = backup_and_recovery(ui, account).await;
+    let BackupDeletionPlan::Delete(confirmed) = plan.clone() else {
+        panic!("a backup to delete: {plan:?}");
+    };
+    assert_eq!(json!(confirmed.version), own_backup);
+    let other_key = BackupToDelete {
+        public_key: Some(OTHER_BACKUP_KEY.to_owned()),
+        ..confirmed.clone()
+    };
+    let changed = ui
+        .request::<p::CryptoDeleteBackup>(Some(account), other_key)
+        .await;
+    assert_eq!(changed, BackupDeletion::Changed { now: plan });
     assert_eq!(
-        plan.backup.as_deref(),
-        own_backup.as_str(),
-        "{plan:?} {own_backup}"
-    );
-    assert!(plan.backup.is_some(), "{plan:?}");
-    let refused = ui
-        .try_request::<p::CryptoDisableRecovery>(Some(account), DisableRecoveryPlan::default())
-        .await
-        .expect_err("no turning off a backup the user was not told of");
-    assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
-    assert!(
-        refused.message.contains("nothing was turned off"),
-        "{refused:?}"
-    );
-    let (still, default_key) = backup_and_recovery(ui, account).await;
-    assert_eq!(still, own_backup, "the backup stays");
-    assert!(
-        default_key["key"].is_string(),
-        "recovery stays: {default_key}"
+        backup_and_recovery(ui, account).await.0,
+        own_backup,
+        "the backup stays"
     );
 
-    // Turning recovery off deletes the backup and the secret storage, and
-    // records the backup as turned off.
-    ui.request::<p::CryptoDisableRecovery>(Some(account), plan)
+    // The confirmed one is deleted. Recovery, its key and the account's
+    // backup setting stay as they were, and the device stops backing up.
+    let setting_path = format!("/_matrix/client/v3/user/{account}/account_data/m.key_backup");
+    let setting = raw_get(ui, account, setting_path.clone()).await;
+    let deleted = ui
+        .request::<p::CryptoDeleteBackup>(Some(account), confirmed.clone())
         .await;
-    ui.wait(session, "recovery to be off", |r| {
-        (r.value["recovery"] == "disabled").then_some(())
-    })
-    .await;
-    let (no_backup, default_key) = backup_and_recovery(ui, account).await;
+    assert_eq!(deleted, BackupDeletion::Deleted);
+    let (no_backup, still) = backup_and_recovery(ui, account).await;
     assert!(no_backup.is_null(), "no key backup: {no_backup}");
-    // Written empty; Tuwunel takes empty account data for none at all.
-    assert!(
-        default_key == json!({})
-            || default_key["errcode"] == "M_NOT_FOUND"
-            || default_key["error"]
-                .as_str()
-                .is_some_and(|e| e.starts_with("M_NOT_FOUND")),
-        "no default secret storage key: {default_key}"
+    assert_eq!(still, default_key, "the recovery key stays");
+    assert_eq!(
+        raw_get(ui, account, setting_path).await,
+        setting,
+        "the setting stays"
     );
-    let setting = raw_get(
-        ui,
-        account,
-        format!("/_matrix/client/v3/user/{account}/account_data/m.key_backup"),
-    )
-    .await;
-    assert_eq!(setting, json!({ "enabled": false }));
     ui.wait(backup, "the device to stop backing keys up", |r| {
         (r.value["state"] != "enabled").then_some(())
+    })
+    .await;
+    ui.wait(session, "recovery to stay whole", |r| {
+        (r.value["recovery"] == "enabled").then_some(())
     })
     .await;
     let refused = ui
@@ -2289,27 +2850,88 @@ async fn recovery_and_backup_are_managed(
         .expect_err("no backup to restore from");
     assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
 
-    // Recovery set up again keeps the backup off, and turns off again.
-    ui.request::<p::CryptoEnableRecovery>(Some(account), EnableRecoveryParams::default())
+    // Deleted already, there is nothing to delete.
+    let gone = ui
+        .request::<p::CryptoDeleteBackup>(Some(account), confirmed)
         .await;
-    ui.wait(session, "recovery to be on", |r| {
+    assert_eq!(
+        gone,
+        BackupDeletion::Changed {
+            now: BackupDeletionPlan::None
+        }
+    );
+    let plan = ui
+        .request::<p::CryptoBackupDeletionPlan>(Some(account), Empty {})
+        .await;
+    assert_eq!(plan, BackupDeletionPlan::None);
+
+    // The recovery key can still be changed, with no backup.
+    let new_key = ui
+        .request::<p::CryptoChangeRecoveryKey>(Some(account), EnableRecoveryParams::default())
+        .await;
+    ui.request::<p::CryptoKeepRecoveryKey>(Some(account), change_of(&new_key))
+        .await;
+    recover(ui, &new_key.recovery_key)
+        .await
+        .expect("the changed key");
+
+    // A backup set up again is in use and stored with recovery; there is
+    // only ever one. Its key could not be saved to recovery at first: the
+    // backup is made, and Settings offers to finish setting it up, also
+    // after the dialog closed, which saves the key with the same backup.
+    let key = RecoverParams {
+        key: new_key.recovery_key.clone(),
+    };
+    let backup_key_path =
+        format!("/_matrix/client/v3/user/{account}/account_data/m.megolm_backup.v1");
+    gate.refuse_backup_key(true);
+    ui.try_request::<p::CryptoSetUpBackup>(Some(account), key.clone())
+        .await
+        .expect_err("the backup key is not saved");
+    let info = ui
+        .request::<p::CryptoBackupInfo>(Some(account), Empty {})
+        .await;
+    assert!(info.setup_unfinished, "Settings offers to finish: {info:?}");
+    let made = info.version.clone().expect("the backup was made");
+    gate.refuse_backup_key(false);
+    ui.request::<p::CryptoSetUpBackup>(Some(account), key.clone())
+        .await;
+    let info = ui
+        .request::<p::CryptoBackupInfo>(Some(account), Empty {})
+        .await;
+    assert!(!info.setup_unfinished, "finished: {info:?}");
+    assert_eq!(
+        info.version.as_deref(),
+        Some(made.as_str()),
+        "the same backup"
+    );
+    let saved = raw_get(ui, account, backup_key_path).await;
+    assert!(
+        saved["encrypted"].is_object(),
+        "the key is in recovery: {saved}"
+    );
+    ui.wait(backup, "the device to back keys up again", |r| {
+        (r.value["state"] == "enabled").then_some(())
+    })
+    .await;
+    let (new_backup, _) = backup_and_recovery(ui, account).await;
+    assert!(new_backup.is_string(), "a new backup: {new_backup}");
+    ui.wait(session, "recovery to be whole with it", |r| {
         (r.value["recovery"] == "enabled").then_some(())
     })
     .await;
-    let (no_backup, default_key) = backup_and_recovery(ui, account).await;
-    assert!(no_backup.is_null(), "still no key backup: {no_backup}");
-    assert!(default_key["key"].is_string(), "{default_key}");
-    let plan = ui
-        .request::<p::CryptoDisableRecoveryPlan>(Some(account), Empty {})
-        .await;
-    assert_eq!(plan, DisableRecoveryPlan::default(), "no backup to delete");
-    ui.request::<p::CryptoDisableRecovery>(Some(account), plan)
-        .await;
-    ui.wait(session, "recovery to be off again", |r| {
-        (r.value["recovery"] == "disabled").then_some(())
-    })
-    .await;
+    // Setting it up again on this device, as after a setup whose end was
+    // lost, finishes it: still one backup.
+    ui.request::<p::CryptoSetUpBackup>(Some(account), key).await;
+    assert_eq!(
+        backup_and_recovery(ui, account).await.0,
+        new_backup,
+        "one backup at a time"
+    );
 }
+
+/// The public key of a key backup another client makes in the tests.
+const OTHER_BACKUP_KEY: &str = "3f3HZ0yI1k1nNzpMmxGSmQ3ZRoaIvbkyXgsIQ8ADK2o";
 
 /// A new device is verified by one the account has already: one asks, the
 /// other accepts, both are shown the same emoji and both say so.
@@ -2562,6 +3184,337 @@ async fn a_new_device_is_verified_by_another() {
         })
         .await;
 
+    // From its list of devices, the first asks one new, unverified device
+    // alone to verify. A command for a verification that device does not
+    // show is refused; the one it shows goes through by emoji, and the new
+    // device is given the account's secrets.
+    let fourth_dir = data_dir("verify-fourth");
+    let fourth_backend = start(&fourth_dir).await;
+    let mut fourth = Ui::connect(&fourth_backend);
+    assert_eq!(login(&mut fourth, &homeserver, account).await, ivan);
+    let fourth_session = fourth
+        .subscribe::<p::SessionStream>(Some(&ivan), Empty {})
+        .await;
+    fourth
+        .wait(fourth_session, "the fourth device to be unverified", |r| {
+            ready(r, "incomplete", false)
+        })
+        .await;
+    let fourth_devices = fourth.subscribe::<p::Devices>(Some(&ivan), Empty {}).await;
+    let fourth_id = fourth
+        .wait(fourth_devices, "the fourth device's own ID", |r| {
+            r.keyed
+                .values()
+                .find(|d| d["current"] == true)
+                .and_then(|d| d["deviceId"].as_str().map(str::to_owned))
+        })
+        .await;
+    let fourth_flow = fourth
+        .subscribe::<p::VerificationStream>(Some(&ivan), Empty {})
+        .await;
+    first
+        .wait(devices, "the first to list the fourth device's keys", |r| {
+            r.keyed
+                .values()
+                .any(|d| d["deviceId"] == fourth_id.as_str() && d["hasKeys"] == true)
+                .then_some(())
+        })
+        .await;
+    first
+        .request::<p::CryptoRequestDeviceVerification>(
+            Some(&ivan),
+            RequestDeviceVerificationParams {
+                device_id: fourth_id.clone(),
+                can_scan: false,
+                replaces: None,
+            },
+        )
+        .await;
+    let asked = fourth
+        .wait(fourth_flow, "the fourth to be asked", |r| {
+            (r.value["phase"] == "requested" && r.value["incoming"] == true)
+                .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+    first
+        .wait(first_flow, "the request to the fourth to be out", |r| {
+            (r.value["flowId"] == asked.as_str() && r.value["incoming"] == false).then_some(())
+        })
+        .await;
+    let refused = fourth
+        .try_request::<p::VerificationAccept>(
+            Some(&ivan),
+            AcceptVerificationParams {
+                flow_id: again.clone(),
+                can_scan: false,
+            },
+        )
+        .await
+        .expect_err("no accepting a verification that is not shown");
+    assert_eq!(refused.code, ErrorCode::NotFound, "{refused:?}");
+    fourth
+        .request::<p::VerificationAccept>(
+            Some(&ivan),
+            AcceptVerificationParams {
+                flow_id: asked.clone(),
+                can_scan: false,
+            },
+        )
+        .await;
+    let on_first = first.wait(first_flow, "emoji on the first", emojis).await;
+    let on_fourth = fourth
+        .wait(fourth_flow, "emoji on the fourth", emojis)
+        .await;
+    assert_eq!(on_first, on_fourth);
+    let asked_flow = || VerificationParams {
+        flow_id: asked.clone(),
+    };
+    fourth
+        .request::<p::VerificationConfirm>(Some(&ivan), asked_flow())
+        .await;
+    first
+        .request::<p::VerificationConfirm>(Some(&ivan), asked_flow())
+        .await;
+    first.wait(first_flow, "the first to be done", done).await;
+    fourth
+        .wait(fourth_flow, "the fourth to be done", done)
+        .await;
+    fourth
+        .wait(fourth_session, "the fourth device to be verified", |r| {
+            ready(r, "enabled", true)
+        })
+        .await;
+    fourth.request::<p::AuthLogout>(Some(&ivan), Empty {}).await;
+    drop(fourth);
+    fourth_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&fourth_dir);
+
+    // The first resets the account's identity while it compares emoji with
+    // the second. What the two compared is no longer the account's identity:
+    // the verification ends on both without going through, and the second is
+    // not verified by the new identity, nor given its secrets.
+    let shown_before = first.replica(first_flow).value["flowId"].clone();
+    second
+        .request::<p::VerificationRequest>(Some(&ivan), RequestVerificationParams::default())
+        .await;
+    let overtaken = first
+        .wait(first_flow, "the request the reset overtakes", |r| {
+            (r.value["phase"] == "requested"
+                && r.value["incoming"] == true
+                && r.value["flowId"] != shown_before)
+                .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+    first
+        .request::<p::VerificationAccept>(
+            Some(&ivan),
+            AcceptVerificationParams {
+                flow_id: overtaken.clone(),
+                can_scan: false,
+            },
+        )
+        .await;
+    first
+        .wait(first_flow, "emoji before the reset", emojis)
+        .await;
+    second
+        .wait(second_flow, "emoji before the reset", emojis)
+        .await;
+    let new_key = answer_passwords::<p::CryptoResetIdentity>(
+        &mut first,
+        &ivan,
+        ResetIdentityParams { passphrase: None },
+        &[account.password.as_str()],
+    )
+    .await
+    .expect("the reset with the password")
+    .0;
+    let overtaken_flow = || VerificationParams {
+        flow_id: overtaken.clone(),
+    };
+    // Each says that the emoji match, as a user who did not notice would;
+    // either may be refused, the verification having ended.
+    let _ = second
+        .try_request::<p::VerificationConfirm>(Some(&ivan), overtaken_flow())
+        .await;
+    let _ = first
+        .try_request::<p::VerificationConfirm>(Some(&ivan), overtaken_flow())
+        .await;
+    let ended = |r: &support::Replica| {
+        assert_ne!(
+            r.value["phase"], "done",
+            "a verification the reset overtook went through"
+        );
+        (r.value["flowId"] == overtaken.as_str() && r.value["phase"] == "cancelled").then_some(())
+    };
+    first
+        .wait(
+            first_flow,
+            "the first to end the overtaken verification",
+            ended,
+        )
+        .await;
+    second
+        .wait(
+            second_flow,
+            "the second to end the overtaken verification",
+            ended,
+        )
+        .await;
+    keep_key(&mut first, &ivan, &new_key).await;
+    let second_session = second
+        .subscribe::<p::SessionStream>(Some(&ivan), Empty {})
+        .await;
+    second
+        .wait(second_session, "the second to need verifying again", |r| {
+            (r.value["verified"] == false && r.value["identityReplaced"] == true).then_some(())
+        })
+        .await;
+    // Nothing the first holds of the new identity reached the second.
+    let second_status = second
+        .request::<p::CryptoBackupInfo>(Some(&ivan), Empty {})
+        .await;
+    assert_ne!(
+        second_status.key_matches,
+        Some(true),
+        "the second holds the new backup's key"
+    );
+    second.unsubscribe(second_session);
+
+    // A device signs out while its confirmation of the emoji, the last
+    // step, is on its way to the first, which confirmed already: the first
+    // does not verify it, and the device that signs in next in the same app
+    // holds nothing of that verification: no verification shown, no trust,
+    // no secrets.
+    let gate = UploadGate::start(&homeserver).await;
+    let with_keys = first
+        .replica(devices)
+        .keyed
+        .values()
+        .filter(|d| d["hasKeys"] == true)
+        .count();
+    let fifth_dir = data_dir("verify-fifth");
+    let fifth_backend = start(&fifth_dir).await;
+    let mut fifth = Ui::connect(&fifth_backend);
+    assert_eq!(login(&mut fifth, &gate.url, account).await, ivan);
+    let fifth_flow = fifth
+        .subscribe::<p::VerificationStream>(Some(&ivan), Empty {})
+        .await;
+    first
+        .wait(
+            devices,
+            "the first to list the device that signs out",
+            |r| {
+                (r.keyed.values().filter(|d| d["hasKeys"] == true).count() > with_keys)
+                    .then_some(())
+            },
+        )
+        .await;
+    let shown_before = first.replica(first_flow).value["flowId"].clone();
+    fifth
+        .request::<p::VerificationRequest>(Some(&ivan), RequestVerificationParams::default())
+        .await;
+    let leaving = first
+        .wait(
+            first_flow,
+            "the request of the device that signs out",
+            |r| {
+                (r.value["phase"] == "requested"
+                    && r.value["incoming"] == true
+                    && r.value["flowId"] != shown_before)
+                    .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                    .flatten()
+            },
+        )
+        .await;
+    let leaving_flow = || VerificationParams {
+        flow_id: leaving.clone(),
+    };
+    first
+        .request::<p::VerificationAccept>(
+            Some(&ivan),
+            AcceptVerificationParams {
+                flow_id: leaving.clone(),
+                can_scan: false,
+            },
+        )
+        .await;
+    first
+        .wait(first_flow, "emoji with the device that signs out", emojis)
+        .await;
+    fifth
+        .wait(fifth_flow, "emoji before signing out", emojis)
+        .await;
+    first
+        .request::<p::VerificationConfirm>(Some(&ivan), leaving_flow())
+        .await;
+    fifth.pump(std::time::Duration::from_secs(2)).await;
+    gate.hold_verification(true);
+    let confirming = fifth.start::<p::VerificationConfirm>(Some(&ivan), leaving_flow());
+    gate.wait_verification_held(1).await;
+    fifth.request::<p::AuthLogout>(Some(&ivan), Empty {}).await;
+    let _ = fifth.answer::<p::VerificationConfirm>(confirming).await;
+    gate.hold_verification(false);
+    assert_eq!(login(&mut fifth, &gate.url, account).await, ivan);
+    let fifth_session = fifth
+        .subscribe::<p::SessionStream>(Some(&ivan), Empty {})
+        .await;
+    fifth
+        .wait(fifth_session, "the new session to be unverified", |r| {
+            ready(r, "incomplete", false)
+        })
+        .await;
+    let fifth_flow = fifth
+        .subscribe::<p::VerificationStream>(Some(&ivan), Empty {})
+        .await;
+    let mut waited = std::time::Duration::ZERO;
+    while waited < std::time::Duration::from_secs(5) {
+        first.pump(std::time::Duration::from_millis(500)).await;
+        fifth.pump(std::time::Duration::from_millis(500)).await;
+        waited += std::time::Duration::from_secs(1);
+        assert_ne!(
+            first.replica(first_flow).value["phase"],
+            "done",
+            "the first verified the device that signed out"
+        );
+    }
+    let shown = &fifth.replica(fifth_flow).value;
+    assert!(
+        shown.is_null() || shown["flowId"] != leaving.as_str(),
+        "the new session shows the old verification: {shown}"
+    );
+    assert_eq!(fifth.replica(fifth_session).value["verified"], false);
+    let fifth_status = fifth
+        .request::<p::CryptoBackupInfo>(Some(&ivan), Empty {})
+        .await;
+    assert_ne!(
+        fifth_status.key_matches,
+        Some(true),
+        "the new session holds the backup's key"
+    );
+    // The first waits for an answer that never comes, until the user gives
+    // up on it.
+    first
+        .request::<p::VerificationCancel>(
+            Some(&ivan),
+            CancelVerificationParams {
+                flow_id: leaving.clone(),
+                mismatch: false,
+            },
+        )
+        .await;
+    first
+        .wait(first_flow, "the first to end the verification", |r| {
+            (r.value["flowId"] == leaving.as_str() && r.value["phase"] == "cancelled").then_some(())
+        })
+        .await;
+    fifth.request::<p::AuthLogout>(Some(&ivan), Empty {}).await;
+    drop(fifth);
+    fifth_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&fifth_dir);
+
     // A request still waiting for its answer when its device logs out goes
     // with the account: what follows it holds the client.
     second
@@ -2631,7 +3584,13 @@ async fn refuse_a_forged_qr_code(
     ivan: &str,
 ) {
     scanner
-        .request::<p::VerificationRequest>(Some(ivan), RequestVerificationParams { can_scan: true })
+        .request::<p::VerificationRequest>(
+            Some(ivan),
+            RequestVerificationParams {
+                can_scan: true,
+                replaces: None,
+            },
+        )
         .await;
     let flow_id = scanner
         .wait(scanner_flow, "the forged request to be out", |r| {
@@ -2735,7 +3694,13 @@ async fn verify_by_emoji_instead(
     ivan: &str,
 ) {
     asker
-        .request::<p::VerificationRequest>(Some(ivan), RequestVerificationParams { can_scan: true })
+        .request::<p::VerificationRequest>(
+            Some(ivan),
+            RequestVerificationParams {
+                can_scan: true,
+                replaces: None,
+            },
+        )
         .await;
     let flow_id = asker
         .wait(asker_flow, "the request to be out", |r| {
@@ -2840,6 +3805,7 @@ async fn verify_by_qr_code(
             Some(ivan),
             RequestVerificationParams {
                 can_scan: !shower_asks,
+                replaces: None,
             },
         )
         .await;
@@ -3277,6 +4243,46 @@ async fn state_the_sync_leaves_out_is_fetched() {
     })
     .await;
 
+    // Asked for state the homeserver must confirm, the command asks it.
+    let confirmed = ui
+        .request::<p::RoomGetState>(
+            Some(&grace),
+            GetStateParams {
+                room_id: room_id.clone(),
+                event_type: PACK.to_owned(),
+                state_key: None,
+                complete: Some(true),
+            },
+        )
+        .await;
+    assert_eq!(confirmed.len(), 1, "{confirmed:?}");
+    assert_eq!(confirmed[0]["state_key"], "cats");
+
+    // So does the command that reads many rooms at once, which fails
+    // rather than answer for a room the homeserver left out.
+    let many = ui
+        .request::<p::RoomGetStates>(
+            Some(&grace),
+            GetStatesParams {
+                room_ids: vec![room_id.clone()],
+                event_type: PACK.to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(many.len(), 1, "{many:?}");
+    assert_eq!(many[0].room_id, room_id);
+    assert_eq!(many[0].events[0]["state_key"], "cats");
+    let left_out = ui
+        .try_request::<p::RoomGetStates>(
+            Some(&grace),
+            GetStatesParams {
+                room_ids: vec![room_id.clone(), "!nowhere:example.org".to_owned()],
+                event_type: "chat.dirac.test.other".to_owned(),
+            },
+        )
+        .await;
+    assert!(left_out.is_err(), "{left_out:?}");
+
     // The stream of the room's packs has it all the same.
     let packs = ui
         .subscribe::<p::RoomState>(
@@ -3300,6 +4306,7 @@ async fn state_the_sync_leaves_out_is_fetched() {
                 room_id: room_id.clone(),
                 event_type: PACK.to_owned(),
                 state_key: None,
+                complete: None,
             },
         )
         .await;
@@ -3489,6 +4496,120 @@ async fn an_upgraded_room_points_at_where_the_old_one_ended() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// How long reading the packs of many rooms takes, one request per room and
+/// in batches, and whether it holds up opening a room. A measurement, not a
+/// check: it runs only when `DIRAC_TEST_MANY_ROOMS` says how many rooms to
+/// make, and prints what it found.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_rooms_packs_are_read_quickly() {
+    const PACK: &str = "im.ponies.room_emotes";
+    let Some(count) = std::env::var("DIRAC_TEST_MANY_ROOMS")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+    else {
+        eprintln!("skipped: DIRAC_TEST_MANY_ROOMS is not set");
+        return;
+    };
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("many-rooms");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let user = login(&mut ui, &homeserver, &accounts[0]).await;
+    let made = std::time::Instant::now();
+    let mut room_ids = Vec::new();
+    for i in 0..count {
+        let initial_state = if i % 10 == 0 {
+            json!([{ "type": PACK, "state_key": "", "content": { "pack": { "display_name": format!("Pack {i}") }, "images": { "cat": { "url": format!("mxc://example.org/cat{i}") } } } }])
+        } else {
+            json!([])
+        };
+        let room = ui
+            .request::<p::RawRequest>(
+                Some(&user),
+                RawRequestParams {
+                    method: "POST".to_owned(),
+                    path: "/_matrix/client/v3/createRoom".to_owned(),
+                    query: None,
+                    body: Some(
+                        json!({ "name": format!("Room {i}"), "initial_state": initial_state }),
+                    ),
+                },
+            )
+            .await;
+        room_ids.push(room["room_id"].as_str().unwrap().to_owned());
+    }
+    eprintln!("made {count} rooms in {:?}", made.elapsed());
+    let rooms = ui.subscribe::<p::Rooms>(Some(&user), Empty {}).await;
+    ui.wait(rooms, "every room in the list", |r| {
+        (r.keyed.len() >= count).then_some(())
+    })
+    .await;
+
+    // Opening a room alone, for comparison.
+    async fn open(ui: &mut Ui, user: &str, room: &str) -> std::time::Duration {
+        let started = std::time::Instant::now();
+        let timeline = ui
+            .subscribe::<p::Timeline>(Some(user), live_timeline(room))
+            .await;
+        ui.wait(timeline, "the room's first items", |r| {
+            (!r.list.is_empty()).then_some(())
+        })
+        .await;
+        started.elapsed()
+    }
+    let alone = open(&mut ui, &user, &room_ids[1]).await;
+
+    // In batches, as the sweep reads them now, while a room opens.
+    let mut reader = Ui::connect(&backend);
+    let ids = room_ids.clone();
+    let reading_user = user.clone();
+    let batched = tokio::spawn(async move {
+        let started = std::time::Instant::now();
+        let states = reader
+            .request::<p::RoomGetStates>(
+                Some(&reading_user),
+                GetStatesParams {
+                    room_ids: ids,
+                    event_type: PACK.to_owned(),
+                },
+            )
+            .await;
+        (started.elapsed(), states)
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let during = open(&mut ui, &user, &room_ids[2]).await;
+    let (batched, states) = batched.await.unwrap();
+    assert_eq!(states.len(), count);
+    let with_packs = states.iter().filter(|s| !s.events.is_empty()).count();
+    assert_eq!(with_packs, count.div_ceil(10));
+
+    // One request per room, as the sweep read them before.
+    let started = std::time::Instant::now();
+    for room_id in &room_ids {
+        ui.request::<p::RoomGetState>(
+            Some(&user),
+            GetStateParams {
+                room_id: room_id.clone(),
+                event_type: "chat.dirac.test.other".to_owned(),
+                state_key: None,
+                complete: Some(true),
+            },
+        )
+        .await;
+    }
+    let one_by_one = started.elapsed();
+    eprintln!(
+        "MEASURE rooms={count} batched={batched:?} requests={} one_by_one={one_by_one:?} open_alone={alone:?} open_during_batched={during:?}",
+        count.div_ceil(50)
+    );
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn power_level_tags_come_with_the_sync() {
     const TAGS: &str = "in.cinny.room.power_level_tags";
@@ -3561,6 +4682,7 @@ async fn power_level_tags_come_with_the_sync() {
                 room_id: room_id.clone(),
                 event_type: TAGS.to_owned(),
                 state_key: Some(String::new()),
+                complete: None,
             },
         )
         .await;
@@ -4244,6 +5366,7 @@ async fn the_member_list_follows_moderation() {
                 room_id: room_id.clone(),
                 event_type: "m.room.member".to_owned(),
                 state_key: Some(grace.clone()),
+                complete: None,
             },
         )
         .await;
@@ -5064,6 +6187,7 @@ async fn a_time_finds_the_first_event_sent_from_then() {
                 room_id: room_id.clone(),
                 event_type: "m.room.create".to_owned(),
                 state_key: Some(String::new()),
+                complete: None,
             },
         )
         .await;
@@ -9556,18 +10680,56 @@ async fn reset_across_a_key_query(homeserver: &str, account: &TestAccount, recov
     held.await
         .expect("the key query's task")
         .expect("the held key query");
+    // The held answer names the identity this device's own reset replaced:
+    // the device takes the new identity's keys out of use for a moment, and
+    // keeps them, and the next answer, which serves the new identity, puts
+    // them back.
+    encryption
+        .request_user_identity(&user_id)
+        .await
+        .expect("the key query");
     let new_master = whole_identity(&client, "after the reset").await;
     assert_ne!(new_master, old_master, "the identity is a new one");
 
     // A homeserver can still answer with the old identity for a moment after
     // it took the new one, as Continuwuity does under load. The proxy gives
-    // such an answer, recorded before the reset, and it is left out too.
+    // such an answer, recorded before the reset. It names the identity this
+    // device's own reset replaced, so the device takes the new identity's
+    // keys out of use for a moment, as upstream does, and puts the old one's
+    // in use neither: the new identity's keys stay in the archive, and the
+    // next answer, which serves it, puts them back.
     proxy.replay_next();
     encryption
         .request_user_identity(&user_id)
         .await
         .expect("the key query");
     assert!(proxy.replayed(), "the proxy gave the old answer");
+    let served = encryption
+        .get_user_identity(&user_id)
+        .await
+        .expect("the crypto store")
+        .expect("the account's identity");
+    assert_eq!(
+        served
+            .master_key()
+            .get_first_key()
+            .expect("a master key")
+            .to_base64(),
+        old_master,
+        "the device took the outdated answer in"
+    );
+    let status = encryption
+        .cross_signing_status()
+        .await
+        .expect("an encryption machine");
+    assert!(
+        !status.is_complete(),
+        "the old identity's keys are not all in use: {status:?}"
+    );
+    encryption
+        .request_user_identity(&user_id)
+        .await
+        .expect("the key query");
     assert_eq!(
         whole_identity(&client, "after an answer with the old identity").await,
         new_master
@@ -9957,7 +11119,7 @@ async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
         (Ok(key), Err(refused)) | (Err(refused), Ok(key)) => (key, refused),
         other => panic!("one reset and one refusal: {other:?}"),
     };
-    assert_eq!(refused.code, ErrorCode::Cancelled, "{refused:?}");
+    assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
     keep_key(&mut ui, &heidi, &recovery_key).await;
     let recovery_key = recovery_key.recovery_key;
     let new_master = master_key(&mut ui, &heidi).await;
@@ -10439,6 +11601,17 @@ struct UploadGate {
     /// Whether requests that send an event to a room wait before they are
     /// passed.
     sends_held: tokio::sync::watch::Sender<bool>,
+    /// Whether the backup key's secret is refused when a client saves it to
+    /// recovery.
+    backup_key_refused: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether verification messages to devices wait before they are
+    /// passed, and how many waited so far.
+    verification_held: tokio::sync::watch::Sender<bool>,
+    verification_waited: tokio::sync::watch::Sender<u32>,
+    /// Whether encrypted messages to devices, room keys among them, are
+    /// answered as sent but kept here, and those kept so far.
+    keys_kept: Arc<std::sync::atomic::AtomicBool>,
+    kept: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
 }
 
 impl UploadGate {
@@ -10463,6 +11636,11 @@ impl UploadGate {
             passed: Default::default(),
             syncs_held: tokio::sync::watch::channel(false).0,
             sends_held: tokio::sync::watch::channel(false).0,
+            backup_key_refused: Default::default(),
+            verification_held: tokio::sync::watch::channel(false).0,
+            verification_waited: tokio::sync::watch::channel(0).0,
+            keys_kept: Default::default(),
+            kept: Default::default(),
         };
         let relay = gate.clone();
         tokio::spawn(async move {
@@ -10477,6 +11655,13 @@ impl UploadGate {
 
     fn set(&self, mode: Uploads) {
         *self.mode.lock().unwrap() = mode;
+    }
+
+    /// Refuses the backup key's secret when a client saves it to recovery,
+    /// or passes it again.
+    fn refuse_backup_key(&self, refused: bool) {
+        self.backup_key_refused
+            .store(refused, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Waits until `count` uploads have been held in all.
@@ -10516,6 +11701,58 @@ impl UploadGate {
         self.sends_held.send_replace(held);
     }
 
+    /// Holds verification messages to devices back, or lets them and the
+    /// held ones through.
+    fn hold_verification(&self, held: bool) {
+        self.verification_held.send_replace(held);
+    }
+
+    /// Keeps encrypted messages to devices, answering them as sent.
+    fn keep_keys(&self) {
+        self.keys_kept
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Passes the encrypted messages to devices kept so far, and those that
+    /// follow. Says how many were kept.
+    async fn pass_keys(&self, upstream: &str) -> usize {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        self.keys_kept
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let kept = std::mem::take(&mut *self.kept.lock().unwrap());
+        let upstream = url::Url::parse(upstream).expect("the homeserver's URL");
+        let address = format!(
+            "{}:{}",
+            upstream.host_str().expect("the homeserver's host"),
+            upstream
+                .port_or_known_default()
+                .expect("the homeserver's port")
+        );
+        for request in &kept {
+            let mut server = tokio::net::TcpStream::connect(&address)
+                .await
+                .expect("the homeserver");
+            server.write_all(request).await.expect("the kept message");
+            let mut answer = Vec::new();
+            server.read_to_end(&mut answer).await.expect("an answer");
+            assert!(
+                answer.starts_with(b"HTTP/1.1 200"),
+                "{}",
+                String::from_utf8_lossy(&answer)
+            );
+        }
+        kept.len()
+    }
+
+    /// Waits until `count` verification messages have been held in all.
+    async fn wait_verification_held(&self, count: u32) {
+        let mut waited = self.verification_waited.subscribe();
+        tokio::time::timeout(support::PATIENCE, waited.wait_for(|n| *n >= count))
+            .await
+            .expect("verification messages to be held")
+            .expect("the gate");
+    }
+
     fn passed(&self) -> u32 {
         self.passed.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -10545,6 +11782,16 @@ impl UploadGate {
             return answer(&mut client, "404 Not Found", r#"{"errcode":"M_NOT_FOUND"}"#).await;
         }
         let has = |part: &[u8]| line.windows(part.len()).any(|w| w == part);
+        if self
+            .backup_key_refused
+            .load(std::sync::atomic::Ordering::SeqCst)
+            && line.starts_with(b"PUT ")
+            && has(b"/account_data/m.megolm_backup.v1")
+        {
+            // A refusal the client does not try again, as it would a 500.
+            let body = r#"{"errcode":"M_FORBIDDEN","error":"refused by the test gate"}"#;
+            return answer(&mut client, "403 Forbidden", body).await;
+        }
         let upload = line.starts_with(b"POST ") && has(b"/media/") && has(b"/upload");
         if upload {
             let mode = *self.mode.lock().unwrap();
@@ -10595,6 +11842,50 @@ impl UploadGate {
             let mut held = self.sends_held.subscribe();
             if held.wait_for(|held| !*held).await.is_err() {
                 return Ok(());
+            }
+        }
+        if self.keys_kept.load(std::sync::atomic::Ordering::SeqCst)
+            && line.starts_with(b"PUT ")
+            && has(b"/sendToDevice/m.room.encrypted/")
+        {
+            let end = head
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .expect("the end of the head")
+                + 4;
+            let length = String::from_utf8_lossy(&head[..end])
+                .lines()
+                .find_map(|header| {
+                    let (name, value) = header.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .expect("the length of the message");
+            while head.len() < end + length {
+                let read = client.read(&mut buffer).await?;
+                if read == 0 {
+                    return Ok(());
+                }
+                head.extend_from_slice(&buffer[..read]);
+            }
+            let line_end = head
+                .windows(2)
+                .position(|w| w == b"\r\n")
+                .expect("the request line");
+            let mut kept = head[..line_end].to_vec();
+            kept.extend_from_slice(b"\r\nConnection: close");
+            kept.extend_from_slice(&head[line_end..]);
+            self.kept.lock().unwrap().push(kept);
+            return answer(&mut client, "200 OK", "{}").await;
+        }
+        if line.starts_with(b"PUT ") && has(b"/sendToDevice/m.key.verification.") {
+            let mut held = self.verification_held.subscribe();
+            if *held.borrow_and_update() {
+                self.verification_waited.send_modify(|n| *n += 1);
+                if held.wait_for(|held| !*held).await.is_err() {
+                    return Ok(());
+                }
             }
         }
         let mut server = tokio::net::TcpStream::connect(upstream).await?;
@@ -11439,6 +12730,7 @@ async fn the_search_index_keeps_what_the_rooms_say() {
             item_id: fox.clone(),
             key: "🦊".to_owned(),
             shortcode: None,
+            join: None,
         },
     )
     .await;

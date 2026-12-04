@@ -13,7 +13,8 @@ dirac-protocol.workspace = true
 dirac-index.workspace = true
 matrix-sdk.workspace = true
 matrix-sdk-ui.workspace = true
-# For `RoomInfoNotableUpdateReasons`, which `matrix-sdk` does not re-export.
+# For `RoomInfoNotableUpdateReasons`, which `matrix-sdk` does not re-export,
+# and the key backup's key and secret storage's encrypted data, by name.
 matrix-sdk-base.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -28,6 +29,10 @@ unicode-normalization = "0.1"
 # The SDK's own; streamed bodies on the web too, for a call's avatars, read
 # only up to their limit.
 reqwest = { version = "0.13.5", default-features = false, features = ["stream"] }
+# Which characters of a message are emoji (`account/emoji.rs`): the crates the
+# SDK already brings.
+emojis = { version = "0.9.1", default-features = false }
+unicode-segmentation = "1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 matrix-sdk = { workspace = true, features = ["bundled-sqlite", "rustls-aws-lc-rs", "socks"] }

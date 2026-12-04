@@ -1462,6 +1462,10 @@ impl Inner {
             book: Default::default(),
             resetting: Default::default(),
             reset_unfinished: eyeball::SharedObservable::new(false),
+            reset: eyeball::SharedObservable::new(None),
+            identity_replaced: eyeball::SharedObservable::new(false),
+            staged_reset_key: Default::default(),
+            reset_changed: Default::default(),
             resets_done: Default::default(),
             membership_actions: Default::default(),
             membership_checks: Default::default(),
@@ -1490,6 +1494,7 @@ impl Inner {
                 fresh || super::search::is_fresh(&client).await,
                 Some(client.clone()),
             ),
+            emoji: Default::default(),
             tasks: Default::default(),
         });
 
@@ -1499,8 +1504,12 @@ impl Inner {
             return Err(shut_down());
         }
 
-        for (txn_id, content) in queued {
+        for (txn_id, content) in queued.events {
+            active.emoji.queued(&txn_id, content.clone());
             active.timelines.remember(&txn_id, content);
+        }
+        for (txn_id, redacts) in queued.redactions {
+            active.emoji.queued_redaction(&txn_id, &redacts);
         }
 
         self.update_summary(|s| {
@@ -1590,6 +1599,9 @@ impl Inner {
         active.keep(spawn(super::reconcile::reconcile_task(active.clone())));
         active.keep(spawn(super::reconcile::own_membership_task(active.clone())));
         active.keep(spawn(super::warm::warm_task(active.clone())));
+        // Subscribed to here, before the queue can send anything.
+        let sends = client.send_queue().subscribe();
+        active.keep(spawn(super::emoji::run(active.clone(), sends)));
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
         active.keep(spawn(super::send_queue::follow_sync(active.clone())));
         active.keep(spawn(super::send_queue::release(active.clone())));
@@ -1603,6 +1615,7 @@ impl Inner {
         // An identity reset that the last run stopped before its recovery.
         let settling = active.clone();
         active.keep(spawn(async move { settling.settle_identity_reset().await }));
+        active.keep(spawn(super::crypto::reset_progress_task(active.clone())));
         active.verifications.attach(&active);
 
         // Published under the lock shutdown takes to say it is closing, so

@@ -570,6 +570,52 @@ pub struct ReactParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub shortcode: Option<String>,
+    /// The user joined a reaction others gave, by its button under the
+    /// event: it counts for less among the emoji the user uses most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub join: Option<bool>,
+}
+
+/// The emoji the user uses most, learned from what the account sends,
+/// most used first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentEmoji {
+    /// As reactions.
+    pub reaction: Vec<EmojiUse>,
+    /// In messages.
+    pub message: Vec<EmojiUse>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmojiUse {
+    /// The emoji without variation selectors, or a custom emoji's `mxc://`
+    /// address.
+    pub key: String,
+    /// What a custom emoji was called when it was used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shortcode: Option<String>,
+}
+
+/// What v1.9.3 kept in the browser of one account's emoji usage, for
+/// `emoji.importUsage`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportEmojiUsageParams {
+    pub entries: Vec<KeptEmojiUsage>,
+}
+
+/// One value v1.9.3 kept, by its name after the account's part of the key:
+/// a journal (`chat.dirac.emoji_usage.v1.<writer>.<n>`) or `floor`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptEmojiUsage {
+    pub name: String,
+    /// As v1.9.3 kept it, parsed.
+    pub value: Json,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

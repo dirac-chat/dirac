@@ -1249,6 +1249,13 @@ impl Active {
         let target = item
             .event_id()
             .ok_or_else(|| BackendError::bad_request("the event has not been sent yet"))?;
+        // What the message shows now, for the emoji the edit adds.
+        if let Some(event) = item.latest_json().and_then(raw_value)
+            && let Some(content) = event.get("content")
+        {
+            let shown = content.get("m.new_content").unwrap_or(content);
+            self.emoji.editing(target.as_str(), shown);
+        }
         // The top level of a replacement is what clients without edit
         // support show.
         let mut replacement = params.content.clone();
@@ -1282,6 +1289,18 @@ impl Active {
         let _queueing = self.queue_gate.queueing().await?;
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let item = self.find(&timeline, &params.item_id).await?;
+        // A message of the account's own with emoji no longer counts, also
+        // where another device learned it.
+        if item.is_own()
+            && let Some(event_id) = item.event_id()
+            && item
+                .latest_json()
+                .and_then(raw_value)
+                .and_then(|event| event.get("content").map(super::emoji::shows_emoji))
+                .unwrap_or(false)
+        {
+            self.emoji.redacting(event_id.as_str());
+        }
         timeline
             .redact(&item.identifier(), params.reason.as_deref())
             .await
@@ -1292,15 +1311,29 @@ impl Active {
         let _queueing = self.queue_gate.queueing().await?;
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let item = self.find(&timeline, &params.item_id).await?;
+        // MSC4027's name for a custom emoji, and its unstable one, which
+        // clients that know only the proposal read.
         let extra = params.shortcode.map(|shortcode| {
             let mut extra = serde_json::Map::new();
+            extra.insert(
+                "com.beeper.reaction.shortcode".to_owned(),
+                Value::String(shortcode.clone()),
+            );
             extra.insert("shortcode".to_owned(), Value::String(shortcode));
             extra
         });
-        timeline
+        let target = item.event_id().map(ToString::to_string);
+        if let Some(target) = &target {
+            self.emoji
+                .reacting(target, &params.key, params.join == Some(true));
+        }
+        let added = timeline
             .toggle_reaction_with_extra_content(&item.identifier(), &params.key, extra)
             .await
             .context("reacting")?;
+        if !added && let Some(target) = &target {
+            self.emoji.reaction_withdrawn(target, &params.key);
+        }
         Ok(())
     }
 

@@ -36,6 +36,7 @@ const SUITES = {
   'search-settings': 'SEARCH_SETTINGS',
   'recent-mentions': 'MENTIONS',
   'indexed-mentions': 'MENTIONS',
+  'crypto-dialogs': 'CRYPTO_DIALOGS',
 };
 
 /**

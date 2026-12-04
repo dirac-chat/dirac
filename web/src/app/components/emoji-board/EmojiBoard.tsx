@@ -29,7 +29,9 @@ import { editableActiveElement, targetFromEvent } from '../../utils/dom';
 import { useAsyncSearch, UseAsyncSearchOptions } from '../../hooks/useAsyncSearch';
 import { useDebounce } from '../../hooks/useDebounce';
 import { useThrottle } from '../../hooks/useThrottle';
-import { EmojiContext } from '../../plugins/emoji-usage';
+import { EmojiContext, useRecentEmoji } from '../../hooks/useRecentEmoji';
+import { useReplica } from '../../../backend/hooks';
+import { schedulePackMediaSweep } from '../../utils/pack-media-sweep';
 import { ImagePack, ImageUsage, PackImageReader } from '../../plugins/custom-emoji';
 import { getEmoticonSearchStr } from '../../plugins/utils';
 import {
@@ -62,8 +64,6 @@ const RECENT_GROUP_ID = 'recent_group';
 const packLabel = (rooms: Rooms, pack: ImagePack): string | undefined =>
   pack.meta.name || (pack.address ? rooms.get(pack.address.roomId)?.name : 'Personal Pack');
 
-// The recently used emoji have not moved to the backend yet.
-const NO_RECENT: Array<IEmoji | PackImageReader> = [];
 const SEARCH_GROUP_ID = 'search_group';
 
 type EmojiGroupItem = {
@@ -79,11 +79,12 @@ type StickerGroupItem = {
 
 const useGroups = (
   tab: EmojiBoardTab,
-  imagePacks: ImagePack[]
+  imagePacks: ImagePack[],
+  suggestionContext: EmojiContext
 ): [EmojiGroupItem[], StickerGroupItem[]] => {
   const rooms = useRooms();
 
-  const recentEmojis = NO_RECENT;
+  const recentEmojis = useRecentEmoji(20, suggestionContext, true);
   const labels = useEmojiGroupLabels();
 
   const emojiGroupItems = useMemo(() => {
@@ -350,8 +351,7 @@ type EmojiBoardProps = {
     image?: PackImageReader
   ) => void;
   allowTextCustomEmoji?: boolean;
-  /** Which recently used emoji lead the board, once they are back. */
-  // eslint-disable-next-line react/no-unused-prop-types
+  /** Which of the emoji the user uses most lead the board. */
   suggestionContext?: EmojiContext;
   /**
    * Render to fill an inline host panel (mobile keyboard-swap) rather than the
@@ -372,6 +372,7 @@ export function EmojiBoard({
   onCustomEmojiSelect,
   onStickerSelect,
   allowTextCustomEmoji,
+  suggestionContext = 'message',
   inline = false,
 }: EmojiBoardProps) {
   const inDrawer = useInDrawer();
@@ -386,7 +387,14 @@ export function EmojiBoard({
   const activeGroupIdAtom = useMemo(() => atom<string | undefined>(undefined), []);
   const setActiveGroupId = useSetAtom(activeGroupIdAtom);
   const imagePacks = useRelevantPacks(usage, roomId);
-  const [emojiGroupItems, stickerGroupItems] = useGroups(tab, imagePacks);
+  const [emojiGroupItems, stickerGroupItems] = useGroups(tab, imagePacks, suggestionContext);
+
+  // Pictures of packs that no account refers to any more are cleared from
+  // the device in an idle moment after the board opens.
+  const replica = useReplica();
+  useEffect(() => {
+    schedulePackMediaSweep(replica);
+  }, [replica]);
   const groups = emojiTab ? emojiGroupItems : stickerGroupItems;
   const renderItem = useItemRenderer(tab);
 

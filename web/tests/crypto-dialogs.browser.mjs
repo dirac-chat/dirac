@@ -1,0 +1,292 @@
+// The verification dialog and the recovery dialogs in the orderings a live
+// homeserver cannot be made to show on demand. The harness
+// (`crypto-dialogs.harness.tsx`) plays the backend and holds each answer
+// until this suite gives it, so that the stream can change in between:
+//
+// - an answer to one verification that arrives once another one is shown,
+//   or once the session was signed out and in again, neither shows its
+//   failure nor is tried again on the new one;
+// - asking again a device asked alone asks it, and no other;
+// - a cancel that ended the verification here but did not reach the other
+//   side says so and can be sent again; one that ended by taking too long
+//   is shown, not hidden;
+// - Try Again on a reset the homeserver never confirmed cancels exactly the
+//   reset shown, and starts over only once that worked;
+// - a staged key that could not be read is read again, not replaced by a new
+//   one, the dialog can be closed while it is, and discarding a key another
+//   window saved says it is the key in use;
+// - a backup whose key cannot be read is not offered for deletion, nor is
+//   one the dialog could not read again after a failed delete.
+//
+// Needs no homeserver.
+
+import assert from 'node:assert/strict';
+import { chromium, firefox, webkit } from 'playwright-core';
+
+const base = process.env.CRYPTO_DIALOGS_TEST_URL ?? 'http://127.0.0.1:8099';
+const engines = { chromium, firefox, webkit };
+const browserName = process.env.CRYPTO_DIALOGS_TEST_BROWSER ?? 'msedge';
+const browser = engines[browserName]
+  ? await engines[browserName].launch({ headless: true })
+  : await chromium.launch({ channel: browserName, headless: true });
+const PATIENCE = { timeout: 10_000 };
+const NETWORK = { code: 'network', message: 'no answer' };
+
+/** A verification as the backend shows it. */
+const shown = (fields) => ({
+  incoming: false,
+  otherUserId: '@me:example.org',
+  otherDeviceId: 'OTHERDEVICE',
+  phase: 'requested',
+  canScan: false,
+  cancelledHere: false,
+  keysMismatched: false,
+  deviceVerified: false,
+  crossed: false,
+  ...fields,
+});
+
+const errors = [];
+const pages = [];
+const open = async (view) => {
+  const page = await browser.newPage();
+  pages.push(page);
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(`${base}/tests/crypto-dialogs.html?view=${view}`);
+  await page.waitForFunction(() => window.cryptoDialogs !== undefined);
+  return page;
+};
+/** Waits until a call of `method` waits for its answer. */
+const waitingFor = (page, method, count = 1) =>
+  page.waitForFunction(
+    ([name, n]) => window.cryptoDialogs.waiting(name) === n,
+    [method, count],
+    PATIENCE
+  );
+const answer = (page, method, value, error) =>
+  page.evaluate(
+    ([name, v, e]) => window.cryptoDialogs.answer(name, v, e ?? undefined),
+    [method, value ?? null, error ?? null]
+  );
+const callsOf = async (page, method) =>
+  (await page.evaluate(() => window.mockBackend.calls()))
+    .filter((call) => call.method === method)
+    .map((call) => call.params);
+const show = (page, verification) =>
+  page.evaluate((v) => window.cryptoDialogs.show(v), verification);
+
+try {
+  // --- An answer for a verification no longer shown.
+  const verify = await open('verification');
+  await show(verify, shown({ flowId: 'flow-a', incoming: true }));
+  await verify.getByRole('button', { name: 'Accept' }).click();
+  await waitingFor(verify, 'verification.accept');
+  // Another window's request replaces it meanwhile, and only then does the
+  // first accept fail.
+  await show(verify, shown({ flowId: 'flow-b', incoming: true, otherDeviceId: 'SECONDDEVICE' }));
+  await verify.getByText('SECONDDEVICE').waitFor(PATIENCE);
+  await answer(verify, 'verification.accept', null, NETWORK);
+  await verify.waitForFunction(() => window.mockBackend.answered() > 0);
+  // Rendered with the answer in.
+  await verify.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+  );
+  assert.equal(await verify.getByTestId('verification-failure').count(), 0);
+  // The new request is not busy with the old one's answer, and accepting it
+  // names it.
+  await verify.getByRole('button', { name: 'Accept' }).click(PATIENCE);
+  await waitingFor(verify, 'verification.accept');
+  await answer(verify, 'verification.accept', null);
+  assert.deepEqual(
+    (await callsOf(verify, 'verification.accept')).map((params) => params.flowId),
+    ['flow-a', 'flow-b']
+  );
+
+  // --- Signing out while an answer is held, and in again: the old answer
+  // shows nothing in the new session, even for a request with the same ID,
+  // and is not tried again there.
+  const relogin = await open('verification');
+  await show(relogin, shown({ flowId: 'flow-s', incoming: true }));
+  await relogin.getByRole('button', { name: 'Accept' }).click(PATIENCE);
+  await waitingFor(relogin, 'verification.accept');
+  await relogin.evaluate(() => window.cryptoDialogs.replaceSession());
+  await show(relogin, shown({ flowId: 'flow-s', incoming: true }));
+  await relogin.getByRole('button', { name: 'Accept' }).waitFor(PATIENCE);
+  await answer(relogin, 'verification.accept', null, NETWORK);
+  await relogin.waitForFunction(() => window.mockBackend.answered() > 0);
+  await relogin.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+  );
+  assert.equal(await relogin.getByTestId('verification-failure').count(), 0);
+  assert.equal(await relogin.getByRole('button', { name: 'Try Again' }).count(), 0);
+  assert.equal(await relogin.getByRole('button', { name: 'Accept' }).isEnabled(), true);
+  assert.equal((await callsOf(relogin, 'verification.accept')).length, 1);
+
+  // --- Asking again a device that was asked alone.
+  await show(verify, shown({ flowId: 'flow-c', askedDevice: 'ASKEDDEVICE' }));
+  await verify.getByRole('button', { name: 'Ask Again' }).click(PATIENCE);
+  await waitingFor(verify, 'crypto.requestDeviceVerification');
+  await answer(verify, 'crypto.requestDeviceVerification', null);
+  const askedAgain = await callsOf(verify, 'crypto.requestDeviceVerification');
+  assert.deepEqual(
+    askedAgain.map(({ deviceId, replaces }) => ({ deviceId, replaces })),
+    [{ deviceId: 'ASKEDDEVICE', replaces: 'flow-c' }]
+  );
+  assert.deepEqual(await callsOf(verify, 'verification.request'), []);
+
+  // --- A cancel that ended the verification here and did not reach the
+  // other side.
+  await show(
+    verify,
+    shown({
+      flowId: 'flow-d',
+      phase: 'compare',
+      emojis: [{ symbol: '🐶', description: 'Dog' }],
+    })
+  );
+  await verify.getByRole('button', { name: 'Cancel', exact: true }).click(PATIENCE);
+  await waitingFor(verify, 'verification.cancel');
+  await show(verify, shown({ flowId: 'flow-d', phase: 'cancelled', cancelledHere: true }));
+  await answer(verify, 'verification.cancel', null, NETWORK);
+  await verify.getByTestId('verification-cancelled').waitFor(PATIENCE);
+  await verify.getByTestId('verification-failure').waitFor(PATIENCE);
+  await verify.getByRole('button', { name: 'Try Again' }).click();
+  await waitingFor(verify, 'verification.cancel');
+  await answer(verify, 'verification.cancel', null);
+  assert.deepEqual(
+    (await callsOf(verify, 'verification.cancel')).map((params) => params.flowId),
+    ['flow-d', 'flow-d']
+  );
+
+  // --- A verification that ended here by taking too long is shown: the
+  // user saw it under way.
+  await show(verify, shown({ flowId: 'flow-e', incoming: true, otherDeviceId: 'THIRDDEVICE' }));
+  await verify.getByText('THIRDDEVICE').waitFor(PATIENCE);
+  await show(
+    verify,
+    shown({
+      flowId: 'flow-e',
+      incoming: true,
+      phase: 'cancelled',
+      cancelledHere: true,
+      cancelReason: 'It took too long.',
+    })
+  );
+  await verify.getByText('It took too long.').waitFor(PATIENCE);
+  await verify.getByTestId('verification-cancelled').waitFor(PATIENCE);
+
+  // --- Try Again on a reset the homeserver never confirmed.
+  const reset = await open('reset');
+  await reset.evaluate(() =>
+    window.cryptoDialogs.session({ resetProgress: 'unconfirmed', resetId: 7 })
+  );
+  await reset.getByRole('button', { name: 'Try Again' }).click(PATIENCE);
+  await waitingFor(reset, 'crypto.cancelReset');
+  // Another window cancelled it, or started another one: nothing starts.
+  await answer(reset, 'crypto.cancelReset', null, {
+    code: 'not_found',
+    message: 'this reset was cancelled or replaced meanwhile, in another window',
+  });
+  await reset.getByText('replaced meanwhile, in another window').waitFor(PATIENCE);
+  assert.equal(await reset.evaluate(() => window.cryptoDialogs.resetAsked), false);
+  await reset.getByRole('button', { name: 'Try Again' }).click();
+  await waitingFor(reset, 'crypto.cancelReset');
+  await answer(reset, 'crypto.cancelReset', null);
+  await reset.getByText('The reset dialog is open.').waitFor(PATIENCE);
+  assert.deepEqual(await callsOf(reset, 'crypto.cancelReset'), [{ resetId: 7 }, { resetId: 7 }]);
+
+  // --- The staged key of a reset: read again after a failure, and kept in
+  // another window meanwhile.
+  const finish = await open('finish');
+  await waitingFor(finish, 'crypto.stagedRecoveryKey');
+  await answer(finish, 'crypto.stagedRecoveryKey', null, NETWORK);
+  await finish.getByRole('button', { name: 'Try Again' }).click(PATIENCE);
+  await waitingFor(finish, 'crypto.stagedRecoveryKey');
+  await answer(finish, 'crypto.stagedRecoveryKey', {
+    key: { recoveryKey: 'EsTa bcde fghi jklm', change: 'staged-key' },
+  });
+  await finish.getByText('This key was shown before').waitFor(PATIENCE);
+  await finish.getByRole('button', { name: 'Discard the New Key' }).click();
+  await finish.getByRole('button', { name: 'Discard the New Key' }).click(PATIENCE);
+  await waitingFor(finish, 'crypto.dropRecoveryKey');
+  await answer(finish, 'crypto.dropRecoveryKey', null, {
+    code: 'conflict',
+    message:
+      'This Recovery Key was saved in another window, and is the one in use now: keep the copy you saved.',
+  });
+  await finish.getByTestId('recovery-key-kept-elsewhere').waitFor(PATIENCE);
+  assert.equal(await finish.getByTestId('recovery-key-replaced').count(), 0);
+
+  // A read again that stalls can be closed while it waits, and the dialog
+  // that goes when the answer comes is not taken as closed by the user.
+  const stalled = await open('finish');
+  await waitingFor(stalled, 'crypto.stagedRecoveryKey');
+  await answer(stalled, 'crypto.stagedRecoveryKey', null, NETWORK);
+  await stalled.getByRole('button', { name: 'Try Again' }).click(PATIENCE);
+  await waitingFor(stalled, 'crypto.stagedRecoveryKey');
+  await stalled.getByRole('button', { name: 'Close', exact: true }).click(PATIENCE);
+  await stalled.getByText('The dialog is closed.').waitFor(PATIENCE);
+  const replaced = await open('finish');
+  await waitingFor(replaced, 'crypto.stagedRecoveryKey');
+  await answer(replaced, 'crypto.stagedRecoveryKey', null, NETWORK);
+  await replaced.getByRole('button', { name: 'Try Again' }).click(PATIENCE);
+  await waitingFor(replaced, 'crypto.stagedRecoveryKey');
+  await answer(replaced, 'crypto.stagedRecoveryKey', {
+    key: { recoveryKey: 'EsTa bcde fghi jklm', change: 'staged-key' },
+  });
+  await replaced.getByText('This key was shown before').waitFor(PATIENCE);
+  assert.equal(await replaced.getByText('The dialog is closed.').count(), 0);
+
+  // --- A backup whose key cannot be read.
+  const unreadable = await open('delete');
+  await waitingFor(unreadable, 'crypto.backupDeletionPlan');
+  await answer(unreadable, 'crypto.backupDeletionPlan', { kind: 'unreadable', version: '3' });
+  await unreadable.getByTestId('backup-unreadable').waitFor(PATIENCE);
+  assert.equal(await unreadable.getByRole('button', { name: 'Delete Backup' }).count(), 0);
+
+  // --- A delete whose answer was lost, and a read after it that failed.
+  const reread = await open('delete');
+  await waitingFor(reread, 'crypto.backupDeletionPlan');
+  await answer(reread, 'crypto.backupDeletionPlan', {
+    kind: 'delete',
+    version: '4',
+    publicKey: 'backup-public-key',
+  });
+  await reread.getByRole('button', { name: 'Delete Backup' }).click(PATIENCE);
+  await waitingFor(reread, 'crypto.deleteBackup');
+  await answer(reread, 'crypto.deleteBackup', null, NETWORK);
+  await waitingFor(reread, 'crypto.backupDeletionPlan');
+  await answer(reread, 'crypto.backupDeletionPlan', null, NETWORK);
+  await reread.getByText('Read failed, try again.').waitFor(PATIENCE);
+  assert.equal(await reread.getByRole('button', { name: 'Delete Backup' }).count(), 0);
+  assert.deepEqual(await callsOf(reread, 'crypto.deleteBackup'), [
+    { version: '4', publicKey: 'backup-public-key' },
+  ]);
+
+  for (const page of [verify, relogin, reset, finish, stalled, replaced, unreadable, reread]) {
+    assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
+  }
+  assert.deepEqual(errors, []);
+  console.log(
+    JSON.stringify({
+      browser: browserName,
+      staleAnswerHidden: true,
+      askedDeviceAgain: true,
+      undeliveredCancelShown: true,
+      resetCancelScoped: true,
+      stagedKeyRead: true,
+      keyKeptElsewhere: true,
+      unreadableBackupKept: true,
+      staleDeleteHidden: true,
+    })
+  );
+} catch (error) {
+  // What each page showed when the suite stopped.
+  const shownText = await Promise.all(
+    pages.map((page) => page.evaluate(() => document.body.innerText).catch(() => '(closed)'))
+  );
+  console.error(JSON.stringify({ shown: shownText, errors }, null, 2));
+  throw error;
+} finally {
+  await browser.close();
+}

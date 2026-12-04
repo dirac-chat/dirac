@@ -445,6 +445,32 @@ pub struct GetStateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub state_key: Option<String>,
+    /// Fails, rather than answer from what this device has stored, when the
+    /// homeserver cannot be asked for state of a type it does not sync: for
+    /// a caller that must not take "none could be read" for "there is none".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub complete: Option<bool>,
+}
+
+/// The state of one type of many rooms, asked of the homeserver in a few
+/// requests rather than one per room. Fails when any room's could not be
+/// read: for a caller that must not take "none could be read" for "there is
+/// none". Only for types the sync leaves out.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GetStatesParams {
+    pub room_ids: Vec<String>,
+    #[serde(rename = "type")]
+    pub event_type: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomStates {
+    pub room_id: String,
+    /// Every event of the type, as the homeserver sends them.
+    pub events: Vec<Json>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

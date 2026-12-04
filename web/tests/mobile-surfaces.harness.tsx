@@ -62,6 +62,13 @@ backend.keyed('rooms', {}, [roomSummary({ roomId, name: 'Test room' })]);
 // The emoji board reads the account's packs; this account has none.
 backend.value('accountData', { type: AccountDataEvent.PoniesUserEmotes }, null);
 backend.value('accountData', { type: AccountDataEvent.PoniesEmoteRooms }, null);
+// Its recent emoji, which this account has none of yet.
+backend.value('recentEmoji', {}, { reaction: [], message: [] });
+// Once the board has opened, the sweep of pack pictures reads the packs of
+// the rooms the homeserver lists for the account: this room has none.
+backend.handle('room.getStates', async ({ roomIds }) =>
+  roomIds.map((id) => ({ roomId: id, events: [] }))
+);
 const item = eventItem({
   id: 'item-1',
   eventId: '$message',
@@ -84,6 +91,13 @@ backend.handle(
 // Reporting goes to the homeserver as a raw request, recorded here.
 const reports: unknown[] = [];
 backend.handle('raw.request', async (request) => {
+  if (request.method === 'GET' && request.path === '/_matrix/client/v3/joined_rooms') {
+    return { joined_rooms: [roomId] };
+  }
+  // The pack sweep reads the user's own pack from the homeserver.
+  if (request.method === 'GET' && request.path.endsWith('/account_data/im.ponies.user_emotes')) {
+    return {};
+  }
   if (request.method !== 'POST' || !request.path.includes('/report/')) {
     throw backend.unsupported(`raw.request ${request.method} ${request.path}`);
   }

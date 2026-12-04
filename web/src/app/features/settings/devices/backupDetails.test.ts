@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { backupDetails } from './backupDetails';
 
-const info = { version: '3', count: 42, keyMatches: true, trusted: true };
+const info = { version: '3', count: 42, keyMatches: true, trusted: true, setupUnfinished: false };
 
 test('the backup read for this opening is shown', () => {
   assert.deepEqual(backupDetails(info, true, undefined), ['Version: 3', 'Keys: 42']);

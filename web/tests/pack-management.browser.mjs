@@ -38,6 +38,19 @@ try {
   assert.equal(await button('Edit').count(), 0, 'read-only: no edit');
   await mount('room', true);
   assert.ok((await relevant()).includes('Cats'), 'the pack is in use before it is deleted');
+  // The packs of a room go when it is left and come back when it is joined,
+  // with nothing else changing.
+  const relevantHas = (name, has) =>
+    page.waitForFunction(
+      ([n, h]) =>
+        document.querySelector('[data-testid="relevant"]')?.textContent?.split(',').includes(n) ===
+        h,
+      [name, has]
+    );
+  await run('membership', 'left');
+  await relevantHas('Cats', false);
+  await run('membership', 'joined');
+  await relevantHas('Cats', true);
   await button('Delete pack…').click();
   await page.getByText('This affects everyone using this pack.', { exact: false }).waitFor();
   await button('Cancel').click();
