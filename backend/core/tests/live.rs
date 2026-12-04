@@ -10594,8 +10594,14 @@ async fn unread_counts_follow_the_rules() {
     if visible < BURST {
         eprintln!("the homeserver's history holds {visible} of {BURST} hurried messages");
     }
+    // Read that early, the history can also lack a message the homeserver
+    // takes in a moment later, and counts: then all of them count.
+    let mut settled = vec![AWAY + visible];
+    if visible < BURST {
+        settled.push(AWAY + BURST);
+    }
     let mut seen = Vec::new();
-    let mut follow = |ui: &mut Ui, wanted: u64| {
+    let mut follow = |ui: &mut Ui, wanted: &[u64]| {
         let r = ui.replica(rooms);
         let now = unread_of(r, &plain).map(|(m, n, h, _)| (m, n, h));
         let server = r
@@ -10607,26 +10613,25 @@ async fn unread_counts_follow_the_rules() {
         {
             seen.push((now, server));
         }
-        (now == Some((wanted, wanted, wanted))).then_some(())
+        wanted
+            .iter()
+            .copied()
+            .find(|&wanted| now == Some((wanted, wanted, wanted)))
     };
     let patience = std::time::Duration::from_secs(30);
     let hurried = tokio::time::timeout(
         patience,
-        ui.until("the hurried messages to count", |ui| {
-            follow(ui, AWAY + visible)
-        }),
+        ui.until("the hurried messages to count", |ui| follow(ui, &settled)),
     )
     .await;
     // One more, after things have settled: the SDK counts it on top of what
     // it holds, which must be everything back to the receipt.
     let last = match hurried {
-        Ok(()) => {
+        Ok(counted) => {
             say(&mut there, &plain, text("one more")).await;
             tokio::time::timeout(
                 patience,
-                ui.until("the last message to count", |ui| {
-                    follow(ui, AWAY + visible + 1)
-                }),
+                ui.until("the last message to count", |ui| follow(ui, &[counted + 1])),
             )
             .await
         }
