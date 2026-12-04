@@ -2243,6 +2243,12 @@ async fn emoji_follow_the_account(first: &mut Ui, second: &mut Ui, account: &str
             has_unicorn(r).then_some(())
         })
         .await;
+    // Known on the other device too, so that it is the deletion it waits for.
+    second
+        .wait(theirs, "the unicorn to reach the other device", |r| {
+            has_unicorn(r).then_some(())
+        })
+        .await;
     first
         .request::<p::TimelineRedact>(
             Some(account),
@@ -2265,40 +2271,8 @@ async fn emoji_follow_the_account(first: &mut Ui, second: &mut Ui, account: &str
         })
         .await;
 
-    // The homeserver holds the journals of both devices, one slot each,
-    // and cannot read them, nor which device wrote which.
-    async fn slot(ui: &mut Ui, account: &str, index: u32) -> Option<Value> {
-        ui.try_request::<p::RawRequest>(
-            Some(account),
-            RawRequestParams {
-                method: "GET".to_owned(),
-                path: format!(
-                    "/_matrix/client/v3/user/{account}/account_data/chat.dirac.emoji_usage.{index}"
-                ),
-                query: None,
-                body: None,
-            },
-        )
-        .await
-        .ok()
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let journals = loop {
-        let mut journals = Vec::new();
-        for index in 0..3 {
-            if let Some(journal) = slot(first, account, index).await {
-                journals.push(journal);
-            }
-        }
-        if journals.len() == 2 && journals.iter().all(|j| j["data"]["ciphertext"].is_string()) {
-            break journals;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the two devices never wrote a slot each: {journals:?}"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    };
+    // The homeserver holds a journal of each device, under its own type,
+    // and cannot read them.
     let devices = first
         .request::<p::RawRequest>(
             Some(account),
@@ -2317,6 +2291,38 @@ async fn emoji_follow_the_account(first: &mut Ui, second: &mut Ui, account: &str
         .filter_map(|d| d["device_id"].as_str().map(ToOwned::to_owned))
         .collect();
     assert!(device_ids.len() >= 2, "{devices}");
+    async fn journal(ui: &mut Ui, account: &str, device: &str) -> Option<Value> {
+        ui.try_request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/user/{account}/account_data/chat.dirac.emoji_usage.device.{device}"
+                ),
+                query: None,
+                body: None,
+            },
+        )
+        .await
+        .ok()
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let journals = loop {
+        let mut journals = Vec::new();
+        for device in &device_ids {
+            if let Some(journal) = journal(first, account, device).await {
+                journals.push(journal);
+            }
+        }
+        if journals.len() == 2 && journals.iter().all(|j| j["data"]["ciphertext"].is_string()) {
+            break journals;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the two devices never wrote a journal each: {journals:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    };
     for journal in journals {
         let text = journal.to_string();
         // Event IDs start with `$`, which base64 never has.

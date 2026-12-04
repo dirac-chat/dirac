@@ -349,6 +349,20 @@ impl Active {
                 ),
                 other => recovery_error(other),
             })?;
+        // Emoji usage v1.9.3 kept in secret storage, which the backup key
+        // does not open.
+        if self.emoji.wants_secret_storage() {
+            match self
+                .client
+                .encryption()
+                .secret_storage()
+                .open_secret_store(&params.key)
+                .await
+            {
+                Ok(store) => self.emoji.secret_storage_opened(store),
+                Err(error) => tracing::debug!(%error, "could not open older emoji usage"),
+            }
+        }
         // The user opened recovery as it is: a reset that may not have
         // reached the homeserver has nothing left to finish.
         let _resetting = self.resetting.lock().await;
