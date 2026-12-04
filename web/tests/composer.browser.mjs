@@ -119,6 +119,7 @@ const holdScript = () => {
   });
   window.held = new Set();
   window.sendTxnIds = [];
+  window.sendMethods = [];
   window.heldCount = (method) => (held.get(method) ?? []).length;
   window.release = (method) => {
     window.held.delete(method);
@@ -172,6 +173,9 @@ const holdScript = () => {
     kind.prototype.postMessage = function postMessage(message, ...rest) {
       if (message?.t === 'sub' && message.stream === 'timeline') {
         window.timelineFocus = { roomId: message.params.roomId, kind: message.params.focus?.t };
+      }
+      if (message?.t === 'req' && /^timeline\.send/.test(message.method)) {
+        window.sendMethods.push(message.method);
       }
       if (message?.t === 'req' && message.method === 'timeline.send') {
         window.sendTxnIds.push(message.params.txnId);
@@ -858,7 +862,7 @@ const run = async (page) => {
   await page.getByTestId('upload-board').getByText('frame.png').waitFor(PATIENCE);
   await friend.put(levelsPath, pollAt(POLL_TYPE, 50));
   await pollButton.waitFor({ state: 'detached', ...PATIENCE });
-  const galleryBefore = (await friend.latest(gallery, 20)).length;
+  const beforeRefusal = await page.evaluate(() => [...window.sendMethods]);
   await composer.click();
   await page.keyboard.press('Enter');
   await page
@@ -866,7 +870,7 @@ const run = async (page) => {
     .first()
     .waitFor(PATIENCE);
   assert.ok(await page.getByTestId('upload-board').getByText('frame.png').isVisible());
-  assert.equal((await friend.latest(gallery, 20)).length, galleryBefore, 'something was sent');
+  assert.deepEqual(await page.evaluate(() => window.sendMethods), beforeRefusal);
   // One file: its button says "Remove".
   await page
     .getByTestId('upload-board')
@@ -899,6 +903,42 @@ const run = async (page) => {
   // The room's newest message: the switch is done before typing goes on.
   await timeline.getByTestId('poll').getByText('Which glue?').waitFor(PATIENCE);
   done.pollOnlyWhereAllowed = true;
+
+  // The homeserver authorizes the encrypted event type, independently of
+  // the unstable plaintext poll type.
+  const encryptedGallery = await friend.createRoom({
+    name: 'Encrypted gallery',
+    preset: 'public_chat',
+    initial_state: [{
+      type: 'm.room.encryption',
+      state_key: '',
+      content: { algorithm: 'm.megolm.v1.aes-sha2' },
+    }],
+  });
+  const encryptedLevelsPath = `/rooms/${encodeURIComponent(encryptedGallery)}/state/m.room.power_levels/`;
+  const encryptedLevels = await friend.get(encryptedLevelsPath);
+  await friend.put(encryptedLevelsPath, {
+    ...encryptedLevels,
+    events: { ...encryptedLevels.events, 'm.room.encrypted': 50, [POLL_TYPE]: 0 },
+  });
+  await me.join(encryptedGallery);
+  await page.locator(`[data-room-id="${encryptedGallery}"]`).click(PATIENCE);
+  await page.getByTestId('room-title').getByText('Encrypted gallery', { exact: true }).waitFor(PATIENCE);
+  await composer.waitFor(PATIENCE);
+  assert.equal(await pollButton.count(), 0, 'poll creation ignored the encrypted send level');
+  await friend.put(encryptedLevelsPath, {
+    ...encryptedLevels,
+    events: { ...encryptedLevels.events, 'm.room.encrypted': 0, [POLL_TYPE]: 50 },
+  });
+  await pollButton.waitFor(PATIENCE);
+  await pollButton.click();
+  await page.getByPlaceholder('Ask a question…').fill('Which color?');
+  await page.getByPlaceholder('Option 1').fill('Blue');
+  await page.getByPlaceholder('Option 2').fill('Green');
+  await eventually(async () => create.isEnabled());
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await openMain();
+  done.encryptedPollPermission = true;
 
   // The user's own notices are edited like their other messages, mention
   // and formatting included.
