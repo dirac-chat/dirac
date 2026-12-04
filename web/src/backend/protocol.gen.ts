@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 14;
+export const PROTOCOL_VERSION = 15;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -189,10 +189,17 @@ widgetId: string,
 url: string,
 /**
  * The ring this call answers, if it answers one: the call is refused
- * unless that ring still rings, or an earlier start of this call
- * answered it and the caller is still in the call it rang for.
+ * unless that ring still rings, or an earlier start of the same answer
+ * (`launch`), from the same window, answered it lately and the caller is
+ * still in the call it rang for.
  */
-answering?: RingRef, };
+answering?: RingRef,
+/**
+ * The user's answer this start belongs to: the page names each press of
+ * Answer anew, and every start it makes for that press (its retries, a
+ * Reconnect) with the same name.
+ */
+launch?: string, };
 
 /**
  * What the `call` stream carries. Each snapshot is one delivery, not a
