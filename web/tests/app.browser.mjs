@@ -3,7 +3,7 @@
 // see the README.
 
 import assert from 'node:assert/strict';
-import { chromium, firefox, webkit } from 'playwright-core';
+import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, png } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -14,16 +14,14 @@ if (!homeserver || accounts.length < 2) {
   process.exit(0);
 }
 
-const engines = { chromium, firefox, webkit };
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
-const browser = engines[browserName]
-  ? await engines[browserName].launch({ headless: true })
-  : await chromium.launch({ channel: browserName, headless: true });
+const browser = await launchBackendBrowser(browserName);
 
 const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
 
 const fillLogin = async (page, user, password) => {
+  await page.waitForURL((url) => `${url.href}/`.startsWith(loginUrl), PATIENCE);
   await page.locator('input[name="usernameInput"]').fill(user);
   await page.locator('input[name="passwordInput"]').fill(password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
@@ -334,18 +332,28 @@ const run = async (context, page) => {
 
 try {
   const context = await browser.newContext();
-  // The test homeserver is the app's only and default one, so that no step
-  // of the suite looks up a public homeserver.
-  await context.route('**/config.json', (route) =>
-    route.fulfill({
-      json: {
-        defaultHomeserver: 0,
-        homeserverList: [homeserver],
-        allowCustomHomeservers: false,
-        hashRouter: { enabled: true, basename: '/' },
-      },
-    })
-  );
+  const config = {
+    defaultHomeserver: 0,
+    homeserverList: [homeserver],
+    allowCustomHomeservers: false,
+    hashRouter: { enabled: true, basename: '/' },
+  };
+  if (browserName === 'webkit') {
+    // Playwright's route can miss config requests from tabs controlled by
+    // the service worker. Keep the worker active for the media checks.
+    await context.addInitScript((testConfig) => {
+      const fetchFromNetwork = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input, location.href);
+        if (url.origin === location.origin && url.pathname === '/config.json') {
+          return Promise.resolve(Response.json(testConfig));
+        }
+        return fetchFromNetwork(input, init);
+      };
+    }, config);
+  } else {
+    await context.route('**/config.json', (route) => route.fulfill({ json: config }));
+  }
   const page = await context.newPage();
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));

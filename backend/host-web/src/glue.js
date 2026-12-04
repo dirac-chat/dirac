@@ -4,24 +4,28 @@
 const DATABASE = 'dirac-app';
 const STORE = 'values';
 
-function open() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DATABASE, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(STORE);
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
+async function open() {
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = indexedDB.open(DATABASE, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore(STORE);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  } catch (error) {
+    throw new Error('IndexedDB is unavailable', { cause: error });
+  }
 }
 
-async function withStore(mode, run) {
+async function withStore(mode, run, options) {
   const database = await open();
   try {
     return await new Promise((resolve, reject) => {
-      const transaction = database.transaction(STORE, mode);
+      const transaction = database.transaction(STORE, mode, options);
       const request = run(transaction.objectStore(STORE));
       transaction.oncomplete = () => resolve(request.result);
       transaction.onerror = () => reject(transaction.error);
-      transaction.onabort = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error ?? new Error('IndexedDB transaction aborted'));
     });
   } finally {
     database.close();
@@ -33,12 +37,109 @@ export async function kvGet(key) {
   return value === undefined ? null : value;
 }
 
+const SESSION = 'session/';
+const ROOT = '.dirac-search';
+const LOCK = 'dirac-search-index:';
+const KEY = 'search-key/';
+const DELETING = 'search-deleting/';
+const OLD_CLEANUP = 'search-cleanup/';
+const ABANDONED = 'search-abandoned-slot/';
+const OLD_SLOT = 'search-deleting-slot/';
+
+const hex = (text) =>
+  Array.from(new TextEncoder().encode(text), (byte) => byte.toString(16).padStart(2, '0')).join('');
+
+// Matches dirac_index::web_directory. A legacy session has no named stores.
+function sessionDirectory(slot, session) {
+  if (typeof session !== 'string') return undefined;
+  try {
+    const { stores } = JSON.parse(session);
+    return typeof stores === 'string'
+      ? `${ROOT}/~${hex(slot)}.${hex(stores)}`
+      : `${ROOT}/${slot}`;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function kvSet(key, value) {
-  await withStore('readwrite', (store) => store.put(value, key));
+  const slot = key.startsWith(SESSION) && key.slice(SESSION.length);
+  if (!slot) {
+    await withStore('readwrite', (store) => store.put(value, key));
+    return;
+  }
+  const dir = sessionDirectory(slot, value);
+  let retired;
+  await withStore('readwrite', (store) => {
+    const read = store.get(key);
+    read.onsuccess = () => {
+      const previous = sessionDirectory(slot, read.result);
+      if (previous && previous !== dir) {
+        retired = previous;
+        store.put('1', DELETING + retired);
+        store.delete(KEY + retired);
+      }
+      // A new sign-in has a random named store location. A restored session
+      // without a key must first purge its old plaintext index in the worker.
+      if (dir !== previous && dir !== `${ROOT}/${slot}`) {
+        store.put(crypto.getRandomValues(new Uint8Array(32)), KEY + dir);
+      }
+    };
+    store.delete(OLD_SLOT + slot);
+    return store.put(value, key);
+  }, { durability: 'strict' });
+  if (retired) retireIndex(slot, retired);
 }
 
 export async function kvRemove(key) {
-  await withStore('readwrite', (store) => store.delete(key));
+  const slot = key.startsWith(SESSION) && key.slice(SESSION.length);
+  if (!slot) {
+    await withStore('readwrite', (store) => store.delete(key));
+    return;
+  }
+  const dir = sessionDirectory(slot, await kvGet(key));
+  const abandoned = (await kvGet(ABANDONED + slot)) !== null;
+  if (dir && !abandoned && (await kvGet(KEY + dir)) === null) {
+    // Older builds stored plaintext. Verify its removal before accepting
+    // sign-out. If OPFS refuses access we cannot establish that it is gone.
+    await kvSet(DELETING + dir, '1');
+    await indexDestroy(dir, LOCK + dir, false);
+  }
+  await withStore('readwrite', (store) => {
+    const session = store.get(key);
+    session.onsuccess = () => {
+      const current = sessionDirectory(slot, session.result);
+      if (current && current !== dir) {
+        // A different login took over while a legacy index was being purged.
+        store.transaction.abort();
+        return;
+      }
+      if (current) {
+        store.put('1', DELETING + current);
+        store.delete(KEY + current);
+      }
+      store.delete(OLD_SLOT + slot);
+      store.delete(key);
+    };
+    return session;
+  }, { durability: 'strict' });
+  if (dir) retireIndex(slot, dir);
+}
+
+// Written under the abandoned account worker's lock, before its stores or
+// registry entry can go. The session remains available to prune_abandoned.
+export async function indexAbandonSlot(slot) {
+  await withStore('readwrite', (store) => {
+    const read = store.get(SESSION + slot);
+    read.onsuccess = () => {
+      const dir = sessionDirectory(slot, read.result);
+      if (dir) {
+        store.put('1', DELETING + dir);
+        store.delete(KEY + dir);
+      }
+    };
+    return store.put('1', ABANDONED + slot);
+  }, { durability: 'strict' });
 }
 
 // How long a deletion may wait for other connections to a database to
@@ -393,20 +494,6 @@ export function indexRequest(location, dir, op) {
   return indexAsk({ t: 'op', op, dir, location });
 }
 
-// Where it is written down that an index is to be deleted: that of the
-// directory `dir`, or every one of the account in `slot`. The index worker
-// reads the same keys, and opens no index either names.
-const deletingKey = (dir) => `search-deleting/${dir}`;
-const deletingSlotKey = (slot) => `search-deleting-slot/${slot}`;
-
-// Writes down, before anything is deleted, that the index in `dir`, or
-// every index of the account in `slot`, is to be deleted. It stays written
-// until the deletion settled (`indexDestroy`, `indexDestroySlot`).
-export async function indexDeleting(dir, slot) {
-  if (dir) await kvSet(deletingKey(dir), '1');
-  if (slot) await kvSet(deletingSlotKey(slot), '1');
-}
-
 // How long a deletion waits for the Web Lock of an index, which its worker
 // holds for as long as the index is open.
 const INDEX_LOCK_PATIENCE_MS = 10_000;
@@ -509,13 +596,17 @@ async function removeIndexDirectory(dir) {
 }
 
 // Deletes the index in `dir`, closed or not, open or failed: that it is to
-// be deleted is written down first; the index worker is asked to close and
-// delete it where it has it open; the directory `dir` is then removed from
+// be deleted is written down first. The worker releases the open index
+// and clears it for a reset; retirement removes the directory only from
 // here under its Web Lock `lock`. Fails as busy while something else holds
 // that lock past the patience, and the deletion stays written down for the
 // next try: nothing opens the index meanwhile.
-export async function indexDestroy(dir, lock, reopen) {
-  await kvSet(deletingKey(dir), '1');
+export async function indexReset(dir, lock) {
+  await kvSet(DELETING + dir, '1');
+  return indexDestroy(dir, lock, true);
+}
+
+async function indexDestroy(dir, lock, reopen) {
   // An index that could not be opened is made again: a new index worker
   // opens the new one. With `reopen` false the login ends, and nothing
   // opens the location again.
@@ -525,31 +616,36 @@ export async function indexDestroy(dir, lock, reopen) {
   // sent to it, what waited on it fails, and the tab ends it at once
   // (`webTransport.ts`), which lets its lock go.
   let unanswered = false;
-  if (indexPort && !indexUnavailable) {
+  const askedPort = indexPort;
+  if (askedPort && !indexUnavailable) {
     try {
-      await indexAsk({ t: 'destroy', dir }, INDEX_DESTROY_PATIENCE_MS, INDEX_DESTROY_DEADLINE_MS);
+      await indexAsk(
+        { t: 'destroy', dir, remove: reopen },
+        INDEX_DESTROY_PATIENCE_MS,
+        INDEX_DESTROY_DEADLINE_MS
+      );
     } catch (error) {
       unanswered = String(error).includes('did not answer in time');
     }
   }
-  if (unanswered && indexPort) {
+  if (unanswered && indexPort === askedPort && indexPort) {
     indexPort.close();
     indexPort = null;
     [...indexPending.keys()].forEach((id) =>
       indexSettle(id, (entry) => entry.reject(new Error('unavailable:opening')))
     );
   }
-  if (broken && indexPort) {
+  if (broken && indexPort === askedPort && indexPort) {
     indexPort.close();
     indexPort = null;
   }
-  if (unanswered && !(broken && reopen)) {
+  if (unanswered && !indexPort && !(broken && reopen)) {
     if (!reopen) indexLetGoOf = dir;
     globalThis.dispatchEvent(new CustomEvent(reopen ? 'dirac-index-wanted' : 'dirac-index-let-go'));
   }
   await underLock(lock, INDEX_LOCK_PATIENCE_MS, async () => {
     await removeIndexDirectory(dir);
-    await kvRemove(deletingKey(dir));
+    await kvRemove(DELETING + dir);
   });
   if (broken && reopen) {
     indexGivenUp = false;
@@ -585,26 +681,115 @@ async function indexDirectories(root) {
   return names;
 }
 
-// Deletes every index of the account in `slot` but the one in `keep`: that
-// of its session from before each login had stores of its own (`legacy`),
-// and those of its logins, whose directories under `root` start with
-// `prefix`. Each goes as `indexDestroy` deletes it, under its own Web Lock
-// (`lockPrefix` and the directory). With none kept, that every one of them
-// is to be deleted is let go of once they all are.
-export async function indexDestroySlot(root, legacy, prefix, keep, slot, lockPrefix) {
-  const dirs = (await indexDirectories(root))
-    .map((name) => ({ name, dir: `${root}/${name}` }))
-    .filter(({ name, dir }) => dir === legacy || name.startsWith(prefix))
-    .map(({ dir }) => dir)
-    .filter((dir) => dir !== keep);
-  let failure;
-  for (const dir of dirs) {
-    try {
-      await indexDestroy(dir, `${lockPrefix}${dir}`, false);
-    } catch (error) {
-      failure ??= error;
+// A logout immediately revokes the live worker; its bounded retirement
+// and deletion continue independently of the session transaction.
+function retireIndex(slot, dir) {
+  for (const [id, entry] of indexPending) {
+    if (entry.message.dir === dir && entry.message.t === 'op') {
+      indexSettle(id, (pending) => pending.reject(new Error('unavailable:busy')));
     }
   }
-  if (failure) throw failure;
-  if (!keep && slot) await kvRemove(deletingSlotKey(slot));
+  const channel = new BroadcastChannel('dirac-search-revoked');
+  channel.postMessage({ slot, dir });
+  channel.close();
+  void indexDestroy(dir, LOCK + dir, false).catch(reportCleanup);
+}
+
+function reportCleanup(error) {
+  console.warn('Could not finish search index cleanup. Dirac will retry on a later start.', error);
+}
+
+function slotOf(dir) {
+  const name = dir.slice(ROOT.length + 1);
+  if (!name.startsWith('~')) return name;
+  const [, encoded] = /^~((?:[0-9a-f]{2})+)\.(?:[0-9a-f]{2})+$/u.exec(name) ?? [];
+  if (!encoded) return undefined;
+  return new TextDecoder().decode(Uint8Array.from(encoded.match(/../gu), (pair) => parseInt(pair, 16)));
+}
+
+async function unownedIndex(dir, slot, mark) {
+  let unowned = false;
+  await withStore(mark ? 'readwrite' : 'readonly', (store) => {
+    const registry = store.get('registry');
+    const session = store.get(SESSION + slot);
+    session.onsuccess = () => {
+      const { accounts } = JSON.parse(registry.result ?? '{"accounts":[]}');
+      unowned = !accounts.some((account) => account.slot === slot) ||
+        sessionDirectory(slot, session.result) !== dir;
+      if (unowned && mark) {
+        store.put('1', DELETING + dir);
+        store.delete(KEY + dir);
+      }
+    };
+    return session;
+  }, mark ? { durability: 'strict' } : undefined);
+  return unowned;
+}
+
+async function cleanUnowned(dir, slot) {
+  if (!(await unownedIndex(dir, slot, true))) return;
+  await underLock(LOCK + dir, INDEX_LOCK_PATIENCE_MS, async () => {
+    // Recheck ownership under the lock before touching the directory.
+    if (!(await unownedIndex(dir, slot, false))) return;
+    await removeIndexDirectory(dir);
+    await kvRemove(DELETING + dir);
+  });
+}
+
+async function cleanupIndexes(slot) {
+  const keys = await withStore('readonly', (store) => store.getAllKeys());
+  const dirs = new Set(
+    keys.filter((key) => key.startsWith(DELETING)).map((key) => key.slice(DELETING.length))
+  );
+  for (const key of keys.filter((name) => name.startsWith(OLD_CLEANUP))) {
+    dirs.add(`${ROOT}/${key.slice(OLD_CLEANUP.length)}`);
+  }
+  // An older build or a crash could have left a directory without a record.
+  for (const name of await indexDirectories(ROOT)) dirs.add(`${ROOT}/${name}`);
+  const failed = new Set();
+  await Promise.all([...dirs].map(async (dir) => {
+    const owner = slotOf(dir);
+    if (!owner || (slot && owner !== slot)) return;
+    try {
+      await cleanUnowned(dir, owner);
+    } catch (error) {
+      failed.add(owner);
+      reportCleanup(error);
+    }
+  }));
+  // Retry is complete for unowned legacy directories only. An owned legacy
+  // index with a pending reset still needs its worker to handle the marker.
+  for (const key of keys.filter((name) => name.startsWith(OLD_CLEANUP))) {
+    const owner = key.slice(OLD_CLEANUP.length);
+    if (slot && owner !== slot) continue;
+    if ((await kvGet(DELETING + `${ROOT}/${owner}`)) === null &&
+        sessionDirectory(owner, await kvGet(SESSION + owner)) !== `${ROOT}/${owner}`) {
+      await kvRemove(key);
+    }
+  }
+  // A pruned slot can have a stale session after a crash. Its tombstone and
+  // session can go once the registry no longer names it. A marked slot still
+  // listed is for the hub to finish pruning on its next start.
+  for (const key of keys.filter((name) => name.startsWith(ABANDONED))) {
+    const owner = key.slice(ABANDONED.length);
+    if (failed.has(owner) || (slot && owner !== slot)) continue;
+    await withStore('readwrite', (store) => {
+      const read = store.get('registry');
+      read.onsuccess = () => {
+        const { accounts } = JSON.parse(read.result ?? '{"accounts":[]}');
+        if (accounts.some((account) => account.slot === owner)) return;
+        store.delete(SESSION + owner);
+        store.delete(key);
+      };
+      return read;
+    });
+  }
+}
+
+// Run separately from sign-in, sign-out and hub startup. A refusal to
+// access OPFS leaves the records intact for the next start.
+export function retrySearchCleanup(slot = '') {
+  void cleanupIndexes(slot).catch((error) => {
+    if (!String(error).includes('unavailable:noStorage')) reportCleanup(error);
+  });
 }

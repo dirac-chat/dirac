@@ -4,7 +4,7 @@
 // needs what the `app` suite needs; see the README.
 
 import assert from 'node:assert/strict';
-import { chromium, firefox, webkit } from 'playwright-core';
+import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -15,11 +15,8 @@ if (!homeserver || accounts.length < 2) {
   process.exit(0);
 }
 
-const engines = { chromium, firefox, webkit };
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
-const browser = engines[browserName]
-  ? await engines[browserName].launch({ headless: true })
-  : await chromium.launch({ channel: browserName, headless: true });
+const browser = await launchBackendBrowser(browserName);
 
 const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
 const PATIENCE = { timeout: 60_000 };

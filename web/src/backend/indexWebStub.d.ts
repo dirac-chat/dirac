@@ -4,16 +4,23 @@
 // generates.
 
 export class IndexDb {
-  static open(directory: string): Promise<IndexDb>;
-
   handle(op: string): string;
 
   close(): void;
+
+  revoke(): void;
 
   destroy(): void;
 
   free(): void;
 }
+
+export const IndexPool: {
+  prepare(directory: string): Promise<{
+    open(key: Uint8Array): IndexDb;
+    free(): void;
+  }>;
+};
 
 export function indexDirectory(location: string): string;
 

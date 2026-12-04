@@ -299,12 +299,13 @@ export class WebTransport implements Transport {
       typeof Worker === 'undefined' ||
       typeof MessageChannel === 'undefined'
     ) {
+      port.postMessage({ t: 'index-failed' });
       return;
     }
     let release: ((next?: 'again' | 'failed') => void) | undefined;
     this.closers.push(() => release?.());
     this.indexQueued.add(slot);
-    navigator.locks.request(`dirac-index-${slot}`, () => {
+    const starting = navigator.locks.request(`dirac-index-${slot}`, () => {
       this.indexQueued.delete(slot);
       if (this.closed) return undefined;
       const index = new Worker(
@@ -394,6 +395,10 @@ export class WebTransport implements Transport {
         };
         index.onerror = () => replace();
       });
+    });
+    starting.catch(() => {
+      this.indexQueued.delete(slot);
+      if (!this.closed) port.postMessage({ t: 'index-failed' });
     });
   }
 

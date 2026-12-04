@@ -16,7 +16,7 @@ import { importEmojiUsageOfAccounts } from '../plugins/emoji-usage-import';
  * protocol; reloading brings this tab up to date. `blocked`: an older
  * version of the app, open in another tab, keeps the backend.
  */
-export type BackendStartReason = 'otherTab' | 'failed' | 'updated' | 'blocked';
+export type BackendStartReason = 'otherTab' | 'failed' | 'updated' | 'blocked' | 'storage';
 
 /**
  * Why the start waits: an older version of the app, open in another tab,
@@ -144,7 +144,13 @@ const start = async (forget: () => void): Promise<AppBackend> => {
         onFatal: (error) => stop(new BackendStartError('failed', error)),
       })
     : new WebTransport({
-        onFatal: (worker, error) => stop(new BackendStartError('failed', `${worker}: ${error}`)),
+        onFatal: (worker, error) =>
+          stop(
+            new BackendStartError(
+              error.includes('IndexedDB is unavailable') ? 'storage' : 'failed',
+              `${worker}: ${error}`
+            )
+          ),
         onUpdated: updated,
         onBlocked: (call) => {
           // Before the start ends, it waits: the backend starts once the

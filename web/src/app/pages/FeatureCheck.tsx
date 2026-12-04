@@ -17,10 +17,10 @@ export function FeatureCheck({ children }: { children: ReactNode }) {
         <Box grow="Yes" alignItems="Center" justifyContent="Center">
           <Dialog>
             <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
-              <Text>Missing Browser Feature</Text>
+              <Text>Browser storage unavailable</Text>
               <Text size="T300" priority="400">
-                No IndexedDB support found. This application requires IndexedDB to store session
-                data locally. Please make sure your browser support IndexedDB and have it enabled.
+                IndexedDB storage is unavailable in this browser window. Dirac needs it to keep your
+                accounts and encryption keys. Allow site data or open a regular browser window.
               </Text>
               <Text size="T200">
                 <a

@@ -6,7 +6,7 @@
 // account's worker a port to it; the account's backend sends its requests
 // through that port (`backend/host-web/src/glue.js`).
 
-import init, { IndexDb, indexDirectory, indexLock } from 'dirac-index-web';
+import init, { IndexDb, IndexPool, indexDirectory, indexLock } from 'dirac-index-web';
 
 /**
  * A request of the account's worker: one of the index of the login whose
@@ -14,7 +14,7 @@ import init, { IndexDb, indexDirectory, indexLock } from 'dirac-index-web';
  */
 type Ask =
   | { t: 'op'; id: number; op: string; dir: string; location: string }
-  | { t: 'destroy'; id: number; dir: string };
+  | { t: 'destroy'; id: number; dir: string; remove: boolean };
 
 /** How often, and how far apart, opening is tried while another worker lets go. */
 const OPEN_TRIES = 40;
@@ -27,12 +27,14 @@ const pause = (ms: number) =>
     setTimeout(resolve, ms);
   });
 
-const noStorage = (error: unknown) => String(error).startsWith('noStorage');
+const noStorage = (error: unknown) =>
+  String(error instanceof Error ? error.message : error).startsWith('noStorage');
 /** In the error of an index a newer version of the app wrote (`dirac_index::NEWER`). */
 const NEWER = 'written by a newer version of the app';
 
 let slot = '';
 let db: IndexDb | undefined;
+let boundLocation: string | undefined;
 /**
  * The index this worker holds the Web Lock of (`indexLock`), and how to let
  * it go: taken before its files are opened, and let go once they are
@@ -92,13 +94,22 @@ const busy = (on: boolean) => {
  * Opens the index in `dir`. The worker of a tab that just closed may still
  * hold its files for a moment: opening is tried again until it lets go.
  */
-async function openTrying(dir: string): Promise<IndexDb> {
+async function privateDirectory() {
+  try {
+    return await navigator.storage.getDirectory();
+  } catch {
+    // WebKit can say UnknownError when it refuses storage in this window.
+    throw new Error('noStorage: the browser did not open its private file system');
+  }
+}
+
+async function prepareTrying(dir: string) {
   let last: unknown;
   for (let attempt = 0; attempt < OPEN_TRIES; attempt += 1) {
     busy(true);
     try {
       // eslint-disable-next-line no-await-in-loop
-      return await IndexDb.open(dir);
+      return await IndexPool.prepare(dir);
     } catch (error) {
       if (noStorage(error)) throw error;
       last = error;
@@ -117,10 +128,11 @@ class Refused extends Error {}
 /** Closes the index, if it is open, and lets its lock go. */
 function letGo() {
   if (db) {
-    db.close();
+    db.revoke();
     db.free();
     db = undefined;
   }
+  boundLocation = undefined;
   held?.release();
   held = undefined;
 }
@@ -148,53 +160,86 @@ function takeLock(dir: string): Promise<() => void> {
   });
 }
 
-/** A value the account's worker keeps (`backend/host-web/src/glue.js`). */
-function stored(key: string): Promise<unknown> {
+function openStorage(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('dirac-app', 1);
     request.onupgradeneeded = () => request.result.createObjectStore('values');
     request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      const database = request.result;
-      const read = database.transaction('values', 'readonly').objectStore('values').get(key);
-      read.onsuccess = () => {
-        database.close();
-        resolve(read.result);
-      };
-      read.onerror = () => {
-        database.close();
-        reject(read.error);
-      };
-    };
+    request.onsuccess = () => resolve(request.result);
   });
 }
 
-/** Removes a value the account's worker keeps (`stored`). */
-function unstore(key: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open('dirac-app', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('values');
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      const database = request.result;
-      const transaction = database.transaction('values', 'readwrite');
-      transaction.objectStore('values').delete(key);
-      transaction.oncomplete = () => {
-        database.close();
-        resolve();
+const keyOf = (dir: string) => `search-key/${dir}`;
+const deleting = (dir: string) => `search-deleting/${dir}`;
+
+/** Why an index that belongs to the running login may be temporarily closed. */
+const DELETION_WAITS = 'its deletion waits';
+
+/**
+ * Runs a synchronous SQLite operation inside the IndexedDB transaction that
+ * checks its login. Revoking the session or key therefore commits either
+ * before the operation starts or after it finishes, even in another tab.
+ */
+async function access<T>(
+  dir: string,
+  location: string,
+  run: (key: Uint8Array | undefined) => T,
+  change?: 'reset' | 'upgrade'
+): Promise<T> {
+  const database = await openStorage();
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = database.transaction('values', change ? 'readwrite' : 'readonly');
+      const store = transaction.objectStore('values');
+      const session = store.get(`session/${slot}`);
+      const abandoned = store.get(`search-abandoned-slot/${slot}`);
+      const pending = store.get(deleting(dir));
+      const key = store.get(keyOf(dir));
+      let result: T;
+      transaction.oncomplete = () => resolve(result);
+      transaction.onabort = () => reject(transaction.error);
+      key.onsuccess = () => {
+        try {
+          if (abandoned.result !== undefined || typeof session.result !== 'string') {
+            throw new Refused('the account has no session');
+          }
+          const { stores } = JSON.parse(session.result) as { stores?: unknown };
+          const own = typeof stores === 'string' ? `dirac-${slot}:${stores}` : `dirac-${slot}`;
+          if (own !== location || indexDirectory(location) !== dir) {
+            throw new Refused('another login runs');
+          }
+          if (pending.result !== undefined && change !== 'reset') {
+            throw new Refused(DELETION_WAITS);
+          }
+          let bytes = key.result as Uint8Array | undefined;
+          if (bytes !== undefined && !(bytes instanceof Uint8Array && bytes.length === 32)) {
+            throw new Refused('the index key cannot be read');
+          }
+          try {
+            if (change === 'reset') store.delete(deleting(dir));
+            if (change === 'upgrade' && bytes === undefined) {
+              bytes = crypto.getRandomValues(new Uint8Array(32));
+              store.put(bytes, keyOf(dir));
+            }
+            result = run(bytes);
+          } finally {
+            bytes?.fill(0);
+          }
+        } catch (error) {
+          reject(error);
+          transaction.abort();
+        }
       };
-      transaction.onerror = () => {
-        database.close();
-        reject(transaction.error);
-      };
-    };
-  });
+    });
+  } finally {
+    database.close();
+  }
 }
 
 /** Removes the directory `dir`, once nothing holds its files. */
 async function removeDirectory(dir: string) {
   if (import.meta.env.DEV && hangDeletion) await new Promise(() => {});
-  const root = await navigator.storage.getDirectory();
+  const root = await privateDirectory();
   const [parent, name] = dir.split('/');
   try {
     const directory = await root.getDirectoryHandle(parent);
@@ -204,66 +249,56 @@ async function removeDirectory(dir: string) {
   }
 }
 
-/** `refusal` when all that keeps the index from opening is its own deletion. */
-const DELETION_WAITS = 'its deletion waits';
-
 /** The indexes this worker opened. */
 const openedHere = new Set<string>();
 
 /**
- * Why the index of the login at `location`, in `dir`, may not be opened now,
- * read under its lock: its deletion, or that of every index of the account,
- * is written down (`indexDeleting` in `glue.js`); or the account's session
- * is not that login's (`StoredSession` in `backend/core/src/account/auth.rs`,
- * whose stores are at `dirac-<slot>` or `dirac-<slot>:<name>`). A request a
- * login queued before it ended, or before its index was to be deleted, so
- * never opens, nor makes again, what it no longer may.
- */
-async function refusal(dir: string, location: string): Promise<string | undefined> {
-  if ((await stored(`search-deleting-slot/${slot}`)) !== undefined) return 'the account goes';
-  const session = await stored(`session/${slot}`);
-  if (typeof session !== 'string') return 'the account has no session';
-  let stores: unknown;
-  try {
-    stores = (JSON.parse(session) as { stores?: unknown }).stores;
-  } catch {
-    return 'the session cannot be read';
-  }
-  const own = typeof stores === 'string' ? `dirac-${slot}:${stores}` : `dirac-${slot}`;
-  if (own !== location || indexDirectory(location) !== dir) return 'another login runs';
-  if ((await stored(`search-deleting/${dir}`)) !== undefined) return DELETION_WAITS;
-  return undefined;
-}
-
-/**
- * Opens the index of the login at `location`, in `dir`, under its lock, if
- * it may be (`refusal`); a worker holding another lets that index go first.
+ * Prepares an index under its directory lock, purging plaintext left by
+ * older builds. Opening SQLite itself requires fresh authorization.
  */
 async function bind(dir: string, location: string) {
   if (db && held?.dir === dir) return;
   if (held && held.dir !== dir) letGo();
   openingSince ??= Date.now();
   try {
+    // In a window that denies the private file system, report that first.
+    // The same window may also deny the search worker's IndexedDB access.
+    await privateDirectory();
+    // Refuse a retired login before waiting on a lock whose only purpose
+    // now is deletion. Recheck after the lock is granted.
+    await access(dir, location, () => undefined).catch((error: unknown) => {
+      if (!(error instanceof Refused) || error.message !== DELETION_WAITS) throw error;
+    });
     if (!held) held = { dir, release: await takeLock(dir) };
-    let why = await refusal(dir, location);
-    // The running login's own index was being made again (the settings'
-    // reset) when the app stopped: before this worker first opens it, the
-    // deletion is finished here, under its lock, and the index is made
-    // anew. A worker that opened it already leaves the deletion under way
-    // to the one deleting it.
-    if (why === DELETION_WAITS && !openedHere.has(dir)) {
+    let keyed;
+    try {
+      keyed = await access(dir, location, (key) => key !== undefined);
+    } catch (error) {
+      // Finish a reset interrupted by a crash. A worker that already
+      // opened it leaves a concurrent reset to its initiator.
+      if (!(error instanceof Refused) || error.message !== DELETION_WAITS || openedHere.has(dir)) {
+        throw error;
+      }
       await removeDirectory(dir);
-      await unstore(`search-deleting/${dir}`);
-      why = await refusal(dir, location);
+      keyed = await access(dir, location, (key) => key !== undefined, 'reset');
     }
-    if (why !== undefined) {
-      letGo();
-      throw new Refused(why);
+    if (!keyed) {
+      await removeDirectory(dir);
+      await access(dir, location, () => undefined, 'upgrade');
     }
-    db = await openTrying(dir);
+    const pool = await prepareTrying(dir);
+    try {
+      await access(dir, location, (key) => {
+        if (!key) throw new Refused('the index key is gone');
+        db = pool.open(key);
+        boundLocation = location;
+      });
+    } finally {
+      pool.free();
+    }
     openedHere.add(dir);
   } catch (error) {
-    if (!db) letGo();
+    letGo();
     throw error;
   } finally {
     openingSince = undefined;
@@ -273,36 +308,47 @@ async function bind(dir: string, location: string) {
 async function answer(port: MessagePort, ask: Ask) {
   busy(true);
   try {
-    let reply: string;
     if (ask.t === 'destroy') {
-      // Only the index this worker holds; the account's worker removes any
-      // other under its lock.
+      // A reset can clear the open pool in place. Sign-out only discards
+      // the live connection here; the host deletes under its own lock turn.
       if (held?.dir === ask.dir) {
         try {
-          db?.destroy();
-          db?.free();
-          db = undefined;
-          await removeDirectory(ask.dir);
+          if (ask.remove) {
+            db?.destroy();
+            db?.free();
+            db = undefined;
+            await removeDirectory(ask.dir);
+          } else if (import.meta.env.DEV && hangDeletion) {
+            await new Promise(() => {});
+          }
         } finally {
           letGo();
         }
       }
-      reply = '"done"';
+      if (!holding) port.postMessage({ t: 'reply', id: ask.id, ok: true, reply: '"done"' });
     } else {
-      await bind(ask.dir, ask.location);
-      const index = db as IndexDb | undefined;
-      if (!index) throw new Error('the index is closed');
-      reply = index.handle(ask.op);
-      // Closed: its files and its lock go.
-      if (ask.op === '"close"') {
-        index.free();
-        db = undefined;
-        letGo();
-      }
+      await access(ask.dir, ask.location, (key) => {
+        if (!key) throw new Refused('the index key is gone');
+        if (!db) throw new Error('the index is closed');
+        const result = db.handle(ask.op);
+        if (ask.op === '"close"') {
+          db.free();
+          db = undefined;
+          letGo();
+        }
+        // Post before the authorization transaction ends. The host drops
+        // old pending replies as soon as the session is revoked.
+        if (!holding) port.postMessage({ t: 'reply', id: ask.id, ok: true, reply: result });
+      });
     }
-    if (!holding) port.postMessage({ t: 'reply', id: ask.id, ok: true, reply });
   } catch (error) {
-    port.postMessage({ t: 'reply', id: ask.id, ok: false, error: String(error) });
+    if (error instanceof Refused) letGo();
+    port.postMessage({
+      t: 'reply',
+      id: ask.id,
+      ok: false,
+      error: error instanceof Refused ? 'unavailable:busy' : String(error),
+    });
   } finally {
     busy(false);
   }
@@ -331,6 +377,8 @@ const endWithTheAccount = () => {
   });
 };
 
+let probe: ((ask: Ask, replyTo: MessagePort) => void) | undefined;
+
 const start = async (port: MessagePort) => {
   // One request at a time, in the order they came. The index opens with
   // the first, which comes from the account's worker once it runs: a worker
@@ -348,6 +396,13 @@ const start = async (port: MessagePort) => {
       openingSince = undefined;
       busy(false);
     });
+  const revocations = new BroadcastChannel('dirac-search-revoked');
+  revocations.onmessage = ({ data }) => {
+    if (data.slot !== slot) return;
+    queue = queue.then(() => {
+      if (held?.dir === data.dir) letGo();
+    });
+  };
   let asked = false;
   const opened = async (dir: string, location: string) => {
     if (db && held?.dir === dir) return;
@@ -371,9 +426,7 @@ const start = async (port: MessagePort) => {
       throw error;
     }
   };
-  // eslint-disable-next-line no-param-reassign
-  port.onmessage = (event: MessageEvent<Ask>) => {
-    const ask = event.data;
+  const enqueue = (ask: Ask, replyTo: MessagePort) => {
     if (!asked) {
       asked = true;
       endWithTheAccount();
@@ -387,47 +440,48 @@ const start = async (port: MessagePort) => {
             await opened(ask.dir, ask.location);
           } catch (error) {
             if (error instanceof Refused) {
-              port.postMessage({ t: 'reply', id: ask.id, ok: false, error: 'unavailable:busy' });
+              replyTo.postMessage({ t: 'reply', id: ask.id, ok: false, error: 'unavailable:busy' });
             }
             return;
           }
         }
-        await answer(port, ask);
+        await answer(replyTo, ask);
       } finally {
         busy(false);
       }
     });
   };
+  // eslint-disable-next-line no-param-reassign
+  port.onmessage = (event: MessageEvent<Ask>) => enqueue(event.data, port);
+  if (import.meta.env.DEV) probe = enqueue;
 };
 
 const scope = globalThis as unknown as {
-  onmessage: ((event: MessageEvent<{ t?: string; slot?: string; ms?: number }>) => void) | null;
+  onmessage:
+    | ((event: MessageEvent<{ t?: string; slot?: string; ms?: number; ask?: Ask }>) => void)
+    | null;
 };
 
 scope.onmessage = (event) => {
-  // The tab asks now and then whether this worker still answers.
-  // It answers only once a query of the index went through, or while it
-  // holds none and is not opening one: a worker whose index stopped
-  // answering, or could not be opened, says nothing, and is replaced.
+  // The tab checks that the worker is responsive. A cached handle is
+  // checked through the same gate as normal requests before reading it.
   if (event.data?.t === 'ping') {
     if (failed || holding) return;
-    if (db) {
-      try {
-        db.handle('"cuts"');
-      } catch {
-        return;
-      }
-    } else if (openingSince !== undefined && Date.now() - openingSince > OPEN_PATIENCE_MS) {
-      return;
+    const pong = () => tellTab({ t: 'pong', open: !!db, busy: working > 0, since: workingSince });
+    if (db && boundLocation && held && working === 0) {
+      const { dir } = held;
+      access(dir, boundLocation, (key) => {
+        if (!key) throw new Refused('the index key is gone');
+        if (held?.dir === dir) db?.handle('"cuts"');
+      }).then(pong, (error: unknown) => {
+        if (error instanceof Refused) {
+          if (held?.dir === dir && working === 0) letGo();
+          pong();
+        }
+      });
+    } else if (openingSince === undefined || Date.now() - openingSince <= OPEN_PATIENCE_MS) {
+      pong();
     }
-    (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage({
-      t: 'pong',
-      open: !!db,
-      // A phase of work under way goes on after this answer, and has run
-      // since then.
-      busy: working > 0,
-      since: workingSince,
-    });
     return;
   }
   // The browser suites break this worker on purpose; never in a production
@@ -454,6 +508,10 @@ scope.onmessage = (event) => {
     throw new Error('broken on purpose by a test');
   }
   const [port] = event.ports;
+  if (import.meta.env.DEV && event.data?.t === 'probe' && event.data.ask && port) {
+    probe?.(event.data.ask, port);
+    return;
+  }
   if (event.data?.t !== 'open' || typeof event.data.slot !== 'string' || !port) return;
   slot = event.data.slot;
   start(port);
