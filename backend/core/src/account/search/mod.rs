@@ -3634,6 +3634,131 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A look through a room's history for mentions reads its whole page
+    /// for what was redacted: a redaction past `until`, the only one on the
+    /// page, still takes its message out of search.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_mention_scan_takes_a_redaction_past_its_end() {
+        use dirac_index::model::{Body, Message, MessageKind};
+        use dirac_protocol::timeline::MentionsParams;
+        use matrix_sdk::ruma::RoomId;
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let event = |id: &str, ts: u64, body: &str| {
+            json!({
+                "type": "m.room.message", "event_id": id, "room_id": HALL,
+                "sender": "@other:example.org", "origin_server_ts": ts,
+                "content": { "msgtype": "m.text", "body": body },
+            })
+        };
+        let page = json!({
+            "chunk": [
+                event("$new", 30, "hello"),
+                event("$until", 20, "seen before"),
+                {
+                    "type": "m.room.redaction", "event_id": "$redaction", "room_id": HALL,
+                    "sender": "@other:example.org", "origin_server_ts": 10,
+                    "redacts": "$secret", "content": { "redacts": "$secret" },
+                },
+            ],
+            "start": "s1",
+            "end": "s2",
+        });
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.method == "GET" && path.ends_with("/messages") {
+                Some((200, page.clone()))
+            } else {
+                None
+            }
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        let message = Message {
+            event_id: "$secret".to_owned(),
+            room_id: HALL.to_owned(),
+            sender: "@other:example.org".to_owned(),
+            ts: 5,
+            event_type: "m.room.message".to_owned(),
+            kind: MessageKind::Message,
+            thread_root: None,
+            reply_to: None,
+            body: Body {
+                text: "a word too many".to_owned(),
+                ..Body::default()
+            },
+        };
+        let seen = active.search.seen();
+        assert!(
+            active
+                .search
+                .apply(
+                    vec![Change::Message(message)],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    seen,
+                    None
+                )
+                .await
+        );
+        let in_index = || async {
+            matches!(
+                active
+                    .search
+                    .run(Op::Message(MessageParams {
+                        room_id: HALL.to_owned(),
+                        event_id: "$secret".to_owned(),
+                    }))
+                    .await,
+                Ok(Reply::Hit(Some(_)))
+            )
+        };
+        assert!(in_index().await);
+        let scanned = active
+            .mentions(MentionsParams {
+                room_id: HALL.to_owned(),
+                names: false,
+                from: None,
+                until: Some("$until".to_owned()),
+                limit: 10,
+                scan: None,
+            })
+            .await
+            .expect("looked through");
+        assert!(scanned.reached);
+        assert_eq!(scanned.scanned, 1, "only what is short of `until`");
+        let mut gone = false;
+        for _ in 0..200 {
+            if !in_index().await {
+                gone = true;
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            gone,
+            "the message redacted past `until` stayed in the index"
+        );
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A redaction the SDK sends itself, around the send queue (a
     /// reaction's removal, a send aborted too late): taken, it leaves the
     /// index; refused, it releases its room and leaves the message; one
