@@ -41,6 +41,24 @@ const run = async () => {
   await me.send(harbor, 'The ferry leaves at seven');
   const mine = await me.send(harbor, 'Bring the lantern to the ferry');
   await friend.send(harbor, 'The lantern is in the shed');
+  // A thread there, whose reply was edited after it was sent.
+  const tide = await friend.send(harbor, 'The tide turns at noon');
+  const buoy = await friend.sendEvent(harbor, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'check the buoy',
+    'm.relates_to': {
+      rel_type: 'm.thread',
+      event_id: tide,
+      is_falling_back: true,
+      'm.in_reply_to': { event_id: tide },
+    },
+  });
+  await friend.sendEvent(harbor, 'm.room.message', {
+    msgtype: 'm.text',
+    body: '* check the beacon buoy',
+    'm.new_content': { msgtype: 'm.text', body: 'check the beacon buoy' },
+    'm.relates_to': { rel_type: 'm.replace', event_id: buoy },
+  });
   const pier = await me.createRoom({
     name: 'Pier',
     preset: 'public_chat',
@@ -142,6 +160,21 @@ const run = async () => {
     .getByText('Bring the lantern to the ferry', { exact: true })
     .waitFor(PATIENCE);
   assert.ok(page.url().includes(encodeURIComponent(mine)) || page.url().includes(mine));
+
+  // A result that is an edit opens where the message it edits is: here, in
+  // its thread.
+  await page.getByTestId('search-tab').click();
+  await page.getByText('Message Search', { exact: true }).first().waitFor(PATIENCE);
+  await search('beacon', harbor);
+  await groupOf(harbor)
+    .getByTestId('search-result')
+    .first()
+    .getByText('Open', { exact: true })
+    .click();
+  await page.getByTestId('thread-header').waitFor(PATIENCE);
+  assert.ok(page.url().includes('thread='), page.url());
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await page.getByTestId('thread-header').waitFor({ state: 'detached', ...PATIENCE });
 
   // The room's header searches the room alone.
   await page.getByRole('button', { name: 'Search in this room' }).click();

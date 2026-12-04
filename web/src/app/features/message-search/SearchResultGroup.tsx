@@ -344,8 +344,25 @@ export function SearchResultGroup({
   const handleOpenClick: MouseEventHandler = (evt) => {
     const eventId = evt.currentTarget.getAttribute('data-event-id');
     const threadRootId = evt.currentTarget.getAttribute('data-thread-root-id') ?? undefined;
+    const edit = evt.currentTarget.hasAttribute('data-edit');
     if (!eventId) return;
-    onOpen(room.roomId, eventId, threadRootId);
+    if (threadRootId || !edit) {
+      onOpen(room.roomId, eventId, threadRootId);
+      return;
+    }
+    // An edit does not say which thread its message is in; the message
+    // does, as v1.9.3 looked it up.
+    command('event.raw', { roomId: room.roomId, eventId })
+      .then((original) => {
+        const relation = (original as { content?: { 'm.relates_to'?: Record<string, unknown> } })
+          ?.content?.['m.relates_to'];
+        const root =
+          relation?.rel_type === 'm.thread' && typeof relation.event_id === 'string'
+            ? relation.event_id
+            : undefined;
+        onOpen(room.roomId, eventId, root);
+      })
+      .catch(() => onOpen(room.roomId, eventId));
   };
 
   const closeDebugMenu = useCallback(() => {
@@ -430,8 +447,16 @@ export function SearchResultGroup({
           const relation = event.content['m.relates_to'];
           const mainEventId =
             (relation?.rel_type === 'm.replace' ? relation.event_id : event.event_id) ?? '';
+          // The thread a result opens in: the one it is a reply in, else the
+          // one it starts (as v1.9.3 did). An edit's message is looked up
+          // when the result is opened.
+          const startsThread = !!(event.unsigned?.['m.relations'] as Record<string, unknown>)?.[
+            'm.thread'
+          ];
           const openThreadRootId: string | undefined =
-            relation?.rel_type === 'm.thread' ? relation.event_id : undefined;
+            relation?.rel_type === 'm.thread'
+              ? relation.event_id
+              : (startsThread && event.event_id) || undefined;
 
           const look = senderLook(event.sender);
           return (
@@ -479,6 +504,7 @@ export function SearchResultGroup({
                     <Chip
                       data-event-id={mainEventId}
                       data-thread-root-id={openThreadRootId}
+                      data-edit={relation?.rel_type === 'm.replace' ? '' : undefined}
                       onClick={handleOpenClick}
                       onContextMenu={
                         !developerTools

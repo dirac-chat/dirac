@@ -1,17 +1,14 @@
 import React, { MouseEventHandler, useMemo } from 'react';
-import { Room } from 'matrix-js-sdk';
 import { Box, Spinner, Text } from 'folds';
 import { NavCategory, NavCategoryHeader } from '../../components/nav';
 import { useRoomThreads } from '../../hooks/useRoomThreads';
 import { RoomNavCategoryButton } from './RoomNavCategoryButton';
 import { ThreadNavItem } from './ThreadNavItem';
-import { useMatrixClient } from '../../hooks/useMatrixClient';
-import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { mxcUrlToHttp } from '../../utils/matrix';
-import { getMemberAvatarMxc } from '../../utils/room';
+import { useMediaUrl } from '../../hooks/useMediaClient';
+import { useMembersOf } from '../../hooks/useMembers';
 
 type RoomThreadsCategoryProps = {
-  room: Room | undefined;
+  roomId: string | undefined;
   selectedThreadId?: string;
   categoryId: string;
   closed: boolean;
@@ -19,17 +16,23 @@ type RoomThreadsCategoryProps = {
   onThreadClick: (threadRootId: string) => void;
 };
 
-export function RoomThreadsCategory({
-  room,
+type RoomThreadsProps = Omit<RoomThreadsCategoryProps, 'roomId'> & { roomId: string };
+
+function RoomThreads({
+  roomId,
   selectedThreadId,
   categoryId,
   closed,
   onCategoryClick,
   onThreadClick,
-}: RoomThreadsCategoryProps) {
-  const mx = useMatrixClient();
-  const useAuthentication = useMediaAuthentication();
-  const [threads, loading] = useRoomThreads(room);
+}: RoomThreadsProps) {
+  const mediaUrl = useMediaUrl();
+  const [threads, loading] = useRoomThreads(roomId);
+  const senders = useMemo(
+    () => Array.from(new Set(threads.map((item) => item.latestSenderId))),
+    [threads]
+  );
+  const memberOf = useMembersOf(roomId, senders);
 
   const content = useMemo(() => {
     if (closed) return null;
@@ -56,18 +59,15 @@ export function RoomThreadsCategory({
     }
 
     return threads.map((item) => {
-      const latestReply = item.thread.lastReply() ?? item.thread.replyToEvent ?? undefined;
-      const latestSenderId = latestReply?.getSender();
-      const latestSenderAvatarMxc =
-        latestSenderId && room ? getMemberAvatarMxc(room, latestSenderId) : undefined;
-      const latestSenderAvatarSrc =
-        latestSenderAvatarMxc && latestSenderId
-          ? mxcUrlToHttp(mx, latestSenderAvatarMxc, useAuthentication, 24, 24, 'crop') ?? undefined
-          : undefined;
+      const latestSenderId = item.latestSenderId || undefined;
+      const latestSenderAvatarSrc = latestSenderId
+        ? mediaUrl(memberOf(latestSenderId)?.avatarUrl, 24)
+        : undefined;
 
       return (
         <ThreadNavItem
           key={item.threadRootId}
+          threadRootId={item.threadRootId}
           title={item.title}
           preview={item.preview}
           selected={selectedThreadId === item.threadRootId}
@@ -78,9 +78,7 @@ export function RoomThreadsCategory({
         />
       );
     });
-  }, [closed, loading, onThreadClick, selectedThreadId, threads, mx, room, useAuthentication]);
-
-  if (!room) return null;
+  }, [closed, loading, onThreadClick, selectedThreadId, threads, mediaUrl, memberOf]);
 
   return (
     <NavCategory>
@@ -98,4 +96,10 @@ export function RoomThreadsCategory({
       </Box>
     </NavCategory>
   );
+}
+
+/** The threads of the selected room, under the room list; nothing without a room. */
+export function RoomThreadsCategory({ roomId, ...props }: RoomThreadsCategoryProps) {
+  if (!roomId) return null;
+  return <RoomThreads roomId={roomId} {...props} />;
 }

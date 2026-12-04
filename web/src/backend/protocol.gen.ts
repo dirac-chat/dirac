@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -1465,6 +1465,31 @@ notificationMode?: NotificationMode, hasActiveCall: boolean,
  */
 call?: RoomCall, favorite: boolean, lowPriority: boolean, };
 
+/**
+ * One thread of a room. The `threads` stream is keyed by `rootId` and
+ * carries the threads the homeserver lists for the room (its latest page)
+ * and every thread the room's events show, each with a reply that is not
+ * removed. The UI sorts them.
+ */
+export type RoomThread = { rootId: string,
+/**
+ * The message the thread starts at, as its latest edit reads; absent
+ * while it cannot be loaded.
+ */
+root?: EventSummary,
+/**
+ * The latest reply that is not removed, as its latest edit reads.
+ */
+latest: EventSummary,
+/**
+ * When the thread last had a reply.
+ */
+ts: number,
+/**
+ * What is unread in the thread.
+ */
+unread: ThreadUnread, };
+
 export type RoomUnreadRule = { roomId: string, level?: MessageLevel,
 /**
  * One level for every kind of message that names the user in this
@@ -1945,6 +1970,26 @@ export type SyncState = "idle" | "running" | "error" | "offline";
 
 export type ThreadSummary = { count: number, latest: Embedded, };
 
+/**
+ * What is unread in a thread: the room's unread messages that are replies
+ * in it, as the room's own count holds them, so that the threads of a room
+ * never show more than the room. Nothing in a muted room.
+ */
+export type ThreadUnread = {
+/**
+ * Replies after the account's receipts, whatever the rules say: what
+ * the thread's row counts.
+ */
+messages: number,
+/**
+ * Its share of the room's `Unread::notifications`.
+ */
+notifications: number,
+/**
+ * Its share of the room's `Unread::mentions`.
+ */
+mentions: number, };
+
 export type TimelineItem = { "kind": "virtual", id: string, v: VirtualItem, } | { "kind": "event" } & EventItem;
 
 export type TimelineParams = { roomId: string, focus: Focus,
@@ -2381,6 +2426,7 @@ export interface Streams {
   'spaces': { params: Empty; shape: 'keyed'; item: SpaceNode; snapshot: Array<SpaceNode>; op: KeyedOp<SpaceNode> };
   'room': { params: RoomParams; shape: 'value'; item: RoomDetails; snapshot: RoomDetails; op: never };
   'timeline': { params: TimelineParams; shape: 'list'; item: TimelineItem; snapshot: Array<TimelineItem>; op: ListOp<TimelineItem> };
+  'threads': { params: RoomParams; shape: 'keyed'; item: RoomThread; snapshot: Array<RoomThread>; op: KeyedOp<RoomThread> };
   'members': { params: RoomParams; shape: 'keyed'; item: Member; snapshot: Array<Member>; op: KeyedOp<Member> };
   'roomState': { params: RoomStateParams; shape: 'keyed'; item: RoomStateEvent; snapshot: Array<RoomStateEvent>; op: KeyedOp<RoomStateEvent> };
   'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
@@ -2509,6 +2555,7 @@ export const STREAMS = {
   'spaces': { scope: 'account', shape: 'keyed', key: 'roomId' },
   'room': { scope: 'account', shape: 'value' },
   'timeline': { scope: 'account', shape: 'list' },
+  'threads': { scope: 'account', shape: 'keyed', key: 'rootId' },
   'members': { scope: 'account', shape: 'keyed', key: 'userId' },
   'roomState': { scope: 'account', shape: 'keyed', key: 'stateKey' },
   'typing': { scope: 'account', shape: 'value' },

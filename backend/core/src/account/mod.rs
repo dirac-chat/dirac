@@ -36,6 +36,7 @@ mod search;
 mod send_queue;
 mod session;
 mod spaces;
+mod threads;
 mod timeline;
 mod uia;
 mod unread;
@@ -1202,6 +1203,7 @@ impl Inner {
                 Subscribe::Spaces(_) => active.spaces_stream(emitter).await,
                 Subscribe::RoomStream(p) => active.room_stream(p, emitter).await,
                 Subscribe::Timeline(p) => active.timeline_stream(p, emitter).await,
+                Subscribe::Threads(p) => active.threads_stream(p, emitter).await,
                 Subscribe::Members(p) => active.members_stream(p, emitter).await,
                 Subscribe::RoomState(p) => active.room_state_stream(p, emitter).await,
                 Subscribe::Typing(p) => active.typing_stream(p, emitter).await,

@@ -3,6 +3,7 @@
 // accounts; see the README.
 
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
 
@@ -51,6 +52,39 @@ const run = async (page) => {
     msgtype: 'm.text',
     body: 'a look back',
     'm.relates_to': { 'm.in_reply_to': { event_id: entryIds[2] } },
+  });
+
+  // And a long thread, which opens at its newest replies.
+  const debate = await me.createRoom({ name: 'Debate', preset: 'public_chat' });
+  await friend.join(debate);
+  const aside = await friend.send(debate, 'an aside before the discussion');
+  const motion = await friend.send(debate, 'a long discussion');
+  const inMotion = (eventId) => ({
+    rel_type: 'm.thread',
+    event_id: motion,
+    is_falling_back: eventId === motion,
+    'm.in_reply_to': { event_id: eventId },
+  });
+  const points = [];
+  for (let index = 0; index < 80; index += 1) {
+    points.push(
+      // eslint-disable-next-line no-await-in-loop
+      await friend.sendEvent(debate, 'm.room.message', {
+        msgtype: 'm.text',
+        body: `point ${index}`,
+        'm.relates_to': inMotion(motion),
+      })
+    );
+  }
+  await friend.sendEvent(debate, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'back to the first point',
+    'm.relates_to': inMotion(points[0]),
+  });
+  await friend.sendEvent(debate, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'as the aside said',
+    'm.relates_to': inMotion(aside),
   });
 
   await page.goto(loginUrl);
@@ -237,6 +271,9 @@ const run = async (page) => {
   const threadHeader = page.getByTestId('thread-header');
   await threadHeader.waitFor(PATIENCE);
   await page.waitForURL(/thread=/);
+  // The room's threads are listed under the room list, by the message each
+  // starts at and its latest reply.
+  const threadRow = page.locator(`[data-thread-id="${question}"]`);
   await timeline.locator(`[data-message-id="${question}"]`).waitFor(PATIENCE);
   // What is written there goes into the thread, for the homeserver too.
   await composer.click();
@@ -265,6 +302,11 @@ const run = async (page) => {
     },
   });
   await message('then ship it').waitFor(PATIENCE);
+  // A reply that comes while the thread is open is read there and then: its
+  // row in the list never counts it.
+  await threadRow.getByText('then ship it').waitFor(PATIENCE);
+  await page.waitForTimeout(3000);
+  assert.equal(await threadRow.locator('[data-testid="unread-badge"]').count(), 0);
   // Back in the room the replies are kept out of the timeline, and the
   // message says that a thread hangs off it.
   await page.getByRole('button', { name: 'Back to the room' }).click();
@@ -276,6 +318,126 @@ const run = async (page) => {
   await threadChip.click();
   await message('only the tests are left').waitFor(PATIENCE);
   await message('then ship it').waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
+  // A thread's row names the message it starts at, and opens the thread.
+  await threadRow.getByText('did the build finish?').waitFor(PATIENCE);
+  await threadRow.getByText('then ship it').waitFor(PATIENCE);
+  await threadRow.click();
+  await threadHeader.waitFor(PATIENCE);
+  await page.locator(`[data-thread-id="${question}"][aria-selected="true"]`).waitFor(PATIENCE);
+  await message('only the tests are left').waitFor(PATIENCE);
+  // Staying in the thread reads what was left unread there (whether a badge
+  // showed depends on how long the steps before stayed in the thread), so
+  // the count below starts from nothing.
+  await threadRow
+    .locator('[data-testid="unread-badge"]')
+    .waitFor({ state: 'detached', ...PATIENCE });
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
+  // A reply that comes in while the thread is closed is counted on its row,
+  // and reading the thread clears the count.
+  await friend.sendEvent(talk, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'one more thing',
+    'm.relates_to': {
+      rel_type: 'm.thread',
+      event_id: question,
+      is_falling_back: true,
+      'm.in_reply_to': { event_id: question },
+    },
+  });
+  await threadRow.getByText('one more thing').waitFor(PATIENCE);
+  const threadBadge = threadRow.locator('[data-testid="unread-badge"]');
+  await threadBadge.waitFor(PATIENCE);
+  // The row shows the reply as the room's row shows the room, where it is
+  // the one unread message: the same number, or the same dot.
+  const roomBadge = page
+    .locator(`[data-room-id="${talk}"]`)
+    .first()
+    .locator('[data-testid="unread-badge"]');
+  await eventually(
+    async () =>
+      (await roomBadge.count()) === 1 &&
+      (await roomBadge.getAttribute('data-count')) ===
+        (await threadBadge.getAttribute('data-count'))
+  );
+  await threadRow.click();
+  await message('one more thing').waitFor(PATIENCE);
+  await threadRow
+    .locator('[data-testid="unread-badge"]')
+    .waitFor({ state: 'detached', ...PATIENCE });
+
+  // What is written in a thread stays with the thread, and what is written in
+  // the room with the room: leaving one for the other never sends a draft (its
+  // text, its quote or its files) to the wrong place.
+  await composer.click();
+  await page.keyboard.type('for the thread only');
+  await message('one more thing').hover();
+  await message('one more thing').getByRole('button', { name: 'Reply', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancel reply' }).waitFor();
+  await attach('plan.png', [90, 60, 200]);
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
+  await eventually(async () => !(await composer.innerText()).includes('for the thread only'));
+  assert.equal(await page.getByRole('button', { name: 'Cancel reply' }).count(), 0);
+  assert.equal(await page.getByText('plan.png').count(), 0);
+  await composer.click();
+  await page.keyboard.type('for the room only');
+  await threadRow.click();
+  await threadHeader.waitFor(PATIENCE);
+  await eventually(async () => (await composer.innerText()).includes('for the thread only'));
+  assert.ok(!(await composer.innerText()).includes('for the room only'));
+  await page.getByRole('button', { name: 'Cancel reply' }).waitFor();
+  await page.getByText('plan.png').first().waitFor(PATIENCE);
+  await composer.click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await message('for the thread only').waitFor(PATIENCE);
+  /** @type {{ event_id: string } | undefined} */
+  let threadOnly;
+  await eventually(async () => {
+    threadOnly = (await friend.latest(talk, 20)).find(
+      (event) =>
+        event.content?.body === 'for the thread only' &&
+        event.content.filename === 'plan.png' &&
+        event.content['m.relates_to']?.rel_type === 'm.thread' &&
+        event.content['m.relates_to'].event_id === question
+    );
+    return !!threadOnly;
+  });
+  assert.ok(threadOnly);
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
+  await eventually(async () => (await composer.innerText()).includes('for the room only'));
+  // Only the thread's summary on its first message names it in the room.
+  assert.equal(await timeline.locator(`[data-message-id="${threadOnly.event_id}"]`).count(), 0);
+  // The room's draft is not needed further on.
+  await composer.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Backspace');
+  await eventually(async () => !(await composer.innerText()).includes('for the room only'));
+
+  // An animated picture staged in a thread is still made ready there while
+  // the user is in the room.
+  await threadRow.click();
+  await threadHeader.waitFor(PATIENCE);
+  const loop = await readFile(
+    new URL('./fixtures/pack-media/huge-animation.webp', import.meta.url)
+  );
+  const loopChooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Attach' }).click();
+  await (await loopChooser).setFiles({ name: 'loop.webp', mimeType: 'image/webp', buffer: loop });
+  const preparing = page.getByText('Preparing animated thumbnail...');
+  await preparing.waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
+  await threadRow.click();
+  await threadHeader.waitFor(PATIENCE);
+  await page.getByText('loop.webp').first().waitFor(PATIENCE);
+  await preparing.waitFor({ state: 'detached', timeout: 60_000 });
+  await page.getByRole('button', { name: 'Cancel Upload' }).click();
+  await page.getByText('loop.webp').waitFor({ state: 'detached', ...PATIENCE });
   await page.getByRole('button', { name: 'Back to the room' }).click();
   await threadHeader.waitFor({ state: 'detached', ...PATIENCE });
 
@@ -592,6 +754,59 @@ const run = async (page) => {
     },
     { timeout: 60_000, every: 400 }
   );
+
+  // A quote of an older reply of a long thread reaches it, though the thread
+  // opens at its newest replies; so does a link to one. The way back from a
+  // thread is the room at the message it starts at, in place of the thread
+  // in the history.
+  const inView = (eventId) =>
+    eventually(
+      () =>
+        timeline.evaluate((scroll, wanted) => {
+          const view = scroll.getBoundingClientRect();
+          const row = scroll.querySelector(`[data-message-id="${CSS.escape(wanted)}"]`);
+          if (!row) return false;
+          const box = row.getBoundingClientRect();
+          return box.bottom > view.top && box.top < view.bottom;
+        }, eventId),
+      PATIENCE
+    );
+  await page.goto(`${base}/#/home/`);
+  await page.locator(`[data-room-id="${debate}"]`).getByText('Debate', { exact: true }).click();
+  const motionChip = timeline.locator(`[data-thread-root="${motion}"]`);
+  await motionChip.waitFor(PATIENCE);
+  await motionChip.click();
+  const threadView = page.getByTestId('thread-header');
+  await threadView.waitFor(PATIENCE);
+  const recall = message('back to the first point');
+  await recall.waitFor(PATIENCE);
+  await recall.locator(`[data-event-id="${points[0]}"]`).first().click();
+  await inView(points[0]);
+  const names = (url, eventId) =>
+    url.includes(eventId) || url.includes(encodeURIComponent(eventId));
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadView.waitFor({ state: 'detached', ...PATIENCE });
+  await page.waitForURL((url) => !url.href.includes('thread=') && names(url.href, motion));
+  await inView(motion);
+  await page.goBack();
+  await page.waitForURL((url) => !url.href.includes('thread=') && !names(url.href, motion));
+  await page.goto(
+    `${base}/#/home/${encodeURIComponent(debate)}/${encodeURIComponent(
+      points[1]
+    )}/?thread=${encodeURIComponent(motion)}`
+  );
+  await threadView.waitFor(PATIENCE);
+  await inView(points[1]);
+  await page.getByRole('button', { name: 'Back to the room' }).click();
+  await threadView.waitFor({ state: 'detached', ...PATIENCE });
+  // A quote of a message the thread does not hold looks through the whole
+  // thread, then shows the message in the room.
+  await motionChip.click();
+  await threadView.waitFor(PATIENCE);
+  await message('as the aside said').locator(`[data-event-id="${aside}"]`).first().click();
+  await threadView.waitFor({ state: 'detached', timeout: 60_000 });
+  await page.waitForURL((url) => !url.href.includes('thread=') && names(url.href, aside));
+  await inView(aside);
 
   // A long room opens at its newest message and pages back to its first.
   await page.goto(`${base}/#/home/`);
